@@ -6,10 +6,20 @@ import {
 } from "./workspace-result-git.js";
 import { workerWorkspaceResultRef } from "./workspace-result-staging.js";
 
+export type RepositoryCheckpointBaseline = Pick<
+  SessionRepositoryWorkspaceRecord,
+  "baseCommit" | "baseManifestHash" | "manifestHash" | "checkpointRef" | "diskAuthority"
+>;
+
 export const publicationRef = (ref: string) =>
   workerWorkspaceResultRef(`publication-${createHash("sha256").update(ref).digest("hex")}`);
 
-export function checkpointRef(workspace: SessionRepositoryWorkspaceRecord, ref?: string): string {
+export function checkpointRef(workspace: RepositoryCheckpointBaseline, ref?: string): string {
+  if (workspace.diskAuthority && ref === undefined) {
+    throw new Error(
+      "Repository work requires a fresh disk export, not its initialization checkpoint",
+    );
+  }
   const selected = ref ?? workspace.checkpointRef;
   if (!selected || !/^refs\/openclaw\/worker-results\/[A-Za-z0-9-]+$/u.test(selected)) {
     throw new Error("Repository workspace has no valid checkpoint");
@@ -19,7 +29,7 @@ export function checkpointRef(workspace: SessionRepositoryWorkspaceRecord, ref?:
 
 export function publishCheckpointRefs(
   root: string,
-  workspace: SessionRepositoryWorkspaceRecord,
+  workspace: RepositoryCheckpointBaseline,
   objectId: string,
   companionId: string | undefined,
   refs: readonly string[],

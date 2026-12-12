@@ -116,13 +116,18 @@ describe("memory embedding policy", () => {
   });
 
   it("retries transient rate limit and 5xx errors", async () => {
+    const failure = Object.assign(new Error("openai embeddings failed: 429 rate limit"), {
+      status: 429,
+    });
     const run = vi.fn(async () => {
       const call = run.mock.calls.length;
       if (call === 1) {
-        throw new Error("openai embeddings failed: 429 rate limit");
+        throw failure;
       }
       if (call === 2) {
-        throw new Error("openai embeddings failed: 502 Bad Gateway (cloudflare)");
+        failure.message = "openai embeddings failed: 502 Bad Gateway (cloudflare)";
+        failure.status = 502;
+        throw failure;
       }
       return "ok";
     });
@@ -335,7 +340,7 @@ describe("memory embedding policy", () => {
     message: string;
     expectedCalls: number;
   }> = [
-    // Transient transport/service errors retry up to the short 3-attempt budget.
+    // Network/service failures retry; batch watchdog timeouts go straight to splitting.
     {
       label: "fetch failed transport error",
       message: "TypeError: fetch failed | other side closed",
@@ -349,7 +354,7 @@ describe("memory embedding policy", () => {
     {
       label: "embedding batch timeout",
       message: "memory embeddings batch timed out",
-      expectedCalls: 3,
+      expectedCalls: 1,
     },
     { label: "5xx service error", message: "HTTP 503: service unavailable", expectedCalls: 3 },
     // Permanent errors never retry.
@@ -457,12 +462,36 @@ describe("memory embedding policy", () => {
     expect(onSuccess).not.toHaveBeenCalled();
   });
 
-  it("splits transport errors only when a smaller request can help", async () => {
+  it("does not retry or split a retired document batch on a transport failure", async () => {
+    const controller = new AbortController();
+    const retired = new Error("Manager retired");
+    const run = vi.fn(async () => {
+      controller.abort(retired);
+      throw new Error("fetch failed");
+    });
+    const waitForRetry = vi.fn(async () => {});
+    const onSplit = vi.fn();
+    await expect(
+      runMemoryEmbeddingBatchRetryWithSplit({
+        items: ["a", "b"],
+        signal: controller.signal,
+        run,
+        waitForRetry,
+        onSplit,
+      }),
+    ).rejects.toBe(retired);
+    expect(run).toHaveBeenCalledOnce();
+    expect(waitForRetry).not.toHaveBeenCalled();
+    expect(onSplit).not.toHaveBeenCalled();
+  });
+
+  it("splits recoverable transport failures and batch watchdog timeouts", async () => {
     const splittableMessages = [
       "TypeError: fetch failed | other side closed",
       "undici error: UND_ERR_SOCKET",
       "read ECONNRESET",
       "socket hang up",
+      "memory embeddings batch timed out",
     ];
 
     for (const message of splittableMessages) {
@@ -470,7 +499,6 @@ describe("memory embedding policy", () => {
     }
     expect(await probeBatchSplits("ECONNREFUSED")).toBe(false);
     expect(await probeBatchSplits("EHOSTUNREACH")).toBe(false);
-    expect(await probeBatchSplits("memory embeddings batch timed out")).toBe(false);
   });
 
   it("splits only provider errors with an explicit numeric embedding item limit", async () => {
@@ -480,9 +508,9 @@ describe("memory embedding policy", () => {
       'HTTP 400: {"error":{"message":"<400> InternalError.Algo.InvalidParameter: Value error, batch size is invalid, it should not be larger than 10.: input.contents","type":"InvalidParameter","code":"InvalidParameter"}}',
       // Zhipu embedding-3 caps `input` at 64 items under its generic 1214 code.
       'openai-compatible embeddings failed: HTTP 400: {"error":{"code":"1214","message":"input array max 64"}}',
-      // Zhipu embedding-3 rejects batches over 64 items with a Chinese message (#136261).
+      // Zhipu embedding-3 rejects batches over 64 items with a Chinese message.
       'HTTP 400: {"error":{"code":"1214","message":"input数组最大不得超过64条"}}',
-      // Mistral rejects the aggregate token count of a batch and asks for more batches (#183556).
+      // Mistral rejects the aggregate token count of a batch and asks for more batches.
       'openai-compatible embeddings failed: HTTP 400: {"object":"error","message":"Too many tokens overall, split into more batches.","type":"invalid_request_prompt","code":"3210"}',
     ]) {
       expect(await probeBatchSplits(message)).toBe(true);

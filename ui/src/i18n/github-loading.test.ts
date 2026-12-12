@@ -56,7 +56,7 @@ it.each([
     expectNamespaces();
     expect(t("githubConnections.manage")).toBe("Verbindungen verwalten");
     if (settings) {
-      expect(connections.manage).toBe("Manage connections");
+      expect(connections.manage).toBe("Manage accounts");
       expect(t("agentTools.githubVerify")).toBe("Verify");
       expect(publication.failedAttempt).toBeUndefined();
       expect(pullRequests.publishPr).toBeUndefined();
@@ -68,18 +68,20 @@ it.each([
     }
     expect(connections.manage).toBeUndefined();
     expect(en.agentTools.githubVerify).toBeUndefined();
-    expect(t("githubPublication.failedAttempt")).toBe("Publication attempt failed");
+    expect(t("githubPublication.failedAttempt")).toBe("Review failed publication");
     expect(t("sessionHovercard.agentNotepad")).toBe("Task progress");
     expect(t("sessionHovercard.states.open")).toBe("Open");
     expect(t("sessionHovercard.checks.passing")).toBe("CI-Prüfungen erfolgreich");
     expect(t("chat.pullRequests.publishPr")).toBe("Publish PR");
-    expect(t("chat.pullRequests.rateLimited")).toContain("GitHub API rate limit reached");
+    expect(t("chat.pullRequests.rateLimited")).toBe(
+      "GitHub is limiting requests. Pull request status may be out of date until the limit resets.",
+    );
     expect(t("chat.pullRequests.checksPassed")).toBe("Passed");
     if (_surface === "PR content") {
       expect(t("chat.pullRequests.automationLabel")).toBe("chat.pullRequests.automationLabel");
     }
     expect(t("githubPublication.sharedUnavailable.changed")).toBe(
-      "The Gateway GitHub account changed. Reload and retry publication.",
+      "The shared GitHub account changed. Reload and try publishing again.",
     );
     (await import("./locales/en-github.ts")).registerGitHubEnglish();
     expectNamespaces();

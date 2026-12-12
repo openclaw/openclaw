@@ -1,9 +1,15 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { renderStorageFailureSummary } from "../agents/failover/assistant-request-failure-copy.js";
+import { isSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
 import { ConfigReadOnlyError } from "../config/config-write-guard.js";
 import { copyErrorDiagnostic } from "../infra/error-diagnostics.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
+import {
+  StateDatabaseAdmissionPendingError,
+  isStateDatabaseAdmissionRefusal,
+} from "../infra/gateway-state-owner-errors.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import {
@@ -24,7 +30,11 @@ export function errorShapeFromError(
   }
   const outcomeUnknown = hasSqliteWorkerOutcomeUnknown(error);
   const candidates = collectNestedErrorCandidates(error);
+  const unavailableAuthority = candidates.find(
+    (candidate) => candidate instanceof GatewayOperatorAccessUnavailableError,
+  );
   const ended = candidates.find((candidate) => candidate instanceof IncognitoSessionEndedError);
+  const held = candidates.find(isStateDatabaseAdmissionRefusal);
   const storageFailure = classifyGatewayStorageFailure(error);
   const storageMessage =
     storageFailure === "unavailable" ||
@@ -33,8 +43,12 @@ export function errorShapeFromError(
     storageFailure === "57014"
       ? renderStorageFailureSummary(storageFailure)
       : undefined;
-  const shape =
-    error instanceof AgentDatabaseAdmissionError
+  const shape = unavailableAuthority
+    ? errorShape(ErrorCodes.UNAVAILABLE, unavailableAuthority.message, {
+        retryable: true,
+        details: { code: "OPERATOR_ACCESS_UNAVAILABLE" },
+      })
+    : error instanceof AgentDatabaseAdmissionError
       ? createAgentDatabaseAdmissionErrorShape(error.refusal)
       : ended instanceof IncognitoSessionEndedError
         ? errorShape(ErrorCodes.UNAVAILABLE, ended.message, {
@@ -55,7 +69,15 @@ export function errorShapeFromError(
                   }),
               details: { code: storageFailure },
             })
-          : errorShape(code, message ?? formatErrorMessageWithCode(error), metadata);
+          : errorShape(
+              code,
+              held?.holderPid !== undefined
+                ? `StateDatabaseAccessError: ${held instanceof StateDatabaseAdmissionPendingError ? "Schema lock" : "Offline maintenance"} (holder PID ${held.holderPid}). Wait for it to finish before trying again.`
+                : isSandboxProvisioningError(error)
+                  ? formatErrorMessageWithCode(error)
+                  : (message ?? formatErrorMessageWithCode(error)),
+              metadata,
+            );
   if (outcomeUnknown) {
     shape.retryable = false;
   }

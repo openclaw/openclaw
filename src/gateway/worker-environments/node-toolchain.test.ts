@@ -71,21 +71,25 @@ function fixture(
     const index = JSON.stringify(
       releases.map((releaseVersion) => ({ version: `v${releaseVersion}`, files: ["linux-x64"] })),
     );
-    const install: (workspace: string, home: string, root: string) => Promise<string> =
-      runInNewContext(`(${PREPARE_REPOSITORY_NODE_JS})`, {
-        require: requireModule,
-        process: { platform: "linux", arch: "x64", execPath: process.execPath, env },
-        AbortSignal,
-        fetch: async (url: string) => {
-          fetchUrls.push(url);
-          return new Response(
-            url.endsWith("index.json")
-              ? index
-              : `${digest}  node-${url.split("/")[4]}-linux-x64.tar.gz\n`,
-          );
-        },
-      });
-    return () => install(workspace, home, root);
+    const install: (
+      workspace: string,
+      home: string,
+      root: string,
+      reusePrepared: boolean,
+    ) => Promise<string> = runInNewContext(`(${PREPARE_REPOSITORY_NODE_JS})`, {
+      require: requireModule,
+      process: { platform: "linux", arch: "x64", execPath: process.execPath, env },
+      AbortSignal,
+      fetch: async (url: string) => {
+        fetchUrls.push(url);
+        return new Response(
+          url.endsWith("index.json")
+            ? index
+            : `${digest}  node-${url.split("/")[4]}-linux-x64.tar.gz\n`,
+        );
+      },
+    });
+    return (reusePrepared = false) => install(workspace, home, root, reusePrepared);
   }
   return { root, bin, digest, env, home, checkout };
 }
@@ -108,6 +112,7 @@ exports.runMain = ([command, ...args]) => {
     console.log(JSON.stringify({ node: process.env.FIXTURE_NODE ?? "worker", argv: [command, ...args] }));
     return;
   }
+  fs.appendFileSync(path.join(process.env.HOME, "corepack-enables"), "enable\\n");
   const directory = fs.realpathSync(args[args.indexOf("--install-directory") + 1]);
   const dist = path.join(path.dirname(require.resolve("corepack/package.json")), "dist");
   fs.rmSync(path.join(directory, "pnpm"), { force: true });
@@ -240,36 +245,107 @@ it.each([
       npx: `#!/bin/sh\necho ${version}\n`,
     });
     const corepackBin = workerCorepack(f.root);
-    const outside = path.join(f.root, "outside");
-    fs.mkdirSync(outside, { mode: 0o755 });
-    write(path.join(outside, "keep.txt"), "outside copy", 0o644);
-    fs.chmodSync(outside, 0o755);
-    fs.chmodSync(path.join(outside, "keep.txt"), 0o644);
     const source = path.join(f.root, "worker/lib/node_modules/corepack");
     fs.mkdirSync(path.join(source, "readonly"), { mode: 0o555 });
     fs.chmodSync(path.join(source, "readonly"), 0o555);
-    fs.symlinkSync(outside, path.join(source, "external-directory"), "dir");
-    fs.symlinkSync(path.join(outside, "keep.txt"), path.join(source, "external-file"), "file");
+    const outside = path.join(f.root, "outside");
+    fs.mkdirSync(outside);
+    const targets: Array<{
+      target: string;
+      contents: string;
+      mode: number;
+      contentMode: number;
+      expected: string;
+    }> = [];
+    for (const depth of [0, 1, 3]) {
+      for (const kind of ["file", "dir"] as const) {
+        for (const mode of kind === "file" ? [0o400, 0o640, 0o644] : [0o500, 0o550, 0o755]) {
+          const label = [depth, kind, mode.toString(8)].join("-");
+          const target = path.join(outside, label);
+          if (kind === "dir") {
+            fs.mkdirSync(target);
+          }
+          const contents = kind === "dir" ? path.join(target, "keep.txt") : target;
+          const expected = "outside copy " + label;
+          const contentMode = kind === "dir" ? 0o644 : mode;
+          write(contents, expected, contentMode);
+          fs.chmodSync(contents, contentMode);
+          if (kind === "dir") {
+            fs.chmodSync(target, mode);
+          }
+          const linkDirectory = path.join(source, ...Array.from({ length: depth }, () => "nested"));
+          fs.mkdirSync(linkDirectory, { recursive: true });
+          fs.symlinkSync(target, path.join(linkDirectory, label), kind);
+          targets.push({ target, contents, mode, contentMode, expected });
+        }
+      }
+    }
+    const assertOutside = () => {
+      for (const { target, contents, mode, contentMode, expected } of targets) {
+        expect(fs.statSync(target).mode & 0o777, expected).toBe(mode);
+        if (contents !== target) {
+          expect(fs.statSync(contents).mode & 0o777, expected).toBe(contentMode);
+        }
+        expect(fs.readFileSync(contents, "utf8")).toBe(expected);
+      }
+    };
     f.env.PATH = corepackBin + path.delimiter + f.env.PATH;
     vi.stubEnv("PATH", corepackBin + path.delimiter + process.env.PATH);
     const { home } = f;
-    const prepare = f.checkout(`${version}\n`, [version], "pnpm@10.11.0");
-    await prepare();
-    // A commit refresh prepares the same HOME again; detected installs then re-enable Corepack.
-    const setupPath = await prepare();
-    if (runner === "worker") {
+    const fetchUrls: string[] = [];
+    const prepare = f.checkout(`${version}\n`, [version], "pnpm@10.11.0", fetchUrls);
+    try {
+      const firstPath = await prepare();
+      assertOutside();
+      const corepack = path.join(home, ".local/bin/corepack");
+      const originalInode = fs.statSync(corepack).ino;
+      const enables = () => fs.readFileSync(path.join(home, "corepack-enables"), "utf8");
+      expect(enables()).toBe("enable\n");
+      fetchUrls.length = 0;
+      const setupPath = await prepare(true);
+      expect(setupPath).toBe(firstPath);
+      expect(fetchUrls).toEqual([]);
+      expect(enables()).toBe("enable\n");
+      expect(fs.statSync(corepack).ino).toBe(originalInode);
+      for (const invalidate of [
+        () => fs.unlinkSync(path.join(home, ".local/bin/pnpm")),
+        () => write(path.join(f.root, "workspace/.nvmrc"), `>=${version}\n`),
+        () =>
+          write(
+            path.join(f.root, "workspace/package.json"),
+            JSON.stringify({ packageManager: "pnpm@10.12.0" }),
+          ),
+      ]) {
+        const previousEnables = enables();
+        invalidate();
+        fetchUrls.length = 0;
+        expect(await prepare(true)).toBe(setupPath);
+        expect(fetchUrls).toHaveLength(2);
+        expect(enables()).toBe(previousEnables + "enable\n");
+        assertOutside();
+        expect(fs.existsSync(path.join(home, ".local/bin/pnpm"))).toBe(true);
+      }
+      if (runner === "worker") {
+        expect(
+          fs.statSync(path.join(home, ".local/lib/openclaw-corepack/readonly")).mode & 0o777,
+        ).toBe(0o700);
+      }
+      expect(fs.statSync(path.join(source, "readonly")).mode & 0o777).toBe(0o555);
+      const shell = (command: string) =>
+        run("sh", ["-c", command], { PATH: setupPath, HOME: home });
+      expect(shell("node --version")).toBe(`v${version}`);
       expect(
-        fs.statSync(path.join(home, ".local/lib/openclaw-corepack/readonly")).mode & 0o777,
-      ).toBe(0o700);
+        JSON.parse(
+          shell('corepack enable --install-directory "$HOME/.local/bin" && pnpm --version'),
+        ),
+      ).toEqual({ node: runner, argv: ["pnpm", "--version"] });
+      assertOutside();
+    } finally {
+      // Read-only directory fixtures need owner write access for temporary-root cleanup.
+      for (const { target } of targets) {
+        fs.chmodSync(target, 0o700);
+      }
     }
-    expect(fs.statSync(path.join(source, "readonly")).mode & 0o777).toBe(0o555);
-    expect(fs.statSync(outside).mode & 0o777).toBe(0o755);
-    expect(fs.statSync(path.join(outside, "keep.txt")).mode & 0o777).toBe(0o644);
-    const shell = (command: string) => run("sh", ["-c", command], { PATH: setupPath, HOME: home });
-    expect(shell("node --version")).toBe(`v${version}`);
-    expect(
-      JSON.parse(shell('corepack enable --install-directory "$HOME/.local/bin" && pnpm --version')),
-    ).toEqual({ node: runner, argv: ["pnpm", "--version"] });
   },
 );
 it.each([

@@ -22,7 +22,8 @@ import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transc
 import { isSessionTranscriptSideAppendEntry } from "../../config/sessions/transcript-tree.js";
 import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/transcript-write-context.js";
 import type { Message } from "../../llm/types.js";
-import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
+import { readOwnNestedToolActivity } from "../../sessions/nested-tool-activity.js";
+import { readUserTurnMentionInvitation } from "../../sessions/user-turn-transcript-admission.js";
 import type { PreparedModelPromptProjection } from "../../sessions/user-turn-transcript.types.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import { recordModelFallbackStop } from "../model-fallback-stop.js";
@@ -42,7 +43,10 @@ import {
   type PersistRecordResult,
   type PersistWorkerRecordResult,
 } from "./session-manager-persistence-entry.js";
-import { SessionManagerActorCommittedError } from "./session-manager-persistence-error.js";
+import {
+  SessionEntryCommittedError,
+  SessionManagerActorCommittedError,
+} from "./session-manager-persistence-error.js";
 import { readCommittedSessionManagerReload } from "./session-manager-reload.js";
 import { SessionManagerSuffixPersistence } from "./session-manager-suffix-persistence.js";
 import type {
@@ -118,6 +122,9 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
           ? resolveSessionTranscriptReadFence(this.persistenceTarget)?.entryId
           : undefined;
         const target = this.getSessionTarget();
+        if (!target) {
+          throw new Error("Session writer worker requires a persistent session");
+        }
         const sessionId = this.getSessionId();
         const assertNavigation = this.captureTranscriptNavigationAssertion();
         const message =
@@ -132,8 +139,9 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
                   activeBranchAppend &&
                   (canonical.message.role === "assistant" ||
                     canonical.message.role === "toolResult" ||
-                    readNestedToolActivity(canonical.message) !== undefined),
+                    readOwnNestedToolActivity(canonical.message) !== undefined),
                 idempotencyLookup: options?.idempotencyLookup,
+                mentionInvitation: readUserTurnMentionInvitation(options?.beforeFreshMessageCommit),
               }
             : undefined;
         if (canonical.type === "message" && message) {
@@ -181,14 +189,21 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
             // A replay refusal has no newly committed transcript row to recover.
             throw cause;
           }
-          const error = new Error(
-            "Session entry committed, but its view could not be adopted; do not replay the append",
-            { cause },
-          );
-          error.name =
+          const error =
             canonical.type === "message"
-              ? "SessionMessageCommittedError"
-              : "SessionEntryCommittedError";
+              ? Object.assign(
+                  new Error(
+                    "Session entry committed, but its view could not be adopted; do not replay the append",
+                    { cause },
+                  ),
+                  { name: "SessionMessageCommittedError" },
+                )
+              : new SessionEntryCommittedError(
+                  canonical.id,
+                  target,
+                  committed.committedVersion,
+                  cause,
+                );
           recordModelFallbackStop(error);
           this.invalidateTranscriptView(error);
           throw error;
@@ -219,7 +234,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       (canonicalEntry.message.role === "assistant" ||
         canonicalEntry.message.role === "toolResult" ||
         // A nested send can advance the transcript before its tool activity is recorded.
-        readNestedToolActivity(canonicalEntry.message) !== undefined);
+        readOwnNestedToolActivity(canonicalEntry.message) !== undefined);
     let attemptOptions: AppendPersistenceOptions & { expectedMutationAt?: number | null } =
       persistenceOptions;
     const admittedUserId = this.persistenceTarget
@@ -399,6 +414,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     if (projection && !needsReload) {
       const previous = this.byId.get(projection.messageId);
       if (previous?.type === "message") {
+        this.pendingWritableTranscriptEntries.delete(previous);
         const rewritten = { ...previous, message: projection.message };
         this.byId.set(previous.id, rewritten);
         this.fileEntries = this.fileEntries.map((candidate) =>
@@ -494,9 +510,10 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
           if (prefix.anchorIds.length) {
             return [prefix];
           }
-          return canonicalEntry.type === "reset" || canonicalEntry.type === "branch_summary"
-            ? []
-            : [{ ...prefix, anchorIds: [canonicalEntry.id] }];
+          if (canonicalEntry.type === "reset" || canonicalEntry.type === "branch_summary") {
+            return [];
+          }
+          return [{ ...prefix, anchorIds: [canonicalEntry.id] }];
         });
       }
       if (canonicalEntry.type === "label") {
@@ -556,7 +573,12 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
             ? this.boundedContextLimits.maxEvents
             : this.byId.size + this.opaqueParentsById.size
           : this.byId.size,
-        isInterruptedTail,
+        isInterruptedTail:
+          isInterruptedTail &&
+          ((entry) => {
+            this.ownTranscriptEntries([entry]);
+            return isInterruptedTail(entry);
+          }),
       },
       includeOmitted,
     );

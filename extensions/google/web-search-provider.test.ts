@@ -1,8 +1,10 @@
 // Google tests cover web search provider plugin behavior.
 import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
 import { withEnvAsync, withFetchPreconnect } from "openclaw/plugin-sdk/test-env";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as planOAuth from "./plan-oauth.js";
 import { createGeminiWebSearchProvider } from "./src/gemini-web-search-provider.js";
 
 type TestModelProviderConfig = NonNullable<
@@ -121,11 +123,16 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe("google web search provider", () => {
   it("points missing-key users to fetch/browser alternatives", async () => {
     await withEnvAsync({ GEMINI_API_KEY: undefined }, async () => {
+      vi.spyOn(providerAuthRuntime, "resolveApiKeyForProvider").mockResolvedValue({
+        source: "none",
+        mode: "api-key",
+      });
       const provider = createGeminiWebSearchProvider();
       const tool = provider.createTool({ config: {}, searchConfig: {} });
       if (!tool) {
@@ -136,7 +143,7 @@ describe("google web search provider", () => {
         docs: "https://docs.openclaw.ai/tools/web",
         error: "missing_gemini_api_key",
         message:
-          "web_search (gemini) needs an API key. Set GEMINI_API_KEY in the Gateway environment, configure plugins.entries.google.config.webSearch.apiKey, or reuse models.providers.google.apiKey. If you do not want to configure a search API key, use web_fetch for a specific URL or the browser tool for interactive pages.",
+          "web_search (gemini) needs a Google AI Ultra plan sign-in or Gemini API key. Sign in with Google, set GEMINI_API_KEY, or configure plugins.entries.google.config.webSearch.apiKey or models.providers.google.apiKey. Without search credentials, use web_fetch for a known URL or the browser tool if available.",
       });
     });
   });
@@ -168,23 +175,33 @@ describe("google web search provider", () => {
     expect(parseGeminiFetchBody(mockFetch).tools).toEqual([{ google_search: {} }]);
   });
 
-  it("sends operator headers while keeping provider-owned headers authoritative", async () => {
-    const mockFetch = installGeminiFetch();
-    const tool = createGeminiToolWithHeaders({
-      "X-Routing-Target": "staging",
-      "X-Gateway-Token": "resolved-gateway-token",
-      "X-Goog-Api-Key": "operator-value",
-    });
+  it.each([undefined, "https://ai-gateway.vercel.sh/v1beta"])(
+    "sends operator headers while keeping provider-owned headers authoritative at %s",
+    async (baseUrl) => {
+      const mockFetch = installGeminiFetch();
+      const tool = createGeminiTool({
+        baseUrl,
+        headers: {
+          "X-Routing-Target": "staging",
+          "X-Gateway-Token": "resolved-gateway-token",
+          "X-Goog-Api-Key": "operator-value",
+          "X-Title": "operator-title",
+          "HTTP-Referer": "https://operator.example/",
+        },
+      });
 
-    await tool?.execute({ query: "OpenClaw operator headers" });
+      await tool?.execute({ query: "OpenClaw operator headers" });
 
-    expect(getFetchHeaders(mockFetch)).toMatchObject({
-      "content-type": "application/json",
-      "x-gateway-token": "resolved-gateway-token",
-      "x-goog-api-key": "AIza-plugin-test",
-      "x-routing-target": "staging",
-    });
-  });
+      expect(getFetchHeaders(mockFetch)).toMatchObject({
+        "content-type": "application/json",
+        "x-gateway-token": "resolved-gateway-token",
+        "x-goog-api-key": "AIza-plugin-test",
+        "x-routing-target": "staging",
+        "x-title": baseUrl ? "OpenClaw" : "operator-title",
+        "http-referer": baseUrl ? "https://openclaw.ai" : "https://operator.example/",
+      });
+    },
+  );
 
   it("partitions cached Gemini results by operator headers", async () => {
     const mockFetch = installGeminiFetch();
@@ -473,16 +490,69 @@ describe("google web search provider", () => {
     const mockFetch = installGeminiFetch();
     mockFetch.mockImplementationOnce(async () => {
       controller.abort(reason);
-      return new Response(JSON.stringify(geminiAnswer("Cancelled grounded answer")));
+      return new Response(
+        JSON.stringify(
+          geminiAnswer("Cancelled grounded answer", {
+            groundingChunks: [{ web: { uri: "https://example.com/cancelled" } }],
+          }),
+        ),
+      );
     });
     const tool = createGeminiTool();
     const query = "OpenClaw late-cancel Gemini cache";
 
     await expect(tool?.execute({ query }, { signal: controller.signal })).rejects.toBe(reason);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
     await tool?.execute({ query });
 
     const postCalls = postedCalls(mockFetch);
     expect(postCalls).toHaveLength(2);
+  });
+
+  it("cancels active citation requests without starting another batch", async () => {
+    const controller = new AbortController();
+    const reason = new Error("Gemini search cancelled during citation resolution");
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const redirects: RequestInit[] = [];
+    const body = JSON.stringify(
+      geminiAnswer("Grounded answer", {
+        groundingChunks: Array.from({ length: 25 }, (_, index) => ({
+          web: { uri: `https://example.com/source-${index}` },
+        })),
+      }),
+    );
+    const mockFetch = installGeminiResponse(body);
+    mockFetch.mockImplementation(async (_input, init) => {
+      if (init?.method !== "HEAD") {
+        return new Response(body);
+      }
+      redirects.push(init);
+      if (redirects.length === 10) {
+        started.resolve();
+      }
+      await release.promise;
+      init.signal?.throwIfAborted();
+      return new Response(null);
+    });
+    const tool = createGeminiTool();
+    const query = "OpenClaw cancel citation batch";
+    const result = expect(tool?.execute({ query }, { signal: controller.signal })).rejects.toBe(
+      reason,
+    );
+    try {
+      await started.promise;
+      controller.abort(reason);
+    } finally {
+      release.resolve();
+    }
+    await result;
+    expect(redirects).toHaveLength(10);
+    expect(redirects.every((init) => init.signal?.aborted)).toBe(true);
+
+    await tool?.execute({ query });
+    expect(postedCalls(mockFetch)).toHaveLength(2);
+    expect(redirects).toHaveLength(35);
   });
 
   it.each([
@@ -630,5 +700,261 @@ describe("google web search provider", () => {
         "freshness and date_after/date_before cannot be used together. Use either freshness (day/week/month/year) or a date range (date_after/date_before), not both.",
     });
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("Google plan grounding", () => {
+  const planAuth = (profileId = "google:search-plan", token = "synthetic-plan-token") => ({
+    apiKey: JSON.stringify({ token }),
+    profileId,
+    accountId: "synthetic-google-account",
+    source: `oauth:${profileId}`,
+    mode: "oauth" as const,
+  });
+  const response = {
+    status: "completed",
+    steps: [
+      { type: "thought", content: [{ text: "Private reasoning" }] },
+      {
+        type: "model_output",
+        content: [
+          {
+            type: "text",
+            text: "Superseded draft answer",
+            annotations: [
+              { type: "url_citation", url: "https://example.com/draft", title: "Draft" },
+            ],
+          },
+        ],
+      },
+      { type: "google_search_call", arguments: { queries: ["OpenClaw news"] } },
+      {
+        type: "model_output",
+        content: [
+          {
+            type: "text",
+            text: "Grounded plan answer",
+            annotations: [{ type: "url_citation", url: "https://example.com/news", title: "News" }],
+          },
+        ],
+      },
+    ],
+  };
+  beforeEach(() => {
+    vi.stubEnv("GEMINI_API_KEY", "");
+    vi.stubEnv("GOOGLE_API_KEY", "");
+    vi.spyOn(providerAuthRuntime, "resolveApiKeyForProvider").mockResolvedValue(planAuth());
+    vi.spyOn(planOAuth, "requestGooglePlanReconsent").mockResolvedValue();
+  });
+
+  it.each([
+    [undefined, "gemini-4-hydrogen"],
+    ["gemini-3.6-flash", "gemini-4-hydrogen"],
+    ["gemini-4-neon", "gemini-4-neon"],
+  ])("searches over the plan with configured model %s", async (model, expected) => {
+    const fetch = installGeminiFetch(response);
+    const tool = createGeminiTool(
+      {
+        apiKey: undefined,
+        model,
+        headers: {
+          Authorization: "operator-bearer",
+          "X-Goog-User-Project": "operator-billing",
+          DPoP: "operator-proof",
+          "User-Agent": "operator-agent",
+          "X-Trace": "keep",
+        },
+      },
+      { cacheTtlMinutes: 0 },
+    );
+    const result = await tool?.execute({ query: "OpenClaw news", freshness: "pd" });
+    expect(result).toMatchObject({
+      provider: "gemini",
+      model: expected,
+      content: expect.stringContaining("Grounded plan answer"),
+      citations: [{ url: "https://example.com/news", title: "News" }],
+    });
+    expect(result?.content).not.toContain("Private reasoning");
+    expect(result?.content).not.toContain("Superseded draft answer");
+    expect(getGeminiFetchUrl(fetch)).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota",
+    );
+    expect(parseGeminiFetchBody(fetch)).toEqual({
+      model: expected,
+      input: expect.stringContaining("Prioritize web sources published in the last 24 hours."),
+      tools: [{ type: "google_search" }],
+      stream: false,
+      store: false,
+    });
+    const headers = getFetchHeaders(fetch);
+    expect(headers.authorization).toBe("Bearer synthetic-plan-token");
+    expect(headers["user-agent"]).toMatch(/^openclaw\//);
+    expect(headers["x-trace"]).toBe("keep");
+    for (const name of ["x-goog-api-key", "x-goog-user-project", "dpop"]) {
+      expect(headers).not.toHaveProperty(name);
+    }
+  });
+
+  it("keeps a configured key on GenerateContent even with a plan sign-in", async () => {
+    const fetch = installGeminiFetch();
+    await createGeminiTool({}, { cacheTtlMinutes: 0 })?.execute({ query: "Key wins" });
+    expect(getGeminiFetchUrl(fetch)).toContain("/models/gemini-3.6-flash:generateContent");
+    expect(getFetchHeaders(fetch)["x-goog-api-key"]).toBe("AIza-plugin-test");
+    expect(getFetchHeaders(fetch)).not.toHaveProperty("authorization");
+    expect(providerAuthRuntime.resolveApiKeyForProvider).not.toHaveBeenCalled();
+  });
+
+  it("shares cached results across token renewal, but isolates different plan accounts", async () => {
+    const fetch = installGeminiFetch(response);
+    const auth = vi.mocked(providerAuthRuntime.resolveApiKeyForProvider);
+    const tool = createGeminiTool({ apiKey: undefined });
+    const args = { query: "unique plan identity cache regression" };
+    await tool?.execute(args);
+    auth.mockResolvedValue(planAuth("google:search-plan", "renewed-token"));
+    await expect(tool?.execute(args)).resolves.toMatchObject({ cached: true });
+    auth.mockResolvedValue(planAuth("google:other-plan", "other-token"));
+    await expect(tool?.execute(args)).resolves.not.toHaveProperty("cached");
+    auth.mockResolvedValue(planAuth("google:search-plan", "renewed-again"));
+    await expect(tool?.execute(args)).resolves.toMatchObject({ cached: true });
+    auth.mockResolvedValue({ ...planAuth(), accountId: "replacement-google-account" });
+    await expect(tool?.execute(args)).resolves.not.toHaveProperty("cached");
+    auth.mockResolvedValue(planAuth());
+    await expect(tool?.execute(args)).resolves.toMatchObject({ cached: true });
+    const otherAgent = createGeminiWebSearchProvider().createTool({
+      ...createGeminiToolOptions({ apiKey: undefined }),
+      agentDir: "/tmp/other-google-search-agent",
+    });
+    await expect(otherAgent?.execute(args)).resolves.not.toHaveProperty("cached");
+    expect(postedCalls(fetch)).toHaveLength(4);
+  });
+
+  it("does not reuse plan results without a stable account identity", async () => {
+    const fetch = installGeminiFetch(response);
+    vi.mocked(providerAuthRuntime.resolveApiKeyForProvider).mockResolvedValue({
+      ...planAuth(),
+      accountId: undefined,
+    });
+    const tool = createGeminiTool({ apiKey: undefined });
+    const args = { query: "Plan search with imported account metadata missing" };
+    await tool?.execute(args);
+    await tool?.execute(args);
+    expect(postedCalls(fetch)).toHaveLength(2);
+  });
+
+  it.each([
+    { freshness: "week" },
+    { freshness: "month" },
+    { freshness: "year" },
+    { date_after: "2026-01-01" },
+    { date_before: "2026-12-01" },
+  ])("rejects unsupported hard plan date filters without paying for a search: %j", async (args) => {
+    const fetch = installGeminiFetch(response);
+    const tool = createGeminiTool({ apiKey: undefined });
+    await expect(tool?.execute({ query: "News", ...args })).resolves.toMatchObject({
+      error: expect.stringMatching(/^unsupported_/),
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("renews a rejected plan token through the auth owner and retries the same search", async () => {
+    const fetch = installGeminiFetch(response);
+    fetch.mockResolvedValueOnce(
+      Response.json({ error: { message: "Expired access token" } }, { status: 401 }),
+    );
+    vi.mocked(providerAuthRuntime.resolveApiKeyForProvider)
+      .mockResolvedValueOnce(planAuth())
+      .mockResolvedValueOnce(planAuth("google:search-plan", "fresh-token"));
+    const tool = createGeminiTool({ apiKey: undefined }, { cacheTtlMinutes: 0 });
+    await expect(
+      tool?.execute(
+        { query: "Search after token expiry" },
+        {
+          modelSelection: {
+            provider: "google",
+            model: "gemini-4-neon",
+            authProfileId: "google:search-plan",
+          },
+        },
+      ),
+    ).resolves.toMatchObject({
+      citations: [{ url: "https://example.com/news", title: "News" }],
+    });
+    const requests = postedCalls(fetch);
+    expect(requests).toHaveLength(2);
+    expect(new Headers(requests[1]?.[1]?.headers).get("authorization")).toBe("Bearer fresh-token");
+    expect(parseGeminiFetchBody(fetch, 1)).toEqual(parseGeminiFetchBody(fetch));
+    expect(providerAuthRuntime.resolveApiKeyForProvider).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        capability: "web-search",
+        profileId: "google:search-plan",
+        lockedProfile: true,
+        forceRefresh: true,
+      }),
+    );
+  });
+
+  it.each([
+    [
+      400,
+      {
+        code: "invalid_request",
+        message: "Model gemini-4-hydrogen is not supported for per-user quota requests.",
+      },
+      "google_plan_not_on_plan",
+      "isn't included",
+    ],
+    [
+      400,
+      { code: "failed_precondition", message: "User location is not supported" },
+      "google_plan_region_unsupported",
+      "region",
+    ],
+    [
+      429,
+      { message: "Google AI Ultra monthly allowance limit reached" },
+      "google_plan_allowance_exhausted",
+      "allowance",
+    ],
+    [
+      403,
+      { message: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" },
+      "google_plan_scope_missing",
+      "Sign in again",
+    ],
+    [403, { message: "SERVICE_DISABLED" }, "google_plan_client_disabled", "API key"],
+    [
+      403,
+      { message: "Propagation of the new permission may take a few minutes." },
+      "google_plan_permission_propagating",
+      "few minutes",
+    ],
+  ])(
+    "preserves plan error cause and recovery for HTTP %s (%s)",
+    async (status, error, code, text) => {
+      installGeminiFetch({ error }, { status });
+      const tool = createGeminiTool({ apiKey: undefined }, { cacheTtlMinutes: 0 });
+      await expect(tool?.execute({ query: "Plan error recovery" })).rejects.toMatchObject({
+        status,
+        code,
+        message: expect.stringContaining(text),
+      });
+    },
+  );
+
+  it.each([
+    { status: "failed", steps: [] },
+    { status: "completed", steps: [] },
+    { status: "completed", steps: "malformed" },
+  ])("does not cache unsuccessful plan searches: %j", async (body) => {
+    const fetch = installGeminiFetch(body);
+    const tool = createGeminiTool({ apiKey: undefined });
+    const args = { query: `Unsuccessful plan search ${JSON.stringify(body)}` };
+    await expect(tool?.execute(args)).rejects.toThrow();
+    fetch.mockImplementation(async () => Response.json(response));
+    await expect(tool?.execute(args)).resolves.toMatchObject({
+      content: expect.stringContaining("Grounded plan answer"),
+      citations: [{ url: "https://example.com/news", title: "News" }],
+    });
+    expect(postedCalls(fetch)).toHaveLength(2);
   });
 });

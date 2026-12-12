@@ -1,7 +1,12 @@
-import { writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  captureAgent,
+  createTurnSequenceStream,
+  makeCall,
+} from "../../../../packages/agent-core/src/agent-loop.test-support.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { isEmbeddedMode, setEmbeddedMode } from "../../../infra/embedded-mode.js";
@@ -14,15 +19,14 @@ import { registerMemoryPromptPreparation } from "../../../plugins/memory-state.j
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
-import {
-  createAnthropicModelFixture,
-  createCompactionEvent,
-  expectCompactionResult,
-  runCompactionScenario,
-  structuredSummary,
-  testing as safeguardTesting,
-} from "../../agent-hooks/compaction-safeguard.test-support.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
+import { applyCodeModeCatalog } from "../../code-mode.js";
+import {
+  createCodeModeHarness,
+  jsonTool,
+  mcpTool,
+  resetCodeModeTestState,
+} from "../../code-mode.test-support.js";
 import type { AgentTool } from "../../runtime/index.js";
 import {
   agentSessionQueuePromptContext,
@@ -30,20 +34,18 @@ import {
 } from "../../sessions/agent-session-prompting.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
+import { createWriteTool } from "../../sessions/tools/write.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import * as toolSearch from "../../tool-search.js";
-import { createWorkspaceCompactionConfig } from "../compaction-workspace-config.test-support.js";
 import {
   clearEmbeddedSessionPromptStates,
   retainEmbeddedSessionPromptState,
   prepareSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { withPromptFixture } from "./attempt-system-prompt.sandbox-info.test-support.js";
-import { isChatGPTV2CompactionEligible } from "./chatgpt-v2-compaction.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 const hoisted = vi.hoisted(() => ({
-  applyAgentAutoCompactionGuard: vi.fn(),
   buildEmbeddedExtensionFactories: vi.fn(),
   createAgentSession: vi.fn(),
   DefaultResourceLoader: vi.fn<new () => { reload: () => Promise<void> }>(),
@@ -51,8 +53,6 @@ const hoisted = vi.hoisted(() => ({
   getGlobalHookRunner: vi.fn(),
   installMessageToolTerminalHook: vi.fn(),
   prepareEmbeddedAttemptClientTools: vi.fn(),
-  resolveEffectiveCompactionMode: vi.fn(),
-  isSilentOverflowProneModel: vi.fn(),
   resolveToolSearchCatalogTool: vi.fn(),
   toToolDefinitions: vi.fn(),
   wrapToolDefinition: vi.fn(),
@@ -64,16 +64,6 @@ vi.mock("../../../plugins/hook-runner-global.js", () => ({
 vi.mock("../../agent-project-settings.js", () => ({
   createPreparedEmbeddedAgentSettingsManager: hoisted.createPreparedEmbeddedAgentSettingsManager,
 }));
-vi.mock("../../agent-settings.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../agent-settings.js")>();
-  hoisted.applyAgentAutoCompactionGuard.mockImplementation(actual.applyAgentAutoCompactionGuard);
-  return {
-    ...actual,
-    applyAgentAutoCompactionGuard: hoisted.applyAgentAutoCompactionGuard,
-    isSilentOverflowProneModel: hoisted.isSilentOverflowProneModel,
-    resolveEffectiveCompactionMode: hoisted.resolveEffectiveCompactionMode,
-  };
-});
 vi.mock("../../agent-tool-definition-adapter.js", () => ({
   toToolDefinitions: hoisted.toToolDefinitions,
 }));
@@ -126,7 +116,10 @@ const attempt = {
   workspaceDir: "/workspace",
 } as unknown as EmbeddedRunAttemptParams;
 
-function createInput(options?: { terminalHookError?: Error }) {
+function createInput(options?: {
+  terminalHookError?: Error;
+  codeModeCatalogRef?: toolSearch.ToolSearchCatalogRef;
+}) {
   const events: string[] = [];
   const settingsManager = SettingsManager.inMemory();
   const resourceLoader = {
@@ -168,8 +161,6 @@ function createInput(options?: { terminalHookError?: Error }) {
   let onDeliveredSourceReply: (() => void) | undefined;
 
   hoisted.createPreparedEmbeddedAgentSettingsManager.mockReturnValue(settingsManager);
-  hoisted.resolveEffectiveCompactionMode.mockReturnValue("safeguard");
-  hoisted.isSilentOverflowProneModel.mockReturnValue(false);
   hoisted.buildEmbeddedExtensionFactories.mockReturnValue([{ id: "extension" }]);
   hoisted.DefaultResourceLoader.mockImplementation(
     class {
@@ -212,9 +203,11 @@ function createInput(options?: { terminalHookError?: Error }) {
       attempt,
       agentCoreThinkingLevel: "high" as const,
       agentDir: "/agent",
+      callableToolNames: new Set<string>(),
       clientToolPreparation: {
         codeModeControlsEnabledForRun: true,
         deferredDirectoryToolsCallable: false,
+        toolSearchCatalogRef: options?.codeModeCatalogRef,
       } as never,
       effectiveCwd: "/workspace",
       effectiveWorkspace: "/workspace",
@@ -291,38 +284,132 @@ afterEach(() => {
 });
 
 describe("prepareEmbeddedAttemptAgentSession", () => {
-  it("keeps effective workspace rules in automatic compaction when the process and sandbox cwd differ", async () => {
-    const fixture = createInput();
-    const workspaceDir = tempDirs.make("openclaw-attempt-compaction-workspace-");
-    await writeFile(
-      join(workspaceDir, "AGENTS.md"),
-      "## Compaction fixture\nWORKSPACE_RULE_MARKER\n",
-    );
-    fixture.input.effectiveWorkspace = workspaceDir;
-    fixture.input.effectiveCwd = "/sandbox";
-    fixture.input.attempt = {
-      ...fixture.input.attempt,
-      model: createAnthropicModelFixture(),
-      config: createWorkspaceCompactionConfig(),
+  it("recovers a native hidden write through exec without executing or exposing it directly", async () => {
+    const harness = createCodeModeHarness();
+    const fixture = createInput({ codeModeCatalogRef: harness.catalogRef });
+    const workspace = tempDirs.make("code-mode-hidden-write-");
+    hoisted.getGlobalHookRunner.mockReturnValue(undefined);
+    const { wrapToolDefinition } = await vi.importActual<
+      typeof import("../../sessions/tools/tool-definition-wrapper.js")
+    >("../../sessions/tools/tool-definition-wrapper.js");
+    hoisted.wrapToolDefinition.mockImplementation(wrapToolDefinition);
+    const write = createWriteTool(workspace);
+    const execute = vi.spyOn(write, "execute");
+    const direct = {
+      ...jsonTool("computer", { observed: true }),
+      catalogMode: "direct-only" as const,
     };
-    const { buildEmbeddedExtensionFactories } =
-      await vi.importActual<typeof import("../extensions.js")>("../extensions.js");
-    hoisted.buildEmbeddedExtensionFactories.mockImplementation(buildEmbeddedExtensionFactories);
-    safeguardTesting.setSummarizeCompactionHistoryForTest(async () => structuredSummary());
-    try {
-      await prepareEmbeddedAttemptAgentSession(fixture.input);
-      const { result } = await runCompactionScenario(
-        fixture.input.sessionManager,
-        createCompactionEvent(),
-      );
-      expect(expectCompactionResult(result).summary).toContain(
-        "<workspace-critical-rules>\n## Compaction fixture\nWORKSPACE_RULE_MARKER\n</workspace-critical-rules>",
-      );
-    } finally {
-      safeguardTesting.setSummarizeCompactionHistoryForTest();
-    }
+    onTestFinished(async () => {
+      toolSearch.clearToolSearchCatalog(harness.ctx);
+      await resetCodeModeTestState();
+    });
+    const surface = applyCodeModeCatalog({
+      ...harness.ctx,
+      tools: [...harness.tools, write, direct],
+    });
+    await prepareEmbeddedAttemptAgentSession(fixture.input);
+    const input = { path: "result.txt", content: "written through the bridge\n" };
+    const { agent } = captureAgent(surface.tools, {
+      resolveDeferredTool: hoisted.createAgentSession.mock.calls[0]![0].resolveDeferredTool,
+      streamFn: createTurnSequenceStream(
+        [
+          [{ ...makeCall("write"), arguments: input }, makeCall("computer")],
+          [
+            {
+              ...makeCall("exec"),
+              arguments: {
+                code: "return await write(" + JSON.stringify(input) + ");",
+                awaitResults: true,
+              },
+            },
+          ],
+          [{ type: "text", text: "done" }],
+        ],
+        [],
+        (context, turn) => {
+          expect(context.tools?.map((tool) => tool.name)).toEqual(["exec", "wait", "computer"]);
+          if (turn === 2) {
+            expect(execute).not.toHaveBeenCalled();
+          }
+        },
+      ),
+    });
+    await agent.prompt("write the result");
+    const results = agent.state.messages.filter((message) => message.role === "toolResult");
+    expect(results[0]).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("Use exec with JavaScript") }],
+    });
+    expect(results[1]).toMatchObject({ toolName: "computer", isError: false });
+    expect(results[2], JSON.stringify(results[2])).toMatchObject({
+      toolName: "exec",
+      isError: false,
+      details: { status: "completed", value: { changed: true, created: true } },
+    });
+    expect(execute).toHaveBeenCalledOnce();
+    expect(await readFile(join(workspace, "result.txt"), "utf8")).toBe(input.content);
   });
 
+  it("limits Code Mode recovery hints to current catalog names, including collisions and MCP", async () => {
+    const harness = createCodeModeHarness();
+    const fixture = createInput({ codeModeCatalogRef: harness.catalogRef });
+    onTestFinished(() => toolSearch.clearToolSearchCatalog(harness.ctx));
+    const targets = [
+      jsonTool("llm-task", {}),
+      jsonTool("llm_task", {}),
+      mcpTool({ name: "mcp_remote_write", serverName: "remote", toolName: "write" }),
+      jsonTool("denied_write", {}),
+      jsonTool("policy_denied_write", {}),
+    ];
+    const surface = applyCodeModeCatalog({
+      ...harness.ctx,
+      config: {
+        tools: {
+          gatewayPolicy: { allow: ["llm-task", "llm_task", "mcp_remote_write", "denied_write"] },
+        },
+      },
+      tools: [...harness.tools, ...targets],
+    });
+    await prepareEmbeddedAttemptAgentSession(fixture.input);
+    // Permission refresh removes the previously registered tool, not just an invented unknown.
+    toolSearch.restrictToolSearchCatalog({
+      catalogRef: harness.catalogRef,
+      allowedToolNames: new Set(["llm-task", "llm_task", "mcp_remote_write"]),
+    });
+    const { agent } = captureAgent(
+      surface.tools,
+      {
+        resolveDeferredTool: hoisted.createAgentSession.mock.calls[0]![0].resolveDeferredTool,
+      },
+      [
+        [
+          "llm-task",
+          "llm_task",
+          "mcp_remote_write",
+          "denied_write",
+          "policy_denied_write",
+          "unknown_tool",
+        ].map((name) => makeCall(name)),
+        [{ type: "text", text: "done" }],
+      ],
+    );
+    await agent.prompt("inspect the available tools");
+    const results = agent.state.messages.filter((message) => message.role === "toolResult");
+    for (const result of results.slice(0, 3)) {
+      expect(result).toMatchObject({
+        isError: true,
+        content: [{ type: "text", text: expect.stringContaining("catalog.search") }],
+      });
+    }
+    expect(results.slice(3).map((result) => result.content)).toEqual([
+      [{ type: "text", text: "Tool denied_write not found" }],
+      [{ type: "text", text: "Tool policy_denied_write not found" }],
+      [{ type: "text", text: "Tool unknown_tool not found" }],
+    ]);
+    for (const target of targets) {
+      expect(target.execute).not.toHaveBeenCalled();
+    }
+  });
   it("cancels a hydrated directory tool's approval with its captured permission generation", async () => {
     const fixture = createInput();
     const generation = new AbortController();
@@ -480,7 +567,9 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
                 expect(publishPrompt).not.toHaveBeenCalled();
                 expect(outcome).toMatchObject({
                   status: "rejected",
-                  reason: { message: "admitted run authority is no longer active" },
+                  reason: {
+                    message: "This agent run is no longer active. Start a new turn to retry.",
+                  },
                 });
               } else {
                 expect(outcome.status).toBe("fulfilled");
@@ -673,33 +762,17 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
   it.each([false, true])("prepares resources with compaction forbidden=%s", async (forbidden) => {
     const fixture = createInput();
     fixture.input.attempt = { ...fixture.input.attempt, compactionForbidden: forbidden };
-    hoisted.resolveEffectiveCompactionMode.mockReturnValue("default");
     fixture.input.initialSystemPrompt = "  system prompt\n";
     fixture.input.onSystemPromptChanged = vi.fn(() => fixture.events.push("publish-system-prompt"));
 
     const result = await prepareEmbeddedAttemptAgentSession(fixture.input);
 
-    expect(fixture.settingsManager.getCompactionEnabled()).toBe(!forbidden);
-    expect(
-      isChatGPTV2CompactionEligible({
-        model: {
-          api: "openai-chatgpt-responses",
-          provider: "openai",
-          baseUrl: "https://chatgpt.com/backend-api/codex",
-        },
-        extraParams: {},
-        compactionEnabled: result.compactionEnabled,
-        compactionReplayEnabled: true,
-      }),
-    ).toBe(!forbidden);
+    expect(result.compactionEnabled).toBe(!forbidden);
     expect(fixture.events).toEqual([...sessionPreparationEvents, "stage:agent-session"]);
-    expect(hoisted.applyAgentAutoCompactionGuard).toHaveBeenCalledOnce();
     const sessionCall = hoisted.createAgentSession.mock.calls[0];
     expect(sessionCall?.[0]).toMatchObject({ resourceLoader: fixture.resourceLoader });
     expect(sessionCall?.[0]).toMatchObject({
-      beforeToolBatch: undefined,
-      contextOverflowRecoveryOwner: "caller",
-      cleanupProviderSessionResourcesOnDispose: false,
+      toolRepeatPolicy: expect.objectContaining({ enabled: true }),
     });
     expect(fixture.activeSession.agent.state.systemPrompt).toBe("system prompt");
     expect(fixture.input.onSystemPromptChanged).toHaveBeenCalledWith("  system prompt\n");
@@ -867,21 +940,6 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
       expect(state.pendingSystemPrompt?.renderedPrefix).toBe(pinnedPrompt);
     },
   );
-
-  it("leaves overflow recovery with the session when no model budget was resolved", async () => {
-    const fixture = createInput();
-    fixture.input.attempt = {
-      ...fixture.input.attempt,
-      contextTokenBudget: undefined,
-    };
-
-    await prepareEmbeddedAttemptAgentSession(fixture.input);
-
-    expect(hoisted.createAgentSession.mock.calls[0]?.[0]).toMatchObject({
-      beforeToolBatch: undefined,
-      contextOverflowRecoveryOwner: "session",
-    });
-  });
 
   it("publishes session ownership before terminal-hook installation can fail", async () => {
     const fixture = createInput({ terminalHookError: new Error("terminal hook failed") });

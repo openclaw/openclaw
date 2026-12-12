@@ -3,7 +3,39 @@ import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
 import type { SandboxDockerSettings } from "../../config/types.sandbox.js";
 import type { SkillEligibilityContext, SkillUsagePath } from "../../skills/types.js";
 import type { SandboxBackendHandle, SandboxBackendId } from "./backend-handle.types.js";
-import type { SandboxFsBridge } from "./fs-bridge.types.js";
+import type { SandboxFsBridge, SandboxFsPreparation } from "./fs-bridge.types.js";
+
+export type LocalWorkspacePausePhase =
+  | "pause"
+  | "operation"
+  | "operation.gitState"
+  | "operation.pristine"
+  | "operation.snapshot"
+  | "operation.commit"
+  | "operation.callback"
+  | "operation.sourceAdmission"
+  | "operation.gitPolicy"
+  | "operation.snapshotSafety"
+  | "operation.snapshotIndex"
+  | "operation.snapshotStage"
+  | "operation.snapshotAdmission"
+  | "operation.snapshotVerification"
+  | "operation.snapshotCleanup"
+  | "recovery"
+  | "capture"
+  | "scan"
+  | "staging"
+  | "materialization"
+  | "preflight"
+  | "patch"
+  | "apply"
+  | "acceptance"
+  | "verification"
+  | "cleanup"
+  | "resume"
+  | "resumeInspect"
+  | "resumeAuthority"
+  | "unpause";
 
 type RequiredDockerConfigKeys =
   | "image"
@@ -78,6 +110,7 @@ export type SandboxScope = NonNullable<AgentSandboxConfig["scope"]>;
 export type SandboxConfig = {
   mode: "off" | "non-main" | "all";
   backend: SandboxBackendId;
+  dangerous_network_mode?: boolean;
   scope: SandboxScope;
   workspaceAccess: SandboxWorkspaceAccess;
   workspaceRoot: string;
@@ -97,6 +130,8 @@ export type SandboxBrowserContext = {
 };
 
 export type SandboxContext = {
+  /** Run-owned filesystem projection prepared before synchronous tool assembly. */
+  fsPreparation?: SandboxFsPreparation;
   /** Creators release retained authority after last use; supplied contexts remain caller-owned. */
   [Symbol.dispose]?: () => void;
   enabled: boolean;

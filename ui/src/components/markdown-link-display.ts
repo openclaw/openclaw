@@ -1,11 +1,11 @@
 import type { ControlUiLinkReaderPreview } from "../../../src/shared/control-ui-link-reader.js";
+import { resolveControlUiPaths } from "../app/browser.ts";
+import { releasedSessionQuery } from "../app/released-session-query.ts";
 import type { ChatLinkDisplay, ChatRowDisplay } from "../lib/chat/row-display-facts.ts";
-import { SESSION_TITLE_TARGET_SELECTOR } from "./session-progress-hovercard-target.ts";
-
-export type SessionTitleDisplay = {
-  title?: string;
-  onTitle: (title: string | undefined) => void;
-};
+import {
+  SESSION_TITLE_TARGET_SELECTOR,
+  sessionTitleRegistrar,
+} from "./session-progress-hovercard-target.ts";
 
 /** An absent title prepares the link while leaving its producer-owned label intact. */
 export function stampSessionTitleLabel(
@@ -52,14 +52,6 @@ export function stampSessionTitleLabel(
   return anchor;
 }
 
-// Producers can mount before the app's lazy hovercard bootstrap has loaded.
-const { promise: registrar, resolve: installSessionTitleRegistrar } =
-  Promise.withResolvers<
-    (target: HTMLElement, label: HTMLElement, display?: SessionTitleDisplay) => () => void
-  >();
-
-export { installSessionTitleRegistrar };
-
 export const MARKDOWN_LINK_DISPLAY_TARGET_SELECTOR = `${SESSION_TITLE_TARGET_SELECTOR}, a.markdown-github-item`;
 
 const linkReaderDisplays = new WeakMap<
@@ -67,21 +59,30 @@ const linkReaderDisplays = new WeakMap<
   { read: () => ChatLinkDisplay | undefined; write: (value: ChatLinkDisplay) => void }
 >();
 
-function linkDisplayKey(target: HTMLElement): string | undefined {
+function linkDisplayIdentity(target: HTMLElement): { key: string; replaces?: string } | undefined {
   if (target.dataset.sessionKey && !target.dataset.sessionHref) {
-    return `session:${target.dataset.sessionKey}`;
+    return { key: `session:${target.dataset.sessionKey}` };
   }
   const raw = target.dataset.sessionHref ?? target.getAttribute("href");
   const url = raw ? URL.parse(raw, globalThis.location.href) : null;
   const reader = target.classList.contains("markdown-github-item");
-  // Session titles are path-only. Reader queries may change the answer or carry credentials.
-  return url &&
-    !url.username &&
-    !url.password &&
-    !(reader && url.search) &&
-    /^https?:$/u.test(url.protocol)
-    ? `${reader ? "pr" : "session"}:${url.origin}${url.pathname}`
-    : undefined;
+  if (
+    !url ||
+    url.username ||
+    url.password ||
+    (reader && url.search) ||
+    !/^https?:$/u.test(url.protocol)
+  ) {
+    return undefined;
+  }
+  const key = `${reader ? "pr" : "session"}:${url.origin}${url.pathname}`;
+  // Only the session selector identifies a title. Never persist the rest of the query.
+  const session =
+    url.search &&
+    releasedSessionQuery(url, resolveControlUiPaths(location.pathname)[0])?.sessionKey;
+  return session
+    ? { key: `${key}?session=${encodeURIComponent(session)}`, replaces: key }
+    : { key };
 }
 
 export function registerSessionTitleTarget(
@@ -89,11 +90,13 @@ export function registerSessionTitleTarget(
   label: HTMLElement,
   display?: ChatRowDisplay,
 ): () => void {
-  const key = display && linkDisplayKey(target);
+  const { key, replaces } = (display && linkDisplayIdentity(target)) ?? {};
   const read = () => (key ? display?.read()?.facts?.links?.[key] : undefined);
   const write = (value: ChatLinkDisplay) => {
-    const previous = read();
+    const saved = display?.read()?.facts?.links;
+    const previous = key ? saved?.[key] : undefined;
     if (
+      !(replaces && saved?.[replaces]) &&
       previous?.title === value.title &&
       previous?.badge?.label === value.badge?.label &&
       previous?.badge?.tone === value.badge?.tone
@@ -102,9 +105,13 @@ export function registerSessionTitleTarget(
     }
     if (
       key &&
-      (!target.classList.contains("markdown-github-item") || linkDisplayKey(target) === key)
+      (!target.classList.contains("markdown-github-item") ||
+        linkDisplayIdentity(target)?.key === key)
     ) {
-      const links = { ...display?.read()?.facts?.links };
+      const links = { ...saved };
+      if (replaces) {
+        delete links[replaces];
+      }
       if (value.title || value.badge) {
         links[key] = value;
       } else {
@@ -124,7 +131,7 @@ export function registerSessionTitleTarget(
   const registeredTarget = title ? stampSessionTitleLabel(target, label, title) : target;
   let active = true;
   let release: (() => void) | undefined;
-  void registrar.then((register) => {
+  void sessionTitleRegistrar.then((register) => {
     if (active) {
       release = display
         ? register(registeredTarget, label, {

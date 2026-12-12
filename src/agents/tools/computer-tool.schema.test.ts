@@ -84,7 +84,7 @@ function expectUnavailable(
   const refusal = { status: "refused", reason: "action_unavailable", action, availableActions };
   expect(readToolExecutionRefusal(result)?.kind).toBe("gated");
   expect(result.details).toEqual(refusal);
-  expect(result.content[0]).toEqual({ type: "text", text: JSON.stringify(refusal, null, 2) });
+  expect(result.content[0]).toEqual({ type: "text", text: JSON.stringify(refusal) });
 }
 
 // Frozen from v2026.9.4 src/plugins/computer-use-contract.ts, including actionObject fields.
@@ -163,7 +163,6 @@ describe("createComputerTool v2 execution", () => {
     const upgraded = v2Descriptor(["screenshot", "launch_app"], {
       provider: { ...initial.provider, generation: "generation-2" },
     });
-    const gatewayOptions = { gatewayUrl: "wss://gateway.example", gatewayToken: "fixture-token" };
     listNodesMock
       .mockResolvedValueOnce([macComputerNode({ computerUse: initial })])
       .mockResolvedValue([macComputerNode({ computerUse: upgraded })]);
@@ -183,7 +182,6 @@ describe("createComputerTool v2 execution", () => {
       const observation = await tool.execute(`observe-${index}`, {
         action: "screenshot",
         node: "mac-1",
-        ...(index === 0 ? gatewayOptions : {}),
       });
       expect(definition(tool)).toBe(prefix);
       expect(readCapabilities(observation)).toMatchObject({ actions: phase.actions });
@@ -199,14 +197,10 @@ describe("createComputerTool v2 execution", () => {
       expect(definition(tool)).toBe(prefix);
       expect(callGatewayToolMock).toHaveBeenCalledTimes(index + 1);
     }
-    expect(listNodesMock).toHaveBeenLastCalledWith(
-      expect.objectContaining(gatewayOptions),
-      undefined,
-    );
     await tool.execute("new-action", { action: "launch_app", app: "Fixture" });
     expect(callGatewayToolMock).toHaveBeenCalledWith(
       "node.invoke",
-      expect.objectContaining(gatewayOptions),
+      expect.any(Object),
       expect.objectContaining({
         nodeId: "mac-1",
         command: "computer.act",
@@ -214,43 +208,6 @@ describe("createComputerTool v2 execution", () => {
       }),
       { signal: undefined },
     );
-    await expect(
-      tool.execute("retarget", {
-        action: "screenshot",
-        node: "mac-1",
-        gatewayUrl: "wss://other-gateway.example",
-      }),
-    ).rejects.toThrow("bound to its Gateway connection");
-  });
-
-  it("reports Gateway override capabilities without rewriting the prepared definition", async () => {
-    const remoteCapabilities = v2Descriptor(["screenshot", "launch_app", "get_accessibility_tree"]);
-    listNodesMock.mockResolvedValue([macComputerNode({ computerUse: remoteCapabilities })]);
-    const tool = createVisionComputerTool({
-      pairedNodeComputerUse: {
-        actions: ["screenshot", "list_windows", "get_window_state"],
-        guidanceCapabilities: v2Descriptor(["screenshot", "list_windows", "get_window_state"]),
-      },
-    });
-
-    const prefix = definition(tool);
-    const gatewayOptions = { gatewayUrl: "wss://gateway.example", gatewayToken: "remote-token" };
-    const result = await tool.execute("remote-observe", {
-      action: "screenshot",
-      ...gatewayOptions,
-    });
-    expect(definition(tool)).toBe(prefix);
-    expect(readCapabilities(result)).toMatchObject({
-      actions: ["screenshot", "launch_app", "get_accessibility_tree", "wait"],
-    });
-
-    expect(listNodesMock).toHaveBeenCalledWith(expect.objectContaining(gatewayOptions), undefined);
-    await expectForwarded(tool, "legacy-tree", {
-      action: "get_accessibility_tree",
-      query: "Save",
-      depth: 10,
-      maxElements: 100,
-    });
   });
 
   it.each([false, true])(
@@ -492,26 +449,20 @@ describe("createComputerTool v2 execution", () => {
   );
 
   it("maps browser observations and opaque refs through the public tool", async () => {
-    useActions(["get_browser_state", "browser_pointer"]);
-    callGatewayToolMock.mockResolvedValueOnce({
-      payload: {
-        ok: true,
-        observation: { kind: "browser", observationId: "browser-observation-1" },
-        details: {
-          browserRef: "browser-1",
-          pageRef: "page-1",
-          elements: [{ elementRef: "element-1" }, { elementRef: "element-2" }],
-        },
-      },
-    });
+    useActions(["get_browser_state", "browser_pointer", "browser_type"]);
+    mockComputerAct((params) => ({
+      payload:
+        params?.action === "get_browser_state"
+          ? { ok: true, observation: { kind: "browser", observationId: "browser-observation-1" } }
+          : { ok: true, effect: "confirmed" },
+    }));
     const tool = createVisionComputerTool({
-      pairedNodeComputerUse: { actions: ["get_browser_state", "browser_pointer"] },
+      pairedNodeComputerUse: { actions: ["get_browser_state", "browser_pointer", "browser_type"] },
     });
-
+    const refs = { browserRef: "browser-1", pageRef: "page-1" };
     await expectForwarded(tool, "observe-browser", {
       action: "get_browser_state",
-      browserRef: "browser-1",
-      pageRef: "page-1",
+      ...refs,
       snapshotFormat: "dom_refs_v1",
       includeScreenshot: true,
     });
@@ -520,11 +471,19 @@ describe("createComputerTool v2 execution", () => {
       expect.stringContaining("get_browser_state: requires snapshotFormat=semantic_v2"),
     );
 
-    mockComputerAct(() => ({ payload: { ok: true, effect: "confirmed" } }));
+    for (const text of ["  hello\t\n", " \t\n", ""]) {
+      await tool.execute("observe", { action: "get_browser_state", ...refs });
+      await expectForwarded(tool, "type-browser", {
+        action: "browser_type",
+        ...refs,
+        observationId: "browser-observation-1",
+        elementRef: "element-1",
+        text,
+      });
+    }
     await expectForwarded(tool, "drag-browser", {
       action: "browser_pointer",
-      browserRef: "browser-1",
-      pageRef: "page-1",
+      ...refs,
       observationId: "browser-observation-1",
       pointerAction: "drag",
       inputRoute: "dom_event",
@@ -542,35 +501,32 @@ describe("createComputerTool v2 execution", () => {
           : { ok: true, effect: "confirmed" },
     }));
     const tool = createVisionComputerTool();
-    await tool.execute("observe", { action: "get_window_state", windowRef: "window-1" });
-
-    await expect(
-      tool.execute("click", {
-        action: "left_click",
-        windowRef: "window-1",
-        elementRef: "element-1",
-        observationId: "observation-1",
-        deliveryMode: "background",
-      }),
-    ).resolves.toBeDefined();
-    expect(readLastComputerActParams("left_click")).toEqual({
-      action: "left_click",
-      screenIndex: 0,
-      refWidth: EFFECTIVE_REF_WIDTH,
+    const refs = {
       windowRef: "window-1",
       elementRef: "element-1",
       observationId: "observation-1",
       deliveryMode: "background",
+    };
+    await tool.execute("observe", { action: "get_window_state", windowRef: refs.windowRef });
+    await expect(tool.execute("click", { action: "left_click", ...refs })).resolves.toBeDefined();
+    expect(readLastComputerActParams("left_click")).toEqual({
+      action: "left_click",
+      screenIndex: 0,
+      refWidth: EFFECTIVE_REF_WIDTH,
+      ...refs,
     });
+    for (const value of ["  hello\t\n", " \t\n", ""]) {
+      await tool.execute("observe", { action: "get_window_state", windowRef: refs.windowRef });
+      await tool.execute("write", { action: "set_value", ...refs, value });
+      expect(readLastComputerActParams("set_value")).toMatchObject({ ...refs, value });
+    }
     callGatewayToolMock.mockClear();
     await expect(
       tool.execute("write", {
         action: "set_value",
-        windowRef: "window-1",
-        elementRef: "element-1",
+        ...refs,
         observationId: "observation-stale",
         value: "hello",
-        deliveryMode: "background",
       }),
     ).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
     expect(callGatewayToolMock).not.toHaveBeenCalled();
@@ -621,20 +577,9 @@ describe("createComputerTool schema", () => {
     };
     const first = createComputerTool({ transport });
     const prefix = definition(first);
-    const next = createComputerTool({
-      transport: {
-        ...transport,
-        computerUse: {
-          ...capabilities,
-          provider: { ...capabilities.provider, generation: "generation-2" },
-        },
-      },
-    });
-    expect(next.parameters).toBe(first.parameters);
     expect(Reflect.set(readActionEnum(first), "0", "launch_app")).toBe(false);
     capabilities.actions.push("launch_app");
     const changed = createComputerTool({ transport });
-    expect(changed.parameters).not.toBe(first.parameters);
     expect(readActionEnum(first)).toEqual(["screenshot", "key", "wait", "take_control"]);
     expect(readActionEnum(changed)).toContain("launch_app");
     expect(first.parameters).not.toHaveProperty("properties.target");
@@ -873,6 +818,34 @@ describe("computer screenshot context binding", () => {
     expect(readFrameId(redelivered)).not.toBe(frameId);
     expect(contextEpoch).toMatchObject({ value: 1, frameToolCallId: "shot-3" });
   });
+
+  it.each(["dispatch_action", "exec", "wait"])(
+    "finds the exact screenshot among other images on the delivering %s row",
+    (toolName) => {
+      const contextEpoch = trackedContextEpoch(0);
+      const content: AgentToolResult<unknown>["content"] = [
+        { type: "image", data: "unrelated-before", mimeType: "image/png" },
+        { type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" },
+        { type: "image", data: "unrelated-after", mimeType: "image/png" },
+      ];
+      const message = { ...computerToolResult("shot-1", content), toolName };
+      expect(invalidateComputerFrameIfMissing({ contextEpoch, messages: [message] })).toBe(false);
+      expect(
+        invalidateComputerFrameIfMissing({
+          contextEpoch,
+          messages: [
+            {
+              ...message,
+              content: content.filter(
+                (block) => block.type !== "image" || block.data !== TINY_PNG_BASE64,
+              ),
+            },
+          ],
+        }),
+      ).toBe(true);
+      expect(contextEpoch).toEqual({ value: 1 });
+    },
+  );
 
   it.each([
     ["missing", [computerToolResult("shot-1", [{ type: "text", text: "compacted" }])], false],

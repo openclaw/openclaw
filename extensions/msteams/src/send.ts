@@ -17,7 +17,7 @@ import {
   formatMSTeamsSendErrorHint,
   formatUnknownError,
 } from "./errors.js";
-import { prepareFileConsentActivityFs, requiresFileConsent } from "./file-consent-helpers.js";
+import { prepareFileConsentActivity, requiresFileConsent } from "./file-consent-helpers.js";
 import { formatMSTeamsMarkdown } from "./format.js";
 import { buildTeamsFileInfoCard } from "./graph-chat.js";
 import {
@@ -32,8 +32,7 @@ import {
 } from "./message-activity.js";
 import { buildConversationReference, sendMSTeamsMessages } from "./messenger.js";
 import { setPendingUploadActivityIdFs } from "./pending-uploads-fs.js";
-import { setPendingUploadActivityId } from "./pending-uploads.js";
-import { buildMSTeamsPollCard } from "./polls.js";
+import { buildMSTeamsPollCard, createMSTeamsPollStoreState } from "./polls.js";
 import {
   deleteMSTeamsActivityWithReference,
   sendMSTeamsActivityWithReference,
@@ -189,7 +188,12 @@ export async function sendMessageMSTeams(
   } = params;
   const tableMode = resolveMSTeamsMarkdownTableMode(cfg, accountId);
   const messageText = formatMSTeamsMarkdown(text ?? "", tableMode);
-  const ctx = await resolveMSTeamsSendContext({ cfg, accountId, to });
+  const ctx = await resolveMSTeamsSendContext({
+    cfg,
+    accountId,
+    to,
+    assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
+  });
   const { conversationId, conversationType, tokenProvider, sharePointSiteId } = ctx;
 
   if (mediaUrl) {
@@ -212,9 +216,8 @@ export async function sendMessageMSTeams(
         bufferSize: media.buffer.length,
       })
     ) {
-      // Persist consent bytes so the Gateway can receive the callback after this process exits.
       assertMSTeamsSendHandoff(params);
-      const { activity, uploadId } = await prepareFileConsentActivityFs({
+      const { activity, uploadId } = await prepareFileConsentActivity({
         media: { buffer: media.buffer, filename: fileName, contentType: media.contentType },
         conversationId,
         description: messageText || undefined,
@@ -228,9 +231,6 @@ export async function sendMessageMSTeams(
         onPlatformSendDispatch: params.onPlatformSendDispatch,
       });
 
-      // Store the activity ID so the accept handler can replace the consent
-      // card in-place. Mirror it into the FS store too because the invoke
-      // callback may be delivered to a different process than the CLI send.
       const result = createMSTeamsSendResult({
         messageId,
         conversationId,
@@ -238,7 +238,6 @@ export async function sendMessageMSTeams(
         pendingUploadId: uploadId,
       });
       return finishMSTeamsSend(result, async () => {
-        setPendingUploadActivityId(uploadId, messageId);
         try {
           await params.onDeliveryResult?.(result);
         } finally {
@@ -428,6 +427,7 @@ export async function sendPollMSTeams(params: SendMSTeamsPollParams) {
     cfg,
     accountId,
     to,
+    assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
   });
   const { conversationId } = ctx;
 
@@ -439,13 +439,45 @@ export async function sendPollMSTeams(params: SendMSTeamsPollParams) {
 
   const activity = buildMSTeamsAdaptiveCardActivity(pollCard.card);
 
-  const messageId = await sendProactiveActivity({
-    ctx,
-    activity,
-    errorPrefix: "msteams poll send",
-    assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
-    onPlatformSendDispatch: params.onPlatformSendDispatch,
-  });
+  // Teams can deliver the card action before the Connector returns the activity ID.
+  const pollStore = createMSTeamsPollStoreState({ accountId: ctx.accountId });
+  assertMSTeamsSendHandoff(params);
+  await pollStore.createPoll(
+    {
+      id: pollCard.pollId,
+      question,
+      options,
+      maxSelections: maxSelections ?? 1,
+      createdAt: new Date().toISOString(),
+      conversationId,
+    },
+    { pendingPublication: true },
+  );
+  let messageId: string;
+  try {
+    messageId = await sendProactiveActivityRaw({
+      ctx,
+      activity,
+      assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
+      onPlatformSendDispatch: params.onPlatformSendDispatch,
+    });
+  } catch (error) {
+    const { kind } = classifyMSTeamsSendError(error);
+    if (
+      error instanceof PlatformMessageNotDispatchedError ||
+      kind === "auth" ||
+      kind === "permanent" ||
+      kind === "replay-safe"
+    ) {
+      await pollStore.discardPoll(pollCard.pollId);
+    }
+    throw createMSTeamsSendError("msteams poll send", error);
+  }
+
+  await finishMSTeamsSend(
+    createMSTeamsSendResult({ conversationId, messageId, kind: "poll" }),
+    () => pollStore.setPollMessageId(pollCard.pollId, messageId),
+  );
 
   return {
     pollId: pollCard.pollId,
@@ -463,6 +495,7 @@ export async function sendAdaptiveCardMSTeams(
     cfg,
     accountId,
     to,
+    assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
   });
   const { conversationId } = ctx;
 

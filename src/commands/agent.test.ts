@@ -55,12 +55,11 @@ import { runBootOnce } from "../gateway/boot.js";
 import { emitAgentEvent, onAgentEvent, resetAgentEventsForTest } from "../infra/agent-events.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
-import type { PluginProviderRegistration } from "../plugins/registry.test-fixtures.js";
+import type { PluginProviderRegistration } from "../plugins/provider-plugin.types.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../sessions/agent-harness-session-key.js";
 import { interruptSessionControllerEffects } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { resolveEffectiveAgentSkillFilter } from "../skills/discovery/agent-filter.js";
 import {
   loadVisibleSkills,
   loadWorkspaceSkills,
@@ -159,6 +158,7 @@ vi.mock("../agents/thinking-runtime.js", () => {
         entry.id === model &&
         entry.reasoning !== undefined,
     ) ?? false;
+  const effectiveAgentRuntime = vi.fn((_params?: unknown) => "openclaw");
   return {
     hasResolvedThinkingCatalogEntry: (params: {
       catalog?: Catalog;
@@ -174,7 +174,11 @@ vi.mock("../agents/thinking-runtime.js", () => {
     normalizeThinkingCatalogProviders: <T extends { provider: string }>(catalog: T[]) =>
       catalog.map((entry) => ({ ...entry, provider: entry.provider.toLowerCase() })),
     resolveCandidateThinkingLevel: ({ level }: { level?: string }) => level,
-    resolveEffectiveAgentRuntime: vi.fn(() => "openclaw"),
+    resolveEffectiveAgentRuntime: effectiveAgentRuntime,
+    resolveCandidateAgentRuntime: (params: { agentRuntime?: string | null }) =>
+      params.agentRuntime && params.agentRuntime !== "auto" && params.agentRuntime !== "default"
+        ? params.agentRuntime
+        : effectiveAgentRuntime(params),
   };
 });
 
@@ -617,7 +621,6 @@ describe("agentCommand", () => {
       expect(result?.payloads).toEqual([
         { text, mediaUrl: null, ...(meta.error ? { isError: true } : {}) },
       ]);
-      expect(vi.mocked(runtime.log).mock.calls.at(-1)?.[0]).toBe(JSON.stringify(result, null, 2));
       if (outcome === "completed" && !meta.yielded) {
         expect(result?.meta.terminalReply).toEqual({ disposition: "visible", text });
       }
@@ -819,7 +822,6 @@ describe("agentCommand", () => {
     cfg,
   }) => {
     cfg.agents!.defaults!.skills = ["allowed-skill"];
-    vi.mocked(resolveEffectiveAgentSkillFilter).mockReturnValueOnce(["allowed-skill"]);
     mockUserInvocableSkills(home, ["hidden-skill"]);
 
     await expect(runIngress({ message: "$hidden_skill", agentId: "main" })).rejects.toThrow(
@@ -1079,7 +1081,7 @@ describe("agentCommand", () => {
       const cleanup = new AbortController();
       const reason =
         interruption === "terminal Stop"
-          ? createAgentRunDirectAbortError()
+          ? createAgentRunDirectAbortError("rpc")
           : interruption === "explicit restart"
             ? createAgentRunRestartAbortError()
             : undefined;
@@ -1131,7 +1133,7 @@ describe("agentCommand", () => {
           interruption === "explicit restart",
         );
       } finally {
-        cleanup.abort(createAgentRunDirectAbortError());
+        cleanup.abort(createAgentRunDirectAbortError("rpc"));
         await command;
       }
     },
@@ -1549,4 +1551,3 @@ describe("agentCommand", () => {
     expect(deliveryContextFromSession(deliveryCall?.sessionEntry)?.to).toBe("+1555");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,6 +1,7 @@
 import { BROWSER_IMAGE_MIME_TYPES } from "../../../../../src/shared/browser-image-mime-types.js";
 import { formatInlineCodeSpan } from "../../../../../src/shared/markdown-code.js";
-import { downloadArtifact, isHttpArtifactDownloadUrl } from "../../../api/artifact-download.ts";
+import { isHttpArtifactDownloadUrl } from "../../../api/artifact-download-url.ts";
+import { downloadArtifact } from "../../../api/artifact-download.ts";
 import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import {
   downloadSessionFile,
@@ -8,15 +9,19 @@ import {
 } from "../../../api/session-file-download.ts";
 import type { ArtifactDownloadResult, SessionWorkspaceGetResult } from "../../../api/types.ts";
 import { hasOperatorAdminAccess } from "../../../app/operator-access.ts";
+import { t } from "../../../i18n/index.ts";
+import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
 import { readBlobAsDataUrl } from "../../../lib/blob-data-url.ts";
 import { base64ToBytes } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
+import { formatDateTimeMs, formatUnit } from "../../../lib/format.ts";
 import { isGatewayMethodAdvertised } from "../../../lib/gateway-methods.ts";
 import { isTextAttachment } from "../../../lib/media-file-extension.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
 import { isSessionFileReadMetadata } from "../../../lib/protocol-validators.generated/session-input.js";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
+import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
 import { TEXT_ATTACHMENT_PREVIEW_MAX_BYTES } from "./chat-attachment-text-reader.ts";
 import { isManagedOutgoingMediaSource } from "./chat-message-attachment-availability.ts";
 import {
@@ -47,6 +52,7 @@ import type {
 } from "./chat-sidebar-content-types.ts";
 
 export { downloadSessionFile };
+export { checkFileLinkAvailability } from "./chat-file-link-availability.ts";
 
 type WorkspaceFileOptions = {
   requestPath: string;
@@ -83,21 +89,21 @@ export async function loadSessionWorkspaceFileContent(
       reference.result.source?.fileRoot !== document.workspaceSource?.fileRoot)
   ) {
     throw new Error(
-      "The document's workspace changed. Reopen the document before following its links.",
+      "The document’s workspace changed. Reopen the document before following its links.",
     );
   }
-  return (
-    reference && {
-      result: reference.result,
-      content: createSessionWorkspaceFileContent(
-        state,
-        workspace,
-        reference,
-        options,
-        refreshFiles,
-      ),
-    }
-  );
+  if (!reference) {
+    return null;
+  }
+  const { result } = reference;
+  const canonicalPath = result.file?.workspacePath || result.file?.path;
+  return {
+    canonicalKey: canonicalPath
+      ? sessionWorkspaceFileKey(result.sessionKey, result.root, canonicalPath)
+      : undefined,
+    label: result.file?.name,
+    content: createSessionWorkspaceFileContent(state, workspace, reference, options, refreshFiles),
+  };
 }
 
 function createSessionWorkspaceFileContent(
@@ -433,7 +439,8 @@ export async function loadSessionWorkspaceArtifactContent(
   const result = await read(previewSignal);
   return result?.artifact
     ? {
-        artifact: result.artifact,
+        canonicalKey: `artifact:${result.artifact.id}`,
+        label: result.artifact.title,
         content: await loadArtifactSidebarContent(result, readDownload, state.resourceBasePath),
       }
     : null;
@@ -530,7 +537,7 @@ function formatFileUpdatedAt(updatedAtMs: number | undefined): string | null {
     return null;
   }
   const updatedAt = new Date(updatedAtMs);
-  return Number.isNaN(updatedAt.getTime()) ? null : updatedAt.toISOString();
+  return Number.isNaN(updatedAt.getTime()) ? null : formatDateTimeMs(updatedAtMs);
 }
 
 function unsupportedFileSidebarContent(
@@ -538,15 +545,22 @@ function unsupportedFileSidebarContent(
   fallbackPath: string,
   download: (signal: AbortSignal) => Promise<SessionFileDownload | null>,
 ): Extract<SidebarContent, { kind: "markdown" }> {
+  registerFilePreviewEnglish();
   const filePath = file.workspacePath || file.path || fallbackPath;
   const updatedAt = formatFileUpdatedAt(file.updatedAtMs);
   const lines = [
-    "This file is not previewable inline.",
+    t("chat.detailPanel.filePreviewUnavailable"),
     "",
-    `- Path: ${formatMarkdownCodeSpan(filePath)}`,
-    file.mimeType ? `- Type: ${formatMarkdownCodeSpan(file.mimeType)}` : null,
-    typeof file.size === "number" ? `- Size: ${file.size.toLocaleString()} bytes` : null,
-    updatedAt ? `- Updated: ${updatedAt}` : null,
+    t("chat.detailPanel.filePreviewPath", { path: formatMarkdownCodeSpan(filePath) }),
+    file.mimeType
+      ? t("chat.detailPanel.filePreviewType", { type: formatMarkdownCodeSpan(file.mimeType) })
+      : null,
+    typeof file.size === "number"
+      ? t("chat.detailPanel.filePreviewSize", {
+          size: formatUnit({ value: file.size, unit: "byte", unitDisplay: "long" }),
+        })
+      : null,
+    updatedAt ? t("chat.detailPanel.filePreviewUpdated", { date: updatedAt }) : null,
   ].filter((line): line is string => line !== null);
   const content = lines.join("\n");
   return {

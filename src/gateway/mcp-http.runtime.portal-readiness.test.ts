@@ -4,7 +4,6 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
-import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import * as computerAvailability from "../agents/computer-use-node-capabilities.js";
 import "../agents/test-helpers/fast-bash-tools.js";
 import "../agents/test-helpers/fast-coding-tools.js";
@@ -14,9 +13,7 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginRuntimeGatewayContextResolver as withGatewayResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import * as mcp from "./mcp-http-request.test-support.js";
 import {
-  McpLoopbackToolCache as ToolCache,
   resolveMcpLoopbackPolicyTools as resolvePolicy,
   resolveMcpLoopbackScopedTools as resolveExact,
 } from "./mcp-http.runtime.js";
@@ -27,11 +24,9 @@ import { createSessionRowProjection } from "./session-row-projection.js";
 it.for([
   { mode: "exact", boundary: "availability" },
   { mode: "policy", boundary: "availability" },
-  { mode: "cached", boundary: "authority" },
   { mode: "exact", boundary: "final publication" },
   { mode: "policy", boundary: "final publication" },
-  { mode: "cached", boundary: "final publication" },
-  { mode: "cached", boundary: "readiness" },
+  { mode: "exact", boundary: "readiness" },
 ] as const)(
   "revalidates portal catalog facts after $mode $boundary",
   async ({ mode, boundary }, { signal }) => {
@@ -70,21 +65,6 @@ it.for([
         } as unknown as GatewayRequestContext,
         () => projection,
       );
-      const authorityAbort = new AbortController();
-      const admission =
-        boundary === "authority"
-          ? mcp.prepareAdmission("portal-controller", "portal-readiness", {
-              cfg,
-              agentId: identity.agentId,
-              operatorAuthority: createAdmittedRunOperatorAuthority({
-                profileId: "portal-controller",
-                scopes: ["operator.write"],
-                signal: authorityAbort.signal,
-                assertCurrent: () => {},
-              }),
-            })
-          : undefined;
-      const cache = new ToolCache();
       const releaseAvailability = createDeferred();
       let pending: Promise<unknown> | undefined;
       let restore: (() => void) | undefined;
@@ -95,12 +75,10 @@ it.for([
         await withGatewayResolver(
           () => context,
           async () => {
-            const params: Parameters<ToolCache["resolve"]>[0] = {
+            const params: Parameters<typeof resolveExact>[0] = {
               cfg,
-              grantToken: "synthetic-portal-grant",
               isGrantCurrent: () => true,
               signal,
-              admittedRunContext: await admission?.admit("gateway"),
               context: {
                 ...identity,
                 senderIsOwner: false,
@@ -108,12 +86,7 @@ it.for([
                 toolsAllow: publication ? ["portal"] : ["portal", "computer"],
               },
             };
-            const resolve =
-              mode === "cached"
-                ? cache.resolve.bind(cache)
-                : mode === "exact"
-                  ? resolveExact
-                  : resolvePolicy;
+            const resolve = mode === "exact" ? resolveExact : resolvePolicy;
             const primed = await resolve(params);
             expect(primed.tools.map((tool) => tool.name)).toEqual(readiness ? [] : ["portal"]);
             const retained = prepareSessionPortalToolTarget(identity);
@@ -145,9 +118,7 @@ it.for([
                     queries,
                     (read) => {
                       const catalog = consume(read);
-                      if (boundary === "authority") {
-                        authorityAbort.abort(new Error("Synthetic controller retirement"));
-                      } else if (!published) {
+                      if (!published) {
                         published = true;
                         update(!readiness);
                       }
@@ -160,12 +131,6 @@ it.for([
             }
             const resolving = resolve(params);
             pending = resolving;
-            if (boundary === "authority") {
-              await expect(resolving).rejects.toThrow(
-                "admitted run operator authority is no longer active",
-              );
-              return;
-            }
             if (boundary === "availability") {
               await withinTest(
                 awaitGateBeforeSettlement(
@@ -195,8 +160,6 @@ it.for([
         await pending?.catch(() => {});
         restore?.();
         signal.removeEventListener("abort", onAbort);
-        cache.clear();
-        admission?.close();
         projection.dispose();
       }
     });

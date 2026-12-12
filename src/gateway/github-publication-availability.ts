@@ -3,6 +3,7 @@ import type {
   GitHubPublicationPublisher,
   SessionGitHubReadinessResult,
 } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import { resolveGitHubHost } from "../agents/github-host-runtime.js";
 import {
   matchesPreparedGitHubPublicationIdentity,
   prepareGitHubPublicationIdentity,
@@ -25,7 +26,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createStaleWhileRevalidateCache } from "../infra/stale-while-revalidate-cache.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
-import { prepareGitHubPublicationSessionLifecycle } from "../state/github-publication-session-lifecycles.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { prepareOpenClawAgentDatabaseRegistrySnapshotRead } from "../state/openclaw-agent-db-registry-listing.js";
 import { registerOpenClawAgentDatabaseReadCandidateResource } from "../state/openclaw-agent-db-resources.js";
@@ -36,12 +36,11 @@ import {
 } from "../state/session-repository-workspaces.js";
 import { requestCurrentGitHubOAuthRefresh } from "./github-oauth-lifecycle.js";
 import {
-  GitHubPublicationWorkspaceChangedError,
-  GitHubPublicationSessionChangedError,
-  rejectGitHubPublicationSelection,
   type GitHubPublicationPreparation,
+  GitHubPublicationSessionChangedError,
+  GitHubPublicationWorkspaceChangedError,
+  rejectGitHubPublicationSelection,
 } from "./github-publication-failure.js";
-import { GitHubPublicationRecoveryPendingError } from "./github-publication-git-index.js";
 import type {
   PublicationSessionIdentity,
   PublicationSessionRead,
@@ -100,10 +99,13 @@ export function currentGitHubPublicationConfig() {
 export async function prepareCurrentGitHubPublicationIdentity(
   agentId: string,
   assertCurrent?: () => void,
+  beforeCredentialRead?: () => void,
 ): Promise<PreparedGitHubPublicationIdentity> {
   assertCurrent?.();
   await requestCurrentGitHubOAuthRefresh(agentId);
   assertCurrent?.();
+  // Observe rotation after our own refresh, before the credential-read awaits.
+  beforeCredentialRead?.();
   const snapshot = publicationConfigSnapshot();
   return await prepareGitHubPublicationIdentity({
     config: snapshot.config,
@@ -134,7 +136,9 @@ export function matchesCurrentGitHubPublicationIdentity(params: {
   identity: PreparedGitHubPublicationIdentity;
 }): boolean {
   return matchesPreparedGitHubPublicationIdentity({
-    config: currentGitHubPublicationConfig(),
+    // Selection is committed before secrets activation finishes publishing its snapshot.
+    // Its notification must not authorize a credential against the previous snapshot.
+    config: getRuntimeConfig(),
     ...params,
   });
 }
@@ -482,71 +486,6 @@ export function sameGitHubPublicationWorkspace(
         current.worktree.branch === first.worktree.branch;
 }
 
-async function localGitHubPublicationSessionIdentity(row: {
-  request_id: string;
-  identity_source: string;
-  session_id: string;
-  session_key: string;
-  agent_id: string;
-  worktree_id: string;
-  repository_fingerprint: string;
-  branch: string;
-}) {
-  const authority = await prepareGitHubPublicationSessionLifecycle({
-    publicationKind: row.identity_source === "personal" ? "personal" : "shared",
-    requestId: row.request_id,
-  }).catch((cause: unknown) => {
-    throw new GitHubPublicationRecoveryPendingError(
-      "GitHub publication lifecycle authority is unavailable; retry recovery.",
-      { cause },
-    );
-  });
-  const readLifecycle = () => {
-    try {
-      return authority.readCurrent();
-    } catch (cause) {
-      // Pending writes deny effects without proving that the accepted request failed.
-      throw new GitHubPublicationRecoveryPendingError(
-        "GitHub publication lifecycle authority is unavailable; retry recovery.",
-        { cause },
-      );
-    }
-  };
-  const lifecycle = readLifecycle();
-  if (!lifecycle) {
-    throw new GitHubPublicationSessionChangedError();
-  }
-  return {
-    sessionId: row.session_id,
-    sessionKey: row.session_key,
-    agentId: row.agent_id,
-    lifecycleRevision: lifecycle.lifecycle_revision,
-    assertLifecycleCurrent: readLifecycle,
-    expected: {
-      worktreeId: row.worktree_id,
-      repositoryFingerprint: row.repository_fingerprint,
-      branch: row.branch,
-    },
-  };
-}
-
-export async function readLocalGitHubPublicationWorktreeOwner(
-  row: Parameters<typeof localGitHubPublicationSessionIdentity>[0],
-) {
-  const identity = await localGitHubPublicationSessionIdentity(row);
-  const owner = await readGitHubPublicationWorktreeOwner({
-    ...identity,
-    allowExistingPullRequest: row.identity_source !== "personal",
-  });
-  return {
-    ...owner,
-    assertCurrent: () => {
-      identity.assertLifecycleCurrent();
-      return owner.assertCurrent();
-    },
-  };
-}
-
 /** Discovery validates the same registered repository identity as publication, without GitHub I/O. */
 export async function prepareGitHubPublicationRepositoryIdentity(params: {
   worktree: ManagedWorktreeRecord;
@@ -568,8 +507,8 @@ export async function prepareGitHubPublicationRepositoryIdentity(params: {
   return repositoryIdentity;
 }
 
-function isSupportedGitHubOrigin(originUrl: string): boolean {
-  const remote = parseGitHubRemoteUrl(originUrl);
+function isSupportedGitHubOrigin(originUrl: string, host: string): boolean {
+  const remote = parseGitHubRemoteUrl(originUrl, host);
   return Boolean(
     remote && /^[A-Za-z0-9_.-]+$/u.test(remote.owner) && /^[A-Za-z0-9_.-]+$/u.test(remote.repo),
   );
@@ -591,6 +530,7 @@ export async function qualifyGitHubPublicationSource(
   readSession: () => PublicationSessionRead,
   options: { readMode?: "existing-only" } = {},
 ): Promise<PublicationSourceQualification> {
+  const githubHost = resolveGitHubHost();
   const checkSession = () => {
     assertCurrent();
     return requirePublicationSessionOwner(session, readSession(), true);
@@ -626,7 +566,7 @@ export async function qualifyGitHubPublicationSource(
       return {
         ok: true,
         custody: { kind: "qualified", source: "repository" },
-        target: isSupportedGitHubOrigin(owner.workspace.url)
+        target: isSupportedGitHubOrigin(owner.workspace.url, githubHost)
           ? { kind: "supported", basis: "repository-url", freshness: "observed" }
           : { kind: "unsupported" },
         assertCurrent: () => {
@@ -680,7 +620,12 @@ export async function qualifyGitHubPublicationSource(
       };
     }
     const { repoRoot, repoFingerprint } = owner.worktree;
-    const key = JSON.stringify([context.admission.identity.key, repoRoot, repoFingerprint]);
+    const key = JSON.stringify([
+      context.admission.identity.key,
+      githubHost,
+      repoRoot,
+      repoFingerprint,
+    ]);
     let observed = false;
     const target = await repositoryTargets.read(
       key,
@@ -690,7 +635,7 @@ export async function qualifyGitHubPublicationSource(
           assertCurrent: () => context.admission.assertCurrent(),
         });
         observed = true;
-        return isSupportedGitHubOrigin(repository.originUrl);
+        return isSupportedGitHubOrigin(repository.originUrl, githubHost);
       },
       { allowStale: false },
     );

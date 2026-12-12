@@ -43,8 +43,11 @@ suite.define(() => {
       // Involving me excludes off-window child links. Keep an owned roster
       // larger than a boot page so its children still require a separate read.
       const ownedRoots = fixture.sidebarListInput.rows.slice(0, fixture.counts.firstPage + 1);
-      const children = fixture.sidebarListInput.rows.filter((row) => childKeys.includes(row.key));
-      for (const row of [...ownedRoots, ...children]) {
+      // The warm-reload comparison needs the pinned rows and their PR badges in this filter.
+      const pinsAndChildren = fixture.sidebarListInput.rows.filter(
+        (row) => row.pinned || childKeys.includes(row.key),
+      );
+      for (const row of [...ownedRoots, ...pinsAndChildren]) {
         row.owner = owner;
       }
       const lists = createTeamScaleSidebarListOwner(fixture.sidebarListInput);
@@ -109,7 +112,7 @@ suite.define(() => {
           const sidebar = page.locator("aside.sidebar");
           const viewport = sidebar.locator(".sidebar-shell__body");
           const geometry = () =>
-            sidebar.evaluate((element) => {
+            sidebar.evaluate((element, titleKey) => {
               const scroller = element.querySelector<HTMLElement>(".sidebar-shell__body")!;
               return {
                 scrollTop: scroller.scrollTop,
@@ -121,10 +124,22 @@ suite.define(() => {
                     key: row.getAttribute("data-session-key"),
                     top: row.getBoundingClientRect().top,
                     height: row.getBoundingClientRect().height,
+                    aside: row
+                      .querySelector(".session-row-aside")!
+                      .getBoundingClientRect()
+                      .toJSON(),
+                    // This pin has stable display facts; the selected row gains live viewers.
+                    title:
+                      row.getAttribute("data-session-key") === titleKey
+                        ? row
+                            .querySelector(".sidebar-recent-session__title-row")!
+                            .getBoundingClientRect()
+                            .toJSON()
+                        : undefined,
                   }),
                 ),
               };
-            });
+            }, fixture.pinnedKeys[1]!);
           const capture = async (stage: string) => {
             const frame = await takeControlUiScreenshotFrame(page, sidebar, [sidebar], {
               animations: "disabled",
@@ -177,6 +192,8 @@ suite.define(() => {
           // row to prove the scroll event has published the new visible window.
           await sidebar.locator(`[data-session-key="${fixture.pinnedKeys[1]}"]`).waitFor();
           await sidebar.locator(".session-row-badge--pull-request").nth(6).waitFor();
+          await page.mouse.move(1000, 700);
+          await page.locator("#sidebar-session-owner-title").focus();
           const beforeReload = await geometry();
           const indicators = () =>
             sidebar.locator(".sidebar-recent-session").evaluateAll((rows) =>
@@ -328,7 +345,6 @@ suite.define(() => {
               await releaseChildren();
               await page.clock.resume();
               await saved().waitFor();
-              await revealSidebarTarget(viewport, toggle);
               const now = fixture.sidebarListInput.now + 1000;
               const renamed = {
                 ...fixture.sidebarListInput.rows[1]!,

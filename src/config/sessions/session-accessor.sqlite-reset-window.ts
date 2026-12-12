@@ -25,12 +25,14 @@ import {
   getActiveTranscriptKysely,
   selectActiveTranscriptEventRows,
   selectActiveTranscriptIdentityRows,
+  selectActiveTranscriptMetadataRows,
   getMessageRangeReaders,
   selectMessageRows,
   selectMessagePayload,
   selectMessageMetadata,
   type MessageRangeSelection,
   parseActiveTranscriptMessageRow,
+  selectBoundedMessagePayload,
   type CurrentTranscriptProjection,
   type SessionTranscriptMessageEvent,
 } from "./session-accessor.sqlite-projection-read.js";
@@ -67,7 +69,13 @@ type ResetMessageWindowCacheEntry = {
   generation: string | undefined;
   indexedSeq: number;
 } & (
-  | { window: ResetMessageWindow | null }
+  | {
+      window: ResetMessageWindow | null;
+      stats?: {
+        version: CurrentTranscriptProjection["version"];
+        value: Readonly<SessionTranscriptContextStats>;
+      };
+    }
   | { controls: readonly UnindexedTranscriptNavigation[] }
 );
 
@@ -260,7 +268,7 @@ export function readLatestActiveResetBoundary(
   return readLatestActiveBoundaryMetadataByType(projection, "reset", beforeRawSeq);
 }
 
-function readLatestActiveBoundaryMetadata(
+export function readLatestActiveBoundaryMetadata(
   projection: CurrentTranscriptProjection,
   scope: BoundaryWindowScope,
   beforeRawSeq?: number,
@@ -515,29 +523,41 @@ export function readVisibleMessageRange(
   projection: CurrentTranscriptProjection,
   start: number,
   endExclusive: number,
+  standInAboveBytes?: number,
 ): SessionTranscriptMessageEvent[] {
-  return Array.from(iterateVisibleMessageRange(projection, start, endExclusive));
+  return Array.from(iterateVisibleMessageRange(projection, start, endExclusive, standInAboveBytes));
 }
 
 export function* iterateVisibleMessageRange(
   projection: CurrentTranscriptProjection,
   start: number,
   endExclusive: number,
+  /** History pages pass their stand-in bound; context reads decode every payload whole. */
+  standInAboveBytes?: number,
 ): IterableIterator<SessionTranscriptMessageEvent> {
   for (const range of selectVisibleMessageRanges(projection, start, endExclusive)) {
     const rows =
-      "positions" in range
+      standInAboveBytes !== undefined
         ? iterateSqliteQuerySync(
             projection.database.db,
-            selectMessagePayload(
+            selectBoundedMessagePayload(
+              projection.database,
               selectMessageRows(projection.database, projection.resolved.sessionId, range),
+              standInAboveBytes,
             ),
           )
-        : getMessageRangeReaders(projection.database).messages({
-            sessionId: projection.resolved.sessionId,
-            start: range.start,
-            endExclusive: range.endExclusive,
-          });
+        : "positions" in range
+          ? iterateSqliteQuerySync(
+              projection.database.db,
+              selectMessagePayload(
+                selectMessageRows(projection.database, projection.resolved.sessionId, range),
+              ),
+            )
+          : getMessageRangeReaders(projection.database).messages({
+              sessionId: projection.resolved.sessionId,
+              start: range.start,
+              endExclusive: range.endExclusive,
+            });
     for (const row of rows) {
       yield parseActiveTranscriptMessageRow(row, projection);
     }
@@ -636,7 +656,6 @@ export function* iterateVisibleMessageMetadata(
 /** Reads logical transcript bytes, reusing cached retained-tail facts after resets. */
 export function readVisibleTranscriptStats(
   projection: CurrentTranscriptProjection,
-  freshBoundary = false,
 ): SessionTranscriptContextStats {
   if (projection.contextStats) {
     return projection.contextStats;
@@ -645,25 +664,67 @@ export function readVisibleTranscriptStats(
     const { eventCount, sizeBytes } = projection.contextMetadata;
     return { eventCount, sizeBytes, boundaryActivePosition: -1 };
   }
-  const window = freshBoundary
-    ? findLatestResetMessageWindow(projection, "context")
-    : resolveTranscriptBoundaryWindow(projection, "context");
-  const base = selectActiveTranscriptEventRows(projection.database)
-    .select((eb) => [
-      eb.fn.countAll<number>().as("event_count"),
-      /* kysely-allow-raw: JSONL size includes one terminating newline per event. */
-      sql<number>`CAST(COALESCE(SUM(${transcriptEventReadBytesSql("event")} ), 0)
-        + COUNT(*) AS BIGINT)`.as("size_bytes"),
-    ])
+  const key = `${projection.database.path}\0${projection.resolved.sessionId}\0context`;
+  const cacheable = !hasUncommittedSqliteWrites(projection.database.db);
+  const cached = cacheable ? resetMessageWindowCache.get(key) : undefined;
+  const stats = cached && "window" in cached ? cached.stats : undefined;
+  if (
+    cached?.database === projection.database.db &&
+    stats &&
+    stats.version.generation === projection.version.generation &&
+    stats.version.rawSeq === projection.version.rawSeq &&
+    stats.version.updatedAt === projection.version.updatedAt
+  ) {
+    return stats.value;
+  }
+  // Metadata-only rewrites retain generation and positions but can change retained-prefix bytes.
+  const window = findLatestResetMessageWindow(projection, "context");
+  const metadata = selectActiveTranscriptMetadataRows(projection.database)
     .where("active.session_id", "=", projection.resolved.sessionId)
-    .where("active.context_eligible", "=", 1);
+    .where("active.context_eligible", "=", 1)
+    // Same charge as transcriptEventChargesContextBytes: custom state entries are not charged.
+    .where((eb) =>
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom("transcript_events as event")
+            .select("event.seq")
+            .whereRef("event.session_id", "=", "active.session_id")
+            .whereRef("event.seq", "=", "active.event_seq")
+            .where(
+              transcriptPredicateSql(projection.database.db, "navigation_type", "event"),
+              "=",
+              "custom",
+            ),
+        ),
+      ),
+    )
+    .$if(window !== null, (query) =>
+      query.where("active.active_position", ">", window!.boundaryActivePosition),
+    );
   const row = executeSqliteQueryTakeFirstSync(
     projection.database.db,
-    window ? base.where("active.active_position", ">", window.boundaryActivePosition) : base,
+    getActiveTranscriptKysely(projection.database)
+      .selectFrom(metadata.as("metadata"))
+      .select((eb) => [
+        eb.fn.countAll<number>().as("event_count"),
+        /* kysely-allow-raw: exact serialized facts already include each JSONL separator. */
+        sql<number>`CAST(COALESCE(SUM(metadata.serialized_bytes), 0) AS BIGINT)`.as("size_bytes"),
+      ]),
   );
-  return {
+  const result = Object.freeze({
     eventCount: (row?.event_count ?? 0) + (window?.contextPrefixEventCount ?? 0),
     sizeBytes: (row?.size_bytes ?? 0) + (window?.contextPrefixSizeBytes ?? 0),
     boundaryActivePosition: window?.boundaryActivePosition ?? -1,
-  };
+  });
+  if (cacheable) {
+    cacheResetMessageWindow(key, {
+      database: projection.database.db,
+      generation: projection.generation,
+      indexedSeq: projection.state.indexedSeq,
+      window,
+      stats: { version: { ...projection.version }, value: result },
+    });
+  }
+  return result;
 }

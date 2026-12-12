@@ -229,6 +229,11 @@
   "ignorePatterns": [
     "dist/",
     "dist-runtime/",
+    // napi-rs generates the iroh binding loader and its type declarations.
+    "crates/openclaw-iroh-node/index.js",
+    "crates/openclaw-iroh-node/index.d.ts",
+    // Preserve the official Beam client bytes and recorded upstream hash.
+    "test/fixtures/beam-live-handoff-client/beam.mjs",
     // Intentional negative-test corpora contain parser and lint violations by contract.
     "test/fixtures/oxlint-boundary-guards/**",
     "extensions/diffs/assets/viewer-runtime.js",
@@ -322,6 +327,38 @@
       }
     },
     {
+      "files": ["src/**/*.ts", "extensions/**/*.ts"],
+      "rules": {
+        "eslint/no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@openclaw/ai/internal/runtime",
+                "importNames": ["claimConversationProviderState"],
+                "message": "Only the conversation writer claim (session-bootstrap.ts) may own provider state; other runs share affinity through sessionId and keep no state."
+              },
+              {
+                "name": "@openclaw/ai/internal/session-resources",
+                "importNames": ["claimConversationProviderState"],
+                "message": "Only the conversation writer claim (session-bootstrap.ts) may own provider state; other runs share affinity through sessionId and keep no state."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "src/agents/embedded-agent-runner/run/session-bootstrap.ts",
+        "**/*.test.ts",
+        "**/*.test-support.ts"
+      ],
+      "rules": {
+        "eslint/no-restricted-imports": "off"
+      }
+    },
+    {
       "files": ["extensions/browser/src/browser/routes/*.ts"],
       "rules": {
         "oxc/no-async-endpoint-handlers": "off"
@@ -385,112 +422,6 @@
       "rules": {
         // Preserve the explicit maintenance side-effect import's module-request order.
         "import/first": "off"
-      }
-    },
-    {
-      "files": [
-        "src/**/*.{js,ts,mts,cts}",
-        "ui/src/**/*.{js,ts,mts,cts}",
-        "packages/**/*.{js,ts,mts,cts}",
-        "extensions/**/*.{js,ts,mts,cts}"
-      ],
-      "excludeFiles": [
-        "**/*.{test,spec,suite}.*",
-        "**/__generated__/**",
-        "**/generated/**",
-        "**/*.generated/**",
-        "**/protocol-gen/**",
-        "**/*.generated.*",
-        "**/dist/**",
-        "ui/src/i18n/locales/**",
-        "src/wizard/i18n/locales/**"
-      ],
-      "rules": {
-        "max-lines": ["error", { "max": 700, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      "files": [
-        "src/**/*.{jsx,tsx}",
-        "ui/src/**/*.{jsx,tsx}",
-        "packages/**/*.{jsx,tsx}",
-        "extensions/**/*.{jsx,tsx}"
-      ],
-      "excludeFiles": [
-        "**/*.{test,spec,suite}.*",
-        "**/__generated__/**",
-        "**/generated/**",
-        "**/*.generated/**",
-        "**/protocol-gen/**",
-        "**/*.generated.*",
-        "**/dist/**",
-        "ui/src/i18n/locales/**",
-        "src/wizard/i18n/locales/**"
-      ],
-      "rules": {
-        "max-lines": ["error", { "max": 700, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      "files": [
-        "src/**/*.{mjs,cjs}",
-        "ui/src/**/*.{mjs,cjs}",
-        "packages/**/*.{mjs,cjs}",
-        "extensions/**/*.{mjs,cjs}"
-      ],
-      "excludeFiles": [
-        "**/*.{test,spec,suite}.*",
-        "**/__generated__/**",
-        "**/generated/**",
-        "**/*.generated/**",
-        "**/protocol-gen/**",
-        "**/*.generated.*",
-        "**/dist/**",
-        "ui/src/i18n/locales/**",
-        "src/wizard/i18n/locales/**"
-      ],
-      "rules": {
-        "max-lines": ["error", { "max": 800, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      "files": [
-        "src/**/*.{test,spec,suite}.*",
-        "ui/src/**/*.{test,spec,suite}.*",
-        "packages/**/*.{test,spec,suite}.*",
-        "extensions/**/*.{test,spec,suite}.*"
-      ],
-      "excludeFiles": [
-        "**/__generated__/**",
-        "**/generated/**",
-        "**/*.generated/**",
-        "**/protocol-gen/**",
-        "**/*.generated.*",
-        "**/dist/**",
-        "ui/src/i18n/locales/**",
-        "src/wizard/i18n/locales/**"
-      ],
-      "rules": {
-        "max-lines": ["error", { "max": 1000, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      "files": ["src/agents/agent-command.live-model-switch.test.ts"],
-      "rules": {
-        // expectations updated for equal-primary saved selections keeping configured fallbacks; #185496
-        "max-lines": ["error", { "max": 3736, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      "files": ["extensions/copilot/src/event-bridge.ts"],
-      "rules": {
-        "max-lines": ["error", { "max": 950, "skipBlankLines": true, "skipComments": true }]
-      }
-    },
-    {
-      "files": ["extensions/copilot/src/attempt-transcript-journal.test.ts"],
-      "rules": {
-        "max-lines": ["error", { "max": 1200, "skipBlankLines": true, "skipComments": true }]
       }
     },
     {

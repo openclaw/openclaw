@@ -124,13 +124,13 @@ describe("GPT-Live socket worker managed proxy", () => {
       const authority = `${admit ? "gpt-live.openai.test" : "127.0.0.1"}:${target.port}`;
       const errors: Error[] = [];
       const { promise: firstAudio, resolve: echoed } = Promise.withResolvers<Buffer>();
-      const format = new Proxy(REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ, {});
+      const audioFormat = REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ;
       let socket: OpenAIQuicksilverWorkerSocket | undefined;
       try {
         socket = OpenAIQuicksilverWorkerSocket.create(
           `ws://${authority}`,
           { maxPayload: admit ? 1024 * 1024 : 1024 },
-          { model: "gpt-live-1", paced: true, audioFormat: format },
+          { model: "gpt-live-1", paced: true, audioFormat },
           { onAudio: echoed },
         );
         socket.on("error", (error) => errors.push(error));
@@ -168,7 +168,7 @@ function stubManagedProxyEnv(proxyUrl: string, loopbackMode: "gateway-only" | "p
   for (const key of ["no_proxy", "NO_PROXY"]) {
     vi.stubEnv(
       key,
-      loopbackMode === "gateway-only" ? "127.0.0.1,localhost,localhost.,::1,[::1],127.0.0.0/8" : "",
+      loopbackMode === "gateway-only" ? "127.0.0.1,localhost,localhost.,::1,127.0.0.0/8" : "",
     );
   }
 }

@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { flush } from "solid-js";
 import { onTestFinished, vi } from "vitest";
 import type {
@@ -10,6 +11,7 @@ import { registerListener } from "../../../src/shared/listeners.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { AgentsListResult, GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { RouteId } from "../app-route-paths.ts";
+import { createApplicationRouter } from "../app-routes.ts";
 import { createApplicationNavigationPreferences } from "../app/bootstrap-navigation-preferences.ts";
 import { createChatSubmissions } from "../app/chat-submissions.ts";
 import { createApplicationConfigCapability } from "../app/config.ts";
@@ -22,6 +24,7 @@ import type { ExecApprovalRequest } from "../app/exec-approval.ts";
 import type { ApplicationOverlays } from "../app/overlays-types.ts";
 import type { AppSidebarElement, AppSidebarOwner } from "../components/app-sidebar.tsx";
 import type { AgentIdentityCapability } from "../lib/agents/identity.ts";
+import { createAgentCapability } from "../lib/agents/index.ts";
 import { createInitialConfigState } from "../lib/config/config-state-model.ts";
 import { isSessionRunStateActive } from "../lib/session-run-state.ts";
 import {
@@ -41,6 +44,7 @@ import {
   createApplicationContextProvider,
   hiddenScopeUpgradeCapability,
 } from "./application-context.ts";
+import { sessionListResult } from "./chat-model.ts";
 import { sidebarGatewayHello } from "./gateway-methods.ts";
 import { waitForSolid } from "./solid-settle.ts";
 
@@ -138,26 +142,16 @@ export function createGatewayHarness(client: GatewayBrowserClient) {
   };
 }
 
-export function createSessionState(agentId: string, keys: string[]): SessionState {
-  const result = {
-    ts: 1,
-    path: "",
-    count: keys.length,
-    defaults: {
-      modelProvider: null,
-      model: null,
-      contextTokens: null,
-    },
-    sessions: keys.map((key, index) => ({
-      key,
-      sessionId: `session:${key}`,
-      kind: "direct" as const,
-      updatedAt: index + 1,
-    })),
-  } satisfies SessionsListResult;
+export function createSessionState(agentId: string, keys: string[]) {
+  const rows = keys.map((key, index) => ({
+    key,
+    sessionId: `session:${key}`,
+    kind: "direct" as const,
+    updatedAt: index + 1,
+  }));
   return {
     ...emptySessionState(),
-    result,
+    result: sessionListResult(1, rows),
     agentId,
   };
 }
@@ -182,7 +176,7 @@ function usesPrimarySessionList(scope: SessionListOptions = {}) {
 }
 
 export function createSessionsHarness(agentId: string, keys: string[]) {
-  let state = createSessionState(agentId, keys);
+  let state: SessionState = createSessionState(agentId, keys);
   let revision = 0;
   let canonicalListRevision = 1;
   const listeners = new Set<(next: SessionState) => void>();
@@ -199,6 +193,7 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     notify,
     archiveProvenance,
   );
+  const groupsCreate = vi.fn<SessionCapability["groupsCreate"]>(async () => "completed");
   const groupsPut = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
   const groupsRename = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
   const groupsDelete = vi.fn(() => Promise.resolve<SessionGroupMutationResult>("completed"));
@@ -236,8 +231,9 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       })),
     }),
   );
-  const subscribeMessages = vi.fn((key: string, options?: { agentId?: string | null }) =>
-    Promise.resolve({ key, agentId: options?.agentId ?? null }),
+  const subscribeMessages = vi.fn(
+    (key: string, options?: Parameters<SessionCapability["subscribeMessages"]>[1]) =>
+      Promise.resolve({ key, agentId: options?.agentId ?? null }),
   );
   const unsubscribeMessages = vi.fn(
     (_subscription: Parameters<SessionCapability["unsubscribeMessages"]>[0]) => Promise.resolve(),
@@ -312,6 +308,7 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     groupsLoad: () => Promise.resolve(),
     groupsStatus: () => "ready",
     groupsInvalidate: () => undefined,
+    groupsCreate,
     groupsPut,
     groupsRename,
     groupsDelete,
@@ -348,6 +345,13 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
         return refresh(options);
       }
       return scopedSessions!.refreshList(options);
+    },
+    wakeList(scope: Parameters<SessionCapability["wakeList"]>[0]) {
+      if (usesPrimarySessionList(scope)) {
+        void refresh({ ...scope, force: true });
+      } else {
+        scopedSessions!.wakeList(scope);
+      }
     },
     reconcile,
     captureReconcile: () => reconcile,
@@ -433,12 +437,23 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     );
     scopedSessions.subscribe(notify);
   });
+  const fixtureResult = () => expectDefined(state.result, "session list fixture");
   const publish = (statePatch: Partial<SessionState>) => {
     state = { ...state, ...statePatch };
     notify();
   };
   return {
+    get result() {
+      return fixtureResult();
+    },
+    row(key: string) {
+      return expectDefined(
+        fixtureResult().sessions.find((row) => row.key === key),
+        key,
+      );
+    },
     sessions,
+    groupsCreate,
     groupsPut,
     groupsRename,
     groupsDelete,
@@ -489,26 +504,24 @@ export function createContext(
   },
 ): ApplicationContext {
   const selectedAgentId = sessions.state.agentId ?? "main";
-  const agents = {
-    state: {
-      client: gateway.snapshot.client,
-      connected: gateway.snapshot.phase === "connected",
-      agentsLoading: false,
-      agentsError: null,
-      agentsList,
-    },
-    ensureList: async (): Promise<AgentsListResult | null> => agents.state.agentsList,
-    subscribe: () => () => undefined,
-  };
+  const agents = createAgentCapability({ snapshot: gateway.snapshot, subscribe: () => () => {} });
+  agents.state.agentsList = agentsList;
+  agents.ensureList = async () => agents.state.agentsList;
+  onTestFinished(() => agents.dispose());
   const lifecycle = createSidebarContextLifecycle(gateway, agents, selectedAgentId);
   sidebarSessionGatewayBindings.get(sessions)?.(gateway, lifecycle.agentSelection);
+  const router = createApplicationRouter();
+  onTestFinished(() => router.stop());
   return {
+    basePath: "",
+    resourceBasePath: "",
     config: createApplicationConfigCapability({ resourceBasePath: "" }),
     gateway,
     ...lifecycle,
     chatSubmissions: createChatSubmissions(),
     navigation: createApplicationNavigationPreferences(lifecycle.theme),
     navigate: vi.fn(),
+    router,
     sessions,
     plugins: {
       registrations: () => [],

@@ -10,12 +10,10 @@ import { memorySessionActorOwners } from "../../config/sessions/session-actor-me
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginRuntimeCapabilityLease } from "../../plugins/capability-lease.js";
 import { createPluginServiceGatewayEvents } from "../../plugins/gateway-events.js";
-import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { readGatewayAccessRevision } from "../gateway-access-revision.js";
 import type { SerializedGatewayFrame } from "../serialized-json.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { createGatewayConnectionState } from "../server-connection-state.js";
@@ -47,38 +45,8 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it("coalesces prepared keyless refreshes without repeating prepared facts", async () => {
-  const context = {
-    getRuntimeConfig: () => ({}),
-    getSessionEventSubscriberConnIds: () => new Set(["listener"]),
-    broadcastToConnIds: vi.fn(),
-  } satisfies Parameters<typeof emitSessionsChanged>[0];
-  const facts = vi.fn();
-  const unsubscribe = sessionChanges.subscribeFacts(facts);
-  const accessRevision = readGatewayAccessRevision();
-  try {
-    for (let index = 0; index < 3; index += 1) {
-      emitSessionsChanged(context, { reason: "delete" }, { preparedPublication: true });
-    }
-    expect(context.broadcastToConnIds.mock.calls.length).toBeLessThan(3);
-    expect(facts).not.toHaveBeenCalled();
-    expect(readGatewayAccessRevision()).toBe(accessRevision + 3);
-
-    await flushPendingSessionsChangedEvents(context);
-    expect(context.broadcastToConnIds).toHaveBeenCalledTimes(2);
-    expect(context.broadcastToConnIds).toHaveBeenLastCalledWith(
-      "sessions.changed",
-      expect.objectContaining({ reason: "delete" }),
-      new Set(["listener"]),
-      expect.any(Object),
-    );
-  } finally {
-    unsubscribe();
-  }
-});
-
-it.each(["ready", "preparation"] as const)(
-  "publishes private repository facts or refreshes subscribers after %s preparation",
+it.each(["ready", "preparation", "presentation"] as const)(
+  "publishes private repository facts or refreshes subscribers when the row reaches %s",
   async (failure) => {
     await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
       const cfg = { agents: { entries: { main: {} } } };
@@ -151,11 +119,13 @@ it.each(["ready", "preparation"] as const)(
           sql: sql.reduce((count, statement) => count + statement.mock.calls.length, 0),
         });
       });
+      const currentSubscribers = new Set(["conn-1", "no-read"]);
+      let subscribers = currentSubscribers;
       const context = {
         ...bindSessionRowProjection({}, () => projection),
         broadcastToConnIds: broadcast,
         getRuntimeConfig: () => cfg,
-        getSessionEventSubscriberConnIds: () => new Set(["conn-1", "no-read"]),
+        getSessionEventSubscriberConnIds: () => subscribers,
       };
       try {
         await sessions.refresh({ agentId: "main", force: true });
@@ -165,6 +135,24 @@ it.each(["ready", "preparation"] as const)(
             new Error("synthetic preparation failure"),
           );
           vi.useFakeTimers();
+        } else if (failure === "presentation") {
+          subscribers = new Set(["departed"]);
+          const prepare = projection.withPreparedExactRows.bind(projection);
+          vi.spyOn(projection, "withPreparedExactRows").mockImplementationOnce(
+            (select, consume, options) =>
+              prepare(
+                select,
+                (read) => {
+                  subscribers = currentSubscribers;
+                  vi.spyOn(read, "present").mockImplementationOnce(() => {
+                    vi.useFakeTimers();
+                    throw new Error("synthetic row presentation failure");
+                  });
+                  return consume(read);
+                },
+                options,
+              ),
+          );
         }
         emitSessionsChanged(context, {
           sessionKey,

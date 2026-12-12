@@ -20,6 +20,7 @@ import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { withoutSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
@@ -29,6 +30,7 @@ import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generati
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
 import type { prepareWorkerTurnMedia } from "./worker-turn-media.js";
+import type { prepareWorkerTurnPrompt } from "./worker-turn-prompt.js";
 import { resolveWorkerTurnTranscriptTarget } from "./worker-turn-transcript-target.js";
 
 export async function persistWorkerTurnUserMessage(params: {
@@ -37,13 +39,17 @@ export async function persistWorkerTurnUserMessage(params: {
     "prompt" | "transcriptPrompt" | "media" | "onUserMessagePersisted"
   >;
   manager: SessionManager;
+  timestamp: number;
   transcriptTarget: BoundAgentRunSessionTarget;
   media: Pick<Awaited<ReturnType<typeof prepareWorkerTurnMedia>>, "images" | "imageFactIndexes">;
   assertRunCurrent?: () => void;
   isAuthorized: () => boolean;
+  /** Model-only text for this user row; display content stays the user's own text. */
+  modelPromptProjection?: string;
 }): Promise<string | null> {
   const { turn, manager, transcriptTarget, media } = params;
   const canonical = buildPersistedUserTurnMessage({
+    timestamp: params.timestamp,
     text: turn.transcriptPrompt ?? turn.prompt,
     media: turn.media,
     mediaImageLayout: {
@@ -62,12 +68,15 @@ export async function persistWorkerTurnUserMessage(params: {
     __openclaw: {
       ...canonical["__openclaw"],
       mediaImageBlockFactIndexes: media.imageFactIndexes,
+      ...(params.modelPromptProjection === undefined
+        ? {}
+        : { modelPromptProjection: { version: 1, text: params.modelPromptProjection } }),
     },
   };
   const assertCurrent = () => {
     params.assertRunCurrent?.();
     if (!params.isAuthorized()) {
-      throw new Error("Worker turn authority changed before transcript write");
+      throw new Error("Worker turn ended before transcript write. Start a new turn.");
     }
     resolveWorkerTurnTranscriptTarget({ ...transcriptTarget, sessionTarget: transcriptTarget });
   };
@@ -115,46 +124,57 @@ async function persistWorkerTurnRecordedInput(
 }
 
 export async function persistWorkerTurnInput(
-  params: Parameters<typeof persistWorkerTurnUserMessage>[0] & {
+  params: Omit<
+    Parameters<typeof persistWorkerTurnUserMessage>[0],
+    "timestamp" | "modelPromptProjection"
+  > & {
+    promptContext: Pick<
+      Awaited<ReturnType<typeof prepareWorkerTurnPrompt>>,
+      "userTurnTimestamp" | "modelPromptProjection"
+    >;
     turn: SessionPlacementTurnParams;
     cwd: string;
     assertCurrent: () => void;
-    workerAdmission: boolean;
     userMessageAlreadyPersisted: boolean;
     baseLeafId: string | null;
   },
 ) {
   await persistWorkerTurnRecordedInput(params);
   const recorder = params.turn.userTurnTranscriptRecorder;
-  if (recorder && params.workerAdmission && !params.userMessageAlreadyPersisted) {
+  const { modelPromptProjection: projection, userTurnTimestamp } = params.promptContext;
+  const capture = recorder?.captureModelPromptProjection;
+  if (capture && projection !== undefined) {
+    await withSessionTranscriptWriteAssertion(params.transcriptTarget, params.assertCurrent, () =>
+      capture(projection, params.assertCurrent),
+    );
+  }
+  if (recorder && !params.userMessageAlreadyPersisted) {
     return recorder.getAdmissionReceipt()?.entryId ?? params.baseLeafId;
   }
   return !recorder && !params.userMessageAlreadyPersisted
-    ? await persistWorkerTurnUserMessage(params)
+    ? await persistWorkerTurnUserMessage({
+        ...params,
+        timestamp: userTurnTimestamp,
+        modelPromptProjection: projection,
+      })
     : params.baseLeafId;
 }
+
+type WorkerTurnPreparedInput = Pick<
+  Awaited<ReturnType<typeof prepareWorkerTurnMedia>>,
+  "prompt" | "history" | "images"
+>;
 
 export function createWorkerTurnInputAdmission(
   params: WorkerTurnInputParams & {
     runtime: PreparedModelRuntimeSnapshot;
-    preparedInput: Pick<Awaited<ReturnType<typeof prepareWorkerTurnMedia>>, "prompt" | "history">;
+    preparedInput: WorkerTurnPreparedInput;
     persist: () => Promise<string | null>;
     onBlockedResult: (result: NonNullable<Awaited<ReturnType<typeof gateWorkerTurnInput>>>) => void;
   },
 ) {
   // The RPC retains the launching turn's transcript and plugin scopes.
   const runAdmission = AsyncLocalStorage.snapshot();
-  const { prompt, history } = params.preparedInput;
-  const preparedInput = {
-    prompt:
-      typeof prompt === "string"
-        ? prompt
-        : prompt
-            .filter((part) => part.type === "text")
-            .map((part) => part.text)
-            .join("\n"),
-    messages: convertToLlm(history),
-  };
   let started = false;
   return (
     request: WorkerTurnAdmissionParams,
@@ -178,7 +198,7 @@ export function createWorkerTurnInputAdmission(
             gateWorkerTurnInput(
               { ...params, assertCurrent },
               {
-                ...preparedInput,
+                ...params.preparedInput,
                 systemPrompt: request.systemPrompt,
               },
             ),
@@ -209,33 +229,25 @@ export async function gateWorkerTurnInput(
     assertSourceCurrent,
     onBlocked,
   }: WorkerTurnInputParams,
-  event?: Pick<PluginHookBeforeAgentRunEvent, "prompt" | "systemPrompt" | "messages">,
+  event: WorkerTurnPreparedInput & Pick<PluginHookBeforeAgentRunEvent, "systemPrompt">,
 ) {
   const recorder = turn.userTurnTranscriptRecorder;
   const runner = getGlobalHookRunner();
   if (!runner?.hasHooks("before_agent_run")) {
     return undefined;
   }
-  const input: Pick<PluginHookBeforeAgentRunEvent, "prompt" | "systemPrompt" | "messages"> =
-    event ?? {
-      prompt: turn.prompt,
-      messages: convertToLlm(
-        (
-          await SessionManager.openModelContextAsync(transcriptTarget, {
-            admission: recorder?.getAdmissionReceipt(),
-            signal: turn.abortSignal,
-          })
-        ).buildSessionContext().messages,
-      ),
-    };
   assertCurrent();
   const channel = buildAgentHookContextChannelFields(turn);
   const block = await runBeforeAgentRunGate(
     runner,
     {
-      prompt: input.prompt,
-      messages: input.messages,
-      ...(input.systemPrompt === undefined ? {} : { systemPrompt: input.systemPrompt }),
+      prompt:
+        typeof event.prompt === "string"
+          ? event.prompt
+          : event.prompt.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+      messages: convertToLlm(event.history),
+      images: event.images,
+      ...(event.systemPrompt === undefined ? {} : { systemPrompt: event.systemPrompt }),
       channelId: channel.channelId,
       accountId: turn.agentAccountId,
       senderId: turn.senderId ?? undefined,
@@ -266,11 +278,8 @@ export async function gateWorkerTurnInput(
         turn.onUserMessagePersisted?.(persisted.message);
       }
     } else {
-      const manager = await SessionManager.openAsync(
-        transcriptTarget,
-        undefined,
-        undefined,
-        turn.abortSignal,
+      const manager = await withSessionTranscriptHydrationCaller("worker-input", () =>
+        SessionManager.openAsync(transcriptTarget, undefined, undefined, turn.abortSignal),
       );
       assertCurrent();
       await withSessionManagerWrite(manager, () => manager.appendMessageAsync(message));
@@ -289,18 +298,13 @@ export async function gateWorkerTurnInput(
   });
 }
 
-export async function readWorkerTurnInputContext(
-  params: WorkerTurnInputParams,
-  pendingAdmission = false,
-) {
-  if (!pendingAdmission) {
-    await persistWorkerTurnRecordedInput(params);
-  }
+export async function readWorkerTurnInputContext(params: WorkerTurnInputParams) {
   const { turn, transcriptTarget, modelRef, assertCurrent } = params;
   const recorder = turn.userTurnTranscriptRecorder;
   const receipt = recorder?.getAdmissionReceipt();
   const admission = receipt ? { ...receipt } : undefined;
-  if (recorder && !admission && !pendingAdmission) {
+  // Unpersisted input is admitted after the policy gate; persisted input must already be readable.
+  if (recorder?.hasPersisted() && !admission) {
     throw new Error("Cloud worker turn has no readable canonical user admission");
   }
   const userMessageAlreadyPersisted =
@@ -312,12 +316,16 @@ export async function readWorkerTurnInputContext(
     provider: modelRef.provider,
     model: modelRef.model,
   });
-  let manager = userMessageAlreadyPersisted
-    ? await SessionManager.openModelContextAsync(transcriptTarget, {
-        admission,
-        signal: turn.abortSignal,
-      })
-    : await SessionManager.openAsync(transcriptTarget, undefined, undefined, turn.abortSignal);
+  // Recorder-owned input writes through the recorder after policy approval, not this view.
+  let manager =
+    recorder || userMessageAlreadyPersisted
+      ? await SessionManager.openModelContextAsync(transcriptTarget, {
+          admission,
+          signal: turn.abortSignal,
+        })
+      : await withSessionTranscriptHydrationCaller("worker-input", () =>
+          SessionManager.openAsync(transcriptTarget, undefined, undefined, turn.abortSignal),
+        );
   assertCurrent();
   let baseLeafId = admission?.entryId ?? manager.getLeafId();
   // Reuse the fenced read's source watermark. Later writes still face the commit fence.

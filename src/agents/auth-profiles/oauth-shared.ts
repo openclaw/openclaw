@@ -1,3 +1,5 @@
+import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import type { ProviderExternalAuthProfile } from "../../plugins/provider-external-auth.types.js";
 import { cloneAuthProfileStore } from "./clone.js";
 import { hasUsableOAuthCredential } from "./credential-state.js";
@@ -74,6 +76,18 @@ export function isSafeToAdoptMainStoreOAuthIdentity(
   return existing?.type === "oauth" && isSafeOAuthOwnerRefreshResult(existing, incoming);
 }
 
+export function selectNewerMainOAuthCredential(
+  local: OAuthCredential,
+  main: OAuthCredential,
+): OAuthCredential | null {
+  const localExpires = asDateTimestampMs(local.expires);
+  return hasUsableOAuthCredential(main) &&
+    (localExpires === undefined || main.expires > localExpires) &&
+    isSafeToAdoptMainStoreOAuthIdentity(local, main)
+    ? main
+    : null;
+}
+
 /** Overlays runtime external OAuth profiles on a cloned store. */
 export function overlayRuntimeExternalOAuthProfiles(
   store: AuthProfileStore,
@@ -111,7 +125,8 @@ export function overlayRuntimeExternalOAuthProfiles(
       : undefined;
   next.runtimeExternalProfileIdsAuthoritative =
     options?.runtimeExternalProfileIdsAuthoritative === true ? true : undefined;
-  return next;
+  // Match the stored JSON shape so an unchanged scoped lookup skips snapshot publication.
+  return omitUndefinedFields(next);
 }
 
 export function shouldPersistRuntimeExternalOAuthProfile(params: {

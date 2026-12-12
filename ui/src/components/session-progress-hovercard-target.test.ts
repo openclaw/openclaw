@@ -77,11 +77,11 @@ describe("session progress hovercard ownership", () => {
   it.each([
     [
       "rate-limited",
-      "GitHub API rate limit reached. Pull request status may be out of date until the limit resets.",
+      "GitHub is limiting requests. Pull request status may be out of date until the limit resets.",
     ],
     [
       "unavailable",
-      "GitHub status could not be refreshed. Showing the last known state; check GitHub for the latest.",
+      "Couldn’t refresh pull request status. If you have a pull request link, check GitHub for the latest.",
     ],
   ] as const)(
     "updates a held hovercard when only PR lookup status becomes %s",

@@ -136,7 +136,7 @@ export function createDeclarationInputBoundary(cwd: string) {
   // Translate only declared checkout spellings; never canonicalize outside candidates into scope.
   const resolve = (file: string) => {
     // Drive-relative paths can depend on the current directory on Windows.
-    const cacheable = path.isAbsolute(file);
+    const cacheable = path.isAbsolute(file) || !/^[a-z]:/iu.test(file);
     const cached = cacheable ? resolvedPaths.get(file) : undefined;
     if (cached !== undefined) {
       return cached;
@@ -203,6 +203,30 @@ export function resolveTypeCheckTool(
   return "tsrs";
 }
 
+const launchableCompilerPaths = new Map<string, string>();
+
+// TypeScript prefixes a Windows compiler path of 248+ characters with \\?\, and the compiler
+// then cannot find its own files. Git releases build under the profile folder, so a long user
+// name reaches that length; a junction in the temp folder gives the same compiler a short path.
+export function launchableCompilerPath(executable: string) {
+  if (!executable.startsWith("\\\\?\\")) {
+    return executable;
+  }
+  let shortPath = launchableCompilerPaths.get(executable);
+  if (!shortPath) {
+    const link = path.join(
+      os.tmpdir(),
+      `openclaw-tsc-${process.pid}-${launchableCompilerPaths.size}`,
+    );
+    fs.rmSync(link, { force: true });
+    fs.symlinkSync(path.dirname(executable.slice(4)), link, "junction");
+    process.once("exit", () => fs.rmSync(link, { force: true }));
+    shortPath = path.join(link, path.basename(executable));
+    launchableCompilerPaths.set(executable, shortPath);
+  }
+  return shortPath;
+}
+
 /** Resolve a repo tool from this worktree or the primary checkout's installed toolchain. */
 export function resolveRepoToolBinPath(
   toolName: string,
@@ -225,9 +249,8 @@ export function resolveRepoToolBinPath(
       inputs.assert(path.join(nativeRoot, "lib/getExePath.js")),
     );
     const executable = getExePath.default();
-    // Windows launches need the extended-length prefix; normalize only for admission.
     inputs.assert(fileURLToPath(pathToFileURL(executable)));
-    return executable;
+    return launchableCompilerPath(executable);
   }
   const localPath = path.resolve(cwd, "node_modules", ".bin", toolName);
   if (fileExists(localPath)) {

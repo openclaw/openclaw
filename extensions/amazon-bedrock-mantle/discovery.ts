@@ -152,20 +152,14 @@ export async function generateBearerTokenFromIam(params: {
 
 export async function resolveMantleRuntimeBearerToken(params: {
   apiKey: string;
+  authMode?: string;
   env?: NodeJS.ProcessEnv;
 }): Promise<{ apiKey: string; expiresAt?: number } | undefined> {
-  if (params.apiKey !== MANTLE_IAM_TOKEN_MARKER) {
+  if (params.apiKey !== MANTLE_IAM_TOKEN_MARKER && params.authMode !== "aws-sdk") {
     return { apiKey: params.apiKey };
   }
   const now = Date.now();
   const region = resolveMantleRegion(params.env ?? process.env);
-  const cached = getCachedIamTokenEntry(region, now);
-  if (cached) {
-    return {
-      apiKey: cached.token,
-      expiresAt: cached.expiresAt,
-    };
-  }
   const token = await generateBearerTokenFromIam({ region });
   if (!token) {
     return undefined;
@@ -244,7 +238,7 @@ export async function discoverMantleModels(params: {
   const cached = discoveryCache.get(region);
   if (
     cached?.bearerToken === bearerToken &&
-    Date.now() - cached.fetchedAt < DEFAULT_REFRESH_INTERVAL_SECONDS * 1000
+    performance.now() - cached.fetchedAt < DEFAULT_REFRESH_INTERVAL_SECONDS * 1000
   ) {
     return cached.models;
   }
@@ -295,7 +289,7 @@ export async function discoverMantleModels(params: {
         })
         .toSorted((left, right) => left.id.localeCompare(right.id));
 
-      discoveryCache.set(region, { bearerToken, models, fetchedAt: Date.now() });
+      discoveryCache.set(region, { bearerToken, models, fetchedAt: performance.now() });
       return models;
     } finally {
       await release();
@@ -353,9 +347,6 @@ export async function resolveImplicitMantleProvider(params: {
   log.debug?.("Mantle provider resolved", { region, modelCount: models.length });
 
   // Append Claude models available on Mantle's Anthropic Messages endpoint.
-  // Opus 4.7 currently needs the provider-owned bearer-auth path here, but we
-  // keep reasoning off until the underlying Anthropic transport learns Opus 4.7
-  // adaptive thinking semantics.
   const claudeModels = (
     [
       {
@@ -383,7 +374,8 @@ export async function resolveImplicitMantleProvider(params: {
       {
         id: "anthropic.claude-opus-4-7",
         name: "Claude Opus 4.7",
-        reasoning: false,
+        reasoning: true,
+        params: { canonicalModelId: "claude-opus-4-7" },
         cost: {
           input: 5,
           output: 25,

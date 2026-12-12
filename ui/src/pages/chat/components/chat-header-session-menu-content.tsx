@@ -15,10 +15,12 @@ import { compactSessionMenuViewForValue } from "../../../components/session-menu
 import { sessionMenuDataFromRow } from "../../../components/session-menu-data.ts";
 import { useSessionMenuEntries } from "../../../components/session-menu-view.tsx";
 import { createSessionOwnerMenu } from "../../../components/session-owner-menu.ts";
-import { sessionPlacementAction } from "../../../components/session-placement-action.ts";
+import { sessionMenuPlacementAction } from "../../../components/session-placement-action.ts";
 import { Icon, type IconName } from "../../../components/solid/icon.tsx";
-import type { MenuControls, MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
-import { t } from "../../../lib/reactive/i18n.ts";
+import type { MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
+import { formatRelativeTimestamp } from "../../../lib/format.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { readSessionMethodAccess } from "../../../lib/session-method-access.ts";
 import { collectKnownSessionGroups } from "../../../lib/sessions/grouping.ts";
@@ -41,25 +43,33 @@ import { ChatPaneNativeSessionActions } from "../chat-pane-native-session-action
 import { runChatHeaderSessionAction } from "../chat-pane-session-menu-actions.ts";
 import type { HeaderMenuAction, HeaderMenuActionKind } from "../chat-pane-session-menu-contract.ts";
 import { buildContinueInTerminalCommand } from "../continue-in-terminal-command.ts";
-import { createMobileHeaderSessionMenu } from "./chat-header-session-menu-mobile.tsx";
+import {
+  createMobileHeaderSessionMenu,
+  createHeaderMenuPresentation,
+} from "./chat-header-session-menu-mobile.tsx";
 import type {
   HeaderMenuContentProps,
   HeaderMenuProps,
+  HeaderMenuVersions,
   CompactMenuView,
 } from "./chat-header-session-menu.tsx";
 import { useChatQuickActionEntries } from "./chat-quick-action.tsx";
 import { useChatSessionSharingMenu } from "./chat-session-sharing-menu.tsx";
 import { canManageChatSessionSharing } from "./chat-session-sharing-shared.tsx";
 
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
+
 const COMPACT_MENU_VIEW_BY_VALUE: Record<string, CompactMenuView> = {
   "compact:open-sharing": "sharing",
   "compact:open-view": "view",
+  "compact:open-versions": "versions",
 };
 
 const VIEW_SETTINGS = [
-  ["reasoning", "chatShowThinking", "chat.view.reasoning", false],
-  ["tool-calls", "chatShowToolCalls", "chat.view.toolCalls", true],
-  ["commentary", "chatPersistCommentary", "chat.view.commentary", undefined],
+  ["reasoning", "chatShowThinking", "chat.view.reasoning", false, true],
+  ["tool-calls", "chatShowToolCalls", "chat.view.toolCalls", true, true],
+  ["commentary", "chatPersistCommentary", "chat.view.commentary", undefined, true],
+  ["inline-commands", "chatInlineCommands", "chat.view.inlineCommands", false, false],
 ] as const;
 
 export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
@@ -82,37 +92,36 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
       "main",
       parseAgentSessionKey(row.key)?.agentId ?? row.agentId,
     ).sessionKey;
-    const label = menu.session.label;
-    const isChild =
-      !isSubagentSessionKey(row.key) &&
-      Boolean(resolveSidebarSessionParentKey(row, new Set([mainSessionKey])));
-    const archiving = owner.context.sessions.archiveVisibility(row.key) === "pending";
-    const pinned = owner.context.navigation.snapshot.sidebarEntries.includes(
-      serializeSidebarEntry({ type: "session", key: row.key }),
-    );
     const pinnable = isPinnableUiSessionRow(row);
+    const presentation = {
+      label: menu.session.label,
+      placementAction: sessionMenuPlacementAction(row, agentsList),
+      isChild:
+        !isSubagentSessionKey(row.key) &&
+        Boolean(resolveSidebarSessionParentKey(row, new Set([mainSessionKey]))),
+      archiving: owner.context.sessions.archiveVisibility(row.key) === "pending",
+      pinned: owner.context.navigation.snapshot.sidebarEntries.includes(
+        serializeSidebarEntry({ type: "session", key: row.key }),
+      ),
+      pinnable,
+    };
     const session = sessionDataMemo.read(
       [
-        label,
-        sessionPlacementAction(row),
+        ...Object.values(presentation),
         row.key,
         row.agentId,
         row.sessionId,
-        isChild,
-        pinned,
-        pinnable,
         row.snoozedUntil,
         row.unread,
         row.hiddenFromInvolvingMe,
         row.communication,
         row.effectiveCommunication,
         row.archived,
-        archiving,
         row.category,
         row.icon,
         row.color,
       ],
-      () => sessionMenuDataFromRow(row, { label, isChild, pinned, pinnable, archiving }),
+      () => sessionMenuDataFromRow(row, presentation),
     );
     const sessionReasons = sessionMenuReasons({
       snapshot,
@@ -122,6 +131,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     });
     const assignment = readSessionMethodAccess(snapshot, {
       method: "sessions.assignOwner",
+      missingScopeReasonKey: "sessionsView.assignPermissionDenied",
       params: { key: row.key, owner: { type: "human", id: snapshot.selfUser?.id ?? "profile" } },
       requiredScope: "operator.write",
     });
@@ -165,13 +175,9 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         !isNativeCatalogAdoptionSessionKey(row.key) && canDeleteSessionRows([row], mainKey),
     };
   });
-  const props = merge(() => inputs.menuProps, panePresentation);
-  const controls: MenuControls = {
-    get elements() {
-      return inputs.controls.elements;
-    },
-    ref: () => inputs.controls.ref(),
-  };
+  const header = createHeaderMenuPresentation(() => inputs.menuProps.readPresentationActions?.());
+  const props = merge(() => inputs.menuProps, panePresentation, header.props);
+  const controls = inputs.controls;
   const presented = () => inputs.presented;
   const onAction = (action: HeaderMenuAction) => {
     if (props.onAction && props.onAction(action) !== false) {
@@ -188,18 +194,17 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
   const nativeActions = new ChatPaneNativeSessionActions();
   const sessionActions = createMemo(() => {
     const source = props.actionSource;
-    const actions = source
-      ? [
-          ...nativeActions.read(
+    const native =
+      source && presented()
+        ? nativeActions.read(
             source.readOwner().context,
             source.readRow(),
             source.stopDisabledReason,
             onAction,
-          ),
-          ...props.sessionActions,
-        ]
-      : props.sessionActions;
-    return props.composeSessionActions?.(actions) ?? actions;
+          )
+        : [];
+    const actions = native.length ? [...native, ...props.sessionActions] : props.sessionActions;
+    return header.sessionActions(actions);
   });
   const quickActions = useChatQuickActionEntries(sessionActions, false, "quick:");
   const viewActions = useChatQuickActionEntries(() => props.viewActions ?? [], true, "layout:");
@@ -333,14 +338,16 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
       return [...viewActions()];
     }
     return [
-      ...VIEW_SETTINGS.map(([value, key, label, onboarding]) => ({
+      ...VIEW_SETTINGS.map(([value, key, label, onboarding, defaultValue]) => ({
         id: `view:${value}`,
         label: t(label),
         class: "session-menu__item",
         labelClass: "session-menu__text",
         type: "checkbox" as const,
         checked:
-          props.onboarding && onboarding !== undefined ? onboarding : props.settings[key] !== false,
+          props.onboarding && onboarding !== undefined
+            ? onboarding
+            : (props.settings[key] ?? defaultValue),
         disabled: props.onboarding,
         attributes: { title: props.onboarding ? t("chat.onboardingDisabled") : undefined },
         closeOnSelect: false,
@@ -370,8 +377,81 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
       ...(props.preferencesBrowserOnly ? [browserOnlyInfo] : []),
     ];
   }
+  function groupItems(viewName: "view" | "sharing" | "versions"): readonly MenuEntry[] {
+    return viewName === "sharing"
+      ? sharing.items()
+      : viewName === "versions"
+        ? versionItems()
+        : viewOptions();
+  }
+  function versionItems(): MenuEntry[] {
+    const versions = props.versions;
+    if (!versions) {
+      return [];
+    }
+    return [
+      content(
+        "versions-help",
+        <div class="session-menu__info" role="note">
+          {t("chat.sessionHeader.versionsHelp")}
+        </div>,
+      ),
+      ...versions.branches.map((branch): MenuItem => {
+        const relativeTime = formatRelativeTimestamp(Date.parse(branch.updatedAt ?? ""), {
+          fallback: "",
+        });
+        return {
+          id: `version:${branch.leafEntryId}`,
+          label: branch.headline || t("chat.sessionHeader.untitledBranch"),
+          class: "chat-pane__branch-item",
+          disabled: branch.active || Boolean(versions.disabledReason),
+          attributes: { "data-active": branch.active ? "true" : "false" },
+          content: (
+            <span class="chat-pane__branch-copy">
+              <span class="chat-pane__branch-headline">
+                {branch.headline || t("chat.sessionHeader.untitledBranch")}
+              </span>
+              <span class="chat-pane__branch-meta">
+                {branch.active ? `${t("chat.sessionHeader.activeBranch")} · ` : ""}
+                {t(
+                  branch.messageCount === 1
+                    ? "chat.sessionHeader.oneMessage"
+                    : "chat.sessionHeader.messages",
+                  { count: String(branch.messageCount) },
+                )}
+                {!branch.active && relativeTime ? ` · ${relativeTime}` : ""}
+              </span>
+            </span>
+          ),
+          details: branch.active ? (
+            <span
+              class="chat-pane__branch-active"
+              aria-label={t("chat.sessionHeader.activeBranch")}
+            >
+              <Icon name="check" />
+            </span>
+          ) : (
+            <span class="chat-pane__branch-more" aria-hidden="true">
+              <Icon name="moreHorizontal" />
+            </span>
+          ),
+        };
+      }),
+    ];
+  }
+  function versionsGroup(versions: HeaderMenuVersions): MenuItem {
+    const item = group(
+      "versions",
+      t("chat.sessionHeader.branches"),
+      "history",
+      versions.branches.length < 2 || Boolean(versions.disabledReason),
+    );
+    return versions.disabledReason
+      ? { ...item, attributes: { title: versions.disabledReason } }
+      : item;
+  }
   function group(
-    viewName: "view" | "sharing",
+    viewName: "view" | "sharing" | "versions",
     label: string,
     icon: IconName,
     disabled = false,
@@ -392,11 +472,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
           <Icon name="chevronRight" />
         </span>
       ) : undefined,
-      children: props.compact
-        ? undefined
-        : viewName === "sharing"
-          ? sharing.items()
-          : viewOptions(),
+      children: props.compact ? undefined : groupItems(viewName),
       closeOnSelect: false,
     };
   }
@@ -405,6 +481,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
       return [
         ...quickActions(),
         ...(viewActions().length ? [group("view", t("chat.view.menu"), "eye")] : []),
+        ...(props.versions ? [versionsGroup(props.versions)] : []),
       ];
     }
     const board = props.boardWidgetMenu;
@@ -461,6 +538,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
         : []),
       ...quickActions().filter((entry) => entry.id === "quick:open-split-view"),
       group("view", t("chat.view.menu"), "eye"),
+      ...(props.versions ? [versionsGroup(props.versions)] : []),
       viewDivider,
       ...view.primary(),
       primaryDivider,
@@ -475,12 +553,14 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     (): MenuEntry[] => {
       const current = inputs.compactView;
       if (mobile()) {
-        return current === "snooze" ? view.compact(current) : mobileMenu.root(root());
+        return current === "snooze" || current === "open-in"
+          ? view.compact(current)
+          : mobileMenu.root(root());
       }
       if (!props.compact || current === "root") {
         return root();
       }
-      if (current !== "sharing" && current !== "view") {
+      if (current !== "sharing" && current !== "view" && current !== "versions") {
         return view.compact(current);
       }
       return [
@@ -496,7 +576,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
           closeOnSelect: false,
         },
         backDivider,
-        ...(current === "sharing" && props.sharing ? sharing.items() : viewOptions()),
+        ...(current === "sharing" && !props.sharing ? viewOptions() : groupItems(current)),
       ];
     },
     { lazy: true },
@@ -516,8 +596,8 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     if (nextView) {
       event.preventDefault();
       inputs.onCompactViewChange(nextView);
-      if (managementView === "icon") {
-        view.appearance.prepare();
+      if (managementView) {
+        view.prepareView(managementView);
       } else if (nextView === "sharing" && !props.sharing?.openDisabledReason) {
         props.sharing?.onOpen();
       }
@@ -560,6 +640,10 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
       }
       return;
     }
+    if (value.startsWith("version:")) {
+      props.versions?.onSelect(value.slice("version:".length));
+      return;
+    }
     if (value.startsWith("view:")) {
       event.preventDefault();
       if (props.onboarding) {
@@ -568,7 +652,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
       const setting = value.slice("view:".length);
       const option = VIEW_SETTINGS.find(([id]) => id === setting);
       if (option) {
-        props.onSettingsChange({ [option[1]]: props.settings[option[1]] === false });
+        props.onSettingsChange({ [option[1]]: !(props.settings[option[1]] ?? option[4]) });
       } else if (
         setting === "speech-bubbles" &&
         props.bubbleModeEnabled &&

@@ -70,7 +70,7 @@ const outputs = {
   "git --version": "git version 2.50.0.windows.1",
   "npm --version": "11.15.0",
   "npm root -g": path.join(root, "prefix", "node_modules"),
-  "openclaw daemon status --json": JSON.stringify({ service: { loaded: true } }),
+  "openclaw daemon status --json": JSON.stringify({ service: { loaded: true, command: { startupEntryPaths: [path.join(root, "Startup", "openclaw.cmd")] } }, gateway: { port: 19437, portSource: "service args" } }),
   "openclaw --version": "2026.9.19",
 };
 if (Object.hasOwn(outputs, command)) {
@@ -83,7 +83,7 @@ if (Object.hasOwn(outputs, command)) {
   fs.mkdirSync(dist, { recursive: true });
   fs.writeFileSync(path.join(dist, "entry.js"), "// installed package\n");
   if (process.env.OPENCLAW_TEST_USABLE_COMMAND !== "1") fs.unlinkSync(path.join(root, "bin", "openclaw.cmd"));
-} else if (!["openclaw gateway install --force", "openclaw gateway restart", "openclaw gateway status --json", "openclaw doctor --fix --non-interactive"].includes(command)) {
+} else if (!["openclaw gateway install --force --port 19437", "openclaw gateway start", "openclaw gateway status --json", "openclaw doctor --fix --non-interactive"].includes(command)) {
   throw new Error("Unexpected fixture command: " + command);
 }
 `,
@@ -192,6 +192,91 @@ describe("install.ps1 failure handling", () => {
   const installerFixture = (...lines: string[]) =>
     [scriptWithoutEntryPoint, "", ...lines, ""].join("\n");
   const cases: Record<string, string> = {
+    "disabled-scheduled-task-policy": installerFixture(
+      String.raw`
+$InstallMethod = 'git'
+$GitDir = $script:InstallerTempDirectory
+$NoOnboard = $true
+function Check-ExistingOpenClaw { return $true }
+function Install-OpenClawFromGit { $script:Installed = $true; return $true }
+function Get-NpmCommandPath { throw 'no previous npm owner' }
+function Ensure-OpenClawOnPath { return $true }
+function Get-OpenClawCommandPath { return 'openclaw' }
+function Invoke-OpenClawCommand {
+    $command = $args -join ' '
+    switch ($command) {
+        'daemon status --json' { return (@{ service = @{ loaded = $true; runtime = @{ state = $script:State }; command = @{ startupEntryPaths = $script:StartupEntryPaths } }; gateway = @{ port = 19437; portSource = 'service args' } } | ConvertTo-Json -Depth 4) }
+        'gateway install --force --port 19437' { $script:Enabled = $true }
+        'gateway start' { $script:State = 'Running' }
+        'gateway status --json' { $script:Ready = $true }
+        'doctor --fix --non-interactive' { $script:Migrated = $true }
+        '--version' { return 'OpenClaw fixture' }
+        default { throw "unexpected command: $command" }
+    }
+}
+function New-Object {
+    param([string]$TypeName, [string]$ComObject)
+    if (-not $ComObject) { return Microsoft.PowerShell.Utility\New-Object @PSBoundParameters }
+    if ($ComObject -ne 'Schedule.Service') { throw "unexpected COM object: $ComObject" }
+    $scheduler = [pscustomobject]@{}
+    $scheduler | Add-Member ScriptMethod Connect {
+        if ($script:ProbeError -eq 'connect') { throw 'fixture connection failure' }
+    }
+    $scheduler | Add-Member ScriptMethod GetFolder {
+        param($path)
+        if ($path -cne '\') { throw "unexpected folder: $path" }
+        $folder = [pscustomobject]@{}
+        $folder | Add-Member ScriptMethod GetTask {
+            param($name)
+            $script:SelectedTask = $name
+            if ($name -cne $script:ExpectedTask) { throw "unexpected task: $name" }
+            if ($script:ProbeError -eq 'lookup') { throw 'fixture task lookup failure' }
+            return [pscustomobject]@{ Enabled = $script:Enabled }
+        }
+        return $folder
+    }
+    return $scheduler
+}
+$scenarios = @(
+    @{ enabled = $false; state = 'Disabled'; expectedTask = 'OpenClaw Gateway' },
+    @{ enabled = $false; state = 'Running'; profile = ' work '; expectedTask = 'OpenClaw Gateway (work)' },
+    @{ enabled = $true; state = 'Ready'; profile = ' DeFaUlT '; expectedTask = 'OpenClaw Gateway'; activate = $true },
+    @{ enabled = $true; state = 'Running'; profile = ' work '; expectedTask = 'OpenClaw Gateway (work)'; activate = $true },
+    @{ enabled = $true; state = 'Ready'; profile = ' '; taskName = ' '; expectedTask = 'OpenClaw Gateway'; activate = $true },
+    @{ enabled = $false; state = 'Running'; profile = 'work'; taskName = ' \Custom\Gateway '; expectedTask = '\Custom\Gateway' },
+    @{ enabled = $true; state = 'Ready'; profile = 'work'; taskName = ' Custom\Gateway '; expectedTask = 'Custom\Gateway'; activate = $true },
+    @{ enabled = $false; state = 'Disabled'; probeError = 'connect' },
+    @{ enabled = $false; state = 'Disabled'; probeError = 'lookup'; expectedTask = 'OpenClaw Gateway' },
+    @{ state = 'Running'; expectedTask = 'OpenClaw Gateway' },
+    @{ enabled = $false; state = 'Running'; startup = $true; activate = $true }
+)
+$previousProfile = $env:OPENCLAW_PROFILE
+$previousTaskName = $env:OPENCLAW_WINDOWS_TASK_NAME
+try {
+    foreach ($scenario in $scenarios) {
+        $env:OPENCLAW_PROFILE = $scenario.profile
+        $env:OPENCLAW_WINDOWS_TASK_NAME = $scenario.taskName
+        $script:ExpectedTask = $scenario.expectedTask
+        $script:SelectedTask = $null
+        $script:ProbeError = $scenario.probeError
+        $script:StartupEntryPaths = if ($scenario.startup) { @('C:\Users\fixture\Startup\gateway.cmd') } else { @() }
+        $script:Enabled = $scenario.enabled
+        $script:State = $scenario.state
+        $script:Installed = $script:Migrated = $script:Ready = $false
+        $output = Main 6>&1 | Out-String
+        if (-not $scenario.activate -and ($script:Enabled -ne $scenario.enabled -or $script:State -ne $scenario.state)) { throw 'Installer changed the disabled task policy or activity' }
+        if ($script:SelectedTask -cne $scenario.expectedTask) { throw 'Installer did not inspect the selected task' }
+        if (-not $script:Installed -or -not $script:Migrated) { throw 'Installer skipped the upgrade or Doctor' }
+        if ($script:Ready -ne [bool]$scenario.activate) { throw 'Installer skipped enabled-task readiness or activated a disabled task' }
+        if (($scenario.probeError -or $null -eq $scenario.enabled) -and $output -notmatch 'leaving it unchanged') { throw 'Installer hid the task inspection failure' }
+    }
+} finally {
+    $env:OPENCLAW_PROFILE = $previousProfile
+    $env:OPENCLAW_WINDOWS_TASK_NAME = $previousTaskName
+}
+
+`,
+    ),
     "private-node-update": installerFixture(
       String.raw`
 $root = Join-Path $script:InstallerTempDirectory ('openclaw-private-node-test-' + [guid]::NewGuid().ToString('N'))
@@ -470,8 +555,8 @@ $cases = @(
   @('24.21.0', '>=24.22.1 <25 || >=26.12.1', $true),
   @('24.22.1', '>=24.22.1 <25 || >=26.12.1', $false),
   @('24.21.0', '>=24.16.0 <25 || >=26.1.0', $false),
-  @('24.21.0', '', $true),
-  @('26.12.0', '', $true),
+  @('24.21.0', '', $false),
+  @('26.12.0', '', $false),
   @('26.12.1', '', $false)
 )
 function Check-ExistingOpenClaw { return $false }
@@ -492,13 +577,21 @@ function Install-Node { $script:upgraded = $true; $script:fixtureVersion = '26.1
 function Test-PreviousGitWrapper { throw 'package stage reached' }
 $InstallMethod = 'npm'
 $Tag = 'extended-stable'
+$originalError = [Console]::Error
 foreach ($case in $cases) {
+  $warningOutput = [System.IO.StringWriter]::new()
+  [Console]::SetError($warningOutput)
+  $script:NodeSecurityWarningPrinted = $false
   $script:fixtureVersion = $case[0]; $script:fixtureEngine = $case[1]; $script:upgraded = $false
   try { Main; throw 'package stage missing' } catch {
     if ($_.Exception.Message -ne 'package stage reached') { throw }
   }
   if ($script:upgraded -ne $case[2]) { throw "Incorrect upgrade decision for $case" }
+  $expectedWarnings = if (-not $case[2] -and $case[0] -in @('24.21.0', '26.12.0')) { 1 } else { 0 }
+  if ([regex]::Matches($warningOutput.ToString(), 'SECURITY WARNING:').Count -ne $expectedWarnings) { throw "Incorrect warning count for $case" }
+  if ($expectedWarnings -and $warningOutput.ToString() -notlike '*may trust TLS certificates signed with keys compromised*Node 24.22.1+ on the 24.x line or Node 26.12.1+*') { throw 'Missing risk or upgrade guidance' }
 }
+[Console]::SetError($originalError)
 $Tag = 'beta'
 $script:fixtureVersion = ''; $script:fixtureEngine = '>=26.13.0'
 function Invoke-NpmCommand {
@@ -1600,8 +1693,8 @@ try {
               expect(output, label).not.toContain("CAUGHT_CANONICAL_INSTALL_FAILURE");
               expect(cliCalls, label).toEqual([
                 "daemon status --json",
-                "gateway install --force",
-                "gateway restart",
+                "gateway install --force --port 19437",
+                "gateway start",
                 "gateway status --json",
                 "doctor --fix --non-interactive",
                 "--version",

@@ -1,10 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
-import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
-import { SqliteSnapshotCleanupError } from "../infra/sqlite-readonly-location-cleanup.js";
+import { withStateDatabaseColdAdmissionAsync } from "../infra/gateway-state-owner-cold-admission.js";
+import {
+  throwSqliteLifecycleErrors,
+  SqliteSnapshotCleanupError,
+} from "../infra/sqlite-lifecycle-errors.js";
 import type { PreparedSqliteReadOnlyLocation } from "../infra/sqlite-readonly-location.types.js";
+import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 
 export const artifactPreservingReads = resolveGlobalSingleton(
   Symbol.for("openclaw.artifactPreservingStateReads"),
@@ -14,11 +19,47 @@ export const artifactPreservingReads = resolveGlobalSingleton(
           agentDatabases: boolean;
           readers: Set<() => void>;
           privateRoots: Set<string>;
-          snapshots: Map<string, PreparedSqliteReadOnlyLocation>;
+          snapshots: Map<
+            string,
+            PreparedSqliteReadOnlyLocation & { sourceIdentity: DatabasePathIdentity }
+          >;
         }
       | false
     >(),
 );
+
+const liveStateReads = resolveGlobalSingleton(
+  Symbol.for("openclaw.liveStateReads"),
+  () => new AsyncLocalStorage<"runtime" | "startup-config">(),
+);
+
+/** Select live runtime state bytes without changing an inspection's side-effect policy. */
+export function withLiveStateReads<T>(operation: () => T, options?: { startupConfig: true }): T {
+  return liveStateReads.run(options?.startupConfig ? "startup-config" : "runtime", operation);
+}
+
+export function isLiveStateRead(): boolean {
+  return liveStateReads.getStore() !== undefined;
+}
+
+export function isStartupConfigStateRead(): boolean {
+  return liveStateReads.getStore() === "startup-config";
+}
+
+/** Capture startup's wait policy before admission runs on a queued worker turn. */
+export function prepareStateReadAdmission<T>(
+  databasePath: string,
+  signal: AbortSignal,
+  prepare: () => Promise<T>,
+): () => Promise<T> {
+  return isStartupConfigStateRead()
+    ? () =>
+        withStateDatabaseColdAdmissionAsync(
+          { databasePath, signal, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
+          prepare,
+        )
+    : prepare;
+}
 
 /**
  * `agentDatabases` makes every agent-database read a private whole-file copy. It is for
@@ -41,9 +82,12 @@ export function withArtifactPreservingStateReads(
     agentDatabases: options.agentDatabases === true,
     readers: new Set<() => void>(),
     privateRoots: new Set<string>(),
-    snapshots: new Map<string, PreparedSqliteReadOnlyLocation>(),
+    snapshots: new Map<
+      string,
+      PreparedSqliteReadOnlyLocation & { sourceIdentity: DatabasePathIdentity }
+    >(),
   };
-  const finish = (value: unknown, errors: unknown[] = []) => {
+  const closeReaders = (errors: unknown[]) => {
     for (const close of scope.readers) {
       try {
         close();
@@ -51,9 +95,26 @@ export function withArtifactPreservingStateReads(
         errors.push(error);
       }
     }
+  };
+  const finish = (value: unknown, errors: unknown[] = []) => {
+    closeReaders(errors);
     for (const snapshot of scope.snapshots.values()) {
       try {
         if (!snapshot.cleanup()) {
+          throw new SqliteSnapshotCleanupError("SQLite inspection snapshot cleanup failed.");
+        }
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    throwSqliteLifecycleErrors(errors, "Artifact-preserving inspection and cleanup failed.");
+    return value;
+  };
+  const finishAsync = async (value: unknown, errors: unknown[] = []) => {
+    closeReaders(errors);
+    for (const snapshot of scope.snapshots.values()) {
+      try {
+        if (!(await snapshot.cleanupAsync())) {
           throw new SqliteSnapshotCleanupError("SQLite inspection snapshot cleanup failed.");
         }
       } catch (error) {
@@ -70,7 +131,7 @@ export function withArtifactPreservingStateReads(
     return finish(undefined, [error]);
   }
   return isPromiseLike(result)
-    ? Promise.resolve(result).then(finish, (error: unknown) => finish(undefined, [error]))
+    ? Promise.resolve(result).then(finishAsync, (error: unknown) => finishAsync(undefined, [error]))
     : finish(result);
 }
 

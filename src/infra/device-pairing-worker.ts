@@ -34,7 +34,7 @@ export const DevicePairingAuthorityRefusedError = resolveGlobalSingleton(
   Symbol.for("openclaw.devicePairingAuthorityRefusedError"),
   () =>
     class extends Error {
-      constructor(message = "Device pairing authority changed") {
+      constructor(message = "Device pairing ended. Reconnect to retry.") {
         super(message);
       }
     },
@@ -64,7 +64,9 @@ function admissionFacts(value: unknown): DevicePairingAdmissionFacts[] {
           typeof entry.credentialDigest !== "string" ||
           typeof entry.provisionOperationId !== "string" ||
           typeof entry.ownerEpoch !== "number")) ||
-      ((entry.kind === "bootstrap.consume" || entry.kind === "bootstrap.token") &&
+      ((entry.kind === "bootstrap.consume" ||
+        entry.kind === "bootstrap.token" ||
+        entry.kind === "browser-pair.decision") &&
         typeof entry.expiresAtMs !== "number")
     ) {
       throw new Error("Invalid pairing admission facts");
@@ -90,6 +92,7 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
     assertCurrent?: () => void;
     admit?: (facts: DevicePairingAdmissionFacts) => void;
     onTokensReplaced?: (deviceId: string, roles: readonly string[]) => void;
+    onTokensRetired?: (tokens: NonNullable<DevicePairingCommitReceipt["retiredTokens"]>) => void;
     onNodeApproved?: (approval: NonNullable<DevicePairingCommitReceipt["nodeApproval"]>) => void;
     /** Map a refused operation only after its admission and publication have settled. */
     onAuthorityRefused?: () => DevicePairingWorkerOperations[Key]["output"];
@@ -105,10 +108,15 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
   const operation = withDevicePairingLock(async () => {
     context.admission.assertCurrent();
     options.assertCurrent?.();
-    // Join codes and retained setup cleanup cannot change paired-device authority.
+    // Join codes, browser requests before a decision, and retained setup cleanup
+    // cannot change paired-device authority.
     const publication =
       captured.type === "devicePairing.registerJoinCode" ||
       captured.type === "devicePairing.redeemJoinCode" ||
+      captured.type === "devicePairing.startBrowserRequest" ||
+      captured.type === "devicePairing.collectBrowserRequest" ||
+      captured.type === "devicePairing.cancelBrowserRequest" ||
+      captured.type === "devicePairing.inspectBrowserRequest" ||
       captured.type === "bootstrap.prune"
         ? undefined
         : captureDevicePairingPublication(context.admission);
@@ -147,6 +155,9 @@ export function executeDevicePairingMutation<Key extends keyof DevicePairingWork
         // A callback can throw or read publication recursively; the commit is already installed.
         published = true;
         mutation.publish(receipt);
+        if (receipt.retiredTokens?.length) {
+          options.onTokensRetired?.(receipt.retiredTokens);
+        }
         if (receipt.nodeApproval) {
           options.onNodeApproved?.(receipt.nodeApproval);
         }

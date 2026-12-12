@@ -11,7 +11,6 @@ import { openContextEngineTurnOutboxWorkerStore } from "../agents/harness/contex
 import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
 import { runGatewayLoop } from "../cli/gateway-cli/run-loop.js";
-import { readSessionGoalOperationInDatabase } from "../config/sessions/goals-operation-receipts.js";
 import { mutateSessionGoal } from "../config/sessions/goals-operations.js";
 import { createSessionGoal } from "../config/sessions/goals.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
@@ -52,12 +51,9 @@ import { getActiveSecretsRuntimeSnapshotState } from "../secrets/runtime-state.j
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { completeAgentDeletionJournalInDatabase } from "../state/agent-deletion-journal.js";
-import {
-  assertNoOpenClawAgentDatabaseLeasesReadOnly,
-  OpenClawAgentDatabaseLeaseActiveError,
-} from "../state/openclaw-agent-db-lease.js";
-import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
-import * as schema from "../state/openclaw-agent-db-schema.js";
+import { assertNoOpenClawAgentDatabaseLeasesReadOnly } from "../state/openclaw-agent-db-lease-inspection.js";
+import { OpenClawAgentDatabaseLeaseActiveError } from "../state/openclaw-agent-db-lease.js";
+import * as schema from "../state/openclaw-agent-db-schema-admission.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -289,8 +285,6 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
     const goal = await createSessionGoal({ ...goalTarget, objective: "before close" });
     const goalOperation = {
       operationId: "close-goal-edit",
-      issuedAtMs: Date.now(),
-      requestFingerprint: "close-goal-edit",
       action: "edit" as const,
       goalId: goal.id,
       objective: "accepted before close",
@@ -346,7 +340,7 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
       agentId: "main",
       path: resolveIncognitoOpenClawAgentSqlitePath(fixture.options),
     });
-    expect(fixture.inspectLeases).toThrow(OpenClawAgentDatabaseLeaseActiveError);
+    await expect(fixture.inspectLeases()).rejects.toThrow(OpenClawAgentDatabaseLeaseActiveError);
     const pluginWorkEntered = createDeferredCore();
     const rootWorkEntered = createDeferredCore();
     const writerEntered = createDeferredCore();
@@ -493,13 +487,12 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
     const goalResult = await acceptedGoal;
     assert(goalResult);
     expect(goalResult).toMatchObject({
-      replayed: false,
       result: { action: "edit", goal: { objective: "accepted before close" } },
     });
     await withinTest(rootJoinEntered.promise, signal);
     await expect(closing).resolves.toBeUndefined();
     expect([disposed, shared.isOpen, agent.isOpen]).toEqual([true, false, false]);
-    expect(fixture.inspectLeases).not.toThrow();
+    await expect(fixture.inspectLeases()).resolves.toBeUndefined();
     expect(memorySessionActorOwners.read(incognito)).toBeUndefined();
     expect(() => incognito.assertCurrent()).toThrow("closed");
     expect(coldDatabase?.db.isOpen).toBe(false);
@@ -510,16 +503,7 @@ it("joins scheduled plugin work before closing stores while retaining a deleted 
         sessionKey: coldSessionKey,
       }),
     ).toMatchObject({ sessionId: "cold-close-session", label: "accepted before close" });
-    const goalReceipt = withOpenClawAgentDatabaseReadOnly(
-      (database) =>
-        readSessionGoalOperationInDatabase(database, {
-          sessionKey: goalTarget.sessionKey,
-          expectedSessionId: "main-session",
-          operation: goalOperation,
-        }),
-      fixture.options,
-    );
-    expect(goalReceipt).toEqual({ found: true, value: goalResult.result });
+    expect(fixture.read(goalTarget.sessionKey)?.goal?.objective).toBe("accepted before close");
     expect(fixture.read(terminalKey)).toMatchObject({
       status: "done",
       startedAt: 1_000,
@@ -715,7 +699,7 @@ it.skipIf(process.platform === "win32")(
         reason: expect.stringMatching(/restart \(SIGTERM: gateway\.restart\)$/),
         completedAtMs,
       });
-      expect(fixture.inspectLeases).not.toThrow();
+      await expect(fixture.inspectLeases()).resolves.toBeUndefined();
       expect(readSqliteDatabaseCleanClose(agent.path)).toBe(true);
       closeOpenClawAgentDatabasesForTest(fixture.state.stateDir);
       resetGatewayWorkAdmission();
@@ -725,7 +709,7 @@ it.skipIf(process.platform === "win32")(
         ...args
       ) {
         const result = yield* gate(...args);
-        diagnostics = args[3];
+        diagnostics = args[3]?.diagnostics;
         return result;
       });
       const reopened = openOpenClawAgentDatabase(options);
@@ -775,7 +759,7 @@ it("rejects Gateway closure when an agent handle cannot close and retains its le
     expect(collectNestedErrorCandidates(outcome)).toContain(failure);
     expect([agent.db.isOpen, shared.isOpen]).toEqual([true, true]);
     expect(getActiveSecretsRuntimeSnapshotState()).not.toBeNull();
-    expect(fixture.inspectLeases).toThrow(OpenClawAgentDatabaseLeaseActiveError);
+    await expect(fixture.inspectLeases()).rejects.toThrow(OpenClawAgentDatabaseLeaseActiveError);
   } finally {
     restoreClose?.();
     await fixture.cleanup();

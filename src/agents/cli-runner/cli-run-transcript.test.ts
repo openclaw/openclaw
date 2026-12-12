@@ -2,6 +2,7 @@ import path from "node:path";
 import { afterAll, afterEach, expect, it, onTestFinished } from "vitest";
 import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sanitizeChatHistoryMessages } from "../../gateway/chat-display-projection.sanitize.js";
 import type { AssistantMessage } from "../../llm/types.js";
 import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
@@ -18,10 +19,23 @@ import {
 } from "../../sessions/transcript-events.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { isIntermediateAssistantTranscriptMessage } from "../embedded-agent-runner/message-visibility.js";
-import { persistCliAssistantTranscript } from "./cli-run-transcript.js";
+import { resolveCliAssistantRows } from "./assistant-identity.js";
+import {
+  buildCliAssistantTranscriptUsage,
+  persistCliAssistantTranscript,
+} from "./cli-run-transcript.js";
+import { loadCliSessionContextEngineMessages } from "./session-history.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-cli-coordination-transcript-");
 afterEach(() => resetGlobalHookRunner());
+
+function sourcePricing(provider: string, id: string, cost: Record<string, unknown>) {
+  return {
+    models: {
+      providers: { [provider]: { baseUrl: "https://cli.invalid", models: [{ id, cost }] } },
+    },
+  } as unknown as OpenClawConfig;
+}
 
 async function transcriptFixture(name: string) {
   const sessionId = `cli-${name}-session`;
@@ -68,6 +82,55 @@ async function transcriptMessages(target: Parameters<typeof loadTranscriptEvents
   );
 }
 
+it("saves missing narration outside model context and gives transcript hooks each original reply", async () => {
+  const { persist, target } = await transcriptFixture("tool-narration");
+  const registry = createEmptyPluginRegistry();
+  registry.typedHooks.push({
+    pluginId: "redact-text",
+    source: "test",
+    hookName: "before_message_write",
+    handler: ({ message }: PluginHookBeforeMessageWriteEvent) => {
+      const block = message.role === "assistant" ? message.content[0] : undefined;
+      if (block?.type === "text") {
+        if (block.text.startsWith("Draft:")) {
+          return { block: true };
+        }
+        block.text = block.text.replaceAll("private ", "");
+      }
+      return undefined;
+    },
+  });
+  initializeGlobalHookRunner(registry);
+  const before = { text: "Reading the private file.", timestamp: 10, offset: 0, line: 2 };
+  const draft = { cliSessionId: "session", externalId: "draft", text: before.text, timestamp: 10 };
+  const final = { ...draft, externalId: "final", text: "Two private colors.", line: 3 };
+  const deliveryText = before.text + "\n\n" + final.text;
+  await persist(
+    resolveCliAssistantRows({
+      output: { text: deliveryText, preToolText: [before] },
+      deliveryText,
+      nativeReplies: [draft, { ...draft, externalId: "hidden", text: "Draft: discard" }, final],
+      sourceReplyWasDelivered: false,
+    }),
+  );
+  const expectedDraft = { content: [{ text: "Reading the file." }] };
+  const expectedFinal = { content: [{ text: "Two colors." }] };
+  expect(await transcriptMessages(target)).toMatchObject([
+    expectedDraft,
+    {
+      ...expectedDraft,
+      endTurn: false,
+      excludeFromContext: true,
+      openclawStreamFallback: { source: "segment", replacementText: "Reading the file." },
+    },
+    expectedFinal,
+  ]);
+  expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toMatchObject([
+    expectedDraft,
+    expectedFinal,
+  ]);
+});
+
 it.each([
   { sourceTool: "sessions_send", hidden: true },
   { sourceTool: "subagent_announce", hidden: false },
@@ -108,20 +171,50 @@ it.each([
 
 it.each([false, true])("persists CLI usage with separate turn total=%s", async (turnTotal) => {
   const { target, runParams, persist } = await transcriptFixture("usage");
+  const rates = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
+  const pricedRunParams = {
+    ...runParams,
+    provider: turnTotal ? "claude-cli" : "codex-cli",
+    // The synthetic model has no vendor catalog price: the other turn stays unpriced, never $0.
+    config: sourcePricing("claude-cli", "claude-opus-4-8", rates),
+  };
+  const modelId = turnTotal ? "claude-opus-4-8" : "unpriced-cli-test-model";
   const cacheUsage = { input: 4418, output: 5, cacheWrite: 36955, cacheWrite1h: 36955 };
-  await persist({
-    runParams: { ...runParams, provider: turnTotal ? "claude-cli" : "codex-cli" },
-    modelId: turnTotal ? "claude-opus-4-8" : "gpt-5.4",
+  const priced = await buildCliAssistantTranscriptUsage({
+    runParams: pricedRunParams,
+    modelId,
     usage: turnTotal ? cacheUsage : { input: 10, output: 5, cacheRead: 100 },
     ...(turnTotal ? { turnUsage: { ...cacheUsage, output: 534 } } : {}),
   });
+  await persist({ runParams: pricedRunParams, modelId, usage: priced.usage });
   const messages = await transcriptMessages(target);
   expect(messages).toHaveLength(1);
+  // One-hour cache writes bill at twice the input rate.
+  const turnCost = (4418 * rates.input + 534 * rates.output + 36955 * rates.input * 2) / 1e6;
   expect((messages[0] as AssistantMessage).usage).toEqual(
     turnTotal
-      ? expect.objectContaining({ output: 534, cacheWrite: 36955, cacheWrite1h: 36955 })
+      ? expect.objectContaining({
+          output: 534,
+          cacheWrite: 36955,
+          cacheWrite1h: 36955,
+          cost: expect.objectContaining({ total: expect.closeTo(turnCost, 12) }),
+        })
       : expect.objectContaining({ input: 10, output: 5, cacheRead: 100, cacheWrite: 0 }),
   );
+  expect(priced.costUsd).toEqual(turnTotal ? expect.closeTo(turnCost, 12) : undefined);
+  // Known rates cannot make an unmeasured turn free; a measured zero turn still prices at $0.
+  if (turnTotal) {
+    for (const reported of [undefined, { input: 0 }]) {
+      const empty = await buildCliAssistantTranscriptUsage({
+        runParams: pricedRunParams,
+        modelId,
+        usage: reported,
+      });
+      expect(empty.costUsd).toBe(reported ? 0 : undefined);
+      await persist({ runParams: pricedRunParams, modelId, text: "", usage: empty.usage });
+    }
+    expect(await transcriptMessages(target)).toHaveLength(1);
+  }
 });
 
 it.each([

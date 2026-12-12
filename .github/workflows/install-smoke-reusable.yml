@@ -281,10 +281,10 @@ jobs:
           }
           NODE
 
-      - name: Set up Blacksmith Docker Builder
-        uses: useblacksmith/setup-docker-builder@19215110ab936351210feebdfa5b440b4493e184 # v2.2.0
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          cache-key: Dockerfile
+          version: v0.23.0
 
       - name: Build local root Dockerfile smoke image
         env:
@@ -374,22 +374,6 @@ jobs:
             echo "Root Dockerfile image preparation ended with ${PREPARE_RESULT}." >&2
             exit 1
           fi
-
-  qr_package_install_smoke:
-    needs: [preflight]
-    runs-on: *linux_runner_ubuntu
-    timeout-minutes: 30
-    steps:
-      - name: Checkout CLI
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.preflight.outputs.target_sha }}
-          persist-credentials: false
-
-      - name: Run QR package install smoke
-        env:
-          OPENCLAW_QR_SMOKE_FORCE_INSTALL: "1"
-        run: bash scripts/e2e/qr-import-docker.sh
 
   root_dockerfile_smokes:
     needs: [preflight, root_dockerfile_image, root_dockerfile_image_ready]
@@ -629,7 +613,8 @@ jobs:
           set -euo pipefail
           [[ "$TARGET_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
           [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
-          curl --fail --location --silent --show-error \
+          # Codeload can cancel HTTP/2 streams for this large exact-SHA archive.
+          curl --http1.1 --fail --location --silent --show-error \
             --connect-timeout 15 \
             --max-time 300 \
             --retry 3 \
@@ -637,10 +622,10 @@ jobs:
             "https://codeload.github.com/${TARGET_REPOSITORY}/tar.gz/${TARGET_SHA}"
           test -s "${RUNNER_TEMP}/candidate.tar.gz"
 
-      - name: Set up Blacksmith Docker Builder
-        uses: useblacksmith/setup-docker-builder@19215110ab936351210feebdfa5b440b4493e184 # v2.2.0
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          cache-key: scripts/docker/install-sh-smoke/Dockerfile
+          version: v0.23.0
 
       - name: Build pinned candidate packaging harness
         run: |
@@ -801,10 +786,10 @@ jobs:
 
       - *trusted_workflow_subdir_restore_step
 
-      - name: Set up Blacksmith Docker Builder
-        uses: useblacksmith/setup-docker-builder@19215110ab936351210feebdfa5b440b4493e184 # v2.2.0
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          cache-key: scripts/docker/install-sh-smoke/Dockerfile
+          version: v0.23.0
 
       - name: Build installer smoke image
         env:
@@ -882,10 +867,10 @@ jobs:
 
       - *trusted_workflow_subdir_restore_step
 
-      - name: Set up Blacksmith Docker Builder
-        uses: useblacksmith/setup-docker-builder@19215110ab936351210feebdfa5b440b4493e184 # v2.2.0
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          cache-key: scripts/docker/install-sh-nonroot/Dockerfile
+          version: v0.23.0
 
       - name: Build installer non-root image
         env:
@@ -1120,6 +1105,13 @@ jobs:
               --package-version "$PACKAGE_VERSION" \
               --manifest-sha256 "$MANIFEST_SHA256" \
               --source-archive-sha256 "$SOURCE_ARCHIVE_SHA256"
+
+      - name: Render a QR code from the installed candidate
+        env:
+          OPENCLAW_CURRENT_PACKAGE_TGZ: ${{ runner.temp }}/install-smoke-candidate-payload/candidate.tgz
+          OPENCLAW_QR_SMOKE_IMAGE: openclaw-install-smoke:local
+          OPENCLAW_SKIP_DOCKER_BUILD: "1"
+        run: bash .release-harness/scripts/e2e/qr-import-docker.sh
 
       - name: Run installer update docker tests
         env:

@@ -1,13 +1,16 @@
-import fs from "node:fs";
 import { ensureSqliteLibrarySelected } from "../../infra/bun-sqlite-library.js";
+import { canAccess, pathMayExistSync } from "../../infra/path-existence.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
-import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
+import {
+  throwSqliteLifecycleErrors,
+  SqliteSnapshotCleanupError,
+} from "../../infra/sqlite-lifecycle-errors.js";
 import {
   removeTempDirectoryAsync,
-  SqliteSnapshotCleanupError,
   retainSnapshotTempDirectory,
   retainSnapshotWork,
 } from "../../infra/sqlite-readonly-location-cleanup.js";
+import { resolveSqliteInspectionSignal } from "../../infra/sqlite-readonly-worker-context.js";
 import { createSqliteSnapshotStagingDirectory } from "../../infra/sqlite-snapshot-staging.js";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
@@ -15,6 +18,7 @@ import { getChildLogger } from "../../logging/logger.js";
 import type { PluginDoctorCronJob } from "../../plugins/doctor-contract-module.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
+import { isLiveStateRead } from "../../state/artifact-preserving-state-reads.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import {
   captureOpenClawStateDatabaseReadAdmission,
@@ -139,21 +143,28 @@ async function readCronState({
   inspect?: CronReadOnlyRequest["inspect"];
 }): Promise<Extract<CronReadOnlyResult, { ok: true }>> {
   const statePath = resolveOpenClawStateSqlitePath(env);
-  if (!fs.existsSync(statePath)) {
+  if (!(await canAccess(statePath))) {
     return { ok: true };
   }
-  // Doctor's all-partition inventory must not create WAL/SHM files beside the source.
-  const preserveArtifacts =
-    !isStatePostgres() && (storeKey === undefined || isArtifactPreservingStateRead());
   const admission = captureOpenClawStateDatabaseReadAdmission(statePath);
   const identity = admission.identity;
   const canonicalPath = identity.canonicalPath;
   const maintenance = getOpenClawDatabaseMaintenanceScope();
+  // Startup already owns live reads here. Keep private recovery for a rollback
+  // journal and artifact preservation for Doctor's all-partition inventory.
+  const preserveArtifacts =
+    !isStatePostgres() &&
+    (storeKey === undefined ||
+      (isArtifactPreservingStateRead() &&
+        (!maintenance?.ownsSchemaMaintenance ||
+          !isLiveStateRead() ||
+          pathMayExistSync(`${canonicalPath}-journal`))));
   // Snapshot files and maintenance custody need confirmed retirement before cleanup.
   // Ordinary reads close their connection in the worker and reuse only its isolate.
   const dedicated = preserveArtifacts || maintenance !== undefined;
   const pool = dedicated ? createReadPool() : retainedReadPool(admission);
   const controller = new AbortController();
+  const signal = resolveSqliteInspectionSignal(controller.signal) ?? controller.signal;
   const producerSettled = createDeferredCore();
   let stagingRoot: string | undefined;
   let releaseSnapshot: (() => void) | undefined;
@@ -218,16 +229,11 @@ async function readCronState({
     try {
       maintenance?.own(resource, "shared-resources", () => resource.close());
       if (preserveArtifacts) {
-        stagingRoot = await createSqliteSnapshotStagingDirectory(
-          undefined,
-          false,
-          controller.signal,
-          true,
-        );
+        stagingRoot = await createSqliteSnapshotStagingDirectory(undefined, false, signal, true);
         releaseSnapshot = retainSnapshotTempDirectory(stagingRoot);
       }
       const location = statePath;
-      controller.signal.throwIfAborted();
+      signal.throwIfAborted();
       admission.assertCurrent();
       const result = await pool.run(
         {
@@ -238,7 +244,7 @@ async function readCronState({
           inspect,
         },
         {
-          signal: controller.signal,
+          signal,
           inputBytes:
             Buffer.byteLength(location) +
             Buffer.byteLength(storeKey ?? "") +
@@ -265,7 +271,7 @@ async function readCronState({
       }
     }
     throwSqliteLifecycleErrors(failures, "Cron read-only state inspection and cleanup failed.");
-    controller.signal.throwIfAborted();
+    signal.throwIfAborted();
     admission.assertCurrent();
     return loaded;
   };

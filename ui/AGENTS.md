@@ -11,6 +11,10 @@ The outlet mounts that renderer once and supplies live `data`, `loaderPending`, 
 `presented` props; loader updates must preserve page-local state. Keep page
 imports inside their route's `component` loader.
 
+## Labs
+
+- Moving a feature out of Labs (on or still off by default): follow the [Labs graduation skill](../.agents/skills/labs-graduation/SKILL.md).
+
 ## State Ownership And Async Results
 
 - Gateway owns shared state; renderer copies = caches; views own presentation state. Reuse owning store/controller + Gateway contract for session, config, authorization decisions.
@@ -52,7 +56,7 @@ imports inside their route's `component` loader.
 - `src/shared/control-ui-locale.ts` owns supported locales, ordered browser-language matching, and direction for UI and public reader; UI registry owns only lazy imports.
 - Register lazy English synchronously at each consumer, including Settings search before page load. Keep startup/shared copy eager; preserve shared `en` + sibling namespaces. Retain empty subtree anchors when extraction changes flattened order/grouped memory aliases. Never import host catalog owner into runtime.
 - Source PRs: update English/adapters/wiring, run keyless `pnpm ui:i18n:baseline`, commit changed raw-copy baseline. Exclude fallback/locale metadata + translation memory: CI rejects mixed diffs except canonical `release/YYYY.M.PATCH` branches or detected complete canonical-memory migrations.
-- Deterministic keyless `pnpm ui:i18n:verify`: English shape, runtime wiring, raw-copy drift in lint/changed-check UI. Foreign parity: post-merge bot + strict generated-output gate.
+- Deterministic keyless `pnpm ui:i18n:verify`: English shape, runtime wiring, raw-copy drift in lint/changed-check UI. Foreign parity: daily refresh bot + strict generated-output gate.
 - Foreign drift: the `control-ui-locale-refresh` workflow or release prep fixes it; never translate by hand or merge generated locale output.
 
 ## CSS / Template Linting
@@ -62,11 +66,12 @@ imports inside their route's `component` loader.
 
 ## Stylesheet Policy
 
-- `:has()` limits: stylelint's `selector-disallowed-list` enforces them on raw selectors (config comments say why). Apply the same limits by hand to nested `&` selectors, which stylelint cannot resolve.
+- Stylelint's `selector-disallowed-list` enforces the `:has()` limits on raw selectors. Apply the same limits by hand to nested `&` selectors, which stylelint cannot resolve.
+- Keep unkeyed rightmost class/ID alternatives separately indexed: `.a, .b` or `:where(.a), :where(.b)`. Multi-member `:is()`/`:where()` subjects use universal rule buckets in Chromium and WebKit. Preserve specificity and forgiving parsing; Stylelint prevents new eligible cases and existing selector allowances only shrink.
 - New-tab links/controls: pointer cursors; state-changing controls: default arrow.
 - Colors: use `src/styles/base.css` tokens.
 - `main.runtime.ts` injects `components/kbd.css` document-wide; renderers never import it. Never JS-import a sheet `styles.css` already ships from a lazy module: the build copies it into that chunk (catalog bytes) and re-applies it late in the cascade. Resolve cascade ties by specificity, not duplicate loading.
-- Breakpoints: stylelint's allowed list owns the ladder; add a rung only in config, with a comment.
+- Keep the breakpoint ladder in the stylelint config. When adding a breakpoint to the allowed list, use the PR to explain why the existing breakpoints do not fit.
 - `node --import ./scripts/tsx.mjs scripts/audit-control-ui-dead-css.mts` advisory. Verify selectors before deleting; extend dynamic-stem detection, not allowlist.
 - Nest CSS only while rewriting section; no conversion sweeps.
 - No `@layer`: shared light-DOM CSS depends on import order/specificity + lazy page CSS. Reconsider only with computed-style parity across all routes on mocked dev server.

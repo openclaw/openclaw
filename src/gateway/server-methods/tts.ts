@@ -17,7 +17,7 @@ import {
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import { resolvePreparedTtsProvider } from "../../tts/tts-provider-resolution.js";
 import { updateTtsPrefsAsync } from "../../tts/tts-settings-write-worker.js";
-import { resolveTtsPersonaList, resolveTtsSettingsSnapshot } from "../../tts/tts-settings.js";
+import { resolveTtsPersonaList, resolveTtsSettingsSnapshotAsync } from "../../tts/tts-settings.js";
 import {
   isTtsProviderConfiguredAsync,
   listTtsPersonas,
@@ -35,7 +35,7 @@ import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 async function resolveTtsGatewayStatusFacts(cfg: OpenClawConfig) {
-  const settings = resolveTtsSettingsSnapshot({
+  const settings = await resolveTtsSettingsSnapshotAsync({
     cfg,
     preparedTtsPreferences: await prepareTtsPreferences(),
   });
@@ -53,8 +53,7 @@ async function resolveTtsGatewayStatusFacts(cfg: OpenClawConfig) {
   );
   const provider = resolvePreparedTtsProvider({
     config: settings.config,
-    preference: settings.providerPreference,
-    providers: speechProviders,
+    prefs: settings.prefs,
     configuredByProvider,
   });
   return { configuredByProvider, provider, settings, speechProviders };
@@ -131,7 +130,8 @@ export const ttsHandlers: GatewayRequestHandlers = {
       const providerRaw = normalizeOptionalString(params.provider);
       const modelId = normalizeOptionalString(params.modelId);
       const voiceId = normalizeOptionalString(params.voiceId);
-      const prefsPath = await resolveTtsPrefsPathAsync(resolveTtsConfig(cfg));
+      const config = resolveTtsConfig(cfg, { channelId: channel });
+      const prefsPath = await resolveTtsPrefsPathAsync(config);
       let overrides;
       try {
         // Explicit provider/model/voice requests are validated before synthesis
@@ -139,6 +139,7 @@ export const ttsHandlers: GatewayRequestHandlers = {
         overrides = await resolveExplicitTtsOverridesAsync({
           cfg,
           prefsPath,
+          channelId: channel,
           provider: providerRaw,
           modelId,
           voiceId,
@@ -195,7 +196,21 @@ export const ttsHandlers: GatewayRequestHandlers = {
       const result = await synthesizeSpeech({ text, cfg });
       const provider = normalizeOptionalString(result.provider);
       if (!result.success || !result.audioBuffer || result.audioBuffer.length === 0 || !provider) {
-        respondError(respond, ErrorCodes.UNAVAILABLE, result.error ?? "TTS synthesis failed");
+        const primary = result.attempts?.[0];
+        const unconfiguredProvider =
+          primary?.reasonCode === "not_configured" &&
+          primary.personaBinding !== "missing" &&
+          !result.attempts?.some((attempt) => attempt.outcome === "failed")
+            ? primary.provider
+            : undefined;
+        respondError(
+          respond,
+          ErrorCodes.UNAVAILABLE,
+          result.error ?? "TTS synthesis failed",
+          unconfiguredProvider
+            ? { details: { unconfiguredSpeechProvider: unconfiguredProvider } }
+            : undefined,
+        );
         return;
       }
       respond(true, {

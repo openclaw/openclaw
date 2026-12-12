@@ -1,40 +1,133 @@
 import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "../config/sessions/session-accessor.sqlite-active-events-read.js";
 import { withCurrentProjectionSnapshot } from "../config/sessions/session-accessor.sqlite-active-projection.js";
+import type { TranscriptEvent } from "../config/sessions/session-accessor.sqlite-contract.js";
 import { preserveSessionEntryCacheAcrossWrite } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
+import {
+  getActiveTranscriptKysely,
+  readProjectionTranscriptPayload,
+  readSnapshotEventRows,
+  type CurrentTranscriptProjection,
+  type SessionTranscriptBoundedMessageTailPage,
+} from "../config/sessions/session-accessor.sqlite-projection-read.js";
+import { iterateVisibleMessageMetadata } from "../config/sessions/session-accessor.sqlite-reset-window.js";
 import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { SessionTranscriptColdError } from "../config/sessions/session-transcript-cold-error.js";
 import {
   isSessionTranscriptProjectionUnavailableError,
   SessionTranscriptStorageUnavailableError,
 } from "../config/sessions/session-transcript-projection-error.js";
+import { transcriptEventReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
+import { transcriptPredicateSql } from "../config/sessions/transcript-payload.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { readSessionTranscriptTerminalModel } from "../sessions/transcript-terminal-model.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.js";
 import { projectSessionDisplayMessage } from "./session-display-projection.js";
 import type { SessionRowTranscriptReadParams } from "./session-row-transcript-backfill.types.js";
 import {
+  EMPTY_SESSION_ROW_TRANSCRIPT_PROJECTION,
   projectSessionRowAssistantMessage,
+  sessionRowPreviewMessage,
   SESSION_ROW_TRANSCRIPT_PREVIEW_MAX_BYTES,
   SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES,
   type SessionRowTranscriptProjection,
 } from "./session-row-transcript-preview.js";
-import { sqliteMessageEventWithSeq } from "./session-transcript-entry-message.js";
 
-/** Read and persist bounded derived facts in the existing writer's transaction. */
-export function backfillSessionRowTranscriptFieldsInDatabase(
-  database: OpenClawAgentDatabase,
+/** Row previews keep their contiguous message tail; only recent visible custom messages can add to it. */
+function readSessionRowPreviewEventsFromProjection(
+  projection: CurrentTranscriptProjection,
+  tail: SessionTranscriptBoundedMessageTailPage,
+  options: { maxMessages: number; maxBytes: number },
+): TranscriptEvent[] {
+  const suffix = tail.events.slice(tail.events.length - tail.newestContiguousEventCount);
+  if (projection.state.activeEventCount === projection.state.activeMessageCount) {
+    return suffix.map(({ event }) => event);
+  }
+  // A skipped ordinary message or a reset fences older notices. The reset may retain
+  // ordinary messages for display, but never an earlier failure marker.
+  const excluded = tail.totalMessages - suffix.length - 1;
+  const preceding =
+    excluded >= 0
+      ? Array.from(iterateVisibleMessageMetadata(projection, excluded, excluded + 1))[0]?.event_seq
+      : undefined;
+  const id = projection.resolved.sessionId;
+  const db = getActiveTranscriptKysely(projection.database);
+  const connection = projection.database.db;
+  // Lifecycle reports always have an identity. Seek the custom-message index, not raw
+  // positions: compactions and hidden bookkeeping must not displace the failure.
+  const recent = db
+    .selectFrom("transcript_event_identities")
+    .select("seq")
+    .where("session_id", "=", id)
+    .where("event_type", "=", "custom_message")
+    .where("seq", ">", Math.max(tail.snapshot.boundarySeq ?? -1, preceding ?? -1))
+    .orderBy("seq", "desc")
+    .limit(options.maxMessages + 1)
+    .as("recent");
+  const rows = executeSqliteQuerySync(
+    connection,
+    db
+      .selectFrom(recent)
+      .leftJoin("session_transcript_active_events as active", (join) =>
+        join.on("active.session_id", "=", id).onRef("active.event_seq", "=", "recent.seq"),
+      )
+      .innerJoin("transcript_events as event", (join) =>
+        join.on("event.session_id", "=", id).onRef("event.seq", "=", "recent.seq"),
+      )
+      .select([
+        "recent.seq",
+        "active.active_position",
+        transcriptEventReadBytesSql("event").as("bytes"),
+        transcriptPredicateSql(connection, "navigation_display", "event").as("display"),
+      ])
+      .orderBy("recent.seq", "desc"),
+  ).rows;
+  // If a bounded read can't establish whether a notice superseded old text, omit
+  // the uncertain prefix instead of showing an abandoned reply as a success.
+  let uncertainThrough = rows[options.maxMessages]?.seq ?? -1;
+  const markers: number[] = [];
+  let remaining = options.maxBytes;
+  for (const row of rows.slice(0, options.maxMessages)) {
+    if (row.active_position === null || row.display !== 1) {
+      continue;
+    }
+    if (row.bytes + 1 > remaining) {
+      uncertainThrough = row.seq;
+      break;
+    }
+    markers.push(row.seq);
+    remaining -= row.bytes + 1;
+  }
+  const events = suffix
+    .filter(({ eventSeq }) => eventSeq > uncertainThrough)
+    .map(({ eventSeq, event }) => ({ eventSeq, event }));
+  for (const row of markers.length ? readSnapshotEventRows(projection, markers) : []) {
+    const event: unknown = JSON.parse(readProjectionTranscriptPayload(projection, row, row.seq));
+    events.push({ eventSeq: row.seq, event });
+  }
+  return events.toSorted((left, right) => left.eventSeq - right.eventSeq).map(({ event }) => event);
+}
+
+/** Read bounded derived row facts in the caller's existing transaction. */
+export function readSessionRowTranscriptFieldsInDatabase(
+  database: CurrentTranscriptProjection["database"],
   params: SessionRowTranscriptReadParams,
+  persist?: (
+    fields: SessionRowTranscriptProjection,
+    updatedAt: CurrentTranscriptProjection["version"]["updatedAt"],
+  ) => void,
 ): SessionRowTranscriptProjection | undefined {
   const transcriptScope = { ...params, agentId: params.storeAgentId ?? params.agentId };
   try {
     return withCurrentProjectionSnapshot(
       transcriptScope,
       (projection) => {
-        const tail = readSessionTranscriptBoundedMessageTailPageFromProjection(projection, {
+        const options = {
           maxMessages: 20,
           maxBytes: SESSION_ROW_TRANSCRIPT_PREVIEW_MAX_BYTES,
           offset: 0,
-        });
+        };
+        // Saved-message presence and terminal model describe messages, not display markers.
+        const tail = readSessionTranscriptBoundedMessageTailPageFromProjection(projection, options);
         const terminalEvent = tail.newestContiguousEventCount
           ? tail.events.at(-1)?.event
           : tail.totalMessages
@@ -45,44 +138,26 @@ export function backfillSessionRowTranscriptFieldsInDatabase(
               }).events[0]?.event
             : undefined;
         const fields: SessionRowTranscriptProjection = {
-          lastMessagePreview: null,
-          lastAssistantMessage: null,
+          ...EMPTY_SESSION_ROW_TRANSCRIPT_PROJECTION,
+          hasMessages: tail.totalMessages > 0,
           terminalModel: readSessionTranscriptTerminalModel(terminalEvent),
           indexedSeq: projection.state.indexedSeq < 0 ? null : projection.state.indexedSeq,
         };
-        // Older text cannot stand in for an oversized message skipped at the newest edge.
-        const events = tail.newestContiguousEventCount
-          ? tail.events.slice(-tail.newestContiguousEventCount)
-          : [];
+        const events = readSessionRowPreviewEventsFromProjection(projection, tail, options);
         for (const event of events.toReversed()) {
-          const projected = projectSessionDisplayMessage(sqliteMessageEventWithSeq(event), {
+          const projected = projectSessionDisplayMessage(sessionRowPreviewMessage(event), {
             flattenMarkdown: true,
           });
-          if (projected) {
-            fields.lastMessagePreview ??= Buffer.from(projected.text, "utf16le").toString(
-              "utf16le",
-            );
-            if (projected.role === "assistant") {
-              fields.lastAssistantMessage = projectSessionRowAssistantMessage(
-                event.event,
-                projected.text,
-              );
-              break;
-            }
+          if (!projected) {
+            continue;
+          }
+          fields.lastMessagePreview ??= Buffer.from(projected.text, "utf16le").toString("utf16le");
+          if (projected.role === "assistant") {
+            fields.lastAssistantMessage = projectSessionRowAssistantMessage(event, projected.text);
+            break;
           }
         }
-        preserveSessionEntryCacheAcrossWrite(database, () => {
-          executeSqliteQuerySync(
-            database.db,
-            getSessionKysely(database.db)
-              .updateTable("session_windows")
-              .set({
-                row_transcript_json: JSON.stringify(fields),
-                row_transcript_updated_at: projection.version.updatedAt,
-              })
-              .where("session_id", "=", params.sessionId),
-          );
-        });
+        persist?.(fields, projection.version.updatedAt);
         return fields;
       },
       { transaction: database },
@@ -97,4 +172,25 @@ export function backfillSessionRowTranscriptFieldsInDatabase(
     }
     throw error;
   }
+}
+
+/** Read and persist bounded derived facts in the existing writer's transaction. */
+export function backfillSessionRowTranscriptFieldsInDatabase(
+  database: OpenClawAgentDatabase,
+  params: SessionRowTranscriptReadParams,
+): SessionRowTranscriptProjection | undefined {
+  return readSessionRowTranscriptFieldsInDatabase(database, params, (fields, updatedAt) =>
+    preserveSessionEntryCacheAcrossWrite(database, () => {
+      executeSqliteQuerySync(
+        database.db,
+        getSessionKysely(database.db)
+          .updateTable("session_windows")
+          .set({
+            row_transcript_json: JSON.stringify(fields),
+            row_transcript_updated_at: updatedAt,
+          })
+          .where("session_id", "=", params.sessionId),
+      );
+    }),
+  );
 }

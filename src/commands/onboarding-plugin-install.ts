@@ -11,6 +11,7 @@ import { withTimeout } from "../infra/fs-safe.js";
 import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { normalizeUpdateChannel, resolveRegistryUpdateChannel } from "../infra/update-channels.js";
+import { redactSensitiveText } from "../logging/redact.js";
 import {
   findBundledPluginSourceInMap,
   resolveBundledPluginSources,
@@ -22,6 +23,7 @@ import {
 } from "../plugins/capability-consent.js";
 import { isUnavailableClawHubTarget } from "../plugins/clawhub-error-codes.js";
 import { buildClawHubPluginInstallRecordFields } from "../plugins/clawhub-install-records.js";
+import { resolveBundledPluginSourceRoot } from "../plugins/dev-source-root.js";
 import { enableExplicitlySelectedPluginInConfig } from "../plugins/enable.js";
 import {
   installWithSourceFallback,
@@ -40,7 +42,6 @@ import {
 } from "../plugins/install-overrides.js";
 import { resolveDefaultPluginExtensionsDir } from "../plugins/install-paths.js";
 import { resolveBundledInstallPlanForCatalogEntry } from "../plugins/install-source-plan.js";
-import { isUnavailableNpmTarget } from "../plugins/install-types.js";
 import {
   installPluginFromNpmSpec,
   installPluginFromNpmPackArchive,
@@ -52,15 +53,10 @@ import { ManagedPluginLifecycleError } from "../plugins/management-lifecycle-err
 import { withPluginLifecycleLeaseAsync } from "../plugins/plugin-lifecycle-lease.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { invalidatePluginRuntimeDiscoveryAfterConfigMutation } from "../plugins/registry-refresh.js";
-import type { RuntimeEnv } from "../runtime.js";
 import { VERSION } from "../version.js";
 import { t } from "../wizard/i18n/index.js";
 import { createPluginCapabilityConsentPrompter } from "../wizard/plugin-capability-consent.js";
-import {
-  WizardCancelledError,
-  WizardNavigationError,
-  type WizardPrompter,
-} from "../wizard/prompts.js";
+import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
 import type {
   OnboardingPluginInstallEntry,
   OnboardingPluginInstallOptions,
@@ -126,7 +122,7 @@ function resolveGitDirectoryMarker(dir: string): string | null {
   }
 }
 
-function hasTrustedGitWorkspace(root: string): boolean {
+function hasGitWorkspace(root: string): boolean {
   const realRoot = resolveRealDirectory(root);
   if (!realRoot) {
     return false;
@@ -195,17 +191,13 @@ function formatPortableLocalPath(localPath: string, workspaceDir?: string): stri
 
 function resolveLocalPath(params: {
   entry: OnboardingPluginInstallEntry;
-  workspaceDir?: string;
-  allowLocal: boolean;
+  roots: readonly string[];
 }): string | null {
-  if (!params.allowLocal) {
-    return null;
-  }
   const raw = params.entry.install.localPath?.trim();
   if (!raw) {
     return null;
   }
-  const bases = resolveLocalPluginRoots(params.workspaceDir)
+  const bases = params.roots
     .map(resolveRealDirectory)
     .filter((base): base is string => base !== null);
   for (const base of bases) {
@@ -249,9 +241,15 @@ function resolveBundledLocalPath(params: {
 }
 
 async function reportPluginInstallTimeout(
-  params: Pick<OnboardingPluginInstallParams, "cfg" | "entry" | "prompter" | "runtime">,
+  params: Pick<
+    OnboardingPluginInstallOptions,
+    "cfg" | "entry" | "prompter" | "runtime" | "failureOutput"
+  >,
   spec: string,
 ): Promise<OnboardingPluginInstallResult> {
+  if (params.failureOutput === "caller") {
+    return incompletePluginInstall(params.cfg, params.entry.pluginId, "timed_out");
+  }
   const safeSpec = sanitizeTerminalText(spec);
   await params.prompter.note(
     [
@@ -281,13 +279,17 @@ function summarizeInstallError(message: string): string {
 
 const ONBOARDING_PLUGIN_INSTALL_ERROR_MAX_CHARS = 12_000;
 
-function formatInstallErrorDetail(message: string): string {
-  const cleaned = message
+function formatInstallErrorDetail(
+  message: string,
+  params: Pick<OnboardingPluginInstallOptions, "failureOutput">,
+): string {
+  const sanitized = message
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .map((line) => sanitizeTerminalText(line))
     .join("\n")
     .trim();
+  const cleaned = redactCallerInstallOutput(sanitized, params);
   if (cleaned.length <= ONBOARDING_PLUGIN_INSTALL_ERROR_MAX_CHARS) {
     return cleaned;
   }
@@ -296,11 +298,14 @@ function formatInstallErrorDetail(message: string): string {
 }
 
 async function notePluginInstallFailure(
-  prompter: WizardPrompter,
+  params: Pick<OnboardingPluginInstallOptions, "prompter" | "failureOutput">,
   spec: string,
   error: string,
 ): Promise<void> {
-  await prompter.note(
+  if (params.failureOutput === "caller") {
+    return;
+  }
+  await params.prompter.note(
     [
       t("wizard.plugins.installFailed", {
         spec: sanitizeTerminalText(spec),
@@ -317,7 +322,10 @@ function isTimeoutError(error: unknown): boolean {
 }
 
 async function finishOnboardingPluginInstall(
-  params: Pick<OnboardingPluginInstallParams, "cfg" | "entry" | "prompter" | "runtime">,
+  params: Pick<
+    OnboardingPluginInstallOptions,
+    "cfg" | "entry" | "prompter" | "runtime" | "failureOutput"
+  >,
   options: {
     pluginId: string;
     install?: Parameters<typeof recordPluginInstall>[1];
@@ -326,15 +334,22 @@ async function finishOnboardingPluginInstall(
 ): Promise<OnboardingPluginInstallResult> {
   const enableResult = enableExplicitlySelectedPluginInConfig(params.cfg, options.pluginId);
   if (!enableResult.enabled) {
-    const safeLabel = sanitizeTerminalText(params.entry.label);
     const reason = enableResult.reason ?? "plugin disabled";
+    const detail = `${sanitizeTerminalText(options.pluginId)} is disabled (${reason}).`;
+    if (params.failureOutput === "caller") {
+      return incompletePluginInstall(
+        enableResult.config,
+        options.pluginId,
+        "failed",
+        formatInstallErrorDetail(`Plugin ${detail}`, params),
+      );
+    }
+    const safeLabel = sanitizeTerminalText(params.entry.label);
     await params.prompter.note(
       t("wizard.plugins.enableFailed", { plugin: safeLabel, reason }),
       t("wizard.plugins.installTitle"),
     );
-    params.runtime.error?.(
-      `Plugin install failed: ${sanitizeTerminalText(options.pluginId)} is disabled (${reason}).`,
-    );
+    params.runtime.error?.(`Plugin install failed: ${detail}`);
     return incompletePluginInstall(enableResult.config, options.pluginId, "failed");
   }
   const cfg = options.install
@@ -350,7 +365,20 @@ async function finishOnboardingPluginInstall(
   return { cfg, installed: true, pluginId: options.pluginId, status: "installed" };
 }
 
-function logInstallWarning(runtime: RuntimeEnv, message: string, preserveLineBreaks = false): void {
+function redactCallerInstallOutput(
+  message: string,
+  params: Pick<OnboardingPluginInstallOptions, "failureOutput">,
+): string {
+  return params.failureOutput === "caller"
+    ? redactSensitiveText(message, { mode: "tools" })
+    : message;
+}
+
+function logInstallWarning(
+  params: OnboardingPluginInstallParams,
+  message: string,
+  preserveLineBreaks = false,
+): void {
   const sanitized = (preserveLineBreaks ? message.split("\n") : [message])
     .map((line) => sanitizeTerminalText(line))
     .join("\n")
@@ -358,18 +386,20 @@ function logInstallWarning(runtime: RuntimeEnv, message: string, preserveLineBre
   if (!sanitized) {
     return;
   }
-  runtime.log?.(`${sanitized}\n`);
+  params.runtime.log?.(`${redactCallerInstallOutput(sanitized, params)}\n`);
 }
 
-function startPluginInstallProgress(prompter: WizardPrompter, safeLabel: string) {
-  const progress = prompter.progress(t("wizard.plugins.installingPlugin", { plugin: safeLabel }));
+function startPluginInstallProgress(params: RemoteInstallParams, safeLabel: string) {
+  const progress = params.prompter.progress(
+    t("wizard.plugins.installingPlugin", { plugin: safeLabel }),
+  );
   progress.update(t("wizard.plugins.preparingInstall"));
   return {
     progress,
     updateProgress: (message: string) => {
       const sanitized = sanitizeTerminalText(message).trim();
       if (sanitized) {
-        progress.update(sanitized);
+        progress.update(redactCallerInstallOutput(sanitized, params));
       }
     },
   };
@@ -416,10 +446,11 @@ async function installPluginWithProgress(
     beforePersistentEffect: params.beforePersistentEffect,
   });
   const safeLabel = sanitizeTerminalText(params.entry.label);
-  const { progress, updateProgress } = startPluginInstallProgress(params.prompter, safeLabel);
+  const { progress, updateProgress } = startPluginInstallProgress(params, safeLabel);
+  const callerReportsFailure = params.failureOutput === "caller";
   let renderedTrustWarning = false;
   const renderTrustWarning = (message: string) => {
-    logInstallWarning(params.runtime, message, true);
+    logInstallWarning(params, message, true);
     renderedTrustWarning = true;
   };
   const installOptions = () => ({
@@ -428,6 +459,7 @@ async function installPluginWithProgress(
     expectedPluginId: params.entry.pluginId,
     expectedIntegrity: params.entry.install.expectedIntegrity,
     extensionsDir: resolveDefaultPluginExtensionsDir(),
+    onPluginArtifactAccept: capabilityConsent.onPluginArtifactAccept,
     onBeforePluginArtifactCommit: capabilityConsent.onBeforePluginArtifactCommit,
     beforePersistentApply: params.beforePersistentApply,
     logger: {
@@ -444,7 +476,7 @@ async function installPluginWithProgress(
             return;
           }
         }
-        logInstallWarning(params.runtime, message);
+        logInstallWarning(params, message);
       },
     },
   });
@@ -480,18 +512,25 @@ async function installPluginWithProgress(
       });
     }
     progress.stop(
-      t(result.ok ? "wizard.plugins.installedPlugin" : "wizard.plugins.installFailedShort", {
-        plugin: safeLabel,
-      }),
+      !result.ok && callerReportsFailure
+        ? undefined
+        : t(result.ok ? "wizard.plugins.installedPlugin" : "wizard.plugins.installFailedShort", {
+            plugin: safeLabel,
+          }),
     );
     consent.rethrowCallbackError();
     return { status: "completed", result, capabilityConsent };
   } catch (error) {
     const timedOut = source.kind !== "clawhub" && isTimeoutError(error);
     progress.stop(
-      t(timedOut ? "wizard.plugins.installTimedOutShort" : "wizard.plugins.installFailedShort", {
-        plugin: safeLabel,
-      }),
+      callerReportsFailure
+        ? undefined
+        : t(
+            timedOut ? "wizard.plugins.installTimedOutShort" : "wizard.plugins.installFailedShort",
+            {
+              plugin: safeLabel,
+            },
+          ),
     );
     consent.rethrowCallbackError();
     if (timedOut) {
@@ -518,7 +557,7 @@ async function installPluginFromOverride(
     override: PluginInstallOverride;
   },
 ): Promise<OnboardingPluginInstallResult> {
-  const { entry, prompter, runtime } = params;
+  const { entry, runtime } = params;
   runtime.log?.(
     `Using plugin install override for ${sanitizeTerminalText(entry.pluginId)} from ${PLUGIN_INSTALL_OVERRIDES_ENV} (${ALLOW_PLUGIN_INSTALL_OVERRIDES_ENV}=1).`,
   );
@@ -540,9 +579,11 @@ async function installPluginFromOverride(
 
   const { result } = installOutcome;
   if (!result.ok) {
-    const errorDetail = formatInstallErrorDetail(result.error);
-    await notePluginInstallFailure(prompter, displaySpec, result.error);
-    runtime.error?.(`Plugin install failed: ${summarizeInstallError(result.error)}`);
+    await notePluginInstallFailure(params, displaySpec, result.error);
+    if (params.failureOutput !== "caller") {
+      runtime.error?.(`Plugin install failed: ${summarizeInstallError(result.error)}`);
+    }
+    const errorDetail = formatInstallErrorDetail(result.error, params);
     return incompletePluginInstall(params.cfg, entry.pluginId, "failed", errorDetail);
   }
 
@@ -597,9 +638,21 @@ export async function ensureOnboardingPluginInstalled(
       }),
     );
   }
-  const allowLocal = resolveLocalPluginRoots(workspaceDir).some(hasTrustedGitWorkspace);
+  const localRoots = resolveLocalPluginRoots(workspaceDir);
   const bundledLocalPath = resolveBundledLocalPath({ entry, workspaceDir });
-  const localPath = bundledLocalPath ?? resolveLocalPath({ entry, workspaceDir, allowLocal });
+  const sourceRoot = entry.trustedSourceLinkedOfficialInstall
+    ? resolveBundledPluginSourceRoot()
+    : null;
+  const sourceLinkedLocalPath = sourceRoot
+    ? resolveLocalPath({ entry, roots: [sourceRoot] })
+    : null;
+  const localPath =
+    bundledLocalPath ??
+    sourceLinkedLocalPath ??
+    (localRoots.some(hasGitWorkspace) ? resolveLocalPath({ entry, roots: localRoots }) : null);
+  // A Git checkout offers a local choice, but cannot silently replace an official install.
+  const allowDefaultLocal =
+    !entry.trustedSourceLinkedOfficialInstall || Boolean(bundledLocalPath || sourceLinkedLocalPath);
   const rawClawHubSpec = entry.install.clawhubSpec?.trim();
   const clawhubSpec =
     rawClawHubSpec && parseClawHubPluginSpec(rawClawHubSpec) ? rawClawHubSpec : null;
@@ -609,27 +662,15 @@ export async function ensureOnboardingPluginInstalled(
     configChannel: normalizeUpdateChannel(next.update?.channel),
     currentVersion: VERSION,
   });
-  const clawhubSpecs = clawhubSpec
-    ? resolveClawHubInstallSpecsForUpdateChannel({
-        spec: clawhubSpec,
-        updateChannel,
-        officialPackageName: entry.trustedSourceLinkedOfficialInstall
-          ? parseClawHubPluginSpec(clawhubSpec)?.name
-          : undefined,
-        coreVersion: VERSION,
-        versionBoundToCore: entry.versionBoundToOpenClaw,
-      })
-    : null;
   let npmSpecs: Awaited<ReturnType<typeof resolveNpmInstallSpecsForUpdateChannel>> | undefined;
-  const clawhubInstallSpec = clawhubSpecs?.installSpec ?? clawhubSpec;
   const defaultChoice = ((): InstallChoice => {
     const hasRemoteSpec = Boolean(clawhubSpec) || Boolean(npmSpec);
     const remoteDefault = (): InstallChoice =>
       resolvePluginInstallSources(entry.install)[0]?.source ?? "skip";
     if (!hasRemoteSpec) {
-      return localPath ? "local" : "skip";
+      return localPath && allowDefaultLocal ? "local" : "skip";
     }
-    if (!localPath) {
+    if (!localPath || !allowDefaultLocal) {
       return remoteDefault();
     }
     if (bundledLocalPath) {
@@ -655,7 +696,7 @@ export async function ensureOnboardingPluginInstalled(
           const label = entry.label;
           const autoConfirmSingleSource = params.autoConfirmSingleSource;
           // Bundled plugins are version-locked; remote specs are fallback metadata only.
-          const promptClawHubSpec = bundledLocalPath ? null : clawhubInstallSpec;
+          const promptClawHubSpec = bundledLocalPath ? null : clawhubSpec;
           const promptNpmSpec = bundledLocalPath ? null : npmSpec;
           const safeLabel = sanitizeTerminalText(label);
           const safeClawHubSpec = promptClawHubSpec
@@ -683,7 +724,11 @@ export async function ensureOnboardingPluginInstalled(
               ...(safeLocalPath ? { hint: safeLocalPath } : {}),
             });
           }
-          if (autoConfirmSingleSource && options.length === 1) {
+          if (
+            autoConfirmSingleSource &&
+            options.length === 1 &&
+            (options[0]!.value !== "local" || allowDefaultLocal)
+          ) {
             return options[0]!.value;
           }
           options.push({ value: "skip", label: t("common.skipForNow") });
@@ -706,56 +751,51 @@ export async function ensureOnboardingPluginInstalled(
     const installLocal = async (selectedPath: string): Promise<OnboardingPluginInstallResult> => {
       const cfg = params.cfg;
       const installEntry = params.entry;
-      const installPrompter = params.prompter;
-      const installRuntime = params.runtime;
       const installWorkspaceDir = params.workspaceDir;
       const beforePersistentEffect = params.beforePersistentEffect;
       const consent = capturePluginCapabilityConsentHandlerErrors(onCapabilityConsent);
       try {
-        return await finishOnboardingPluginInstall(
-          { cfg, entry: installEntry, prompter: installPrompter, runtime: installRuntime },
-          {
-            pluginId: installEntry.pluginId,
-            prepareConfig: async (enabledConfig) => {
-              // Bundled sources already belong to the release; linked artifacts still require review.
-              if (pathsReferToSameDirectory(selectedPath, bundledLocalPath)) {
-                return enabledConfig;
-              }
-              const capabilityConsent = await prepareManagedPluginArtifactConsentHandler({
-                config: cfg,
-                source: "path",
-                spec: npmSpec ?? selectedPath,
-                onCapabilityConsent: consent.onCapabilityConsent,
-                beforePersistentEffect,
-              });
-              await capabilityConsent.onBeforePluginArtifactCommit({
+        return await finishOnboardingPluginInstall(params, {
+          pluginId: installEntry.pluginId,
+          prepareConfig: async (enabledConfig) => {
+            // Bundled sources already belong to the release; linked artifacts still require review.
+            if (pathsReferToSameDirectory(selectedPath, bundledLocalPath)) {
+              return enabledConfig;
+            }
+            const capabilityConsent = await prepareManagedPluginArtifactConsentHandler({
+              config: cfg,
+              source: "path",
+              spec: selectedPath,
+              onCapabilityConsent: consent.onCapabilityConsent,
+              beforePersistentEffect,
+            });
+            await capabilityConsent.onBeforePluginArtifactCommit({
+              pluginId: installEntry.pluginId,
+              stagedArtifactDir: selectedPath,
+              mode: "install",
+            });
+            const sourcePath = formatPortableLocalPath(selectedPath, installWorkspaceDir);
+            return recordPluginInstall(
+              addPluginLoadPath(enabledConfig, selectedPath),
+              capabilityConsent.applyAcceptedSurface(installEntry.pluginId, {
                 pluginId: installEntry.pluginId,
-                stagedArtifactDir: selectedPath,
-                mode: "install",
-              });
-              const sourcePath = formatPortableLocalPath(selectedPath, installWorkspaceDir);
-              return recordPluginInstall(
-                addPluginLoadPath(enabledConfig, selectedPath),
-                capabilityConsent.applyAcceptedSurface(installEntry.pluginId, {
-                  pluginId: installEntry.pluginId,
-                  source: "path",
-                  installPath: selectedPath,
-                  ...(sourcePath ? { sourcePath } : {}),
-                  ...(npmSpec ? { spec: npmSpec } : {}),
-                }),
-              );
-            },
+                source: "path",
+                installPath: selectedPath,
+                ...(sourcePath ? { sourcePath } : {}),
+                ...(npmSpec ? { spec: npmSpec } : {}),
+              }),
+            );
           },
-        );
+        });
       } catch (error) {
         consent.rethrowCallbackError();
         const detail = error instanceof Error ? error.message : String(error);
-        await notePluginInstallFailure(installPrompter, selectedPath, detail);
+        await notePluginInstallFailure(params, selectedPath, detail);
         return incompletePluginInstall(
           cfg,
           installEntry.pluginId,
           "failed",
-          formatInstallErrorDetail(detail),
+          formatInstallErrorDetail(detail, params),
         );
       }
     };
@@ -794,15 +834,18 @@ export async function ensureOnboardingPluginInstalled(
         if (!(error instanceof NpmChannelResolutionError)) {
           throw error;
         }
-        await notePluginInstallFailure(prompter, npmSpec, error.message);
+        await notePluginInstallFailure(params, npmSpec, error.message);
         return incompletePluginInstall(
           next,
           entry.pluginId,
           "failed",
-          formatInstallErrorDetail(error.message),
+          formatInstallErrorDetail(error.message, params),
         );
       }
     }
+    let clawhubSpecs:
+      | Awaited<ReturnType<typeof resolveClawHubInstallSpecsForUpdateChannel>>
+      | undefined;
     const onFallback = async (message: string) => {
       await prompter.note(message, t("wizard.plugins.installTitle"));
     };
@@ -811,27 +854,38 @@ export async function ensureOnboardingPluginInstalled(
       install: async (
         source,
       ): Promise<InstallOutcome<InstallPluginResult | InstallPluginFromClawHubResult>> => {
-        const specs = source.source === "npm" ? npmSpecs : clawhubSpecs;
         const attemptEntry = {
           ...entry,
           install: { ...entry.install, expectedIntegrity: source.expectedIntegrity },
         };
+        const install = (spec: string) =>
+          installPluginWithProgress({
+            ...params,
+            entry: attemptEntry,
+            source: { kind: source.source, spec },
+            onCapabilityConsent,
+          });
+        if (source.source === "npm") {
+          return await install(npmSpecs?.installSpec ?? source.spec);
+        }
+        // Reads ClawHub's release tags, so only when ClawHub is the source being tried.
+        clawhubSpecs = await resolveClawHubInstallSpecsForUpdateChannel({
+          spec: source.spec,
+          updateChannel,
+          officialPackageName: entry.trustedSourceLinkedOfficialInstall
+            ? parseClawHubPluginSpec(source.spec)?.name
+            : undefined,
+          coreVersion: VERSION,
+          versionBoundToCore: entry.versionBoundToOpenClaw,
+        });
         return await installWithChannelFallback({
-          installSpec: specs?.installSpec ?? source.spec,
-          ...(source.expectedIntegrity ? {} : { fallbackSpec: specs?.fallbackSpec }),
-          install: (spec) =>
-            installPluginWithProgress({
-              ...params,
-              entry: attemptEntry,
-              source: { kind: source.source, spec },
-              onCapabilityConsent,
-            }),
+          installSpec: clawhubSpecs.installSpec,
+          ...(source.expectedIntegrity ? {} : { fallbackSpec: clawhubSpecs.fallbackSpec }),
+          install,
           isRetryable: (attempt) =>
             attempt.status === "completed" &&
             !attempt.result.ok &&
-            (source.source === "npm"
-              ? isUnavailableNpmTarget(attempt.result)
-              : isUnavailableClawHubTarget(attempt.result)),
+            isUnavailableClawHubTarget(attempt.result),
           onFallback,
         });
       },
@@ -861,7 +915,7 @@ export async function ensureOnboardingPluginInstalled(
               ...buildNpmResolutionInstallFields(result.npmResolution),
             };
       return await finishOnboardingPluginInstall(
-        { cfg: next, entry, prompter, runtime },
+        { ...params, cfg: next },
         {
           pluginId: result.pluginId,
           install: capabilityConsent.applyAcceptedSurface(result.pluginId, {
@@ -871,8 +925,12 @@ export async function ensureOnboardingPluginInstalled(
         },
       );
     }
-    await notePluginInstallFailure(prompter, installedSource.spec, result.error);
-    if (localPath && isUnavailablePluginSource(installedSource.source, result)) {
+    await notePluginInstallFailure(params, installedSource.spec, result.error);
+    if (
+      localPath &&
+      params.promptLocalFallback !== false &&
+      isUnavailablePluginSource(installedSource.source, result)
+    ) {
       const fallback = await prompter.confirm({
         message: t("wizard.plugins.useLocalPluginPathInstead", {
           path: sanitizeTerminalText(localPath),
@@ -883,13 +941,14 @@ export async function ensureOnboardingPluginInstalled(
         return await installLocal(localPath);
       }
     }
-    runtime.error?.(`Plugin install failed: ${summarizeInstallError(result.error)}`);
+    if (params.failureOutput !== "caller") {
+      runtime.error?.(`Plugin install failed: ${summarizeInstallError(result.error)}`);
+    }
     return incompletePluginInstall(
       next,
       entry.pluginId,
       "failed",
-      formatInstallErrorDetail(result.error),
+      formatInstallErrorDetail(result.error, params),
     );
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

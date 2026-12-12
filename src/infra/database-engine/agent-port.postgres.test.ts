@@ -12,6 +12,8 @@ import {
   memoryStandingIntentSearchSchema,
   memoryVectorSearchSchema,
 } from "../../../packages/memory-host-sdk/src/host/memory-search-schema.js";
+import type { MemorySearchManager } from "../../../packages/memory-host-sdk/src/host/search-manager.types.js";
+import { expectBytesEqual } from "../../../test/helpers/file-snapshots.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { doctorDatabasePort } from "../../commands/doctor-database-port.js";
 import { readSessionTranscriptHistoryEventPage } from "../../config/sessions/session-accessor.sqlite-history-events.js";
@@ -27,7 +29,6 @@ import {
   prepareTranscriptPayload,
 } from "../../config/sessions/transcript-payload.js";
 import type { OpenClawConfig } from "../../config/types.js";
-import type { MemorySearchManager } from "../../memory-host-sdk/host/types.js";
 import * as memoryRuntime from "../../plugins/memory-runtime.js";
 import {
   capturePostgresBackup,
@@ -37,7 +38,9 @@ import {
 import { createLocalSnapshotProvider } from "../../snapshot/local-repository.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
 import { openAgentEngineStore } from "../../state/openclaw-agent-db-engine.js";
+import { persistAgentSchemaMetadata } from "../../state/openclaw-agent-db-metadata-write.js";
 import { getOpenClawAgentMigrationSchema } from "../../state/openclaw-agent-db-schema-helpers.js";
+import { readExistingAgentSchemaMeta } from "../../state/openclaw-agent-db-schema-read.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
@@ -100,6 +103,40 @@ describe.skipIf(!connection)("agent database port", () => {
     await client.end();
   });
 
+  it("ports a transcript whose text does not fit a PostgreSQL search vector", async () => {
+    const descriptor = await agentPortProvider.loadDescriptor();
+    using source = openNodeSqliteDatabase(":memory:");
+    source.exec(descriptor.sqlite);
+    source.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION};
+      INSERT INTO schema_meta VALUES ('primary', 'agent', ${OPENCLAW_AGENT_SCHEMA_VERSION}, 'main', NULL, 1, 1);
+      INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at)
+        VALUES ('key', 'export', '{}', 1);
+      INSERT INTO session_windows (session_id, session_key, created_at, updated_at, transcript_updated_at)
+        VALUES ('export', 'key', 1, 1, 1);`);
+    const text = Array.from({ length: 30_000 }, (_, i) => String(i).padStart(32, "x")).join(" ");
+    const event = JSON.stringify({
+      type: "message",
+      id: "note",
+      parentId: null,
+      message: { role: "user", content: text },
+    });
+    source
+      .prepare(
+        "INSERT INTO transcript_events (session_id, seq, event_json, created_at) VALUES ('export', 0, ?, 1)",
+      )
+      .run(event);
+    const namespace = `agent_oversize_${randomUUID().replaceAll("-", "")}`;
+    namespaces.add(namespace);
+    await port(sqlite(source), pg(namespace), descriptor, randomUUID());
+    expect(
+      await rows(
+        `SELECT text = $1 AS complete, openclaw_search IS NULL AS unindexed, openclaw_search_folded IS NULL AS folded_unindexed
+      FROM "${namespace}".session_transcript_fts WHERE message_id = 'note'`,
+        [text],
+      ),
+    ).toEqual([{ complete: true, unindexed: true, folded_unindexed: true }]);
+  });
+
   it("refuses ambiguous voice JSON before publishing a PostgreSQL namespace", async () => {
     const descriptor = await agentPortProvider.loadDescriptor();
     using source = openNodeSqliteDatabase(":memory:");
@@ -115,6 +152,30 @@ describe.skipIf(!connection)("agent database port", () => {
     );
     expect(await rows("SELECT 1 FROM pg_namespace WHERE nspname = $1", [namespace])).toEqual([]);
   });
+
+  it.each([
+    { recorded: 43, published: 43 },
+    { recorded: undefined, published: null },
+  ])(
+    "keeps the source reader floor ($recorded) through a port to PostgreSQL and back",
+    async ({ recorded, published }) => {
+      const descriptor = await agentPortProvider.loadDescriptor();
+      using source = openNodeSqliteDatabase(":memory:");
+      source.exec(descriptor.sqlite);
+      persistAgentSchemaMetadata(source, "main", OPENCLAW_AGENT_SCHEMA_VERSION, recorded);
+      const namespace = `agent_floor_${randomUUID().replaceAll("-", "")}`;
+      namespaces.add(namespace);
+      const storeId = randomUUID();
+      await port(sqlite(source), pg(namespace), descriptor, storeId);
+      expect(
+        await rows(`SELECT to_jsonb(meta) -> 'min_reader' AS floor
+          FROM "${namespace}".openclaw_schema_meta AS meta WHERE store = 'agent'`),
+      ).toEqual([{ floor: published }]);
+      using exported = openNodeSqliteDatabase(":memory:");
+      await port(pg(namespace), sqlite(exported), descriptor, storeId);
+      expect(readExistingAgentSchemaMeta(exported)?.minReader).toBe(published ?? undefined);
+    },
+  );
 
   it("ports lazy raw and compressed predicates through the verified command into readable PostgreSQL history", async () => {
     await withOpenClawTestState(
@@ -924,7 +985,7 @@ describe.skipIf(!connection)("agent database port", () => {
         (advancement_key, engine_id, session_id, payload_json, created_at)
         VALUES ('next', 'engine', 'session', '{}', 0) RETURNING enqueue_sequence`),
       ).toEqual([{ enqueue_sequence: "11" }]);
-      expect(fs.readFileSync(anchorPath)).toEqual(anchorBytes);
+      expectBytesEqual(fs.readFileSync(anchorPath), anchorBytes, `${profile}: source anchor`);
     }
     await client.query(
       `SELECT setval('"${namespace}".context_engine_turn_outbox_enqueue_sequence_seq', 3, false)`,
@@ -991,7 +1052,7 @@ describe.skipIf(!connection)("agent database port", () => {
         /PostgreSQL catalog differs/,
       );
     }
-    expect(fs.readFileSync(sourcePath)).toEqual(sourceBytes);
+    expectBytesEqual(fs.readFileSync(sourcePath), sourceBytes, "source after PostgreSQL port");
 
     const provider = createLocalSnapshotProvider({
       repositoryPath: path.join(directory, "snapshots"),
@@ -1004,8 +1065,8 @@ describe.skipIf(!connection)("agent database port", () => {
     const artifactBytes = fs.readFileSync(artifactPath);
     const restoredSqlite = path.join(directory, "sqlite-restored.sqlite");
     await provider.restoreFresh(snapshot.ref, restoredSqlite);
-    expect(fs.readFileSync(restoredSqlite)).toEqual(artifactBytes);
-    expect(fs.readFileSync(artifactPath)).toEqual(artifactBytes);
-    expect(fs.readFileSync(sourcePath)).toEqual(sourceBytes);
+    expectBytesEqual(fs.readFileSync(restoredSqlite), artifactBytes, "restored SQLite snapshot");
+    expectBytesEqual(fs.readFileSync(artifactPath), artifactBytes, "SQLite snapshot artifact");
+    expectBytesEqual(fs.readFileSync(sourcePath), sourceBytes, "source after snapshot restore");
   });
 });

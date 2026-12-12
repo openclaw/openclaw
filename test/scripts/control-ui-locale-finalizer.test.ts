@@ -24,6 +24,7 @@ const copies = {
 };
 it.each([false, true])("re-pins main and defers only if it moves again: %s", async (movesAgain) => {
   const r = await harness.run({
+    eventName: "schedule",
     publish: true,
     advanceDuringCheckout: true,
     advanceAfterCatchup: movesAgain,
@@ -63,13 +64,16 @@ it.each([false, true])("re-pins main and defers only if it moves again: %s", asy
 
 it.each([
   [undefined, copies.keep, false],
-  ["glossary", "finalizer::Keep locale proof", true],
+  ["metadata", "finalizer::Keep locale proof", true],
 ] as const)(
   "preserves full-refresh worker compatibility: %s",
   async (change, expected, retranslatesKeep) => {
     const r = await harness.run({ fullRefresh: true, change });
     validated(r);
-    expect(r.workerRequests.flatMap((request) => request.ids)).toContain(id("keep"));
+    const workerIds = r.workerRequests.flatMap((request) => request.ids);
+    expect(workerIds).toHaveLength(26);
+    expect(new Set(workerIds).size).toBe(26);
+    expect(workerIds).toContain(id("keep"));
     expect(r.providerRequests.flatMap((request) => request.ids).includes(id("keep"))).toBe(
       retranslatesKeep,
     );
@@ -94,6 +98,17 @@ it.each([
   expect(r.publication.branchExists).toBe(false);
 });
 
+it("checks open generated PRs on main pushes without translating or publishing", async () => {
+  const r = await harness.run({ eventName: "push", publish: true });
+  validated(r);
+  expect(r).toMatchObject({
+    workerRequests: [],
+    providerRequests: [],
+    publicationCalls: [expect.stringContaining("api --method GET repos/openclaw/openclaw/pulls")],
+    publication: { branchExists: false, mergeCalls: "" },
+  });
+});
+
 it("propagates failed publisher admission before effects", async () => {
   const r = await harness.run({ preflightAllowed: false, publish: true });
   expect(r.failure).toContain("Repository auto-merge must be enabled");
@@ -109,7 +124,7 @@ it.each([
   expect(r.workerRequests.length).toBeGreaterThan(0);
   expect(r).toMatchObject({
     providerRequests: [],
-    publicationCalls: [],
+    publicationCalls: [expect.stringContaining("api --method GET repos/openclaw/openclaw/pulls")],
     publication: { branchExists: false },
   });
   expect(r.failure).toContain(error);

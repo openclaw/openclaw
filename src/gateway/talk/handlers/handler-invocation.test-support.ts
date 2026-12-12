@@ -1,5 +1,4 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/config.js";
 import * as gatewayWork from "../../../process/gateway-work-admission.js";
@@ -28,13 +27,17 @@ export function createTalkHandlerCaller(talkHandlers: GatewayRequestHandlers) {
       respond,
       config = {},
       context = { getRuntimeConfig: () => config },
-      client = { connId: "conn-1" },
+      client = {
+        connId: "conn-1",
+        connect: { scopes: [method === "talk.catalog" ? "operator.read" : "operator.talk"] },
+      },
       id = "1",
     }: TalkHandlerCallOptions,
   ) {
     const admission =
       method === "talk.client.create" ||
       method === "talk.session.create" ||
+      method === "talk.dictation.recovery" ||
       method === "talk.client.toolCall"
         ? await resolveSessionMutationAuthorizationAsync({
             client: client as GatewayClient,
@@ -79,38 +82,23 @@ export function createTalkHandlerCaller(talkHandlers: GatewayRequestHandlers) {
         talkHandlers[method],
         `talkHandlers["${method}"] test invariant`,
       );
-      for (let attempt = 0; attempt < 2; attempt++) {
-        let warming = false;
-        await handler({
-          req: { type: "req", id, method },
-          params: params as never,
-          client: client as never,
-          isWebchatConnect: () => false,
-          respond: (...args) => {
-            warming =
-              method === "talk.catalog" &&
-              asOptionalRecord(args[2]?.details)?.reason === "talk-catalog-warming";
-            if (!warming || attempt === 1) {
-              respond(...args);
+      await handler({
+        req: { type: "req", id, method },
+        params: params as never,
+        client: client as never,
+        isWebchatConnect: () => false,
+        respond,
+        context: context as never,
+        // Row creation is mocked here; talk-target.test covers the real post-ensure fence.
+        ...(admission?.authorization
+          ? {
+              sessionMutationAuthorization: {
+                ...admission.authorization,
+                assertTargetCurrent: vi.fn(),
+              },
             }
-          },
-          context: context as never,
-          // Row creation is mocked here; talk-target.test covers the real post-ensure fence.
-          ...(admission?.authorization
-            ? {
-                sessionMutationAuthorization: {
-                  ...admission.authorization,
-                  assertTargetCurrent: vi.fn(),
-                },
-              }
-            : {}),
-        });
-        if (!warming || attempt === 1) {
-          break;
-        }
-        // A clock turn cannot join credential reads or provider discovery owned by this root.
-        await catalogReleased;
-      }
+          : {}),
+      });
     } finally {
       try {
         await catalogReleased;

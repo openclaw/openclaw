@@ -1,9 +1,9 @@
 // Session patch tests cover model/provider edits, subagent patching, provider
 // aliases, model catalog validation, and rejected invalid patch payloads.
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import * as authStore from "../agents/auth-profiles/store-runtime.js";
-import type { ModelCatalogEntry } from "../agents/model-catalog.js";
+import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import * as modelSelection from "../agents/model-selection.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { SessionEntry } from "../config/sessions.js";
@@ -468,7 +468,7 @@ describe("gateway sessions patch", () => {
     expect(read.agentStatus).toBeUndefined();
   });
 
-  test("commits a read acknowledgement without ageing the session row", async () => {
+  test("commits read and unread marks without ageing the session row", async () => {
     const store = mainStoreEntry({
       markedUnreadAt: 40,
       agentStatus: { note: "Waiting", attention: "hand", expiresAt: Date.now() + 60_000 },
@@ -481,7 +481,7 @@ describe("gateway sessions patch", () => {
     expect(read.agentStatus).toBeUndefined();
 
     const marked = await patchOk({ store, unread: true });
-    expect(marked.updatedAt).toBeGreaterThan(1);
+    expect(marked.updatedAt).toBe(1);
     expect(marked.markedUnreadAt).toEqual(expect.any(Number));
 
     const pinned = await patchOk({
@@ -802,6 +802,7 @@ describe("gateway sessions patch", () => {
       authProfileOverride: "openai:good",
       authProfileOverrideSource: "user",
       thinkingLevel: "high",
+      fastMode: "ultrafast",
     });
     const entry = await withAgentSessionModelPatchOrigin(
       async () =>
@@ -821,8 +822,10 @@ describe("gateway sessions patch", () => {
       prevModelOverrideFallbackOriginModel: "gpt-primary",
       prevAuthProfileOverride: "openai:good",
       prevThinkingLevel: "high",
+      prevFastMode: "ultrafast",
       source: "agent-patch",
     });
+    expect(entry.fastMode).toBeUndefined();
     const firstMarker = entry.modelFallback;
 
     const second = await withAgentSessionModelPatchOrigin(
@@ -906,6 +909,30 @@ describe("gateway sessions patch", () => {
     expect(entry.modelOverrideSource).toBe("default");
     expect(entry.liveModelSwitchPending).toBeUndefined();
     expect(loadGatewayModelCatalog).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { model: ANTHROPIC_SONNET_MODEL, expected: "ultrafast" },
+    { model: ANTHROPIC_OPUS_MODEL, expected: undefined },
+    { model: ANTHROPIC_OPUS_MODEL, explicit: false, expected: false },
+  ] as const)("scopes a saved speed to the selected model: %j", async (row) => {
+    const entry = await patchOk({
+      mainEntry: {
+        providerOverride: "anthropic",
+        modelOverride: ANTHROPIC_SONNET_ID,
+        fastMode: "ultrafast",
+      },
+      cfg: modelConfig(ANTHROPIC_SONNET_MODEL, {
+        models: { [ANTHROPIC_SONNET_MODEL]: {}, [ANTHROPIC_OPUS_MODEL]: {} },
+      }),
+      loadGatewayModelCatalog: async () => [
+        catalogEntry(ANTHROPIC_SONNET_MODEL),
+        catalogEntry(ANTHROPIC_OPUS_MODEL),
+      ],
+      model: row.model,
+      ...("explicit" in row ? { fastMode: row.explicit } : {}),
+    });
+    expect(entry.fastMode).toBe(row.expected);
   });
 
   test.each([true, false])(
@@ -1113,6 +1140,33 @@ describe("gateway sessions patch", () => {
 
     expect(entry.thinkingLevel).toBe("xhigh");
   });
+
+  test.each(["codex", "openclaw"] as const)(
+    "saves Persistent only on an eligible %s route",
+    async (id) => {
+      const ref = "openai/gpt-6.3-astra";
+      const cfg = modelConfig(ref, { models: { [ref]: { agentRuntime: { id } } } });
+      const row = catalogEntry(ref, {
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+        reasoning: true,
+        compat:
+          id === "codex"
+            ? { supportedReasoningEfforts: ["medium", "persistent"] }
+            : { thinkingLevels: ["medium", "persistent"] },
+      });
+      const patch = { cfg, thinkingLevel: "PERSISTENT" };
+      const entry = await patchOk({ ...patch, loadGatewayModelCatalog: async () => [row] });
+      expect(entry.thinkingLevel).toBe("persistent");
+      const rejected = await runPatch({
+        ...patch,
+        loadGatewayModelCatalog: async () => [
+          { ...row, compat: { supportedReasoningEfforts: ["medium"] } },
+        ],
+      });
+      expectPatchError(rejected, 'thinkingLevel "persistent" is not supported');
+    },
+  );
 
   test.each(["configured", "session"] as const)(
     "validates Ultra with the %s runtime override",
@@ -1447,5 +1501,3 @@ describe("gateway sessions patch", () => {
     expect(entry.authProfileOverride).toBe("work");
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
