@@ -53,6 +53,11 @@ const custodyFault = vi.hoisted(() => ({
 }));
 /** The quarantine receipt cannot be handed to delivery: enqueueing or arming it fails. */
 const receiptFault = vi.hoisted(() => ({ armed: false }));
+const controllerPrepFault = vi.hoisted(() => ({
+  runId: undefined as string | undefined,
+  failOnCall: 0,
+  calls: 0,
+}));
 const RECEIPT_TAG = vi.hoisted(() => "[continuation:bracket-election-quarantined]");
 const bracketElectionLog = vi.hoisted(() => ({ lines: [] as string[] }));
 
@@ -93,6 +98,29 @@ vi.mock("../auto-reply/continuation/custody/custody-store.js", async (importOrig
     };
   }
   return wrapped;
+});
+// Passes the real requester-source reservation through; an armed fault fails one named call.
+vi.mock("./subagents/announce/subagent-announce-controller-source.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("./subagents/announce/subagent-announce-controller-source.js")
+    >();
+  return {
+    ...actual,
+    reserveSubagentCompletionControllerSource: async (
+      ...args: Parameters<typeof actual.reserveSubagentCompletionControllerSource>
+    ) => {
+      const [entry] = args;
+      if (controllerPrepFault.runId !== undefined && entry.runId === controllerPrepFault.runId) {
+        controllerPrepFault.calls += 1;
+        if (controllerPrepFault.calls === controllerPrepFault.failOnCall) {
+          controllerPrepFault.failOnCall = 0;
+          throw new Error("simulated transient requester-source preparation failure");
+        }
+      }
+      return await actual.reserveSubagentCompletionControllerSource(...args);
+    },
+  };
 });
 // Passes the real subsystem loggers through; records what the bracket election logs.
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
@@ -523,6 +551,9 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     custodyFault.at = undefined;
     custodyFault.calls = [...ELECTION_COMMITS];
     receiptFault.armed = false;
+    controllerPrepFault.runId = undefined;
+    controllerPrepFault.failOnCall = 0;
+    controllerPrepFault.calls = 0;
     bracketElectionLog.lines = [];
     callGatewayMock.mockClear();
     stateDir = mkdtempSync(join(tmpdir(), "openclaw-bracket-quarantine-"));
@@ -845,6 +876,53 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       );
       await settle(200);
 
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+        status: "failed",
+      });
+      expect(await receiptRows(run)).toHaveLength(1);
+      expect(dispatchesOf(task)).toBe(0);
+    },
+  );
+
+  it(
+    "keeps retrying an unresolved bracket election when the first automatic registry retry fails during requester preparation",
+    { timeout: 45_000 },
+    async () => {
+      const run = await spawnRun();
+      const task = "QR-TWO-FAULT-RETRY";
+      const runEndedAt = await markRunEnd();
+      const earlier = await writeEarlierBuildToolRow(run, task);
+      // Mark the late bare same-task row already succeeded with no pending descendants.
+      await closeOpenClawStateDatabaseAsync();
+      const db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      db.prepare(
+        "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
+      ).run(runEndedAt + 1, earlier.recordId);
+      db.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
+      // Fault 1: quarantine commit throws on attempt 1.
+      custodyFault.recordId = run.bracketRecordId;
+      custodyFault.at = "before";
+      // Fault 2: requester-source preparation throws on automatic retry 1 (call 2),
+      // before coordinateSubagentContinuation can run.
+      controllerPrepFault.runId = run.runId;
+      controllerPrepFault.failOnCall = 2;
+
+      endRun(run, runEndedAt, findings);
+      await waitFor(() => custodyFault.at === undefined, 10_000);
+      await waitFor(() => controllerPrepFault.failOnCall === 0, 20_000);
+      // Still no manual announce from the test: the registry must schedule retry 2
+      // instead of settling into requester history after retry 1's preparation error.
+      await waitFor(
+        async () => (await readCustodyRecordForTest(run.bracketRecordId))?.status === "failed",
+        20_000,
+      );
+      await settle(200);
+
+      expect(controllerPrepFault.calls).toBeGreaterThanOrEqual(3);
       expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
         status: "failed",
       });
