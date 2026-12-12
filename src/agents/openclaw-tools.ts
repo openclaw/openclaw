@@ -228,7 +228,7 @@ function* createOpenClawToolsSteps(
   options?.recordToolPrepStage?.("openclaw-tools:session-workspace");
   const deliveryThreadId =
     options.agentThreadId ??
-    (options.currentConversationOrigin === "run-bound-grant" || options.loopbackTurnCapability
+    (options.currentConversationOrigin || options.loopbackTurnCapability
       ? options.currentThreadTs
       : undefined);
   const widgetDeliveryContext = normalizeDeliveryContext({

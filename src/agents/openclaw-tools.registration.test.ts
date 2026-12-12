@@ -407,7 +407,7 @@ describe("gateway client capability tool filtering", () => {
         agentAccountId: "configured",
         nativeChannelId: "channel-1",
         currentChannelId: "channel:channel-1",
-        currentConversationOrigin: "run-bound-grant",
+        currentConversationOrigin: "caller-token",
         currentThreadTs: "channel-1",
         agentSessionKey: "agent:main:discord",
       });
