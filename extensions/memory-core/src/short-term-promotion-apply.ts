@@ -43,6 +43,7 @@ import {
 } from "./short-term-promotion-metadata.js";
 import { shortTermRecallSourceIsFile } from "./short-term-promotion-record.js";
 import {
+  createPromotionSourceReader,
   promotionSourceCandidateMatches,
   rehydratePromotionCandidate,
   type PreparedPromotionCandidate,
@@ -332,13 +333,19 @@ export async function applyShortTermPromotions(
   }
 
   const rehydratedSelected: PromotionCandidate[] = [];
+  const sourceReader = createPromotionSourceReader(workspaceDir);
   const plannedSources = new Map<string, RehydratedPromotionCandidate>();
   for (const candidate of selected) {
     const prepared = options.rehydratedCandidates?.get(candidate.key);
     const rehydrated =
       prepared && promotionSourceCandidateMatches(prepared.candidate, candidate)
         ? prepared.source
-        : await rehydratePromotionCandidate(workspaceDir, candidate, options.onInvalidUtf8);
+        : await rehydratePromotionCandidate(
+            workspaceDir,
+            candidate,
+            options.onInvalidUtf8,
+            sourceReader,
+          );
     // Integrity is guarded by source-fingerprint stability during rehydration,
     // successful rehydration (the snippet still exists in the live file), the
     // contamination check, and the origin block above. Rehydration is meant to

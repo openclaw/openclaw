@@ -38,6 +38,7 @@ export type DreamingSourceFiles = {
   readText: (sourcePath: string) => Promise<string | undefined>;
   recordInvalidUtf8: (sourcePath: string, error: string) => void;
   preparedCandidates: Map<string, PreparedPromotionCandidate>;
+  clearPreparedSources: () => void;
   isSourceExcluded: (candidate: PromotionSourceCandidate) => Promise<boolean>;
 };
 export type DreamingSweepParams = {

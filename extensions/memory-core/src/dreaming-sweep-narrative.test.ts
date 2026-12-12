@@ -590,6 +590,46 @@ describe("dreaming sweep diary publication", () => {
     },
   );
 
+  it("reuses a healthy legacy fallback behind a malformed primary", async () => {
+    const sweep = await createSweep({
+      promote: true,
+      empty: true,
+      promotionLimit: 1,
+      phaseLimit: 1,
+    });
+    const alias = "2026-03-01.md";
+    const primary = path.join(sweep.workspaceDir, alias);
+    const fallback = path.join(sweep.workspaceDir, "memory", alias);
+    const malformed = Buffer.from([0x93, 0x0a]);
+    const snippets = Array.from(
+      { length: 50 },
+      (_, index) => `Retain archive record ${index} for the museum project.`,
+    );
+    await fs.writeFile(primary, malformed);
+    await fs.writeFile(fallback, `${snippets.join("\n")}\n`);
+    await recordShortTermRecalls({
+      workspaceDir: sweep.workspaceDir,
+      query: "archive records",
+      nowMs: NOW_MS,
+      results: snippets.map((snippet, index) => ({
+        path: alias,
+        startLine: index + 1,
+        endLine: index + 1,
+        score: 0.9,
+        snippet,
+        source: "memory",
+      })),
+    });
+    const reads = vi.spyOn(memoryWorkspaceFiles, "readWorkspaceFile");
+    expectHandled(await sweep.run(), "degraded");
+    const memory = await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8");
+    expect(snippets.some((snippet) => memory.includes(snippet))).toBe(true);
+    expect(memory.match(/<!-- openclaw-memory-promotion:/g)).toHaveLength(1);
+    expect(reads.mock.calls.filter(([, file]) => file === primary)).toHaveLength(1);
+    expect(reads.mock.calls.filter(([, file]) => file === fallback).length).toBeLessThanOrEqual(3);
+    expect(await fs.readFile(primary)).toEqual(malformed);
+  });
+
   it("keeps apply-time quarantine inside the nightly rank window and budget", async () => {
     const sweep = await createSweep({
       promote: true,

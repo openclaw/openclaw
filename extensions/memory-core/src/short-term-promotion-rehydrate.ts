@@ -256,11 +256,59 @@ function lineRangeOverlapsDreamingFence(
   return false;
 }
 
-export type RehydratedPromotionCandidate = {
-  range: Pick<PromotionCandidate, "startLine" | "endLine" | "snippet">;
+type PromotionSourceIdentity = {
   sourcePath: string;
   sourceRelativePath: string;
   sourceFingerprint: string;
+};
+
+type PromotionSourceFile = {
+  identity: PromotionSourceIdentity;
+  text: string;
+  lines: string[];
+};
+
+export function createPromotionSourceReader(workspaceDir: string) {
+  const sources = new Map<string, Promise<PromotionSourceFile | null>>();
+  let workspacePath: Promise<string> | undefined;
+  return {
+    read(sourcePath: string): Promise<PromotionSourceFile | null> {
+      const cached = sources.get(sourcePath);
+      if (cached) {
+        return cached;
+      }
+      const pending = (async () => {
+        if (!(await shortTermRecallSourceIsFile(workspaceDir, sourcePath))) {
+          return null;
+        }
+        const physicalSourcePath = await resolveWorkspacePath(workspaceDir, sourcePath);
+        const bytes = await readWorkspaceFile(workspaceDir, physicalSourcePath);
+        const text = decodeWorkspaceText(bytes, sourcePath);
+        workspacePath ??= resolveWorkspacePath(workspaceDir, workspaceDir);
+        return {
+          identity: {
+            sourcePath,
+            sourceRelativePath: path
+              .relative(await workspacePath, physicalSourcePath)
+              .replaceAll(path.sep, "/"),
+            sourceFingerprint: createHash("sha256").update(bytes).digest("hex"),
+          },
+          text,
+          lines: text.split(/\r?\n/),
+        };
+      })();
+      sources.set(sourcePath, pending);
+      return pending;
+    },
+    clear() {
+      sources.clear();
+      workspacePath = undefined;
+    },
+  };
+}
+
+export type RehydratedPromotionCandidate = PromotionSourceIdentity & {
+  range: Pick<PromotionCandidate, "startLine" | "endLine" | "snippet">;
 };
 
 export type PreparedPromotionCandidate = {
@@ -285,31 +333,28 @@ export async function rehydratePromotionCandidate(
   workspaceDir: string,
   candidate: PromotionSourceCandidate,
   onInvalidUtf8?: (sourcePath: string, error: string) => void,
+  sourceReader = createPromotionSourceReader(workspaceDir),
 ): Promise<RehydratedPromotionCandidate | null> {
   const sourcePaths = resolveShortTermSourcePathCandidates(workspaceDir, candidate.path);
   for (const sourcePath of sourcePaths) {
-    let rawSource: string;
-    let sourceBytes: Buffer;
-    let physicalSourcePath: string;
+    let source: PromotionSourceFile | null;
     try {
-      if (!(await shortTermRecallSourceIsFile(workspaceDir, sourcePath))) {
-        continue;
-      }
-      physicalSourcePath = await resolveWorkspacePath(workspaceDir, sourcePath);
-      sourceBytes = await readWorkspaceFile(workspaceDir, physicalSourcePath);
-      rawSource = decodeWorkspaceText(sourceBytes, sourcePath);
+      source = await sourceReader.read(sourcePath);
     } catch (err) {
       if (extractErrorCode(err) === "ENOENT") {
         continue;
       }
       if (extractErrorCode(err) === "ERR_INVALID_UTF8" && onInvalidUtf8) {
         onInvalidUtf8(sourcePath, formatErrorMessage(err));
-        return null;
+        continue;
       }
       throw err;
     }
 
-    const lines = rawSource.split(/\r?\n/);
+    if (!source) {
+      continue;
+    }
+    const { lines } = source;
     const relocated = relocateCandidateRange(lines, candidate);
     if (!relocated) {
       continue;
@@ -322,12 +367,8 @@ export async function rehydratePromotionCandidate(
       continue;
     }
     return {
+      ...source.identity,
       range: relocated,
-      sourcePath,
-      sourceRelativePath: path
-        .relative(await resolveWorkspacePath(workspaceDir, workspaceDir), physicalSourcePath)
-        .replaceAll(path.sep, "/"),
-      sourceFingerprint: createHash("sha256").update(sourceBytes).digest("hex"),
     };
   }
   return null;

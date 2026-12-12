@@ -21,10 +21,10 @@ import {
   prepareRemDreaming,
 } from "./dreaming-phases.js";
 import { formatErrorMessage } from "./dreaming-shared.js";
-import { readWorkspaceText } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { resolveAdmissionPolicy } from "./session-ingestion.js";
 import {
+  createPromotionSourceReader,
   promotionSourceCandidateMatches,
   rehydratePromotionCandidate,
   type PreparedPromotionCandidate,
@@ -38,6 +38,7 @@ export function createDreamingSourceFiles(
   params: Pick<DreamingSweepParams, "workspaceDir" | "logger">,
 ): DreamingSourceFiles {
   const errors = new Map<string, string>();
+  const sourceReader = createPromotionSourceReader(params.workspaceDir);
   const preparedCandidates = new Map<string, PreparedPromotionCandidate>();
   const relative = (sourcePath: string) =>
     path.relative(params.workspaceDir, sourcePath).replaceAll("\\", "/");
@@ -54,7 +55,7 @@ export function createDreamingSourceFiles(
       return undefined;
     }
     try {
-      return await readWorkspaceText(params.workspaceDir, sourcePath);
+      return (await sourceReader.read(sourcePath))?.text;
     } catch (error) {
       if (extractErrorCode(error) === "ENOENT") {
         return undefined;
@@ -71,6 +72,10 @@ export function createDreamingSourceFiles(
     readText,
     recordInvalidUtf8,
     preparedCandidates,
+    clearPreparedSources() {
+      sourceReader.clear();
+      preparedCandidates.clear();
+    },
     async isSourceExcluded(candidate) {
       const prepared = preparedCandidates.get(candidate.key);
       if (prepared && promotionSourceCandidateMatches(prepared.candidate, candidate)) {
@@ -85,13 +90,16 @@ export function createDreamingSourceFiles(
             invalidUtf8 = true;
             recordInvalidUtf8(sourcePath, error);
           },
+          sourceReader,
         );
+        invalidUtf8 &&= source === null;
         preparedCandidates.set(candidate.key, { candidate, source, invalidUtf8 });
       } catch (error) {
         const code = extractErrorCode(error);
         if (code !== "EACCES" && code !== "EPERM" && code !== "EISDIR" && code !== "ENOTDIR") {
           throw error;
         }
+        return false;
       }
       return invalidUtf8;
     },
@@ -150,7 +158,7 @@ export async function runDreamingSweepPhases(
           onInvalidUtf8: sourceFiles.recordInvalidUtf8,
         });
         if (report.inlinePath) {
-          sourceFiles.preparedCandidates.clear();
+          sourceFiles.clearPreparedSources();
         }
         operation = "recording phase signals";
         if (prepared.consideredKeys?.length) {
