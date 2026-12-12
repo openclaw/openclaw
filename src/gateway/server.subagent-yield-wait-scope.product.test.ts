@@ -547,7 +547,7 @@ it("closes a claimed child's message wait when its requester task finishes throu
     token: "yield-wait-scope-token",
     onEvent: ({ event, payload }) => {
       const change = payload as
-        | { sessionKey?: string; yieldWaitReasons?: string[] | null }
+        | { sessionKey?: string; yieldWaitReasons?: string[] | null; hasActiveRun?: boolean }
         | undefined;
       if (
         event !== "sessions.changed" ||
@@ -556,7 +556,11 @@ it("closes a claimed child's message wait when its requester task finishes throu
       ) {
         return;
       }
-      if (change.yieldWaitReasons?.length === 1 && change.yieldWaitReasons[0] === "children") {
+      if (
+        change.yieldWaitReasons?.length === 1 &&
+        change.yieldWaitReasons[0] === "children" &&
+        change.hasActiveRun === false
+      ) {
         sawRequesterWait = true;
         requesterWaitPublished.resolve();
       } else if (sawRequesterWait && change.yieldWaitReasons === null) {
