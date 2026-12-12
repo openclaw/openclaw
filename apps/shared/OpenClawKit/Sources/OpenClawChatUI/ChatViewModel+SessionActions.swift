@@ -1111,12 +1111,26 @@ extension OpenClawChatViewModel {
     }
 }
 
+public struct OpenClawChatDraftProject: Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let worktree: Bool?
+
+    public init(id: String, name: String, worktree: Bool?) {
+        self.id = id
+        self.name = name
+        self.worktree = worktree
+    }
+}
+
 extension OpenClawChatViewModel {
     /// A new conversation has a stable local address before its first submission.
     /// Keeping it out of the roster avoids empty server-side sessions on navigation.
     struct NewChatDraft {
         let key: String
         let agentID: String?
+        var project: OpenClawChatDraftProject?
+        var projectApplied = false
         var settings = OpenClawChatSessionSettingsPatch()
         var settingsApplied = false
         var requestsComposerFocus = false
@@ -1140,6 +1154,19 @@ extension OpenClawChatViewModel {
     public var isNewChatDraft: Bool {
         self.newChatDraft?.key == self.sessionKey &&
             !self.messages.contains(where: { $0.role == "user" })
+    }
+
+    public var newChatDraftProject: OpenClawChatDraftProject? {
+        self.newChatDraft?.key == self.sessionKey ? self.newChatDraft?.project : nil
+    }
+
+    public var canSelectNewChatDraftProject: Bool {
+        self.isNewChatDraft && self.newChatDraft?.projectApplied == false && !self.isSubmittingDraft
+    }
+
+    public func selectNewChatDraftProject(_ project: OpenClawChatDraftProject?, for key: String) {
+        guard self.canSelectNewChatDraftProject, self.sessionKey == key else { return }
+        self.newChatDraft?.project = project
     }
 
     @discardableResult
@@ -1200,6 +1227,39 @@ extension OpenClawChatViewModel {
             verboseLevel: entry.verboseLevel,
             permissionMode: entry.permissionMode,
             toolOverrides: entry.toolOverrides)
+    }
+
+    func prepareNewChatDraftProject(for session: SessionSnapshot) async -> Bool {
+        guard let draft = self.newChatDraft, draft.key == session.key,
+              let project = draft.project, !draft.projectApplied
+        else { return true }
+        guard self.isCurrentSession(session) else { return false }
+        if !self.healthOK {
+            await self.pollHealthIfNeeded(force: true, sessionSnapshot: session)
+        }
+        guard self.isCurrentSession(session) else { return false }
+        guard self.healthOK else {
+            self.errorText = String(localized: "Connect to start this chat in the selected project.")
+            return false
+        }
+        do {
+            try await self.transport.createDraftProjectSession(
+                key: draft.key,
+                agentID: session.deliveryAgentID,
+                projectID: project.id,
+                worktree: project.worktree)
+            guard self.isCurrentSession(session) else { return false }
+            self.newChatDraft?.projectApplied = true
+            return true
+        } catch {
+            if self.isCurrentSession(session) {
+                self.reportFailure(
+                    String(localized: "Couldn’t start a chat in this project."),
+                    error,
+                    while: "create project chat")
+            }
+            return false
+        }
     }
 
     func prepareNewChatDraftSettings(for session: SessionSnapshot) async -> Bool {

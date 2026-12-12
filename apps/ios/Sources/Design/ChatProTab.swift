@@ -526,6 +526,8 @@ struct ChatProTab: View {
                     .font(OpenClawType.title3SemiBold)
                     .allowsHitTesting(false)
             }
+            ChatDraftProjectPicker(viewModel: viewModel, agentID: self.currentAgentID)
+                .id(viewModel.sessionKey)
         }
         .padding(.horizontal, OpenClawProMetric.pagePadding)
     }
