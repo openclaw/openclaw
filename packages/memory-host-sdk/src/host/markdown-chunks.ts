@@ -19,7 +19,9 @@ export type MemoryChunk = {
 };
 
 // Persisted with index metadata so boundary changes rebuild unchanged files.
-export const MEMORY_CHUNKING_VERSION = 7;
+// 8: managed dreaming fences are blanked before chunking, so indexes written
+// at 7 (heading-only chunk fix) still hold fenced chunks and must rebuild.
+export const MEMORY_CHUNKING_VERSION = 8;
 
 type CuratedMarkdownEntry = {
   startLine: number;

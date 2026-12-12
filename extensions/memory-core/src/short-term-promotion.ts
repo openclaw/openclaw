@@ -4,6 +4,7 @@ import {
   resolveNonNegativeIntegerOption,
 } from "openclaw/plugin-sdk/number-runtime";
 import { isPromotionOriginBlocked } from "./dreaming-consolidation-candidates.js";
+import { createFencedPromotionCandidateCheck } from "./short-term-promotion-rehydrate.js";
 import { readPhaseSignalStore, readStore } from "./short-term-promotion-store.js";
 import type {
   PromotionCandidate,
@@ -196,7 +197,22 @@ export async function rankShortTermPromotionCandidates(
   );
 
   const limit = resolveNonNegativeIntegerOption(options.limit, sorted.length);
-  return sorted.slice(0, limit);
+  // Drop candidates the live note proves are inside a managed dreaming
+  // fence before the limit applies: a marker-free fenced snippet staged by
+  // an older index must not take a slot from an ordinary sibling and then
+  // fail rehydration at apply time. Checking in rank order and stopping at
+  // the limit keeps the reads bounded by what the caller asked for.
+  const isFenced = createFencedPromotionCandidateCheck(workspaceDir);
+  const visible: PromotionCandidate[] = [];
+  for (const candidate of sorted) {
+    if (visible.length >= limit) {
+      break;
+    }
+    if (!(await isFenced(candidate))) {
+      visible.push(candidate);
+    }
+  }
+  return visible;
 }
 
 export {

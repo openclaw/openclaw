@@ -1,5 +1,6 @@
 import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import {
+  blankDreamingFencedRanges,
   chunkMarkdown,
   extractCuratedEntryRecallMetadata,
   enforceEmbeddingMaxInputTokens,
@@ -66,9 +67,17 @@ export function prepareMemoryIndexChunks({
   const perEntry =
     source === "memory" &&
     (normalizedEntryPath === "MEMORY.md" || normalizedEntryPath === "USER.md");
-  const indexingContent = source === "memory" ? stripMemoryAnnotationCarriers(content) : content;
+  // Managed dreaming ranges are scratchwork: blank them before chunking so
+  // they never reach the index or earn recall signal. Blanking (not deleting)
+  // keeps surviving lines at their original numbers for citations, and the
+  // shared snapshot below means heading carry-over and recall metadata read
+  // the same blanked lines, so fenced annotations cannot set a surviving
+  // chunk's importance, triggers, or project scope.
+  const visibleContent = source === "memory" ? blankDreamingFencedRanges(content) : content;
+  const indexingContent =
+    source === "memory" ? stripMemoryAnnotationCarriers(visibleContent) : content;
   // All chunks share one source snapshot; splitting per chunk makes indexing quadratic.
-  const sourceLines = source === "memory" ? content.replace(/\r\n/gu, "\n").split("\n") : [];
+  const sourceLines = source === "memory" ? visibleContent.replace(/\r\n/gu, "\n").split("\n") : [];
   const chunkOptions = { ...chunking, perEntry };
   // Bound heading-only runs. A heading can still join its body up to the provider input limit.
   const maxMergedChunkEstimatedChars = Math.max(32, chunking.tokens * 4);

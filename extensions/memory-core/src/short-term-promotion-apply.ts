@@ -318,14 +318,17 @@ export async function applyShortTermPromotions(
                       )
                     : true;
   });
-  const selected = eligible.slice(0, limit);
-  for (const candidate of eligible.slice(limit)) {
-    reject(candidate.key, "selection limit", `selection limit (${limit})`);
-  }
-
   const rehydratedSelected: PromotionCandidate[] = [];
   const plannedSourceFingerprints = new Map<string, string>();
-  for (const candidate of selected) {
+  // Rehydrate in rank order until the limit is filled with candidates that
+  // actually survive it. Slicing first let one stale or fenced row take the
+  // only slot and then fail rehydration, dropping the ordinary sibling
+  // behind it for the whole sweep.
+  for (const candidate of eligible) {
+    if (rehydratedSelected.length >= limit) {
+      reject(candidate.key, "selection limit", `selection limit (${limit})`);
+      continue;
+    }
     const sourceFingerprintBefore = await promotionSourceFingerprint(workspaceDir, candidate);
     const rehydrated = await rehydratePromotionCandidate(workspaceDir, candidate);
     const sourceFingerprintAfter = await promotionSourceFingerprint(workspaceDir, candidate);
