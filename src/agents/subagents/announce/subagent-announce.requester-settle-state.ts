@@ -46,6 +46,7 @@ export function createRequesterSettleBatchCompletion(params: {
     state: RequesterSettleWakeState,
     delivery?: SubagentAnnounceDeliveryResult,
     requesterSessionId?: string,
+    wakeRunId?: string,
   ): Promise<void> => {
     await params.completeBatch(batch, state.rearmGeneration, delivery, async () => {
       finalizeRequesterFinalAttachment({
@@ -59,8 +60,8 @@ export function createRequesterSettleBatchCompletion(params: {
         delivered: delivery?.delivered,
         finalAssistantVisibleText: delivery?.finalAssistantVisibleText,
       });
-      if (!params.pause && delivery?.delivered === true) {
-        await resumeParkedGoal(params.requesterSessionKey);
+      if (!params.pause && delivery?.delivered === true && wakeRunId) {
+        await resumeParkedGoal(params.requesterSessionKey, wakeRunId);
       }
     });
   };

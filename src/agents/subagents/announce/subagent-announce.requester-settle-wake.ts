@@ -686,7 +686,13 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       return false;
     }
     // Delivered and missed turns share the same durable settlement; neither replays delivery.
-    await completeBatch(settledBatch, state, delivery, requesterEntry.sessionId);
+    await completeBatch(
+      settledBatch,
+      state,
+      delivery,
+      requesterEntry.sessionId,
+      directIdempotencyKey,
+    );
     return settledDelivery.delivered;
   } finally {
     if (controllerInput) {

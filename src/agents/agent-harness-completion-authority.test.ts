@@ -387,6 +387,7 @@ it("continues the Goal parked behind an acknowledged native result", () =>
         "revoked",
         "replay",
         "failed delivery",
+        "cancelled",
       ]) {
         const operation = createReplyOperation({
           sessionKey,
@@ -451,7 +452,12 @@ it("continues the Goal parked behind an acknowledged native result", () =>
             childSessionKey: "native:child",
             childSessionId: "child",
             announceId: `native:parent:child:${ending}`,
-            status: ending === "handled failure" ? "failed" : "succeeded",
+            status:
+              ending === "handled failure"
+                ? "failed"
+                : ending === "cancelled"
+                  ? "cancelled"
+                  : "succeeded",
             result: "First change checked.",
             isSourceSessionAdmissionAllowed: () => true,
           });

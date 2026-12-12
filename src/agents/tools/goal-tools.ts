@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
 import { SessionGoalTransitionError } from "../../config/sessions/goals-transitions.js";
 import {
   clearSessionGoal,
@@ -10,6 +11,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionGoal } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { stringEnum } from "../schema/typebox.js";
 import {
   type AnyAgentTool,
@@ -24,6 +26,7 @@ type GoalToolOptions = {
   runSessionKey?: string;
   sessionAgentId?: string;
   config?: OpenClawConfig;
+  pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
 };
 
 const GetGoalToolSchema = Type.Object({});
@@ -115,6 +118,10 @@ export function createCreateGoalTool(options: GoalToolOptions): AnyAgentTool {
         objective,
         ...(tokenBudget !== undefined ? { tokenBudget } : {}),
       });
+      recordGoalStarter(
+        { sessionKey: scope.sessionKey, goalId: goal.id },
+        options.pluginExecutionAuthority,
+      );
       return jsonResult({ status: "created", goal });
     },
   };

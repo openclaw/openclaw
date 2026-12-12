@@ -45,7 +45,12 @@ type TurnSource = {
 };
 type SettledTurnSource = TurnSource & { result: EmbeddedAgentRunResult; sourceRunId: string };
 type SettledCommand = { runId: string; result: EmbeddedAgentRunResult; succeeded: boolean };
-type ParkedGoal = { turn: TurnSource; holds: DisposableStack; settled?: SettledCommand };
+type ParkedGoal = {
+  turn: TurnSource;
+  goalId: string;
+  holds: DisposableStack;
+  settled: Map<string, SettledCommand>;
+};
 
 const { goalStarters, parkedGoals, commandInputs } = resolveGlobalSingleton(
   Symbol.for("openclaw.goalContinuation"),
@@ -318,7 +323,7 @@ function enqueueTranscriptSuccessor(
   return enqueued;
 }
 
-function parkGoal(params: TurnSource): void {
+function parkGoal(params: TurnSource, goalId: string): void {
   const source = params.base.queuedFollowupReplyDisposition;
   if (source?.kind === "drop") {
     return;
@@ -341,7 +346,12 @@ function parkGoal(params: TurnSource): void {
         : source,
   };
   dropParkedGoal(params.sessionKey);
-  const parked: ParkedGoal = { turn: { ...params, base, reader: undefined }, holds };
+  const parked: ParkedGoal = {
+    turn: { ...params, base, reader: undefined },
+    goalId,
+    holds,
+    settled: new Map(),
+  };
   parkedGoals.set(params.sessionKey, parked);
   const stopped = resolveFollowupAbortSignal(params.base);
   const signal = stopped
@@ -361,7 +371,11 @@ export function dropParkedGoal(sessionKey: string): void {
   parkedGoals.delete(sessionKey);
 }
 
-async function maybeContinueGoal(params: SettledTurnSource, drain = false): Promise<boolean> {
+async function maybeContinueGoal(
+  params: SettledTurnSource,
+  drain = false,
+  parkedGoalId?: string,
+): Promise<boolean> {
   const { base, result } = params;
   if (
     !hasIndependentGoalSource(base) ||
@@ -377,16 +391,12 @@ async function maybeContinueGoal(params: SettledTurnSource, drain = false): Prom
     params.reader,
   );
   const goal = entry?.goal;
-  if (!goal || !isSourceCurrent(params)) {
+  if (!goal || (parkedGoalId && goal.id !== parkedGoalId) || !isSourceCurrent(params)) {
     return false;
   }
-  recordGoalStarter(
-    { sessionKey: params.sessionKey, goalId: goal.id },
-    base.controllerInput?.sourceAdapter?.initiatingPersonalOperator,
-  );
   if (!endedWithNothingPending(result) || (await hasPendingWork(params))) {
     if (isSourceCurrent(params)) {
-      parkGoal(params);
+      parkGoal(params, goal.id);
     }
     return false;
   }
@@ -430,9 +440,11 @@ export function recordGoalCommandSettlement(
   params: SettledCommand & { sessionKey?: string },
 ): void {
   const parked = params.sessionKey ? parkedGoals.get(params.sessionKey) : undefined;
-  if (parked) {
-    parked.settled = { runId: params.runId, result: params.result, succeeded: params.succeeded };
-  }
+  parked?.settled.set(params.runId, {
+    runId: params.runId,
+    result: params.result,
+    succeeded: params.succeeded,
+  });
 }
 
 export async function deliverGoalCommandInput<T>(
@@ -447,13 +459,13 @@ export async function deliverGoalCommandInput<T>(
   }
 }
 
-export async function resumeParkedGoal(sessionKey: string): Promise<void> {
+export async function resumeParkedGoal(sessionKey: string, runId: string): Promise<void> {
   const parked = parkedGoals.get(sessionKey);
-  const settled = parked?.settled;
+  const settled = parked?.settled.get(runId);
   if (!parked || !settled) {
     return;
   }
-  parked.settled = undefined;
+  parked.settled.delete(runId);
   if (!settled.succeeded || !endedNormally(settled.result)) {
     return;
   }
@@ -462,6 +474,7 @@ export async function resumeParkedGoal(sessionKey: string): Promise<void> {
     await maybeContinueGoal(
       { ...parked.turn, result: settled.result, sourceRunId: settled.runId },
       true,
+      parked.goalId,
     );
   } finally {
     parked.holds.dispose();

@@ -286,8 +286,12 @@ async function deliverAgentHarnessCompletionBound(
             return announce();
           }
           const receipt = await deliverGoalCommandInput(controllerInput, announce);
-          if (receipt.path === "direct" && isDurableAgentHarnessCompletionDelivery(receipt)) {
-            await resumeParkedGoal(requester.canonicalKey).catch(() =>
+          if (
+            (params.status === "succeeded" || params.status === "failed") &&
+            receipt.path === "direct" &&
+            isDurableAgentHarnessCompletionDelivery(receipt)
+          ) {
+            await resumeParkedGoal(requester.canonicalKey, sourceRunId).catch(() =>
               getInProcessGatewayRequestContext(resolveGatewayContext)?.logGateway.warn(
                 "Child result delivered, but Goal continuation failed. Check the session before resuming.",
               ),
