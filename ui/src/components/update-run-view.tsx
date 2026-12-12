@@ -110,18 +110,11 @@ function RunStep(props: { step: UpdateRunStep; label?: string; nowMs?: number })
   );
 }
 
-// The Gateway schedules its restart only after these phases.
-const PRE_RESTART_PHASES = new Set<string>([
-  "requested",
-  "staging",
-  "validating",
-  "repairing",
-  "activating",
-]);
-
 export function UpdateRunView(props: {
   run: UpdateRunRecord | null;
   connected: boolean;
+  /** The run owner saw this connection outlive the scheduling of the restart. */
+  restartScheduled?: boolean;
   serving?: UpdateRunServingIdentity;
 }) {
   const [nowMs, setNowMs] = createSignal(Date.now());
@@ -129,26 +122,11 @@ export function UpdateRunView(props: {
     const timer = setInterval(() => props.run?.status === "running" && setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   });
-  // The restarting phase begins when the restart is scheduled, while the old Gateway still
-  // serves. Only a connection that saw an earlier phase and never dropped proves it has not
-  // restarted yet; a fresh view or any disconnect keeps the neutral restart copy for that run,
-  // even when the reconnect republishes progress recorded before the restart.
-  const sameGateway = createMemo<{ runId?: string; observed: boolean; dropped: boolean }>(
-    (previous) => {
-      const run = props.run;
-      const runId = run?.runId ?? previous?.runId;
-      const sameRun = previous !== undefined && previous.runId === runId;
-      const dropped = !props.connected || (sameRun && previous.dropped);
-      const observed =
-        !dropped &&
-        run !== null &&
-        ((run.status === "running" && PRE_RESTART_PHASES.has(run.phase)) ||
-          (sameRun && previous.observed));
-      return { runId, observed, dropped };
-    },
-  );
   const waitingToRestart = () =>
-    sameGateway().observed && props.run?.status === "running" && props.run.phase === "restarting";
+    props.restartScheduled === true &&
+    props.connected &&
+    props.run?.status === "running" &&
+    props.run.phase === "restarting";
   let details: HTMLPreElement | undefined;
   let steps: HTMLOListElement | undefined;
   const identity = () => props.run?.runId;

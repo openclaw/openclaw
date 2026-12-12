@@ -19,7 +19,14 @@ import {
 import { updateRunHarness } from "./update-run.test-support.ts";
 
 function makeProgress(overrides: Partial<UpdateProgress> = {}): UpdateProgress {
-  return { run: null, busy: false, connected: true, failure: null, ...overrides };
+  return {
+    run: null,
+    busy: false,
+    connected: true,
+    restartScheduled: false,
+    failure: null,
+    ...overrides,
+  };
 }
 
 /** Drives the dialog the way the shell does: one live lifecycle stream. */
@@ -479,6 +486,103 @@ it("keeps the server success report visible across restart until the operator cl
   await settled;
   expect(stream.stopped).toBe(true);
 });
+
+it.each([
+  { connection: "unbroken", restartStep: "in_progress" },
+  { connection: "dropped", restartStep: "in_progress" },
+  { connection: "dropped", restartStep: "completed" },
+] as const)(
+  "reopens a $connection run with the matching restart copy (restart step $restartStep)",
+  async ({ connection, restartStep }) => {
+    let current = createUpdateRunFixture({
+      runId: "run-1",
+      phase: "activating",
+      steps: [{ step: "activating", status: "in_progress" }],
+    });
+    const request = vi.fn<RequestFn>(async (method) =>
+      method === "update.runs.get"
+        ? { run: current }
+        : method === "update.status"
+          ? { activeRun: current }
+          : {},
+    );
+    const harness = updateRunHarness(request);
+    const selfUser = { id: "gateway-owner" };
+    harness.update({ selfUser });
+    const overlays = createApplicationOverlays(harness.gateway);
+    const open = () =>
+      confirmAndStartUpdateRuntime({
+        isCurrentTarget: overlays.captureUpdateTarget(),
+        existingRun: overlays.snapshot.updateRun!,
+        startGatewayUpdate: vi.fn(),
+        watchUpdateProgress: createUpdateProgressWatcher({ gateway: harness.gateway, overlays }),
+        updateAvailable: UPDATE_AVAILABLE,
+        updateSchedule: null,
+        viaNativeApp: false,
+      });
+    const dismiss = () =>
+      document.body
+        .querySelector("openclaw-modal-dialog")
+        ?.dispatchEvent(new Event("modal-cancel"));
+    const headline = () => document.body.querySelector("openclaw-update-run-view h3")?.textContent;
+    const publish = async (patch: Partial<typeof current>) => {
+      current = createUpdateRunFixture({
+        ...current,
+        ...patch,
+        updatedAtMs: current.updatedAtMs + 1,
+      });
+      harness.emitEvent("update.run.changed", current);
+      await flushMicrotasks();
+      flush();
+    };
+    const scheduled = "Restart scheduled · the Gateway is still running";
+    let settled: Promise<void> | undefined;
+    try {
+      await overlays.refreshUpdateStatus();
+      settled = open();
+      await getRenderedModalDialog(document.body);
+      if (connection === "dropped") {
+        harness.update({ phase: "reconnecting", selfUser: undefined });
+        harness.update({ phase: "connected", selfUser: undefined });
+        await flushMicrotasks();
+        harness.update({ selfUser });
+        await flushMicrotasks();
+      }
+      dismiss();
+      await settled;
+      settled = open();
+      await getRenderedModalDialog(document.body);
+      await publish({
+        phase: "restarting",
+        steps: [
+          { step: "activating", status: "completed" },
+          { step: "restarting", status: restartStep },
+        ],
+      });
+      await waitForSolid(() =>
+        expect(headline()).toContain(
+          connection === "dropped" ? "OpenClaw update in progress: restarting" : scheduled,
+        ),
+      );
+      // A new run first seen on this connection earns the scheduled copy again.
+      await publish({
+        runId: "run-2",
+        phase: "activating",
+        steps: [{ step: "activating", status: "in_progress" }],
+      });
+      await waitForSolid(() => expect(overlays.snapshot.updateRun?.runId).toBe("run-2"));
+      await publish({
+        phase: "restarting",
+        steps: [{ step: "restarting", status: "in_progress" }],
+      });
+      await waitForSolid(() => expect(headline()).toBe(scheduled));
+    } finally {
+      dismiss();
+      await settled;
+      overlays.dispose();
+    }
+  },
+);
 
 it.each(["close", "retire"] as const)(
   "keeps streaming progress and recovery controls live while checking status until %s",

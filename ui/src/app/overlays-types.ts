@@ -33,6 +33,8 @@ export type ApplicationUpdateOverlaySnapshot = {
   updateFailureReportNotice: UpdateFailureReportNotice | null;
   updateRun: UpdateRunRecord | null;
   updateRunAcknowledged: boolean;
+  /** The run's restart is scheduled and this connection, unbroken since before it, still serves. */
+  updateRunRestartScheduled: boolean;
   controlUiRefreshRequired: boolean;
 };
 

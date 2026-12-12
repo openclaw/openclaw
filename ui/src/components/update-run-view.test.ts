@@ -19,6 +19,7 @@ const project = (patch: Partial<Run>) => projectUpdateRun(run(patch));
 function mount(initial: Partial<Run>) {
   const [current, setRecord] = createSignal(run(initial));
   const [connected, setConnected] = createSignal(true);
+  const [restartScheduled, setRestartScheduled] = createSignal(false);
   const { container } = mountSolid(() =>
     createComponent(UpdateRunView, {
       get run() {
@@ -26,6 +27,9 @@ function mount(initial: Partial<Run>) {
       },
       get connected() {
         return connected();
+      },
+      get restartScheduled() {
+        return restartScheduled();
       },
     }),
   );
@@ -39,7 +43,17 @@ function mount(initial: Partial<Run>) {
     setRecord(run(patch));
     flush();
   };
-  return { element, find, text, output, summary, update, setRecord, setConnected };
+  return {
+    element,
+    find,
+    text,
+    output,
+    summary,
+    update,
+    setRecord,
+    setConnected,
+    setRestartScheduled,
+  };
 }
 
 afterEach(() => {
@@ -347,49 +361,26 @@ it("names a silent Git build and shows how long it has been running", () => {
   );
 });
 
-it("says the restart is only scheduled while the same Gateway connection still serves", () => {
-  const { element, text, update, setConnected } = mount({ phase: "staging" });
+it("says the restart is only scheduled while its owner vouches for the serving connection", () => {
+  const { element, text, setConnected, setRestartScheduled } = mount({
+    phase: "restarting",
+    steps: [makeStep("restarting", "in_progress")],
+  });
   const restartLabel = () =>
     element
       .querySelector('.update-run-view__phases [data-step="restarting"]')
       ?.getAttribute("aria-label");
-  update({ phase: "restarting", steps: [makeStep("restarting", "in_progress")] });
+  expect(text("h3")).toContain("OpenClaw update in progress: restarting");
+  expect(restartLabel()).toBe("Restarting: In progress");
+  setRestartScheduled(true);
+  flush();
   expect(text("h3")).toBe("Restart scheduled · the Gateway is still running");
   expect(restartLabel()).toBe("Waiting to restart: In progress");
   setConnected(false);
   flush();
   expect(text("h3")).toBe("Gateway restarting…");
-  // A reconnect may reach the new Gateway before it records verification.
-  setConnected(true);
-  flush();
-  expect(text("h3")).not.toContain("Restart scheduled");
   expect(restartLabel()).toBe("Restarting: In progress");
 });
-
-it.each(["in_progress", "completed"] as const)(
-  "keeps the restart neutral after a reconnect republishes earlier progress (restart step %s)",
-  (restartStatus) => {
-    const { text, update, setConnected } = mount({ runId: "run-1", phase: "activating" });
-    setConnected(false);
-    flush();
-    // The reconnect publishes the retained pre-restart record before refreshing it.
-    setConnected(true);
-    flush();
-    update({
-      runId: "run-1",
-      phase: "restarting",
-      steps: [makeStep("restarting", restartStatus)],
-    });
-    expect(text("h3")).not.toContain("Restart scheduled");
-    update({ runId: "run-2", phase: "activating", steps: [] });
-    update({
-      runId: "run-2",
-      phase: "restarting",
-      steps: [makeStep("restarting", "in_progress")],
-    });
-    expect(text("h3")).toBe("Restart scheduled · the Gateway is still running");
-  },
-);
 
 it("keeps the view mounted across a restart and replaces progress with a visible success report", () => {
   const { element, text, update, setConnected } = mount({ phase: "restarting" });

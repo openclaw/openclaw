@@ -1,5 +1,6 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { UPDATE_RUN_PHASES } from "../../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import type { GatewayUpdateAvailableEventPayload } from "../../../src/gateway/events.js";
 import {
   isAcknowledgedAbandonedUpdateRun,
@@ -73,9 +74,15 @@ export function createApplicationUpdateOverlays(
     updateFailureReportNotice: null,
     updateRun: null,
     updateRunAcknowledged: false,
+    updateRunRestartScheduled: false,
     controlUiRefreshRequired: false,
   };
   let disposed = false;
+  // The restarting phase begins while the old Gateway still serves. Only the connection that
+  // first saw the run before that phase can tell; any later connection, including one that
+  // republishes or refetches earlier progress, cannot.
+  let connectionSerial = 0;
+  let restartWitness: { runId: string; connection: number } | null = null;
   let activeClient = gateway.snapshot.client;
   let activeHello = gateway.snapshot.hello;
   let connectedSource: NonNullable<typeof activeClient> | null = null;
@@ -187,6 +194,12 @@ export function createApplicationUpdateOverlays(
       updateRunning: updateRequestRunning || snapshot.updateRun?.status === "running" || applying,
       updateReconciliationPending:
         runId !== null && (!snapshot.updateRun || snapshot.updateRun.status === "running"),
+      updateRunRestartScheduled:
+        connectedSource !== null &&
+        snapshot.updateRun?.status === "running" &&
+        snapshot.updateRun.phase === "restarting" &&
+        restartWitness?.runId === snapshot.updateRun.runId &&
+        restartWitness.connection === connectionSerial,
     };
     if (applying) {
       setCurrentFailure(null);
@@ -247,6 +260,13 @@ export function createApplicationUpdateOverlays(
       invalidateFailureReport();
     }
     runId = run.runId;
+    if (
+      restartWitness?.runId !== run.runId &&
+      run.status === "running" &&
+      UPDATE_RUN_PHASES.indexOf(run.phase) < UPDATE_RUN_PHASES.indexOf("restarting")
+    ) {
+      restartWitness = { runId: run.runId, connection: connectionSerial };
+    }
     updateAttempt = null;
     setCurrentFailure(failure);
     snapshot = {
@@ -443,6 +463,7 @@ export function createApplicationUpdateOverlays(
     activeHello = next.hello;
     connectedSource = nextConnectedSource;
     if (connectedSourceChanged) {
+      connectionSerial++;
       updateFailureReporter.invalidate();
       snapshot = { ...snapshot, updateFailureReportBusy: false, updateStatusRefreshing: false };
       if (
