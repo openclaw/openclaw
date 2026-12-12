@@ -64,8 +64,16 @@ beforeEach(() => {
 it.each([
   ["**https://example.com/docs** https://example.com/docs", ["https://example.com/docs"]],
   ["_https://example.com/a_b?q=what!#part._", ["https://example.com/a_b?q=what!#part."]],
-  ["***https://example.com*** **[source](https://ignored.test)**", ["https://example.com"]],
+  ["**[source](https://ignored.test)** ***https://example.com***", ["https://example.com"]],
   ["https://example.com/a*b*c?q=one*", ["https://example.com/a*b*c?q=one*"]],
+  [
+    "https://example.com/?next=*https://example.org/docs*&mode=full",
+    ["https://example.com/?next=*https://example.org/docs*&mode=full"],
+  ],
+  [
+    "**See https://example.com/?next=*https://example.org/docs*&mode=full**",
+    ["https://example.com/?next=*https://example.org/docs*&mode=full"],
+  ],
   ["http://127.0.0.1/test https://ok.test", ["https://ok.test"]],
   ["http://[2001:db8:1234::5efe:127.0.0.1]/secret", []],
   [
