@@ -119,6 +119,22 @@ it.skipIf(process.platform === "win32")(
           raw: JSON.stringify({ session: { maintenance: { coldStorage: { enabled: true } } } }),
         });
         void client.request("sessions.storage.run", {}).catch(() => undefined);
+        await vi.waitFor(
+          () =>
+            expect(
+              existsSync(flag("preflight-entered")) || existsSync(flag("entered")),
+              instance.logs(),
+            ).toBe(true),
+          { timeout: 20_000 },
+        );
+        if (existsSync(flag("preflight-entered"))) {
+          await client.request("sessions.create", {
+            key: "agent:main:archive-revision",
+            agentId: "main",
+            permissionMode: "full",
+          });
+          await writeFile(flag("preflight-release"), "");
+        }
         await vi.waitFor(() => expect(existsSync(flag("entered")), instance.logs()).toBe(true), {
           timeout: 20_000,
         });
@@ -169,6 +185,7 @@ it.skipIf(process.platform === "win32")(
           { timeout: 30_000 },
         );
       },
+      () => writeFile(flag("preflight-release"), ""),
       () => writeFile(flag("release"), ""),
       () => client?.stopAndWait(),
       () => instance.cleanup(),

@@ -135,8 +135,11 @@ async function runColdMutationWorker(
   data: SessionColdWorkerData,
   operationId: number,
 ) {
-  const { mutateSessionColdTranscriptInWorker, assertSessionColdSourceCurrent } =
-    await import("./session-cold-storage-worker.js");
+  const {
+    mutateSessionColdTranscriptInWorker,
+    assertSessionColdSourceCurrent,
+    prepareColdBatchCommit,
+  } = await import("./session-cold-storage-worker.js");
   const { prepareSessionColdSourceGuard, SessionColdSourceRefusedError } =
     await import("./session-cold-storage-source-guard.worker.js");
   const assertPhysicalSource = () =>
@@ -211,6 +214,12 @@ async function runColdMutationWorker(
           sourceGuard,
         );
       } else {
+        const batch =
+          data.plan.kind === "cold-batch"
+            ? prepareColdBatchCommit(data.plan, () =>
+                assertSqliteReclamationAuthority(commitGate, () => undefined),
+              )
+            : undefined;
         const preparedDetach =
           data.plan.kind === "cold-detach"
             ? (
@@ -227,7 +236,7 @@ async function runColdMutationWorker(
             onCommit,
             sourceGuard,
             preparedDetach,
-            () => assertSqliteReclamationAuthority(commitGate, () => undefined),
+            batch,
           ),
         );
       }

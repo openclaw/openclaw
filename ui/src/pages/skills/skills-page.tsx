@@ -725,6 +725,7 @@ export function SkillsPage(props: SkillsPageProps) {
             onDetailClose={pageRoute.close}
             onSkillCardRetry={(skillKey) => void loadSkillCard(data, skillKey)}
             onClawHubQueryChange={changeClawHubQuery}
+            onClawHubQuerySubmit={search.submit}
             onClawHubDetailOpen={pageRoute.openClawHub}
             onClawHubInstall={(ref, version) => {
               if (!canInstallFromClawHub()) {

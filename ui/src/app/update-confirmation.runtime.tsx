@@ -189,6 +189,8 @@ export async function confirmAndStartUpdateRuntime(
         readError,
         showRecovery,
         disconnected,
+        restartScheduled: latestProgress?.restartScheduled === true,
+        live: latestProgress?.live === true,
         body,
         confirmed: current.kind === "confirm",
         updateAvailable,
@@ -279,7 +281,14 @@ export async function confirmAndStartUpdateRuntime(
                   }}
                 </For>
                 <Show when={view.run}>
-                  {(run) => <UpdateRunView run={run()} connected={!view.disconnected} />}
+                  {(run) => (
+                    <UpdateRunView
+                      run={run()}
+                      connected={!view.disconnected}
+                      restartScheduled={view.restartScheduled}
+                      live={view.live}
+                    />
+                  )}
                 </Show>
               </div>
               <openclaw-modal-actions class="oc-dialog__footer">

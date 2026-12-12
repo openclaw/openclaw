@@ -14,6 +14,12 @@ if (fixture) {
   const iterate = StatementSync.prototype.iterate;
   const writeFile = fs.writeFileSync;
   const wait = new Int32Array(new SharedArrayBuffer(4));
+  const waitForFlag = (name) => {
+    const deadline = Date.now() + 30_000;
+    while (!fs.existsSync(flag(name)) && Date.now() < deadline) {
+      Atomics.wait(wait, 0, 0, 10);
+    }
+  };
   DatabaseSync.prototype.exec = function (sql) {
     const result = exec.call(this, sql);
     if (!isMainThread && this.location()?.endsWith("openclaw-agent.sqlite")) {
@@ -33,7 +39,11 @@ if (fixture) {
   };
   DatabaseSync.prototype.prepare = function (sql) {
     const statement = prepare.call(this, sql);
-    if (transactions.has(this) && /has_optional_references.*from "session_nodes"/i.test(sql)) {
+    if (
+      !isMainThread &&
+      /has_optional_references.*from "session_nodes"/i.test(sql) &&
+      this.location()?.endsWith("openclaw-agent.sqlite")
+    ) {
       cursors.set(statement, this);
     }
     return statement;
@@ -42,6 +52,23 @@ if (fixture) {
     const cursor = iterate.apply(this, args);
     const database = cursors.get(this);
     if (!database || fs.existsSync(flag("entered"))) {
+      return cursor;
+    }
+    if (!transactions.has(database)) {
+      if (!fs.existsSync(flag("initial-scan"))) {
+        writeFile(flag("initial-scan"), "");
+      } else if (!fs.existsSync(flag("preflight-entered"))) {
+        const next = cursor.next.bind(cursor);
+        cursor.next = () => {
+          cursor.next = next;
+          const row = next();
+          if (!row.done) {
+            writeFile(flag("preflight-entered"), "");
+            waitForFlag("preflight-release");
+          }
+          return row;
+        };
+      }
       return cursor;
     }
     const next = cursor.next.bind(cursor);
@@ -56,10 +83,7 @@ if (fixture) {
       if (!row.done) {
         pausedTransaction = database;
         writeFile(flag("entered"), "");
-        const deadline = Date.now() + 30_000;
-        while (!fs.existsSync(flag("release")) && Date.now() < deadline) {
-          Atomics.wait(wait, 0, 0, 10);
-        }
+        waitForFlag("release");
       }
       return row;
     };
