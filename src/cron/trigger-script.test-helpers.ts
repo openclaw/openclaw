@@ -1,3 +1,4 @@
+import { toolGrantNames } from "../shared/tool-grant.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
 import type { ScheduledOccurrence } from "./scheduled-occurrence.js";
@@ -29,7 +30,7 @@ export function createCronScriptRuntimeFixture(deps: RuntimeDeps) {
     ...makeCronJob({
       id: params.jobId,
       agentId: params.agentId,
-      payload: { ...payload, toolsAllow: params.toolsAllow },
+      payload: { ...payload, toolsAllow: toolGrantNames(params.toolsAllow) },
       state: { triggerState: params.state },
       ...(params.scheduledToolPolicy?.mode === "account"
         ? {
