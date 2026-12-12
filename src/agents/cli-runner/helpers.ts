@@ -421,10 +421,12 @@ export async function prepareCliPromptImagePayload(
     imageTurnKey?: string;
     /** Run-owned snapshot already inspected by the input gate; never reload its source paths. */
     preparedImages?: ImageContent[];
+    structuredImages?: boolean;
   },
 ): Promise<{
   prompt: string;
   imagePaths?: string[];
+  images?: ImageContent[];
 }> {
   let prompt = params.prompt;
   const hydrated = params.preparedImages ? undefined : await hydrateCliPromptImages(params);
@@ -447,6 +449,9 @@ ${buildPromptImageFailureNotice(hydrated.failedMediaCount)}`;
   }
   if (resolvedImages.length === 0) {
     return { prompt };
+  }
+  if (params.structuredImages) {
+    return { prompt, images: resolvedImages };
   }
   const imagePaths = await writeCliImages({
     backend: params.backend,

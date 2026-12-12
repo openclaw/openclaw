@@ -23,6 +23,7 @@ import {
 } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
+import { registerAgentHarness } from "../../agents/harness/registry.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -233,6 +234,55 @@ describe("runMemoryFlushIfNeeded", () => {
     clearMemoryPluginState();
   });
 
+  it.each([
+    ["anthropic", undefined, undefined],
+    ["anthropic", "openclaw", undefined],
+    ["acp-antigravity", undefined, "acp-antigravity"],
+    ["acp-antigravity", "openclaw", undefined],
+    ["acp-antigravity", "acp-antigravity", "acp-antigravity"],
+  ] as const)(
+    "selects a private flush on %s with explicit override %s and pin %s",
+    async (provider, override, expectedPin) => {
+      const id = "acp-antigravity";
+      registerAgentHarness(
+        {
+          id,
+          label: id,
+          supports: (candidate) => ({ supported: candidate.provider === id }),
+          runAttempt: async () => {
+            throw new Error("unexpected provider dispatch");
+          },
+        },
+        { ownerPluginId: "acpx" },
+      );
+      const entry = createFlushSessionEntry({
+        agentHarnessId: "acp-antigravity",
+        modelSelectionLocked: true,
+        agentRuntimeOverride: override,
+      });
+      await writeTestSessionStore(path.join(rootDir, "sessions.json"), "main", entry);
+      const result = await runDefaultMemoryFlush(entry, {
+        compactionPending: true,
+        cfg: {
+          ...compactionConfig({ memoryFlush: {} }),
+          plugins: { entries: { acpx: { enabled: true } } },
+        },
+        followupRun: createTestFollowupRun({ provider }),
+      });
+      expect(result.outcome).toBe("completed");
+      expect(runEmbeddedAgentMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider,
+          agentHarnessId: expectedPin,
+          agentHarnessRuntimeOverride: override,
+        }),
+      );
+      expect(loadMainSessionEntry(path.join(rootDir, "sessions.json")).agentHarnessId).toBe(
+        "acp-antigravity",
+      );
+    },
+  );
+
   it.each([false, true])(
     "reuses private memory state across fallback (overflow=%s)",
     async (recovery) => {
@@ -381,6 +431,23 @@ describe("runMemoryFlushIfNeeded", () => {
       if (customTail === 0) {
         expect(loadSessionEntry({ sessionKey, storePath })?.totalTokens).toBeUndefined();
       }
+    },
+  );
+
+  it.each([false, true])(
+    "flushes below the threshold only for a pending idle compaction (pending=%s)",
+    async (pending) => {
+      const storePath = path.join(rootDir, "sessions.json");
+      const sessionEntry = createFlushSessionEntry({ totalTokens: 20_000 });
+      await writeTestSessionStore(storePath, "main", sessionEntry);
+      const result = await runDefaultMemoryFlush(sessionEntry, {
+        storePath,
+        replyOperation: undefined,
+        ...(pending ? { compactionPending: true as const } : {}),
+      });
+      expect(result.outcome).toBe(pending ? "completed" : "skipped");
+      expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(pending ? 1 : 0);
+      expect(loadMainSessionEntry(storePath).memoryFlush).toBeUndefined();
     },
   );
 

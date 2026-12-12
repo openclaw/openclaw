@@ -922,10 +922,12 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.skipIf(process.platform === "win32")(
-  "records a visible outcome when a marked run loses requester authority before restart",
+it
+  .skipIf(process.platform === "win32")
+  .for(["marked run", "Memory import interrupted twice"] as const)(
+  "records a visible outcome when a %s loses requester authority before restart",
   { timeout: 180_000 },
-  async ({ signal, onTestFailed }) => {
+  async (scenario, { signal, onTestFailed }) => {
     const provider = await providerFixture(signal);
     const model = buildMockOpenAiResponsesProvider(provider.baseUrl);
     const origin = "https://revocation.restart.example.test";
@@ -945,6 +947,11 @@ it.skipIf(process.platform === "win32")(
             definitions: {
               operator: {
                 scopes: ["operator.admin"],
+                agents: "*",
+                sessions: { others: "write" },
+              },
+              "session-writer": {
+                scopes: ["operator.read", "operator.sessions.write"],
                 agents: "*",
                 sessions: { others: "write" },
               },
@@ -985,6 +992,58 @@ it.skipIf(process.platform === "win32")(
     await runQaGatewayFixture(
       async () => {
         await instance.startGateway();
+        if (scenario === "Memory import interrupted twice") {
+          const sessionKey = key(0, "stream");
+          const memoryImport = { kind: "memory", sources: ["daily-notes"] };
+          client = await connectAs(deniedUser);
+          const { profile } = await client.call<{ profile: { id: string } }>("users.self", {});
+          const { runId } = await client.call<{ runId: string }>("chat.send", {
+            sessionKey,
+            message: marker(0, "stream"),
+            idempotencyKey: randomUUID(),
+            toolBindings: { knowledge_scribe: memoryImport },
+          });
+          await provider.wait("ready:0:stream");
+          await instance.crashGateway();
+          await client.close();
+          client = undefined;
+          const saved = () => readRestartSession(instance.state.agentDir("other"), sessionKey);
+          const original = asRecord(saved()?.resumeAfterRestart);
+          expect(original).toMatchObject({
+            sourceRunId: runId,
+            memoryImport,
+            admittedSource: { kind: "gateway", snapshot: { profileId: profile.id } },
+          });
+          provider.restart();
+          await instance.startGateway();
+          await provider.wait("resume:0:stream");
+          await instance.crashGateway();
+          const successor = saved();
+          expect(successor?.lifecycleRunId).toEqual(expect.any(String));
+          expect(successor?.lifecycleRunId).not.toBe(runId);
+          expect(successor?.resumeAfterRestart).toMatchObject({
+            sourceRunId: successor?.lifecycleRunId,
+            memoryImport,
+            admittedSource: original.admittedSource,
+          });
+          setUserProfileRole(profile.id, "session-writer", { env: instance.env });
+          await closeOpenClawStateDatabaseAsync();
+          await instance.startGateway();
+          client = await connectAs(admin, ["operator.admin"]);
+          await vi.waitFor(
+            async () => {
+              const history = await client!.call<{ messages: unknown[] }>("chat.history", {
+                sessionKey,
+              });
+              expect(JSON.stringify(history.messages)).toContain(
+                "I did not resume this run after the Gateway restarted.",
+              );
+            },
+            { timeout: 15_000 },
+          );
+          expect(provider.calls.filter((call) => call.resumeInput)).toHaveLength(1);
+          return;
+        }
         for (const cycle of [0, 1]) {
           client = await connectAs(cycle === 0 ? deniedUser : healthyUser);
           if (cycle === 0) {
@@ -2051,6 +2110,24 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
           expect(children.sessions).toHaveLength(1);
           expect(children.sessions[0]?.hasActiveRun).toBe(false);
           expect(["queued", "running", "interrupted"]).not.toContain(children.sessions[0]?.status);
+          if (mode === "managed") {
+            const logs = instance.logs();
+            const outcomes = [
+              ...logs.matchAll(/startup restart resume outcome: (\{[^\n]*\})/gu),
+            ].map((match) => JSON.parse(match[1]!));
+            expect(outcomes).toEqual(
+              expect.arrayContaining([
+                { agentId: "other", sessionKey: key(cycle, "tool"), outcome: "resumed" },
+                {
+                  agentId: "main",
+                  sessionKey: key(cycle, "parent"),
+                  outcome: "parked",
+                  reason: "yield-waiting",
+                },
+              ]),
+            );
+            expect(logs).toMatch(/startup restart resume: .*"parked":[1-9]/u);
+          }
           if (cycle === 1) {
             const summary = provider.summaries.find(
               (request) => request.cycle === cycle && request.name === "compact",

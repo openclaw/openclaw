@@ -179,7 +179,6 @@ async function injectTtsAuthProfileApiKey(params: {
   const auth = await resolveApiKeyForProviderCore({
     provider: providerId,
     cfg,
-    credentialPrecedence: "profile-first",
   }).catch(() => undefined);
   if (!auth?.apiKey || auth.mode !== "api-key") {
     return cfg;

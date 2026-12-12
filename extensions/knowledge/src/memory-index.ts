@@ -243,10 +243,16 @@ export function buildMemoryIndex(
   const seen = new Set<string>();
 
   // Appends lines under a heading until the section cap or the overall budget runs out.
-  const section = (heading: string, lines: Row[], cap: number) => {
+  const section = <T>(
+    heading: string,
+    items: readonly T[],
+    renderRow: (item: T) => Row,
+    cap: number,
+  ) => {
     const start = used;
     let opened = false;
-    for (const [record, line] of lines) {
+    for (const item of items) {
+      const [record, line] = renderRow(item);
       if (listed.has(record.id) || seen.has(line)) {
         continue;
       }
@@ -265,40 +271,32 @@ export function buildMemoryIndex(
     }
   };
 
-  const unfiledLines: Row[] = unfiled
-    // oxlint-disable-next-line unicorn/no-array-sort -- collect created this private array; only its length is reused.
-    .sort(
-      (a, b) =>
-        (CLAIM_RANK[a.metadata.claim_kind ?? ""] ?? 9) -
-          (CLAIM_RANK[b.metadata.claim_kind ?? ""] ?? 9) ||
-        recordedAt(b) - recordedAt(a) ||
-        a.id.localeCompare(b.id),
-    )
-    .map((r) => [r, claimLine(r)]);
+  unfiled.sort(
+    (a, b) =>
+      (CLAIM_RANK[a.metadata.claim_kind ?? ""] ?? 9) -
+        (CLAIM_RANK[b.metadata.claim_kind ?? ""] ?? 9) ||
+      recordedAt(b) - recordedAt(a) ||
+      a.id.localeCompare(b.id),
+  );
   section(
     `Recent claims not filed under any page (${unfiled.length}):`,
-    unfiledLines,
+    unfiled,
+    (record) => [record, claimLine(record)],
     maxChars * 0.15,
   );
   const unfiledEnd = out.length;
-  section(
-    `Recently active pages (last ${RECENT_DAYS} days):`,
-    recent.map((p) => [p.record, entry(p)]),
-    maxChars * 0.55,
-  );
-  section(
-    "Most connected pages:",
-    connected.map((p) => [p.record, entry(p)]),
-    maxChars,
-  );
+  const pageRow = (page: Page): Row => [page.record, entry(page)];
+  section(`Recently active pages (last ${RECENT_DAYS} days):`, recent, pageRow, maxChars * 0.55);
+  section("Most connected pages:", connected, pageRow, maxChars);
   const unlisted = pages.filter((p) => !listed.has(p.record.id));
   // When every page fits, the space left goes back to unfiled claims (small vaults).
   if (unlisted.length === 0) {
     const extra: Row[] = [];
-    for (const [record, line] of unfiledLines) {
+    for (const record of unfiled) {
       if (listed.has(record.id)) {
         continue;
       }
+      const line = claimLine(record);
       if (used + line.length + 1 + "All pages are listed.".length + 1 > maxChars) {
         break;
       }

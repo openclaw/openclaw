@@ -424,6 +424,14 @@ describe("Code Mode agent-loop error recovery", () => {
         aggregated: "ordinary-exit\n\n(Command exited with code 7)",
       },
     });
+    const texts = agent.state.messages
+      .filter((message) => message.role === "toolResult")
+      .map((message) =>
+        message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+      );
+    expect(texts[2]).toBe(
+      `${storeEnvWarning}\n\n\n\nordinary-exit\n\n(Command exited with code 7)`,
+    );
     for (const result of results.slice(1)) {
       expect(resultDetails({ details: result?.value })).not.toHaveProperty("message");
       expect(resultDetails({ details: result?.value }).warningText).toBe(storeEnvWarning);
@@ -445,10 +453,11 @@ describe("Code Mode agent-loop error recovery", () => {
       const started = join(state.workspaceDir, "started");
       const release = join(state.workspaceDir, "release");
       const command = nodeCommand(`const fs = require("node:fs");
-      const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, () => {
-        if (fs.existsSync(${JSON.stringify(release)})) { watcher.close(); clearTimeout(timer); console.log("original result"); }
+      const release = ${JSON.stringify(release)};
+      fs.watchFile(release, { interval: 20 }, (stat) => {
+        if (stat.isFile()) { fs.unwatchFile(release); clearTimeout(timer); console.log("original result"); }
       });
-      const timer = setTimeout(() => watcher.close(), 10000);
+      const timer = setTimeout(() => fs.unwatchFile(release), 10000);
       fs.appendFileSync(${JSON.stringify(started)}, "started");`);
       const correction = "Check this before the command finishes.";
       let session!: AgentSession;
@@ -528,6 +537,91 @@ describe("Code Mode agent-loop error recovery", () => {
       status: "completed",
       value: { exitCode: 127, length: 40_000, message: "Command not found" },
     });
+  });
+
+  it("renders a returned exec value and its retained reference as shell text", async ({
+    onTestFinished,
+  }) => {
+    const { shell } = await nativeExecFixture("exec-value-text", onTestFinished);
+    const small = nodeCommand(`process.stdout.write("alpha\\nbeta\\n")`);
+    const large = nodeCommand(`for (let i = 1; i <= 40000; i++) process.stdout.write(i + "\\n")`);
+    const { agent } = await runCodeModeAgent({
+      hiddenTools: [shell],
+      programs: [
+        `return await exec({command:${JSON.stringify(small)}});`,
+        `return await exec({command:${JSON.stringify(large)}});`,
+      ],
+    });
+    const [first, second] = agent.state.messages
+      .filter((message) => message.role === "toolResult")
+      .map((message) =>
+        message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+      );
+    expect(first).toBe("alpha\nbeta");
+    expect(second).toMatch(
+      /^\[earlier output omitted here; Full output: [^\n]+\]\n[\s\S]*\n… \d+ bytes cut; full result: results\.load\("result_[^"]+"\) in a later exec …\n[\s\S]*\n39999\n40000$/,
+    );
+    expect(second).not.toContain('\\"');
+  });
+
+  it("shows a background command's nonzero exit after a process poll", async ({
+    onTestFinished,
+  }) => {
+    const { scopeKey, shell } = await nativeExecFixture("poll-exit", onTestFinished);
+    const command = nodeCommand(`process.stdout.write("bg-done"); process.exit(7)`);
+    const { agent } = await runCodeModeAgent({
+      hiddenTools: [shell, createProcessTool({ scopeKey })],
+      programs: [
+        `return (await exec({command:${JSON.stringify(command)}, background:true})).sessionId;`,
+        async (context) => {
+          const sessionId = String(readToolResultDetails(context.messages.at(-1))?.value);
+          const session = getSession(sessionId);
+          if (!session) {
+            throw new Error("Expected the background shell session");
+          }
+          await waitForExecSession(session);
+          return `text(await process({action:"poll", sessionId:${JSON.stringify(sessionId)}, timeout:0}));`;
+        },
+      ],
+    });
+    const last = agent.state.messages.findLast((message) => message.role === "toolResult");
+    expect(last?.content).toEqual([
+      { type: "text", text: "bg-done\n\nProcess exited with code 7." },
+    ]);
+    const [emitted] = (readToolResultDetails(last)?.output ?? []) as { text?: string }[];
+    expect(JSON.parse(emitted?.text ?? "")).toMatchObject({ exitCode: 7, aggregated: "bg-done" });
+  });
+
+  it("keeps the retention notice when a polled background command overflowed", async ({
+    onTestFinished,
+  }) => {
+    const { state, scopeKey, shell } = await nativeExecFixture("poll-overflow", onTestFinished);
+    const release = join(state.workspaceDir, "release-overflow");
+    const command = nodeCommand(`const fs = require("node:fs");
+      const finish = () => { if (fs.existsSync(${JSON.stringify(release)})) { watcher.close(); process.stdout.write("x".repeat(5000) + "tail-kept"); } };
+      const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, finish); finish();`);
+    let sessionId = "";
+    const { agent } = await runCodeModeAgent({
+      hiddenTools: [shell, createProcessTool({ scopeKey })],
+      programs: [
+        `return (await exec({command:${JSON.stringify(command)}, background:true})).sessionId;`,
+        async (context) => {
+          sessionId = String(readToolResultDetails(context.messages.at(-1))?.value);
+          const session = getSession(sessionId);
+          if (!session) {
+            throw new Error("Expected the background shell session");
+          }
+          session.maxOutputChars = 1_000;
+          await writeFile(release, "finish");
+          await waitForExecSession(session);
+          return `text(await process({action:"poll", sessionId:${JSON.stringify(sessionId)}, timeout:0}));`;
+        },
+      ],
+    });
+    const last = agent.state.messages.findLast((message) => message.role === "toolResult");
+    const text = last?.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    expect(text).toMatch(/^\[earlier output omitted here; [^\n]+\]\n/);
+    expect(text).toMatch(/tail-kept\n\nProcess exited with code 0\.$/);
   });
 
   it.for([false, true])(

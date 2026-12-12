@@ -401,9 +401,7 @@ async function runPreparedCliAgentOwned(
       options?.forkCliSessionOnResume ?? context.params.forkCliSessionOnResume;
     const cliSessionResumeAt =
       cliSessionIdToUse && forkCliSessionOnResume
-        ? (options?.resumeAt ??
-          context.params.cliSessionResumeAt ??
-          context.params.cliSessionBinding?.resumeCheckpointId)
+        ? (options?.resumeAt ?? context.params.cliSessionResumeAt)
         : undefined;
     const persistCliSessionForkSuccessor =
       options?.onForkSuccessorPersisted && context.params.persistCliSessionForkSuccessor
@@ -666,6 +664,10 @@ async function runPreparedCliAgentOwned(
           runParams: params,
           ...resolveCliAssistantRows({
             output,
+            deliveryText:
+              !params.privateCompletion && output.preToolText?.length
+                ? (preparedReply.textParts?.join("\n\n") ?? assistantText)
+                : undefined,
             finalMessageText: preparedReply.nativeFinalText,
             cliSessionId: effectiveCliSessionId,
             nativeReplies: nativeReplies.replies.values(),

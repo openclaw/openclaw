@@ -56,6 +56,7 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   readonly sessionSortMode: SidebarSessionSortMode;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
   readonly sessionsEmptyGroupsMode: SidebarEmptyGroupsMode;
+  readonly sessionsNestProjectGroups: boolean;
   readonly sessionsShowCron: boolean;
   readonly sessionsShowSystem: boolean;
   readonly sessionsShowPreview: boolean;
@@ -165,6 +166,7 @@ export function memoizedSidebarSections(
       host.collapsedSessionSections,
       host.effectiveSessionsGrouping(),
       host.sessionsEmptyGroupsMode,
+      host.sessionsNestProjectGroups,
       showEmptyOther,
       draggingPinToOther,
       rosterLimits,
@@ -221,6 +223,7 @@ export function memoizedSidebarSections(
         catalogIds: catalogs.map((catalog) => catalog.id),
         collapsedSections,
         emptyGroupsMode: host.sessionsEmptyGroupsMode,
+        nestProjectGroups: grouping === "project" && host.sessionsNestProjectGroups,
         showEmptyOther,
         draggingPinToOther,
         ownerFilter: host.sessionOwnerFilterActive

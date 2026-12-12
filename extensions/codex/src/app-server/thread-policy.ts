@@ -18,7 +18,7 @@ import {
   requestCodexAppServerClientJson,
 } from "./request.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
-import { CodexAdoptedThreadActiveError } from "./thread-lifecycle-errors.js";
+import { CodexAdoptedThreadActiveError, CodexThreadBusyError } from "./thread-lifecycle-errors.js";
 import type { CodexThreadLifecycleTimingTracker } from "./thread-lifecycle-timing.js";
 import type { CodexStartOrResumeThreadParams } from "./thread-lifecycle-types.js";
 
@@ -80,9 +80,12 @@ export function assertCodexNativeContextFallbackAllowed(
   client: CodexAppServerClient,
   threadId: string | undefined,
   turnContext: string | undefined,
+  stage?: "before-thread-write",
 ): void {
   if (turnContext && threadId && isCodexAppServerLiveThreadProtected(client, threadId)) {
-    throw new AgentHarnessPreflightError(
+    const Refusal =
+      stage === "before-thread-write" ? CodexThreadBusyError : AgentHarnessPreflightError;
+    throw new Refusal(
       "Protected Codex continuation requires a current parent-local inference relay; the native thread is claimed by active work.",
       { userMessage: "Codex preserved your active work. Wait for it to finish, then try again." },
     );

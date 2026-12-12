@@ -11,6 +11,8 @@
  * --matrix writes full emitted frames; compare the files from the two checkouts with cmp.
  * Acceptance: identical emitted-byte hashes/counts, lower allocation or CPU per turn,
  * and no >20% regression in the other metric. Timing excludes output hashing/sampling.
+ * --mode retention reports the heap one in-flight reply holds after its last delta, before
+ * text_end; --max-retained-mib fails the run when any workload holds more.
  */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -51,11 +53,16 @@ const { values } = parseArgs({
     workload: { type: "string" },
     warmup: { type: "string", default: "3" },
     "partial-free": { type: "boolean" },
+    "max-retained-mib": { type: "string" },
     matrix: { type: "boolean" },
     profiles: { type: "boolean", default: true },
   },
 });
-assert(["verify", "timing", "allocation", "counts"].includes(values.mode));
+assert(["verify", "timing", "allocation", "counts", "retention"].includes(values.mode));
+const maxRetainedMib =
+  values["max-retained-mib"] === undefined ? undefined : Number(values["max-retained-mib"]);
+assert(maxRetainedMib === undefined || (values.mode === "retention" && maxRetainedMib > 0));
+assert(values.mode !== "retention" || typeof globalThis.gc === "function");
 const cadence = Number(values.cadence);
 const turns = Number(values.turns);
 const samples = Number(values.samples);
@@ -170,15 +177,7 @@ function createReplay(emitAssistantStreamData: Context["emitAssistantStreamData"
   };
 }
 
-function replay(workload: Workload, verify: boolean) {
-  const output = verify ? createHash("sha256") : undefined;
-  let emissions = 0;
-  let lastText = "";
-  const ctx = createReplay((data, options) => {
-    emissions++;
-    lastText = data.text;
-    output?.update(JSON.stringify([data, options]));
-  });
+function streamDeltas(ctx: Context, workload: Workload) {
   const phase = workload === "responses-final" ? "final_answer" : "commentary";
   const block = {
     type: "text" as const,
@@ -205,6 +204,30 @@ function replay(workload: Workload, verify: boolean) {
     });
     assert.equal(pending, undefined);
   }
+  return { message, phase };
+}
+
+function retainedDuringStream(workload: Workload) {
+  globalThis.gc?.();
+  const before = process.memoryUsage().heapUsed;
+  const ctx = createReplay(noOp);
+  const { message } = streamDeltas(ctx, workload);
+  globalThis.gc?.();
+  const retainedBytes = process.memoryUsage().heapUsed - before;
+  assert.ok(ctx.state && message);
+  return { retainedBytes, retainedMib: Number((retainedBytes / 1024 / 1024).toFixed(2)) };
+}
+
+function replay(workload: Workload, verify: boolean) {
+  const output = verify ? createHash("sha256") : undefined;
+  let emissions = 0;
+  let lastText = "";
+  const ctx = createReplay((data, options) => {
+    emissions++;
+    lastText = data.text;
+    output?.update(JSON.stringify([data, options]));
+  });
+  const { message, phase } = streamDeltas(ctx, workload);
   const pending = handleMessageUpdate(ctx, {
     type: "message_update",
     message,
@@ -352,6 +375,18 @@ try {
     const golden = replay(workload, true);
     if (values.mode === "verify") {
       reports.push({ workload, ...golden });
+      continue;
+    }
+    if (values.mode === "retention") {
+      for (let warmup = 0; warmup < warmupCount; warmup++) {
+        replay(workload, false);
+      }
+      const retained = retainedDuringStream(workload);
+      reports.push({ workload, ...golden, ...retained });
+      assert(
+        maxRetainedMib === undefined || retained.retainedBytes <= maxRetainedMib * 1024 * 1024,
+        `${workload} held ${retained.retainedMib} MiB in flight; limit ${maxRetainedMib} MiB`,
+      );
       continue;
     }
     if (values.mode === "counts") {

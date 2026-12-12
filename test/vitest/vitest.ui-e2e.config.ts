@@ -33,10 +33,12 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/agents-settings-delete.e2e.test.ts",
   "ui/src/e2e/background-work.real-gateway.e2e.test.ts",
   "ui/src/e2e/boot-module-boundaries.e2e.test.ts",
+  "ui/src/e2e/browser-dictation-recovery.real-gateway.e2e.test.ts",
   "ui/src/e2e/browser-pair-code.real-gateway.e2e.test.ts",
   "ui/src/e2e/browser-talk-end-detach.real-gateway.e2e.test.ts",
   "ui/src/e2e/build-info-unicode.e2e.test.ts",
   "ui/src/e2e/chat-agent-avatar.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-attachment-reconnect.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-collaborator-scroll.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-completed-assistant.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-composer-websearch-kill-switch.real-gateway.e2e.test.ts",
@@ -78,6 +80,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/config-form.real-gateway.e2e.test.ts",
   "ui/src/e2e/config-raw-save.e2e.test.ts",
   "ui/src/e2e/connected-apps-settings.e2e.test.ts",
+  "ui/src/e2e/control-ui-plugin-cookie.real-gateway.e2e.test.ts",
   "ui/src/e2e/control-ui-shell-routing.e2e.test.ts",
   "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
   "ui/src/e2e/cron-human-owner.real-gateway.e2e.test.ts",
@@ -170,6 +173,7 @@ export const uiE2eSerialTestFiles = [
     resolveUiTypeScriptPath("ui/src/e2e/chat-pasted-text-show-in-text-field.e2e.test.ts"),
     // The WebKit flick advances once per animation frame and can time out under CPU contention.
     resolveUiTypeScriptPath("ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts"),
+    resolveUiTypeScriptPath("ui/src/e2e/chat-reading-position.e2e.test.ts"),
     uiE2eRuntimeBudgetTestFile,
   ]),
 ].toSorted();

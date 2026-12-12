@@ -324,7 +324,8 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
 
     func loadComposerCapabilityCatalog(
         sessionKey _: String,
-        agentID _: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID _: String?,
+        isLocalDraft _: Bool) async -> OpenClawChatComposerCapabilityCatalog
     {
         self.composerCapabilityCatalog ?? OpenClawChatComposerCapabilityCatalog()
     }
