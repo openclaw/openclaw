@@ -76,19 +76,23 @@ export const MemoryImportProgressInput = Type.Union([
   ),
   Type.Object(
     {
-      operation: Type.Literal("complete"),
-      file: Type.Required(file),
+      operation: Type.Union([Type.Literal("save"), Type.Literal("complete")]),
+      file,
       result: Type.Optional(Type.Union([learning, reviewed, diaryReview, emptyDiary])),
     },
-    { additionalProperties: false },
-  ),
-  Type.Object(
     {
-      operation: Type.Literal("save"),
-      file,
-      result: Type.Union([learning, diaryReview]),
+      additionalProperties: false,
+      anyOf: [
+        Type.Object({ operation: Type.Literal("complete"), file: Type.Object({ sha256: hash }) }),
+        Type.Object({
+          operation: Type.Literal("save"),
+          result: Type.Union([
+            Type.Object({ excerpt: Type.String() }),
+            Type.Object({ entries: Type.Array(Type.Unknown()) }),
+          ]),
+        }),
+      ],
     },
-    { additionalProperties: false },
   ),
 ]);
 export const MemoryImportProgressOutput = Type.Object({

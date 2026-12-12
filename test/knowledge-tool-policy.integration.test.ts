@@ -78,6 +78,17 @@ it("advertises both diary review outcomes to llama.cpp", async () => {
       ),
     ).toEqual(args);
   }
+  const call = (args: Record<string, unknown>) =>
+    ({ type: "toolCall", id: "import", name: tool.name, arguments: args }) as const;
+  const save = { operation: "save", file: { path: file.path }, result: requests[0].result };
+  expect(validateToolArguments({ ...tool, parameters }, call(save))).toEqual(save);
+  for (const args of [
+    { ...save, operation: "complete" },
+    { operation: "save", file },
+    { operation: "save", file, result: requests[1].result },
+  ]) {
+    expect(() => validateToolArguments(tool, call(args))).toThrow();
+  }
 });
 
 // Use a real retained revision. A missing revision or unprovisioned store could

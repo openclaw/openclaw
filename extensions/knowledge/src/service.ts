@@ -395,6 +395,11 @@ export function createKnowledgeService(
         const selection = tool.toolBindings?.knowledge_scribe;
         const finishing =
           input.operation === "complete" || input.operation === "save" ? input : undefined;
+        const checkpointHash =
+          finishing?.operation === "complete" ? finishing.file.sha256 : undefined;
+        if (finishing?.operation === "complete" && !checkpointHash) {
+          throw new Error("Complete the file with the SHA-256 returned by the import check.");
+        }
         const decision = finishing?.result;
         const learning = decision && "items" in decision ? decision : undefined;
         const diaryReview = decision && "entries" in decision ? decision : undefined;
@@ -502,13 +507,13 @@ export function createKnowledgeService(
                   const inserted = saved.items.filter((item) => item.status === "inserted").length;
                   counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
                 }
-                if (finishing.operation === "save") {
+                if (!checkpointHash) {
                   return { completed: [], ...counts };
                 }
                 if (emptyDiary) {
                   await runtime.client.call("resumeAcceptedMemoryImport", access);
                 }
-                await progress.register(sourceKey, finishing.file.sha256);
+                await progress.register(sourceKey, checkpointHash);
                 return {
                   completed: [path],
                   ...counts,
@@ -689,7 +694,14 @@ export function createKnowledgeService(
             runtime.client.call("catalog", access),
           );
         } catch (e) {
-          if (e instanceof Error && e.message === blocked().message) {
+          const selection =
+            context.source === "tool" ? context.tool.toolBindings?.knowledge_scribe : undefined;
+          if (
+            e instanceof Error &&
+            e.message === blocked().message &&
+            (context.source === "session-action" ||
+              (hasMemorySourceSelection(selection) && selection.sources.includes("dreams")))
+          ) {
             access.assertCurrent();
             return {
               ...notReady(
