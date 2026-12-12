@@ -18,7 +18,7 @@ import { QuestionManager } from "../question-manager.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { createQuestionHandlers } from "./question.js";
 import { createSecretsHandlers, createSecretStoreWriteService } from "./secrets.js";
-import type { GatewayClient, RespondFn } from "./types.js";
+import type { GatewayClient, GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
 afterEach(() => {
   secretRuntime.clearSecretsRuntimeSnapshot();
@@ -34,9 +34,14 @@ async function invoke(
   method: string,
   params: Record<string, unknown>,
   client: GatewayClient | null = null,
+  guards: Pick<
+    GatewayRequestHandlerOptions,
+    "sessionMutationCommitGuard" | "hasCurrentClientAuthority"
+  > = {},
 ) {
   const responses: Parameters<RespondFn>[] = [];
   await handlers[method]!({
+    ...guards,
     req: { type: "req", id: "store-rpc", method },
     params,
     client,
@@ -146,9 +151,17 @@ describe("secret store mutation lifecycle", () => {
           expectedEntry,
           allowedHosts: ["new.example.test"],
         };
-        expect(
-          await invoke("secrets.store.allowedHosts", { ...edit, expectedOwnerId: "retired-owner" }),
-        ).toMatchObject([false, undefined, { details: { reason: "STATE_OWNER_CHANGED" } }]);
+        const guards = {
+          sessionMutationCommitGuard: vi.fn<() => void>(),
+          hasCurrentClientAuthority: vi.fn(() => true),
+        };
+        const save = (params = edit) => invoke("secrets.store.allowedHosts", params, null, guards);
+        expect(await save({ ...edit, expectedOwnerId: "retired-owner" })).toMatchObject([
+          false,
+          undefined,
+          { details: { reason: "STATE_OWNER_CHANGED" } },
+        ]);
+        expect(guards.sessionMutationCommitGuard).not.toHaveBeenCalled();
 
         currentOwnerId.mockReturnValueOnce(undefined);
         expect(await invoke("secrets.store.allowedHosts", edit)).toMatchObject([
@@ -168,10 +181,15 @@ describe("secret store mutation lifecycle", () => {
           undefined,
           { code: "INVALID_REQUEST", message: expect.stringContaining("changed") },
         ]);
-        expect(await invoke("secrets.store.allowedHosts", edit)).toEqual([
-          true,
-          { ok: true, reloaded: false },
-        ]);
+        guards.sessionMutationCommitGuard.mockImplementationOnce(() => {
+          throw new Error("Request retired");
+        });
+        expect(await save()).toMatchObject([false, undefined, { code: "UNAVAILABLE" }]);
+        expect((await invoke("secrets.store.list", {}))[1]).toMatchObject({
+          entries: [{ name, allowedHosts: expectedEntry.allowedHosts }],
+        });
+        expect(await save()).toEqual([true, { ok: true, reloaded: false }]);
+        expect(guards.hasCurrentClientAuthority).not.toHaveBeenCalled();
         expect(await readSecret(name)).toEqual({ ok: true, value });
         expect((await invoke("secrets.store.list", {}))[1]).toMatchObject({
           entries: [{ name, kind: "secret", allowedHosts: ["new.example.test"] }],

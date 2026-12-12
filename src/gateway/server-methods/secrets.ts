@@ -35,7 +35,6 @@ import { isKnownCoreSecretTargetId, isKnownSecretTargetId } from "../../secrets/
 import { holdGatewayPolicyResponse } from "../server/ws-policy-close.js";
 import {
   captureLocalStateMutationGuard,
-  captureRetainedStateMutationGuard,
   localStateOwnerChangedError,
 } from "./local-state-owner.js";
 import { respondError } from "./response.js";
@@ -195,15 +194,21 @@ export function createSecretsHandlers(params: {
     let assertOwner: (() => void) | undefined;
     try {
       const { expectedOwnerId } = requestParams;
-      if (expectedOwnerId) {
-        assertOwner =
-          action === "allowedHosts"
-            ? captureRetainedStateMutationGuard(
-                expectedOwnerId,
-                options,
-                params.getSecretsStoreOwnerId,
-              )
-            : captureLocalStateMutationGuard(expectedOwnerId, options);
+      if (expectedOwnerId && action === "allowedHosts") {
+        const config = options.context.getRuntimeConfig();
+        assertOwner = () => {
+          if (
+            params.getSecretsStoreOwnerId?.() !== expectedOwnerId ||
+            options.context.getRuntimeConfig() !== config
+          ) {
+            throw new Error(
+              "Gateway state owner or configuration changed; reload the secrets list.",
+            );
+          }
+        };
+        assertOwner();
+      } else if (expectedOwnerId) {
+        assertOwner = captureLocalStateMutationGuard(expectedOwnerId, options);
       }
     } catch (error) {
       respond(false, undefined, localStateOwnerChangedError(error));
