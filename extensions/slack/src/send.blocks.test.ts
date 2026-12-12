@@ -200,8 +200,15 @@ describe("sendMessageSlack blocks", () => {
     expect(client.chat.postMessage).toHaveBeenCalledOnce();
   });
 
-  it("posts user-target block messages directly without conversations.open", async () => {
-    client.conversations.open.mockRejectedValueOnce(new Error("missing_scope"));
+  it("posts unthreaded user-target messages to the app DM", async () => {
+    await send("hello", {}, "user:U123");
+
+    expect(client.conversations.open).toHaveBeenCalledWith({ users: "U123" });
+    expect(postedMessage()).toMatchObject({ channel: "D123", text: "hello" });
+  });
+
+  it("posts user-target block messages to the user ID without im:write", async () => {
+    client.conversations.open.mockRejectedValueOnce(slackPlatformError("missing_scope"));
     client.chat.postMessage.mockResolvedValueOnce({ ts: "171234.567", channel: "D123" });
 
     const result = await send(
@@ -214,7 +221,7 @@ describe("sendMessageSlack blocks", () => {
     );
 
     expect(postedMessage()).not.toHaveProperty("reply_broadcast");
-    expect(client.conversations.open).not.toHaveBeenCalled();
+    expect(client.conversations.open).toHaveBeenCalledOnce();
     expect(postedMessage()).toMatchObject({ channel: "U123", text: "Shared a Block Kit message" });
     expect(result).toMatchObject({
       messageId: "171234.567",

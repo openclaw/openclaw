@@ -51,7 +51,7 @@ In a channel with `requireMention: true`, a captionless audio clip can satisfy t
     - `user:<id>` for DMs
     - `channel:<id>` for channels
 
-    Text and block sends can post directly to a user ID. When a file upload or threaded send targets a user ID, OpenClaw resolves it to a DM conversation first. Automatic replies to an incoming DM already have its conversation ID and use it directly, even when the reply was queued.
+    Slack DMs to user targets open the app's DM via Slack conversation APIs first. Without the `im:write` scope, text/block-only sends that are not threaded or queued post directly to the user ID instead. Automatic replies to an incoming DM already have its conversation ID and use it directly, even when the reply was queued.
 
   </Accordion>
 </AccordionGroup>
