@@ -387,6 +387,7 @@ export async function dispatchCronDelivery(
       });
       if (sent.status === "sent") {
         deliveryPayloads = sent.payloads;
+        diagnostics = mergeCronRunDiagnostics(diagnostics, sent.diagnostics);
       }
       record(
         sent.status === "sent"
