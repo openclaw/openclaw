@@ -111,7 +111,8 @@ private final class ReconnectBurstTransport: @unchecked Sendable, OpenClawChatTr
 
     func loadComposerCapabilityCatalog(
         sessionKey _: String,
-        agentID _: String?) async -> OpenClawChatComposerCapabilityCatalog
+        agentID _: String?,
+        isLocalDraft _: Bool) async -> OpenClawChatComposerCapabilityCatalog
     {
         self.record("composer")
         return OpenClawChatComposerCapabilityCatalog()

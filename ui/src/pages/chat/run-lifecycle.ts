@@ -157,8 +157,6 @@ type ChatAbortHost = ChatAbortRunState &
     sessions?: Partial<Pick<SessionCapability, "deletionState">>;
   };
 
-const CHAT_STOP_COMMANDS = new Set(["/stop", "stop", "esc", "abort", "wait", "exit"]);
-
 function setChatError(state: ChatAbortRunState, error: string | null) {
   state.lastError = error;
   state.chatError = error;
@@ -269,7 +267,7 @@ export function hasAbortableSessionRun(host: SessionRunHost): boolean {
 }
 
 export function isChatStopCommand(text: string) {
-  return CHAT_STOP_COMMANDS.has(normalizeLowercaseStringOrEmpty(text));
+  return normalizeLowercaseStringOrEmpty(text) === "/stop";
 }
 
 type ChatAbortOptions = { preserveDraft?: boolean; scope?: "session" };
