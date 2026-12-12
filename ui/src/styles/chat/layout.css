@@ -2347,6 +2347,9 @@ openclaw-chat-ci-details {
 
 .chat-pr__publication-status[role="alert"] {
   color: var(--danger);
+  /* Failure guidance names the cause and remedy; keep it readable, not clipped. */
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .chat-pr__publication-recovery {
@@ -2355,6 +2358,20 @@ openclaw-chat-ci-details {
 
 .chat-pr-mobile__publication {
   padding: 12px 16px;
+}
+
+/* The mobile page has room for one full-width action above its status line. */
+.chat-details .chat-pr-mobile__publication .chat-pr__publication-actions {
+  flex: 1 1 100%;
+}
+
+.chat-details .chat-pr-mobile__publication .chat-pr__publication-actions > .chat-pr__create {
+  flex: 1;
+  min-height: 40px;
+}
+
+.chat-pr-mobile__publication .chat-pr__publication-status {
+  text-align: start;
 }
 
 .chat-pr__dismiss {

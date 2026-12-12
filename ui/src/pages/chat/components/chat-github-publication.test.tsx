@@ -51,6 +51,38 @@ it("publishes with one button and then shows only the published PR link", () => 
   expect(view.button()).toBeNull();
 });
 
+it("offers no account choice beside a published PR link", () => {
+  const view = render(
+    publication({
+      options: {
+        shared,
+        personal: {
+          state: "connected",
+          generation: "bdca439a-e787-4f9f-b5f3-a878c662cc76",
+          account: { accountId: 2, login: "alice-tools" },
+          accessExpiresAtMs: null,
+          refreshState: "available",
+          pending: null,
+        },
+        pendingPersonal: null,
+        latestShared: null,
+      },
+      result: {
+        requestId: "request-1",
+        publisher: shared,
+        status: "published",
+        url: "https://github.com/openclaw/openclaw/pull/42",
+        repository: "openclaw/openclaw",
+        branch: "openclaw/demo",
+        headCommit: "a".repeat(40),
+      },
+    }),
+  );
+  expect(view.status()?.querySelector("a")?.textContent).toBe("Open PR");
+  expect(view.button()).toBeNull();
+  expect(view.container.querySelector(".chat-pr__actions-trigger")).toBeNull();
+});
+
 it("shows the Gateway's next action for a failed publication with Retry", () => {
   const publish = vi.fn();
   const view = render(publication({ publish, result: failed }));

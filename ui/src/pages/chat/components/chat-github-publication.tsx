@@ -130,7 +130,8 @@ export function GitHubPublication(props: {
   const accounts = createMemo(() => {
     const { shared, personal } = publicationChoices(props.publication);
     const resultStatus = props.publication.result?.status;
-    const locked = resultStatus && resultStatus !== "published" && resultStatus !== "failed";
+    // A published receipt has no publish action, so it offers no account choice either.
+    const locked = resultStatus && resultStatus !== "failed";
     return shared && personal && !locked
       ? [
           { source: "shared" as const, login: shared.login, label: sourceLabel(shared.source) },
