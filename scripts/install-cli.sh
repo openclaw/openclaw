@@ -1247,10 +1247,11 @@ install_openclaw_from_git() {
     fresh_checkout=1
   fi
 
-  local git_ref
-  git_ref="$(resolve_git_openclaw_ref)"
-  classify_git_install_checkout "$repo_dir" "$git_ref" || return 1
+  classify_git_install_checkout "$repo_dir" "$OPENCLAW_VERSION" || return 1
+  install_node "$(os_detect)" "$(arch_detect)"
   if [[ -z "$GIT_REF_KIND" ]]; then
+    local git_ref
+    git_ref="$(resolve_git_openclaw_ref)"
     log "Using git ref: ${git_ref}"
     if [[ "$fresh_checkout" -eq 0 ]]; then
       emit_json step name git-update status start
@@ -1462,10 +1463,10 @@ main() {
   PATH="$(node_dir)/bin:${PREFIX}/bin:${PATH}"
   export PATH
 
-  install_node "$(os_detect)" "$(arch_detect)"
   if [[ "$INSTALL_METHOD" == "git" ]]; then
     install_openclaw_from_git "$GIT_DIR"
   else
+    install_node "$(os_detect)" "$(arch_detect)"
     if [[ "$RUNTIME_ONLY" -eq 0 ]]; then
       ensure_git
     fi

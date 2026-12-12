@@ -433,13 +433,13 @@ export async function prepareUpdate(params: {
       const firstSwitch = params.firstDevSwitch;
       if (firstSwitch) {
         // After rollback the failed target is not the installation serving the slot.
-        const servingPackage = residentPackage
-          ? trial &&
-            serving.selection &&
-            runningRoot === admittedRoot &&
-            (await resolveUpdateInstallKind(runningRoot, { timeoutMs: remainingMs() })) ===
-              "package"
-          : globalPackage;
+        const servingPackage =
+          residentPackage && serving.selection
+            ? trial &&
+              runningRoot === admittedRoot &&
+              (await resolveUpdateInstallKind(runningRoot, { timeoutMs: remainingMs() })) ===
+                "package"
+            : globalPackage;
         if (
           !servingPackage ||
           params.channel !== "dev" ||

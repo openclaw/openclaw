@@ -4,6 +4,7 @@ import { NODE_WORKER_WORKSPACE_EXEC_COMMAND } from "../../infra/node-commands.js
 import {
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
   NODE_WORKSPACE_RESULT_VERSION,
+  NODE_WORKSPACE_GIT_INSPECTION_VERSION,
   resolveNodeWorkerLaunchToolNames,
 } from "../../infra/node-runner-inventory.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -23,6 +24,10 @@ import {
   NodeWorkerPublicationConflictError,
 } from "../../worker/node-workspace-transfer-protocol.js";
 import { sameWorkerBuild } from "../../worker/worker-build-identity.js";
+import {
+  isWorkerGitInspectionCommand,
+  NODE_WORKSPACE_GIT_INSPECTION_COMMAND,
+} from "../../worker/workspace-git-policy.js";
 import { canInvokeNodeMcpLocally } from "../node-command-policy.js";
 import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
 import { measureGatewayCloseStep } from "../restart-trace.js";
@@ -172,7 +177,9 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       ...(deviceFolder === undefined ? {} : { deviceFolder }),
       ...(preparationKey === undefined ? {} : { preparationKey, sessionKey: command.sessionKey }),
       generation: entry.ownerEpoch,
-      argv: [...command.argv],
+      argv: isWorkerGitInspectionCommand(command.argv)
+        ? [NODE_WORKSPACE_GIT_INSPECTION_COMMAND, ...command.argv.slice(3)]
+        : [...command.argv],
       ...(command.input === undefined ? {} : { input: command.input }),
       timeoutMs: commandTimeoutMs,
       ...(command.resetWorkspace === undefined ? {} : { resetWorkspace: command.resetWorkspace }),
@@ -200,6 +207,15 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         const nativeOwnership =
           node.workerHost.workspaceQuiescence === NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION;
         const assertNativeContract = () => {
+          if (
+            input.argv[0] === NODE_WORKSPACE_GIT_INSPECTION_COMMAND &&
+            node.workerHost.workspaceGitInspection !== NODE_WORKSPACE_GIT_INSPECTION_VERSION
+          ) {
+            nativeContractError ??= new Error(
+              "Workspace Git inspection is unavailable; update and reconnect the node host",
+            );
+            throw nativeContractError;
+          }
           if (deviceFolder !== undefined && node.workerHost.deviceFolders !== true) {
             nativeContractError ??= new Error(
               "Device folder support is unavailable; update and reconnect the node host",
@@ -367,8 +383,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         supportsNativeQuiescence: async () =>
           (await readWorkspaceCapabilities()).workspaceQuiescence ===
           NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
-        supportsPublicationIntegration: async () =>
-          (await readWorkspaceCapabilities()).publicationIntegration === 1,
         supportsGitResults: async () =>
           (await readWorkspaceCapabilities()).workspaceResultVersion ===
           NODE_WORKSPACE_RESULT_VERSION,
