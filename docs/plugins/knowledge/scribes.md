@@ -22,7 +22,7 @@ guide.
 Open **Knowledge** in the Control UI and select the **Scribes** tab.
 **Available** lists new scribes and completed one-time runs you can start again.
 All other scribes appear under **On**, including **Learn from Memory** imports
-marked **Waiting for a reply** or **Stopped**.
+marked **Importing**, **Waiting for a reply**, or **Stopped**.
 
 Before starting Learn from Memory, Learn from chat history, or Knowledge
 Consolidation, the page checks the viewed agent's configured tool policy against
@@ -515,9 +515,10 @@ See [Corrections](/plugins/knowledge/corrections) for what withdrawal retains.
 
 ## States
 
-If **Learn from Memory** shows **Waiting for a reply**, the assistant didn’t
-reply in time. Choose **Stop** in the notice. When the status changes to
-**Stopped**, choose **Start again…** and select the same sources to retry.
+Choose **Stop** on the **Learn from Memory** card to cancel an active import,
+even if the session history can’t load. If the assistant takes too long to
+reply, **Stop** appears in the **Waiting for a reply** notice. Once the card
+shows **Stopped**, choose **Start again…** and select the same sources to retry.
 
 | State             | Meaning                                                                                                                                     |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |

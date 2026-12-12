@@ -4,6 +4,7 @@ export default {
     status: {
       available: "Available",
       starting: "Starting",
+      importing: "Importing",
       waiting: "Waiting for a reply",
       stopped: "Stopped",
       on: "On",

@@ -17,6 +17,7 @@ import {
 export type ScribeStatus =
   | "available"
   | "starting"
+  | "importing"
   | "waiting"
   | "stopped"
   | "on"
@@ -105,6 +106,7 @@ type ScribeResult = {
 export type ScribeSnapshot = {
   scribe: ScribeDefinition;
   status: ScribeStatus;
+  importRunId?: string;
   session?: ScribeSession;
   /** The automation shown: the one in the scribe's conversation, or another when none is. */
   job?: ScribeJob;
@@ -220,6 +222,33 @@ const isRunMessage = (sent: string) =>
 const lastSent = (messages: readonly unknown[]) =>
   messages.findLastIndex((message) => isRecord(message) && message.role === "user");
 
+function memoryImportState(
+  session: ScribeSession,
+  lastMessage: unknown,
+): Pick<ScribeSnapshot, "status" | "importRunId"> | undefined {
+  const key = setupIdempotencyKey("memory", session.key, "");
+  const runs = session.activeRunIds?.filter((id) => id.startsWith(key));
+  if (runs?.length === 1) {
+    const [importRunId] = runs;
+    const timedOut =
+      isRecord(lastMessage) &&
+      lastMessage.role === "assistant" &&
+      isRecord(lastMessage["__openclaw"]) &&
+      lastMessage["__openclaw"].runId === importRunId &&
+      lastMessage.stopReason === "aborted" &&
+      typeof lastMessage.errorMessage === "string" &&
+      lastMessage.errorMessage.includes("(first-event timeout)");
+    return { status: timedOut ? "waiting" : "importing", importRunId };
+  }
+  if (runs?.length) {
+    return { status: "importing" };
+  }
+  if (session.status === "killed" && session.lastRunId?.startsWith(key)) {
+    return { status: "stopped" };
+  }
+  return undefined;
+}
+
 /** Session run states that mean its last turn stopped before it could answer. */
 const ENDED_WITHOUT_RESULT = new Set(["failed", "interrupted", "killed", "timeout"]);
 
@@ -232,15 +261,13 @@ const ENDED_WITHOUT_RESULT = new Set(["failed", "interrupted", "killed", "timeou
  *   answers its setup, and Failing when that turn stopped without an answer.
  */
 function deriveStatus(input: {
-  scribe: ScribeDefinition;
-  lastMessage: unknown;
   session?: ScribeSession;
   job?: ScribeJob;
   result?: ScribeResult;
   /** The conversation received a message: the page's start prompt at least. */
   setupSent: boolean;
 }): ScribeStatus {
-  const { scribe, session, job, result, setupSent, lastMessage } = input;
+  const { session, job, result, setupSent } = input;
   if (!session || session.archived) {
     return job ? "missing" : "available";
   }
@@ -261,28 +288,8 @@ function deriveStatus(input: {
     return result?.state === "needs-attention" ? "attention" : "on";
   }
   if (!result) {
-    // No message: the start never reached the conversation (its send failed), so it can be
-    // started again there. A start turn that ended without a status line needs a new start.
     if (!setupSent) {
       return "available";
-    }
-    const importKey =
-      scribe.id === "memory" ? setupIdempotencyKey(scribe.id, session.key, "") : undefined;
-    if (importKey && session.status === "killed" && session.lastRunId?.startsWith(importKey)) {
-      return "stopped";
-    }
-    if (
-      importKey &&
-      session.status === "running" &&
-      session.activeRunIds?.length === 1 &&
-      session.activeRunIds[0]?.startsWith(importKey) &&
-      isRecord(lastMessage) &&
-      lastMessage.role === "assistant" &&
-      lastMessage.stopReason === "aborted" &&
-      typeof lastMessage.errorMessage === "string" &&
-      lastMessage.errorMessage.includes("(first-event timeout)")
-    ) {
-      return "waiting";
     }
     return session.status && ENDED_WITHOUT_RESULT.has(session.status) ? "failing" : "starting";
   }
@@ -492,15 +499,14 @@ export async function loadScribes(
           current = run.result;
         }
       }
+      const memory =
+        scribe.id === "memory" && session && !session.archived && !job
+          ? memoryImportState(session, messages.at(-1))
+          : undefined;
       const snapshot: ScribeSnapshot = {
         scribe,
-        status: deriveStatus({
-          scribe,
-          session,
-          job,
-          result: current,
-          setupSent: sentIndex >= 0,
-          lastMessage: messages.at(-1),
+        ...(memory ?? {
+          status: deriveStatus({ session, job, result: current, setupSent: sentIndex >= 0 }),
         }),
         jobs: keyed,
       };

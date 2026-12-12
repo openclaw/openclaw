@@ -132,7 +132,7 @@ function activeMeta(snapshot: ScribeSnapshot) {
     status === "waiting"
   ) {
     dot.classList.add("scribe-dot-warn");
-  } else if (status !== "on") {
+  } else if (status !== "on" && status !== "importing") {
     dot.classList.add("scribe-dot-idle");
   }
   meta.append(dot);
@@ -160,7 +160,12 @@ function activeMeta(snapshot: ScribeSnapshot) {
     parts.push(t("knowledge.scribes.slowReply"));
   } else if (status === "failing" && job?.state.lastError) {
     parts.push(job.state.lastError);
-  } else if (result?.summary && status !== "starting" && status !== "stopped") {
+  } else if (
+    result?.summary &&
+    status !== "starting" &&
+    status !== "stopped" &&
+    status !== "importing"
+  ) {
     parts.push(resultSummary(snapshot));
   }
   parts.forEach((part, i) => {
@@ -572,7 +577,8 @@ function detail(
     turnOff.disabled = !canAdmin;
     actions.append(turnOff);
   }
-  if (!job && status !== "starting" && status !== "waiting") {
+  const importing = status === "importing" || status === "waiting";
+  if (!job && status !== "starting" && !importing) {
     const again = button(
       t(
         status === "failing" || status === "stopped"
@@ -734,25 +740,27 @@ function detail(
     root.append(updateNotice(ui, snapshot, job, agentId, snapshot.runMessage.current));
   }
   root.append(grid);
-  const runId = session?.activeRunIds?.[0];
-  if (status === "waiting" && session && runId) {
-    const notice = el("div", undefined, "knowledge-notice scribe-update");
-    const message = el("span", t("knowledge.scribes.slowReply"));
-    message.setAttribute("role", "status");
-    notice.append(
-      message,
-      control(t("knowledge.scribes.stop"), () =>
-        host.request("chat.abort", {
-          agentId,
-          sessionKey: session.key,
-          runId,
-          userInitiated: true,
-        }),
-      ),
+  const runId = snapshot.importRunId;
+  if (session && runId) {
+    const stop = control(t("knowledge.scribes.stop"), () =>
+      host.request("chat.abort", {
+        agentId,
+        sessionKey: session.key,
+        runId,
+        userInitiated: true,
+      }),
     );
-    root.append(notice);
+    if (status === "waiting") {
+      const notice = el("div", undefined, "knowledge-notice scribe-update");
+      const message = el("span", t("knowledge.scribes.slowReply"));
+      message.setAttribute("role", "status");
+      notice.append(message, stop);
+      root.append(notice);
+    } else {
+      actions.append(stop);
+    }
   }
-  if (snapshot.result || (status !== "waiting" && status !== "stopped")) {
+  if (snapshot.result || (!importing && status !== "stopped")) {
     root.append(
       renderScribeRunHistory(snapshot, runs, host.basePath, runHistoryFailed, ui.errorText),
     );

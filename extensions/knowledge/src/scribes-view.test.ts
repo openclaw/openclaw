@@ -834,12 +834,35 @@ it("starts a failed one-time scribe again from the start dialog with a new attem
   });
 });
 
+it.each([
+  { history: "empty", status: "running", messages: [] },
+  { history: "an old result", status: "queued", messages: [statusLine("done", "One file read.")] },
+])("keeps Memory import controls when history shows $history", async ({ status, messages }) => {
+  const label = "Scribe · Learn from Memory";
+  const runId = "knowledge:scribe:memory:memory:attempt";
+  const session = { key: "memory", displayName: label, status, activeRunIds: ["followup", runId] };
+  const { render, ui } = fixture({ sessions: { [label]: session }, history: { memory: messages } });
+  ui.s.scribe = "memory";
+  const active = await render();
+  expect(active.querySelector(".scribe-status")?.textContent).toBe("Importing");
+  expect(buttonNamed(active, "Stop").disabled).toBe(false);
+  expect(buttonNamed(active, "Import…")).toBeUndefined();
+  Object.assign(session, { status: "killed", activeRunIds: [], lastRunId: runId });
+  expect(buttonNamed(await render(), "Start again…").disabled).toBe(false);
+});
+
 it("stops only the waiting Memory import from its notice", async () => {
   const label = "Scribe · Learn from Memory";
   const runId = "knowledge:scribe:memory:memory:attempt";
-  const session = { key: "memory", displayName: label, status: "running", activeRunIds: [runId] };
+  const session = {
+    key: "memory",
+    displayName: label,
+    status: "running",
+    activeRunIds: ["followup", runId],
+  };
   const timeout = {
     role: "assistant",
+    __openclaw: { runId },
     stopReason: "aborted",
     errorMessage: "No response (first-event timeout).",
   };
@@ -868,6 +891,10 @@ it("stops only the waiting Memory import from its notice", async () => {
   const stopped = await render();
   expect(stopped.querySelector(".scribe-status")?.textContent).toBe("Stopped");
   expect(buttonNamed(stopped, "Start again…").disabled).toBe(false);
+  Object.assign(session, { status: "running", activeRunIds: [`${runId}-retry`] });
+  const retry = await render();
+  expect(retry.querySelector(".scribe-status")?.textContent).toBe("Importing");
+  expect(buttonNamed(retry, "Stop").disabled).toBe(false);
   Object.assign(session, { status: "running", activeRunIds: ["question"], lastRunId: undefined });
   messages.push(statusLine("done", "One file read."), userText("What did you find?"));
   expect((await render()).textContent).toContain("Starting");
