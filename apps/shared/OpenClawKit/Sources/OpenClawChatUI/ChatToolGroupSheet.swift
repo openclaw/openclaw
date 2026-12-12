@@ -20,24 +20,28 @@ extension ChatTranscriptPresentation {
     func toolItems(in messages: some Sequence<OpenClawChatMessage>, live: [OpenClawChatPendingToolCall])
         -> [ChatToolActivityItem]
     {
+        let liveByRun = Dictionary(grouping: live, by: \.runID)
         var seen = Set<String>()
         return messages.flatMap { message in
-            ChatToolActivity.items(message: message, liveTools: live.filter { $0.runID == message.workRunID })
+            let pending = live.isEmpty ? [] : liveByRun[message.workRunID] ?? []
+            return ChatToolActivity.items(message: message, liveTools: pending)
                 .flatMap { self.repeats.attempts[$0.id] ?? [$0] }
         }.filter { $0.isVisible && seen.insert($0.id).inserted }
     }
 
     func toolItems(for run: String, live: [OpenClawChatPendingToolCall]) -> [ChatToolActivityItem] {
+        let start = self.activeTurnStart.flatMap { $0.run == run ? $0 : nil }
         var joined = self.narratedStretch.flatMap { $0.run == run ? $0.messages : nil } ?? []
         // An open live sheet follows its stretch when history replaces it with a settled disclosure.
-        for row in self.rows {
-            if case let .completedWork(work) = row, work.isActivityRun,
+        for index in self.rows.indices.dropFirst(start?.row ?? 0) {
+            if case let .completedWork(work) = self.rows[index], work.isActivityRun,
                work.messages.contains(where: { $0.workRunID == run })
             { joined.formUnion(work.messages.map(\.id)) }
         }
         return self.toolItems(
-            in: self.inspectionRows.lazy.compactMap(\.workMessage)
-                .filter { $0.workRunID == run || joined.contains($0.id) },
+            in: self.inspectionRows.indices.dropFirst(start?.inspectionRow ?? 0).lazy.compactMap { index in
+                self.inspectionRows[index].workMessage
+            }.filter { $0.workRunID == run || joined.contains($0.id) },
             live: live)
     }
 }
