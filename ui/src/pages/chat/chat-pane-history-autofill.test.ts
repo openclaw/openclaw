@@ -165,7 +165,9 @@ it("reveals the opening on a fill timeout and leaves the earlier page retryable"
     request.mockImplementationOnce(
       (_method, _params, { signal }) =>
         new Promise((_resolve, reject) => {
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          signal.addEventListener("abort", () => reject(new Error("History read aborted")), {
+            once: true,
+          });
         }),
     );
     const { pane, state, thread } = createNativeShowEarlierPane(request);
