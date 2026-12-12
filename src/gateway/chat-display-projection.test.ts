@@ -580,6 +580,46 @@ it.each([
   },
 );
 
+it.each([
+  ["sessions_send", { status: "ok" }],
+  ["mcp__openclaw__sessions_send", { status: "timeout", sentBeforeError: true }],
+  ["sessions_send", { status: "error", selfHold: { acceptance: "uncertain" } }],
+  ["dispatch_action", { status: "accepted" }],
+  ["conversations_turn", { status: "timeout" }],
+  ["conversations_send", { status: "queued" }],
+  ["conversations_turn", { status: "unknown" }],
+  ["memory_store", { action: "already_present" }],
+  ["memory_forget", { action: "candidates" }],
+])("keeps the %s receipt when the tool output is capped", (name, receipt) => {
+  const reply = "long reply ".repeat(100);
+  const details = {
+    ...receipt,
+    reply,
+    candidates: [{ text: reply }],
+    requesterOrigin: { endpoint: "private endpoint" },
+  };
+  const result = {
+    type: "toolResult",
+    ...(name === "sessions_send" && "status" in receipt && receipt.status === "ok"
+      ? { tool_name: name }
+      : { toolName: name }),
+    content: [text(JSON.stringify(details))],
+    details:
+      name === "dispatch_action"
+        ? { tool: { name: "sessions_send" }, result: { details } }
+        : details,
+  };
+  const projected = projectStable(toolRows(result), { maxChars: 32 });
+  const expected =
+    name === "dispatch_action"
+      ? { tool: { name: "sessions_send" }, result: { details: receipt } }
+      : receipt;
+  expect(projected).toMatchObject([{ details: expected }, { content: [{ details: expected }] }]);
+  expect(sanitizeChatHistoryMessages(projected, 32)).toEqual(projected);
+  expect(JSON.stringify(projected)).not.toContain(reply);
+  expect(JSON.stringify(projected)).not.toContain("private endpoint");
+});
+
 it.each([{ maxChars: 32 }, { maxChars: 8_000, toolResultMaxChars: 32 }])(
   "caps nested output once, preserves literal text, and removes private media (%j)",
   (options) => {

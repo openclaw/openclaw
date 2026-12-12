@@ -25,12 +25,16 @@ export function defaultAutomationLabel() {
   return t("chat.toolCards.operationLabels.automations.default.action");
 }
 
-function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined {
+function operationDetails(card: ToolCard) {
   const details = asNullableRecord(card.details);
+  return asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+}
+
+function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined {
   // History projects only a few fields from details; the channel receipt stays in the JSON output.
   const receipt = {
     ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
-    ...(asNullableRecord(asNullableRecord(details?.result)?.details) ?? details),
+    ...operationDetails(card),
   };
   // Telegram can echo the attempted change in a refusal. None of those fields confirms an effect.
   if (receipt.ok === false) {
@@ -66,8 +70,7 @@ function describedNodeName(selector: unknown, details: unknown): string | undefi
 }
 
 function completedMediaGenerationPhase(card: ToolCard, kind: string) {
-  const details = asNullableRecord(card.details);
-  const receipt = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+  const receipt = operationDetails(card);
   if (receipt?.action === "status" || receipt?.duplicateGuard === true) {
     return "action";
   }
@@ -96,8 +99,7 @@ function completedMediaGenerationPhase(card: ToolCard, kind: string) {
 }
 
 function completedCrabboxPhase(card: ToolCard, operation: "create" | "stop") {
-  const details = asNullableRecord(card.details);
-  const receipt = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+  const receipt = operationDetails(card);
   if (operation === "create" && typeof receipt?.reused === "boolean") {
     return receipt.reused ? "reused" : "done";
   }
@@ -140,7 +142,9 @@ const knowledgePublicationTools = new Set([
   "knowledge_withdraw",
 ]);
 
-function knowledgePublicationQualifier(receipt: Record<string, unknown> | null | undefined) {
+function knowledgePublicationQualifier(
+  receipt: Record<string, unknown> | null | undefined,
+): "operationPendingPublication" | "operationNotApplied" | "operationUnknown" | undefined {
   switch (receipt?.state) {
     case "published":
       return undefined;
@@ -166,11 +170,52 @@ function knowledgePublicationQualifier(receipt: Record<string, unknown> | null |
   return "operationUnknown";
 }
 
+const changeActions = new Set([
+  "add",
+  "archive",
+  "attach",
+  "complete",
+  "create",
+  "delete",
+  "edit",
+  "enable",
+  "disable",
+  "forget",
+  "generate",
+  "import",
+  "install",
+  "move",
+  "publish",
+  "remove",
+  "rename",
+  "restore",
+  "save",
+  "uninstall",
+  "set",
+  "start",
+  "stop",
+  "store",
+  "update",
+  "write",
+]);
+
 export function catalogToolOperation(
   card: ToolCard,
   outcome: ToolCardOutcome,
   addressed?: { name?: string },
-): { label: string; hasTarget?: boolean; showOutcome?: true } | undefined {
+):
+  | {
+      label: string;
+      hasTarget?: boolean;
+      showOutcome?: true;
+      delivery?: "sent" | "queued" | "suppressed" | "replied" | "timeout" | "unknown";
+      publication?: "published" | "unchanged" | ReturnType<typeof knowledgePublicationQualifier>;
+      operation?: string;
+      changed?: boolean;
+      requested?: boolean;
+      attemptedChange?: boolean;
+    }
+  | undefined {
   const call = unwrapToolCallForDisplay(card);
   const name = call.name.trim().toLowerCase();
   const args = asNullableRecord(
@@ -218,18 +263,26 @@ export function catalogToolOperation(
     };
   }
   // A completed tool call is not a delivery receipt. A turn can also finish without a reply.
-  if (outcome === "succeeded" && (name === "conversations_send" || name === "conversations_turn")) {
+  if (
+    (outcome === "succeeded" || outcome === "failed") &&
+    (name === "conversations_send" || name === "conversations_turn")
+  ) {
     const status =
-      asNullableRecord(card.details)?.status ??
+      operationDetails(card)?.status ??
       safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? ""))?.status;
-    const receipt =
+    const delivery =
       status === "sent" ||
       status === "queued" ||
       status === "suppressed" ||
+      status === "unknown" ||
       (name === "conversations_turn" && (status === "replied" || status === "timeout"))
         ? status
-        : "unknown";
-    return { label: t(`chat.toolCards.conversationDelivery.${receipt}`) };
+        : outcome === "succeeded"
+          ? "unknown"
+          : undefined;
+    if (delivery) {
+      return { label: t(`chat.toolCards.conversationDelivery.${delivery}`), delivery };
+    }
   }
   let labelName = name;
   if (name === "knowledge_merge" && args?.undo === true) {
@@ -297,8 +350,7 @@ export function catalogToolOperation(
             : action?.replaceAll(".", "_");
   let operation = key && Object.hasOwn(labels, key) ? key : "default";
   if (name === "browser" && operation === "navigate" && outcome === "succeeded") {
-    const details = asNullableRecord(card.details);
-    const receipt = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+    const receipt = operationDetails(card);
     if (receipt?.browserDownload === true || asNullableRecord(receipt?.download)) {
       operation = "download";
     }
@@ -316,6 +368,7 @@ export function catalogToolOperation(
   if (!Object.hasOwn(labels, operation)) {
     return undefined;
   }
+  let publication: "published" | "unchanged" | undefined;
   let qualifier: ReturnType<typeof knowledgePublicationQualifier>;
   const preview = args?.dryRun === true && operation !== "preview";
   let phase = preview
@@ -325,6 +378,21 @@ export function catalogToolOperation(
       : outcome === "succeeded"
         ? "done"
         : "action";
+  if (phase === "done" && (name === "memory_forget" || name === "memory_store")) {
+    const receipt =
+      operationDetails(card) ??
+      safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? ""));
+    if (name === "memory_forget") {
+      if (receipt?.action === "candidates" || receipt?.found === 0) {
+        return { label: t("chat.toolCards.operationLabels.memory_recall.default.done") };
+      }
+      if (receipt?.action !== "deleted") {
+        phase = "action";
+      }
+    } else if (receipt?.action !== "created") {
+      phase = receipt?.action === "already_present" ? "unchanged" : "action";
+    }
+  }
   if (name === "session_project" && operation === "move" && phase === "done") {
     // The call yields before checkout preparation. Only the move result confirms the change.
     const status =
@@ -354,8 +422,7 @@ export function catalogToolOperation(
   const remember = name === "knowledge_remember";
   if (phase === "done" && (remember || knowledgePublicationTools.has(name))) {
     // The dispatcher retains the called tool's structured result even when history omits its text.
-    const details = asNullableRecord(card.details);
-    const structured = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+    const structured = operationDetails(card);
     const result =
       structured &&
       (remember ? "receipt" in structured : "state" in structured || "revision" in structured)
@@ -371,17 +438,20 @@ export function catalogToolOperation(
       result.items.every((item: unknown) => asNullableRecord(item)?.status === "duplicate");
     if (name === "knowledge_reconcile_evidence" && receipt?.state === "preview") {
       operation = "preview";
-    } else if (!allDuplicates) {
+    } else if (allDuplicates) {
+      publication = "unchanged";
+    } else {
       qualifier =
         operation === "preview" ? "operationUnknown" : knowledgePublicationQualifier(receipt);
       if (qualifier) {
         phase = "action";
+      } else {
+        publication = "published";
       }
     }
   } else if (phase === "done" && (name === "knowledge_relink" || name === "knowledge_verify")) {
-    const details = asNullableRecord(card.details);
     const result = {
-      ...(asNullableRecord(asNullableRecord(details?.result)?.details) ?? details),
+      ...operationDetails(card),
       ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
     };
     if (name === "knowledge_relink") {
@@ -432,8 +502,38 @@ export function catalogToolOperation(
     ? t("chat.toolCards.namedOperation", { action: label, name: target })
     : label;
   const hasTarget = Boolean(query || target);
+  const identifier = operation === "default" || name === "update_goal" ? name : operation;
+  const attemptedChange =
+    !preview &&
+    operation !== "preview" &&
+    (remember ||
+      knowledgePublicationTools.has(name) ||
+      identifier.split("_").some((part) => changeActions.has(part)));
+  // The host applies system-agent proposals after this turn, even when already approved.
+  const requested =
+    phase === "requested" ||
+    (phase === "done" &&
+      attemptedChange &&
+      (name === "openclaw" || (name === "gateway" && operation === "update_run")));
+  const changed =
+    phase === "reused" ||
+    phase === "linked" ||
+    (phase === "done" && attemptedChange && !requested && publication !== "unchanged");
   // A publication receipt qualifies a completed call; the row's outcome slot covers the rest.
   return qualifier
-    ? { label: t(`chat.toolCards.${qualifier}`, { action: named }), hasTarget }
-    : { label: named, hasTarget, showOutcome: true };
+    ? {
+        label: t(`chat.toolCards.${qualifier}`, { action: named }),
+        hasTarget,
+        publication: qualifier,
+      }
+    : {
+        label: named,
+        hasTarget,
+        showOutcome: true,
+        operation,
+        publication,
+        changed,
+        requested,
+        attemptedChange,
+      };
 }

@@ -1,5 +1,6 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   unwrapToolCallForDisplay,
@@ -35,6 +36,43 @@ const MUTATION_VERB_KEYS = {
 
 function byOutcome<T>(outcome: ToolCardOutcome, running: T, succeeded: T, other: T): T {
   return outcome === "running" ? running : outcome === "succeeded" ? succeeded : other;
+}
+
+function isSubagentListInput(args: Record<string, unknown> | null): boolean {
+  return args !== null && (normalizeOptionalString(args.action) ?? "list") === "list";
+}
+
+export function readSessionSendAction(card: ToolCard, outcome: ToolCardOutcome) {
+  const details = asNullableRecord(card.details);
+  const result = {
+    ...(asNullableRecord(asNullableRecord(details?.result)?.details) ?? details),
+    ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
+  };
+  if (outcome !== "succeeded" && outcome !== "failed") {
+    return outcome === "running" ? "sending" : "send";
+  }
+  if (result.status === "error" && asNullableRecord(result.selfHold)?.acceptance === "uncertain") {
+    return "unconfirmed";
+  }
+  if (
+    result.sentBeforeError === true &&
+    (result.status === "timeout" || result.status === "error")
+  ) {
+    return result.status === "timeout" ? "replyTimedOut" : "unconfirmed";
+  }
+  if (outcome === "failed" || result.status === "error" || result.status === "forbidden") {
+    return "send";
+  }
+  if (result.status === "ok" || result.status === "no_reply" || result.status === "accepted") {
+    return "sent";
+  }
+  if (result.status === "queued") {
+    return "queued";
+  }
+  return result.status === "started" &&
+    asNullableRecord(result.retained)?.acceptance === "not_accepted"
+    ? "deferred"
+    : "unconfirmed";
 }
 
 export function resolveToolRowVerb(
@@ -152,35 +190,8 @@ export function toolOperationLabel(
     return [t("chat.toolCards." + action), addressed?.name].filter(Boolean).join(" ");
   }
   const name = call.name.trim().toLowerCase();
-  if (name === "get_goal") {
-    return t(`chat.toolCards.${byOutcome(outcome, "checkingGoal", "checkedGoal", "checkGoal")}`);
-  }
   if (name === "sessions_send") {
-    const result = {
-      ...asNullableRecord(card.details),
-      ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
-    };
-    let action = outcome === "running" ? "sending" : "send";
-    if (
-      (outcome === "failed" || outcome === "succeeded") &&
-      result.sentBeforeError === true &&
-      (result.status === "timeout" || result.status === "error")
-    ) {
-      // A generic error can also mean that Gateway admission is still pending.
-      action = result.status === "timeout" ? "replyTimedOut" : "unconfirmed";
-    } else if (outcome === "succeeded") {
-      action = "unconfirmed";
-      if (result.status === "ok" || result.status === "no_reply" || result.status === "accepted") {
-        action = "sent";
-      } else if (result.status === "queued") {
-        action = "queued";
-      } else if (
-        result.status === "started" &&
-        asNullableRecord(result.retained)?.acceptance === "not_accepted"
-      ) {
-        action = "deferred";
-      }
-    }
+    const action = readSessionSendAction(card, outcome);
     const targetName =
       addressed?.name ?? (typeof args?.label === "string" ? args.label.trim() : undefined);
     return t(`chat.toolCards.sessionSend.${action}${targetName ? "Named" : ""}`, {
@@ -191,6 +202,31 @@ export function toolOperationLabel(
     return t(
       `chat.toolCards.${byOutcome(outcome, "changingFiles", "changedFiles", "fileChanges")}`,
     );
+  }
+  const context = name === "sessions_history" || addressed ? addressed?.name : detail;
+  const common = commonOperationLabel(name, args, outcome, addressed);
+  if (common) {
+    return context && (name === "sessions_history" || name === "sessions_search")
+      ? common + " " + context
+      : common;
+  }
+  const action = catalogOperation(card, outcome, addressed);
+  if (action) {
+    return context && !action.hasTarget
+      ? t("chat.toolCards.namedOperation", { action: action.label, name: context })
+      : action.label;
+  }
+  return [resolveToolDisplayIdentity(call.name).label, context].filter(Boolean).join(" ");
+}
+
+export function commonOperationLabel(
+  name: string,
+  args: Record<string, unknown> | null,
+  outcome: ToolCardOutcome,
+  addressed?: { names?: string[] },
+) {
+  if (name === "get_goal") {
+    return t(`chat.toolCards.${byOutcome(outcome, "checkingGoal", "checkedGoal", "checkGoal")}`);
   }
   if (name === "view_image") {
     const key = byOutcome(outcome, "viewingImage", "viewedImage", "viewImage");
@@ -226,7 +262,7 @@ export function toolOperationLabel(
       .filter(Boolean)
       .join(" ");
   }
-  if (name === "subagents" && args?.action === "list") {
+  if (name === "subagents" && isSubagentListInput(args)) {
     return t(
       `chat.toolCards.${byOutcome(outcome, "listingSubagents", "listedSubagents", "listSubagents")}`,
     );
@@ -237,19 +273,5 @@ export function toolOperationLabel(
       : name === "sessions_search"
         ? byOutcome(outcome, "searchingChats", "searchedChats", "chatSearch")
         : undefined;
-  const context = name === "sessions_history" || addressed ? addressed?.name : detail;
-  const action = !sessionLabel ? catalogOperation(card, outcome, addressed) : undefined;
-  if (action) {
-    return context && !action.hasTarget
-      ? t("chat.toolCards.namedOperation", { action: action.label, name: context })
-      : action.label;
-  }
-  return [
-    sessionLabel
-      ? t(`chat.toolCards.${sessionLabel}`)
-      : resolveToolDisplayIdentity(call.name).label,
-    context,
-  ]
-    .filter(Boolean)
-    .join(" ");
+  return sessionLabel && t(`chat.toolCards.${sessionLabel}`);
 }

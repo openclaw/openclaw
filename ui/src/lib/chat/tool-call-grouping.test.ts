@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { summarizeToolGroup } from "./tool-call-grouping.ts";
+import { summarizeOperations } from "../../pages/chat/components/chat-activity-summary.ts";
+import type { ToolCard } from "./chat-types.ts";
+import { summarizeToolGroup as summarize } from "./tool-call-grouping.ts";
+
+function summarizeToolGroup(
+  items: Parameters<typeof summarize>[0],
+  options: Parameters<typeof summarize>[1] = {},
+) {
+  const summary = summarize(items, { ...options, describe: summarizeOperations });
+  return [summary.label, ...summary.outcomes].filter(Boolean).join(" · ");
+}
 
 type ToolGroupSummaryInput = Parameters<typeof summarizeToolGroup>[0][number];
 
@@ -17,25 +27,15 @@ describe("summarizeToolGroup", () => {
     ...extra,
   });
 
-  it("distinguishes launched subagents from the launcher's other operations", () => {
-    const launches = ["story", "puzzle", "cafe"].map((id) =>
-      prepared(`tool:${id}`, "Sub-agent", { name: "sessions_spawn", toolCallId: id }),
-    );
+  it("counts completed subagent launches but does not turn a refused launch into a worker", () => {
+    const start = prepared("one", "Sub-agent", { name: "sessions_spawn" });
     expect(
-      summarizeToolGroup([prepared("search", "Find notes", { name: "custom_tool" }), ...launches]),
-    ).toBe("Launched subagents");
-    expect(summarizeToolGroup(launches.slice(0, 1))).toBe("Launched subagents");
-    // A launch that opened a session in its own right is not a subagent.
-    expect(summarizeToolGroup(launches, { ownSessionLaunches: new Set(["story"]) })).toBe(
-      "Launched subagents",
-    );
-    // A refused launch started no subagent.
-    const refused = prepared("tool:refused", "Sub-agent", {
-      name: "sessions_spawn",
-      toolCallId: "refused",
-      status: "failed",
-    });
-    expect(summarizeToolGroup([...launches, refused])).toBe("Tool calls, launched subagents");
+      summarizeToolGroup([
+        start,
+        { ...start, itemId: "two" },
+        { ...start, itemId: "refused", status: "failed" },
+      ]),
+    ).toBe("Launched 2 agents");
   });
 
   it("replaces running state with the same operation's outcome without counting suppressed siblings", () => {
@@ -75,89 +75,49 @@ describe("summarizeToolGroup", () => {
     const command = prepared("command", "Exec", { name: "exec", status: "failed" });
     expect(summarizeToolGroup([command])).toBe("Commands");
     expect(summarizeToolGroup([{ ...command, status: "running" }])).toBe("Running commands");
-    const executedCommands = new Set(["command"]);
-    expect(summarizeToolGroup([command], { executedCommands })).toBe("Ran commands");
-    expect(summarizeToolGroup([{ ...command, status: "skipped" }], { executedCommands })).toContain(
-      "Commands",
+    const card = { id: "command", name: "exec", exitCode: 1 };
+    expect(summarizeToolGroup([command], { cards: new Map([[command, card]]) })).toBe(
+      "Ran commands",
     );
-  });
-
-  it("combines skill exploration with reads and searches beside commands", () => {
-    expect(
-      summarizeToolGroup([
-        prepared("command", "Exec", { name: "exec" }),
-        prepared("search", "Skill Search", { name: "skills_search" }),
-        prepared("read", "Skill Read", { name: "skills_read" }),
-        prepared("wait", "Wait for Agents", { name: "agents_wait" }),
-        prepared("question", "Ask User", { name: "ask_user" }),
-      ]),
-    ).toBe("Read files, ran commands, waited for agents, asked questions");
+    const missing = { ...card, args: { command: "pnpm test" }, exitCode: 127 };
+    expect(summarizeToolGroup([command], { cards: new Map([[command, missing]]) })).toBe(
+      "Ran commands",
+    );
+    const skipped = { ...command, status: "skipped" as const };
+    expect(summarizeToolGroup([skipped], { cards: new Map([[skipped, card]]) })).toBe("Commands");
   });
 
   it.each([
-    ["completed", "completed", "Changed files", "Read and changed files"],
-    ["completed", "running", "Changing files", "Read files, changing files"],
-    ["failed", "failed", "File changes", "Read files, file changes"],
-    [
-      undefined,
-      undefined,
-      "File changes · Outcome unknown",
-      "Read files, file changes · Outcome unknown",
-    ],
+    ["completed", "completed", "Updated files"],
+    ["completed", "running", "Changing files"],
+    ["failed", "failed", "File changes"],
+    [undefined, undefined, "File changes · Outcome unknown"],
   ] as const)(
-    "combines edit and write work without losing its state (%s, %s)",
-    (editStatus, writeStatus, expected, withRead) => {
+    "keeps the phase of mixed file operations (%s, %s)",
+    (editStatus, writeStatus, expected) => {
       const actions = [
+        prepared("read", "Read", { name: "read" }),
         prepared("edit", "Edit", { name: "edit", status: editStatus }),
         prepared("write", "Write", { name: "write", status: writeStatus }),
       ];
       expect(summarizeToolGroup(actions)).toBe(expected);
-      expect(summarizeToolGroup([prepared("read", "Read", { name: "read" }), ...actions])).toBe(
-        withRead,
-      );
+      expect(summarizeToolGroup(actions.toReversed())).toBe(expected);
     },
   );
 
-  it("has no activity label when all prepared work is quiet", () => {
-    expect(summarizeToolGroup([])).toBe(
-      summarizeToolGroup([prepared("quiet", "Wait", { hideFromChannelProgress: true })]),
+  it("keeps a recorded interruption beside completed work and drops quiet activity", () => {
+    expect(summarizeToolGroup([prepared("read", "Read", { hideFromChannelProgress: true })])).toBe(
+      "",
     );
-    expect(summarizeToolGroup([])).toBe("");
-  });
-
-  it("summarizes related work across tools without listing their implementation names", () => {
-    const actions = (names: string[]) =>
-      names.map((name, index) => prepared(String(index), name, { name }));
     expect(
       summarizeToolGroup(
-        actions([
-          "exec",
-          "read",
-          "edit",
-          "skills_search",
-          "skills_read",
-          "get_goal",
-          "knowledge_grep",
-          "knowledge_record",
-          "create_goal",
-        ]),
+        [
+          prepared("write", "Write", { name: "write" }),
+          prepared("command", "Exec", { name: "exec", status: undefined, unpairedCall: true }),
+        ],
+        { interruptedCalls: new Set(["command"]) },
       ),
-    ).toBe("Read and changed files, ran commands");
-    const memory = actions([
-      "sessions_send",
-      "knowledge_remember",
-      "knowledge_record",
-      "knowledge_edit_body",
-    ]);
-    expect(
-      summarizeToolGroup([...memory, prepared("wait", "Wait", { name: "wait", status: "failed" })]),
-    ).toBe("Read and updated memory, sent messages, tool calls");
-    expect(
-      summarizeToolGroup([
-        prepared("read", "Memory Get", { name: "memory_get" }),
-        prepared("edit", "Edit body", { name: "knowledge_edit_body", status: "failed" }),
-      ]),
-    ).toBe("Read memory");
+    ).toBe("Updated files · Interrupted actions");
   });
 
   it("keeps unknown-tool summaries bounded as new tools appear and preserves their phase", () => {
@@ -172,22 +132,70 @@ describe("summarizeToolGroup", () => {
     expect(summarizeToolGroup([{ ...actions[0]!, status: "failed" }])).toBe("Tool calls");
   });
 
-  it.each([
-    ["skills_search", "completed", "Searched", "Read files"],
-    ["skills_search", "running", "Searching", "Read files, searching"],
-    ["skills_search", "failed", "Searches", "Read files, searches"],
-    ["memory_get", "completed", "Read memory", "Read files"],
-    ["knowledge_edit_body", "completed", "Updated memory", "Read files, updated memory"],
-  ] as const)(
-    "keeps %s (%s) meaningful alone and beside file work",
-    (name, status, alone, withRead) => {
-      const action = prepared("support", name, { name, status });
-      expect(summarizeToolGroup([action])).toBe(alone);
-      expect(summarizeToolGroup([prepared("read", "Read", { name: "read" }), action])).toBe(
-        withRead,
-      );
-    },
-  );
+  it("distinguishes file exploration and test runs from supporting code", () => {
+    const group = (...cards: Omit<ToolCard, "id">[]) => {
+      const items = cards.map(({ name }, index) => prepared(String(index), name, { name }));
+      return summarizeToolGroup(items, {
+        cards: new Map(items.map((item, i) => [item, { id: item.itemId, ...cards[i]! }])),
+      });
+    };
+    const read = { name: "read" };
+    const write = { name: "write" };
+    const test = { name: "exec", args: { command: "pnpm test release.test.ts" } };
+    const script = { name: "exec", args: { code: "return null" } };
+    expect(group(read, { name: "ls" }, { name: "grep" })).toBe("Explored files");
+    expect(group(read, write, test)).toBe("Updated files, ran test commands");
+    for (const command of [
+      "echo pnpm test",
+      "cargo test --no-run",
+      "pytest --collect-only",
+      "vitest list",
+    ]) {
+      expect(group({ name: "exec", args: { command } })).toBe("Ran commands");
+    }
+    const request = (action: string) => ({
+      name: "openclaw",
+      args: { action },
+      details: { needsApproval: true },
+    });
+    expect(group(request("config_set"), request("create_agent"))).toBe("Requested changes");
+    expect(group(script, { name: "workboard_create" }, read)).toBe("Created workboard card");
+    expect(group({ name: "get_goal" }, { name: "update_goal", args: { status: "complete" } })).toBe(
+      "Marked goal complete",
+    );
+    expect(
+      group(
+        { name: "skills_search" },
+        { name: "crabbox", args: { action: "profiles" } },
+        { name: "crabbox", args: { action: "create" }, details: { reused: true } },
+        script,
+      ),
+    ).toBe("Reused Crabbox");
+    expect(
+      group(
+        { name: "memory_get" },
+        { name: "knowledge_remember", details: { receipt: { state: "published" } } },
+      ),
+    ).toBe("Updated memory");
+    expect(group(script, { name: "memory_forget", details: { action: "candidates" } })).toBe(
+      "Searched saved memories",
+    );
+    expect(group(script, { name: "memory_forget", details: { action: "deleted" } })).toBe(
+      "Forgot memory",
+    );
+    expect(group(script, { name: "memory_store", details: { action: "already_present" } })).toBe(
+      "Memory already saved",
+    );
+    expect(group(...Array.from({ length: 25 }, () => ({ name: "sessions_list" })))).toBe(
+      "Listed chats",
+    );
+  });
+
+  it("keeps a skipped fetch out of completed web searches", () => {
+    const search = prepared("search", "Search", { name: "web_search" });
+    const fetch = prepared("fetch", "Fetch", { name: "web_fetch", status: "skipped" });
+    expect(summarizeToolGroup([search, fetch])).toBe("Searched the web");
+  });
 
   it("labels background delivery failures in singular and plural", () => {
     const first = prepared("delivery:1", "Couldn’t deliver subagent result", {

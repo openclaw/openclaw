@@ -7,7 +7,10 @@ import type { ToolCard } from "../../lib/chat/chat-types.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
-import { ownSessionLaunchCalls, resolveSpawnedSubagent } from "./chat-spawned-subagent.ts";
+import {
+  resolveSessionLaunchPresentation,
+  resolveSpawnedSubagent,
+} from "./chat-spawned-subagent.ts";
 import { indexRecordedSubagentStopNames } from "./chat-subagent-history.ts";
 import { openAIModel } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
@@ -144,10 +147,8 @@ describe("a launched subagent", () => {
     const answered = launch({ callId: "answered", outputText: accepted(opened.key) });
     for (const card of [asked, answered]) {
       expect(resolveSpawnedSubagent(card, [story, opened])).toBeNull();
+      expect(resolveSessionLaunchPresentation(card)?.kind).toBe("chat");
     }
-    expect(ownSessionLaunchCalls([asked, answered, launch(), { ...asked, name: "exec" }])).toEqual(
-      new Set(["asked", "answered"]),
-    );
     // A subagent on the ACP runtime is a subagent before and after its result.
     const coder = child("coder", { key: "agent:main:acp:coder" });
     const acp = { label, task: "Write it.", runtime: "acp" };

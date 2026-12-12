@@ -90,6 +90,34 @@ const enChatToolOperations = {
         replied: "Sent · reply received",
         timeout: "Sent · reply timed out",
       },
+      group: {
+        viewedImages: "Viewed images",
+        checkedChats: "Checked chats",
+        checkedChatsAndSubagents: "Checked chats and subagents",
+        exploredWeb: "Searched and read web pages",
+        readAndFetched: "Read files, fetched pages",
+        checkedActivity: "Checked activity",
+        updatedMemory: "Updated memory",
+        savedPageAndFile: "Updated a file and a Knowledge page",
+        savedChanges: "Saved changes",
+        knowledgePending: "Knowledge update pending",
+        knowledgeUnchanged: "Knowledge already saved",
+        knowledgeNotApplied: "Knowledge update not applied",
+        knowledgeUnconfirmed: "Knowledge update unconfirmed",
+        sentTo: "Sent to {name}",
+        sentCount: "{count} sent",
+        sentMessages: "Sent {count} messages",
+        couldNotSend: "Couldn’t send message",
+        couldNotSendNamed: "Couldn’t send to {name}",
+        failedMessages: "{count} messages failed",
+        queuedNamed: "Queued for {name}",
+        timedOutNamed: "{name} reply timed out",
+        timedOut: "Reply timed out",
+        messageOutcomes: "Check message delivery",
+        changes: "Made changes",
+        requests: "Requested changes",
+        multipleIssues: "Some actions need review",
+      },
       operationLabels: {
         automations: {
           default: {
@@ -540,7 +568,7 @@ const enChatToolOperations = {
           default: searchLabels("saved memories"),
         },
         memory_store: {
-          default: saveLabels("memory"),
+          default: { ...saveLabels("memory"), unchanged: "Memory already saved" },
         },
         wiki_apply: {
           default: operationLabels("Apply", "Applying", "Applied", "wiki changes"),

@@ -10,11 +10,7 @@ import {
   readToolApprovalReviews,
   resolveToolApprovalReviewOutcome,
 } from "../../../lib/chat/tool-approval-reviews.ts";
-import {
-  summarizeToolGroup,
-  readPreparedActivity,
-  describeToolGroup,
-} from "../../../lib/chat/tool-call-grouping.ts";
+import { summarizeToolGroup, readPreparedActivity } from "../../../lib/chat/tool-call-grouping.ts";
 import { resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
 import {
   projectToolCardActivityOutcome,
@@ -22,14 +18,13 @@ import {
 } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
-import { ownSessionLaunchCalls, readSubagentCancellation } from "../chat-spawned-subagent.ts";
 import { transcriptRunId } from "../chat-thread-run-identity.ts";
 import { selectActivityHeadline } from "./chat-activity-headline-selection.ts";
 import {
   ChatActivityHeadline,
   createActivityHeadlinePresentation,
 } from "./chat-activity-headline.solid.tsx";
-import { descendantCards, isExecutedCommandCard } from "./chat-activity-operations.ts";
+import { descendantCards } from "./chat-activity-operations.ts";
 import {
   segmentActivityGroup,
   collectRenderableActivityGroup,
@@ -53,7 +48,7 @@ import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolReviewOutcome } from "./chat-tool-outcome-summary.solid.tsx";
 
 function prepareActivityGroup(
-  label: ReturnType<typeof createToolOperationCopy>["label"],
+  copy: ReturnType<typeof createToolOperationCopy>,
   opts: NativeMessageGroupOptions,
   source: {
     data: ActivityGroupData;
@@ -103,7 +98,6 @@ function prepareActivityGroup(
   const activityDisclosureId = `activity:${activityKey}`;
   const activityBodyId = `activity-body-${fnv1aUtf16(activityKey).toString(16)}`;
   const activityExpanded = opts.isToolMessageExpanded?.(activityDisclosureId) ?? false;
-  const ownLaunches = ownSessionLaunchCalls(cards);
   const summaryByCard = rawFallback ? new Map(preparedByCard) : preparedByCard;
   // Older/raw-only pages still have canonical call and result facts, but no prepared labels.
   const rawSummaryActivity = rawFallback
@@ -133,7 +127,7 @@ function prepareActivityGroup(
     : [];
   const summaryActivity = [...visibleActivity, ...rawSummaryActivity];
   const rawHeadlineActivity = activeGroup ? rawSummaryActivity : [];
-  const raw = { preparedByCard: summaryByCard, label };
+  const raw = { preparedByCard: summaryByCard, label: copy.label };
   const headline = selectActivityHeadline(
     rawHeadlineActivity.length
       ? [...currentActivity, ...rawHeadlineActivity].toSorted(
@@ -144,33 +138,17 @@ function prepareActivityGroup(
     opts.subagents?.subagentSessions,
     opts.subagents?.recordedStopNames,
   );
-  const executedCommands = new Set<string>();
-  const subagentCancellations = new Map<string, boolean>();
+  const cardsByActivity = new Map<ProjectedActivity, ToolCard>();
   const interruptedCalls = new Set<string>();
-  for (const card of cards) {
-    const item = summaryByCard.get(card);
-    if (!item) {
-      continue;
-    }
-    const call = unwrapToolCallForDisplay(card);
-    const key = activityKeys.get(item)!;
+  for (const [card, item] of summaryByCard) {
+    cardsByActivity.set(item, card);
     const runId = toolContexts.get(card)?.runId;
     if (
       runId &&
       opts.interruptedRunIds?.has(runId) &&
       resolveToolCardOutcome(card, opts.runActive) === "unrecorded"
     ) {
-      interruptedCalls.add(key);
-    }
-    const cancellation = readSubagentCancellation(card);
-    if (cancellation) {
-      subagentCancellations.set(key, cancellation.stopped);
-    }
-    if (
-      resolveToolCallInput(call.name, asNullableRecord(call.args)).kind === "command" &&
-      isExecutedCommandCard(card)
-    ) {
-      executedCommands.add(key);
+      interruptedCalls.add(activityKeys.get(item)!);
     }
   }
   const continuingExecutions = new Set<string>();
@@ -207,19 +185,15 @@ function prepareActivityGroup(
       }),
     ),
   );
-  const groupSummaryLabel = summarizeToolGroup(
+  const summary = summarizeToolGroup(
     summaryActivity.filter((item) => !containerItems.has(item)),
     {
-      ownSessionLaunches: new Set(
-        summaryActivity
-          .filter((item) => ownLaunches.has(item.toolCallId ?? item.itemId))
-          .map((item) => activityKeys.get(item)!),
-      ),
       activityKeys,
-      executedCommands,
+      cards: cardsByActivity,
       continuingExecutions,
-      subagentCancellations,
       interruptedCalls,
+      describe: (operations, files) =>
+        copy.module().summarizeOperations(operations, files, opts.subagents?.subagentSessions),
     },
   );
   const approvalReviews = cards.flatMap((card) => readToolApprovalReviews(card.details));
@@ -263,7 +237,6 @@ function prepareActivityGroup(
 
   return {
     firstGroup,
-    activityKeys,
     headline,
     resolveHeadline: (key: string) => {
       // A displayed operation keeps its current outcome when its execution
@@ -281,8 +254,7 @@ function prepareActivityGroup(
         opts.subagents?.recordedStopNames,
       );
     },
-    groupSummaryLabel,
-    visibleActivity,
+    summary,
     reviewOutcome,
     approvalReviews,
     activityDisclosureId,
@@ -366,11 +338,9 @@ function ActivityGroupBody(props: {
             activity={
               props.headlinePresentation ? props.headlinePresentation.selected() : state().headline
             }
-            summary={state().groupSummaryLabel}
+            summary={state().summary}
+            outcomes={state().summary.outcomes}
             pluginToolIcons={props.options.pluginToolIcons}
-            outcomes={describeToolGroup(state().visibleActivity, {
-              activityKeys: state().activityKeys,
-            }).outcomes.map(({ label }) => label)}
           />{" "}
           <openclaw-chat-tool-review-outcome style={{ display: "contents" }}>
             <ToolReviewOutcome
@@ -434,7 +404,7 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
         ),
       ]);
       const isTail = index === source.length - 1;
-      const prepared = prepareActivityGroup(operationCopy.label, context.options, {
+      const prepared = prepareActivityGroup(operationCopy, context.options, {
         data: context.state,
         cardGroups: operations,
         currentRunActivity: isTail ? context.state.currentRunActivity : new Set(),

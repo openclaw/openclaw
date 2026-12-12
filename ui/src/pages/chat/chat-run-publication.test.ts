@@ -425,7 +425,8 @@ it("settles unfinished tool activity when Stop ends the owning run", () => {
   vi.useFakeTimers();
   onTestFinished(() => void vi.useRealTimers());
   const { state } = createSessionEventState({ chatRunId: "run" });
-  const summary = () => summarizeToolGroup(state.chatToolMessages.flatMap(readPreparedActivity));
+  const summary = () =>
+    summarizeToolGroup(state.chatToolMessages.flatMap(readPreparedActivity)).label;
   agentEvent(state, "run", 1, "tool", {
     name: "exec",
     toolCallId: "slow",

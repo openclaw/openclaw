@@ -42,21 +42,6 @@ export function isStandaloneActivity(card: ToolCard): boolean {
   );
 }
 
-/** A command started: it reported an exit code, or its code reached bridge dispatch. */
-export function isExecutedCommandCard(card: ToolCard): boolean {
-  if (card.exitCode !== undefined) {
-    return true;
-  }
-  const call = unwrapToolCallForDisplay(card);
-  const args = asNullableRecord(call.args);
-  return (
-    card.bridgeDispatchStarted === true &&
-    call.name.trim().toLowerCase() === "exec" &&
-    !(typeof args?.command === "string" && args.command.trim()) &&
-    [args?.code, args?.input].some((code) => typeof code === "string" && code.trim())
-  );
-}
-
 /**
  * A code-mode exec or a tool search dispatch only carries recorded child calls;
  * its children are the operations, and the carrier stays inspector evidence.

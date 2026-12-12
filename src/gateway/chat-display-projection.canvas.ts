@@ -4,6 +4,10 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { readMcpConnectAction } from "../agents/mcp-connect-action.js";
+import {
+  isToolCallDispatcherName,
+  stripOpenClawMcpToolPrefix,
+} from "../agents/tool-display-call.js";
 import { readAutomationToolCreation } from "../chat/automation-job-result.js";
 import { extractCanvasFromDetails, extractCanvasFromText } from "../chat/canvas-render.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
@@ -39,6 +43,77 @@ export function isToolResultHistoryBlockType(type: unknown): boolean {
   return typeof type === "string" && isToolResultContentType(type.trim());
 }
 
+function projectOperationReceipt(
+  toolName: unknown,
+  details: Record<string, unknown>,
+  projected: Record<string, unknown>,
+) {
+  if (typeof toolName !== "string") {
+    return;
+  }
+  const dispatched = isToolCallDispatcherName(toolName);
+  const tool = dispatched ? readRecord(details.tool) : undefined;
+  const name = dispatched ? tool?.name : stripOpenClawMcpToolPrefix(toolName);
+  const receipt = dispatched ? readRecord(readRecord(details.result)?.details) : details;
+  if (!receipt) {
+    return;
+  }
+  const retained: Record<string, unknown> = {};
+  const status = receipt.status;
+  if (name === "memory_store" || name === "memory_forget") {
+    const action = receipt.action;
+    if (name === "memory_forget" && receipt.found === 0) {
+      retained.found = 0;
+    } else if (
+      name === "memory_forget"
+        ? action === "deleted" || action === "candidates" || action === "not_found"
+        : action === "created" || action === "already_present" || action === "rejected"
+    ) {
+      retained.action = action;
+    } else {
+      return;
+    }
+  } else if (name === "sessions_send") {
+    if (status === "error" && readRecord(receipt.selfHold)?.acceptance === "uncertain") {
+      retained.selfHold = { acceptance: "uncertain" };
+    } else if (
+      status === "started" &&
+      readRecord(receipt.retained)?.acceptance === "not_accepted"
+    ) {
+      retained.retained = { acceptance: "not_accepted" };
+    } else if ((status === "error" || status === "timeout") && receipt.sentBeforeError === true) {
+      retained.sentBeforeError = true;
+    } else if (
+      status !== "ok" &&
+      status !== "no_reply" &&
+      status !== "accepted" &&
+      status !== "queued" &&
+      status !== "error" &&
+      status !== "forbidden"
+    ) {
+      return;
+    }
+    retained.status = status;
+  } else if (
+    (name === "conversations_send" || name === "conversations_turn") &&
+    (status === "sent" ||
+      status === "queued" ||
+      status === "suppressed" ||
+      status === "unknown" ||
+      (name === "conversations_turn" && (status === "replied" || status === "timeout")))
+  ) {
+    retained.status = status;
+  } else {
+    return;
+  }
+  if (dispatched) {
+    projected.tool = { name };
+    projected.result = { details: retained };
+  } else {
+    Object.assign(projected, retained);
+  }
+}
+
 export function projectToolResultDetails(
   details: unknown,
   maxChars: number,
@@ -49,7 +124,8 @@ export function projectToolResultDetails(
     return { details: undefined, truncated: false };
   }
   const projected: Record<string, unknown> = {};
-  const name = invocation.toolName ?? invocation.name;
+  const name = invocation.toolName ?? invocation.tool_name ?? invocation.name;
+  projectOperationReceipt(name, record, projected);
   if (name === "browser" && (record.browserDownload === true || readRecord(record.download))) {
     // Keep the outcome without exposing the local download path in chat history.
     projected.browserDownload = true;
