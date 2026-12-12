@@ -364,7 +364,10 @@ function buildFailureAlertPayload(params: {
     params.consecutiveErrors > 1
       ? `Automation "${safeJobName}" ${statusVerb} ${params.consecutiveErrors} times in a row`
       : `Automation "${safeJobName}" ${statusVerb}`,
-    ...detailLines,
+    // The count spans several runs but the cause is only the last run's.
+    ...(params.consecutiveErrors > 1
+      ? detailLines.map((line) => line.replace(/^Cause: /, "Latest cause: "))
+      : detailLines),
     ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
     ...(params.status === "error" && params.route.mode !== "webhook"
       ? deliveryOutcomeLine(params.job.state, params.delivery)
