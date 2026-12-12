@@ -9,9 +9,9 @@ import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { keywordExpression, keywordSearch, verifyKeywordIndex } from "./retrieval.js";
 import { digest } from "./scan-primitives.js";
-import { createKnowledgeService } from "./service.js";
 import { KnowledgeStorage } from "./storage.js";
 import {
+  createKnowledgeServiceForTest as createKnowledgeService,
   apiFor,
   useTestTempDirs,
   defaultOrder,

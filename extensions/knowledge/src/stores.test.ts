@@ -7,12 +7,12 @@ import { Check } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import type { Principal } from "./access.js";
 import { contract } from "./contract.js";
-import { createKnowledgeService } from "./service.js";
 import { StorageClient } from "./storage-client.js";
 import { StoreRegistry } from "./store-registry.js";
 import { parsePolicy, storesRevision, type StoresSection } from "./stores-config.js";
 import { Stores } from "./stores.js";
 import {
+  createKnowledgeServiceForTest as createKnowledgeService,
   hostApi,
   toolContext,
   operatorContext,

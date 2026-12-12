@@ -2,6 +2,8 @@ import type { GatewayContextResolver } from "../gateway/server-methods/types.js"
 import { readWorkAccessStopOwner } from "../gateway/work-access-stop-owner.js";
 import {
   cancelExecRequestOwners,
+  captureExecRequestSourceAssertion,
+  currentExecRequestDependencyOwners,
   currentExecRequestOwners,
   getExecRequestAccessLossLineage,
   execRequestAbortSignal,
@@ -10,7 +12,6 @@ import {
 } from "../infra/exec-request-context.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import { isPluginJsonValue, type PluginJsonValue } from "./host-hook-json.js";
-import { PluginInstanceUnavailableError } from "./plugin-instance-error.js";
 import type { PluginInstanceHandle } from "./plugin-instance-scope.js";
 import type { PluginWorkAccessPolicy } from "./work-access-policy.types.js";
 
@@ -34,13 +35,8 @@ export function bindPluginWorkAccessPolicy<Facts extends PluginJsonValue>(
   if (!instance) {
     throw new Error("Work-access policy requires a plugin instance");
   }
-  const registration = {};
   const lineages = new Set<WeakRef<ExecRequestAccessLossLineage>>();
-  const assertOpen = () => {
-    if (!instance.acceptingCalls || instance.owner?.revoked) {
-      throw new PluginInstanceUnavailableError(instance.pluginId);
-    }
-  };
+  const registration = { lineages };
   const selectOwners = (losesAccess: (facts: Readonly<Facts>) => boolean) => {
     const selected = new Set<ExecRequestOwner>();
     let predicateFailed = false;
@@ -53,6 +49,7 @@ export function bindPluginWorkAccessPolicy<Facts extends PluginJsonValue>(
       let lost = false;
       for (const facts of lineage.facts.get(registration)?.values() ?? []) {
         try {
+          // SAFETY: this registration is the only writer and stores validated clones of its own Facts.
           const result = losesAccess(facts as Readonly<Facts>);
           if (typeof result !== "boolean") {
             throw new TypeError("Work-access predicate must return a boolean");
@@ -98,17 +95,22 @@ export function bindPluginWorkAccessPolicy<Facts extends PluginJsonValue>(
       version: 1,
       attach: (facts) =>
         instance.run(() => {
-          assertOpen();
           const context = resolveGatewayContext();
           if (!context || !readWorkAccessStopOwner(context)) {
             throw new Error("Work-access Stop owner is unavailable; start a new admitted request");
           }
           const owners = currentExecRequestOwners();
-          if (!owners?.length) {
+          const dependencyOwners = currentExecRequestDependencyOwners();
+          if (!owners?.length || !dependencyOwners?.length) {
             throw new Error("Work-access custody is unavailable; start a new admitted request");
           }
           const signal = execRequestAbortSignal(owners, instance.lifecycle.signal)!;
-          signal.throwIfAborted();
+          const assertSourceCurrent = captureExecRequestSourceAssertion();
+          const assertActive = () => {
+            signal.throwIfAborted();
+            assertSourceCurrent?.();
+          };
+          assertActive();
           if (!isPluginJsonValue(facts)) {
             throw new TypeError("Work-access facts must be bounded JSON");
           }
@@ -118,7 +120,9 @@ export function bindPluginWorkAccessPolicy<Facts extends PluginJsonValue>(
           }
           const snapshot: PluginJsonValue = JSON.parse(encoded);
           freezeFacts(snapshot);
-          const selected = new Set(owners.map((owner) => getExecRequestAccessLossLineage(owner)));
+          const selected = new Set(
+            dependencyOwners.map((owner) => getExecRequestAccessLossLineage(owner)),
+          );
           for (const lineage of selected) {
             const values = lineage.facts.get(registration);
             if (values && !values.has(encoded) && values.size >= 64) {
@@ -134,11 +138,10 @@ export function bindPluginWorkAccessPolicy<Facts extends PluginJsonValue>(
             }
             values.set(encoded, snapshot);
           }
-          return Object.freeze({ signal, assertActive: () => signal.throwIfAborted() });
+          return Object.freeze({ signal, assertActive });
         }),
       stopLostAccess: (losesAccess, reason) =>
         instance.run(() => {
-          assertOpen();
           if (reason !== "access-removed" && reason !== "access-reduced") {
             throw new TypeError("Invalid work-access Stop reason");
           }

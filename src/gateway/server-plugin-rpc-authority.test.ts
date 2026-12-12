@@ -143,6 +143,66 @@ async function waitForPause(f: ReturnType<typeof fixture>, pending: Promise<unkn
 }
 
 describe("registered plugin RPC authority through the real dispatcher", () => {
+  it("fences a generic plugin effect with an explicit one-use host commit guard", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const effects: string[] = [];
+      let remaining = 0;
+      const guard = () => {
+        if (remaining === 0) {
+          throw new Error("host commit refused");
+        }
+        remaining -= 1;
+      };
+      const { registry, config } = createPluginRegistryFixture();
+      registerVirtualTestPlugin({
+        registry,
+        config,
+        id: "authority-proof",
+        name: "Authority proof",
+        register(api) {
+          api.registerGatewayMethod(
+            "authorityProof.genericEffect",
+            () => {
+              effects.push("effect");
+              return { written: true };
+            },
+            { scope: "operator.write", profileAccess: "independent" },
+          );
+        },
+      });
+      setTestPluginRegistry(registry.registry);
+      const methods = createGatewayMethodRegistry(
+        registry.registry.gatewayMethodDescriptors,
+        registry.registry,
+      );
+      const context = createDirectChatContext({
+        getRuntimeConfig: () => config,
+        trackExecution: trackAsyncWork,
+        getGatewayMethodRegistry: () => methods,
+      });
+      const dispatch = () =>
+        dispatchGatewayRequestInProcessRaw(
+          "authorityProof.genericEffect",
+          {},
+          {
+            client: createOperatorWsClient({ scopes: ["operator.write"] }),
+            context,
+            methodRegistry: methods,
+            sessionMutationCommitGuard: guard,
+          },
+        );
+      await expect.soft(dispatch()).rejects.toThrow("host commit refused");
+      expect.soft(effects).toEqual([]);
+      remaining = 1;
+      await expect.soft(dispatch()).resolves.toMatchObject({
+        ok: true,
+        payload: { written: true },
+      });
+      await expect.soft(dispatch()).rejects.toThrow("host commit refused");
+      expect(effects).toEqual(["effect"]);
+    });
+  });
+
   it("preserves each concurrent HTTP caller in a registered RPC and expires the nested lease", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const individual = ensureProfileForEmail("http-caller@example.test");

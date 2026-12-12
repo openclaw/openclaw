@@ -1,7 +1,7 @@
 import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { withExecRequestTurn } from "../../infra/exec-request-context.js";
+import { bindExecRequestCustody, withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { recordMessageToolRunOutcome } from "../../infra/message-tool-run-outcome-store.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
@@ -174,6 +174,11 @@ export async function runAgentTurnWithOutcome(
         owners: eventExecution?.execRequestOwners,
         continues: Boolean(eventExecution?.execRequestOwners?.length),
         abortSignal: params.replyOperation?.abortSignal ?? params.opts?.abortSignal,
+        bindCustody: (custody) => {
+          if (adapter) {
+            bindExecRequestCustody(adapter, custody);
+          }
+        },
       },
       () =>
         withVisibleWorkSessionReporter(

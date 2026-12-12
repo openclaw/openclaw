@@ -18,6 +18,10 @@ import { StoreRegistry } from "./store-registry.js";
 type Cleanup = () => unknown;
 const pendingCleanups: Cleanup[] = [];
 type TestWorkAccess = ReturnType<typeof createTestPluginWorkAccess>;
+const testWorkAccessOwners = new WeakMap<
+  OpenClawPluginApi["registerWorkAccessPolicy"],
+  TestWorkAccess
+>();
 
 export function bindKnowledgeMemoryRuntimeForTest(
   owner: TestWorkAccess,
@@ -58,26 +62,23 @@ export function bindKnowledgeMemoryRuntimeForTest(
 
 export function createKnowledgeServiceForTest(
   api: OpenClawPluginApi,
-  owner: TestWorkAccess,
+  admittedOwner?: TestWorkAccess,
   ...serviceArgs: Parameters<typeof createService> extends [unknown, ...infer Rest] ? Rest : never
 ): ReturnType<typeof createService> {
+  const owner = admittedOwner ?? testWorkAccessOwners.get(api.registerWorkAccessPolicy);
+  if (!owner) {
+    throw new Error("Knowledge test API has no work-access owner");
+  }
   const service = createService(api, ...serviceArgs);
-  const bind =
-    <Args extends unknown[], Result>(operation: (...args: Args) => Result | Promise<Result>) =>
-    (...input: Args) =>
-      owner.run(async () => operation(...input));
-  return {
-    ...service,
-    save_page: bind(service.save_page),
-    record_detail: bind(service.record_detail),
-    records_detail: bind(service.records_detail),
-    status: bind(service.status),
-    memory_import_progress: bind(service.memory_import_progress),
-    recall: bind(service.recall),
-    remember: bind(service.remember),
-    withdraw: bind(service.withdraw),
-    grep: bind(service.grep),
-  };
+  return new Proxy(service, {
+    get(target, key, receiver) {
+      const value: unknown = Reflect.get(target, key, receiver);
+      return typeof value === "function"
+        ? (...args: unknown[]) =>
+            owner.run(async (): Promise<unknown> => Reflect.apply(value, target, args))
+        : value;
+    },
+  });
 }
 
 /** Run `cleanup` after the current test, in registration order, before its temp dirs are removed. */
@@ -244,6 +245,7 @@ export function hostApi(
     },
     ...extra,
   } as unknown as OpenClawPluginApi;
+  testWorkAccessOwners.set(api.registerWorkAccessPolicy, workAccess);
   return {
     api,
     workAccess,

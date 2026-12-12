@@ -8,10 +8,10 @@ import { expect, it } from "vitest";
 import type { VaultAccess } from "./access.js";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
-import { createKnowledgeService } from "./service.js";
 import { KnowledgeStorage } from "./storage.js";
 import { draft, edit } from "./structured-write.test-support.js";
 import {
+  createKnowledgeServiceForTest as createKnowledgeService,
   accessFor,
   childEvalArgs,
   operatorContext,
@@ -242,10 +242,7 @@ it("new editor file between displacement and installation is never overwritten",
 
 it("write authority, scope isolation, missing conversation creation and disabled/sample writes", async () => {
   const f = await fixture();
-  const readOnly = {
-    ...f.operator,
-    action: { client: { connId: "x", scopes: ["operator.read"] } },
-  };
+  const readOnly = operatorContext(f.api, ["operator.read"]);
   await expect(f.service.save_page(draft(), readOnly)).rejects.toThrow(/authority/);
   const input = draft(),
     privateReceipt = await f.service.save_page(input, f.owner);

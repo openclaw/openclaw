@@ -1,8 +1,10 @@
 import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
+import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
 import { sleepWithAbort } from "../../infra/backoff.js";
 import {
   currentExecRequestOwners,
   getExecRequestAccessLossLineage,
+  matchesExecRequestTurn,
   type ExecRequestWorkerTarget,
 } from "../../infra/exec-request-context.js";
 import { NODE_WORKER_WORKSPACE_EXEC_COMMAND } from "../../infra/node-commands.js";
@@ -57,6 +59,7 @@ import {
   type NodeWorkerWorkspaceBindingResolver,
 } from "./node-worker-workspace-drain.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
+import { matchesWorkerPlacementTarget } from "./placement-target.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
 import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
 import {
@@ -131,21 +134,25 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     binding: NodeWorkerProcessesChanged,
     assertCurrent: () => void,
   ): Promise<void> => {
+    const sessionView = captureSessionEntryView(binding, ["sessionId"]);
     const entry = entries.get(binding.environmentId);
     if (
       !entry ||
       entry.ownerEpoch !== binding.ownerEpoch ||
-      entry.sessionId !== binding.sessionId ||
+      !sessionView.matches({ sessionId: entry.sessionId }) ||
       entry.launchTasks.size > 0 ||
       !entry.requestOwners.size
     ) {
       return Promise.resolve();
     }
     const matches = (target: ExecRequestWorkerTarget) =>
-      target.placement.environmentId === binding.environmentId &&
-      target.placement.activeOwnerEpoch === binding.ownerEpoch &&
-      target.placement.sessionId === binding.sessionId &&
-      target.placement.generation === binding.placementGeneration;
+      sessionView.matches(target.placement) &&
+      matchesWorkerPlacementTarget(target.placement, {
+        state: "active",
+        generation: binding.placementGeneration,
+        environmentId: binding.environmentId,
+        activeOwnerEpoch: binding.ownerEpoch,
+      });
     const owners = [...entry.requestOwners];
     const targets = new Set(
       owners.flatMap((owner) =>
@@ -201,7 +208,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           (target) =>
             target.placement.environmentId === entry.environmentId &&
             target.placement.activeOwnerEpoch === entry.ownerEpoch &&
-            target.placement.sessionId === entry.sessionId,
+            sessionView.matches(target.placement),
         );
         if (!retained.length) {
           entry.requestOwners.delete(owner);
@@ -491,7 +498,10 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           if (
             [...getExecRequestAccessLossLineage(owner).remoteTargets.values()].some(
               (target) =>
-                target.runId === claim.runId &&
+                matchesExecRequestTurn(
+                  { runId: target.runId, sessionId: target.placement.sessionId },
+                  claim,
+                ) &&
                 target.placement.environmentId === entry.environmentId &&
                 target.placement.activeOwnerEpoch === entry.ownerEpoch,
             )

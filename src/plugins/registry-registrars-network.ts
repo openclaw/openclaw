@@ -14,6 +14,7 @@ import {
 } from "../gateway/methods/descriptor.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
 import { resolvePluginRequestPersonProfileId } from "../gateway/server-methods/gateway-personal-caller.js";
+import { readGatewayRequestMutationAuthority } from "../gateway/server-methods/session-mutation-guards.js";
 import type { GatewayRequestHandler, RespondFn } from "../gateway/server-methods/types.js";
 import { normalizePluginGatewayMethodScope } from "../shared/gateway-method-policy.js";
 import { normalizePluginHttpPath } from "./http-path.js";
@@ -129,7 +130,10 @@ function adaptPluginGatewayMethodHandler(
       opts.client?.internal?.authenticatedOperator && opts.client.connect.role === "operator"
         ? opts.client
         : undefined;
-    const invoke = () => handler({ ...opts, respond, assertHandlerCurrent });
+    const invoke = () => {
+      readGatewayRequestMutationAuthority(opts).assertCurrent();
+      return handler({ ...opts, respond, assertHandlerCurrent });
+    };
     // A declared authenticated-request contract composes RPCs with the exact
     // admitted client, never a synthetic identity or inherited unrelated grant.
     try {

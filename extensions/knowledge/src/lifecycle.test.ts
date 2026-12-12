@@ -5,10 +5,10 @@ import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
-import { createKnowledgeService } from "./service.js";
 import { KnowledgeStorage } from "./storage.js";
 import { draft, edit, seedStructuredWriteFixture } from "./structured-write.test-support.js";
 import {
+  createKnowledgeServiceForTest as createKnowledgeService,
   accessFor,
   apiFor,
   createVault,

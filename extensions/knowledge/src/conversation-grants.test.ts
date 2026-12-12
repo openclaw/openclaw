@@ -215,12 +215,10 @@ it("grant changes need operator admin and the current revision, and persist in t
   expect(
     (await f.service.stores_snapshot({}, f.admin)).grants.entries.map((e) => e.sessionKey),
   ).toStrictEqual([GROUP]);
-  // Losing access while the registry write is queued undoes the committed grant.
   let checks = 0;
   const disconnecting = operatorContext(f.api, ["operator.admin"], () => {
-    if (++checks > 1) {
-      throw new Error("connection closed");
-    }
+    checks += 1;
+    throw new Error("connection closed");
   });
   const late = await f.service.stores_grant(
     {
@@ -231,6 +229,7 @@ it("grant changes need operator admin and the current revision, and persist in t
     disconnecting,
   );
   expect(late.outcome).toBe("forbidden");
+  expect(checks).toBe(1);
   expect(
     (await f.service.stores_snapshot({}, f.admin)).grants.entries.map((e) => e.sessionKey),
   ).toStrictEqual([GROUP]);

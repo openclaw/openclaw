@@ -6,11 +6,11 @@ import { expect, it, vi } from "vitest";
 import { contract } from "./contract.js";
 import { Maintenance } from "./maintenance.js";
 import { RegistryClient } from "./registry-client.js";
-import { createKnowledgeService } from "./service.js";
 import { StorageClient } from "./storage-client.js";
 import { parsePolicy } from "./stores-config.js";
 import { Stores } from "./stores.js";
 import {
+  createKnowledgeServiceForTest as createKnowledgeService,
   adopt,
   createVault,
   hostApi,

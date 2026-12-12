@@ -50,6 +50,7 @@ export type Opened =
       message: string;
     });
 type Host = Pick<OpenClawPluginApi, "runtime" | "registerWorkAccessPolicy">;
+type KnowledgeWorkAccessFacts = KnowledgeAccessFacts | { kind: "operation" };
 const NO_GRANTS: ConversationGrants = Object.freeze({});
 
 /** Main-thread owner of store resolution (spec §5, §6). Membership comes from
@@ -57,7 +58,7 @@ const NO_GRANTS: ConversationGrants = Object.freeze({});
  * registry bindings; each physical store gets one lazily started runtime. */
 export class Stores {
   readonly registry: RegistryClient;
-  private access!: PluginWorkAccessLifetime<KnowledgeAccessFacts>;
+  private access!: PluginWorkAccessLifetime<KnowledgeWorkAccessFacts>;
   private readonly grantStops = new WeakMap<
     RegistrySnapshot,
     ReturnType<PluginWorkAccessLifetime<KnowledgeAccessFacts>["stopLostAccess"]>
@@ -87,7 +88,7 @@ export class Stores {
     readonly policy: Policy,
     private readonly changed: () => void,
   ) {
-    api.registerWorkAccessPolicy<KnowledgeAccessFacts>({
+    api.registerWorkAccessPolicy<KnowledgeWorkAccessFacts>({
       version: 1,
       bindLifetime: (lifetime) => {
         this.access = lifetime;
@@ -99,7 +100,10 @@ export class Stores {
         if (!before || grantsRevision(before.grants) === grantsRevision(after.grants)) {
           return;
         }
-        const satisfies = (section: ConversationGrants, facts: KnowledgeAccessFacts) => {
+        const satisfies = (section: ConversationGrants, facts: KnowledgeWorkAccessFacts) => {
+          if ("kind" in facts) {
+            return false;
+          }
           const grant = coveringGrant(section, facts.sessionKey);
           return grant === "read-write" || (grant === "read" && facts.access === "read");
         };
@@ -132,6 +136,15 @@ export class Stores {
         forget();
         await worker.terminate();
       }
+    };
+  }
+  admitOperation(): () => void {
+    const epoch = this.epoch;
+    const dependency = this.access.attach({ kind: "operation" });
+    return () => {
+      this.assertLive(epoch);
+      this.registry.assertAvailable();
+      dependency.assertActive();
     };
   }
   private takePreparedWorker = () => {
@@ -169,6 +182,7 @@ export class Stores {
     return this.memo;
   }
   grants(): { revision: string; section: ConversationGrants } {
+    this.registry.assertAvailable();
     const section = this.registry.current?.grants ?? NO_GRANTS;
     if (this.grantsMemo?.section !== section) {
       this.grantsMemo = { section, revision: grantsRevision(section) };
@@ -195,7 +209,7 @@ export class Stores {
     const firstUse = this.onFirstUse;
     this.onFirstUse = undefined;
     firstUse?.();
-    if (!this.registry.current) {
+    if (!this.registry.current || this.registry.failure) {
       await this.registry.load();
     }
     if (this.activeChange) {
@@ -390,6 +404,9 @@ export class Stores {
         ...pinned.principal,
         assertCurrent: () => {
           this.assertLive(epoch);
+          if (facts) {
+            this.registry.assertAvailable();
+          }
           dependency?.assertActive();
           pinned.assertActive();
           if (this.fenced.has(agentId) || this.vaultFor(agentId) !== vaultId || runtime.retired) {

@@ -104,7 +104,12 @@ export async function stopWorkStartedBy(
   ) =>
     !("owners" in params) &&
     matchesOperatorStartedWork(params, initiator ?? requester) &&
-    (!params.lostWriteAccess || Boolean(initiator && params.lostWriteAccess(initiator))) &&
+    (!params.lostWriteAccess ||
+      (initiator
+        ? params.lostWriteAccess(initiator)
+        : Boolean(
+            requester?.sessionWrite && params.lostWorkerWriteAccess?.(requester.sessionWrite),
+          ))) &&
     (selectedSession === undefined || matchesSessionTranscriptAddress(identity, selectedSession));
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
   // Queued input is not started work; its own start is admitted again.

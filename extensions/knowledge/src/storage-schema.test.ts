@@ -6,7 +6,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { SqliteIdentityStore } from "./identity-store.js";
-import { RegistryRecoveryRequired, StoreRegistry } from "./store-registry.js";
+import { StoreRegistry } from "./store-registry.js";
 import { useTestTempDirs } from "./test-support.js";
 
 const tempDirs = useTestTempDirs();
@@ -243,5 +243,7 @@ it("a registry written by an earlier release opens, and a foreign database is re
   const foreign = new DatabaseSync(path.join(other, "registry.sqlite"));
   foreign.exec("CREATE TABLE stores (id TEXT)");
   foreign.close();
-  expect(() => new StoreRegistry(other)).toThrow(RegistryRecoveryRequired);
+  expect(() => new StoreRegistry(other)).toThrow(
+    /not a recognized registry database; recovery review required/,
+  );
 });

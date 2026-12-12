@@ -4,9 +4,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
 import { expect, it, vi } from "vitest";
 import { LiveState } from "./live-state.js";
-import { createKnowledgeService } from "./service.js";
 import { StorageClient } from "./storage-client.js";
 import {
+  createKnowledgeServiceForTest as createKnowledgeService,
   afterTest,
   apiFor,
   createVault,
@@ -28,7 +28,7 @@ async function fixture() {
   const services: any = [];
   const emitted: any = [];
   const api = apiFor(base, config, { extra: { registerService: (s: any) => services.push(s) } });
-  const service = createKnowledgeService(api, { emit: (...args) => emitted.push(args) });
+  const service = createKnowledgeService(api, undefined, { emit: (...args) => emitted.push(args) });
   afterTest(() => services.forEach((s: any) => s.stop()));
   return { base, root, services, emitted, service, context: operatorContext(api) };
 }
@@ -64,7 +64,9 @@ it("external changes invalidate; events contain no data; authorized reads reconc
   // Begin observation on a populated vault: the save's explicit hint cannot
   // stand in for native delivery of its initial directory/file creation.
   await f.services[0].stop();
-  f.service = createKnowledgeService(f.context.api, { emit: (...args) => f.emitted.push(args) });
+  f.service = createKnowledgeService(f.context.api, undefined, {
+    emit: (...args) => f.emitted.push(args),
+  });
   f.services[1].start();
   f.emitted.length = 0;
   // Only the host's idle clock advances; native watchers still run in the worker.

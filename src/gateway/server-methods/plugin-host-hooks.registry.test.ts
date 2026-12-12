@@ -54,8 +54,8 @@ describe("plugin host hook registry ownership", () => {
               caller?.assertCurrent?.();
               return {
                 result: {
-                  research: caller?.allowsAgent?.("research"),
-                  shared: caller?.isSharedGateway?.(),
+                  research: caller?.allowsAgent?.("research") ?? null,
+                  shared: caller?.isSharedGateway?.() ?? null,
                 },
               };
             },

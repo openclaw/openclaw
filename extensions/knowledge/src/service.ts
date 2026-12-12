@@ -11,6 +11,7 @@ import { Check } from "typebox/value";
 import { attachmentWorkspace, featurePrincipal, toolGrant, type VaultAccess } from "./access.js";
 import { chronicle, chronicleDay, chronicleSince, chronicleLastSeen } from "./chronicle.js";
 import { contract, type FullOutputContract } from "./contract.js";
+import { withKnowledgeOperation } from "./feature-operation.js";
 import { knowledgeLearnContribution } from "./learn-guidance.js";
 import {
   RECORD_MAX_BYTES,
@@ -184,54 +185,58 @@ export function createKnowledgeService(
       mode: "read" | "write" | "progress",
       work: (runtime: StoreRuntime, access: VaultAccess) => Promise<T>,
       options?: { whenEmpty?: () => T; requiredVisibility?: "private" },
-    ): Promise<T> => {
-      const write = mode !== "read";
-      if (write && !policy.writesEnabled) {
-        throw new Error("Knowledge writes are disabled.");
-      }
-      const opened = await stores.open(
-        featurePrincipal(
-          context,
-          policy.operatorRead,
-          write,
-          agent ?? stores.defaultAgent(),
-          stores.grantFor,
-          options?.requiredVisibility,
-        ),
-        { provision: context.source === "tool" },
-        stores.incarnation,
-      );
-      if (opened.kind !== "ready") {
-        if (opened.kind === "unprovisioned" && options?.whenEmpty) {
-          return options.whenEmpty();
+    ): Promise<T> =>
+      withKnowledgeOperation(stores, context, async (admittedContext, assertEffect) => {
+        const write = mode !== "read";
+        if (write && !policy.writesEnabled) {
+          throw new Error("Knowledge writes are disabled.");
         }
-        throw new Error(opened.message);
-      }
-      return opened.runtime.admit(opened.admit, async (admitted) => {
-        const access = {
-          ...admitted,
-          ...(context.source === "tool" &&
-          context.tool.sessionKey &&
-          context.tool.sessionId &&
-          context.toolCallId
-            ? {
-                activity: {
-                  sessionKey: context.tool.sessionKey,
-                  sessionId: context.tool.sessionId,
-                  toolCallId: context.toolCallId,
-                  operation: "knowledge",
-                  at: new Date().toISOString(),
-                },
-              }
-            : {}),
-        };
-        const result = await work(opened.runtime, access);
-        if (mode === "write" && access.scope.visibility === "private") {
-          opened.runtime.client.invalidate();
+        const opened = await stores.open(
+          featurePrincipal(
+            admittedContext,
+            policy.operatorRead,
+            write,
+            agent ?? stores.defaultAgent(),
+            stores.grantFor,
+            options?.requiredVisibility,
+          ),
+          { provision: context.source === "tool" },
+          stores.incarnation,
+        );
+        if (opened.kind !== "ready") {
+          if (opened.kind === "unprovisioned" && options?.whenEmpty) {
+            return options.whenEmpty();
+          }
+          throw new Error(opened.message);
         }
-        return result;
+        return opened.runtime.admit(opened.admit, async (admitted) => {
+          const access = {
+            ...admitted,
+            ...(context.source === "tool" &&
+            context.tool.sessionKey &&
+            context.tool.sessionId &&
+            context.toolCallId
+              ? {
+                  activity: {
+                    sessionKey: context.tool.sessionKey,
+                    sessionId: context.tool.sessionId,
+                    toolCallId: context.toolCallId,
+                    operation: "knowledge",
+                    at: new Date().toISOString(),
+                  },
+                }
+              : {}),
+          };
+          if (write) {
+            assertEffect();
+          }
+          const result = await work(opened.runtime, access);
+          if (mode === "write" && access.scope.visibility === "private") {
+            opened.runtime.client.invalidate();
+          }
+          return result;
+        });
       });
-    };
     // A plain storage call: one worker operation in the resolved store.
     const call =
       <Op extends keyof StorageOperations, I = unknown>(
@@ -575,114 +580,115 @@ export function createKnowledgeService(
         nextOffset: null,
         git: { state: "idle" as const, pending: 0, message: "Nothing saved here yet." },
       })),
-      status: async (_, context) => {
-        const opened = await stores.open(
-          featurePrincipal(
-            context,
-            policy.operatorRead,
-            false,
-            agent ?? stores.defaultAgent(),
-            stores.grantFor,
-          ),
-          { provision: false },
-          stores.incarnation,
-        );
-        const base = {
-          service: "knowledge" as const,
-          phase: policy.writesEnabled
-            ? ("structured-writes" as const)
-            : ("read-only-explorer" as const),
-          backendRevision: "memory-provider-v2-2+stores-v1+capacity-v1",
-          instanceId,
-          startedAt,
-          limits: {
-            recordBytes: RECORD_MAX_BYTES,
-            bodyInputChars: BODY_INPUT_MAX_CHARS,
-            textPageChars: TEXT_PAGE_MAX_CHARS,
-            recordResponseBytes: RECORD_RESPONSE_MAX_BYTES,
-          },
-        };
-        // Whether this caller may write here: the plugin gate plus its own grant.
-        const canWrite =
-          policy.writesEnabled &&
-          ((context.source === "tool" && toolGrant(context, stores.grantFor) !== "read") ||
-            (context.source === "session-action" &&
-              Boolean(
-                context.action.client?.scopes.some(
-                  (s: string) => s === "operator.write" || s === "operator.admin",
-                ),
-              )));
-        const statusScope = (partition: VaultAccess["scope"]) =>
-          partition.visibility === "conversation"
-            ? `conversation:${partition.sessionId}`
-            : "private";
-        const notReady = (
-          agentId: string,
-          scope: string,
-          store: Exclude<StoreState, "ready">,
-          message: string,
-        ) => ({
-          ...base,
-          checkedAt: now(),
-          vault: "",
-          agent: agentId,
-          store,
-          scope,
-          // A never-written store is created by the caller's first Knowledge tool
-          // call, so it reports the access that call will have. Any other
-          // non-ready store cannot take writes.
-          writesEnabled: store === "unprovisioned" && canWrite,
-          live: "stopped" as const,
-          records: 0,
-          validRecords: 0,
-          definitions: 0,
-          ontologyAvailable: false,
-          ontologyFingerprint: "",
-          issues: 0,
-          message: truncateUtf16Safe(message, 300),
-        });
-        if (opened.kind !== "ready") {
-          return notReady(opened.agentId, statusScope(opened.scope), opened.kind, opened.message);
-        }
-        const { runtime } = opened;
-        return runtime.admit(opened.admit, async (access) => {
-          const scope = statusScope(access.scope);
-          let catalog;
-          try {
-            catalog = await runtime.client.call("catalog", access);
-          } catch (error) {
-            if (
-              !(error instanceof Error) ||
-              !error.message.includes("identity or storage is unavailable")
-            ) {
-              throw error;
-            }
-            return notReady(
-              access.agentId,
-              scope,
-              "unavailable",
-              `This store couldn't be opened. ${error.message}`,
-            );
-          }
-          return {
-            ...base,
-            checkedAt: catalog.checkedAt,
-            vault: runtime.vaultId,
-            agent: access.agentId,
-            store: "ready" as const,
-            scope,
-            writesEnabled: canWrite,
-            live: scope === "private" ? runtime.client.liveState : "stopped",
-            snapshot: catalog.snapshot,
-            records: catalog.records,
-            validRecords: catalog.records,
-            definitions: catalog.definitions,
-            ontologyAvailable: catalog.ontologyAvailable,
-            ontologyFingerprint: catalog.ontologyFingerprint,
-            issues: catalog.issues,
+      status: async (_, context) =>
+        withKnowledgeOperation(stores, context, async (admittedContext) => {
+          const opened = await stores.open(
+            featurePrincipal(
+              admittedContext,
+              policy.operatorRead,
+              false,
+              agent ?? stores.defaultAgent(),
+              stores.grantFor,
+            ),
+            { provision: false },
+            stores.incarnation,
+          );
+          const base = {
+            service: "knowledge" as const,
+            phase: policy.writesEnabled
+              ? ("structured-writes" as const)
+              : ("read-only-explorer" as const),
+            backendRevision: "memory-provider-v2-2+stores-v1+capacity-v1",
+            instanceId,
+            startedAt,
+            limits: {
+              recordBytes: RECORD_MAX_BYTES,
+              bodyInputChars: BODY_INPUT_MAX_CHARS,
+              textPageChars: TEXT_PAGE_MAX_CHARS,
+              recordResponseBytes: RECORD_RESPONSE_MAX_BYTES,
+            },
           };
-        });
-      },
+          // Whether this caller may write here: the plugin gate plus its own grant.
+          const canWrite =
+            policy.writesEnabled &&
+            ((context.source === "tool" && toolGrant(context, stores.grantFor) !== "read") ||
+              (context.source === "session-action" &&
+                Boolean(
+                  context.action.client?.scopes.some(
+                    (s: string) => s === "operator.write" || s === "operator.admin",
+                  ),
+                )));
+          const statusScope = (partition: VaultAccess["scope"]) =>
+            partition.visibility === "conversation"
+              ? `conversation:${partition.sessionId}`
+              : "private";
+          const notReady = (
+            agentId: string,
+            scope: string,
+            store: Exclude<StoreState, "ready">,
+            message: string,
+          ) => ({
+            ...base,
+            checkedAt: now(),
+            vault: "",
+            agent: agentId,
+            store,
+            scope,
+            // A never-written store is created by the caller's first Knowledge tool
+            // call, so it reports the access that call will have. Any other
+            // non-ready store cannot take writes.
+            writesEnabled: store === "unprovisioned" && canWrite,
+            live: "stopped" as const,
+            records: 0,
+            validRecords: 0,
+            definitions: 0,
+            ontologyAvailable: false,
+            ontologyFingerprint: "",
+            issues: 0,
+            message: truncateUtf16Safe(message, 300),
+          });
+          if (opened.kind !== "ready") {
+            return notReady(opened.agentId, statusScope(opened.scope), opened.kind, opened.message);
+          }
+          const { runtime } = opened;
+          return runtime.admit(opened.admit, async (access) => {
+            const scope = statusScope(access.scope);
+            let catalog;
+            try {
+              catalog = await runtime.client.call("catalog", access);
+            } catch (error) {
+              if (
+                !(error instanceof Error) ||
+                !error.message.includes("identity or storage is unavailable")
+              ) {
+                throw error;
+              }
+              return notReady(
+                access.agentId,
+                scope,
+                "unavailable",
+                `This store couldn't be opened. ${error.message}`,
+              );
+            }
+            return {
+              ...base,
+              checkedAt: catalog.checkedAt,
+              vault: runtime.vaultId,
+              agent: access.agentId,
+              store: "ready" as const,
+              scope,
+              writesEnabled: canWrite,
+              live: scope === "private" ? runtime.client.liveState : "stopped",
+              snapshot: catalog.snapshot,
+              records: catalog.records,
+              validRecords: catalog.records,
+              definitions: catalog.definitions,
+              ontologyAvailable: catalog.ontologyAvailable,
+              ontologyFingerprint: catalog.ontologyFingerprint,
+              issues: catalog.issues,
+            };
+          });
+        }),
       grep: call("search"),
       lookup: call("lookup"),
       records_detail: call("records", false, () => ({
@@ -713,83 +719,86 @@ export function createKnowledgeService(
     async (
       input: { agent: string; operation: string; input: unknown },
       context: FeatureInvocationContext,
-    ) => {
-      if (context.source !== "session-action") {
-        throw operatorOnly();
-      }
-      // SAFETY: an unknown name reads undefined, which the membership check below rejects.
-      const operation = contract.operations[input.operation as keyof StoreHandlers];
-      if (!operation || !(input.operation in defaults) || operation.kind !== kind) {
-        throw new Error(`Unknown ${kind} operation: ${input.operation}.`);
+    ) =>
+      withKnowledgeOperation(stores, context, async (admittedContext) => {
+        if (admittedContext.source !== "session-action") {
+          throw operatorOnly();
+        }
+        // SAFETY: an unknown name reads undefined, which the membership check below rejects.
+        const operation = contract.operations[input.operation as keyof StoreHandlers];
+        if (!operation || !(input.operation in defaults) || operation.kind !== kind) {
+          throw new Error(`Unknown ${kind} operation: ${input.operation}.`);
+        }
+        await stores.ensure();
+        if (!stores.agents().includes(input.agent)) {
+          throw new Error("Unknown agent.");
+        }
+        const schema = "direct" in operation ? operation.direct : operation;
+        if (!Check(schema.input, input.input)) {
+          throw new Error(`Invalid input for ${input.operation}.`);
+        }
+        // SAFETY: input.operation is a StoreHandlers key (checked above); input.input passed its own schema.
+        const handler = storeHandlers(input.agent)[input.operation as keyof StoreHandlers] as (
+          input: unknown,
+          context: FeatureInvocationContext,
+        ) => Promise<unknown>;
+        const output = await handler(input.input, admittedContext);
+        if (!Check(schema.output, output)) {
+          throw new Error(`Invalid output from ${input.operation}.`);
+        }
+        return output;
+      });
+  // Operator inspection of the plugin-wide maintenance schedule and last pass.
+  const maintenance_status = async (_: unknown, context: FeatureInvocationContext) =>
+    withKnowledgeOperation(stores, context, async (admittedContext) => {
+      if (
+        admittedContext.source !== "session-action" ||
+        !policy.operatorRead ||
+        !admittedContext.action.client?.connId ||
+        !admittedContext.action.client.scopes.some(
+          (s) => s === "operator.read" || s === "operator.write" || s === "operator.admin",
+        )
+      ) {
+        throw new Error("Maintenance status is available to authorized operators only.");
       }
       await stores.ensure();
-      if (!stores.agents().includes(input.agent)) {
-        throw new Error("Unknown agent.");
-      }
-      const schema = "direct" in operation ? operation.direct : operation;
-      if (!Check(schema.input, input.input)) {
-        throw new Error(`Invalid input for ${input.operation}.`);
-      }
-      // SAFETY: input.operation is a StoreHandlers key (checked above); input.input passed its own schema.
-      const handler = storeHandlers(input.agent)[input.operation as keyof StoreHandlers] as (
-        input: unknown,
-        context: FeatureInvocationContext,
-      ) => Promise<unknown>;
-      const output = await handler(input.input, context);
-      if (!Check(schema.output, output)) {
-        throw new Error(`Invalid output from ${input.operation}.`);
-      }
-      return output;
-    };
-  // Operator inspection of the plugin-wide maintenance schedule and last pass.
-  const maintenance_status = async (_: unknown, context: FeatureInvocationContext) => {
-    if (
-      context.source !== "session-action" ||
-      !policy.operatorRead ||
-      !context.action.client?.connId ||
-      !context.action.client.scopes.some(
-        (s) => s === "operator.read" || s === "operator.write" || s === "operator.admin",
-      )
-    ) {
-      throw new Error("Maintenance status is available to authorized operators only.");
-    }
-    await stores.ensure();
-    return maintenance.status();
-  };
+      return maintenance.status();
+    });
   return {
     ...defaults,
     ...createStoreOperations(stores),
     agent_query: proxy("query"),
     agent_action: proxy("action"),
     maintenance_status,
-    scribe_preflight: async (input, context) => {
-      if (context.source !== "session-action") {
-        throw operatorOnly();
-      }
-      if (
-        !stores.agents().includes(input.agent) ||
-        context.action.client?.allowsAgent?.(input.agent) === false
-      ) {
-        throw new Error("Scribe tool checks are unavailable for this agent.");
-      }
-      const required = scribeById(input.scribe)?.requiredTools;
-      if (!required) {
-        throw new Error("Unknown Scribe preflight.");
-      }
-      const target = { agentId: input.agent };
-      const reports = await Promise.all([
-        api.runtime.agent.explainToolAvailability({ ...target, toolNames: required.core }),
-        api.runtime.agent.explainToolAvailability({
-          ...target,
-          toolNames: required.knowledge,
-          pluginId: "knowledge",
-        }),
-      ]);
-      return {
-        missing: reports.flatMap((report) =>
-          report.tools.filter((tool) => !tool.available).map((tool) => tool.name),
-        ),
-      };
-    },
+    scribe_preflight: async (input, context) =>
+      withKnowledgeOperation(stores, context, async (admittedContext) => {
+        if (admittedContext.source !== "session-action") {
+          throw operatorOnly();
+        }
+        if (
+          !stores.agents().includes(input.agent) ||
+          admittedContext.action.client?.allowsAgent?.(input.agent) === false
+        ) {
+          throw new Error("Scribe tool checks are unavailable for this agent.");
+        }
+        const required = scribeById(input.scribe)?.requiredTools;
+        if (!required) {
+          throw new Error("Unknown Scribe preflight.");
+        }
+        const target = { agentId: input.agent };
+        const reports = await Promise.all([
+          api.runtime.agent.explainToolAvailability({ ...target, toolNames: required.core }),
+          api.runtime.agent.explainToolAvailability({
+            ...target,
+            toolNames: required.knowledge,
+            pluginId: "knowledge",
+          }),
+        ]);
+        return {
+          missing: reports.flatMap((report) =>
+            report.tools.filter((tool) => !tool.available).map((tool) => tool.name),
+          ),
+        };
+      }),
   };
 }

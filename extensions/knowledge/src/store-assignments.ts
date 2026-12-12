@@ -7,6 +7,7 @@ import {
   featurePrincipal,
   admitPrincipal,
 } from "./access.js";
+import { withKnowledgeOperation } from "./feature-operation.js";
 import { RegistryUnavailable } from "./registry-client.js";
 import { bindingState, type RegistrySnapshot } from "./store-registry.js";
 import {
@@ -158,14 +159,14 @@ export function createStoreOperations(stores: Stores) {
       await countRecords(entries, registry, context);
     }
     const canChange = canChangeAssignments(context) && writable() && !failure && !registry?.pending;
-    const grants = stores.grants(),
+    const grantSection = registry?.grants ?? {},
       client = context.source === "session-action" ? context.action.client : undefined;
     return {
       revision: membership.revision,
       // Only grants for agents this operator's role covers; keys name conversations.
       grants: {
-        revision: grants.revision,
-        entries: Object.entries(grants.section)
+        revision: grantsRevision(grantSection),
+        entries: Object.entries(grantSection)
           .map(([sessionKey, access]) => ({ sessionKey, agent: grantAgent(sessionKey), access }))
           .filter((entry) => client?.allowsAgent?.(entry.agent) ?? true),
       },
@@ -363,6 +364,7 @@ export function createStoreOperations(stores: Stores) {
   async function change(
     input: StoresChangeInput,
     context: FeatureInvocationContext,
+    assertEffect: () => void,
   ): Promise<StoresChangeOutput> {
     requireOperator(context);
     if (!canChangeAssignments(context)) {
@@ -411,6 +413,14 @@ export function createStoreOperations(stores: Stores) {
         return { outcome: e.outcome, message: `${e.message} Nothing was changed.` };
       }
       throw e;
+    }
+    try {
+      assertEffect();
+    } catch {
+      return {
+        outcome: "forbidden",
+        message: "Your operator access ended before saving. Nothing was changed.",
+      };
     }
     try {
       await stores.registry.call("begin", {
@@ -478,18 +488,14 @@ export function createStoreOperations(stores: Stores) {
     return { outcome, message, snapshot: await snapshot(context) };
   }
 
-  /** Owner direction: an operator admin grants, changes or revokes one
-   * conversation's access to its agent's private partition. Grants are
-   * Knowledge state in the registry, not configuration. No journal or cutover:
-   * a grant never moves a physical store, the registry write is one
-   * compare-and-set, and every in-flight principal re-resolves grants at its
-   * next live check, so a revocation fences work that has not yet published. */
   async function grant(
     input: GrantChangeInput,
     context: FeatureInvocationContext,
+    assertEffect: () => void,
   ): Promise<StoresChangeOutput> {
     requireOperator(context);
-    if (!canChangeAssignments(context)) {
+    const client = context.source === "session-action" ? context.action.client : undefined;
+    if (!client || !canChangeAssignments(context)) {
       return {
         outcome: "forbidden",
         message:
@@ -497,7 +503,7 @@ export function createStoreOperations(stores: Stores) {
       };
     }
     const agent = grantAgent(input.sessionKey);
-    const client = context.source === "session-action" ? context.action.client : undefined;
+    const assertActive = () => assertCallerCurrent(context);
     await stores.ensure();
     const conflict = async (): Promise<StoresChangeOutput> => ({
       outcome: "conflict",
@@ -529,9 +535,7 @@ export function createStoreOperations(stores: Stores) {
     } else {
       next[input.sessionKey] = input.access;
     }
-    // Checked at the write: the operator may have disconnected, or lost this
-    // agent from their role, while this waited.
-    assertCallerCurrent(context);
+    assertActive();
     if (client?.allowsAgent && !client.allowsAgent(agent)) {
       return {
         outcome: "forbidden",
@@ -539,18 +543,20 @@ export function createStoreOperations(stores: Stores) {
       };
     }
     let authorityEnded = false;
+    const guarded = (assert: () => void) => () => {
+      try {
+        assert();
+      } catch (error) {
+        authorityEnded = true;
+        throw error;
+      }
+    };
     let committed: RegistrySnapshot;
     try {
       committed = await stores.registry.grant(
         [input.sessionKey, input.access, input.expectedRevision],
-        () => {
-          try {
-            assertCallerCurrent(context);
-          } catch (error) {
-            authorityEnded = true;
-            throw error;
-          }
-        },
+        guarded(assertActive),
+        guarded(assertEffect),
       );
     } catch (error) {
       if (!authorityEnded || hasSqliteWorkerOutcomeUnknown(error)) {
@@ -603,13 +609,21 @@ export function createStoreOperations(stores: Stores) {
     stores_snapshot: async (
       input: { includeRecordCounts?: boolean },
       context: FeatureInvocationContext,
-    ) => {
-      requireOperator(context);
-      return snapshot(context, input.includeRecordCounts);
-    },
-    stores_change: change,
-    stores_grant: grant,
-    stores_change_status: status,
+    ) =>
+      withKnowledgeOperation(stores, context, async (admittedContext) => {
+        requireOperator(admittedContext);
+        return snapshot(admittedContext, input.includeRecordCounts);
+      }),
+    stores_change: (input: StoresChangeInput, context: FeatureInvocationContext) =>
+      withKnowledgeOperation(stores, context, (admittedContext, assertEffect) =>
+        change(input, admittedContext, assertEffect),
+      ),
+    stores_grant: (input: GrantChangeInput, context: FeatureInvocationContext) =>
+      withKnowledgeOperation(stores, context, (admittedContext, assertEffect) =>
+        grant(input, admittedContext, assertEffect),
+      ),
+    stores_change_status: (input: { requestId: string }, context: FeatureInvocationContext) =>
+      withKnowledgeOperation(stores, context, (admittedContext) => status(input, admittedContext)),
   };
 }
 

@@ -3,6 +3,7 @@ import {
   execRequestAbortSignal,
   withExecRequestInvocation,
 } from "../../infra/exec-request-context.js";
+import { readSessionWorkStart } from "../session-work-start.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -17,7 +18,11 @@ export function withGatewayRequestExecCustody<T>(
     | "sessionAccessAuthority"
     | "sessionMutationAuthorization"
   >,
-  run: (assertCurrent: () => void, signal: AbortSignal | undefined) => Promise<T>,
+  run: (
+    assertCurrent: () => void,
+    signal: AbortSignal | undefined,
+    assertPreparationCurrent: () => void,
+  ) => Promise<T>,
 ): Promise<T> {
   const { client } = request;
   const authority = client?.internal?.operatorRunAuthority;
@@ -26,8 +31,14 @@ export function withGatewayRequestExecCustody<T>(
     authority?.gatewayAccessGrant ?? client?.internal?.operatorAccessAuthority?.gatewayAccessGrant;
   const target =
     request.sessionAccessAuthority?.target ?? request.sessionMutationAuthorization?.admittedTarget;
+  const start = readSessionWorkStart(target);
   const requestAuthority = readGatewayRequestMutationAuthority(request);
-  requestAuthority.assertPreparationCurrent();
+  const assertSourceCurrent = () => {
+    request.signal?.throwIfAborted();
+    start?.assertTargetCurrent();
+    requestAuthority.assertPreparationCurrent();
+  };
+  assertSourceCurrent();
   return withExecRequestInvocation(
     {
       ...(target
@@ -35,17 +46,31 @@ export function withGatewayRequestExecCustody<T>(
         : {}),
       ownerConnId: client?.connId,
       initiatingPersonalOperator: authority,
-      ...(profileId
-        ? { workerRequester: { profileId, ...(gatewayAccessGrant ? { gatewayAccessGrant } : {}) } }
-        : {}),
+      ...(start?.storePath ? { storePath: start.storePath } : {}),
+      ...(start?.workerRequester
+        ? { workerRequester: start.workerRequester }
+        : profileId
+          ? {
+              workerRequester: { profileId, ...(gatewayAccessGrant ? { gatewayAccessGrant } : {}) },
+            }
+          : {}),
     },
     request.signal,
     () => {
       const signal = execRequestAbortSignal(currentExecRequestOwners(), request.signal);
-      return run(() => {
+      const assertPreparationCurrent = () => {
         signal?.throwIfAborted();
-        requestAuthority.assertCurrent();
-      }, signal);
+        assertSourceCurrent();
+      };
+      return run(
+        () => {
+          assertPreparationCurrent();
+          requestAuthority.assertCurrent();
+        },
+        signal,
+        assertPreparationCurrent,
+      );
     },
+    assertSourceCurrent,
   );
 }

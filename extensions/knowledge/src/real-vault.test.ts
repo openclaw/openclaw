@@ -9,8 +9,8 @@ import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { sampleVaultRoot } from "./plugin-files.js";
 import { RealVault } from "./real-vault.js";
-import { createKnowledgeService } from "./service.js";
 import {
+  createKnowledgeServiceForTest as createKnowledgeService,
   accessFor,
   apiFor,
   createVault,

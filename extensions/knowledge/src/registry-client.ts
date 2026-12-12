@@ -42,12 +42,27 @@ export class RegistryClient {
       after: RegistrySnapshot,
     ) => void,
   ) {}
+  assertAvailable(): void {
+    if (this.failure) {
+      throw this.failure;
+    }
+  }
+  private fail(error: unknown): RegistryUnavailable {
+    return (this.failure = new RegistryUnavailable(
+      error instanceof Error ? error.message : String(error),
+      { cause: error },
+    ));
+  }
 
   private install<T>(result: { value: T; snapshot?: RegistrySnapshot }): T {
     if (result.snapshot) {
-      const before = this.current;
+      try {
+        this.publish?.(this.current, result.snapshot);
+      } catch (error) {
+        throw this.fail(error);
+      }
       this.current = result.snapshot;
-      this.publish?.(before, result.snapshot);
+      this.failure = undefined;
     }
     return result.value;
   }
@@ -59,8 +74,12 @@ export class RegistryClient {
     try {
       return await operation(await this.start());
     } catch (error) {
+      const outcomeUnknown = hasSqliteWorkerOutcomeUnknown(error);
+      if (outcomeUnknown) {
+        this.fail(error);
+      }
       if (
-        hasSqliteWorkerOutcomeUnknown(error) ||
+        outcomeUnknown ||
         (error instanceof SqliteWorkerError &&
           (error.code === "closed" || error.code === "unavailable"))
       ) {
@@ -80,10 +99,7 @@ export class RegistryClient {
         this.idleTimer = setTimeout(() => {
           if (!this.pending && this.worker === worker) {
             void this.close().catch((error: unknown) => {
-              this.failure = new RegistryUnavailable(
-                error instanceof Error ? error.message : String(error),
-                { cause: error },
-              );
+              this.fail(error);
             });
           }
         }, 60_000).unref();
@@ -101,6 +117,7 @@ export class RegistryClient {
   async grant(
     args: RegistryOperations["grant"]["input"],
     assertCurrent: () => void,
+    beforeCommit?: () => void,
   ): Promise<RegistrySnapshot> {
     try {
       return await this.run((worker) =>
@@ -109,6 +126,7 @@ export class RegistryClient {
           async (scope) => this.install(await scope.execute({ type: "grant", input: args })),
           assertCurrent,
           [path.join(this.stateRoot(), "registry.sqlite")],
+          { beforeCommit },
         ),
       );
     } catch (error) {
@@ -128,14 +146,9 @@ export class RegistryClient {
   }
   async load(): Promise<RegistrySnapshot> {
     try {
-      this.failure = undefined;
       return await this.call("snapshot");
     } catch (error) {
-      this.failure = new RegistryUnavailable(
-        error instanceof Error ? error.message : String(error),
-        { cause: error },
-      );
-      throw this.failure;
+      throw this.fail(error);
     }
   }
   close(): Promise<void> {

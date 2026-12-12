@@ -435,25 +435,47 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
         viewedName,
         sessions,
         async (sessionKey, access) => {
+          const expectedRevision = state.storesSnapshot!.grants.revision;
+          state.grantResult = undefined;
           try {
             const result = await base.invoke("stores_grant", {
-              expectedRevision: state.storesSnapshot!.grants.revision,
+              expectedRevision,
               sessionKey,
               access,
             });
-            if (result.snapshot) {
+            if (
+              result.snapshot &&
+              !state.disposed &&
+              viewedAgent() === viewedId &&
+              (state.storesSnapshot?.grants.revision === expectedRevision ||
+                state.storesSnapshot?.grants.revision === result.snapshot.grants.revision)
+            ) {
               state.storesSnapshot = result.snapshot;
+              renderStoreContext();
+              if (result.outcome === "applied") {
+                state.grantResult = {
+                  agentId: viewedId,
+                  revision: result.snapshot.grants.revision,
+                  message: result.message,
+                };
+              }
             }
             if (result.outcome !== "applied") {
               return result.message;
             }
             ui.announce(result.message);
-            void load(true);
+            if (viewedAgent() === viewedId && state.tab === "settings") {
+              void load(true);
+            }
             return undefined;
           } catch {
             return t("knowledge.settings.accessFailed");
           }
         },
+        state.grantResult?.agentId === viewedId &&
+          state.grantResult.revision === storesSnapshot.grants.revision
+          ? state.grantResult.message
+          : "",
       ),
     );
   } else if (state.settingsSection === "maintenance") {

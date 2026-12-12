@@ -65,7 +65,7 @@ export type RegistrySnapshot = {
   /** Owner conversation grants, keyed by conversation session key. */
   grants: ConversationGrants;
 };
-export class RegistryRecoveryRequired extends Error {}
+class RegistryRecoveryRequired extends Error {}
 
 /** Recommended registry and store layout under the Knowledge state root. */
 const registryPaths = (stateRoot: string) => ({
@@ -255,22 +255,22 @@ export class StoreRegistry {
    * grants' revision. */
   grant(sessionKey: string, access: GrantAccess | "none", expectedRevision: string) {
     requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
-    runSqliteImmediateTransactionSync(
+    return runSqliteImmediateTransactionSync(
       this.db,
       () => {
         const grants = this.grants();
-        if (grantsRevision(grants) !== expectedRevision) {
-          return;
+        if (grantsRevision(grants) === expectedRevision) {
+          if (access === "none") {
+            delete grants[sessionKey];
+          } else {
+            grants[sessionKey] = access;
+          }
+          this.setMeta(
+            "conversation_grants",
+            Object.keys(grants).length ? canonicalJson(grants) : null,
+          );
         }
-        if (access === "none") {
-          delete grants[sessionKey];
-        } else {
-          grants[sessionKey] = access;
-        }
-        this.setMeta(
-          "conversation_grants",
-          Object.keys(grants).length ? canonicalJson(grants) : null,
-        );
+        return this.snapshot();
       },
       {
         withCommit(commit) {
@@ -279,7 +279,6 @@ export class StoreRegistry {
         },
       },
     );
-    return this.snapshot();
   }
 
   /** Lazily create the store behind a logical binding (spec §5.2). The

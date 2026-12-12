@@ -6,10 +6,10 @@ import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
-import { createKnowledgeService } from "./service.js";
 import { KnowledgeStorage } from "./storage.js";
 import { draft, edit, seedStructuredWriteFixture } from "./structured-write.test-support.js";
 import {
+  createKnowledgeServiceForTest as createKnowledgeService,
   accessFor,
   operatorContext,
   storeFixture,
@@ -291,7 +291,7 @@ it("new mutations and connections obey scope, read-only authority and historical
     receipt = await f.service.create_claim(input, f.owner);
   const readOnly = {
     ...f.operator,
-    action: { client: { connId: "readonly", scopes: ["operator.read"] } },
+    action: { client: { connId: "readonly", scopes: ["operator.read"], assertCurrent() {} } },
   };
   await expect(f.service.create_claim(f.claim(), readOnly)).rejects.toThrow(/authority/);
   const original = await readFile(path.join(f.root, "private", receipt.path), "utf8");
