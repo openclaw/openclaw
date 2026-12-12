@@ -86,16 +86,31 @@ export function assignModelCallUsageAttrs(
   if (!usage) {
     return;
   }
+  const fiveMinutes = asNonNegativeFiniteNumber(usage.cacheWrite5m);
+  const oneHour = asNonNegativeFiniteNumber(usage.cacheWrite1h);
+  const ttlWrites =
+    fiveMinutes === undefined && oneHour === undefined
+      ? undefined
+      : (fiveMinutes ?? 0) + (oneHour ?? 0);
   let promptTokens = asNonNegativeFiniteNumber(usage.promptTokens);
   if (promptTokens === undefined) {
     const input = asNonNegativeFiniteNumber(usage.input);
     const cacheRead = asNonNegativeFiniteNumber(usage.cacheRead);
     const cacheWrite = asNonNegativeFiniteNumber(usage.cacheWrite);
     if (input !== undefined || cacheRead !== undefined || cacheWrite !== undefined) {
-      promptTokens = (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0);
+      promptTokens = (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? ttlWrites ?? 0);
     }
   }
-  assignModelUsageAttrs(attrs, usage, promptTokens);
+  let totalTokens: number | undefined;
+  if (ttlWrites !== undefined) {
+    totalTokens = asNonNegativeFiniteNumber(usage.total);
+    if (totalTokens === undefined && ttlWrites > 0 && promptTokens !== undefined) {
+      const output =
+        asNonNegativeFiniteNumber(usage.output) ?? asNonNegativeFiniteNumber(usage.reasoningTokens);
+      totalTokens = promptTokens + (output ?? 0);
+    }
+  }
+  assignModelUsageAttrs(attrs, usage, promptTokens, totalTokens);
 }
 
 export function assignModelResponseUsageAttrs(
@@ -109,6 +124,7 @@ function assignModelUsageAttrs(
   attrs: Record<string, string | number | boolean>,
   usage: ModelCallLifecycleDiagnosticEvent["usage"],
   promptTokens: number | undefined,
+  totalTokens?: number,
 ): void {
   if (!usage) {
     return;
@@ -118,16 +134,18 @@ function assignModelUsageAttrs(
     ["openclaw.model_call.usage.output_tokens", usage.output],
     ["openclaw.model_call.usage.cache_read_input_tokens", usage.cacheRead],
     ["openclaw.model_call.usage.cache_creation_input_tokens", usage.cacheWrite],
-    // Generic consumers add usage buckets, so TTL subsets stay OpenClaw-specific.
     ["openclaw.model_call.usage.cache_creation_input_tokens_1h", usage.cacheWrite1h],
     ["openclaw.model_call.usage.cache_creation_input_tokens_5m", usage.cacheWrite5m],
     ["openclaw.model_call.usage.reasoning_output_tokens", usage.reasoningTokens],
     ["openclaw.model_call.usage.prompt_tokens", promptTokens],
     ["openclaw.model_call.usage.total_tokens", usage.total],
+    ["gen_ai.usage.total_tokens", totalTokens],
     ["gen_ai.usage.input_tokens", promptTokens],
     ["gen_ai.usage.output_tokens", usage.output],
     ["gen_ai.usage.cache_read.input_tokens", usage.cacheRead],
     ["gen_ai.usage.cache_creation.input_tokens", usage.cacheWrite],
+    ["gen_ai.usage.cache_creation.5m_input_tokens", usage.cacheWrite5m],
+    ["gen_ai.usage.cache_creation.1h_input_tokens", usage.cacheWrite1h],
   ] as const) {
     const normalized = asNonNegativeFiniteNumber(value);
     if (normalized !== undefined) {
