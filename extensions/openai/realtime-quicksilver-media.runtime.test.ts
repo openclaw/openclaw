@@ -7,7 +7,7 @@ import {
 } from "./realtime-quicksilver-audio-buffer.js";
 import { createGatewayHarness } from "./realtime-quicksilver-gateway.test-support.js";
 import { OpenAIQuicksilverAudioPeer } from "./realtime-quicksilver-media.runtime.js";
-import { createCallResponse } from "./realtime-quicksilver.test-helpers.js";
+import { createCallResponse, emitSideband } from "./realtime-quicksilver.test-helpers.js";
 
 type LibopusModule = typeof import("libopus-wasm");
 type LibopusDecoder = Awaited<ReturnType<LibopusModule["createDecoder"]>>;
@@ -156,7 +156,7 @@ describe("GPT-Live werift audio peer", () => {
     const createPeer = vi.fn(
       (_callbacks: Parameters<typeof createAudioPeer>[0]) => pending.promise,
     );
-    const { bridge, onError } = createGatewayHarness({
+    const { bridge, onError, getSocket } = createGatewayHarness({
       model: "gpt-live-test-canary",
       resolveAuth: async () => ({ type: "oauth", token: "oauth-token", accountId: "account-1" }),
       createPeer,
@@ -181,7 +181,9 @@ describe("GPT-Live werift audio peer", () => {
     assert(callbacks, "expected the bridge to start peer creation");
     const { peer, testPeer } = await createAudioPeer(callbacks);
     vi.spyOn(peer, "createOffer").mockResolvedValue("v=offer\r\n");
-    vi.spyOn(peer, "applyAnswer").mockResolvedValue();
+    vi.spyOn(peer, "applyAnswer").mockImplementation(async () =>
+      emitSideband(getSocket(), { type: "session.started", session: {} }),
+    );
     const sendRtp = vi.spyOn(testPeer.state.transceiver.sender, "sendRtp").mockResolvedValue();
     const frames = vi.spyOn(testPeer, "takeNextRelayFrame");
     const { sequenceNumber, timestamp } = testPeer;

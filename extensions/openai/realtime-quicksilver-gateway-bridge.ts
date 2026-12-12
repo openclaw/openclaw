@@ -153,7 +153,10 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
       this.directSocket.sendAudio(audio);
     } else if (this.transport === "webrtc") {
       const pcm = this.audio.decodeInput(audio);
-      if (this.peer) {
+      // Caller audio waits until onReady has sent the opening context; otherwise
+      // the model answers the callee before it knows why it is calling.
+      if (this.peer && this.connected) {
+        this.releasePendingAudioToPeer();
         this.peer.sendAudio(pcm);
       } else {
         this.pendingAudio.append(pcm);
@@ -231,9 +234,8 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
         throw openAIQuicksilverConnectAbortError(connectSignal);
       }
       this.connected = true;
-      if (this.ready) {
-        this.config.onReady?.();
-      }
+      this.config.onReady?.();
+      this.releasePendingAudioToPeer();
       if (this.closed || connectSignal.aborted) {
         throw openAIQuicksilverConnectAbortError(connectSignal);
       }
@@ -287,7 +289,10 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
   ): Promise<void> {
     this.transport = "webrtc";
     this.pendingAudio.append(this.audio.decodeInput(this.pendingRawAudio.take()));
-    this.delegations = this.createDelegationController();
+    const ready = createDeferred();
+    this.delegations = this.createDelegationController({
+      onSessionStarted: ready.resolve,
+    });
     const createPeer =
       this.config.createPeer ??
       (async (callbacks: OpenAIQuicksilverAudioPeerCallbacks, signal: AbortSignal) => {
@@ -319,13 +324,6 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
       () => undefined,
     );
     this.peer = await waitForOpenAIQuicksilverConnectStep(peerPromise, connectSignal);
-    if (this.pendingAudio.length > 0) {
-      const pendingAudio = this.pendingAudio;
-      // Detach synchronously before adoption so bridge teardown can only clear
-      // the new owner and no capture can interleave with the transfer.
-      this.pendingAudio = new OpenAIQuicksilverPendingAudio();
-      this.peer.adoptPendingAudio(pendingAudio);
-    }
     const offerSdp = await waitForOpenAIQuicksilverConnectStep(
       this.peer.createOffer(),
       connectSignal,
@@ -356,6 +354,9 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
     await this.connectSocket(auth, requestIds, call.sidebandUrl, connectSignal);
     connectSignal.throwIfAborted();
     await waitForOpenAIQuicksilverConnectStep(this.peer.applyAnswer(call.answerSdp), connectSignal);
+    // Caller audio stays held until the session starts, so a session that never
+    // starts must fail the connect deadline instead of muting the caller.
+    await waitForOpenAIQuicksilverConnectStep(ready.promise, connectSignal);
   }
 
   private async connectSocket(
@@ -450,6 +451,17 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
     }
   }
 
+  private releasePendingAudioToPeer(): void {
+    if (!this.peer || this.closed || this.pendingAudio.length === 0) {
+      return;
+    }
+    const pendingAudio = this.pendingAudio;
+    // Detach synchronously before adoption so bridge teardown can only clear
+    // the new owner and no capture can interleave with the transfer.
+    this.pendingAudio = new OpenAIQuicksilverPendingAudio();
+    this.peer.adoptPendingAudio(pendingAudio);
+  }
+
   private createDelegationController(params?: {
     onSessionStarted?: () => void;
   }): OpenAIQuicksilverDelegationController {
@@ -483,9 +495,6 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
             this.ready = true;
             if (this.transport === "direct") {
               this.directSocket?.startAudio();
-            }
-            if (this.connected && !this.closed) {
-              this.config.onReady?.();
             }
           }
           params?.onSessionStarted?.();

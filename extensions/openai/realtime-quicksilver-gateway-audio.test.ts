@@ -27,7 +27,11 @@ it.each(["direct", "webrtc"] as const)(
           : { type: "oauth", token: "synthetic-token", accountId: "synthetic-account" },
       createPeer: async (value) => {
         callbacks = value;
-        return createAudioPeer((audio) => input.push(audio));
+        return {
+          ...createAudioPeer((audio) => input.push(audio)),
+          applyAnswer: async () =>
+            emitSideband(getSocket(), { type: "session.started", session: {} }),
+        };
       },
       fetchImpl: vi.fn(async () => createCallResponse("v=answer\r\n", "rtc_audio")),
       startSession: {},
@@ -40,6 +44,7 @@ it.each(["direct", "webrtc"] as const)(
     try {
       bridge.sendAudio(Buffer.alloc(160, 0x80));
       await bridge.connect();
+      const socket = getSocket();
       const captured = input[0]!;
       expect(captured).toBeDefined();
       expect(captured.length).toBeGreaterThanOrEqual(transport === "direct" ? 960 : 801);
@@ -55,11 +60,9 @@ it.each(["direct", "webrtc"] as const)(
       for (let offset = 0; offset < pcm.length; offset += 2) {
         pcm.writeInt16LE(10_000, offset);
       }
-      const socket = getSocket();
       if (transport === "direct") {
         emitSideband(socket, { type: "output_audio.delta", audio: pcm.toString("base64") });
       } else {
-        emitSideband(socket, { type: "session.started", session: {} });
         callbacks?.onAudio(pcm);
       }
       const carrierAudio = Buffer.concat(output);
