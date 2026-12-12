@@ -1,20 +1,46 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { resolveProviderAuths } from "./provider-usage.auth.js";
+import { loadProviderUsageSummary } from "./provider-usage.load.js";
 
 const {
   resolvePlugin,
+  resolveSnapshot,
   hasSource,
   emptyStore: createEmptyStore,
   loadStore,
   loadLocalStore,
   order,
   resolveKey,
+  lookupMaps,
+  createDefaultLookupMaps,
 } = vi.hoisted(() => {
   const emptyStore = (): AuthProfileStore => ({ version: 1, profiles: {} });
+  const buildDefaultLookupMaps = () => ({
+    aliasMap: {},
+    envCandidateMap: {
+      anthropic: ["ANTHROPIC_API_KEY"],
+      minimax: ["MINIMAX_CODE_PLAN_KEY"],
+      openai: ["OPENAI_API_KEY"],
+      zai: ["ZAI_API_KEY"],
+    },
+    authEvidenceMap: {},
+    setupProviderFallbackRefs: [],
+  });
   return {
+    lookupMaps: vi.fn((_params?: { config?: unknown; workspaceDir?: string }) =>
+      buildDefaultLookupMaps(),
+    ),
+    createDefaultLookupMaps: buildDefaultLookupMaps,
     resolvePlugin:
       vi.fn<typeof import("../plugins/provider-runtime.js").resolveProviderUsageAuthWithPlugin>(),
+    resolveSnapshot:
+      vi.fn<
+        typeof import("../plugins/provider-runtime.js").resolveProviderUsageSnapshotWithPlugin
+      >(),
     hasSource: vi.fn(() => false),
     emptyStore,
     loadStore: vi.fn(emptyStore),
@@ -44,6 +70,7 @@ vi.mock("../plugins/provider-runtime.js", async () => ({
     "../plugins/provider-runtime.js",
   )),
   resolveProviderUsageAuthWithPlugin: resolvePlugin,
+  resolveProviderUsageSnapshotWithPlugin: resolveSnapshot,
 }));
 vi.mock("../plugins/manifest-contract-eligibility.js", async () => ({
   ...(await vi.importActual<typeof import("../plugins/manifest-contract-eligibility.js")>(
@@ -86,16 +113,7 @@ vi.mock("../secrets/provider-env-vars.js", () => ({
     openai: ["OPENAI_API_KEY"],
     zai: ["ZAI_API_KEY"],
   }),
-  resolveProviderAuthLookupMaps: () => ({
-    aliasMap: {},
-    envCandidateMap: {
-      anthropic: ["ANTHROPIC_API_KEY"],
-      minimax: ["MINIMAX_CODE_PLAN_KEY"],
-      openai: ["OPENAI_API_KEY"],
-      zai: ["ZAI_API_KEY"],
-    },
-    authEvidenceMap: {},
-  }),
+  resolveProviderAuthLookupMaps: lookupMaps,
 }));
 
 const resolve = (providers: string[], env: NodeJS.ProcessEnv = {}) =>
@@ -117,6 +135,8 @@ describe("provider usage auth boundary", () => {
     order.mockReset().mockReturnValue([]);
     resolveKey.mockReset().mockResolvedValue(null);
     resolvePlugin.mockReset().mockResolvedValue(undefined);
+    resolveSnapshot.mockReset().mockResolvedValue(undefined);
+    lookupMaps.mockReset().mockImplementation(createDefaultLookupMaps);
   });
 
   it("normalizes direct plugin candidates ahead of provider environment credentials", async () => {
@@ -410,6 +430,53 @@ describe("provider usage auth boundary", () => {
       ).toEqual([]);
       expect(resolvePlugin).not.toHaveBeenCalled();
     });
+  });
+
+  it("admits plugin usage auth from config-scoped local credential evidence", async () => {
+    const workspaceDir = "/tmp/openclaw-workspace";
+    const config = {};
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-usage-auth-"));
+    try {
+      const credentialFile = path.join(tempDir, "credentials.toml");
+      fs.writeFileSync(credentialFile, 'token = "fixture"\n');
+      lookupMaps.mockImplementation((params) => ({
+        ...createDefaultLookupMaps(),
+        authEvidenceMap:
+          params?.config !== undefined && params.workspaceDir === workspaceDir
+            ? {
+                "devin-cli": [
+                  {
+                    type: "local-file-with-env",
+                    fileEnvVar: "DEVIN_CREDENTIALS_PATH",
+                    credentialMarker: "devin-local-credentials",
+                  },
+                ],
+              }
+            : {},
+      }));
+      resolvePlugin.mockImplementationOnce(async ({ context }) =>
+        context.workspaceDir === workspaceDir ? { token: "devin-usage-token" } : undefined,
+      );
+      const snapshot = {
+        provider: "devin-cli",
+        displayName: "Devin CLI",
+        windows: [{ label: "5h", usedPercent: 42 }],
+      };
+      resolveSnapshot.mockResolvedValueOnce(snapshot);
+
+      const result = await loadProviderUsageSummary({
+        providers: ["devin-cli"],
+        env: { DEVIN_CREDENTIALS_PATH: credentialFile },
+        config,
+        workspaceDir,
+        agentDir: "/tmp/openclaw-agent",
+      });
+
+      expect(result.providers).toEqual([snapshot]);
+      expect(resolvePlugin.mock.calls.map(([params]) => params.provider)).toEqual(["devin-cli"]);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   it("honors a plugin's refusal instead of falling back to an inference key", async () => {

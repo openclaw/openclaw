@@ -83,6 +83,7 @@ export async function loadProviderUsageSummary(
                 providers: [provider],
                 requiredAuthProfileId: opts.requiredAuthProfileId,
                 agentDir: opts.agentDir,
+                workspaceDir: opts.workspaceDir,
                 config,
                 env,
                 signal,
