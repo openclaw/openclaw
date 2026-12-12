@@ -12,6 +12,7 @@ import {
   readMemoryCoreWorkspaceEntries,
 } from "./dreaming-state.js";
 import { buildPromotionRecallAnnotations } from "./short-term-promotion-metadata.js";
+import { formatPromotedSnippetForMemory } from "./short-term-promotion-utils.js";
 import {
   rankShortTermPromotionCandidates,
   recordShortTermRecalls,
@@ -331,6 +332,56 @@ describe("memory consolidation", () => {
         ...consolidationDefaults,
       }),
     ).resolves.toBeNull();
+  });
+
+  it("accepts a merge whose prior entry matches the raw candidate exactly", async () => {
+    // MEMORY.md also contains agent-written curated entries that never passed
+    // through the promotion formatter, so a full-length prior entry can be an
+    // exact match for the candidate snippet. Comparing only against the
+    // formatted snippet would reject that merge and append a duplicate.
+    const rawSnippet = `${"alpha ".repeat(110)}finish.`;
+    const promoted = candidate("owner", { snippet: rawSnippet });
+    const output = decisionOutput(promoted, "merged", [`- ${rawSnippet}`]);
+    const existingMemory = `# Memory\n\n- ${rawSnippet}\n- Two.\n- Three.\n- Four.\n`;
+
+    const plan = await consolidateMemory({
+      subagent: createSubagent(output),
+      existingMemory,
+      candidates: [promoted],
+      ...consolidationDefaults,
+    });
+    expect(plan).not.toBeNull();
+    expect(plan?.operations[0]?.action).toBe("merged");
+  });
+
+  it("accepts a merge whose prior entry carries the formatted snippet", async () => {
+    // A promoted snippet reaches MEMORY.md in formatted (truncated) form, so the
+    // prior entry can only match the formatted snippet. Comparing against the
+    // raw candidate snippet makes every merge of a long snippet impossible.
+    const rawSnippet = "A durable fact that only reaches MEMORY.md after truncation. ".repeat(8);
+    const promoted = candidate("owner", { snippet: rawSnippet });
+    const formatted = formatPromotedSnippetForMemory(rawSnippet, 12);
+    const output = decisionOutput(promoted, "merged", [`- ${formatted}`]);
+    const existingMemory = `# Memory\n\n- ${formatted}\n- Two.\n- Three.\n- Four.\n`;
+
+    const plan = await consolidateMemory({
+      subagent: createSubagent(output),
+      existingMemory,
+      candidates: [promoted],
+      ...consolidationDefaults,
+      maxPromotedSnippetTokens: 12,
+    });
+    expect(plan).not.toBeNull();
+    expect(plan?.operations[0]?.action).toBe("merged");
+
+    const applied = applyMemoryConsolidationPlan({
+      existingMemory,
+      plan: plan!,
+      nowMs: 1_000,
+      maxPriorEntryLossFraction: 1,
+    });
+    expect(applied?.content).toContain(formatted);
+    expect(applied?.content).not.toContain(rawSnippet);
   });
 
   it("preserves duplicate prior-entry multiplicity", async () => {

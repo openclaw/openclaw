@@ -201,6 +201,7 @@ function validateConsolidationPlan(params: {
   plan: MemoryConsolidationPlan;
   candidates: PromotionCandidate[];
   projectKey?: string;
+  maxPromotedSnippetTokens: number;
 }): string | null {
   const lines = params.previous.split(/\r?\n/);
   const priorEntries = extractMemoryEntries(lines);
@@ -250,10 +251,17 @@ function validateConsolidationPlan(params: {
     }
     if (
       operation.action === "merged" &&
-      operation.priorEntries.some(
-        (entry) =>
-          normalizeComparableMemoryFact(entry) !== normalizeComparableMemoryFact(candidate.snippet),
-      )
+      operation.priorEntries.some((entry) => {
+        const normalizedEntry = normalizeComparableMemoryFact(entry);
+        // A promoted snippet reaches MEMORY.md in formatted (truncated) form,
+        // but MEMORY.md also holds agent-written curated entries that never
+        // passed through the formatter. Accept either match.
+        const normalizedRaw = normalizeComparableMemoryFact(candidate.snippet);
+        const normalizedFormatted = normalizeComparableMemoryFact(
+          formatPromotedSnippetForMemory(candidate.snippet, params.maxPromotedSnippetTokens),
+        );
+        return normalizedEntry !== normalizedRaw && normalizedEntry !== normalizedFormatted;
+      })
     ) {
       return `output merges candidate ${candidate.key} with an unrelated prior entry`;
     }
@@ -436,6 +444,7 @@ export async function consolidateMemory(params: {
         previous: params.existingMemory,
         plan,
         candidates: group.candidates,
+        maxPromotedSnippetTokens,
         ...(group.projectKey ? { projectKey: group.projectKey } : {}),
       });
       if (rejection) {
