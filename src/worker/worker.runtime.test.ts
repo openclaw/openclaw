@@ -188,6 +188,8 @@ type InferencePlan =
   | "oversized-error"
   | "empty-terminal"
   | "media-text"
+  | "voice-media-text"
+  | "voice-tag-text"
   | ToolCallPlan;
 type WorkerDoneMessage = Extract<WorkerInferenceTerminalOutcome, { type: "done" }>["message"];
 type InferenceOutput = {
@@ -662,7 +664,13 @@ class FakeWorkerGateway extends WorkerExecApprovalFixture {
     this.sendTextTurn(
       output,
       plan === "length" ? "length" : "stop",
-      plan === "media-text" ? "MEDIA:./reply.txt" : "worker reply",
+      plan === "media-text"
+        ? "MEDIA:./reply.txt"
+        : plan === "voice-media-text"
+          ? "[[audio_as_voice]]\nMEDIA:./reply.txt"
+          : plan === "voice-tag-text"
+            ? "[[audio_as_voice]]"
+            : "worker reply",
     );
   }
 
