@@ -60,6 +60,24 @@ export function normalizeMessageActionInput(params: {
   allowResourceOnly?: boolean;
 }): Record<string, unknown> {
   const normalizedArgs = { ...params.args };
+  const { action, toolContext } = params;
+  // Shared param readers also accept each key's snake_case form, and provider handlers may
+  // read `messageThreadId` before `threadId` (Telegram does). Fold every spelling into one
+  // string `threadId` (core reads only strings) so cross-context policy, core delivery and
+  // the provider all judge one thread. Compare them before the alias fold below drops
+  // `thread_id`, or a conflicting spelling would be discarded instead of rejected.
+  const threadIds = new Set(
+    THREAD_ID_PARAM_KEYS.map((key) => normalizeOptionalStringifiedId(normalizedArgs[key])),
+  );
+  threadIds.delete(undefined);
+  // An explicit null threadId opts out of threading, so any other spelling contradicts it.
+  if (threadIds.size > 1 || (threadIds.size === 1 && normalizedArgs.threadId === null)) {
+    throw new Error(`Action ${action} received conflicting thread id values.`);
+  }
+  const [threadId] = threadIds;
+  if (threadId && normalizedArgs.threadId !== threadId) {
+    normalizedArgs.threadId = threadId;
+  }
   // Parameter readers accept these spellings too. Normalize them before target
   // precedence can discard a canonical field and expose its fallback again.
   for (const [key, alias] of [
@@ -73,23 +91,6 @@ export function normalizeMessageActionInput(params: {
       normalizedArgs[key] = normalizedArgs[alias];
     }
     delete normalizedArgs[alias];
-  }
-  const { action, toolContext } = params;
-  // Shared param readers also accept each key's snake_case form, and provider handlers may
-  // read `messageThreadId` before `threadId` (Telegram does). Fold every spelling into one
-  // string `threadId` (core reads only strings) so cross-context policy, core delivery and
-  // the provider all judge one thread.
-  const threadIds = new Set(
-    THREAD_ID_PARAM_KEYS.map((key) => normalizeOptionalStringifiedId(normalizedArgs[key])),
-  );
-  threadIds.delete(undefined);
-  // An explicit null threadId opts out of threading, so any other spelling contradicts it.
-  if (threadIds.size > 1 || (threadIds.size === 1 && normalizedArgs.threadId === null)) {
-    throw new Error(`Action ${action} received conflicting thread id values.`);
-  }
-  const [threadId] = threadIds;
-  if (threadId && normalizedArgs.threadId !== threadId) {
-    normalizedArgs.threadId = threadId;
   }
   // Provider readers may take numeric ids for these keys (Telegram's chat id reader does), but
   // the target fold below reads only strings. Stringify exact integer ids so they follow the

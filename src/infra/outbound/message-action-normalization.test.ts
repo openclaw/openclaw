@@ -44,14 +44,15 @@ describe("normalizeMessageActionInput", () => {
       to: "C2",
       threadId: "T2",
     });
+    // Conflicting thread spellings are rejected below; an agreeing alias still folds away.
     const canonical = normalize({
       target: "C1",
       channelId: "C2",
       channel_id: "C3",
-      threadId: null,
+      threadId: "T3",
       thread_id: "T3",
     });
-    expect(canonical).toMatchObject({ target: "C1", to: "C1", threadId: null });
+    expect(canonical).toMatchObject({ target: "C1", to: "C1", threadId: "T3" });
     expect(canonical).not.toHaveProperty("channelId");
     expect(canonical).not.toHaveProperty("channel_id");
     expect(canonical).not.toHaveProperty("thread_id");
@@ -202,6 +203,9 @@ describe("normalizeMessageActionInput", () => {
     { threadId: "42", message_thread_id: "99" },
     { thread_id: "42", messageThreadId: "99" },
     { threadId: null, message_thread_id: "99" },
+    // The snake_case alias fold must not discard the contradicting spelling first.
+    { threadId: "42", thread_id: "99" },
+    { threadId: null, thread_id: "99" },
   ])("rejects conflicting thread id spellings %j", (threadArgs) => {
     expect(() =>
       normalizeMessageActionInput(makeInput("send", { target: "channel:C1", ...threadArgs })),
