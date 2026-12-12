@@ -450,9 +450,7 @@ export function renderChatComposerView(
         </div>
         <Show
           when={
-            props.mobileComposer &&
-            props.mobileActivityPills &&
-            hasVisibleChatActivityPills(props.mobileActivityPills)
+            props.mobileActivityPills && hasVisibleChatActivityPills(props.mobileActivityPills)
               ? props.mobileActivityPills
               : undefined
           }

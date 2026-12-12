@@ -65,6 +65,8 @@ type ChatQueuedEditProps = {
 
 /** Destinations and owner facts not already carried by ChatProps. */
 type ChatMobileActivities = {
+  /** Pills navigate away instead of opening a details sheet over the conversation. */
+  navigates?: boolean;
   onOpenSubagents?: NonNullable<ChatActivityPillsProps["subagents"]>["onOpen"];
   goal?: Pick<NonNullable<ChatActivityPillsProps["goal"]>, "executionConfirmed" | "onOpen">;
   onOpenProgress?: NonNullable<ChatActivityPillsProps["progress"]>["onOpen"];

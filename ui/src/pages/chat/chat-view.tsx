@@ -166,14 +166,15 @@ function ChatFooterContent(
 
 function ChatComposerView(input: ChatViewInput) {
   const activities = createMemo((): ChatActivityPillsProps | undefined => {
-    if (!input.props.mobileComposer) {
+    const destinations = input.props.mobileActivities;
+    if (!destinations) {
       return undefined;
     }
-    const destinations = input.props.mobileActivities;
     const goal = input.props.selectedSession?.goal;
     const card = input.props.progressCard;
     return {
       presented: input.presented,
+      navigates: destinations.navigates,
       approvalPending: Boolean(input.props.inlineApproval),
       subagents: destinations?.onOpenSubagents
         ? { activities: listSubagents(input.props), onOpen: destinations.onOpenSubagents }

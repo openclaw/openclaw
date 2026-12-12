@@ -382,6 +382,7 @@ function ActivityPill(props: {
   leading?: JSX.Element;
   trailing?: JSX.Element;
   flow?: boolean;
+  navigates?: boolean;
 }) {
   const leading = children(() => props.leading);
   let button!: HTMLButtonElement;
@@ -418,7 +419,7 @@ function ActivityPill(props: {
       data-tone={props.view.tone ?? "normal"}
       data-counted={props.view.count ? "true" : "false"}
       type="button"
-      aria-haspopup="dialog"
+      aria-haspopup={props.navigates ? undefined : "dialog"}
       aria-label={accessibleLabel()}
       title={accessibleLabel()}
       onClick={(event) => props.onOpen(event.currentTarget)}
@@ -590,6 +591,7 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
         <Show when={!props.approvalPending && working().length > 0}>
           <ActivityPill
             registerButton={registerButton}
+            navigates={props.navigates}
             family="subagents"
             view={{
               label: t("chat.activityPills.working", { count: String(working().length) }),
@@ -622,6 +624,7 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
         <Show when={hasGoal()}>
           <ActivityPill
             registerButton={registerButton}
+            navigates={props.navigates}
             family="goal"
             view={{
               ...goalView(props.goal!),
@@ -636,6 +639,7 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
         <Show when={!props.approvalPending && props.progress}>
           <ActivityPill
             registerButton={registerButton}
+            navigates={props.navigates}
             family="progress"
             view={progressView(props.progress!)}
             onOpen={(source) => props.progress!.onOpen(source)}
@@ -646,6 +650,7 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
             {(pr) => (
               <ActivityPill
                 registerButton={registerButton}
+                navigates={props.navigates}
                 family="pull-request"
                 view={pullRequestView(pr(), props.pullRequests!.status)}
                 onOpen={(source) => props.pullRequests!.onOpen(pr(), source)}
@@ -676,6 +681,7 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
           <Show when={props.publication}>
             <ActivityPill
               registerButton={registerButton}
+              navigates={props.navigates}
               family="publication"
               view={publicationView(props.publication!.view)}
               onOpen={(source) => props.publication!.onOpen(source)}
