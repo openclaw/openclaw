@@ -60,6 +60,7 @@ import {
 } from "./conversation-capability-profile.js";
 import { isConversationToolAllowed } from "./conversation-tool-policy-pipeline.js";
 import { applyDelegationCapability } from "./delegation-capability.js";
+import { applyEmbeddedAttemptToolsAllow } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
 import { resolveGatewayExecAuthority } from "./execution-authority.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
@@ -785,14 +786,19 @@ export function* assembleOpenClawCodingTools(
       capabilityProfile,
       tools: finalizedTools,
       sessionEventSourcePolicy: options?.sessionEventSourcePolicy ?? {
-        toolsAllow: [
-          ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
-          // Provider-hosted search has no function tool; keep this turn's decision for it.
-          ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
-          isConversationToolAllowed(capabilityProfile, "web_search")
-            ? ["web_search"]
-            : []),
-        ],
+        // A native harness can narrow its catalog after assembly. Apply the same turn
+        // limit to the event snapshot, including search supplied by the provider.
+        toolsAllow: applyEmbeddedAttemptToolsAllow(
+          [
+            ...finalizedTools.filter(turnAuthorized),
+            ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
+            isConversationToolAllowed(capabilityProfile, "web_search")
+              ? [{ name: "web_search" }]
+              : []),
+          ],
+          options?.toolPolicyScope === "turn" ? options.runtimeToolAllowlist : undefined,
+          { toolMeta: getPluginToolMeta },
+        ).flatMap(toolPolicyNames),
       },
     }),
   );

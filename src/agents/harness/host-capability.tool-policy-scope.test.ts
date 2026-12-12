@@ -23,6 +23,7 @@ async function observeScoped(hostScope: "conversation" | "turn" | undefined) {
   setRuntimeConfigSnapshot({});
   let identity: ReturnType<typeof getGatewayToolCallerIdentity>;
   vi.spyOn(pluginTools, "resolveOpenClawPluginToolsForOptions").mockReturnValue([
+    createStubTool("other_fixture"),
     {
       ...createStubTool("file_fetch"),
       execute: async () => {
@@ -37,6 +38,7 @@ async function observeScoped(hostScope: "conversation" | "turn" | undefined) {
     sessionId: "main-session",
     sessionKey: KEY,
     workspaceDir: "/workspace",
+    toolsAllow: hostScope === "turn" ? ["file_fetch"] : undefined,
   });
   hosts.push(host);
   host.setToolPolicyScope(hostScope);
@@ -59,6 +61,9 @@ async function observeScoped(hostScope: "conversation" | "turn" | undefined) {
     }) ?? [];
   await tools.find((tool) => tool.name === "file_fetch")?.execute("tool-call", {});
   expect(identity?.sessionEventToolsAllow).toEqual(expect.arrayContaining(["file_fetch"]));
+  if (hostScope === "turn") {
+    expect(identity?.sessionEventToolsAllow).toEqual(["file_fetch"]);
+  }
   return identity?.sessionEventToolsAllowSessionScoped;
 }
 
