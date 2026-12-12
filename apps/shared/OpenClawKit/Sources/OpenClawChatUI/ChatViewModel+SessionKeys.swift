@@ -168,11 +168,18 @@ extension OpenClawChatViewModel {
     }
 
     func syncActiveSessionMetadata() {
+        let previous = self.retainedActiveSession
         let entry = self.currentSessionEntry()
         if let entry {
             self.retainedActiveSession = entry
         }
         self.updateActiveSessionRunIDs(entry?.activeRunIds ?? [])
+        guard let entry,
+              entry.hasActiveRun != previous?.hasActiveRun || entry.activeRunIds != previous?.activeRunIds
+        else { return }
+        self.updateActiveSessionRunWithoutChatSnapshot(
+            entry.hasActiveRun == true && self.activeSessionRunIDs.isEmpty && self.pendingRuns.isEmpty &&
+                Self.hasUnansweredLatestUser(in: self.messages))
     }
 
     func ownsLiveTelemetryRun(_ runID: String) -> Bool {
