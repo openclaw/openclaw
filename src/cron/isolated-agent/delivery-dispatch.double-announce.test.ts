@@ -143,10 +143,13 @@ import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-
 import { deliverOutboundPayloads } from "../../infra/outbound/deliver.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { createReplyOperation } from "../../sessions/session-controller.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { makeCfg, withTempCronHome } from "../isolated-agent.test-harness.js";
+import { createCronAgentWatchdog } from "../service/agent-watchdog.js";
 import type { CronDelivery } from "../types.js";
+import { waitForCronDeliveryConversation } from "./delivery-dispatch-policy.js";
 import type { DispatchCronDeliveryParams } from "./delivery-dispatch-types.js";
 import { dispatchCronDelivery } from "./delivery-dispatch.js";
 import { registerPersistentSessionDeliveryTests } from "./delivery-dispatch.persistent-session.test-support.js";
@@ -343,6 +346,133 @@ describe("dispatchCronDelivery", () => {
     expect(readDescendantSubagentFallbackReply).not.toHaveBeenCalled();
     expect(deliverOutboundPayloads).not.toHaveBeenCalled();
     expect(state.deliveryError).toBe("cron descendants are still active without a final reply");
+  });
+
+  describe("a turn running in the delivery chat", () => {
+    const chatTurn = (sessionKey: string) =>
+      createReplyOperation({ sessionKey, sessionId: `turn:${sessionKey}`, resetTriggered: false });
+    const settle = () =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 300);
+      });
+
+    it("holds an isolated run's announce until that chat's turn ends", async () => {
+      const turn = chatTurn("agent:main:telegram:direct:123456");
+      try {
+        const pending = dispatchCronDelivery(makeBaseParams({ synthesizedText: "Daily report" }));
+        await settle();
+        expect(send).not.toHaveBeenCalled();
+        turn.complete();
+        expectDelivered(await pending);
+        expect(send).toHaveBeenCalledTimes(1);
+      } finally {
+        turn.complete();
+      }
+    });
+
+    it("keeps holding after the turn clears until its answer is delivered", async () => {
+      const turn = chatTurn("agent:main:telegram:direct:123456");
+      let answerDelivered!: () => void;
+      try {
+        turn.completeWithAfterClearBarrier(
+          new Promise<void>((resolve) => {
+            answerDelivered = resolve;
+          }),
+        );
+        const pending = dispatchCronDelivery(makeBaseParams({ synthesizedText: "Daily report" }));
+        await settle();
+        expect(send).not.toHaveBeenCalled();
+        answerDelivered();
+        expectDelivered(await pending);
+        expect(send).toHaveBeenCalledTimes(1);
+      } finally {
+        answerDelivered?.();
+        turn.complete();
+      }
+    });
+
+    it("does not spend the job's time budget while it waits for that chat", async () => {
+      // A finished report must not be aborted by a short job timeout because someone else's turn
+      // is still running in the chat it posts into.
+      const run = new AbortController();
+      const watchdog = createCronAgentWatchdog({
+        deferUntilRunner: false,
+        jobTimeoutMs: 150,
+        triggerTimeout: (reason) => run.abort(new Error(reason)),
+      });
+      const turn = chatTurn("agent:main:telegram:direct:123456");
+      try {
+        watchdog.start();
+        const params = makeBaseParams({ synthesizedText: "Daily report" });
+        params.abortSignal = run.signal;
+        params.onLaneWait = (info) =>
+          info?.waiting === false ? watchdog.noteLaneAdmitted() : watchdog.noteLaneWait();
+        const pending = dispatchCronDelivery(params);
+        await settle();
+        expect(run.signal.aborted).toBe(false);
+        turn.complete();
+        expectDelivered(await pending);
+        expect(send).toHaveBeenCalledTimes(1);
+      } finally {
+        turn.complete();
+        watchdog.dispose();
+      }
+    });
+
+    it("still stops when the run is cancelled while it waits", async () => {
+      const run = new AbortController();
+      const turn = chatTurn("agent:main:telegram:direct:123456");
+      try {
+        const params = makeBaseParams({ synthesizedText: "Daily report" });
+        params.abortSignal = run.signal;
+        const pending = dispatchCronDelivery(params);
+        await settle();
+        run.abort(new Error("cancelled by operator"));
+        const state = await pending;
+        expect(state.delivered).not.toBe(true);
+        expect(send).not.toHaveBeenCalled();
+      } finally {
+        turn.complete();
+      }
+    });
+
+    it("does not wait for a turn in another chat on the same agent", async () => {
+      const turn = chatTurn("agent:main:telegram:direct:999999");
+      try {
+        expectDelivered(
+          await dispatchCronDelivery(makeBaseParams({ synthesizedText: "Daily report" })),
+        );
+        expect(send).toHaveBeenCalledTimes(1);
+      } finally {
+        turn.complete();
+      }
+    });
+
+    it("stops waiting after its bound so a long turn still gets the result", async () => {
+      const turn = chatTurn("agent:main:telegram:direct:123456");
+      try {
+        await expect(
+          waitForCronDeliveryConversation(makeBaseParams({ synthesizedText: "Report" }), 20),
+        ).resolves.toBe("timed-out");
+      } finally {
+        turn.complete();
+      }
+    });
+
+    it("leaves a run in that chat's own session to its start-time hold", async () => {
+      const key = "agent:main:telegram:direct:123456";
+      const turn = chatTurn(key);
+      try {
+        await expect(
+          waitForCronDeliveryConversation(
+            makeBaseParams({ synthesizedText: "Report", sessionTarget: `session:${key}` }),
+            20,
+          ),
+        ).resolves.toBe("idle");
+      } finally {
+        turn.complete();
+      }
+    });
   });
 
   it("records identityless transport after an earlier suppression as unknown", async () => {

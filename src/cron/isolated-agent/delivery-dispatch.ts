@@ -20,6 +20,7 @@ import {
   resolveDescendantSubagentFollowup,
   resolveDirectCronDeliveryGeneration,
   resolveStaleCronDeliveryError,
+  waitForCronDeliveryConversation,
 } from "./delivery-dispatch-policy.js";
 import type {
   CronDeliveryDisposition,
@@ -335,6 +336,8 @@ export async function dispatchCronDelivery(
     return failTarget(params.resolvedDelivery.error.message);
   }
   if (params.resolvedDelivery.ok && !sentByTool) {
+    // Checked after the wait, so a result held behind a long turn is still judged current.
+    await waitForCronDeliveryConversation(params);
     deliveryAttempted = true;
     const stale = resolveStaleCronDeliveryError(params);
     if (stale) {
