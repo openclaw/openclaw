@@ -3,9 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { CONFIG_DIR, pinConfigDir } from "../utils.js";
+import { pinConfigDir } from "../utils.js";
 import {
   getWideAreaZonePath,
   replaceWideAreaZoneFile,
@@ -43,6 +43,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   replaceFileAtomicMock.mockReset();
+  pinConfigDir();
 });
 
 it("returns null for invalid env domains", () => {
@@ -126,47 +127,29 @@ it("skips rewriting unchanged content", async () => {
   expect(replaceFileAtomicMock).not.toHaveBeenCalled();
 });
 
-async function prepareTxtZoneWrite(): Promise<string> {
-  const stateDir = tempDirs.make("openclaw-widearea-dns-txt-");
-  const originalConfigDir = CONFIG_DIR;
-  pinConfigDir({ OPENCLAW_STATE_DIR: stateDir });
-  onTestFinished(() => {
-    pinConfigDir({ OPENCLAW_STATE_DIR: originalConfigDir });
-  });
+it("enforces the 255-byte DNS-SD TXT entry limit without replacing the zone", async () => {
+  pinConfigDir({ OPENCLAW_STATE_DIR: tempDirs.make("openclaw-widearea-dns-txt-") });
   const atomic = await vi.importActual<typeof import("@openclaw/fs-safe/atomic")>(
     "@openclaw/fs-safe/atomic",
   );
   replaceFileAtomicMock.mockImplementation(atomic.replaceFileAtomic);
-  return path.join(stateDir, "dns", "openclaw.internal.db");
-}
-
-it("publishes a 255-byte ASCII DNS-SD TXT entry that needs zone escaping", async () => {
-  const target = await prepareTxtZoneWrite();
+  const target = getWideAreaZonePath(baseZoneOpts.domain);
   const namePrefix = "x".repeat(242);
-  expect(await writeZone({ ...baseZoneOpts, displayName: `${namePrefix}"` })).toEqual({
-    zonePath: target,
-    changed: true,
-  });
-  expect(fs.readFileSync(target, "utf8")).toContain(`"displayName=${namePrefix}\\""`);
-});
-
-it.each([
-  { field: "displayName", encoding: "ASCII", value: "x".repeat(244) },
-  { field: "displayName", encoding: "UTF-8", value: "é".repeat(122) },
-  { field: "cliPath", encoding: "ASCII", value: `/${"x".repeat(247)}` },
-])(
-  "preserves the zone for a 256-byte $encoding DNS-SD TXT entry for $field",
-  async ({ field, value }) => {
-    const target = await prepareTxtZoneWrite();
-    await writeZone(baseZoneOpts);
-    const previous = fs.readFileSync(target);
-
+  const result = await writeZone({ ...baseZoneOpts, displayName: `${namePrefix}"` });
+  expect(result).toEqual({ zonePath: target, changed: true });
+  const published = fs.readFileSync(target);
+  expect(published.toString("utf8")).toContain(`"displayName=${namePrefix}\\""`);
+  for (const [field, value] of [
+    ["displayName", "x".repeat(244)],
+    ["displayName", "é".repeat(122)],
+    ["cliPath", `/${"x".repeat(247)}`],
+  ] as const) {
     await expect(writeZone({ ...baseZoneOpts, [field]: value })).rejects.toThrow(
       `TXT entry "${field}" exceeds the limit of 255 bytes`,
     );
-    expect(fs.readFileSync(target)).toEqual(previous);
-  },
-);
+    expect(fs.readFileSync(target)).toEqual(published);
+  }
+});
 
 it("publishes a complete zone without synchronously flushing the main thread", async () => {
   const directory = tempDirs.make("openclaw-widearea-dns-async-");
