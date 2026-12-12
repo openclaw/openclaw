@@ -3,6 +3,22 @@ import { normalizeActiveSummary } from "./prompt.js";
 
 describe("normalizeActiveSummary", () => {
   it.each([
+    "The search returned unrelated notes. NONE",
+    "I found only an old preference\r\n  NONE.  ",
+  ])("respects a final standalone NONE response: %s", (summary) => {
+    expect(normalizeActiveSummary(summary)).toBeNull();
+  });
+
+  it.each([
+    "The user's preferred value is NONE.",
+    "Fallback values: NONE",
+    "The file is named profile.NONE",
+    "Remaining allergies: none.",
+  ])("preserves a memory that mentions none: %s", (summary) => {
+    expect(normalizeActiveSummary(summary)).toBe(summary);
+  });
+
+  it.each([
     "Hello! How can I help you today?",
     "It seems like your message got cut off. Could you provide more details?",
     "Please let me know if you need help.",
