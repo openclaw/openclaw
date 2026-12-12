@@ -152,6 +152,7 @@ export async function prepareGatewayRunShutdown(
   return {
     failure,
     released,
+    inspectDetails: () => ({ effects: interrupted.describePending() }),
     inspectPending: () => {
       const pending = interrupted.inspectPending();
       return {

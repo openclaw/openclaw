@@ -7,6 +7,7 @@ import {
   finishGatewayRestartTrace,
   formatGatewayPendingCloseSteps,
   measureGatewayCloseStep,
+  measureGatewayPeriodicMaintenanceChild,
   measureGatewayRestartTrace,
   recordGatewayRestartTraceSpan,
   startGatewayRestartTrace,
@@ -144,6 +145,53 @@ describe("gateway shutdown diagnostics", () => {
     closing.resolve();
     await closing.settled;
     expect(formatGatewayPendingCloseSteps()).toBe("none");
+  });
+
+  it("reports every live maintenance child and effect groups after ten seconds", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const prefix = "restart.close.periodic-maintenance";
+    for (let index = 0; index < 8; index++) {
+      wait(`runtime-${index}`, undefined, true);
+    }
+    function maintenanceChild(name: string) {
+      const deferred = createDeferredCore();
+      const settled = measureGatewayPeriodicMaintenanceChild(name, () => deferred.promise);
+      const child = { ...deferred, settled };
+      waits.push(child);
+      return child;
+    }
+    const coldStorage = maintenanceChild("session-cold-storage");
+    maintenanceChild("scheduler");
+    const worktree = maintenanceChild("worktree");
+    wait("restart.close.session-markers");
+    const pending = createDeferredCore();
+    const effects = [
+      { producer: "reply-turn", operation: "reply-database-release", activeCallbacks: 1 },
+    ];
+    const settled = measureGatewayCloseStep(
+      "restart.close.session-admissions",
+      () => pending.promise,
+      undefined,
+      () => ({ effects }),
+    );
+    waits.push({ ...pending, settled });
+    await advance();
+    expect(logInfo.mock.calls.some(([line]) => line.includes("pending details"))).toBe(false);
+    worktree.resolve();
+    await worktree.settled;
+    await advance();
+    expect(logInfo).toHaveBeenCalledWith(
+      `shutdown pending details: ${prefix} {"children":["session-cold-storage","scheduler"]}`,
+    );
+    expect(logInfo).toHaveBeenCalledWith(
+      `shutdown pending details: restart.close.session-admissions ${JSON.stringify({ effects })}`,
+    );
+    coldStorage.resolve();
+    await coldStorage.settled;
+    await advance();
+    expect(logInfo).toHaveBeenCalledWith(
+      `shutdown pending details: ${prefix} {"children":["scheduler"]}`,
+    );
   });
 
   it("keeps the parent ready duration when recording child spans", () => {

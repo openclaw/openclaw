@@ -479,8 +479,15 @@ export async function admitChatSend(
     const acp = await prepareChatSendAcpMetadata(params);
     admissionPhase?.mark("detail.admission.lifecycle_prepare");
     gatewayWorkAdmission = await beginSessionEffect({
+      producer: "chat-send",
       agentId,
       sourceInput: admittedRunAbort.entry?.input,
+      inspectAwaitedOperation: () => {
+        const adapter = admittedRunAbort.entry?.adapter;
+        return adapter?.projectSessionTerminalPending || adapter?.projectSessionTerminalPersistence
+          ? "chat-terminal-persistence"
+          : undefined;
+      },
       isSettling: () => admittedRunAbort.entry?.adapter.terminalOutcomeObserved === true,
       target: sessionTarget,
       storeWriterIdentities: [sessionKey, session.sessionTarget.storeKey],
