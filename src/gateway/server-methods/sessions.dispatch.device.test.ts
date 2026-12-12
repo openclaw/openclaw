@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ErrorCodes,
@@ -6,6 +7,7 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { registerAgentHarness } from "../../agents/harness/registry.js";
 import type { PairedDevice } from "../../infra/device-pairing.types.js";
+import { acquireGatewayLock } from "../../infra/gateway-lock.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import {
   getActivePluginRegistry,
@@ -145,15 +147,23 @@ describe("sessions.dispatch device targets", () => {
       layout: "state-only",
       label: "sessions-dispatch-device",
     });
+    let owner: Awaited<ReturnType<typeof acquireGatewayLock>> | undefined;
     try {
-      // These handlers bypass Gateway startup. Complete shared schema creation before
-      // session fixture writes can race dispatch and maintenance readers.
+      const lock = expectDefined(
+        await acquireGatewayLock({ allowInTests: true }),
+        "dispatch fixture Gateway state owner",
+      );
+      owner = lock;
       openOpenClawStateDatabase();
+      return async () => {
+        await lock.release();
+        await state.cleanup();
+      };
     } catch (error) {
+      await owner?.release();
       await state.cleanup();
       throw error;
     }
-    return state.cleanup;
   });
 
   beforeEach(() => {
