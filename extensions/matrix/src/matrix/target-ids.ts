@@ -60,6 +60,16 @@ export function isMatrixRoomId(raw: string): boolean {
 }
 
 /**
+ * Returns `raw` trimmed when it is a Matrix event ID, which every room version marks with
+ * the `$` sigil. Reply and thread targets reach the plugin from any caller; clients such as
+ * Element X cannot render an event whose relation names anything else (#210895).
+ */
+export function normalizeMatrixEventId(raw?: string | number | null): string | undefined {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  return trimmed.startsWith("$") && trimmed.length > 1 ? trimmed : undefined;
+}
+
+/**
  * Whether `raw` is an invite auto-join target the room matcher can ever accept:
  * the wildcard, a literal room ID, or a full `#alias:server` with both a local
  * part and a server name. This is the shared contract for
