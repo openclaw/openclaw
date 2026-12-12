@@ -230,7 +230,21 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
    * whichever writer moved the offset (native input, reader-anchor correction, virtual-core), so
    * a reader who reached the edge loads history regardless of which write landed last.
    */
-  protected evaluateHistoryEdge(): void {
+  protected evaluateHistoryEdge(beforeInitialReveal = false): boolean | void {
+    if (beforeInitialReveal) {
+      const state = this.state;
+      if (
+        !state ||
+        chatHistoryRequests(state).compactOpeningSessionKey !== state.sessionKey ||
+        !this.transcript.hasMessageRows ||
+        this.historyReaderIntent
+      ) {
+        return false;
+      }
+      if (this.historyViewportFillAttempted) {
+        return this.history.loadingOlder;
+      }
+    }
     const catalogSession = Boolean(this.state && parseCatalogSessionKey(this.state.sessionKey));
     const historyLoading = catalogSession ? this.history.catalogLoading : this.state?.chatLoading;
     if (historyLoading) {
@@ -247,7 +261,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       document.visibilityState === "hidden" ||
       !this.state?.connected ||
       !this.hasOlderMessages() ||
-      !this.transcript.isPositionSettled ||
+      (!beforeInitialReveal && !this.transcript.isPositionSettled) ||
       this.history.loadingOlder ||
       this.historyAutoLoadBlocked
     ) {
@@ -278,6 +292,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     }
     this.historyReaderIntent = false;
     void this.loadOlderMessages(readerIntent);
+    return true;
   }
 
   /**
