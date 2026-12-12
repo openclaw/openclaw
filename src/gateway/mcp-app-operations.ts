@@ -147,6 +147,7 @@ async function assertMcpAppGatewayToolPolicy(params: {
   toolName: string;
   input: unknown;
   config: OpenClawConfig | undefined;
+  appToolPolicyNames?: ReadonlyMap<string, string>;
 }): Promise<void> {
   if (!params.config?.tools?.gatewayPolicy) {
     return;
@@ -155,13 +156,15 @@ async function assertMcpAppGatewayToolPolicy(params: {
   const tool = catalog.tools.find(
     (entry) => entry.serverName === params.serverName && entry.toolName === params.toolName,
   );
-  const projected = projectedMcpAppTool(catalog, params.serverName, params.toolName);
-  if (!tool || !projected) {
+  const policyName = params.appToolPolicyNames
+    ? params.appToolPolicyNames.get(params.toolName)
+    : projectedMcpAppTool(catalog, params.serverName, params.toolName)?.name;
+  if (!tool || !policyName) {
     throw new Error(`MCP tool "${params.toolName}" is not app-callable`);
   }
   createGatewayToolPolicyAssertion(
     {
-      name: projected.name,
+      name: policyName,
       parameters: tool.inputSchema,
     },
     params.config,
@@ -281,7 +284,12 @@ export async function prepareModelCreatedAppToolCall(
     runtime: SessionMcpRuntime;
     view: Pick<
       McpAppViewLease,
-      "serverName" | "sessionId" | "agentId" | "requesterId" | "allowedAppToolNames"
+      | "serverName"
+      | "sessionId"
+      | "agentId"
+      | "requesterId"
+      | "allowedAppToolNames"
+      | "appToolPolicyNames"
     >;
   },
   request: (
@@ -366,7 +374,10 @@ export async function prepareModelCreatedAppToolCall(
     throw new Error("MCP App approval origin is not known to the current server/native owner");
   }
   const projected = projectedMcpAppTool(catalog, view.serverName, request.toolName);
-  if (!projected) {
+  const policyName = view.appToolPolicyNames
+    ? view.appToolPolicyNames.get(request.toolName)
+    : projected?.name;
+  if (!projected || !policyName) {
     throw new Error("MCP App current tool projection is unavailable");
   }
   const expectedToolPolicy = JSON.stringify({ server, tool });
@@ -401,7 +412,7 @@ export async function prepareModelCreatedAppToolCall(
       client,
       current: live,
       readPreparedSessionEntry: (source) => projection.sharingTarget(source)?.entry,
-      toolName: projected.name,
+      toolName: policyName,
       toolMeta: getPluginToolMeta(projected),
       assertNativeRuntimeCurrent: runtime.assertOwnerCurrent,
     });
@@ -461,6 +472,7 @@ export async function executeMcpAppOperation(
         serverName: view.serverName,
         toolName: operation.params.name,
         input,
+        appToolPolicyNames: view.appToolPolicyNames,
         config: request?.options
           ? request.options.context.getRuntimeConfig()
           : request?.context?.getRuntimeConfig(),
@@ -521,6 +533,7 @@ export async function executeMcpAppOperation(
             sessionKey: runtime.sessionKey,
             requesterId: resolveMcpAppRequesterId(request.options.client),
             assertCurrent,
+            appToolPolicyNames: view.appToolPolicyNames,
             prepareToolCall: view.prepareToolCall,
           },
           toolName: operation.params.name,
@@ -637,6 +650,7 @@ export async function callMcpAppToolWithElicitation(params: {
     serverName: params.origin.serverName,
     toolName: params.toolName,
     input: params.input,
+    appToolPolicyNames: params.origin.appToolPolicyNames,
     config: params.options.context.getRuntimeConfig(),
   });
   const questions = new Map<string, import("./question-manager.js").QuestionObservation>();

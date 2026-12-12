@@ -35,9 +35,14 @@ function manageRuntime() {
   return { runtime, callTool };
 }
 
-function callManage(runtime: SessionMcpRuntime, action: string) {
+function callManage(
+  runtime: SessionMcpRuntime,
+  action: string,
+  gatewayConfig = config,
+  appToolPolicyNames?: ReadonlyMap<string, string>,
+) {
   const options = {
-    context: { getRuntimeConfig: () => config },
+    context: { getRuntimeConfig: () => gatewayConfig },
   } as GatewayRequestHandlerOptions;
   return callMcpAppToolWithElicitation({
     options,
@@ -47,6 +52,7 @@ function callManage(runtime: SessionMcpRuntime, action: string) {
       agentId: "main",
       sessionKey: "agent:main:main",
       assertCurrent: () => {},
+      appToolPolicyNames,
     },
     toolName: "manage",
     input: { action },
@@ -134,6 +140,28 @@ describe("MCP App gateway action policy", () => {
       { action: "read" },
       expect.objectContaining({ assertCurrent: expect.any(Function) }),
     );
+  });
+
+  it("uses the admitted policy name when a coding tool reserved the catalog name", async () => {
+    const { runtime, callTool } = manageRuntime();
+    const gatewayConfig: OpenClawConfig = {
+      tools: {
+        gatewayPolicy: {
+          allow: ["lab__manage", "lab__manage-2"],
+          actions: { lab__manage: ["read", "write"], "lab__manage-2": ["read"] },
+        },
+      },
+    };
+    const names = new Map([["manage", "lab__manage-2"]]);
+
+    await expect(callManage(runtime, "write", gatewayConfig, names)).rejects.toThrow(
+      'Gateway tool policy denies lab__manage-2 action "write".',
+    );
+    expect(callTool).not.toHaveBeenCalled();
+    await expect(callManage(runtime, "read", gatewayConfig, names)).resolves.toEqual({
+      content: [],
+    });
+    expect(callTool).toHaveBeenCalledOnce();
   });
 
   it("keeps a collision-suffixed tool on its own action grant", async () => {
