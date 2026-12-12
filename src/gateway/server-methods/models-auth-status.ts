@@ -37,11 +37,9 @@ import type { OpenClawConfig } from "../../config/config.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { normalizePluginsConfig, resolveEnableState } from "../../plugins/config-state.js";
 import type { ProviderAuthMethod } from "../../plugins/provider-authentication.types.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
-import type { PluginOrigin } from "../../plugins/types.js";
 import { refreshActiveProviderAuthRuntimeSnapshot } from "../../secrets/runtime.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunsForProvider } from "../chat-abort.js";
@@ -100,19 +98,6 @@ function listLoadedAuthMethods(provider: string): readonly ProviderAuthMethod[] 
 
 function projectOAuthAccountActions(
   provider: string,
-  cfg?: OpenClawConfig,
-  manifestPlugins?: readonly {
-    id: string;
-    origin: PluginOrigin;
-    enabledByDefault?: boolean;
-    providerAuthChoices?: readonly {
-      provider: string;
-      supportsRevoke?: boolean;
-      disconnectLabel?: string;
-      accountManagementUrl?: string;
-      accountManagementLabel?: string;
-    }[];
-  }[],
 ): ModelAuthStatusProvider["oauthAccountActions"] {
   const methods = listLoadedAuthMethods(provider);
   // Disconnect and the manage link may come from different auth methods.
@@ -121,40 +106,17 @@ function projectOAuthAccountActions(
     (method) =>
       method.accountManagementUrl && URL.parse(method.accountManagementUrl)?.protocol === "https:",
   );
-  const normalizedProvider = normalizeProviderId(provider);
-  const normalizedPlugins = cfg ? normalizePluginsConfig(cfg.plugins) : undefined;
-  const manifestChoices =
-    manifestPlugins?.flatMap((plugin) => {
-      const enabled = normalizedPlugins
-        ? resolveEnableState(plugin.id, plugin.origin, normalizedPlugins, plugin.enabledByDefault)
-            .enabled
-        : true;
-      return (plugin.providerAuthChoices ?? [])
-        .filter((choice) => normalizeProviderId(choice.provider) === normalizedProvider)
-        .map((choice) => ({ choice, enabled }));
-    }) ?? [];
-  const manifestRevoking = manifestChoices.find(
-    ({ choice, enabled }) => enabled && choice.supportsRevoke,
-  )?.choice;
-  const manifestManaging = manifestChoices.find(
-    ({ choice }) =>
-      choice.accountManagementUrl && URL.parse(choice.accountManagementUrl)?.protocol === "https:",
-  )?.choice;
-  const hasDisconnect = Boolean(revoking || manifestRevoking);
-  const disconnectLabel = (revoking?.disconnectLabel ?? manifestRevoking?.disconnectLabel)?.trim();
-  const manageUrl = managing?.accountManagementUrl ?? manifestManaging?.accountManagementUrl;
-  const manageLabel = (
-    managing?.accountManagementLabel ?? manifestManaging?.accountManagementLabel
-  )?.trim();
-  if (!hasDisconnect && !manageUrl) {
+  const disconnectLabel = revoking?.disconnectLabel?.trim();
+  const manageLabel = managing?.accountManagementLabel?.trim();
+  if (!revoking && !managing?.accountManagementUrl) {
     return undefined;
   }
   return {
-    ...(hasDisconnect ? { disconnect: disconnectLabel ? { label: disconnectLabel } : {} } : {}),
-    ...(manageUrl
+    ...(revoking ? { disconnect: disconnectLabel ? { label: disconnectLabel } : {} } : {}),
+    ...(managing?.accountManagementUrl
       ? {
           manage: {
-            url: manageUrl,
+            url: managing.accountManagementUrl,
             ...(manageLabel ? { label: manageLabel } : {}),
           },
         }
@@ -423,24 +385,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
       if (revoke) {
         const profileId = removedProfiles[0]!;
         const credential = store.profiles[profileId];
-        let revokeGrant = listLoadedAuthMethods(provider).find((method) => method.revoke)?.revoke;
-        if (!revokeGrant) {
-          const [{ resolveOwningPluginIdsForProvider }, { resolvePluginProvidersCore }] =
-            await Promise.all([
-              import("../../plugins/providers.js"),
-              import("../../plugins/providers.runtime.js"),
-            ]);
-          const onlyPluginIds = resolveOwningPluginIdsForProvider({ provider, config: cfg });
-          if (onlyPluginIds && onlyPluginIds.length > 0) {
-            const providerId = normalizeProviderId(provider);
-            revokeGrant = resolvePluginProvidersCore({
-              config: cfg,
-              onlyPluginIds: [...onlyPluginIds],
-            })
-              .find((entry) => normalizeProviderId(entry.id) === providerId)
-              ?.auth?.find((method) => method.revoke)?.revoke;
-          }
-        }
+        const revokeGrant = listLoadedAuthMethods(provider).find((method) => method.revoke)?.revoke;
         if (credential?.type !== "oauth" || !revokeGrant) {
           respondError(
             respond,
@@ -780,11 +725,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
               : {}),
           ...(apiKey ? { apiKey } : {}),
           oauthAccountActions: hasRefreshableProfile
-            ? projectOAuthAccountActions(
-                prov.provider,
-                cfg,
-                preparedSnapshot.metadataSnapshot.manifestRegistry.plugins,
-              )
+            ? projectOAuthAccountActions(prov.provider)
             : undefined,
           ...(!apiKey &&
           !prov.profiles.some((profile) => profile.type === "api_key") &&

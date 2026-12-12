@@ -56,13 +56,13 @@ Choose **Kilo Gateway API key**, pass `--kilocode-api-key`, or set
 
 ## Host compatibility
 
-- **OpenClaw `>=2026.12.10`:** API-key setup and inference do not load the OAuth
-  module and continue working unchanged. OAuth browser sign-in displays the
-  authorize URL and invokes the host's `openUrl` hook; remote, SSH, and channel
-  sessions use device-code sign-in.
-- **Automatic browser-opener fallback & cold-start Gateway Disconnect:**
-  Detecting a failed local host browser launch (`tryOpenUrl`) and exposing
-  Gateway Disconnect before Kilo inference loads the provider require a host
-  build that supports those capabilities. On older `2026.12.10` hosts, use
-  device-code sign-in on headless/non-browser setups and withdraw consent at
-  <https://uts.kiloapps.io/signin/apps> if Gateway Disconnect is unavailable.
+- **OpenClaw `>=2026.12.10`:** API-key setup and inference never load the OAuth
+  module and work unchanged. On hosts that provide `tryOpenUrl` or a hosted
+  `prompter.openUrl`, local sign-in uses browser PKCE loopback with automatic
+  device-code fallback when launch fails. On older `2026.12.10` CLI hosts
+  without `tryOpenUrl`, OAuth sign-in uses the device-code flow directly so it
+  never waits for a callback after a silent browser launch failure.
+- **Disconnecting:** When the Kilo provider is loaded in the Gateway, Gateway
+  Disconnect revokes the selected grant at Kilo (`https://uts.kiloapps.io/revoke`).
+  Otherwise, local sign-out removes the profile and consent can be withdrawn at
+  <https://uts.kiloapps.io/signin/apps>.

@@ -725,14 +725,6 @@ export type PluginManifestProviderAuthChoice = {
   credentialOnly?: boolean;
   /** Fixed-input sign-in offered in private owner-only chat. */
   channelLogin?: { aliases?: string[] };
-  /** OAuth method supports targeted provider-side grant revocation on Gateway Disconnect. */
-  supportsRevoke?: boolean;
-  /** Optional button label for Gateway Disconnect when the provider plugin is cold. */
-  disconnectLabel?: string;
-  /** Optional HTTPS URL where users can manage connected apps at the provider. */
-  accountManagementUrl?: string;
-  /** Optional label for the external account-management link. */
-  accountManagementLabel?: string;
   /**
    * Interactive onboarding surfaces where this auth choice should appear.
    * Defaults to `["text-inference"]` when omitted.

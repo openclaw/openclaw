@@ -133,7 +133,9 @@ function pendingAuthorizationHtml(message: string): string {
 }
 
 function shouldUseDeviceCode(ctx: ProviderAuthContext): boolean {
-  return ctx.isRemote || Boolean(ctx.prompter.deviceCode);
+  return (
+    ctx.isRemote || Boolean(ctx.prompter.deviceCode) || (!ctx.prompter.openUrl && !ctx.tryOpenUrl)
+  );
 }
 
 function isUtsRefreshToken(value: string): boolean {
@@ -652,7 +654,19 @@ async function pollDeviceCode(params: {
     }
   }
   if (result.status === 429) {
-    return { kind: "terminal", error: new ProviderAuthFailure("rate_limited") };
+    const providerDetail =
+      result.retryAfterSeconds !== undefined
+        ? `Kilo Gateway sign-in was rate limited (HTTP 429). Wait ${result.retryAfterSeconds} seconds, then sign in again.`
+        : "Kilo Gateway sign-in was rate limited (HTTP 429). Wait a moment, then sign in again.";
+    return {
+      kind: "terminal",
+      error: new ProviderAuthFailure("rate_limited", {
+        providerDetail,
+        ...(result.retryAfterSeconds !== undefined
+          ? { retryAfterMs: result.retryAfterSeconds * 1000 }
+          : {}),
+      }),
+    };
   }
   if (result.status >= 500 && result.status < 600) {
     return { kind: "terminal", error: new ProviderAuthFailure("provider_unavailable") };

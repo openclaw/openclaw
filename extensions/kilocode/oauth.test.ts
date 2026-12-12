@@ -170,6 +170,7 @@ function authContext(overrides: Partial<ProviderAuthContext> = {}) {
     },
     isRemote: false,
     openUrl: vi.fn(async () => {}),
+    tryOpenUrl: vi.fn(async () => true),
     oauth: {
       createVpsAwareHandlers: () => {
         throw new Error("must not use VPS-aware handlers");
@@ -272,9 +273,6 @@ describe("manifest", () => {
       credentialOnly: true,
       channelLogin: {},
       docsUrl: "https://kilo.ai/docs/gateway/oauth",
-      supportsRevoke: true,
-      disconnectLabel: "Disconnect Kilo Gateway sign-in",
-      accountManagementUrl: "https://uts.kiloapps.io/signin/apps",
     });
   });
 });
@@ -305,7 +303,7 @@ describe("loopback login", () => {
     expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
     expect(authorize.searchParams.get("code_challenge")).toBeTruthy();
     expect(authorize.searchParams.get("state")).toBeTruthy();
-    expect(ctx.openUrl).toHaveBeenCalledWith(authorize.toString());
+    expect(ctx.tryOpenUrl).toHaveBeenCalledWith(authorize.toString());
 
     expect(guardedFetch).toHaveBeenCalledTimes(2);
     expect(requestAt(0)).toMatchObject({
@@ -491,13 +489,14 @@ describe("real loopback transport", () => {
     reply(profilePayload());
     const { ctx } = authContext();
     let responsePromise: Promise<Response> | undefined;
-    ctx.openUrl = vi.fn(async (url: string) => {
+    ctx.tryOpenUrl = vi.fn(async (url: string) => {
       const authorize = new URL(url);
       const callback = new URL(authorize.searchParams.get("redirect_uri")!);
       callback.searchParams.set("iss", ISSUER);
       callback.searchParams.set("code", "real-loopback-code");
       callback.searchParams.set("state", authorize.searchParams.get("state")!);
       responsePromise = fetch(callback.toString());
+      return true;
     });
     const login = await loginKilocodeOAuth(ctx);
     expect(login.access).toBe("inference-access");
@@ -521,13 +520,13 @@ describe("browser launch fallback", () => {
     interval: 0.1,
   };
 
-  it("closes the loopback listener and falls back to device sign-in when openUrl throws", async () => {
+  it("closes the loopback listener and falls back to device sign-in when tryOpenUrl throws", async () => {
     const server = mockLoopbackServer();
     reply(devicePayload);
     reply(issuedTokens());
     reply(profilePayload());
     const { ctx } = authContext();
-    ctx.openUrl = vi.fn(async () => {
+    ctx.tryOpenUrl = vi.fn(async () => {
       throw new Error("no browser available");
     });
     const pending = loginKilocodeOAuth(ctx);
@@ -536,9 +535,24 @@ describe("browser launch fallback", () => {
     const login = await pending;
     expect(login.access).toBe("inference-access");
     expect(server.close).toHaveBeenCalled();
-    expect(ctx.openUrl).toHaveBeenCalledWith(
+    expect(ctx.tryOpenUrl).toHaveBeenCalledWith(
       expect.stringContaining("https://uts.kiloapps.io/authorize"),
     );
+    expect(requestAt(0).url).toBe("https://uts.kiloapps.io/device_authorization");
+  });
+
+  it("uses device sign-in automatically on older CLI hosts without tryOpenUrl", async () => {
+    const start = vi.spyOn(providerAuthRuntime, "startProviderOAuthLoopbackCallbackServer");
+    reply(devicePayload);
+    reply(issuedTokens());
+    reply(profilePayload());
+    const { ctx } = authContext({ tryOpenUrl: undefined });
+    const pending = loginKilocodeOAuth(ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(start).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    const login = await pending;
+    expect(login.access).toBe("inference-access");
     expect(requestAt(0).url).toBe("https://uts.kiloapps.io/device_authorization");
   });
 
@@ -724,15 +738,15 @@ describe("device code login", () => {
     expect(guardedFetch).toHaveBeenCalledTimes(2);
   });
 
-  it("maps a 429 poll failure to rate_limited without replaying the device code", async () => {
+  it("maps a 429 poll failure to rate_limited preserving Retry-After without replaying the device code", async () => {
     reply(devicePayload);
-    reply({ error: "temporarily_unavailable" }, 429, { "Retry-After": "0" });
+    reply({ error: "temporarily_unavailable" }, 429, { "Retry-After": "12" });
     const { ctx } = authContext({ isRemote: true });
     const pending = loginKilocodeOAuth(ctx).catch((caught: unknown) => caught);
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(100);
     const error = await pending;
-    expect(error).toMatchObject({ reason: "rate_limited" });
+    expect(error).toMatchObject({ reason: "rate_limited", retryAfterMs: 12_000 });
     expect(guardedFetch).toHaveBeenCalledTimes(2);
   });
 

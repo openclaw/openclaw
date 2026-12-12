@@ -10,7 +10,6 @@
   "providerNames": {
     "kilocode": "Kilo Gateway"
   },
-  "autoEnableWhenConfiguredProviders": ["kilocode"],
   "modelPricing": {
     "providers": {
       "kilocode": {
@@ -62,10 +61,7 @@
       "appGuidedAuth": "device-code",
       "credentialOnly": true,
       "channelLogin": {},
-      "docsUrl": "https://kilo.ai/docs/gateway/oauth",
-      "supportsRevoke": true,
-      "disconnectLabel": "Disconnect Kilo Gateway sign-in",
-      "accountManagementUrl": "https://uts.kiloapps.io/signin/apps"
+      "docsUrl": "https://kilo.ai/docs/gateway/oauth"
     }
   ],
   "configSchema": {
