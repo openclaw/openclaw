@@ -1,7 +1,7 @@
 import type { WorkspaceFilesystemEvidence } from "../../agents/workspace-state-guard.js";
 import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-identity.types.js";
 import type { SessionMember, SessionParticipantRecord } from "./session-membership-facts.types.js";
-import type { SessionPendingInputRow } from "./session-pending-input.types.js";
+import type { SessionPendingInputCustodyRow } from "./session-pending-input.types.js";
 import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
 import type {
   SessionTranscriptContextVersion,
@@ -62,7 +62,7 @@ export type SessionActorHotState = {
   participants: SessionParticipantRecord[];
   members: SessionMember[];
   /** Durable actors expose unconsumed custody only, not retained source history. */
-  pendingInputs: Array<Omit<SessionPendingInputRow, "message_json">>;
+  pendingInputs: SessionPendingInputCustodyRow[];
   /** Retry-key membership is complete only with resident modelContext. */
   completionKeys: string[];
   transcript: {

@@ -8,13 +8,12 @@ import type {
 import { defaultSlotIdForKey, resolveSlotSelection } from "../../../../../src/plugins/slots.ts";
 import type { GatewayBrowserClient, GatewayHelloOk } from "../../../api/gateway.ts";
 import type { ConfigSnapshot } from "../../../api/types.ts";
-import { pluginTabLocation } from "../../../app-route-paths.ts";
-import type { ApplicationContext } from "../../../app/context.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerDreamingEnglish } from "../../../i18n/locales/en-dreaming.ts";
 import { copyToClipboard } from "../../../lib/clipboard.ts";
 import type { RuntimeConfigCapability } from "../../../lib/config/runtime-config-capability.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
+import { formatTimeMs } from "../../../lib/format.ts";
 import {
   canCallGatewayMethod,
   isGatewayMethodAdvertised,
@@ -210,6 +209,15 @@ export function createDreamingState(
     wikiOverview: null,
     lastError: null,
   };
+}
+
+export function resolveDreamingNextCycle(status: DreamingState["dreamingStatus"]): string | null {
+  const nextRunAtMs = Object.values(status?.phases ?? {})
+    .flatMap((phase) =>
+      phase.enabled && typeof phase.nextRunAtMs === "number" ? [phase.nextRunAtMs] : [],
+    )
+    .toSorted((a, b) => a - b)[0];
+  return formatTimeMs(nextRunAtMs, { hour: "numeric", minute: "2-digit" }, "") || null;
 }
 
 type DreamingConfigCapability = Pick<
@@ -433,42 +441,6 @@ export function clearSettledDreamingRead(state: DreamingState, key: DreamingReso
   }
 }
 
-export function openKnowledgePluginView(
-  context: Pick<ApplicationContext, "basePath" | "navigate">,
-  agentId: string,
-  query?: string,
-) {
-  const tab = pluginTabLocation({ pluginId: "knowledge", id: "overview" }, context.basePath);
-  const search = new URLSearchParams(tab.search);
-  search.set("p.agent", agentId);
-  search.set("p.view", query ? "search" : "browse");
-  if (query) {
-    search.set("p.q", query);
-  }
-  context.navigate("plugin", { pathname: tab.pathname, search: "?" + search.toString() });
-}
-
-export function normalizeWikiPagePreview(lookup: string, response: unknown): WikiPagePreview {
-  const payload = asRecord(response);
-  const content =
-    typeof payload?.content === "string" && payload.content.length > 0
-      ? payload.content
-      : t("dreaming.wiki.noContent");
-  const updatedAt = normalizeTrimmedString(payload?.updatedAt);
-  const totalLines =
-    typeof payload?.totalLines === "number" && Number.isFinite(payload.totalLines)
-      ? Math.max(0, Math.floor(payload.totalLines))
-      : undefined;
-  return {
-    title: normalizeTrimmedString(payload?.title) ?? lookup,
-    path: normalizeTrimmedString(payload?.path) ?? lookup,
-    content,
-    ...(totalLines === undefined ? {} : { totalLines }),
-    ...(payload?.truncated === true ? { truncated: true } : {}),
-    ...(updatedAt ? { updatedAt } : {}),
-  };
-}
-
 export async function runDreamDiaryAction(
   state: DreamingState,
   method: DreamDiaryActionMethod,
@@ -537,19 +509,24 @@ export async function runDreamDiaryAction(
   }
 }
 
-export async function copyDreamingArchivePath(state: DreamingState): Promise<boolean> {
+export async function copyDreamingArchivePath(
+  state: DreamingState,
+  isCurrent: () => boolean = () => true,
+  onFailure?: () => void,
+): Promise<boolean> {
   const path = state.dreamDiaryActionArchivePath;
   if (!path) {
     return false;
   }
-  const copied = await copyToClipboard(path);
+  const isCurrentArchive = () => isCurrent() && state.dreamDiaryActionArchivePath === path;
+  if (!(await copyToClipboard(path, isCurrentArchive, onFailure)) || !isCurrentArchive()) {
+    return false;
+  }
   state.dreamDiaryActionMessage = {
-    kind: copied ? "success" : "error",
-    text: t(
-      copied ? "dreaming.actions.archivePathCopied" : "dreaming.actions.archivePathCopyFailed",
-    ),
+    kind: "success",
+    text: t("dreaming.actions.archivePathCopied"),
   };
-  return copied;
+  return true;
 }
 
 export type DreamingConfigPathSupport = "supported" | "unsupported" | "unknown";
@@ -586,13 +563,13 @@ export async function updateDreamingEnabled(
   config: DreamingConfigCapability,
   enabled: boolean,
   canDispatch: () => boolean = () => true,
-): Promise<boolean> {
+): Promise<"updated" | "validation-rejected" | "not-updated"> {
   if (state.dreamingModeSaving || !canDispatch()) {
-    return false;
+    return "not-updated";
   }
   if (!config.state.configSnapshot?.hash) {
     state.dreamingStatusError = t("dreaming.actions.configHashMissing");
-    return false;
+    return "not-updated";
   }
   const { pluginId } = resolveConfiguredDreaming(
     asRecord(config.state.configSnapshot?.config) ?? null,
@@ -602,19 +579,20 @@ export async function updateDreamingEnabled(
     const message = t("dreaming.actions.unsupportedPlugin", { pluginId });
     state.dreamingStatusError = message;
     state.lastError = message;
-    return false;
+    return "not-updated";
   }
   if (
     state.dreamingModeSaving ||
     !canDispatch() ||
     !canCallDreamingMethod(state, "config.patch", "operator.admin")
   ) {
-    return false;
+    return "not-updated";
   }
   state.dreamingModeSaving = true;
   state.dreamingStatusError = null;
   clearSettledDreamingRead(state, "dreamingStatus");
   let updated: boolean;
+  let validationRejected = false;
   try {
     updated = await config.patch({
       raw: {
@@ -632,9 +610,15 @@ export async function updateDreamingEnabled(
       },
       note: "Dreaming settings updated from the Dreaming tab.",
       canDispatch,
+      onValidationRejected: () => {
+        validationRejected = true;
+      },
     });
     if (!canDispatch()) {
-      return false;
+      return "not-updated";
+    }
+    if (validationRejected) {
+      return "validation-rejected";
     }
     if (!updated) {
       state.dreamingStatusError =
@@ -651,5 +635,5 @@ export async function updateDreamingEnabled(
       enabled,
     };
   }
-  return updated;
+  return updated ? "updated" : "not-updated";
 }

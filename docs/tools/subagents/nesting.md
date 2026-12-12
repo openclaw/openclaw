@@ -89,7 +89,11 @@ Completed subagent history does not block reset. Completed children still partic
 ### Cascade stop
 
 Explicit cancellation of an orchestrator cascades through its descendant
-tree. `/stop` in the main chat applies to that requester's child tree.
+tree. A Stop cancels the children of every run it stops: Esc in the TUI, Stop
+in a connected app and an exact-run Stop stop the children of the stopped
+turn, while children that an earlier, finished turn started keep running.
+`/stop` in the main chat and `sessions.abort` stop the session's whole child
+tree.
 See [Stopping](/tools/subagents/operations#stopping) for scope and incomplete-cancellation behavior.
 
 ## Authentication

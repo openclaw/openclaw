@@ -279,7 +279,7 @@ Sessions are reused until you reset them manually or opt into an automatic reset
   interaction, including browser Talk consults. Heartbeat, cron, and exec system
   events do not keep the session alive.
 - **Manual reset** - type `/new` or `/reset` in chat. `/new <model>` also
-  switches the model.
+  switches the model, and `/new default` clears a pinned model.
 
 When both daily and idle resets are configured, whichever expires first wins.
 The message that triggers an automatic reset continues in the new conversation.
@@ -323,9 +323,10 @@ This includes channel threads and non-default agents; replies retain the session
 recorded channel and thread. Marker persistence uses the process shutdown deadline.
 Shutdown and startup log per-agent marked/resumed counts and skip reasons.
 
-Running children stop quietly and do not resume independently. Their root requester
-receives the single resume input and can inspect results, send new instructions,
-or spawn replacements. Cron occurrence sessions and ACP/external-harness sessions
+A running child resumes on its own after a graceful restart; its parent is woken once
+with the resumed run's result. After a crash, or when the resume is refused, the child
+stops and its parent is woken once with an interrupted outcome. Cron occurrence
+sessions and ACP/external-harness sessions
 keep their own lifecycle owners.
 
 The input uses the recorded human owner's current authority, or the human creator

@@ -227,6 +227,48 @@ describe("openclaw-file-preview-modal", () => {
     },
   );
 
+  it.each([false, true])(
+    "preserves space-indented Markdown semantics (frontmatter: %s)",
+    async (frontmatter) => {
+      let seed = 0x205834;
+      const draw = (limit: number) => {
+        seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+        return Math.floor((seed / 2 ** 32) * limit);
+      };
+      const path = "guide.md";
+      for (const eol of ["\n", "\r\n"]) {
+        for (const indent of [3, 4, 5 + draw(4)]) {
+          const text = `Example ${1 + draw(99)}`;
+          const contents = [
+            ...(frontmatter ? ["---", "title: Guide", "---"] : []),
+            ...Array.from({ length: draw(3) }, () => ""),
+            " ".repeat(indent) + text,
+            "",
+            "## Next steps",
+          ].join(eol);
+          const modal = await renderPreview({
+            layout: "document",
+            activePath: path,
+            previewFiles: [{ path, size: "1 KB", contents }],
+          });
+          const preview = modal.querySelector(".detail-body article");
+          expect(
+            {
+              paragraph: preview?.querySelector("p")?.textContent,
+              code: preview?.querySelector("pre code")?.textContent,
+              heading: preview?.querySelector("h2")?.textContent,
+            },
+            JSON.stringify(contents),
+          ).toEqual({
+            paragraph: indent === 3 ? text : undefined,
+            code: indent >= 4 ? " ".repeat(indent - 4) + text + "\n" : undefined,
+            heading: "Next steps",
+          });
+        }
+      }
+    },
+  );
+
   it("navigates only expanded document folders", async () => {
     const modal = await renderPreview({
       layout: "document",

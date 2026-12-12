@@ -1,6 +1,8 @@
 import { t } from "./i18n/index.js";
 /** Scribe dialogs: the start dialog with each scribe's options and prompt, and the turn-off confirmation. */
 import { button, choice, el } from "./page-dom.js";
+import { mailFields } from "./scribe-mail-fields.js";
+import { notionFields } from "./scribe-notion-fields.js";
 import { slackFields } from "./scribe-slack-fields.js";
 import { ScribeActionError } from "./scribes-actions.js";
 import {
@@ -61,9 +63,19 @@ const PLUGIN_STATE: Record<PluginReadiness, string> = {
   "needs-sign-in": "knowledge.scribeDialog.plugin.needsSignIn",
   ready: "knowledge.scribeDialog.plugin.ready",
 };
-/** One line for a needed plugin's readiness. */
+/**
+ * One line for a needed plugin's readiness. A plugin whose sign-in only its runs can check is
+ * "on" rather than "connected".
+ */
 export const pluginStateText = (plugin: ScribePlugin, readiness: PluginReadiness) =>
-  t(PLUGIN_STATE[readiness], { plugin: plugin.name });
+  readiness === "ready" && plugin.checkedByRun
+    ? t("knowledge.scribeDialog.plugin.on", { plugin: plugin.name })
+    : t(PLUGIN_STATE[readiness], { plugin: plugin.name });
+
+/** What each run checks that the page can't, for a plugin that has such checks. */
+export const runCheckText = (plugin: ScribePlugin) =>
+  plugin.checkedByRun &&
+  t("knowledge.scribeDialog.plugin.runChecks", { checks: plugin.checkedByRun });
 
 // The control that fixes a needed plugin, by readiness; a ready plugin needs none.
 const PLUGIN_ACTION: Record<Exclude<PluginReadiness, "ready">, string> = {
@@ -364,6 +376,10 @@ function pluginNotice(input: StartDialogInput) {
         : t("knowledge.scribeDialog.plugin.blockedNotice", { state }),
     ),
   );
+  const checks = runCheckText(scribe.plugin);
+  if (checks) {
+    notice.append(el("p", checks, "knowledge-muted"));
+  }
   if (readiness !== "ready") {
     notice.append(pluginButton(input.basePath, scribe.plugin, readiness));
   }
@@ -441,7 +457,7 @@ function memoryFields(detection: ScribeDetection, agentName: string, changed: ()
       "checkbox",
       "scribe-memory-daily",
       t("knowledge.scribeDialog.memory.daily"),
-      t("knowledge.scribeDialog.memory.dailyHint"),
+      t("knowledge.scribeDialog.memory.datedHint"),
       false,
       toggle("daily-notes"),
       true,
@@ -607,6 +623,16 @@ export function openStartDialog(input: StartDialogInput) {
     options = fields.options;
   } else if (scribe.id === "granola") {
     const fields = granolaFields(changed);
+    frame.body.append(...fields.nodes);
+    mode = fields.mode;
+    options = fields.options;
+  } else if (scribe.id === "mail") {
+    const fields = mailFields(changed);
+    frame.body.append(...fields.nodes);
+    mode = fields.mode;
+    options = fields.options;
+  } else if (scribe.id === "notion") {
+    const fields = notionFields(changed);
     frame.body.append(...fields.nodes);
     mode = fields.mode;
     options = fields.options;

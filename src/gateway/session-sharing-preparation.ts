@@ -29,6 +29,10 @@ import {
   readDatabasePathIdentity,
   type DatabasePathIdentity,
 } from "../infra/sqlite-worker-identity.js";
+import {
+  createAuthorizationFactReporter,
+  type AuthorizationFactDiagnosis,
+} from "../logging/authorization-facts.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import {
@@ -101,9 +105,12 @@ export async function prepareSessionMutationFacts(
   let beforeDiscovery = params.storageReady !== undefined;
   let waitingForStorage = false;
   let invalidated = false;
+  const reportChangedFacts = createAuthorizationFactReporter();
+  let describeUnavailable: (() => AuthorizationFactDiagnosis) | undefined;
   let pendingTopologyChanges: SessionRowChange[] | undefined;
   let facts: PreparedSessionSourceFacts | undefined;
   let missingDatabaseIdentity: string | undefined;
+  let singleOwnerAbsence = false;
   let assertRegistryPublication: (() => void) | undefined;
   let followRegistration: ((change: AgentDatabaseRegistryChange) => void) | undefined;
   let creation: SessionEntryCreationOperation | undefined;
@@ -150,7 +157,9 @@ export async function prepareSessionMutationFacts(
         }
         if (
           beforeDiscovery ||
-          (facts?.target &&
+          (facts &&
+            (facts.target ||
+              (singleOwnerAbsence && !isOpenClawAgentDatabaseRegistryChange(change))) &&
             typeof change.scope === "object" &&
             change.scope.agentId &&
             change.scope.agentId !== agentId &&
@@ -577,6 +586,12 @@ export async function prepareSessionMutationFacts(
       const selectedDatabase = resolveUnsuffixedSqliteTargetFromSessionStorePath(
         selected.storePath,
       );
+      // A missing row in one bound agent database has a known owner, unlike an unbound absence.
+      singleOwnerAbsence =
+        sharing?.source.agentId === agentId &&
+        selectedDatabase.agentId === agentId &&
+        discoveryCandidates.length === 1 &&
+        !inventory.registryDiscovery;
       missingDatabaseIdentity = candidateIdentities.find(
         ({ candidate, identity }) =>
           candidate.path === selectedDatabase.path && identity.birthtime === undefined,
@@ -589,6 +604,7 @@ export async function prepareSessionMutationFacts(
         readSource,
       };
       const retained = sharing && acquisition.get(sharing.databaseIdentity, canonicalKey);
+      describeUnavailable = retained && (() => retained.describeUnavailable(readScope));
       expectedPlaceholder = retained?.readCurrent(readScope)?.placeholder;
       adoptCreatedEntry = (entry) => {
         retained?.adoptCreatedEntry(entry);
@@ -652,6 +668,7 @@ export async function prepareSessionMutationFacts(
       if (!retained) {
         throw new SessionMutationFactsUnavailableError();
       }
+      describeUnavailable = () => retained.describeUnavailable(readScope);
       readFacts = () => {
         const current = retained.readCurrent(readScope);
         if (!current?.entry) {
@@ -674,12 +691,24 @@ export async function prepareSessionMutationFacts(
     assertActive();
     assertSource = inventoryRead.assertRegistryCurrent;
     const readCurrent = (cfg: OpenClawConfig) => {
+      let boundary = "lifetime";
       try {
         assertActive();
+        boundary = "routing";
         assertRoutingCurrent(cfg);
+        boundary = "source";
         assertSource();
+        boundary = "retained-facts";
         return readFacts();
       } catch (error) {
+        if (boundary !== "routing") {
+          const diagnosis = describeUnavailable?.();
+          reportChangedFacts(boundary, {
+            publicationState: diagnosis?.publicationState ?? "committed",
+            before: { active: true, invalidated: false, ...diagnosis?.before },
+            after: { active, invalidated, ...diagnosis?.after },
+          });
+        }
         throw error instanceof SessionMutationFactsUnavailableError
           ? error
           : new SessionMutationFactsUnavailableError({ cause: error });

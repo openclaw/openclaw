@@ -75,6 +75,36 @@ it("prints calendar event previews", async () => {
   cli.expectText(output(), "meet events: 1", "* Project sync", MEET_URL);
 });
 
+it.each([
+  { name: "repeated token", responses: ["second", "second"], requests: [null, "second"] },
+  {
+    name: "token cycle",
+    responses: ["second", "third", "second"],
+    requests: [null, "second", "third"],
+  },
+])("reports a $name without requesting a Calendar page again", async ({ responses, requests }) => {
+  const requested: Array<string | null> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string) => {
+      requested.push(new URL(input).searchParams.get("pageToken"));
+      const nextPageToken = responses[requested.length - 1];
+      return nextPageToken
+        ? Response.json({ items: [], nextPageToken })
+        : new Response("fixture request limit reached", { status: 503 });
+    }),
+  );
+
+  const error = await runApiCommand("calendar-events", ["--event", "target", "--json"]).catch(
+    (failure: unknown) => (failure instanceof Error ? failure.message : String(failure)),
+  );
+  expect({ error, requested }).toEqual({
+    error: expect.stringContaining("Google Calendar events.list repeated nextPageToken"),
+    requested: requests,
+  });
+  expect(output()).toBe("");
+});
+
 function calendarListUrl(timeMin: Date, timeMax: Date, pageToken?: string) {
   const query = new URLSearchParams({
     maxResults: "50",
@@ -171,6 +201,69 @@ it.each([
     vi.useRealTimers();
   }
 });
+
+// Both zones use these offsets throughout the generated Jan–early Mar 2024 dates.
+it.each([
+  ["Asia/Kathmandu", "+05:45"],
+  ["America/St_Johns", "-03:30"],
+])(
+  "hands selection from an all-day Meet to a timed Meet at local midnight in %s",
+  async (timeZone, offset) => {
+    const seed = 205339;
+    let state = seed;
+    const draw = (limit: number) => {
+      state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+      return Math.floor((state / 2 ** 32) * limit);
+    };
+    const date = (day: number) => new Date(Date.UTC(2024, 0, day)).toISOString().slice(0, 10);
+
+    vi.stubEnv("TZ", "UTC");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (let sample = 0; sample < 12; sample++) {
+        const startDay = 27 + draw(32);
+        const start = date(startDay);
+        const end = date(startDay + 1 + draw(4));
+        // Explicit wire offsets provide an independent instant for the date-only end.
+        const midnight = `${end}T00:00:00${offset}`;
+        const items = [
+          { id: "all-day", start: { date: start }, end: { date: end }, hangoutLink: MEET_URL },
+          {
+            id: "timed",
+            start: { dateTime: midnight },
+            end: {
+              dateTime: new Date(Date.parse(midnight) + 60_000 * (15 + draw(46))).toISOString(),
+            },
+            hangoutLink: "https://meet.google.com/bbb-bbbb-bbb",
+          },
+        ];
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async () => Response.json({ timeZone, items })),
+        );
+
+        const secondsBefore = 1 + draw(59);
+        for (const [seconds, expected] of [
+          [-secondsBefore, "all-day"],
+          [0, "timed"],
+        ] as const) {
+          const now = new Date(Date.parse(midnight) + seconds * 1000);
+          vi.setSystemTime(now);
+          await runApiCommand("calendar-events", ["--today", "--json"]);
+          expect(json(), JSON.stringify({ seed, sample, timeZone, now, items })).toMatchObject({
+            events: [
+              { event: { id: "all-day" }, selected: expected === "all-day" },
+              { event: { id: "timed" }, selected: expected === "timed" },
+            ],
+          });
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("ends an active conference for a Meet space", async () => {
   const endUrl = "https://meet.googleapis.com/v2/spaces/space-resource-123:endActiveConference";

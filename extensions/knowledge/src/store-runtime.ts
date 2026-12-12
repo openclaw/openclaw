@@ -1,4 +1,4 @@
-import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
+import type { Worker } from "node:worker_threads";
 import type { StoreConfig } from "./real-vault.js";
 import { KnowledgeRestartError } from "./restart-error.js";
 import { StorageClient } from "./storage-client.js";
@@ -17,12 +17,12 @@ export class StoreRuntime {
   readonly client: StorageClient;
   private pending: Promise<void> = Promise.resolve();
   private retiredAt?: Promise<void>;
-  private idleTimer?: NodeJS.Timeout;
   constructor(
     readonly config: StoreConfig,
-    private readonly changed?: () => void,
+    changed?: () => void,
+    takePrepared?: () => Worker | undefined,
   ) {
-    this.client = new StorageClient(config, changed);
+    this.client = new StorageClient(config, changed, takePrepared);
   }
   get vaultId() {
     return this.config.vaultId;
@@ -39,7 +39,6 @@ export class StoreRuntime {
     if (this.retiredAt) {
       return Promise.reject(retired());
     }
-    clearTimeout(this.idleTimer);
     const result = this.pending.then(() => {
       if (this.retiredAt) {
         throw retired();
@@ -48,28 +47,10 @@ export class StoreRuntime {
       return operation();
     });
     // A rejected operation must not poison subsequent reads, writes or recovery.
-    const settled = result.then(
+    this.pending = result.then(
       () => undefined,
       () => undefined,
     );
-    this.pending = settled;
-    if (getResourceProfile() === "lean" && !this.changed) {
-      void settled.then(() => {
-        if (this.pending !== settled || this.retiredAt) {
-          return;
-        }
-        this.idleTimer = setTimeout(() => {
-          if (this.pending !== settled || this.retiredAt) {
-            return;
-          }
-          // Reopening joins termination in the same lane; a multi-RPC operation
-          // owns that lane even while no worker reply is outstanding.
-          this.pending = this.client.close();
-          // Preserve a failed close for the next operation or lifecycle drain.
-          void this.pending.catch(() => {});
-        }, 60_000).unref();
-      });
-    }
     return result;
   }
   /** Settles once every operation queued so far has finished or failed. */
@@ -80,7 +61,6 @@ export class StoreRuntime {
   /** Stop accepting work, let queued work settle, then release the worker.
    * Resolves once the worker has exited. */
   retire(): Promise<void> {
-    clearTimeout(this.idleTimer);
     this.retiredAt ??= this.pending.then(() => this.client.close());
     return this.retiredAt;
   }

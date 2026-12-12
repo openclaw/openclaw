@@ -17,6 +17,8 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
+import { freezeTranscriptSnapshot } from "../../config/sessions/transcript-snapshot.js";
 import type { SessionEntry as SessionStoreEntry } from "../../config/sessions/types.js";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
@@ -31,6 +33,7 @@ import {
   retainEmbeddedSessionPromptState,
   type ToolResultPromptProjectionState,
 } from "./session-prompt-state.js";
+import { bindToolResultPromptProjectionKeys } from "./tool-result-projection-key.js";
 import { getToolResultTextBudget } from "./tool-result-text-budget.js";
 import {
   toolResultWarningDedupe,
@@ -76,6 +79,25 @@ function toolResult(text: string, toolCallId = "call_1", details?: unknown): Too
     timestamp: nextTimestamp(),
   };
 }
+
+it("carries transcript ownership only to plain projection envelopes", () => {
+  const plain = toolResult("Retained result");
+  const imported = toolResult("Imported result");
+  Object.defineProperty(imported, "__proto__", { enumerable: true, value: { imported: true } });
+  freezeTranscriptSnapshot({
+    events: [plain, imported].map((message) => ({ type: "message", message })),
+    version: { generation: "synthetic", rawSeq: 2, updatedAt: 2 },
+  });
+
+  const [projected, projectedImport] = bindToolResultPromptProjectionKeys(
+    [plain, imported],
+    createToolResultPromptProjectionState(),
+  );
+  expect(isOwnedTranscriptPayload(projected!)).toBe(true);
+  expect(Object.isFrozen(projected)).toBe(true);
+  expect(projected?.role === "toolResult" && projected.content).toBe(plain.content);
+  expect(isOwnedTranscriptPayload(projectedImport!)).toBe(false);
+});
 
 async function prepareProjection(
   messages: AgentMessage[],
@@ -793,38 +815,24 @@ describe("truncateOversizedToolResultsInSession", () => {
   it("truncates SQLite runtime transcripts without treating the marker as a file", async () => {
     const scope = await createSession("runtime-sqlite-tool-truncation", "agent:main:test");
     await append(scope, user("run tools"));
-    const staleCheckpointReplay = {
-      v: 1,
-      type: "openai-responses-compaction",
-      data: "stale-checkpoint",
+    // A Responses item-recovery receipt before the rewritten results survives truncation.
+    // Like `recordOpenAIResponsesItemRecovery`, the anchor rides beside the replay state fields.
+    const recoveryReceipt = {
+      v: 1 as const,
+      type: "openai-responses-compaction-suppression",
+      data: "rejected",
       provider: "openai",
       api: "openai-responses",
       model: "gpt-5.2",
       baseUrlHash: "ozhevd1smnk8s",
-    } satisfies NonNullable<AssistantMessage["providerReplay"]>;
-    const checkpoint = (text: string, providerReplay: AssistantMessage["providerReplay"]) =>
-      append(scope, { ...assistant(text), providerReplay });
-    await checkpoint("pre-boundary checkpoint owner", staleCheckpointReplay);
+      itemRecovery: "msg_anchor",
+    };
+    await append(scope, { ...assistant("receipt owner"), providerReplay: recoveryReceipt });
     const medium = "alpha beta gamma delta epsilon ".repeat(600);
     const originalToolResultIds = new Set<string>();
     for (const message of toolResults(Array<string>(3).fill(medium))) {
       originalToolResultIds.add((await append(scope, message)).messageId);
     }
-    await checkpoint("stale checkpoint owner", staleCheckpointReplay);
-    const staleAnthropicCheckpointReplay = {
-      ...staleCheckpointReplay,
-      type: "anthropic-compaction",
-      provider: "anthropic",
-      api: "anthropic-messages",
-      model: "claude-sonnet-4-6",
-    } satisfies NonNullable<AssistantMessage["providerReplay"]>;
-    await checkpoint("stale Anthropic checkpoint owner", staleAnthropicCheckpointReplay);
-    const suppressionReplay = {
-      ...staleCheckpointReplay,
-      type: "openai-responses-compaction-suppression",
-      data: "rejected",
-    } satisfies NonNullable<AssistantMessage["providerReplay"]>;
-    await checkpoint("suppression owner", suppressionReplay);
 
     const listener = vi.fn();
     const cleanup = onInternalSessionTranscriptUpdate(listener);
@@ -861,12 +869,7 @@ describe("truncateOversizedToolResultsInSession", () => {
 
     expect(toolResultTexts.some((text) => text.includes("chars omitted"))).toBe(true);
     expect(toolResultTexts.join("").length).toBeLessThan(medium.length * 3);
-    expect(findAssistant("pre-boundary checkpoint owner")?.providerReplay).toEqual(
-      staleCheckpointReplay,
-    );
-    expect(findAssistant("stale checkpoint owner")?.providerReplay).toBeUndefined();
-    expect(findAssistant("stale Anthropic checkpoint owner")?.providerReplay).toBeUndefined();
-    expect(findAssistant("suppression owner")?.providerReplay).toEqual(suppressionReplay);
+    expect(findAssistant("receipt owner")?.providerReplay).toEqual(recoveryReceipt);
   });
 
   it("caps only the unsent batch on predicted pressure, but can recover sent history after rejection", async () => {

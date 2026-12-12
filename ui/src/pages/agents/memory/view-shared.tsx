@@ -22,15 +22,7 @@ export function DreamingRead(props: {
             fallback={<div class={props.errorClass}>{formatUiError(error())}</div>}
           >
             {(retry) => (
-              <div
-                class="dreams-diary__error-state"
-                style={{
-                  display: "flex",
-                  "flex-direction": "column",
-                  "align-items": "center",
-                  "padding-bottom": "var(--space-4)",
-                }}
-              >
+              <div class="dreams-diary__error-state">
                 <div class={props.errorClass}>{formatUiError(error())}</div>
                 <button type="button" class="btn btn--sm" onClick={() => retry()()}>
                   {t("common.retry")}
@@ -49,12 +41,20 @@ export function DreamingRead(props: {
   );
 }
 
-export function formatCompactDateTime(value: string): string {
+export function formatCompactDateTime(
+  value: string,
+  year: "omit" | "if-different" = "omit",
+): string {
   const parsed = parseDateStringTimestampMs(value);
   if (parsed === undefined) {
     return value;
   }
-  return new Date(parsed).toLocaleString([], {
+  const date = new Date(parsed);
+  return date.toLocaleString([], {
+    year:
+      year === "if-different" && date.getFullYear() !== new Date().getFullYear()
+        ? "numeric"
+        : undefined,
     month: "short",
     day: "numeric",
     hour: "numeric",

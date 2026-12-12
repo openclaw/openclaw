@@ -72,6 +72,7 @@ export type PreparedAgentRunUserTurn = {
   inputProvenance?: InputProvenance;
   recorder?: UserTurnTranscriptRecorder;
   requesterOrigin?: RequesterOrigin;
+  runtimePolicySessionKey?: string;
   senderIsOwner: boolean;
   suppressPromptPersistence: boolean;
   releaseProcessingAbortObserver?: () => void;
@@ -336,6 +337,16 @@ export async function prepareAgentRunUserTurn(params: {
         params.assertCurrent();
         const sender = senderFields.sender;
         const metadata = submitted?.["__openclaw"];
+        const acceptedOrigin = metadata?.requesterOrigin;
+        // Restart re-admits the operator, but has no tool caller to carry the original channel facts.
+        if (
+          !caller &&
+          operatorAuthority?.profileId &&
+          acceptedOrigin?.operatorProfileId === operatorAuthority.profileId &&
+          acceptedOrigin.sessionKey === params.resolvedSessionKey
+        ) {
+          requesterOrigin = acceptedOrigin;
+        }
         const senderId = sender?.id ?? requesterOrigin?.operatorProfileId;
         if (senderId && metadata?.senderId === senderId) {
           // Restart authority retains the profile without its presentation client.
@@ -356,7 +367,6 @@ export async function prepareAgentRunUserTurn(params: {
       const input: UserTurnInput = {
         subagentCompletions: params.subagentCompletions,
         ...(params.privateCompletion ||
-        peerDelivery?.delivery.returnedResult?.hideInput === true ||
         isCompletionReportInputProvenance(params.inputProvenance) ||
         isSubagentCoordinationInputProvenance(params.inputProvenance)
           ? { display: false as const }
@@ -496,6 +506,10 @@ export async function prepareAgentRunUserTurn(params: {
       ...(recorder ? { recorder } : {}),
       senderIsOwner,
       requesterOrigin,
+      runtimePolicySessionKey:
+        caller?.sessionKey === params.resolvedSessionKey
+          ? caller?.runtimePolicySessionKey
+          : undefined,
       suppressPromptPersistence,
     };
   } catch (error) {

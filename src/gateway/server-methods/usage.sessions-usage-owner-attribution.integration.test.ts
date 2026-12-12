@@ -714,8 +714,8 @@ it.each(["direct owner", "compressed history", "compressed bomb history", "curre
       const mainScope = sessionScope(state, "main", mainKey);
       const opusScope = sessionScope(state, "opus", opusKey);
       const writeArtifact = async (tokens: number) => {
-        // Real archives expand about 10x, and #190690's own fixture expands ~10,000x;
-        // both exceed its stored-plus-1-MiB refusal.
+        // Real archives expand about 10x, and a repeated-byte fixture expands ~10,000x;
+        // both exceed the old stored-size-plus-1-MiB limit.
         const padding =
           mode === "compressed bomb history"
             ? ["x".repeat(2 * 1024 * 1024)]

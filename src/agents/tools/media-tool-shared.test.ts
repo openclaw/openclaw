@@ -3,14 +3,25 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseGenerationModelRef } from "../../../packages/media-generation-core/src/model-ref.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import type { ImageGenerationProviderCapabilities } from "../../image-generation/types.js";
+import * as liveModels from "../../media-generation/live-models.js";
+import { resolveCapabilityModelCandidatesAsync } from "../../media-generation/runtime-shared.js";
 import { assertLocalMediaAllowed } from "../../media/local-media-access.js";
 import { getMediaDir } from "../../media/store.js";
+import * as capabilityProviderRuntime from "../../plugins/capability-provider-runtime.js";
+import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import type {
+  VideoGenerationMode,
+  VideoGenerationProviderCapabilities,
+} from "../../video-generation/types.js";
 import { createSandboxFsBridge } from "../sandbox/fs-bridge.js";
 import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
 import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
+import { createImageGenerateListActionResult } from "./image-generate-tool.actions.js";
 import { createMediaGenerateProviderListActionResult } from "./media-generate-tool-actions-shared.js";
 import {
   hasGenerationToolAvailability,
@@ -83,18 +94,30 @@ describe("resolveMediaToolLocalRoots", () => {
 
   it.each([
     { name: "host reads allowed", fsPolicy: { workspaceOnly: false }, allowed: true },
+    {
+      name: "admitted read denied",
+      fsPolicy: { workspaceOnly: false },
+      mediaHostReadAllowed: false,
+      allowed: false,
+    },
     { name: "workspace only", fsPolicy: { workspaceOnly: true }, allowed: false },
     { name: "no policy", fsPolicy: undefined, allowed: false },
-  ])("admits host files read may open ($name)", async ({ fsPolicy, allowed }) => {
-    const hostDir = tempDirs.make("openclaw-host-image-");
-    const imagePath = path.join(hostDir, "screenshot.png");
-    await fs.writeFile(imagePath, "png");
-    const { resolvedPath, localRoots } = await resolveReference(imagePath, { fsPolicy });
-    const access = assertLocalMediaAllowed(expectDefined(resolvedPath, "path"), localRoots);
-    await (allowed
-      ? expect(access).resolves.toBeUndefined()
-      : expect(access).rejects.toThrow(/not under an allowed directory/));
-  });
+  ])(
+    "admits host files read may open ($name)",
+    async ({ fsPolicy, allowed, mediaHostReadAllowed }) => {
+      const hostDir = tempDirs.make("openclaw-host-image-");
+      const imagePath = path.join(hostDir, "screenshot.png");
+      await fs.writeFile(imagePath, "png");
+      const { resolvedPath, localRoots } = await resolveReference(imagePath, {
+        fsPolicy,
+        mediaHostReadAllowed,
+      });
+      const access = assertLocalMediaAllowed(expectDefined(resolvedPath, "path"), localRoots);
+      await (allowed
+        ? expect(access).resolves.toBeUndefined()
+        : expect(access).rejects.toThrow(/not under an allowed directory/));
+    },
+  );
 
   it("admits only the declared attachment mount in workspace-only sandboxes", async () => {
     const root = workspaceDir;
@@ -229,6 +252,34 @@ it("orders async provider defaults by canonical aliases without synchronous cred
   });
 });
 
+it("gives the tool preflight and the generation runtime the same first provider", async () => {
+  // The chat model is a configured alias, so its provider is only known after alias resolution.
+  const cfg: OpenClawConfig = {
+    agents: {
+      defaults: {
+        model: { primary: "fast" },
+        models: { "fal/fal-chat": { alias: "fast" } },
+      },
+    },
+  };
+  const providers = [
+    asyncProvider("fal", "fal-ai/flux/dev"),
+    asyncProvider("openai", "gpt-image-2"),
+  ];
+  const tool = await resolveCapabilityModelConfigForTool({ cfg, providers });
+  const runtime = await resolveCapabilityModelCandidatesAsync({
+    cfg,
+    modelConfig: undefined,
+    parseModelRef: parseGenerationModelRef,
+    listProviders: () => providers,
+  });
+  expect(tool?.primary).toBe("fal/fal-ai/flux/dev");
+  expect(runtime.map((ref) => `${ref.provider}/${ref.model}`)).toEqual([
+    tool?.primary,
+    ...(tool?.fallbacks ?? []),
+  ]);
+});
+
 describe("hasGenerationToolAvailability", () => {
   const configuredCredentials: OpenClawConfig = {
     models: {
@@ -291,4 +342,204 @@ it("awaits provider readiness and reports an unavailable async provider accurate
   ]);
   expect(result.content[0]?.text).toContain("configured: no");
   expect(isConfigured).not.toHaveBeenCalled();
+});
+
+describe("action=list with a provider live catalog", () => {
+  const liveCatalog = vi.fn();
+  const registry = {
+    modelCatalogProviders: [
+      { provider: { provider: "openrouter", kinds: ["image_generation"], liveCatalog } },
+    ],
+  } as unknown as PluginRegistry; // Only the catalog hooks are read.
+  const list = () =>
+    createMediaGenerateProviderListActionResult({
+      kind: "image_generation",
+      emptyText: "none",
+      cfg: {
+        models: {
+          providers: {
+            openrouter: { baseUrl: "https://example.test", apiKey: "sk-or-test", models: [] },
+          },
+        },
+      }, // pragma: allowlist secret
+      providers: [
+        {
+          id: "openrouter",
+          defaultModel: "example/image",
+          models: ["example/image"],
+          capabilities: {},
+        },
+      ],
+      listModes: () => ["generate"],
+      summarizeCapabilities: () => "",
+    });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("shows the live ids as the full list, and examples when the live list fails", async () => {
+    vi.spyOn(capabilityProviderRuntime, "resolvePluginCapabilityProviders").mockImplementation(
+      (_params, onSelectedRegistry) => {
+        onSelectedRegistry?.(registry);
+        return [];
+      },
+    );
+    liveCatalog.mockImplementation(async (ctx) =>
+      ctx.resolveProviderApiKey("openrouter").discoveryApiKey === "sk-or-test"
+        ? [
+            { kind: "image_generation", provider: "openrouter", model: "live/a", source: "live" },
+            { kind: "image_generation", provider: "openrouter", model: "live/b", source: "live" },
+          ]
+        : null,
+    );
+    const live = await list();
+    expect(live.content[0]?.text).toContain("  models: live/a, live/b");
+    expect(live.content[0]?.text).not.toContain("not a full list");
+    expect(live.details.providers).toEqual([
+      expect.objectContaining({ models: ["live/a", "live/b"], complete: true }),
+    ]);
+
+    liveCatalog.mockRejectedValue(new Error("HTTP 503"));
+    const fallback = await list();
+    expect(fallback.content[0]?.text).toContain("  examples: example/image");
+    expect(fallback.content[0]?.text).toContain("not a full list");
+    expect(fallback.details.providers).toEqual([
+      expect.objectContaining({ models: ["example/image"], complete: false }),
+    ]);
+  });
+});
+
+it("lists live image modes as declared, even when capabilities imply generation", async () => {
+  const row = { kind: "image_generation", provider: "clawrouter", source: "live" } as const;
+  // ClawRouter's edit-only offer still publishes a generate limit.
+  const capabilities: ImageGenerationProviderCapabilities = {
+    generate: { maxCount: 2 },
+    edit: { enabled: true, maxCount: 2 },
+  };
+  using liveCatalog = vi.spyOn(liveModels, "listLiveGenerationModels");
+  liveCatalog.mockResolvedValue([
+    { ...row, model: "openai/gpt-image-2.5-flare", modes: ["edit"], capabilities },
+    { ...row, model: "fixture/no-modes", modes: [], capabilities },
+    { ...row, model: "fixture/modes-only", modes: ["generate"] },
+    { ...row, model: "fixture/reordered", modes: ["edit", "generate"], capabilities },
+  ]);
+
+  const result = await createImageGenerateListActionResult({
+    providers: [
+      {
+        id: "clawrouter",
+        capabilities: { generate: { maxCount: 10 }, edit: { enabled: true, maxCount: 10 } },
+        isConfiguredAsync: async () => true,
+        generateImage: vi.fn(),
+      },
+    ],
+  });
+  const lines = result.content[0]?.text.split("\n") ?? [];
+  expect(lines.find((line) => line.startsWith("  models:"))).toContain("fixture/reordered");
+  expect(lines.filter((line) => line.startsWith("  model "))).toEqual([
+    "  model openai/gpt-image-2.5-flare: modes=edit",
+    "  model fixture/no-modes: modes=none",
+    "  model fixture/modes-only: modes=generate",
+  ]);
+});
+
+describe("action=list with a live video catalog that declares per-model capabilities", () => {
+  const union: VideoGenerationProviderCapabilities = {
+    generate: { maxVideos: 1, maxDurationSeconds: 8 },
+    imageToVideo: { enabled: true, maxVideos: 1, maxInputImages: 4, maxDurationSeconds: 8 },
+    videoToVideo: { enabled: false },
+  };
+  const referenceless: VideoGenerationProviderCapabilities = {
+    generate: { maxVideos: 1, maxDurationSeconds: 8 },
+    imageToVideo: { enabled: false, maxVideos: 1, maxDurationSeconds: 8 },
+    videoToVideo: { enabled: false },
+  };
+  const narrowerNumbers: VideoGenerationProviderCapabilities = {
+    generate: { maxVideos: 1, maxDurationSeconds: 5 },
+    imageToVideo: { enabled: true, maxVideos: 1, maxInputImages: 1, maxDurationSeconds: 5 },
+    videoToVideo: { enabled: false },
+  };
+  const listModes = (provider: {
+    capabilities: VideoGenerationProviderCapabilities;
+  }): VideoGenerationMode[] =>
+    provider.capabilities.imageToVideo?.enabled ? ["generate", "imageToVideo"] : ["generate"];
+  const summarizeCapabilities = (
+    provider: { capabilities: VideoGenerationProviderCapabilities },
+    options?: { modes?: readonly string[]; includeModes?: boolean },
+  ) => {
+    const supportedModes = options?.modes ?? listModes(provider);
+    const active = [
+      provider.capabilities.generate,
+      supportedModes.includes("imageToVideo") && provider.capabilities.imageToVideo?.enabled
+        ? provider.capabilities.imageToVideo
+        : undefined,
+    ].filter((entry) => entry !== undefined);
+    const maxInputImages = active
+      .map((entry) => entry.maxInputImages)
+      .find((value) => typeof value === "number");
+    return [
+      options?.includeModes !== false && supportedModes.length > 0
+        ? `modes=${supportedModes.join("/")}`
+        : null,
+      maxInputImages ? `maxInputImages=${maxInputImages}` : null,
+    ]
+      .filter(Boolean)
+      .join(", ");
+  };
+  const liveCatalog = vi.fn();
+  const registry = {
+    modelCatalogProviders: [
+      { provider: { provider: "openrouter", kinds: ["video_generation"], liveCatalog } },
+    ],
+  } as unknown as PluginRegistry; // Only the catalog hooks are read.
+
+  const list = (
+    models: Array<{ model: string; capabilities: VideoGenerationProviderCapabilities }>,
+  ) => {
+    liveCatalog.mockResolvedValue(
+      models.map((entry) => ({
+        kind: "video_generation",
+        provider: "openrouter",
+        model: entry.model,
+        source: "live",
+        capabilities: entry.capabilities,
+      })),
+    );
+    return createMediaGenerateProviderListActionResult({
+      kind: "video_generation",
+      emptyText: "none",
+      cfg: {
+        models: {
+          providers: {
+            openrouter: { baseUrl: "https://example.test", apiKey: "sk-or-test", models: [] },
+          },
+        },
+      }, // pragma: allowlist secret
+      providers: [{ id: "openrouter", capabilities: union }],
+      listModes,
+      summarizeCapabilities,
+    });
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it("keeps the model-visible list in step with what the runtime resolves per model", async () => {
+    vi.spyOn(capabilityProviderRuntime, "resolvePluginCapabilityProviders").mockImplementation(
+      (_params, onSelectedRegistry) => {
+        onSelectedRegistry?.(registry);
+        return [];
+      },
+    );
+    const result = await list([
+      { model: "vid/same-as-provider", capabilities: union },
+      { model: "vid/fewer-images", capabilities: narrowerNumbers },
+      { model: "vid/no-reference", capabilities: referenceless },
+    ]);
+    const text = result.content[0]?.text ?? "";
+    // The provider line stays the union; a live model that repeats its mode set adds
+    // nothing, and the per-model numbers would crowd the later providers out of the cap.
+    expect(text).toContain("  capabilities: modes=generate/imageToVideo, maxInputImages=4");
+    expect(text).not.toContain("  model vid/same-as-provider:");
+    expect(text).not.toContain("  model vid/fewer-images:");
+    // A live model that drops the mode itself must be visible to the model, because the
+    // runtime refuses the reference for it instead of silently dropping it.
+    expect(text).toContain("  model vid/no-reference: modes=generate");
+  });
 });

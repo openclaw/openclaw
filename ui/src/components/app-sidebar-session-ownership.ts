@@ -60,6 +60,17 @@ function withOwnerFilteredChildren(
   return { ...row, children, childSessionKeys: [...childSessionKeys] };
 }
 
+export function matchesSidebarSessionOwner(
+  row: SidebarRecentSession | undefined,
+  ownerId: string,
+  profileId?: string,
+): boolean {
+  const actor = row?.owner?.actor;
+  return (
+    actor?.id === ownerId && (!profileId || (actor.type === "human" && actor.id === profileId))
+  );
+}
+
 function filterTreeByOwner(
   treeRows: readonly SidebarRecentSession[],
   activeOwnerId: string,
@@ -68,10 +79,7 @@ function filterTreeByOwner(
   const filtered: SidebarRecentSession[] = [];
   for (const row of treeRows) {
     const children = filterTreeByOwner(row.children, activeOwnerId, profileId);
-    const ownerId = row.owner?.actor.id;
-    const profileMatches =
-      !profileId || (row.owner?.actor.type === "human" && ownerId === profileId);
-    if (ownerId === activeOwnerId && profileMatches) {
+    if (matchesSidebarSessionOwner(row, activeOwnerId, profileId)) {
       filtered.push(withOwnerFilteredChildren(row, children));
     } else {
       for (const child of children) {

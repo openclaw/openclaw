@@ -49,6 +49,7 @@ export type PreparedModelRuntimeCatalogFacts = {
 
 export type PreparedModelRuntimeCatalogSource = Readonly<{
   providerExpiries?: Map<string, number>;
+  refreshedResponseKeys?: ReadonlySet<string>;
   servingLimits?: ProviderServingContextLimits;
   modelsJsonContents: string | null;
   pluginCatalogs: readonly PersistedPluginModelCatalog[];
@@ -59,6 +60,7 @@ export type PreparedModelRuntimeCatalogAccessParams = {
   catalogOwner: PreparedModelRuntimeSnapshot["catalogOwner"];
   agentFacts: PreparedModelRuntimeAgentFacts;
   nativeConfigFingerprint: string;
+  retainNativeInventory?: boolean;
   catalogFacts: PreparedModelRuntimeCatalogFacts;
   pluginGeneration: PreparedModelRuntimePluginGeneration;
   isCurrent: () => boolean;
@@ -82,6 +84,7 @@ export type PreparedModelRuntimeCatalogAccess = Readonly<{
   isCurrent: () => boolean;
   withRefreshStatus: (catalog: ModelCatalogSnapshot) => ModelCatalogSnapshot;
   readFullModelCatalog: () => ModelCatalogSnapshot | undefined;
+  readPendingScopedNativeRefresh?: () => readonly string[] | undefined;
   recheckNativeLogin: (options?: { force?: boolean }) => void | Promise<void>;
   refreshExpiredModelCatalog: () => void;
   readPublishedModels: () => ReadonlyMap<string, readonly Model[]> | undefined;

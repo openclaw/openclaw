@@ -1,56 +1,13 @@
 import OpenClawKit
 import SwiftUI
 
+extension GatewaySessionInfo {
+    var offersPairingUpgrade: Bool {
+        !self.hasAdminScope && self.roleAllowsAdmin != false
+    }
+}
+
 extension SettingsProTab {
-    var offlineDeviceSection: some View {
-        Section {
-            self.settingsListRow(
-                icon: "iphone",
-                title: "Device Settings",
-                route: .deviceSettings)
-                .accessibilityIdentifier("settings-device-row")
-            self.settingsListRow(
-                icon: "cpu",
-                title: "ESP device setup",
-                route: .espSetup)
-                .accessibilityIdentifier("settings-esp-setup-row")
-            self.settingsListRow(
-                icon: "applewatch",
-                title: "Apple Watch",
-                route: .appleWatch)
-                .accessibilityIdentifier("settings-watch-row")
-            self.settingsListRow(
-                icon: "stethoscope",
-                title: "Diagnostics",
-                route: .diagnostics)
-            self.settingsListRow(
-                icon: "doc.text",
-                title: "Licenses",
-                route: .licenses)
-                .accessibilityIdentifier("settings-licenses-row")
-            self.settingsListRow(
-                icon: "info.circle.fill",
-                title: "About",
-                route: .about)
-        } header: {
-            SettingsSectionTitle("Device")
-        }
-    }
-
-    func settingsListRow(
-        icon: String,
-        title: LocalizedStringKey,
-        route: SettingsRoute) -> some View
-    {
-        NavigationLink(value: route) {
-            Label {
-                Text(title).font(SettingsType.label)
-            } icon: {
-                NativeSettingsRowIcon(systemName: icon)
-            }
-        }
-    }
-
     func destination(for route: SettingsRoute) -> some View {
         Group {
             if route == .deviceSettings {
@@ -60,8 +17,8 @@ extension SettingsProTab {
             } else {
                 List {
                     switch route {
-                    case .deviceSettings, .voiceAndTalk, .permissions, .accessories,
-                         .chatPreferences, .storage, .sidebarPages, .skills, .plugins, .advanced:
+                    case .deviceSettings, .voiceAndTalk, .liveActivities, .permissions, .accessories,
+                         .chatPreferences, .coding, .storage, .sidebarPages, .skills, .plugins, .advanced:
                         EmptyView()
                     case .gateway:
                         self.gatewayDestination
@@ -82,6 +39,7 @@ extension SettingsProTab {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .sheet(item: self.$systemReview) { ApprovalReviewSheet(prompt: $0) }
             }
         }
         .font(OpenClawType.body)
@@ -112,6 +70,7 @@ extension SettingsProTab {
         Group {
             if !self.appModel.isLocalGatewayFixtureEnabled, !self.gatewayRegistry.entries.isEmpty {
                 self.pairedGatewaysCard
+                self.tailscaleIdentityCard
             }
             if !self.appModel.isOperatorGatewayConnected, !self.gatewayRegistry.entries.isEmpty {
                 Section {
@@ -320,34 +279,35 @@ extension SettingsProTab {
                     }
                 } else {
                     if pendingApproval.kind == "system-agent" {
-                        ApprovalDashboardReviewButton(prompt: pendingApproval)
-                    }
-                    if pendingApproval.allowsAllowOnce {
-                        Button {
-                            Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "allow-once") }
-                        } label: {
-                            Text("Allow Once")
-                                .font(SettingsType.label)
+                        SystemApprovalReviewButton(prompt: pendingApproval) { self.systemReview = pendingApproval }
+                    } else {
+                        if pendingApproval.allowsAllowOnce {
+                            Button {
+                                Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "allow-once") }
+                            } label: {
+                                Text("Allow Once")
+                                    .font(SettingsType.label)
+                            }
+                            .disabled(self.appModel.pendingExecApprovalPromptResolving)
                         }
-                        .disabled(self.appModel.pendingExecApprovalPromptResolving)
-                    }
-                    if pendingApproval.allowsAllowAlways {
-                        Button {
-                            Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "allow-always") }
-                        } label: {
-                            Text("Allow Always")
-                                .font(SettingsType.label)
+                        if pendingApproval.allowsAllowAlways {
+                            Button {
+                                Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "allow-always") }
+                            } label: {
+                                Text("Allow Always")
+                                    .font(SettingsType.label)
+                            }
+                            .disabled(self.appModel.pendingExecApprovalPromptResolving)
                         }
-                        .disabled(self.appModel.pendingExecApprovalPromptResolving)
-                    }
-                    if pendingApproval.allowsDeny {
-                        Button(role: .destructive) {
-                            Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "deny") }
-                        } label: {
-                            Text("Deny")
-                                .font(SettingsType.label)
+                        if pendingApproval.allowsDeny {
+                            Button(role: .destructive) {
+                                Task { await self.appModel.resolvePendingExecApprovalPrompt(decision: "deny") }
+                            } label: {
+                                Text("Deny")
+                                    .font(SettingsType.label)
+                            }
+                            .disabled(self.appModel.pendingExecApprovalPromptResolving)
                         }
-                        .disabled(self.appModel.pendingExecApprovalPromptResolving)
                     }
                     if self.appModel.pendingExecApprovalPromptResolving,
                        self.appModel.pendingExecApprovalPromptCanDismiss
@@ -544,9 +504,16 @@ extension SettingsProTab {
     }
 
     var gatewaySetupCard: some View {
-        let limited = appModel.isOperatorGatewayConnected && !appModel.hasOperatorAdminScope
+        let session = self.appModel.connection.operator.connectedInfo
         return Section {
-            if self.stagedGatewaySetupLink != nil {
+            if let link = self.stagedGatewaySetupLink {
+                if let destination = GatewayProxyLoginDestination(link: link) {
+                    NavigationLink {
+                        GatewayProxyLoginSettingsView(destination: destination)
+                    } label: {
+                        Text("Proxy login").font(SettingsType.label)
+                    }
+                }
                 self.gatewayActionButton(
                     title: "Connect",
                     isBusy: self.setupAttemptID != nil,
@@ -556,9 +523,10 @@ extension SettingsProTab {
                 }
             } else {
                 Button {
-                    self.openGatewayQRScanner()
+                    self.showPairingCode()
+                    self.showGatewayPairing = true
                 } label: {
-                    Text(limited ? "Upgrade access" : "Add Gateway")
+                    Text(session?.offersPairingUpgrade == true ? "Upgrade access" : "Add Gateway")
                         .font(SettingsType.label)
                 }
                 .disabled(self.connectingGateway != nil)
@@ -567,8 +535,17 @@ extension SettingsProTab {
         } footer: {
             if let status = self.setupStatusLine, self.setupStatusText != nil {
                 SettingsFootnote(verbatim: status)
-            } else if limited {
-                SettingsFootnote("Pair again with a full-access setup code.")
+            }
+            if let session, !session.hasAdminScope, self.stagedGatewaySetupLink == nil {
+                switch session.roleAllowsAdmin {
+                case false?:
+                    SettingsFootnote("Your role limits access. Ask an administrator to change your role.")
+                case true?:
+                    SettingsFootnote("Pair again with a full-access setup code.")
+                case nil:
+                    SettingsFootnote(
+                        "Pair again with a full-access setup code, or ask an administrator to check your role.")
+                }
             }
         }
     }
@@ -582,10 +559,52 @@ extension SettingsProTab {
             } else {
                 ForEach(self.gatewayRegistry.entries) { entry in
                     self.pairedGatewayRow(entry)
+                    if self.appModel.hasHeldWatchMessages(for: entry.stableID) {
+                        NavigationLink {
+                            WatchMessageJournalView(recoveringFor: entry.stableID)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Recover Watch messages").font(SettingsType.label)
+                                Text("Review older Watch data before forgetting this connection.")
+                                    .font(SettingsType.description)
+                                    .foregroundStyle(SettingsInk.secondary)
+                            }
+                        }
+                    }
                 }
             }
         } header: {
             SettingsSectionTitle("Saved connections")
+        }
+        .task { _ = try? await self.appModel.watchMessageJournal() }
+    }
+
+    /// Offered for the selected Gateway when it is reached through Tailscale Serve.
+    @ViewBuilder var tailscaleIdentityCard: some View {
+        if let entry = self.gatewayRegistry.entries.first(where: {
+            GatewayStableIdentifier.matches($0.stableID, self.gatewayRegistry.activeStableID)
+        }), entry.personalTailscaleAuthentication == true ||
+            (entry.useTLS && entry.host?.lowercased().hasSuffix(".ts.net") == true)
+        {
+            Section {
+                self.settingsToggle("Sign in with my Tailscale account", isOn: Binding(
+                    get: { entry.personalTailscaleAuthentication == true },
+                    set: { enabled in
+                        guard GatewaySettingsStore.savePersonalTailscaleAuthentication(
+                            stableID: entry.stableID,
+                            enabled: enabled)
+                        else {
+                            self.gatewayActionStatusText = String(localized: "Couldn’t save the sign-in choice")
+                            return
+                        }
+                        self.refreshGatewayRegistry()
+                        Task { await self.reconnectGateway() }
+                    }))
+                    .disabled(self.connectingGateway != nil || self.isReconnectingGateway)
+            } footer: {
+                SettingsFootnote(
+                    "Chat and the Dashboard act as your Tailscale user, not the shared owner. No shared token is sent.")
+            }
         }
     }
 
@@ -655,6 +674,7 @@ extension SettingsProTab {
                 } label: {
                     Label { Text("Forget").font(OpenClawType.body) } icon: { Image(systemName: "trash") }
                 }
+                .disabled(self.appModel.hasHeldWatchMessages(for: entry.stableID))
             } label: {
                 Image(systemName: "ellipsis")
                     .font(SettingsType.label.weight(.semibold))
@@ -679,6 +699,7 @@ extension SettingsProTab {
                     Image(systemName: "trash")
                 }
             }
+            .disabled(self.appModel.hasHeldWatchMessages(for: entry.stableID))
         }
     }
 
@@ -759,6 +780,16 @@ extension SettingsProTab {
             if !self.appModel.isLocalGatewayFixtureEnabled {
                 self.gatewaySecureField("Gateway Auth Token", text: self.gatewayCredentialBinding(\.token))
                 self.gatewaySecureField("Gateway Password", text: self.gatewayCredentialBinding(\.password))
+                if let destination = self.gatewayProxyLoginDestination {
+                    NavigationLink {
+                        GatewayProxyLoginSettingsView(destination: destination) {
+                            Task { await self.reconnectGateway() }
+                        }
+                    } label: {
+                        Text("Proxy login").font(SettingsType.label)
+                    }
+                    .accessibilityIdentifier("GatewaySettings.ProxyLogin")
+                }
                 if let headersStableID = self.gatewayCustomHeadersTargetStableID {
                     NavigationLink {
                         GatewayCustomHeadersSettingsView(gatewayStableID: headersStableID)

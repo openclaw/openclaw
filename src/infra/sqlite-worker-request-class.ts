@@ -309,6 +309,8 @@ const coreCommands = new Set([
   "session.turn.commit",
   "session.turn.prepare",
   "trajectory.events.append",
+  "trajectory.archive.advance",
+  "trajectory.archive.ack",
   "trajectory.retention.begin",
   "trajectory.retention.delete",
   "transcript.commit",
@@ -320,6 +322,7 @@ const coreCommands = new Set([
 
 const projectionCommands = new Map([
   ["preflight", "transcript-projection.preflight"],
+  ["listPendingSessions", "transcript-projection.preflight"],
   ["sweep", "transcript-projection.sweep"],
   ["claim", "transcript-projection.claim"],
   ["deleteChunk", "transcript-projection.deleteChunk"],

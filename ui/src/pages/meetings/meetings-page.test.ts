@@ -123,6 +123,105 @@ describe("meeting transcript library", () => {
     );
   });
 
+  it("keeps the selected notes and speech pages while Refresh updates the current page", async () => {
+    const pending = deferred<typeof meetingPage>();
+    let refreshing = false;
+    const request = vi.fn(
+      async (method: string, params: { includeUtterances?: boolean; cursor?: string }) => {
+        if (method === "transcripts.list") {
+          return { sessions: [meetingEntry], nextCursor: null };
+        }
+        if (refreshing) {
+          return pending.promise;
+        }
+        if (params.cursor) {
+          return { ...meetingPage, utterances: [{ sequence: 1, text: "Last speech page" }] };
+        }
+        return { ...meetingPage, nextCursor: params.includeUtterances ? "more" : null };
+      },
+    );
+    const { page } = mount(request, "?selector=meeting&tab=transcript");
+    await waitForSolid(() => expect(page.textContent).toContain("Last speech page"));
+    const heading = page.querySelector(".transcripts-reader__header");
+    refreshing = true;
+    button(page, "Refresh").click();
+    flush();
+    expect(page.querySelector(".transcripts-reader__header")).toBe(heading);
+    expect(page.textContent).toContain("Keep the reader quiet and readable.");
+    expect(page.textContent).toContain("Last speech page");
+    expect(request).toHaveBeenLastCalledWith(
+      "transcripts.get",
+      expect.objectContaining({ cursor: "more" }),
+      expect.anything(),
+    );
+    selectTab(page, "summary");
+    await waitForSolid(() => expect(page.textContent).toContain("Reader layout discussed."));
+    pending.resolve(meetingPage);
+    await waitForSolid(() =>
+      expect(page.querySelector(".transcripts-reader")?.getAttribute("aria-busy")).toBe("false"),
+    );
+  });
+
+  it("reuses each pending manual reader refresh without blocking later refreshes", async () => {
+    const summary = deferred<typeof meetingPage>();
+    const speech = deferred<typeof meetingPage>();
+    let holdSummary = false;
+    let holdSpeech = false;
+    const request = vi.fn(async (method: string, params: { includeUtterances?: boolean }) => {
+      if (method === "transcripts.list") {
+        return { sessions: [meetingEntry], nextCursor: null };
+      }
+      if (params.includeUtterances ? holdSpeech : holdSummary) {
+        return params.includeUtterances ? speech.promise : summary.promise;
+      }
+      return meetingPage;
+    });
+    const { page } = mount(request, "?selector=meeting&tab=summary");
+    const counts = () => {
+      const reads = request.mock.calls.filter(([method]) => method === "transcripts.get");
+      return {
+        list: request.mock.calls.length - reads.length,
+        summary: reads.filter(([, params]) => !params.includeUtterances).length,
+        speech: reads.filter(([, params]) => params.includeUtterances).length,
+      };
+    };
+    const refresh = () => button(page, "Refresh");
+    const clickRefresh = async () => {
+      await waitForSolid(() => expect(refresh().disabled).toBe(false));
+      refresh().click();
+      flush();
+    };
+    const expectReaderIdle = async () =>
+      waitForSolid(() =>
+        expect(page.querySelector(".transcripts-reader")?.getAttribute("aria-busy")).toBe("false"),
+      );
+
+    await expectReaderIdle();
+    request.mockClear();
+    holdSummary = true;
+    holdSpeech = true;
+    await clickRefresh();
+    expect(counts()).toEqual({ list: 1, summary: 1, speech: 1 });
+    expect(page.querySelector(".transcripts-summary")?.textContent).toContain(
+      "Reader layout discussed.",
+    );
+    await clickRefresh();
+    expect(counts()).toEqual({ list: 2, summary: 1, speech: 1 });
+
+    holdSummary = false;
+    summary.resolve(meetingPage);
+    await expectReaderIdle();
+    await clickRefresh();
+    expect(counts()).toEqual({ list: 3, summary: 2, speech: 1 });
+
+    holdSpeech = false;
+    speech.resolve(meetingPage);
+    selectTab(page, "text");
+    await expectReaderIdle();
+    await clickRefresh();
+    expect(counts()).toEqual({ list: 4, summary: 3, speech: 2 });
+  });
+
   it("pauses background reads when hidden, catches up on return, and stops on archive denial", async () => {
     vi.useFakeTimers();
     let denied = false;
@@ -348,9 +447,8 @@ describe("meeting transcript library", () => {
     await waitForSolid(() => expect(page.textContent).toContain("Preparing download"));
     expect(page.querySelector<HTMLInputElement>('input[name="find"]')!.value).toBe("draft search");
     download.reject(new Error("Export unavailable"));
-    await waitForSolid(() =>
-      expect(page.textContent).toContain("Couldn’t download the transcript."),
-    );
+    await waitForSolid(() => expect(button(page, "Download Markdown").disabled).toBe(false));
+    expect(page.querySelector<HTMLInputElement>('input[name="find"]')!.value).toBe("draft search");
     page
       .querySelector(".transcripts-search")!
       .dispatchEvent(new Event("submit", { cancelable: true }));
@@ -555,7 +653,9 @@ describe("meeting transcript library", () => {
     notify();
     pending.resolve(meetingPage);
     await waitForSolid(() =>
-      expect(page.textContent).toContain("Reconnect to read meeting transcripts."),
+      expect(page.textContent).toContain(
+        "You’re not connected to the Gateway. Reconnect to read meeting transcripts.",
+      ),
     );
     expect(page.textContent).not.toContain("Keep the reader quiet");
   });

@@ -2,7 +2,10 @@ import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.js";
 /** Public option types for reply generation callbacks, streaming, and delivery policy. */
 import type { ExecutionIdentityAdmissionToken } from "../audit/execution-identity-admission.js";
+import type { OutboundReplyFacts } from "../channels/message/types.js";
+import type { ProgressContinuationCapability } from "../channels/progress-continuation.js";
 import type { AgentPlanStep } from "../channels/streaming.js";
+import type { AgentRunTerminalOutcome as RecordedAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
 import type {
   AsyncSessionSourceCheck,
   SessionSourceCheck,
@@ -17,6 +20,7 @@ import type { MediaFact } from "../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import type { ReplyPayload } from "./reply-payload.js";
+import type { HistoryEntry } from "./reply/history.types.js";
 import type { ReplyMessageInjectionOutcome } from "./reply/message-injection-authority.js";
 import type { FollowupQueueDisposition } from "./reply/queue-policy.js";
 import type { TypingController } from "./reply/typing.js";
@@ -133,6 +137,7 @@ export type QueuedFollowupReplyDelivery = ((
   batch: QueuedFollowupReplyBatch,
 ) => Promise<void> | void) & {
   ownsCompletion?: (originatingChannel: string | undefined) => boolean;
+  onYielded?: (runId: string) => void;
   createSourceRetry?: () => QueuedFollowupReplyDelivery;
 };
 
@@ -201,6 +206,20 @@ type ProgressCallbackResult = boolean | void;
 
 /** Reply generation options shared by auto-reply, webchat, channels, and tests. */
 export type GetReplyOptions = {
+  /** Process-local quiet history, distinct from this request. Only matched, rendered rows
+   * can move to a surviving request in the same group, queue, authority scope and channel buffer. */
+  pendingGroupHistory?: {
+    owner: symbol;
+    key: string;
+    limit: number;
+    rowCount: number;
+    retainQueuedRows?: (
+      pending: () => readonly HistoryEntry[],
+      until: AbortSignal,
+    ) => (entry: HistoryEntry) => string;
+    senders: WeakMap<HistoryEntry, readonly string[]>;
+    includesSender: (senderIds: readonly string[]) => boolean;
+  };
   /** Host-issued capability for the exact findings acknowledged by the current operator. */
   providerReviewAcknowledgment?: import("../sessions/provider-review.js").ProviderReviewAcknowledgment;
   /** Channel-owned participant name encoding for source replies sent through message actions. */
@@ -215,7 +234,10 @@ export type GetReplyOptions = {
   /** Abort signal for the underlying agent run. */
   abortSignal?: AbortSignal;
   /** Ephemeral channel owner check for a targeted Stop; never serialized as authority. */
-  isCommandTargetCurrent?: SessionSourceCheck | AsyncSessionSourceCheck;
+  isCommandTargetCurrent?: (SessionSourceCheck | AsyncSessionSourceCheck) & {
+    /** This Stop cancelled an active owner of the selected target, not just queued work. */
+    onTargetStopped?: () => void;
+  };
   /** Optional inbound images (used for webchat attachments). */
   images?: ImageContent[];
   /** Original inline/offloaded attachment order for inbound images. */
@@ -236,10 +258,13 @@ export type GetReplyOptions = {
     options?: ReplyDispatchRun,
     transcriptStart?: PreparedReplyTranscriptStart | null,
   ) => unknown;
-  /** Reports the terminal agent-run classification to the shared dispatch owner. */
-  onAgentRunTerminalOutcome?: (outcome: "completed" | "failed") => void;
-  /** Retains source-owned delivery when this turn is queued behind an active run. */
+  onAgentRunTerminalOutcome?: (outcome: RecordedAgentRunTerminalOutcome) => void;
+  /** Delivers queued replies and, when the source opts into yield handoff, the final reply to a direct turn. */
   onQueuedFollowupReplyBatch?: QueuedFollowupReplyDelivery;
+  /** Source-owned implicit target for queued answers, never for a host notice. */
+  queuedOriginReply?: Extract<OutboundReplyFacts, { source: "implicit" }>;
+  /** Apply source-specific reply targeting to a queued final routed back to this channel. */
+  prepareQueuedOriginReply?: (payload: ReplyPayload) => ReplyPayload;
   /** Reports terminal queue-cap rejection or eviction when no agent run will report an outcome. */
   onFollowupQueueDisposition?: (disposition: FollowupQueueDisposition) => void;
   /**
@@ -331,8 +356,10 @@ export type GetReplyOptions = {
   streamReasoningInNonStreamModes?: boolean;
   /** Called when a thinking/reasoning block ends. */
   onReasoningEnd?: () => Promise<ProgressCallbackResult> | ProgressCallbackResult;
-  /** Called when a new assistant message starts (e.g., after tool call or thinking block). */
-  onAssistantMessageStart?: () => Promise<ProgressCallbackResult> | ProgressCallbackResult;
+  /** Opens a new preview scope. When supplied, the index also identifies its delivered replies. */
+  onAssistantMessageStart?: (
+    assistantMessageIndex?: number,
+  ) => Promise<ProgressCallbackResult> | ProgressCallbackResult;
   /** Called synchronously when a block reply is logically emitted, before async
    * delivery drains. Useful for channels that need to rotate preview state at
    * block boundaries without waiting for transport acks. */
@@ -477,7 +504,11 @@ export type GetReplyOptions = {
   /** Called after a queued followup owns the reply lane, before its model run starts. */
   onQueuedFollowupAdmitted?: () => Promise<void> | void;
   /** Called after an admitted queued followup finishes, including failed attempts. */
-  onQueuedFollowupSettled?: () => Promise<void> | void;
+  onQueuedFollowupSettled?: (outcome?: RecordedAgentRunTerminalOutcome) => Promise<void> | void;
+  adoptQueuedFollowupProgressDraft?: (
+    payload: ReplyPayload,
+    adopt: ProgressContinuationCapability["adopt"],
+  ) => Promise<boolean> | boolean;
   /** Allow channel-owned progress UI while final/source reply delivery remains message-tool-only. */
   allowProgressCallbacksWhenSourceDeliverySuppressed?: boolean;
   /** Called when a suppressed source reply mode observes visible delivery through another path. */

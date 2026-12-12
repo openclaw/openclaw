@@ -2,9 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { isValidBase64 } from "@openclaw/media-core/base64";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { resolveAgentWorkspaceDir, resolveNativeModelPrimary } from "../agents/agent-scope.js";
-import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
-import { resolveSessionModelRef } from "../agents/session-model-ref.js";
+import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { resolveAgentHarnessSelectionDecision } from "../agents/harness/selection-decision.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { createCrustaceanSlug } from "../agents/session-slug.js";
 import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
@@ -37,11 +36,13 @@ import {
   sessionTitleRequests,
 } from "./session-title-state.js";
 import { readSessionTitleFieldsFromTranscriptAsync } from "./session-transcript-title-reader.js";
+import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
 type DashboardSessionTitleModelEntry = Pick<
   SessionEntry,
   | "agentHarnessId"
   | "agentRuntimeOverride"
+  | "agentRuntimeOverrideSource"
   | "authProfileOverride"
   | "model"
   | "modelOverride"
@@ -142,32 +143,11 @@ export function isDashboardSessionTitleCandidate(params: {
   return Boolean(sourceText && autoTitleSessionKind(params.sessionKey));
 }
 
-function resolveDashboardTitleAuthProfile(params: {
-  cfg: OpenClawConfig;
-  agentId: string;
-  entry: DashboardSessionTitleModelEntry | undefined;
-  regularProvider: string;
-}): string | undefined {
-  const sessionProfile = params.entry?.authProfileOverride?.trim();
-  if (sessionProfile) {
-    return sessionProfile;
-  }
-  const configuredRef = resolveNativeModelPrimary(params.cfg, params.agentId)?.trim();
-  const configuredProfile = configuredRef
-    ? splitTrailingAuthProfile(configuredRef).profile
-    : undefined;
-  if (!configuredProfile) {
-    return undefined;
-  }
-  const configuredModel = resolveSessionModelRef(params.cfg, undefined, params.agentId);
-  return configuredModel?.provider === params.regularProvider ? configuredProfile : undefined;
-}
-
 // Introductions models put before the requested title, e.g. "Session title:",
 // "Concise title for this session:" or "Sitzungstitel:"; topics such as
 // "Fix button label:" stay part of the title.
 const TITLE_LEAD_IN =
-  /^(?:(?:concise|short|suggested|proposed|final|correct|session|chat|conversation|kurzer|kürzester|passender|richtiger|vorgeschlagener)\s+)?(?:(?:sitzungs|session-?|chat-?)?(?:title|titel)|label|título)(?:\s+(?:for|für)\s[^:]*)?\s*:\s*/iu;
+  /^(?:(?:concise|short|suggested|proposed|final|correct|session|chat|conversation|kurzer|kürzester|passender|richtiger|vorgeschlagener)\s+)?(?:(?:sitzungs|session-?|chat-?)?(?:title|titel)|label|título)(?:\s+(?:for|für)\s[^:：]*)?\s*[:：]\s*/iu;
 
 function stripTitleLeadIn(line: string): { text: string; introduced: boolean } {
   const collapsed = line.replace(/\s+/g, " ").trim();
@@ -284,6 +264,30 @@ async function prepareTitleSkillCommands(params: {
   );
 }
 
+function runsChatsOnly(
+  cfg: OpenClawConfig,
+  agentId: string,
+  primary: { primaryProvider: string; primaryModelId: string },
+  agentHarnessRuntimeOverride?: string,
+): boolean {
+  try {
+    const selection = resolveAgentHarnessSelectionDecision({
+      provider: primary.primaryProvider,
+      modelId: primary.primaryModelId,
+      config: cfg,
+      agentId,
+      agentHarnessRuntimeOverride,
+    });
+    return (
+      !selection.builtIn &&
+      !selection.harness.runIsolatedCompletionV2 &&
+      !selection.harness.runIsolatedCompletion
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function generateDashboardSessionTitle(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -297,33 +301,34 @@ async function generateDashboardSessionTitle(params: {
   onFallback?: () => void;
 }): Promise<string | null> {
   const sourceText = params.sourceText;
-  const regularModel = resolveSessionModelRef(params.cfg, params.entry, params.agentId);
-  if (!regularModel) {
+  const sessionPrimary = resolveSessionUtilityPrimary(params.cfg, params.agentId, params.entry);
+  if (!sessionPrimary) {
     // No configured model can write a title; report it like a failed model.
     params.onFallback?.();
     return null;
   }
-  const agentHarnessRuntimeOverride = resolveSessionRuntimeOverrideForProvider({
-    provider: regularModel.provider,
-    entry: params.entry,
+  const sessionRuntime = resolveSessionRuntimeOverrideForProvider({
+    provider: sessionPrimary.primaryProvider,
+    entry:
+      params.entry?.agentRuntimeOverrideSource === "user" || params.entry?.modelSelectionLocked
+        ? params.entry
+        : { ...params.entry, agentRuntimeOverride: undefined },
     cfg: params.cfg,
   });
-  const preferredProfile = resolveDashboardTitleAuthProfile({
-    cfg: params.cfg,
-    agentId: params.agentId,
-    entry: params.entry,
-    regularProvider: regularModel.provider,
-  });
-  const regularModelRef = `${regularModel.provider}/${regularModel.model}${
-    preferredProfile ? `@${preferredProfile}` : ""
-  }`;
+  const agentPrimary = runsChatsOnly(params.cfg, params.agentId, sessionPrimary, sessionRuntime)
+    ? resolveSessionUtilityPrimary(params.cfg, params.agentId)
+    : undefined;
+  const useAgentRoute =
+    agentPrimary !== undefined && !runsChatsOnly(params.cfg, params.agentId, agentPrimary);
+  const primary = useAgentRoute ? agentPrimary : sessionPrimary;
+  const agentHarnessRuntimeOverride = useAgentRoute ? undefined : sessionRuntime;
+  const { preferredProfile, primaryModelRef: regularModelRef } = primary;
   // A role that refuses every utility model skips the utility pass without an attempt;
   // the regular pass below is the session's own permitted model.
   const utility = resolveUtilityModelSelectionForAgent({
     cfg: params.cfg,
     agentId: params.agentId,
-    primaryProvider: regularModel.provider,
-    primaryModelRef: regularModelRef,
+    ...primary,
     modelPolicy: params.operatorAuthority?.modelPolicy,
   });
   const utilityModelRef = "modelRef" in utility ? utility.modelRef : undefined;

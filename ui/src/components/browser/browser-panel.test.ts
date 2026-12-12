@@ -157,7 +157,39 @@ describe("Browser panel", () => {
     const details = panel.querySelector("details");
     expect(details?.open).toBe(false);
     expect(details?.textContent).toContain("Synthetic initial browser failure");
+    expect(panel.querySelector(".empty-state__title")?.textContent).toBe(
+      "Couldn’t load the browser view",
+    );
     expect(panel.querySelector(".empty-state button")?.textContent).toContain("Refresh");
+  });
+
+  it("shows an unconfirmed Take control reply in the Browser alert details", async () => {
+    stubScreenshotMedia();
+    const url = "https://example.test/page";
+    const { client } = createBrowserClient(async ({ method, path }) => {
+      switch (path) {
+        case "/tabs":
+          return { running: true, tabs: [createBrowserPanelTestTab("tab-a", url, "Page")] };
+        case "/screenshot":
+          return { path: "/fresh.png", targetId: "raw-tab-a", url };
+        case "/act":
+          return createBrowserPanelTestMetrics(url, "Page");
+        case "/control":
+          return method === "GET"
+            ? { available: true, controlled: false, byYou: false }
+            : { available: true, controlled: true };
+        default:
+          throw new Error(`Unexpected browser route: ${path}`);
+      }
+    });
+    const { panel, mounted } = mountPanel({ client });
+    await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
+    mounted.getByRole("button", { name: "Take control" }).click();
+    await waitForSolid(() =>
+      expect(mounted.getByRole("alert").querySelector("details")?.textContent).toContain(
+        "Couldn’t confirm who has control of the browser.",
+      ),
+    );
   });
 
   it("renders async page loads and retains the page and focus through successful and failed refreshes", async () => {
@@ -366,6 +398,45 @@ describe("Browser panel", () => {
 
     expect(document.activeElement).toBe(panel.querySelector(".bp-url"));
   });
+  it("directs disabled element inspection to page annotation", async () => {
+    stubScreenshotMedia();
+    const { client, request } = createBrowserPageClient("target-1");
+    const { panel } = mountPanel({ client });
+    await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
+    const { dispatchPointer } = attachAnnotationOverlay(panel);
+    const inspect = async () =>
+      (await openBrowserActions(panel)).querySelector<HTMLButtonElement>(
+        '[role="menuitem"][aria-label="Inspect element"]',
+      )!;
+
+    const available = await inspect();
+    expect(available.disabled).toBe(false);
+    expect(available.title).toBe("Inspect element");
+    available.click();
+    await waitForSolid(() => expect(panel.querySelector(".bp-overlay--inspect")).not.toBeNull());
+    request.mockRejectedValueOnce(
+      new GatewayRequestError({
+        code: "UNAVAILABLE",
+        message: "Synthetic evaluation rejection",
+        details: { code: "ACT_EVALUATE_DISABLED" },
+      }),
+    );
+    dispatchPointer("pointermove", 10, 20);
+    await waitForSolid(() => expect(panel.querySelector(".bp-overlay--inspect")).toBeNull());
+
+    const disabled = await inspect();
+    const copy =
+      "Element inspection is turned off in OpenClaw. Use Annotate page to mark an area instead.";
+    expect({
+      alert: panel.querySelector('.bp-note--error[role="alert"]')?.textContent,
+      title: disabled.title,
+      label: disabled.textContent,
+      disabled: disabled.disabled,
+    }).toEqual({ alert: copy, title: copy, label: "Inspect element", disabled: true });
+    await annotate(panel);
+    await waitForSolid(() => expect(panel.querySelector(".bp-annotatebar")).not.toBeNull());
+  });
+
   describe("text entry", () => {
     function paste(text: string, types = ["text/plain"]) {
       const event = new Event("paste", { bubbles: true, composed: true, cancelable: true });
@@ -468,6 +539,73 @@ describe("Browser panel", () => {
         actions: () => request.mock.calls.flatMap(([, p]) => browserRequestActions(p)),
       };
     }
+
+    it("selects a visible dropdown option without clicking through the preview", async () => {
+      const { panel, input, request } = await mountForm({ clickable: true });
+      request.mockResolvedValueOnce({
+        sent: 1,
+        selectMenu: {
+          id: "month",
+          options: [
+            { index: 0, label: "Choose month", selected: true },
+            { index: 1, label: "May" },
+          ],
+        },
+      });
+      input.click();
+      await waitForSolid(() =>
+        expect(
+          panel.querySelector<HTMLSelectElement>("select[size]")?.options[1]?.textContent,
+        ).toBe("May"),
+      );
+      const list = panel.querySelector<HTMLSelectElement>("select[size]")!;
+      list.value = "1";
+      list.options[1]!.click();
+      await flush();
+      expect(
+        request.mock.calls
+          .filter(([, envelope]) => envelope?.path === "/operator/input")
+          .map(([, envelope]) => envelope?.body?.inputs),
+      ).toEqual([
+        [{ kind: "clickCoords", x: 0, y: 0 }],
+        [{ kind: "selectOption", menuId: "month", index: 1 }],
+      ]);
+    });
+
+    it("lets Tab leave the picker and dismisses Chrome's menu when focus moves", async () => {
+      const { panel, input, request } = await mountForm({ clickable: true });
+      request.mockResolvedValueOnce({
+        sent: 1,
+        selectMenu: {
+          id: "month",
+          options: [{ index: 0, label: "May", selected: true }],
+        },
+      });
+      input.click();
+      await waitForSolid(() => expect(panel.querySelector("select[size]")).not.toBeNull());
+      const list = panel.querySelector<HTMLSelectElement>("select[size]")!;
+      const tab = new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      expect(list.dispatchEvent(tab)).toBe(true);
+      const next = panel.querySelector<HTMLInputElement>(".bp-url")!;
+      next.focus();
+      await waitForSolid(() => expect(panel.querySelector("select[size]")).toBeNull());
+      expect(document.activeElement).toBe(next);
+      expect(request).toHaveBeenCalledWith(
+        "browser.request",
+        expect.objectContaining({
+          path: "/operator/input",
+          body: {
+            targetId: "form-tab",
+            inputs: [{ kind: "selectOption", menuId: "month", index: null }],
+          },
+        }),
+      );
+    });
 
     it.each([
       { outcome: "accepted", text: "  hello 🦞\n世界 <b>text</b>\t  " },

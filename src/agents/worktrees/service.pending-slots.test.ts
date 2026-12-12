@@ -89,6 +89,25 @@ describe("managed worktree pending slots", () => {
     return waiting.promise;
   }
 
+  it("offers a generated name when a requested branch already has a checkout", async () => {
+    const branch = "openclaw/occupied";
+    const checkout = tempDirs.make("openclaw-occupied-checkout-");
+    await requireGit(repoRoot, ["worktree", "add", "-b", branch, checkout, "HEAD"]);
+    const tip = await requireGit(repoRoot, ["rev-parse", branch]);
+    const readme = path.join(checkout, "README.md");
+    await fs.writeFile(readme, "local edit\n");
+
+    await expect(service.create({ repoRoot, name: "occupied", baseRef: "HEAD" })).rejects.toThrow(
+      "branch already exists: openclaw/occupied. Choose an unused worktree name or omit the name to generate one.",
+    );
+    expect(await readPendingWorktrees(env)).toEqual([]);
+    const generated = await service.create({ repoRoot, baseRef: "HEAD" });
+    expect(generated.branch).not.toBe(branch);
+    expect(await requireGit(checkout, ["symbolic-ref", "--short", "HEAD"])).toBe(branch);
+    expect(await requireGit(repoRoot, ["rev-parse", branch])).toBe(tip);
+    expect(await fs.readFile(readme, "utf8")).toBe("local edit\n");
+  });
+
   it("gives concurrent owners with the same title distinct names", async ({ signal }) => {
     const create = (ownerId: string) =>
       service.create({

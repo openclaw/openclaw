@@ -96,10 +96,9 @@ function settings(provider = "openai") {
       providerSource: provider ? "config" : "default",
       sourceConfig: {},
     },
+    prefs: {},
     prefsPath: "/tmp/tts.json",
-    ...(provider
-      ? { preferredProvider: provider, providerPreference: { provider, source: "config" } }
-      : {}),
+    ...(provider ? { preferredProvider: provider } : {}),
   };
 }
 

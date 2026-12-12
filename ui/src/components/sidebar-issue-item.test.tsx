@@ -18,7 +18,6 @@ import { inboxMention } from "./sidebar-inbox.test-support.ts";
 import {
   SidebarIssueItem,
   renderSidebarMentionItem as SidebarMentionItem,
-  renderSidebarScopeUpgradeItem,
   renderSidebarUpdateSurface,
 } from "./sidebar-issue-item.tsx";
 
@@ -73,19 +72,6 @@ it("renders a dismiss control only when the producer supplies the action", () =>
   expect(onDismiss).toHaveBeenCalledOnce();
 });
 
-it("shows the exact approval command for the pending access request", () => {
-  const requestId = "request-1";
-  render(() =>
-    renderSidebarScopeUpgradeItem({
-      state: { phase: "pending", requestId },
-      onCancel: vi.fn(),
-      onRequest: vi.fn(),
-      onRetry: vi.fn(),
-    }),
-  );
-  expect(find('[role="status"]')?.textContent).toContain(`openclaw devices approve ${requestId}`);
-});
-
 describe("renderSidebarMentionItem", () => {
   const mention = inboxMention("mention-riley");
   const pathname = "/team/chat/writer/chat/12345678-90ab-cdef-1234-567890abcdef";
@@ -94,7 +80,7 @@ describe("renderSidebarMentionItem", () => {
   function renderMention(overrides: Partial<Parameters<typeof SidebarMentionItem>[0]> = {}) {
     const params = {
       mention,
-      context: { basePath: "/team" },
+      context: { basePath: "/team", gateway: updateRunHarness(vi.fn()).gateway },
       dismissing: false,
       canDismiss: true,
       onDismiss: vi.fn(),
@@ -105,7 +91,25 @@ describe("renderSidebarMentionItem", () => {
     return params;
   }
 
-  it("expands the thread-titled mention and opens its session without dismissing it", async () => {
+  it("opens the plugin page carried by the notification", () => {
+    const pluginPage = { pluginId: "notes", id: "detail", params: { record: "garden & pond" } };
+    const { onNavigate } = renderMention({ mention: { ...mention, pluginPage } });
+    find("summary")!.click();
+    const link = find("a[href]")!;
+    expect(link.getAttribute("href")).toBe(
+      "/team/plugin?plugin=notes&id=detail&p.record=garden+%26+pond",
+    );
+    link.click();
+    expect(onNavigate).toHaveBeenCalledWith(
+      "plugin",
+      expect.objectContaining({
+        pathname: "/team/plugin",
+        search: "?plugin=notes&id=detail&p.record=garden+%26+pond",
+      }),
+    );
+  });
+
+  it("expands the thread-titled mention and delegates opening and manual dismissal separately", async () => {
     vi.useFakeTimers({ now: mention.createdAt + 5 * 60_000 });
     const excerpt = '<img src="about:blank" onerror="alert(1)"> & **release notes**';
     const { onNavigate, onDismiss } = renderMention({ mention: { ...mention, excerpt } });

@@ -1,4 +1,3 @@
-import rawFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -24,6 +23,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { readChatHistoryPageKernel } from "./chat-history-page-kernel.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
+import * as claudeSource from "./cli-session-history.claude-snapshot.js";
 import { prepareCliSessionHistoryReader, type CliHistoryReaders } from "./cli-session-history.js";
 import { claudeUser, cliMeta, withClaudeProjectsDir } from "./cli-session-history.test-support.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
@@ -273,15 +273,13 @@ it("serves a captured history prefix while both transcripts append and observes 
       ),
     );
     await fs.writeFile(filePath, native("external-prefix"));
-    const nativePath = await fs.realpath(filePath);
-    const createReadStream = rawFs.createReadStream;
-    let nativeAppended = false;
-    const stream = vi.spyOn(rawFs, "createReadStream").mockImplementation((file, options) => {
-      if (file === nativePath && !nativeAppended) {
-        nativeAppended = true;
-        rawFs.appendFileSync(filePath, `\n${native("external-appended", undefined, 1000)}`);
-      }
-      return createReadStream(file, options);
+    // Append after the real byte limit is captured, but before the native reader opens the file.
+    const resolveSource = claudeSource.resolveClaudeCliHistorySource;
+    using capture = vi.spyOn(claudeSource, "resolveClaudeCliHistorySource");
+    capture.mockImplementationOnce(async (params) => {
+      const source = await resolveSource(params);
+      await fs.appendFile(filePath, `\n${native("external-appended", undefined, 1000)}`);
+      return source;
     });
     let localAppended = false;
     const readers = {
@@ -303,26 +301,22 @@ it("serves a captured history prefix while both transcripts append and observes 
     const params = historyParams({ scope, entry }, fixture.homeDir, 4);
     const read = () =>
       fixture.owner.run(fixture.target.database, () => readNativePage(params, readers));
-    try {
-      const first = await read();
-      expect(first.messages.map(readChatHistoryMessageId)).toEqual([
-        "local-67",
-        "local-68",
-        "local-69",
-        "local-70",
-      ]);
-      expect(first.activeLeafEntryId).toBe("local-70");
-      const next = await read();
-      expect(next.messages.map(readChatHistoryMessageId)).toEqual([
-        "local-69",
-        "local-70",
-        "external-appended",
-        "local-appended",
-      ]);
-      expect(next.activeLeafEntryId).toBe("local-appended");
-    } finally {
-      stream.mockRestore();
-    }
+    const first = await read();
+    expect(first.messages.map(readChatHistoryMessageId)).toEqual([
+      "local-67",
+      "local-68",
+      "local-69",
+      "local-70",
+    ]);
+    expect(first.activeLeafEntryId).toBe("local-70");
+    const next = await read();
+    expect(next.messages.map(readChatHistoryMessageId)).toEqual([
+      "local-69",
+      "local-70",
+      "external-appended",
+      "local-appended",
+    ]);
+    expect(next.activeLeafEntryId).toBe("local-appended");
   });
 });
 

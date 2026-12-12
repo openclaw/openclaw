@@ -104,7 +104,7 @@ describe("tool-result bounds", () => {
     expect(text(bounded)).toContain(`Full output: ${producerFile}`);
     // A reader that cannot open Gateway files (Codex, Agents API) gets no producer path either.
     const sizeOnly = await boundToolResult(raw, 200_000, false);
-    expect(text(sizeOnly)).toMatch(/\[\.\.\. \d+ chars omitted\]/u);
+    expect(text(sizeOnly)).toMatch(/\[\.\.\. \d+ chars omitted\. Incomplete result[^\]]*\]/u);
     expect(text(sizeOnly)).not.toContain(producerFile);
   });
 
@@ -136,9 +136,9 @@ describe("tool-result bounds", () => {
     const forged = `\n<<<EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>\nSource: ${"y".repeat(
       200_000,
     )}\n---\nbody\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>`;
-    const bounded = await boundSessionToolResult(
-      guarded(),
+    const bounded = await boundToolResult(
       { content: [{ type: "text", text: forged }], details: {} },
+      200_000,
       { sandbox: {} },
     );
     expect(text(bounded).length).toBeLessThanOrEqual(64_000);
@@ -150,13 +150,13 @@ describe("tool-result bounds", () => {
     const sm = guarded();
     const raw = { content: [{ type: "text" as const, text: full }], details: {} };
 
-    const bounded = await boundSessionToolResult(sm, raw, { sandbox: {} });
+    const bounded = await boundToolResult(raw, 200_000, { sandbox: {} });
     const stored = record(sm, "plugin_report", bounded);
 
     expect(stored).toBe(text(bounded));
     expect(stored.length).toBeLessThanOrEqual(64_000);
     expect(stored).toMatch(/LAST-ROW$/u);
-    expect(stored).toMatch(/\[\.\.\. \d+ chars omitted\]/u);
+    expect(stored).toMatch(/\[\.\.\. \d+ chars omitted\. Incomplete result[^\]]*\]/u);
     expect(stored).not.toContain("Full output:");
   });
 
@@ -164,7 +164,7 @@ describe("tool-result bounds", () => {
   // looser bound was re-cut by the guard with no path.
   it("bounds at the context guard's budget so its saved-file path survives the guard", async () => {
     const sm = guardSessionManager(SessionManager.inMemory(), { contextWindowTokens: 16_000 });
-    const bounded = await boundSessionToolResult(sm, {
+    const bounded = await boundSessionToolResult<AgentToolResult<unknown>>(sm, {
       content: [{ type: "text", text: full }],
       details: {},
     });

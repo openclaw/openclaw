@@ -181,6 +181,43 @@ it.each([
 );
 
 it.each([
+  { opts: { verboseOnce: "off" }, verboseOverride: undefined, saved: "full" },
+  { opts: {}, verboseOverride: "off" as const, saved: "off" },
+])("runs at verbose off and saves $saved for $opts", async ({ opts, verboseOverride, saved }) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const sessionKey = "agent:main:shared-voice";
+    const scope = {
+      agentId: "main",
+      sessionKey,
+      storePath: path.join(state.sessionsDir(), "sessions.json"),
+    };
+    const initial = (await replaceSessionEntry(scope, {
+      sessionId: "shared-session",
+      updatedAt: 1,
+      verboseLevel: "full",
+    }))!;
+
+    const prepared = await prepare({
+      opts: { message: "hello", ...opts },
+      sessionEntry: initial,
+      sessionStore: { [sessionKey]: initial },
+      sessionKey,
+      sessionId: initial.sessionId,
+      storePath: scope.storePath,
+      executionWorkspaceDir: state.workspaceDir,
+      suppressVisibleSessionEffects: false,
+      sessionStateActor: { actorType: "human" },
+      verboseOverride,
+      persistedVerbose: "full",
+    });
+
+    expect(prepared.resolvedVerboseLevel).toBe("off");
+    expect(getAgentRunContext(preparedRunId)?.verboseLevel).toBe("off");
+    expect(loadSessionEntry({ ...scope, readConsistency: "latest" })?.verboseLevel).toBe(saved);
+  });
+});
+
+it.each([
   { internal: false, intake: "public" },
   { internal: true, intake: "public" },
   { internal: false, intake: "coordination" },
@@ -262,7 +299,6 @@ it.each([
 it.each([
   ["subagent_settle", "persistent"],
   ["sessions_send", "persistent"],
-  ["sessions_send", "turn"],
   ["subagent_announce", "turn"],
   ["sessions_send", "span"],
 ])("keeps %s instructions in their %s scope", async (sourceTool, placement) => {
@@ -275,7 +311,6 @@ it.each([
         extraSystemPrompt: prompt,
         inputProvenance: { kind: "inter_session", sourceTool },
         runContext: { messageChannel: "webchat" },
-        replyExpectation: completion && sourceTool === "sessions_send" ? "optional" : undefined,
         privateCompletion: completion && sourceTool === "subagent_announce" ? true : undefined,
         extraSystemPromptTurnContext:
           placement === "span" ? { start: 0, text: "Turn instructions." } : undefined,
@@ -309,7 +344,7 @@ it.each([
   async (channel, chatType, privateCompletion, returned) => {
     const sessionKey = "agent:main:conversation";
     const shared = chatType === "channel";
-    const sourceTool = returned ? "sessions_send" : "subagent_settle";
+    const sourceTool = returned ? "subagent_announce" : "subagent_settle";
     const guidance = returned ? "Consume this returned result once." : undefined;
     const ctx: TemplateContext = {
       Provider: channel,

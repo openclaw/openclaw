@@ -36,6 +36,7 @@ import {
 import { SkillStatusChips } from "../skills/skill-status.tsx";
 import type { AgentsPageView } from "./agents-page-state.ts";
 import { AgentPanelAction, type AgentConfigState } from "./panel-ui.tsx";
+import { ReportedAgentSkillsResetError } from "./skills.ts";
 
 registerSettingsEnglish();
 
@@ -172,9 +173,7 @@ function AgentSkillsContent(
       ? rawSkills().filter((skill) => isWorkshopSkill(skill) || allowSet().has(skill.name)).length
       : rawSkills().length,
   );
-  const inventoryReady = createMemo(
-    () => !params.pending && !params.readError && Boolean(params.report),
-  );
+  const inventoryReady = createMemo(() => !params.readError && Boolean(params.report));
 
   return (
     <>
@@ -198,9 +197,11 @@ function AgentSkillsContent(
         <Show when={params.command} keyed>
           {(command) => (
             <Errored
-              fallback={(error) => (
-                <InlineAlert tone="danger">{formatUiError(error())}</InlineAlert>
-              )}
+              fallback={(error) =>
+                error() instanceof ReportedAgentSkillsResetError ? null : (
+                  <InlineAlert tone="danger">{formatUiError(error())}</InlineAlert>
+                )
+              }
             >
               <AgentSkillsResetCompletion completion={command.completion} />
             </Errored>
@@ -240,6 +241,7 @@ function AgentSkillsContent(
         }
       >
         <SettingsRow
+          info
           title={t("agents.skillsPanel.filter")}
           description={
             inventoryReady()
@@ -281,9 +283,16 @@ function AgentSkillsContent(
                         const enabled = () =>
                           learned() || !usingAllowlist() || allowSet().has(skill().name);
                         return (
-                          <div class="settings-row agent-skill-row">
+                          <div
+                            id={`agent.skills.${skill().name}`}
+                            class="settings-row agent-skill-row"
+                          >
                             <label class="agent-skill-row__heading">
-                              <span class="settings-row__title" title={skill().name}>
+                              <span
+                                id={`agent.skills.${skill().name}-title`}
+                                class="settings-row__title"
+                                title={skill().name}
+                              >
                                 {skill().emoji ? `${skill().emoji}\u00a0` : ""}
                                 {skill().name}
                               </span>

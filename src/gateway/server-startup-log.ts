@@ -65,7 +65,7 @@ export async function logGatewayStartup(params: {
   params.log.info(
     `http server listening (${formatReadyDetails(params.loadedPluginIds, startupDurationLabel)})`,
   );
-  params.log.info(`log file: ${(await getResolvedLoggerSettings()).file}`);
+  params.log.info(`log file: ${(await getResolvedLoggerSettings()).file ?? "unavailable"}`);
   params.log.info(
     "Older local CLI/SDK versions can bypass Gateway state mutation routing. Use matching CLI/SDK and Gateway versions; direct state writes from another process while this Gateway owns state are unsupported.",
   );
@@ -198,6 +198,15 @@ export async function logGatewayStartup(params: {
       `security warning: dangerous config flags enabled: ${enabledDangerousFlags.join(", ")}. ` +
       "Run `openclaw security audit`.";
     params.log.warn(warning);
+  }
+  // Not a dangerous flag; the audit owns its marker (security.audit.suppressions.active),
+  // and this keeps hidden findings visible in the startup log.
+  const auditSuppressionCount = params.cfg.security?.audit?.suppressions?.length ?? 0;
+  if (auditSuppressionCount > 0) {
+    params.log.warn(
+      `security warning: security.audit.suppressions configured (${auditSuppressionCount}); ` +
+        "audit output is filtered. Run `openclaw security audit --json` to review suppressedFindings.",
+    );
   }
 }
 

@@ -25,8 +25,10 @@ export {
 export {
   assertNoSymlinkParents,
   assertNoSymlinkParentsSync,
+  probePathSuffixAliasesSync,
   readFileHandleBounded,
   resolvePathPrefixSync,
+  sameFileIdentity,
   tempFile,
 } from "@openclaw/fs-safe/advanced";
 export { readFileWindowFully } from "@openclaw/fs-safe/advanced";

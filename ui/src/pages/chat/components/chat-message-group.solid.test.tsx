@@ -131,6 +131,46 @@ it("shares mobile layout only for earlier-message actions and preserves updates"
   }
 });
 
+function reasoningOnlyGroup() {
+  const message = {
+    role: "assistant",
+    content: [{ type: "thinking", thinking: "Checking the evidence." }],
+    timestamp: 1000,
+  };
+  return {
+    kind: "group" as const,
+    key: "reasoning-group",
+    role: "assistant",
+    messages: [{ key: "reasoning-1", message, hasVisibleContent: false }],
+    visibleContent: "none" as const,
+    timestamp: 1000,
+    isStreaming: false,
+  };
+}
+
+it("keeps run-frame identity and timestamp when the representative is reasoning-only", () => {
+  const view = mountSolid(() => (
+    <MessageGroup
+      group={reasoningOnlyGroup()}
+      options={{ showReasoning: true, frameContent: [<span>Answer body</span>], frameFooter: true }}
+    />
+  ));
+  flush();
+  expect(view.container.querySelector(".chat-group--turn-block")).toBeNull();
+  expect(view.container.querySelector(".chat-avatar")).not.toBeNull();
+  expect(view.container.querySelector(".chat-group-footer")).not.toBeNull();
+  expect(view.container.querySelector(".chat-group-timestamp")).not.toBeNull();
+});
+
+it("keeps a standalone reasoning-only group as a quiet activity block", () => {
+  const view = mountSolid(() => (
+    <MessageGroup group={reasoningOnlyGroup()} options={{ showReasoning: true }} />
+  ));
+  flush();
+  expect(view.container.querySelector(".chat-group--turn-block")).not.toBeNull();
+  expect(view.container.querySelector(".chat-group-footer")).toBeNull();
+});
+
 it.each([false, true])(
   "does not present a partial response group as complete usage (unavailable: %s)",
   (unavailable) => {
@@ -648,6 +688,7 @@ it("mounts only selected tool replacements and keeps their context, projection, 
   };
   flush();
   try {
+    await import("./chat-tool-expanded.solid.tsx");
     await waitForSolid(() => expect(view.container.textContent).toContain("Original tool output"));
     expect(view.container.querySelector("openclaw-plugin-view")).toBeNull();
     let latest: Parameters<ControlUiReplacement["mount"]>[1] | undefined;

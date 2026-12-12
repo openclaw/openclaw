@@ -6,6 +6,7 @@ import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import { resolveStateDir } from "../config/state-dir.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import { formatConsoleDiagnosticLine } from "./json-console-line.js";
 import {
   executeFileLogIO,
@@ -19,6 +20,11 @@ import {
 import { redactSensitiveText } from "./redact.js";
 import { formatTimestamp } from "./timestamps.js";
 
+export const prepareFileLogWriter = createLazyRuntimeNamedExport(
+  () => import("./logger-file-worker.js"),
+  "runFileLogIOInWorker",
+);
+
 async function runFileLogIO<Request extends FileLogIORequest>(
   request: Request,
 ): Promise<FileLogIOResults[Request["type"]]> {
@@ -28,7 +34,7 @@ async function runFileLogIO<Request extends FileLogIORequest>(
     // SAFETY: The filesystem switch returns the result for this request discriminant.
     return (await executeFileLogIO(request)) as FileLogIOResults[Request["type"]];
   }
-  const { runFileLogIOInWorker } = await import("./logger-file-worker.js");
+  const runFileLogIOInWorker = await prepareFileLogWriter();
   return runFileLogIOInWorker(request, () => fileLogTransport.flush());
 }
 

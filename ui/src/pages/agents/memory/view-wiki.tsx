@@ -12,13 +12,9 @@ import { DiaryEmpty, formatCompactDateTime } from "./view-shared.tsx";
 import type { DreamingProps } from "./view-types.ts";
 
 function formatWikiCount(
-  kind: "page" | "claimRow" | "openQuestion" | "contradiction",
+  kind: "page" | "claimRow" | "openQuestion" | "contradiction" | "chat" | "signal",
   count: number,
 ): string {
-  return t(`dreaming.wiki.counts.${kind}${count === 1 ? "One" : "s"}`, { count: String(count) });
-}
-
-function formatImportCount(kind: "chat" | "signal", count: number): string {
   return t(`dreaming.wiki.counts.${kind}${count === 1 ? "One" : "s"}`, { count: String(count) });
 }
 
@@ -242,6 +238,7 @@ function WikiInsightRow(props: { owner: DreamingProps; card: WikiInsightCard }) 
     >
       <button
         type="button"
+        data-settings-info
         class="settings-row settings-row--nav dreams-review__row"
         aria-expanded={opensDirectly() ? undefined : expanded() ? "true" : "false"}
         onClick={() => {
@@ -332,12 +329,12 @@ export function ImportedInsightsContent(props: {
   const heading = (current: WikiImportInsights["clusters"][number]) =>
     [
       current.label,
-      formatImportCount("chat", current.itemCount),
+      formatWikiCount("chat", current.itemCount),
       ...(current.highRiskCount > 0
         ? [t("dreaming.wiki.counts.sensitive", { count: String(current.highRiskCount) })]
         : []),
       ...(current.preferenceSignalCount > 0
-        ? [formatImportCount("signal", current.preferenceSignalCount)]
+        ? [formatWikiCount("signal", current.preferenceSignalCount)]
         : []),
     ].join(" · ");
   const note = (current: WikiImportInsights["clusters"][number]) =>
@@ -376,39 +373,6 @@ export function ImportedInsightsContent(props: {
         )}
       </For>
     </Show>
-  );
-}
-
-export function WikiKnowledgeSearchForm(props: { onOpen: (query?: string) => void }) {
-  return (
-    <form
-      class="row wrap items-center gap-2"
-      role="search"
-      aria-label={t("dreaming.wiki.searchKnowledge")}
-      onSubmit={(event) => {
-        event.preventDefault();
-        const query = new FormData(event.currentTarget).get("query");
-        if (typeof query === "string" && query.trim()) {
-          props.onOpen(query.trim());
-        }
-      }}
-    >
-      <input
-        class="settings-input"
-        type="search"
-        name="query"
-        required
-        maxlength={200}
-        aria-label={t("dreaming.wiki.searchKnowledge")}
-        placeholder={t("dreaming.wiki.searchKnowledge")}
-      />
-      <button class="btn btn--sm" type="submit">
-        {t("common.search")}
-      </button>
-      <button class="btn btn--subtle btn--sm" type="button" onClick={() => props.onOpen()}>
-        {t("dreaming.wiki.browseKnowledge")}
-      </button>
-    </form>
   );
 }
 

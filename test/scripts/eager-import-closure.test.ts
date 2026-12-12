@@ -130,6 +130,11 @@ it("keeps legacy lease inspection out of the file-lock heartbeat", () => {
   expect(files).not.toContain("src/infra/node-sqlite.ts");
 });
 
+it("keeps oMLX default projection independent of bundled thinking-profile ownership", () => {
+  const files = collectRuntimeImportClosure(process.cwd(), ["src/config/omlx-model-defaults.ts"]);
+  expect(files).not.toContain("src/plugins/provider-manifest-defaults.ts");
+});
+
 it("keeps the PR wrapper inventory closed over runtime imports", () => {
   const components = readFileSync(wrapperInventory, "utf8").trim().split("\n");
   const stale = components.filter((file) => !existsSync(file)).toSorted();
@@ -646,6 +651,22 @@ it("resolves runtime aliases and import/require conditions without following dec
   );
 });
 
+it("keeps fixed cron validation and participant limits off the TypeBox runtime", () => {
+  const roots = [
+    "src/cron/automation-result.ts",
+    "src/cron/persisted-shape.ts",
+    "src/config/sessions/session-entry-provenance.ts",
+  ];
+  using graph = createRuntimeImportGraph(process.cwd(), roots);
+  const heavyImports = graph.collect(roots).flatMap((file) =>
+    graph
+      .dependencies(file)
+      .filter(({ specifier }) => specifier === "typebox" || specifier === "typebox/value")
+      .map(({ specifier }) => `${file} -> ${specifier}`),
+  );
+  expect(heavyImports).toEqual([]);
+});
+
 const sessionMemoryOwners: string[] = [
   "src/config/sessions/session-actor-memory.ts",
   "src/config/sessions/session-actor-memory-owner.ts",
@@ -757,6 +778,11 @@ const deferredOwnerCases: Array<[string, string[], string[], boolean?]> = [
       "src/config/sessions/session-cold-storage-source-guard.worker.ts",
       "src/config/sessions/session-source-predicate.worker.ts",
     ],
+  ],
+  [
+    "agent database read-only access",
+    ["src/state/openclaw-agent-db-readonly.ts"],
+    ["src/state/openclaw-agent-db-schema.ts", "src/state/openclaw-agent-db-schema-helpers.ts"],
   ],
   [
     "cold archive preparation",

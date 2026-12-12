@@ -6,9 +6,14 @@ import { buildDeclaredToolAllowlistContext } from "./tool-policy-declared-contex
 import {
   isRuntimeToolAllowed,
   createRuntimeToolMatcher,
+  createToolPolicyMatcher,
   isToolAllowedByPolicyName,
 } from "./tool-policy-match.js";
 import {
+  attachToolAllowlistIntersection,
+  attachToolExecutionAllowlist,
+  buildPluginToolGroups,
+  expandPolicyWithPluginGroups,
   collectExplicitAllowlist,
   couldNormalizeToolNamePrefixToAllowedTool,
   DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
@@ -18,15 +23,59 @@ import {
 } from "./tool-policy.js";
 
 describe("tool-policy", () => {
-  it("keeps an empty allowlist unrestricted when runtime controls are added", () => {
-    // `tools.allow: []` permits every tool; adding Tool Search controls must not narrow it.
-    const merged = mergeAlsoAllowPolicy({ allow: [] }, ["tool_search", "dispatch_action"]);
-    expect(isToolAllowedByPolicyName("exec", merged)).toBe(true);
-    expect(mergeAlsoAllowPolicy({ allow: ["read"] }, ["tool_search"])?.allow).toEqual([
+  it("preserves exact operation snapshots through configured policy expansion", () => {
+    const names = ["write", "apply_patch", "read", "skills_read", "exec", "show_widget", "other"];
+    const exact = attachToolExecutionAllowlist([
+      "write",
       "read",
-      "tool_search",
+      "group:runtime",
+      "canvas",
+      "other*",
     ]);
+    const policy = expandPolicyWithPluginGroups(
+      mergeAlsoAllowPolicy(
+        { allow: attachToolAllowlistIntersection([...exact], [["*"], exact]), deny: ["read"] },
+        ["apply_patch", "skills_read"],
+      ),
+      buildPluginToolGroups({ tools: names.map((name) => ({ name })), toolMeta: () => undefined }),
+    );
+    expect(names.filter(createToolPolicyMatcher(policy))).toEqual(["write"]);
+    expect(names.filter(createRuntimeToolMatcher(exact))).toEqual(["write", "read"]);
+    const empty = { allow: attachToolExecutionAllowlist([]) };
+    expect(hasRestrictiveAllowPolicy(empty)).toBe(true);
+    expect(names.filter(createToolPolicyMatcher(mergeAlsoAllowPolicy(empty, ["write"])))).toEqual(
+      [],
+    );
   });
+  it.each(
+    [
+      { allow: undefined, permitted: ["read", "exec", "tool_search", "dispatch_action"] },
+      { allow: [], permitted: ["read", "exec", "tool_search", "dispatch_action"] },
+      { allow: ["read"], permitted: ["read"] },
+      { allow: ["read", "exec"], permitted: ["read", "exec"] },
+    ].flatMap(({ allow, permitted }) =>
+      [[], ["tool_search"], ["dispatch_action"], ["tool_search", "dispatch_action"]].flatMap(
+        (extras) =>
+          [
+            { deny: undefined, forbidden: [] },
+            { deny: ["exec"], forbidden: ["exec"] },
+            { deny: ["tool_search"], forbidden: ["tool_search"] },
+            { deny: ["*"], forbidden: ["read", "exec", "tool_search", "dispatch_action"] },
+          ].map(({ deny, forbidden }) => ({ allow, permitted, extras, deny, forbidden })),
+      ),
+    ),
+  )(
+    "preserves configured grants with allow=$allow, extras=$extras, deny=$deny",
+    ({ allow, permitted, extras, deny, forbidden }) => {
+      const names = ["read", "exec", "tool_search", "dispatch_action"];
+      const denied = new Set<string>(forbidden);
+      const expected = names.filter(
+        (name) => (permitted.includes(name) || extras.includes(name)) && !denied.has(name),
+      );
+      const merged = mergeAlsoAllowPolicy({ allow, deny }, extras);
+      expect(names.filter((name) => isToolAllowedByPolicyName(name, merged))).toEqual(expected);
+    },
+  );
 
   it("keeps shipped dispatcher policies effective in runtime and sandbox matching", () => {
     expect(isToolAllowedByPolicyName("dispatch_action", { deny: ["tool_call"] })).toBe(false);
@@ -116,6 +165,21 @@ describe("tool-policy", () => {
   });
   it("does not deny apply_patch when write is denied", () => {
     expect(isToolAllowedByPolicyName("apply_patch", { deny: ["write"] })).toBe(true);
+  });
+  it("does not implicitly allow apply_patch via a denied write entry", () => {
+    expect(
+      isToolAllowedByPolicyName("apply_patch", { allow: ["read", "write"], deny: ["write"] }),
+    ).toBe(false);
+    expect(
+      isToolAllowedByPolicyName("apply_patch", { allow: ["read", "write"], deny: ["write*"] }),
+    ).toBe(false);
+    expect(
+      isToolAllowedByPolicyName("apply_patch", {
+        allow: ["read", "apply_patch", "write"],
+        deny: ["write"],
+      }),
+    ).toBe(true);
+    expect(isToolAllowedByPolicyName("apply_patch", { allow: ["read", "write"] })).toBe(true);
   });
 
   it("keeps runtime write compatibility out of construction planning", () => {

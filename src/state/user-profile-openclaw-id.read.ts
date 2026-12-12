@@ -6,6 +6,7 @@ import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { delegatedProfileProvider } from "./user-profile-delegation.js";
 import {
+  openClawIdInvitePlaceholderProvider,
   openClawIdProfileProvider,
   type OpenClawIdUserProfiles,
 } from "./user-profile-openclaw-id.types.js";
@@ -184,6 +185,7 @@ export const openClawIdUserProfileReadOperations = {
                       .whereRef("profile_id", "=", "user_profiles.id")
                       .where("provider", "in", [
                         openClawIdProfileProvider,
+                        openClawIdInvitePlaceholderProvider,
                         delegatedProfileProvider,
                       ]),
                   ),
