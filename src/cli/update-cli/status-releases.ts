@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isImplicitLocalGatewayTarget } from "../../gateway/call.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { readGitMetadataDirectories } from "../../infra/git-root.js";
 import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
 import { listPackageReleases } from "../../infra/package-release-retention.js";
 import { readPackageReleaseIdentity } from "../../infra/package-release-slot.js";
@@ -94,6 +95,13 @@ export async function inspectUpdateReleaseStatus({
             !selectedRelease.build ||
             cli.build !== selectedRelease.build;
           const olderCli = comparison !== null && comparison < 0;
+          const trialGitDir = trial
+            ? readGitMetadataDirectories(path.resolve(resolvePrefix(), trial.target))?.commonDir
+            : undefined;
+          const trialCheckout =
+            trialGitDir && path.basename(trialGitDir) === ".git"
+              ? path.dirname(trialGitDir)
+              : trialGitDir;
           const action = progressUnavailable
             ? ""
             : olderCli
@@ -117,6 +125,7 @@ export async function inspectUpdateReleaseStatus({
             registryScope: "cli",
             selectedRelease,
             trial,
+            ...(trialCheckout ? { trialCheckout } : {}),
             gateway,
             gatewayScope: localGateway ? "local" : "remote",
             split,
@@ -148,7 +157,7 @@ export async function inspectUpdateReleaseStatus({
             ? [
                 {
                   Item: "Release trial",
-                  Value: `${releaseStatus.trial.version} · build ${releaseStatus.trial.buildId ?? "unknown"} · ${releaseStatus.trial.phase}${releaseStatus.trial.phase === "pending" ? " · starts on the next Gateway start; running Gateway unchanged" : ""}${releaseStatus.trial.outcome ? " (historical outcome)" : ""}${releaseStatus.trial.outcome?.reason ? ` · ${releaseStatus.trial.outcome.reason}` : ""}`,
+                  Value: `${releaseStatus.trial.version}${releaseStatus.trialCheckout ? ` · Git build of ${releaseStatus.trialCheckout}` : ""} · build ${releaseStatus.trial.buildId ?? "unknown"} · ${releaseStatus.trial.phase}${releaseStatus.trial.phase === "pending" ? " · starts on the next Gateway start; running Gateway unchanged" : ""}${releaseStatus.trial.outcome ? " (historical outcome)" : ""}${releaseStatus.trial.outcome?.reason ? ` · ${releaseStatus.trial.outcome.reason}` : ""}`,
                 },
               ]
             : []),

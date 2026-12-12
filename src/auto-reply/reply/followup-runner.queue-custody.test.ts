@@ -33,18 +33,25 @@ import {
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
-import { createFollowupAdmissionTyping, createFollowupRunner } from "./followup-runner.js";
+import { createFollowupRunner } from "./followup-runner.js";
 import { enqueueFollowupRun, scheduleFollowupDrain, type FollowupRun } from "./queue.js";
 import { createQueueTestRun, installQueueRuntimeErrorSilencer } from "./queue.test-helpers.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import type { QueuedFollowupReplyBatch } from "./queue/types.js";
-import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
+import type {
+  AdmittedFollowupTurn,
+  PreparedReplyAgentTurn,
+  PrepareReplyAgentTurnParams,
+} from "./reply-turn-admission.types.js";
 import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 import { createTypingController } from "./typing.js";
 
 const state = vi.hoisted(() => ({
-  admit: vi.fn<(params: { queued: FollowupRun }) => Promise<ReturnType<typeof admitted>>>(),
+  admit:
+    vi.fn<
+      (params: PrepareReplyAgentTurnParams<undefined>) => Promise<PreparedReplyAgentTurn<undefined>>
+    >(),
   execute: vi.fn(),
   config: vi.fn(async (config: unknown) => config),
 }));
@@ -82,7 +89,7 @@ function admitted(queued: FollowupRun, operation: ReplyOperation, runId: string)
     sendPolicy: "allow",
     preflightCompactionApplied: false,
   };
-  return { kind: "admitted" as const, turn };
+  return { kind: "admitted" as const, configured: undefined, turn };
 }
 
 const sourceCases = [
@@ -494,34 +501,41 @@ it("stops admission typing through the real reply-operation clear registry", asy
     resetTriggered: false,
   });
   const events: string[] = [];
-  const typing = createTypingController({
-    onReplyStart: () => {
-      events.push("tick");
-    },
-    onCleanup: () => {
-      events.push("stopped");
-    },
-  });
+  const admissionStarted = createDeferred();
+  const finishAdmission = createDeferred();
   const turn = admitted(queued, operation, "real-clear-registry").turn;
+  state.admit.mockImplementationOnce(async ({ signalRunStart }) => {
+    await signalRunStart?.(turn);
+    admissionStarted.resolve();
+    await finishAdmission.promise;
+    return { kind: "skipped", reason: "lifecycle-invalidated" };
+  });
 
   const releaseRunner = operation.retainExecution();
   operation.registerTerminalProducerFence(async () => true);
+  const running = createFollowupRunner({
+    typingMode: "instant",
+    defaultModel: "gpt-test",
+    opts: {
+      onReplyStart: () => {
+        events.push("tick");
+      },
+      onTypingCleanup: () => {
+        events.push("stopped");
+      },
+    },
+  })(queued);
   try {
-    await createFollowupAdmissionTyping({
-      typing,
-      typingMode: "instant",
-      defaultModel: "gpt-test",
-    })(turn);
+    await Promise.race([admissionStarted.promise, running]);
     expect(events).toEqual(["tick"]);
-    expect(typing.isActive()).toBe(true);
 
     expect(await operation.retireAdmissionAfterFencing()).toBe(true);
     expect(events).toEqual(["tick", "stopped"]);
-    expect(typing.isActive()).toBe(false);
   } finally {
+    finishAdmission.resolve();
+    await running;
     releaseRunner();
     operation.complete();
-    typing.cleanup();
   }
 });
 

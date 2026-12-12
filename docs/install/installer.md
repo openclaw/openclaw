@@ -434,7 +434,11 @@ Quote `--prefix` and `--git-dir` values containing spaces or shell characters wh
 
 For Git installs, the script checks the checkout for local changes before writing
 Node files under `<prefix>`. You can use a new prefix inside a clean checkout.
-Existing non-ignored untracked files there still block an exact-commit install.
+When the installer creates `<prefix>/tools` inside the checkout, it adds a local
+`.gitignore` for the `node` link and the individual files Node installed.
+The rules match those same paths under other Node versions so you can retry
+after a version refusal. Other untracked files still block an exact-commit
+install unless Git already ignores them.
 
 <Steps>
   <Step title="Install local Node runtime">

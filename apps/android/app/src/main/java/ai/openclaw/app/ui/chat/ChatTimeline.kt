@@ -50,6 +50,8 @@ internal sealed class ChatTimelineItem {
     val toolKeys: List<String> = tools.mapIndexed { index, tool -> tool.toolCallId ?: "anonymous:$index" },
     val liveTools: Map<String, ChatPendingToolCall> = emptyMap(),
     val settledToolKeys: Set<String> = emptySet(),
+    /** Live calls keep their transcript scope when completed replies split disclosures. */
+    val toolScope: String = disclosureKey,
   ) : ChatTimelineItem()
 
   data class QuestionPrompt(
@@ -107,6 +109,7 @@ internal data class PreparedChatHistory(
   val workSpans: List<PreparedChatWorkSpan>,
   val toolScope: String,
   val toolScopesByRun: Map<String, String>,
+  val liveDisclosureKeys: Map<String, String>,
 )
 
 internal fun prepareChatHistory(
@@ -116,6 +119,21 @@ internal fun prepareChatHistory(
 ): PreparedChatHistory {
   val toolScopes = toolScopes(messages)
   val rows = buildTranscriptTimeline(messages, toolScopes)
+  val workSpans = prepareCompletedWorkSpans(rows, messages, sessionKey, mainSessionKey)
+  val toolScopesByRun = messages.mapIndexedNotNull { index, message -> message.runId?.let { it to toolScopes[index] } }.distinctBy { it.first }.toMap()
+  val liveDisclosureKeys = mutableMapOf<String, String>()
+  var spanIndex = 0
+  rows.forEachIndexed { index, row ->
+    if (row is ChatTimelineItem.ToolActivity) {
+      liveDisclosureKeys[row.toolScope]?.let { rows[index] = row.copy(disclosureKey = it) }
+    }
+    val span = workSpans.getOrNull(spanIndex) ?: return@forEachIndexed
+    if (index + 1 != span.endExclusive) return@forEachIndexed
+    spanIndex++
+    val run = span.completedRunId ?: return@forEachIndexed
+    val scope = toolScopesByRun[run] ?: return@forEachIndexed
+    liveDisclosureKeys[scope] = "$scope:after:$run"
+  }
   val latestUser =
     rows.asReversed().firstNotNullOfOrNull { item ->
       (item as? ChatTimelineItem.Message)?.message?.takeIf {
@@ -139,9 +157,10 @@ internal fun prepareChatHistory(
         append(":turnBoundary=")
         append(latest?.turnBoundary ?: false)
       },
-    workSpans = prepareCompletedWorkSpans(rows, messages, sessionKey, mainSessionKey),
+    workSpans = workSpans,
     toolScope = messages.indexOfLast { it.startsToolScope() }.takeIf { it >= 0 }?.let { toolScopes[it] } ?: "root",
-    toolScopesByRun = messages.mapIndexedNotNull { index, message -> message.runId?.let { it to toolScopes[index] } }.distinctBy { it.first }.toMap(),
+    toolScopesByRun = toolScopesByRun,
+    liveDisclosureKeys = liveDisclosureKeys,
   )
 }
 
@@ -188,7 +207,7 @@ internal fun PreparedChatHistory.buildTimeline(
         }
       }
     }
-  val items = projectToolActivity(sourceItems, rows, pendingToolCalls, toolScope, toolScopesByRun)
+  val items = projectToolActivity(sourceItems, pendingToolCalls)
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable
@@ -226,9 +245,9 @@ internal fun ChatMessage.isForwardedBoundary(): Boolean =
 private fun buildTranscriptTimeline(
   messages: List<ChatMessage>,
   toolScopes: List<String>,
-): List<ChatTimelineItem> {
+): MutableList<ChatTimelineItem> {
   val toolsByMessage = projectTranscriptToolActivity(messages)
-  return buildList {
+  return mutableListOf<ChatTimelineItem>().apply {
     val completedTools = mutableListOf<TranscriptTool>()
     var completedToolsKey: String? = null
     var completedToolsTurnBoundary = false
