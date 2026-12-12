@@ -87,6 +87,7 @@ describe("elevenlabs speech provider", () => {
       timeoutMs: 1_000,
     });
     expect(config).toMatchObject({ voiceAliases, outputFormat: "mp3_44100_128" });
+    expect(config?.voiceId).toBeUndefined();
   });
 
   it("keeps general speech playable when a raw output format is saved", async () => {

@@ -215,6 +215,17 @@ it("persists primary and both failure account changes with the authorized defini
   });
 });
 
+it("clears the account when resuming muted reports on another channel", async () => {
+  await withCronGatewayState(async (fixture) => {
+    const job = await fixture.cron.add(makeCronJob({ delivery: primaryDelivery }));
+    const muted = await fixture.cron.update(job.id, { delivery: { mode: "none" } });
+    expect(muted.delivery?.accountId).toBe(primaryDelivery.accountId);
+    const delivery = { mode: "announce", channel: "slack", to: "C123" } as const;
+    await fixture.cron.update(job.id, { delivery });
+    expect((await readJob(fixture, job.id))?.delivery).toEqual(delivery);
+  });
+});
+
 it("keeps nested accounts with their channel beneath an overriding alert policy", async () => {
   await withCronGatewayState(async (fixture) => {
     fixture.state.deps.cronConfig = {

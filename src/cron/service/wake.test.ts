@@ -202,6 +202,12 @@ describe("wake (cron timer)", () => {
       restricted.activeHours = { start: "12:00", end: "13:00", timezone: "UTC" };
       const { state, deferSessionEvent } = createState([
         restricted,
+        receiverJob({
+          id: "interval",
+          schedule: { kind: "every", everyMs: 6 * 3_600_000 },
+          activeHours: restrictedHours,
+          state: { nextRunAtMs: 8.5 * 3_600_000 },
+        }),
         daily("other", String(hour), hour),
       ]);
       await wake(state, { mode: "next-heartbeat", text: "Deploy finished" });
