@@ -64,6 +64,12 @@ import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
 import { resolveGatewayExecAuthority } from "./execution-authority.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
 import { buildHarnessHostRequester } from "./harness/host-requester.js";
+import {
+  bindMemoryImportWorkspace,
+  isWorkspaceReadTool,
+  wrapReadSourceCapture,
+} from "./knowledge-memory-scribe.js";
+import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
@@ -247,6 +253,8 @@ export function* assembleOpenClawCodingTools(
   if (browserLoopback) {
     yield { prepareBrowserLoopback: browserLoopback };
   }
+  const observe = options?.toolBindings?.knowledge_memory_import_progress;
+  const scribe = options?.toolBindings?.knowledge_scribe;
   const coreTools =
     preparedTools === undefined && !skipOrdinaryToolConstruction
       ? yield {
@@ -387,6 +395,7 @@ export function* assembleOpenClawCodingTools(
   let messageToolAvailable = true;
   const pluginToolOptions = {
     ...options,
+    toolBindings: bindMemoryImportWorkspace(options?.toolBindings, sandbox),
     listingClientCaps,
     retainUnavailableMessageTool: true,
     onMessageToolAvailability: (available: boolean) => {
@@ -432,13 +441,31 @@ export function* assembleOpenClawCodingTools(
           executeTool: options?.toolSearchCatalogExecutor,
         })
       : [];
-  const scheduledCoreTools = scheduledExecTarget
-    ? coreTools.map((tool) =>
-        tool.name === "exec"
-          ? copyAgentToolMetadata(tool, pinExecToolTarget(tool, scheduledExecTarget))
-          : tool,
-      )
-    : coreTools;
+  const scheduledCoreTools =
+    scheduledExecTarget || typeof observe === "function"
+      ? coreTools.map((tool) => {
+          if (typeof observe === "function" && isWorkspaceReadTool(tool)) {
+            return copyAgentToolMetadata(
+              tool,
+              wrapReadSourceCapture(
+                tool,
+                codingRoot,
+                (readPage) => observe({ completed: [], readPage }),
+                {
+                  bridge: sandboxFsBridge,
+                  workspaceDir: sandbox
+                    ? (sandbox.workspaceCwd ?? ".")
+                    : (fsPolicy.root ?? workspaceRoot),
+                  sources: isMemoryScribeSelection(scribe) ? scribe.sources : undefined,
+                },
+              ),
+            );
+          }
+          return scheduledExecTarget && tool.name === "exec"
+            ? copyAgentToolMetadata(tool, pinExecToolTarget(tool, scheduledExecTarget))
+            : tool;
+        })
+      : coreTools;
   const channelTools =
     !skipOrdinaryToolConstruction && includeChannelTools
       ? yield { channelTools: { cfg: options?.config } }
