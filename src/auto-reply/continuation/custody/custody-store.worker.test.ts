@@ -1,7 +1,7 @@
 // Store-level transaction proofs for the continuation custody worker kernel.
 // Faults are injected with SQLite triggers inside the real state database, so
 // the production write path runs unchanged and fails exactly between steps.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import type { EngineConnection } from "../../../infra/sql-connection.js";
 import {
@@ -192,6 +192,19 @@ function electSplit(options: Options, election: ContinuationElection): void {
   );
   write(options, (db) => createContinuationRecordInDatabase(db, election.create));
 }
+
+it("refuses a PostgreSQL connection before installing any custody or fold-cohort table", () => {
+  const exec = vi.fn();
+  const postgres = Object.assign(Object.create(null), {
+    [Symbol.for("openclaw.postgres-sync-connection")]: true,
+    exec,
+  }) as EngineConnection;
+
+  expect(() => ensureContinuationCustodySchema(postgres)).toThrow(
+    /PostgreSQL cannot use SQLite repair/u,
+  );
+  expect(exec).not.toHaveBeenCalled();
+});
 
 describe("owner-conditioned election replacement is one commit", () => {
   it("rolls back every superseded prior when the insert faults after the supersede writes", () => {
