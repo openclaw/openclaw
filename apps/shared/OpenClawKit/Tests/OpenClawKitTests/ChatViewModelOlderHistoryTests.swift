@@ -157,6 +157,41 @@ struct ChatViewModelOlderHistoryTests {
         #expect(await log.cursors == ["page-1"])
     }
 
+    @Test(arguments: [false, true], [false, true]) @MainActor
+    func `an appended delta cannot borrow a loaded row identity`(prepend: Bool, live: Bool) async {
+        let echo = historyRow("echo", seq: 1, timestamp: 1000)
+        let initial = OpenClawChatHistoryPayload(
+            sessionKey: "main",
+            sessionId: "sess-main",
+            messages: prepend ? [historyRow("later", seq: 2)] : [echo],
+            thinkingLevel: nil,
+            deltaCursor: "c0",
+            olderCursor: prepend ? "older" : nil)
+        let appended = historyRow("echo", seq: 3, timestamp: 1000)
+        let delta = OpenClawChatHistoryPayload(
+            sessionKey: "main",
+            sessionId: nil,
+            messages: [AnyCodable(["message": appended.value])],
+            thinkingLevel: nil,
+            kind: "delta",
+            deltaCursor: "c1")
+        let (_, model) = self.fixture(newest: [initial], older: ["older": historyPage([echo]), "c0": delta])
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        if prepend { #expect(await model.loadOlderHistory()) }
+        let ids = model.messages.map(\.id)
+        let preview = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "echo")], timestamp: 1000)
+        if live { model.appendMessage(preview) }
+
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(model.messages.map { $0.sourceMetadata?.seq } == (prepend ? [1, 2, 3] : [1, 3]))
+        #expect(model.messages.dropLast().map(\.id) == ids)
+        #expect(Set(model.messages.map(\.id)).count == ids.count + 1)
+        if live { #expect(model.messages.last?.id == preview.id) }
+        #expect(model.historyDeltaCursor == "c1")
+    }
+
     @Test @MainActor
     func `older page keeps equal rows with distinct sequences and skips the loaded overlap`() async {
         let overlap = historyRow("echo", seq: 3, timestamp: 1000)
