@@ -386,7 +386,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     ) {
       if (claudeStreamJson) {
         // The failed result repeats this diagnostic. Keep it out of live and mirrored replies.
-        if (parsed.error === "authentication_failed") {
+        if (parsed.error === "authentication_failed" || parsed.error === "rate_limit") {
           params.onAssistantMessage?.(parsed.message);
           return;
         }
