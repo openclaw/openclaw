@@ -100,6 +100,7 @@ it.each(["build", "support", "cleanup"] as const)(
         ) {
           reached = true;
           if (phase === "build") {
+            assert(typeof options === "object");
             candidateCwd = options.cwd;
           }
           throw failure;
@@ -128,8 +129,12 @@ it.each(["build", "support", "cleanup"] as const)(
         }),
       ).toMatchObject({ status: "failed", reason: "update-failed" });
       expect(reached).toBe(true);
-      expect((await getUpdateRunAsync(runId))?.diagnostics?.failure?.detail).toContain(
-        failure.message,
+      expect((await getUpdateRunAsync(runId))?.steps).toContainEqual(
+        expect.objectContaining({
+          step: "outcome",
+          status: "failed",
+          detail: expect.stringContaining(failure.message),
+        }),
       );
       assert(retained);
       const keepPath = (
@@ -180,6 +185,93 @@ it.each(["build", "support", "cleanup"] as const)(
           { timeoutMs: 10_000 },
         );
         await fs.rm(path.dirname(candidateCwd), { recursive: true, force: true });
+      }
+    }
+  },
+);
+
+it.each(["refused", "current", "pending"] as const)(
+  "reports retained-pack cleanup advice without changing the %s outcome",
+  async (phase) => {
+    const fixture = await selectedRelease();
+    const selectedSha = phase === "current" ? fixture.servingSha : fixture.targetSha;
+    await fixture.git("tag", "v2026.12.1", selectedSha);
+    await fixture.git("push", "origin", "--tags");
+    vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
+      root: fixture.serving,
+      version: phase === "refused" ? "2027.1.1" : servingVersion,
+      buildId: "serving-build",
+    });
+    if (phase === "current") {
+      await fs.writeFile(
+        path.join(fixture.serving, "openclaw.mjs"),
+        'console.log(JSON.stringify({status:"ok",changed:false,warnings:[],sync:{changed:false,switchedToBundled:[],switchedToNpm:[],warnings:[],errors:[]},npm:{changed:false,outcomes:[]}}));',
+      );
+    }
+    let retained: { root: string; keep: gitTransfer.GitCandidateTransferKeep } | undefined;
+    let keepPath: string | undefined;
+    const resolve = targets.resolveTarget;
+    vi.spyOn(targets, "resolveTarget").mockImplementation(async (params) => {
+      const target = await resolve(params);
+      if (target.kind === "git" && target.tagRefresh) {
+        retained = { root: target.checkout, keep: target.tagRefresh.keep };
+        keepPath = (
+          await fixture.git(
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            `objects/pack/pack-${retained.keep.hash}.keep`,
+          )
+        ).stdout.trim();
+      }
+      return target;
+    });
+    const unlink = fs.unlink;
+    let denied = 0;
+    const remove = vi.spyOn(fs, "unlink").mockImplementation(async (file) => {
+      if (file === keepPath) {
+        denied++;
+        throw Object.assign(new Error("retained pack fixture denied"), { code: "EACCES" });
+      }
+      return unlink(file);
+    });
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    try {
+      const outcome = await prepareUpdate({
+        runId,
+        runningRoot: fixture.serving,
+        admittedInstallKind: "git",
+        runningVersion: servingVersion,
+        channel: "stable",
+        node,
+      });
+      expect(outcome.status).toBe(phase === "refused" ? "failed" : phase);
+      if (phase === "refused") {
+        expect(outcome).toMatchObject({ reason: "downgrade-confirmation-required" });
+      }
+      expect(denied).toBe(1);
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining("Release tag object retention could not be cleaned up"),
+      );
+      assert(keepPath);
+      expect((await fs.stat(keepPath)).isFile()).toBe(true);
+    } finally {
+      remove.mockRestore();
+      if (retained) {
+        await gitTransfer.releaseGitCandidateTransferKeep({
+          keep: retained.keep,
+          probeTimeoutMs: 5000,
+          target: {
+            cwd: retained.root,
+            argv: [],
+            name: "fixture-cleanup",
+            runCommand: processExec.runCommandWithTimeout,
+            timeoutMs: 5000,
+            stepIndex: 0,
+            totalSteps: 1,
+          },
+        });
       }
     }
   },

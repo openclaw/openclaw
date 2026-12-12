@@ -55,139 +55,209 @@ it("preserves native control failure during tag promotion", async () => {
   expect(readCommandProcessFailure(failure)?.termination).toBe("signal");
 });
 
-it.each(["advertisement-failed", "accepted", "conflict"] as const)(
-  "keeps installed tags until the exact snapshot is admitted (%s)",
-  async (scenario) => {
-    const base = tempDirs.make("tag-admission-");
-    const source = path.join(base, "source");
-    const checkout = path.join(base, "checkout");
-    await fs.mkdir(source);
-    const git = async (cwd: string, ...args: string[]) =>
-      (
-        await exec("git", [
-          "-c",
-          "commit.gpgsign=false",
-          "-c",
-          "tag.gpgsign=false",
-          "-C",
-          cwd,
-          ...args,
-        ])
-      ).stdout.trim();
-    await git(source, "init", "--initial-branch=main");
-    await git(source, "config", "user.name", "Tag Fixture");
-    await git(source, "config", "user.email", "tag@example.invalid");
-    await fs.writeFile(path.join(source, "package.json"), '{"version":"2026.9.2"}');
+it.each([
+  "advertisement-failed",
+  "advertisement-moved",
+  "advertisement-retagged",
+  "advertisement-inconsistent",
+  "accepted",
+  "unchanged-selected",
+  "conflict",
+] as const)("keeps installed tags until the exact snapshot is admitted (%s)", async (scenario) => {
+  const base = tempDirs.make("tag-admission-");
+  const source = path.join(base, "source");
+  const checkout = path.join(base, "checkout");
+  await fs.mkdir(source);
+  const git = async (cwd: string, ...args: string[]) =>
+    (
+      await exec("git", [
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "tag.gpgsign=false",
+        "-C",
+        cwd,
+        ...args,
+      ])
+    ).stdout.trim();
+  await git(source, "init", "--initial-branch=main");
+  await git(source, "config", "user.name", "Tag Fixture");
+  await git(source, "config", "user.email", "tag@example.invalid");
+  await fs.writeFile(path.join(source, "package.json"), '{"version":"2026.9.2"}');
+  await git(source, "add", ".");
+  await git(source, "commit", "-m", "serving");
+  const beforeSha = await git(source, "rev-parse", "HEAD");
+  await git(source, "tag", "-a", "v2026.9.2", "-m", "original");
+  await git(base, "clone", "--depth=1", pathToFileURL(source).href, checkout);
+  await git(checkout, "checkout", "--detach");
+  await git(checkout, "tag", "operator-only");
+  await fs.writeFile(path.join(source, "package.json"), '{"version":"2026.9.1"}');
+  await git(source, "add", ".");
+  await git(source, "commit", "-m", "recreated tag");
+  const targetSha = await git(source, "rev-parse", "HEAD");
+  await git(source, "tag", "-f", "-a", "v2026.9.2", "-m", "recreated");
+  await git(source, "tag", "-a", "nonselected", "-m", "extra object");
+  await git(source, "tag", "-a", "nested", "nonselected", "-m", "nested object");
+  await git(source, "tag", "-a", 'quote"tag', "-m", "legal quote");
+  const expectedTag = await git(source, "rev-parse", "refs/tags/v2026.9.2");
+  let otherSha = targetSha;
+  if (scenario === "advertisement-moved") {
+    await fs.writeFile(path.join(source, "package.json"), '{"version":"2026.9.3"}');
     await git(source, "add", ".");
-    await git(source, "commit", "-m", "serving");
-    const beforeSha = await git(source, "rev-parse", "HEAD");
-    await git(source, "tag", "-a", "v2026.9.2", "-m", "original");
-    await git(base, "clone", "--depth=1", pathToFileURL(source).href, checkout);
-    await git(checkout, "checkout", "--detach");
-    await git(checkout, "tag", "operator-only");
-    await fs.writeFile(path.join(source, "package.json"), '{"version":"2026.9.1"}');
-    await git(source, "add", ".");
-    await git(source, "commit", "-m", "recreated tag");
-    const targetSha = await git(source, "rev-parse", "HEAD");
-    await git(source, "tag", "-f", "-a", "v2026.9.2", "-m", "recreated");
-    await git(source, "tag", "-a", "nonselected", "-m", "extra object");
-    await git(source, "tag", "-a", "nested", "nonselected", "-m", "nested object");
-    await git(source, "tag", "-a", 'quote"tag', "-m", "legal quote");
-    const expectedTag = await git(source, "rev-parse", "refs/tags/v2026.9.2");
-    const refs = await git(checkout, "show-ref");
-    const config = await fs.readFile(path.join(checkout, ".git", "config"));
-    const fetchHead = path.join(checkout, ".git", "FETCH_HEAD");
-    await fs.writeFile(fetchHead, "retained fetch head\n");
-    const actual = processExec.runCommandWithTimeout;
-    const failed =
-      scenario === "advertisement-failed"
-        ? vi
-            .spyOn(processExec, "runCommandWithTimeout")
-            .mockImplementation((argv, options) =>
-              argv.includes("ls-remote")
-                ? Promise.resolve(
-                    createCommandResult({ code: 128, stderr: "repository unavailable" }),
-                  )
-                : actual(argv, options),
-            )
-        : undefined;
-    const request = {
-      kind: "git" as const,
-      checkout,
-      channel: "stable" as const,
+    await git(source, "commit", "-m", "already fetched through another tag");
+    otherSha = await git(source, "rev-parse", "HEAD");
+    await git(source, "tag", "other-candidate");
+  }
+  if (scenario === "unchanged-selected") {
+    await git(checkout, "fetch", "--force", "--tags");
+  }
+  const refs = await git(checkout, "show-ref");
+  const config = await fs.readFile(path.join(checkout, ".git", "config"));
+  const fetchHead = path.join(checkout, ".git", "FETCH_HEAD");
+  await fs.writeFile(fetchHead, "retained fetch head\n");
+  const actual = processExec.runCommandWithTimeout;
+  const refusesAdvertisement = scenario.startsWith("advertisement-");
+  let intercepted = false;
+  const failed = refusesAdvertisement
+    ? vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+        if (argv.includes("ls-remote")) {
+          intercepted = true;
+          if (scenario === "advertisement-failed") {
+            return createCommandResult({ code: 128, stderr: "repository unavailable" });
+          }
+          if (scenario === "advertisement-inconsistent") {
+            const result = await actual(argv, options);
+            return {
+              ...result,
+              stdout: result.stdout.replace(
+                `${targetSha}\trefs/tags/v2026.9.2^{}`,
+                `${beforeSha}\trefs/tags/v2026.9.2^{}`,
+              ),
+            };
+          }
+          await git(source, "tag", "-f", "-a", "v2026.9.2", otherSha, "-m", "changed after fetch");
+        }
+        return actual(argv, options);
+      })
+    : undefined;
+  const request = {
+    kind: "git" as const,
+    checkout,
+    channel: "stable" as const,
+    timeoutMs: 10_000,
+  };
+  if (failed) {
+    try {
+      await expect(resolveTarget(request)).rejects.toMatchObject({
+        reason: "git-target-lookup-failed",
+      });
+      expect(intercepted).toBe(true);
+      expect(failed).toHaveBeenCalledWith(expect.arrayContaining(["ls-remote"]), expect.anything());
+    } finally {
+      failed.mockRestore();
+    }
+  } else {
+    const target = await resolveTarget(request);
+    expect(target).toMatchObject({ sha: targetSha, version: "2026.9.1", checkout });
+    expect(await git(checkout, "show-ref")).toBe(refs);
+    if (target.kind !== "git" || !target.tagRefresh) {
+      throw new Error("Missing accepted tag snapshot");
+    }
+    expect(await git(checkout, "cat-file", "-t", expectedTag)).toBe("tag");
+    if (scenario === "unchanged-selected") {
+      expect(target.tagRefresh.updates).toEqual([
+        { ref: "refs/tags/v2026.9.2", before: expectedTag, after: expectedTag },
+      ]);
+    }
+    const step = {
+      cwd: checkout,
+      name: "cleanup",
+      argv: [],
+      runCommand: actual,
       timeoutMs: 10_000,
+      stepIndex: 0,
+      totalSteps: 1,
     };
-    if (failed) {
-      try {
-        await expect(resolveTarget(request)).rejects.toMatchObject({
-          reason: "git-target-lookup-failed",
-        });
-        expect(failed).toHaveBeenCalledWith(
-          expect.arrayContaining(["ls-remote"]),
-          expect.anything(),
-        );
-      } finally {
-        failed.mockRestore();
+    try {
+      if (scenario === "conflict") {
+        await git(checkout, "update-ref", "refs/tags/v2026.9.2", beforeSha);
       }
-    } else {
-      const target = await resolveTarget(request);
-      expect(target).toMatchObject({ sha: targetSha, version: "2026.9.1", checkout });
-      expect(await git(checkout, "show-ref")).toBe(refs);
-      if (target.kind !== "git" || !target.tagRefresh) {
-        throw new Error("Missing accepted tag snapshot");
-      }
-      expect(await git(checkout, "cat-file", "-t", expectedTag)).toBe("tag");
-      const step = {
-        cwd: checkout,
-        name: "cleanup",
-        argv: [],
+      const beforePromotion = await git(checkout, "show-ref");
+      const promotion = publishGitTagUpdates({
+        root: checkout,
+        updates: target.tagRefresh.updates,
         runCommand: actual,
         timeoutMs: 10_000,
-        stepIndex: 0,
-        totalSteps: 1,
-      };
-      try {
-        if (scenario === "conflict") {
-          await git(checkout, "update-ref", "refs/tags/v2026.9.2", beforeSha);
-        }
-        const beforePromotion = await git(checkout, "show-ref");
-        const promotion = publishGitTagUpdates({
-          root: checkout,
-          updates: target.tagRefresh.updates,
-          runCommand: actual,
-          timeoutMs: 10_000,
-        });
-        if (scenario === "conflict") {
-          await expect(promotion).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
-          expect(await git(checkout, "show-ref")).toBe(beforePromotion);
-        } else {
-          await promotion;
-          expect(await git(checkout, "rev-parse", "refs/tags/v2026.9.2")).toBe(expectedTag);
-          expect(await git(checkout, "rev-parse", "nested^{}")).toBe(targetSha);
-          expect(await git(checkout, "rev-parse", 'quote"tag^{}')).toBe(targetSha);
-          expect(await git(checkout, "rev-parse", "operator-only")).toBe(beforeSha);
-        }
-      } finally {
-        await releaseGitCandidateTransferKeep({
-          keep: target.tagRefresh.keep,
-          target: step,
-          probeTimeoutMs: 10_000,
-        });
-      }
-    }
-    expect(await fs.readFile(path.join(checkout, ".git", "config"))).toEqual(config);
-    expect(await fs.readFile(fetchHead, "utf8")).toBe("retained fetch head\n");
-    if (scenario === "advertisement-failed") {
-      expect(await git(checkout, "show-ref")).toBe(refs);
-      const status = await checkUpdateStatus({
-        root: checkout,
-        includeRegistry: false,
-        fetchGit: false,
       });
-      expect(resolveEffectiveUpdateChannel({ ...status, currentVersion: "2026.9.2" }).channel).toBe(
-        "stable",
-      );
+      if (scenario === "conflict") {
+        await expect(promotion).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+        expect(await git(checkout, "show-ref")).toBe(beforePromotion);
+      } else {
+        await promotion;
+        expect(await git(checkout, "rev-parse", "refs/tags/v2026.9.2")).toBe(expectedTag);
+        expect(await git(checkout, "rev-parse", "nested^{}")).toBe(targetSha);
+        expect(await git(checkout, "rev-parse", 'quote"tag^{}')).toBe(targetSha);
+        expect(await git(checkout, "rev-parse", "operator-only")).toBe(beforeSha);
+      }
+    } finally {
+      await releaseGitCandidateTransferKeep({
+        keep: target.tagRefresh.keep,
+        target: step,
+        probeTimeoutMs: 10_000,
+      });
     }
+  }
+  expect(await fs.readFile(path.join(checkout, ".git", "config"))).toEqual(config);
+  expect(await fs.readFile(fetchHead, "utf8")).toBe("retained fetch head\n");
+  if (refusesAdvertisement) {
+    expect(await git(checkout, "show-ref")).toBe(refs);
+    const status = await checkUpdateStatus({
+      root: checkout,
+      includeRegistry: false,
+      fetchGit: false,
+    });
+    expect(resolveEffectiveUpdateChannel({ ...status, currentVersion: "2026.9.2" }).channel).toBe(
+      "stable",
+    );
+  }
+});
+
+it.each(["unchanged", "moved", "deleted"] as const)(
+  "verifies an unchanged selected tag in the publication transaction (%s)",
+  async (change) => {
+    const root = tempDirs.make("selected-tag-verification-");
+    const git = async (...args: string[]) =>
+      (await exec("git", ["-c", "commit.gpgsign=false", "-C", root, ...args])).stdout.trim();
+    await git("init", "-b", "main");
+    await git("config", "user.name", "Tag Fixture");
+    await git("config", "user.email", "tag@example.invalid");
+    await git("commit", "--allow-empty", "-m", "selected");
+    const selected = await git("rev-parse", "HEAD");
+    await git("tag", "v2026.9.2");
+    await git("commit", "--allow-empty", "-m", "other");
+    const other = await git("rev-parse", "HEAD");
+    if (change === "moved") {
+      await git("tag", "-f", "v2026.9.2", other);
+    }
+    if (change === "deleted") {
+      await git("tag", "-d", "v2026.9.2");
+    }
+    const before = await git("show-ref");
+    const publication = publishGitTagUpdates({
+      root,
+      updates: [
+        { ref: "refs/tags/v2026.9.2", before: selected, after: selected },
+        ...(change === "unchanged" ? [] : [{ ref: "refs/tags/other", after: other }]),
+      ],
+      runCommand: processExec.runCommandWithTimeout,
+      timeoutMs: 5000,
+    });
+    if (change === "unchanged") {
+      await publication;
+    } else {
+      await expect(publication).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+    }
+    expect(await git("show-ref")).toBe(before);
   },
 );
 

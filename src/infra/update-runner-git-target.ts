@@ -379,7 +379,9 @@ export async function readBranchName(
   return result?.code === 0 ? result.stdout.trim() || null : null;
 }
 
-export function readRemoteTagRevisions(stdout: string): Map<string, string> | null {
+export function readRemoteTagRevisions(
+  stdout: string,
+): Map<string, { objectId: string; sha: string }> | null {
   const direct = new Map<string, string>();
   const peeled = new Map<string, string>();
   for (const line of stdout.split(/\r?\n/u)) {
@@ -399,9 +401,18 @@ export function readRemoteTagRevisions(stdout: string): Map<string, string> | nu
     if (!match[1]!.startsWith("v")) {
       continue;
     }
-    (match[2] ? peeled : direct).set(match[1]!, sha);
+    const revisions = match[2] ? peeled : direct;
+    if (revisions.has(match[1]!)) {
+      return null;
+    }
+    revisions.set(match[1]!, sha);
   }
-  return new Map([...direct, ...peeled]);
+  if ([...peeled.keys()].some((tag) => !direct.has(tag))) {
+    return null;
+  }
+  return new Map(
+    [...direct].map(([tag, objectId]) => [tag, { objectId, sha: peeled.get(tag) ?? objectId }]),
+  );
 }
 
 export async function readGitReleaseSource(params: {
@@ -465,7 +476,7 @@ export async function readGitReleaseSource(params: {
       `${ref}^{}`,
     ),
     (result, stdout) =>
-      isFailedUpdateStep(result) ? undefined : readRemoteTagRevisions(stdout)?.get(tag),
+      isFailedUpdateStep(result) ? undefined : readRemoteTagRevisions(stdout)?.get(tag)?.sha,
   );
   return revision ? { root, remotes, remote, revision } : null;
 }
@@ -813,11 +824,19 @@ export async function readGitTagSnapshot(params: {
   root: string;
   runCommand: CommandRunner;
   timeoutMs: number;
+  signal?: AbortSignal;
 }): Promise<Map<string, string>> {
+  params.signal?.throwIfAborted();
   const result = await params.runCommand(
     ["git", "-C", params.root, "for-each-ref", "--format=%(objectname)%00%(refname)", "refs/tags"],
-    { cwd: params.root, timeoutMs: params.timeoutMs, terminateOnOutputLimit: true },
+    {
+      cwd: params.root,
+      timeoutMs: params.timeoutMs,
+      terminateOnOutputLimit: true,
+      ...(params.signal ? { signal: params.signal } : {}),
+    },
   );
+  params.signal?.throwIfAborted();
   assertCompleteGitCommand(result);
   const refs = new Map<string, string>();
   const invalid = () =>
@@ -832,11 +851,22 @@ export async function readGitTagSnapshot(params: {
     if (!line) {
       continue;
     }
-    const match = /^((?:[0-9a-f]{40}|[0-9a-f]{64}))\0(refs\/tags\/[^\x00-\x20\x7f]+)$/u.exec(line);
-    if (!match || refs.has(match[2]!)) {
+    const [oid, ref, extra] = line.split("\0");
+    if (
+      !oid ||
+      !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(oid) ||
+      !ref ||
+      !ref.startsWith("refs/tags/") ||
+      ref.length === "refs/tags/".length ||
+      [...ref].some(
+        (character) => character.charCodeAt(0) <= 0x20 || character.charCodeAt(0) === 0x7f,
+      ) ||
+      extra !== undefined ||
+      refs.has(ref)
+    ) {
       throw invalid();
     }
-    refs.set(match[2]!, match[1]!);
+    refs.set(ref, oid);
   }
   if (new Set([...refs.values()].map((oid) => oid.length)).size > 1) {
     throw invalid();
@@ -858,7 +888,11 @@ export async function publishGitTagUpdates(params: {
     "start\0" +
     params.updates
       .map(({ ref, before, after }) =>
-        before ? `update ${ref}\0${after}\0${before}\0` : `create ${ref}\0${after}\0`,
+        before === after
+          ? `verify ${ref}\0${before}\0`
+          : before
+            ? `update ${ref}\0${after}\0${before}\0`
+            : `create ${ref}\0${after}\0`,
       )
       .join("") +
     "prepare\0commit\0";
@@ -977,7 +1011,7 @@ export async function readGitRemoteChannelTarget(params: {
   runCommand: CommandRunner;
   timeoutMs: number;
   signal?: AbortSignal;
-}): Promise<PreferredGitChannelTarget | undefined> {
+}): Promise<(PreferredGitChannelTarget & { objectId: string }) | undefined> {
   params.signal?.throwIfAborted();
   const result = await params
     .runCommand(
@@ -1001,11 +1035,25 @@ export async function readGitRemoteChannelTarget(params: {
     );
   }
   const tag = selectChannelTag([...revisions.keys()], params.channel);
-  const sha = tag ? revisions.get(tag) : undefined;
-  if (!tag || !sha) {
+  const revision = tag ? revisions.get(tag) : undefined;
+  if (!tag || !revision) {
     return undefined;
   }
-  return { channel: params.channel, tag, sha: await readGitTargetCommit({ ...params, sha }) };
+  const snapshot = await readGitTagSnapshot(params);
+  if (snapshot.get(`refs/tags/${tag}`) !== revision.objectId) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "The advertised release tag changed during inspection. Retry the update to select a consistent release.",
+    );
+  }
+  const sha = await readGitTargetCommit({ ...params, sha: revision.objectId });
+  if (sha !== revision.sha) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "The advertised release tag does not match its commit. Retry the update to select a consistent release.",
+    );
+  }
+  return { channel: params.channel, tag, objectId: revision.objectId, sha };
 }
 
 /** Observe the preferred release without entering candidate admission or changing installed refs. */
@@ -1101,9 +1149,10 @@ export async function readPreferredGitChannelTarget(params: {
           "The Git release source could not be fetched. Check repository access and retry update status.",
         );
       }
+      const releaseRemote = fetched.releaseRemote;
       const candidate = await readGitRemoteChannelTarget({
         root,
-        remote: fetched.releaseRemote,
+        remote: releaseRemote,
         channel: params.channel,
         runCommand,
         timeoutMs: params.timeoutMs,
@@ -1112,6 +1161,74 @@ export async function readPreferredGitChannelTarget(params: {
       if (!candidate) {
         return undefined;
       }
+      // Only the root tree and package manifest may hydrate, into this private
+      // repository. Other promised history stays untouched by status inspection.
+      const requireObject = async (oid: string, type: "tree" | "blob") => {
+        const available = await runCommand(
+          ["git", "-C", root, "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+          { timeoutMs: params.timeoutMs, input: `${oid}\n` },
+        );
+        assertCompleteGitCommand(available);
+        if (available.code === 0 && available.stdout.trim() === `${oid} ${type}`) {
+          return;
+        }
+        if (available.code !== 0 || available.stdout.trim() !== `${oid} missing`) {
+          throw new UpdatePreMutationError(
+            "git-target-lookup-failed",
+            "The advertised Git release manifest could not be inspected.",
+          );
+        }
+        const fetchedObject = await runCommand(
+          [
+            "git",
+            "-C",
+            root,
+            "-c",
+            "fetch.negotiationAlgorithm=noop",
+            ...RELEASE_FETCH_ARGS,
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            `--filter=${type === "tree" ? "tree:0" : "blob:none"}`,
+            "--refmap=",
+            "--",
+            releaseRemote,
+            oid,
+          ],
+          { timeoutMs: params.timeoutMs },
+        );
+        assertCompleteGitCommand(fetchedObject);
+        if (fetchedObject.code !== 0) {
+          throw new UpdatePreMutationError(
+            "git-target-lookup-failed",
+            "The advertised Git release manifest could not be fetched.",
+          );
+        }
+      };
+      const commit = await runCommand(["git", "-C", root, "cat-file", "-p", candidate.sha], {
+        timeoutMs: params.timeoutMs,
+      });
+      assertCompleteGitCommand(commit);
+      const treeOid = /^tree ([0-9a-f]+)\r?\n/u.exec(commit.stdout)?.[1];
+      if (commit.code !== 0 || !treeOid || !isFullGitObjectId(treeOid)) {
+        throw new UpdatePreMutationError(
+          "git-target-lookup-failed",
+          "The advertised Git release tree could not be located.",
+        );
+      }
+      await requireObject(treeOid, "tree");
+      const manifest = await runCommand(
+        ["git", "-C", root, "rev-parse", "--verify", `${candidate.sha}:package.json`],
+        { timeoutMs: params.timeoutMs },
+      );
+      assertCompleteGitCommand(manifest);
+      const manifestOid = manifest.stdout.trim();
+      if (manifest.code !== 0 || !isFullGitObjectId(manifestOid)) {
+        throw new UpdatePreMutationError(
+          "git-target-lookup-failed",
+          "The advertised Git release manifest could not be located.",
+        );
+      }
+      await requireObject(manifestOid, "blob");
       const metadata = await readGitTargetSchemaVersions({
         root,
         revision: candidate.sha,

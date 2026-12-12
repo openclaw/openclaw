@@ -869,3 +869,79 @@ it.each([
     ).toEqual({ knownBuild: known, sha: known ? sha : null });
   },
 );
+
+it.each(["blob:none", "tree:0"] as const)(
+  "hydrates only the preferred release root manifest privately (%s)",
+  async (filter) => {
+    const base = tempDirs.make("preferred-filtered-manifest-");
+    const source = path.join(base, "source");
+    const checkout = path.join(base, "checkout");
+    const command = processExec.runCommandWithTimeout;
+    const git = async (cwd: string, ...args: string[]) => {
+      const result = await command(["git", "-C", cwd, ...args], { timeoutMs: 5000 });
+      expect(result.code, result.stderr).toBe(0);
+      return result.stdout.trim();
+    };
+    await git(base, "init", "-b", "main", source);
+    await git(source, "config", "user.name", "Manifest Fixture");
+    await git(source, "config", "user.email", "manifest@example.invalid");
+    await git(source, "config", "uploadpack.allowFilter", "true");
+    await fs.writeFile(path.join(source, "package.json"), '{"version":"2026.9.1"}');
+    await git(source, "add", ".");
+    await git(source, "commit", "-m", "installed");
+    const sha = await git(source, "rev-parse", "HEAD");
+    await git(source, "tag", "v2026.9.1");
+    await git(base, "clone", `--filter=${filter}`, pathToFileURL(source).href, checkout);
+    await git(checkout, "checkout", "--detach", sha);
+    await git(checkout, "tag", "operator-only");
+    await fs.writeFile(path.join(source, "package.json"), '{"version":"2026.9.2"}');
+    await fs.mkdir(path.join(source, "nested"));
+    await fs.writeFile(path.join(source, "nested", "decoy"), "not part of status inspection");
+    await git(source, "add", ".");
+    await git(source, "commit", "-m", "preferred");
+    const target = await git(source, "rev-parse", "HEAD");
+    const tree = await git(source, "rev-parse", "HEAD^{tree}");
+    const manifest = await git(source, "rev-parse", "HEAD:package.json");
+    const decoy = await git(source, "rev-parse", "HEAD:nested/decoy");
+    await git(source, "tag", "v2026.9.2");
+    const refs = await git(checkout, "show-ref");
+    const configPath = path.join(checkout, ".git", "config");
+    const config = await fs.readFile(configPath);
+    const fetchHead = path.join(checkout, ".git", "FETCH_HEAD");
+    await fs.writeFile(fetchHead, "retained fetch head\n");
+    const fetchedObjects: string[] = [];
+    const fetch = vi
+      .spyOn(processExec, "runCommandWithTimeout")
+      .mockImplementation(async (argv, options) => {
+        if (argv.includes("fetch.negotiationAlgorithm=noop")) {
+          expect(argv.some((arg) => arg.startsWith("--git-dir="))).toBe(true);
+          fetchedObjects.push(argv.at(-1)!);
+        }
+        return command(argv, options);
+      });
+    try {
+      await expect(
+        readPreferredGitChannelTarget({
+          root: checkout,
+          channel: "stable",
+          sha,
+          currentVersion: "2026.9.1",
+          timeoutMs: 5000,
+        }),
+      ).resolves.toMatchObject({ tag: "v2026.9.2", sha: target, eligible: true });
+      expect(fetchedObjects).toEqual(filter === "tree:0" ? [tree, manifest] : [manifest]);
+    } finally {
+      fetch.mockRestore();
+    }
+    expect(await git(checkout, "show-ref")).toBe(refs);
+    expect(await fs.readFile(configPath)).toEqual(config);
+    expect(await fs.readFile(fetchHead, "utf8")).toBe("retained fetch head\n");
+    for (const oid of [manifest, decoy]) {
+      const missing = await command(
+        ["git", "--no-lazy-fetch", "-C", checkout, "cat-file", "-e", oid],
+        { timeoutMs: 5000 },
+      );
+      expect(missing.code).not.toBe(0);
+    }
+  },
+);

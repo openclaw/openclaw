@@ -108,13 +108,14 @@ export async function prepareGitCandidateTransfer(params: {
   if (upstreamRef && !upstreamSha) {
     return undefined;
   }
+  // New history must be complete before importing a non-promisor pack. The
+  // retained boundary excludes old promises; only the private source hydrates.
   const objects = await runGit(
     "git-update-history",
     [
       "rev-list",
       "--objects",
       "--no-object-names",
-      "--missing=allow-any",
       candidateSha,
       ...(upstreamSha ? [upstreamSha] : []),
       ...(beforeSha ? [`^${beforeSha}`] : []),

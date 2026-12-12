@@ -183,6 +183,7 @@ it
   let beforeSha = await commit("base");
   let historicalSha = beforeSha;
   let historicalBlob: string | undefined;
+  let newHistoryBlob: string | undefined;
   if (failure === "missing-before") {
     write("historical-only", payload("unselected-history", 4096));
     historicalSha = await commit("historical object");
@@ -210,6 +211,12 @@ it
       commandOptions,
     );
     expect(historicalMissing.code).not.toBe(0);
+  }
+  if (failure === "missing-before") {
+    write("new-history-only", payload("new-history", 32));
+    await commit("new filtered history");
+    newHistoryBlob = await sourceGit("rev-parse", "HEAD:new-history-only");
+    fs.unlinkSync(path.join(source, "new-history-only"));
   }
   for (let index = 0; index < 250; index++) {
     write(`object-${index}`, payload(String(index), failure === "configured-limit" ? 320 : 8));
@@ -308,7 +315,7 @@ it
     return result;
   };
   const step = (cwd: string) => transferStep(runCommand, results, cwd, 15_000);
-  const prepare = (cwd: string) =>
+  const prepare = (cwd: string, runner = runCommand) =>
     prepareGitCandidateTransfer({
       candidateSha,
       beforeSha,
@@ -316,9 +323,38 @@ it
       installedRoot: install,
       installedRunCommand: runCommand,
       probeTimeoutMs: 15_000,
-      step: step(cwd),
+      step: transferStep(runner, results, cwd, 15_000),
     });
-  let transfer = await prepare(source);
+  let transfer =
+    failure === "missing-before"
+      ? await withGitTargetInspectionRoot(
+          { root: install, runCommand, timeoutMs: 15_000, onWarning: () => {} },
+          async (inspection, runner) => {
+            const fetched = await runner(
+              [
+                "git",
+                "-C",
+                inspection,
+                "fetch",
+                "--filter=blob:none",
+                "--no-write-fetch-head",
+                "origin",
+                "+refs/heads/main:refs/heads/main",
+                "+refs/tags/*:refs/tags/*",
+              ],
+              { timeoutMs: 15_000 },
+            );
+            expect(fetched.code, fetched.stderr).toBe(0);
+            assert(newHistoryBlob);
+            const missing = await runner(
+              ["git", "-C", inspection, "--no-lazy-fetch", "cat-file", "-e", newHistoryBlob],
+              { timeoutMs: 15_000 },
+            );
+            expect(missing.code).not.toBe(0);
+            return prepare(inspection, runner);
+          },
+        )
+      : await prepare(source);
   if (overflow || missingPack) {
     expect(transfer).toBeUndefined();
     if (overflow) {
@@ -339,11 +375,27 @@ it
   );
   await using admitted = transfer;
   // The pinned descriptor must outlive the staging pathname in every successful transfer.
-  const packName = fs.readdirSync(source).find((name) => name.endsWith(".pack"))!;
-  fs.unlinkSync(path.join(source, packName));
+  if (failure !== "missing-before") {
+    const packName = fs.readdirSync(source).find((name) => name.endsWith(".pack"))!;
+    fs.unlinkSync(path.join(source, packName));
+  }
   expect(await admitted.importInto(step(install))).toBe(true);
   for (const oid of tagObjects) {
     expect(await git(install, "--no-lazy-fetch", "cat-file", "-t", oid)).toBe("tag");
+  }
+  if (newHistoryBlob) {
+    expect(await git(install, "--no-lazy-fetch", "cat-file", "-t", newHistoryBlob)).toBe("blob");
+    expect(
+      await git(
+        install,
+        "--no-lazy-fetch",
+        "fsck",
+        "--connectivity-only",
+        "--no-dangling",
+        candidateSha,
+        ...tagObjects,
+      ),
+    ).toBe("");
   }
   if (historicalBlob) {
     const historicalMissing = await runCommandWithTimeout(

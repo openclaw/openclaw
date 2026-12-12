@@ -283,7 +283,7 @@ export async function prepareUpdate(params: {
     totalSteps: 1,
     progress: {
       onStepComplete: async (step) => {
-        if (isFailedUpdateStep(step)) {
+        if (step.advisory || isFailedUpdateStep(step)) {
           console.warn(tagCleanupWarning);
         }
       },

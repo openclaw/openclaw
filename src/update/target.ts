@@ -296,6 +296,8 @@ export async function resolveTarget(params: {
   if (params.channel === "extended-stable") {
     throw new Error("unsupported_git_channel");
   }
+  const channel = params.channel;
+  let selectedTag: string | undefined;
   const deadline = Date.now() + timeoutMs;
   const installedRoot = params.checkout;
   const runCommand: RunStepOptions["runCommand"] = (argv, options) => {
@@ -365,15 +367,16 @@ export async function resolveTarget(params: {
     checkout = fetched.releaseRoot ?? checkout;
     const explicit = params.sha ?? fetched.releaseRevision;
     const release =
-      !explicit && params.channel !== "dev" && fetched.releaseRemote
+      !explicit && channel !== "dev" && fetched.releaseRemote
         ? await readGitRemoteChannelTarget({
             root: checkout,
             remote: fetched.releaseRemote,
-            channel: params.channel,
+            channel,
             runCommand: runner,
             timeoutMs: Math.max(1, deadline - Date.now()),
           })
         : undefined;
+    selectedTag = release?.tag;
     const ref =
       explicit ??
       (params.channel === "dev"
@@ -531,7 +534,7 @@ export async function resolveTarget(params: {
         timeoutMs,
       });
       const updates = [...after]
-        .filter(([ref, oid]) => before.get(ref) !== oid)
+        .filter(([ref, oid]) => before.get(ref) !== oid || ref === `refs/tags/${selectedTag}`)
         .map(([ref, oid]) => ({ ref, before: before.get(ref), after: oid }));
       const original = await inspectionRunner(["git", "-C", inspectionRoot, "rev-parse", "HEAD"], {
         timeoutMs,
