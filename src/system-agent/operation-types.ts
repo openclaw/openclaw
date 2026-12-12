@@ -32,6 +32,7 @@ export type SystemAgentOperation =
   | SystemAgentTemplateOperation
   | { kind: "none"; message: string }
   | { kind: "overview" }
+  | ({ kind: "docs-lookup" } & import("./docs-lookup.js").SystemAgentDocsLookup)
   | { kind: "doctor" }
   | { kind: "doctor-fix" }
   | { kind: "status" }

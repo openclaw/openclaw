@@ -289,6 +289,14 @@ export function parseSystemAgentOperation(input: string): SystemAgentOperation {
       return parsed;
     }
   }
+  const docsReadMatch = trimmed.match(/^read\s+docs\s+(\S+)$/i);
+  if (docsReadMatch?.[1]) {
+    return { kind: "docs-lookup", page: docsReadMatch[1] };
+  }
+  const docsSearchMatch = trimmed.match(/^docs\s+(.+)$/i);
+  if (docsSearchMatch?.[1]) {
+    return { kind: "docs-lookup", query: docsSearchMatch[1].trim() };
+  }
   const pluginSearchMatch = trimmed.match(PLUGIN_SEARCH_RE);
   if (pluginSearchMatch?.groups?.query?.trim()) {
     return { kind: "plugin-search", query: pluginSearchMatch.groups.query.trim() };

@@ -45,6 +45,8 @@ describe("operation grammar", () => {
     ["validate config", "config-validate", {}],
     ["doctor fix", "doctor-fix", {}],
     ["plugins list", "plugin-list", {}],
+    ["docs doctor findings", "docs-lookup", { query: "doctor findings" }],
+    ["read docs cli/doctor", "docs-lookup", { page: "cli/doctor" }],
     ["plugins search calendar sync", "plugin-search", { query: "calendar sync" }],
     ["install npm plugin @openclaw/discord", "plugin-install", { spec: "npm:@openclaw/discord" }],
     ["plugin install clawhub:openclaw-demo", "plugin-install", { spec: "clawhub:openclaw-demo" }],
