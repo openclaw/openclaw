@@ -122,7 +122,6 @@ it("preserves committed CRLF bytes when capturing clean and edited workspaces", 
     expect(nodeSnapshot).toEqual(remote);
     expect(captured).toMatchObject({
       sourceHeadCommit: head,
-      sourceIndexTree: tree,
       workspaceTree: remote.workspaceTree,
     });
     expect(f.git("rev-parse", `${captured.workspaceTree}:${file}`)).toBe(blob);
@@ -156,12 +155,10 @@ it("captures same-size unstaged edits with matching cached timestamps in a linke
   const before = await state(f, ["counter.txt"]);
   const captured = await local(f);
   const remote = await remoteSnapshot(f);
-  expect(captured).toMatchObject({
-    sourceIndexTree: stagedTree,
-    workspaceTree: remote.workspaceTree,
-  });
+  expect(captured.workspaceTree).toBe(remote.workspaceTree);
   expect(f.git("show", `${captured.workspaceTree}:counter.txt`)).toBe("latest");
   await expect(state(f, ["counter.txt"])).resolves.toEqual(before);
+  expect(f.git("write-tree")).toBe(stagedTree);
 });
 
 it.each(["split", "linked-config"] as const)(
@@ -193,7 +190,7 @@ it.each(["split", "linked-config"] as const)(
     const captured = await local(f);
     await expect(state(f, ["ignored-removed.txt"])).resolves.toEqual(before);
     expect(captured.workspaceTree).toBe(remote.workspaceTree);
-    expect(f.git("show", `${captured.sourceIndexTree}:ignored-added.txt`)).toBe("staged");
+    expect(f.git("show", ":ignored-added.txt")).toBe("staged");
     for (const [name, content] of [
       ["ignored-added.txt", "latest\n"],
       ["ignored-intent.txt", "intent\n"],
