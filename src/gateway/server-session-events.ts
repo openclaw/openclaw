@@ -16,6 +16,7 @@ import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-m
 import { isSessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
+import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activity.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { requiresChannelMentionDisplayRead } from "./chat-display-projection.channel-mentions.js";
@@ -23,7 +24,10 @@ import { isPendingAssistantError } from "./chat-display-projection.core.js";
 import { prepareForwardedMessageCronJobNameResolver } from "./chat-display-projection.cron.js";
 import { readPluginSteeringId } from "./chat-display-projection.history.js";
 import { projectChatDisplayMessage } from "./chat-display-projection.js";
-import type { GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
+import type {
+  GatewayBroadcastOpts,
+  GatewayBroadcastToConnIdsFn,
+} from "./server-broadcast-types.js";
 import type {
   SessionEventSubscriberRegistry,
   SessionMessageSubscriberRegistry,
@@ -44,6 +48,9 @@ import {
   resolveSessionEventAgentScope,
   type SessionEventAgentScope,
 } from "./session-request-agent.js";
+import type { SessionRosterRefresh } from "./session-roster-event-pacing.js";
+import type { SessionRowReadView } from "./session-row-prepared-read.js";
+import type { MaterializedRow } from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import {
   resolveSessionSubscriptionKey,
@@ -57,6 +64,13 @@ import {
 
 type SessionEventSubscribers = Pick<SessionEventSubscriberRegistry, "getAll">;
 type SessionMessageSubscribers = Pick<SessionMessageSubscriberRegistry, "get">;
+type TranscriptPublisher = {
+  broadcastToConnIds: GatewayBroadcastToConnIdsFn;
+  sessionEventSubscribers: SessionEventSubscribers;
+  sessionMessageSubscribers: SessionMessageSubscribers;
+  getSessionRowProjection?: () => SessionRowProjection | undefined;
+  resolveGatewayContext?: GatewayContextResolver;
+};
 
 function hasCompleteTranscriptTarget(update: InternalSessionTranscriptUpdate): boolean {
   return Boolean(
@@ -68,13 +82,7 @@ function hasCompleteTranscriptTarget(update: InternalSessionTranscriptUpdate): b
 }
 
 /** Creates a serialized broadcaster; false reports a temporary canonical-read failure. */
-export function createTranscriptUpdateBroadcastHandler(params: {
-  broadcastToConnIds: GatewayBroadcastToConnIdsFn;
-  sessionEventSubscribers: SessionEventSubscribers;
-  sessionMessageSubscribers: SessionMessageSubscribers;
-  getSessionRowProjection?: () => SessionRowProjection | undefined;
-  resolveGatewayContext?: GatewayContextResolver;
-}) {
+export function createTranscriptUpdateBroadcastHandler(params: TranscriptPublisher) {
   // Ordering is a per-transcript contract: subscribers merge each session's
   // updates independently, so lanes keyed by transcript identity keep message
   // order without one session's async seq reads stalling every other session.
@@ -352,13 +360,7 @@ function resolveSessionEventAudience(
 }
 
 async function handleTranscriptUpdateBroadcast(
-  params: {
-    broadcastToConnIds: GatewayBroadcastToConnIdsFn;
-    sessionEventSubscribers: SessionEventSubscribers;
-    sessionMessageSubscribers: SessionMessageSubscribers;
-    getSessionRowProjection?: () => SessionRowProjection | undefined;
-    resolveGatewayContext?: GatewayContextResolver;
-  },
+  params: TranscriptPublisher,
   update: InternalSessionTranscriptUpdate,
   capturedAgentScope: SessionEventAgentScope | undefined,
   projection: SessionRowProjection | undefined,
@@ -555,143 +557,297 @@ async function handleTranscriptUpdateBroadcast(
   const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver(
     message === undefined ? [] : [message],
   );
-  await withPreparedEventRow(
-    projection,
-    routingAgentId
-      ? { key: sessionKey, agentId: routingAgentId, storePath: publicationStorePath }
-      : undefined,
-    (read, ancestors, record) => {
-      if (params.getSessionRowProjection?.() !== projection) {
-        return;
-      }
-      if (!markerIsCurrent()) {
-        return;
-      }
-      // A reset can retain sessionId; consume current ownership after awaited reads.
-      if (!lifecycleIsCurrent()) {
-        return;
-      }
-      const sessionRow = record && read?.present(record);
-      const activeRunState =
-        record &&
-        sessionRow &&
-        (sessionRow.key !== "global" || routingAgentId !== undefined || compatibilityOwnerAgentId)
-          ? resolveVisibleActiveSessionRunState({
-              storePath: record.storeTarget.storePath,
-              resolveGatewayContext: params.resolveGatewayContext,
-              requestedKey: sessionKey,
-              canonicalKey: sessionRow.key,
-              sessionId: sessionRow.sessionId,
-              ...(routingAgentId ? { agentId: routingAgentId } : {}),
-              defaultAgentId: compatibilityOwnerAgentId,
-              projectedAgentRunIndex: projection?.state.rowContext.projectedAgentRuns,
-              physicalPaths: read?.physicalPaths ?? projection?.physicalPaths,
-            })
-          : null;
-      const sessionSnapshot = buildGatewaySessionSnapshot({
-        sessionRow,
-        agentId: eventAgentId,
-        activeRunState,
-      });
-      // Read live connection preferences and every exact observer at delivery time.
-      const omitMessage = (client: GatewayClient) =>
-        hasGatewayClientCap(
-          client.connect.caps,
-          GATEWAY_CLIENT_CAPS.ROSTER_MESSAGE_BODIES_OPTIONAL,
-        ) &&
-        !(client.includeSessionMessageBodies ?? client.connect.includeSessionMessageBodies) &&
-        !broadcastKeys.some((key) =>
-          params.sessionMessageSubscribers.get(key).has(client.connId ?? ""),
-        );
-      const broadcastOptions = {
-        sessionEventSubscriptionKeys: broadcastKeys,
-        prepareSessionProjection:
-          read && projection
-            ? prepareSessionEventProjection(projection, read, {
-                ancestors,
-                encodeMessage: true,
-                reuseEnvelope: true,
-                omitMessage,
-              })
-            : undefined,
-      };
-      const messageProjectionParams =
-        message === undefined
-          ? undefined
-          : {
-              sessionKey,
-              ...(eventAgentId ? { agentId: eventAgentId } : {}),
-              message,
-              resolveCronJobName,
-              transcriptPosition,
-              ...(typeof update.messageId === "string" ? { messageId: update.messageId } : {}),
-              ...(messageSeq !== undefined ? { messageSeq } : {}),
-              ...(update.runId ? { runId: update.runId } : {}),
-              sessionSnapshot,
-            };
-      const projected =
-        messageProjectionParams && projectSessionMessagePayload(messageProjectionParams);
-      // Do not invalidate history for a recoverable attempt: a refetch could
-      // publish its durable error row before the owning run settles.
-      if (projected?.deferredAssistantError) {
-        return;
-      }
-      const historyReset =
-        message === undefined ||
-        projected?.requiresHistoryReset ||
-        (Boolean(projected?.payload) && requiresChannelMentionDisplayRead(message));
-      if (!historyReset && projected?.payload) {
-        params.broadcastToConnIds("session.message", projected.payload, connIds, broadcastOptions);
-        return;
-      }
-      if (
-        !historyReset &&
-        !projected?.payload &&
-        messageProjectionParams &&
-        read &&
-        projection &&
-        readPluginSteeringId(message)
-      ) {
-        const controlUiProjection = projectSessionMessagePayload({
-          ...messageProjectionParams,
-          includePluginSteering: true,
-        });
-        if (controlUiProjection.payload) {
-          params.broadcastToConnIds("session.message", controlUiProjection.payload, connIds, {
-            sessionEventSubscriptionKeys: broadcastKeys,
-            prepareSessionProjection: prepareSessionEventProjection(projection, read, {
+  const query = routingAgentId
+    ? { key: sessionKey, agentId: routingAgentId, storePath: publicationStorePath }
+    : undefined;
+  const omitMessage = (client: GatewayClient) =>
+    hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.ROSTER_MESSAGE_BODIES_OPTIONAL) &&
+    !(client.includeSessionMessageBodies ?? client.connect.includeSessionMessageBodies) &&
+    !broadcastKeys.some((key) =>
+      params.sessionMessageSubscribers.get(key).has(client.connId ?? ""),
+    );
+  await withPreparedEventRow(projection, query, (read, ancestors, record) => {
+    if (params.getSessionRowProjection?.() !== projection) {
+      return;
+    }
+    if (!markerIsCurrent()) {
+      return;
+    }
+    // A reset can retain sessionId; consume current ownership after awaited reads.
+    if (!lifecycleIsCurrent()) {
+      return;
+    }
+    const sessionSnapshot =
+      read && record
+        ? presentTranscriptSessionRow(params, sessionKey, agentScope, read, record)
+        : undefined;
+    const broadcastOptions: GatewayBroadcastOpts = {
+      sessionEventSubscriptionKeys: broadcastKeys,
+      prepareSessionProjection:
+        read && projection
+          ? prepareSessionEventProjection(projection, read, {
               ancestors,
               encodeMessage: true,
               reuseEnvelope: true,
               omitMessage,
-              controlUiOnly: true,
+            })
+          : undefined,
+    };
+    const messageProjectionParams =
+      message === undefined
+        ? undefined
+        : {
+            sessionKey,
+            ...(eventAgentId ? { agentId: eventAgentId } : {}),
+            message,
+            resolveCronJobName,
+            transcriptPosition,
+            ...(typeof update.messageId === "string" ? { messageId: update.messageId } : {}),
+            ...(messageSeq !== undefined ? { messageSeq } : {}),
+            ...(update.runId ? { runId: update.runId } : {}),
+            sessionSnapshot,
+          };
+    const projected =
+      messageProjectionParams && projectSessionMessagePayload(messageProjectionParams);
+    // Do not invalidate history for a recoverable attempt: a refetch could
+    // publish its durable error row before the owning run settles.
+    if (projected?.deferredAssistantError) {
+      return;
+    }
+    const historyReset =
+      message === undefined ||
+      projected?.requiresHistoryReset ||
+      (Boolean(projected?.payload) && requiresChannelMentionDisplayRead(message));
+    const publish = (
+      event: "session.message" | "sessions.changed",
+      payload: Record<string, unknown>,
+      recipients: ReadonlySet<string>,
+      options: GatewayBroadcastOpts,
+    ) => {
+      if (
+        projection &&
+        record &&
+        query &&
+        record.key === sessionKey &&
+        !record.privateSource &&
+        params.sessionEventSubscribers.getAll().size > 0
+      ) {
+        const roster = sessionEventPublicationRows(projection).roster;
+        const transcriptMessage = asOptionalRecord(message);
+        const role = transcriptMessage?.role;
+        const isToolActivity =
+          role === "toolResult" ||
+          (role === "custom" && transcriptMessage?.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE);
+        if (isToolActivity && !historyReset && sessionSnapshot?.hasActiveRun === true) {
+          const barrier = JSON.stringify([
+            update.runId,
+            sessionSnapshot.status,
+            sessionSnapshot.activeRunIds,
+            sessionSnapshot.startedAt,
+            sessionSnapshot.endedAt,
+            sessionSnapshot.lastRunId,
+            sessionSnapshot.lastRunError,
+            sessionSnapshot.unread,
+            sessionSnapshot.lastReadAt,
+            sessionSnapshot.markedUnreadAt,
+            sessionSnapshot.lastActivityAt,
+            sessionSnapshot.archivedAt,
+            sessionSnapshot.visibility,
+          ]);
+          const receipt = {
+            sessionKey,
+            agentId: eventAgentId,
+            messageId: payload.messageId,
+            messageSeq: payload.messageSeq,
+            runId: payload.runId,
+            senderIsOwner: payload.senderIsOwner,
+            ...(event === "session.message" ? { message: { role } } : { phase: "message" }),
+          };
+          const deferred = roster.offer(
+            record.generation,
+            barrier,
+            { event, payload: receipt },
+            prepareTranscriptRosterRefresh({
+              params,
+              projection,
+              query,
+              generation: record.generation,
+              agentScope,
+              broadcastKeys,
+              omitMessage,
             }),
-          });
+          );
+          if (deferred) {
+            options = {
+              ...options,
+              rosterSessionRecipients: { only: false, matches: omitMessage },
+            };
+          }
+        } else {
+          roster.supersede(record.generation);
         }
       }
-
-      // Resets invalidate both audiences; hidden messages notify only broad session listeners.
-      const recipients = historyReset ? connIds : params.sessionEventSubscribers.getAll();
-      if (!historyReset && !hasSessionChangeReceivers(recipients)) {
-        return;
+      params.broadcastToConnIds(event, payload, recipients, options);
+    };
+    if (!historyReset && projected?.payload) {
+      publish("session.message", projected.payload, connIds, broadcastOptions);
+      return;
+    }
+    if (
+      !historyReset &&
+      !projected?.payload &&
+      messageProjectionParams &&
+      read &&
+      projection &&
+      readPluginSteeringId(message)
+    ) {
+      const controlUiProjection = projectSessionMessagePayload({
+        ...messageProjectionParams,
+        includePluginSteering: true,
+      });
+      if (controlUiProjection.payload) {
+        params.broadcastToConnIds("session.message", controlUiProjection.payload, connIds, {
+          sessionEventSubscriptionKeys: broadcastKeys,
+          prepareSessionProjection: prepareSessionEventProjection(projection, read, {
+            ancestors,
+            encodeMessage: true,
+            reuseEnvelope: true,
+            omitMessage,
+            controlUiOnly: true,
+          }),
+        });
       }
-      params.broadcastToConnIds(
-        "sessions.changed",
-        {
-          sessionKey,
-          ...(eventAgentId ? { agentId: eventAgentId } : {}),
-          phase: "message",
-          ts: Date.now(),
-          ...(!historyReset && typeof update.messageId === "string"
-            ? { messageId: update.messageId }
-            : {}),
-          ...(!historyReset && messageSeq !== undefined ? { messageSeq } : {}),
-          ...sessionSnapshot,
-        },
-        recipients,
-        historyReset ? broadcastOptions : { dropIfSlow: true, ...broadcastOptions },
-      );
-    },
-  );
+    }
+
+    // Resets invalidate both audiences; hidden messages notify only broad session listeners.
+    const recipients = historyReset ? connIds : params.sessionEventSubscribers.getAll();
+    if (!historyReset && !hasSessionChangeReceivers(recipients)) {
+      return;
+    }
+    publish(
+      "sessions.changed",
+      {
+        sessionKey,
+        ...(eventAgentId ? { agentId: eventAgentId } : {}),
+        phase: "message",
+        ts: Date.now(),
+        ...(!historyReset && typeof update.messageId === "string"
+          ? { messageId: update.messageId }
+          : {}),
+        ...(!historyReset && messageSeq !== undefined ? { messageSeq } : {}),
+        ...sessionSnapshot,
+      },
+      recipients,
+      historyReset ? broadcastOptions : { dropIfSlow: true, ...broadcastOptions },
+    );
+  });
   return publicationFailed ? false : undefined;
+}
+
+function presentTranscriptSessionRow(
+  params: TranscriptPublisher,
+  sessionKey: string,
+  [eventAgentId, routingAgentId, compatibilityOwnerAgentId]: SessionEventAgentScope,
+  read: SessionRowReadView,
+  record: MaterializedRow,
+) {
+  const sessionRow = read.present(record);
+  const activeRunState =
+    sessionRow.key !== "global" || routingAgentId !== undefined || compatibilityOwnerAgentId
+      ? resolveVisibleActiveSessionRunState({
+          storePath: record.storeTarget.storePath,
+          resolveGatewayContext: params.resolveGatewayContext,
+          requestedKey: sessionKey,
+          canonicalKey: sessionRow.key,
+          sessionId: sessionRow.sessionId,
+          agentId: routingAgentId,
+          defaultAgentId: compatibilityOwnerAgentId,
+          projectedAgentRunIndex: read.state.rowContext.projectedAgentRuns,
+          physicalPaths: read.physicalPaths,
+        })
+      : null;
+  return buildGatewaySessionSnapshot({ sessionRow, agentId: eventAgentId, activeRunState });
+}
+
+function prepareTranscriptRosterRefresh(input: {
+  params: TranscriptPublisher;
+  projection: SessionRowProjection;
+  query: { key: string; agentId: string; storePath?: string };
+  generation: MaterializedRow["generation"];
+  agentScope: SessionEventAgentScope;
+  broadcastKeys: readonly string[];
+  omitMessage: (client: GatewayClient) => boolean;
+}): SessionRosterRefresh {
+  const { params, projection, query, agentScope, broadcastKeys, omitMessage } = input;
+  return async (takeLatest) => {
+    const isCurrent = () => params.getSessionRowProjection?.() === projection;
+    if (!params.sessionEventSubscribers.getAll().size || !isCurrent()) {
+      return;
+    }
+    const publish = (
+      event: "session.message" | "sessions.changed",
+      payload: Record<string, unknown>,
+      prepareSessionProjection: NonNullable<GatewayBroadcastOpts["prepareSessionProjection"]>,
+    ) => {
+      params.broadcastToConnIds(event, payload, params.sessionEventSubscribers.getAll(), {
+        sessionEventSubscriptionKeys: broadcastKeys,
+        rosterSessionRecipients: { only: true, matches: omitMessage },
+        prepareSessionProjection,
+      });
+    };
+    let settled = false;
+    const prepare = () =>
+      withPreparedEventRow(projection, query, (read, ancestors, record) => {
+        if (
+          !isCurrent() ||
+          (record && (record.privateSource || record.generation !== input.generation))
+        ) {
+          settled = true;
+          return;
+        }
+        if (!read || !record) {
+          return;
+        }
+        const snapshot = presentTranscriptSessionRow(params, query.key, agentScope, read, record);
+        const latest = takeLatest();
+        settled = true;
+        if (!latest) {
+          return;
+        }
+        const { event, payload } = latest;
+        publish(
+          event,
+          {
+            ...payload,
+            ...(event === "sessions.changed" ? { ts: Date.now() } : {}),
+            ...snapshot,
+          },
+          prepareSessionEventProjection(projection, read, {
+            ancestors,
+            reuseEnvelope: true,
+            omitMessage: () => true,
+          }),
+        );
+      });
+    await prepare().catch(() => undefined);
+    if (settled) {
+      return;
+    }
+    try {
+      await prepare();
+    } finally {
+      if (!settled && isCurrent() && takeLatest()) {
+        publish(
+          "sessions.changed",
+          {
+            sessionKey: query.key,
+            ...(agentScope[0] ? { agentId: agentScope[0] } : {}),
+            phase: "message",
+            ts: Date.now(),
+          },
+          () => undefined,
+        );
+      }
+    }
+  };
 }

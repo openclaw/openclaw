@@ -718,6 +718,7 @@ export type GatewayBroadcastOpts = {
   sessionKeys?: readonly string[];
   /** Producer-resolved exact subscription keys for traffic attribution; never changes recipients. */
   sessionEventSubscriptionKeys?: readonly string[];
+  rosterSessionRecipients?: { only: boolean; matches: (client: GatewayClient) => boolean };
   /** Prepared facts remain valid only during this synchronous publication. */
   prepareSessionProjection?: PrepareSessionEventProjection;
   /** Target recipients were selected from subscriptions at ingress. */

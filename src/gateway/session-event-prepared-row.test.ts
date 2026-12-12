@@ -4,12 +4,15 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createTranscriptUpdateBroadcastHandler } from "./server-session-events.js";
 import { createLifecycleEventBroadcastHandler } from "./server-session-lifecycle-events.js";
 import {
+  closeSessionRosterPublications,
   drainSessionEventPublications,
   sessionEventPublicationRows,
   withPreparedSessionEventRow,
@@ -18,6 +21,72 @@ import { retainSessionListForegroundWork } from "./session-projection-work.js";
 import { readPreparedSessionRows, type SessionRowReadView } from "./session-row-prepared-read.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
+
+it.each([1, 2])("recovers the last roster update after %i failed row reads", async (failures) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const cfg = { agents: { entries: { main: {} } } };
+  const key = "agent:main:roster-recovery";
+  const sessionId = "roster-recovery";
+  const runId = "roster-recovery-run";
+  setRuntimeConfigSnapshot(cfg);
+  registerAgentRunContext(runId, {
+    sessionKey: key,
+    agentId: "main",
+    sessionId,
+    projectSessionActive: true,
+  });
+  const projection = createSessionRowProjectionFixture({
+    cfg,
+    store: { [key]: { sessionId, updatedAt: 1 } },
+  });
+  onTestFinished(() => {
+    clearAgentRunContext(runId);
+    projection.dispose();
+    vi.useRealTimers();
+  });
+  const broadcastToConnIds = vi.fn();
+  const publish = createTranscriptUpdateBroadcastHandler({
+    broadcastToConnIds,
+    sessionEventSubscribers: { getAll: () => new Set(["roster"]) },
+    sessionMessageSubscribers: { get: () => new Set() },
+    getSessionRowProjection: () => projection,
+  });
+  for (const messageSeq of [1, 2]) {
+    await publish({
+      sessionFile: "/synthetic/roster-recovery.jsonl",
+      sessionKey: key,
+      agentId: "main",
+      runId,
+      messageId: String(messageSeq),
+      messageSeq,
+      message: { role: "toolResult", content: [{ type: "text", text: "Tool output" }] },
+    });
+  }
+  expect(broadcastToConnIds.mock.calls.at(-1)?.[3]).toMatchObject({
+    rosterSessionRecipients: { only: false },
+  });
+  projection.setEntry(key, { sessionId, updatedAt: 2 });
+  const prepareRows = vi.spyOn(projection, "withPreparedExactRows");
+  for (let attempt = 0; attempt < failures; attempt++) {
+    prepareRows.mockRejectedValueOnce(new Error("Synthetic row read failure"));
+  }
+  await closeSessionRosterPublications(projection);
+  const [event, payload, recipients, options] = broadcastToConnIds.mock.calls.at(-1) ?? [];
+  expect(recipients).toEqual(new Set(["roster"]));
+  expect(options).toMatchObject({ rosterSessionRecipients: { only: true } });
+  if (failures === 1) {
+    expect(event).toBe("session.message");
+    expect(payload).toMatchObject({ messageId: "2", session: { key, updatedAt: 2 } });
+  } else {
+    expect(event).toBe("sessions.changed");
+    expect(payload).toEqual({
+      sessionKey: key,
+      agentId: "main",
+      phase: "message",
+      ts: expect.any(Number),
+    });
+  }
+});
 
 it.each([0, 7])(
   "lets I/O progress through a ready burst (publication cost %i ms)",

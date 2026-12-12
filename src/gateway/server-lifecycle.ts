@@ -400,6 +400,7 @@ export async function prepareGatewayLifecycle(params: {
   // Connect, RPC, and maintenance refreshes share a Gateway owner, not a socket lifetime.
   const healthWork = new AsyncWorkScope();
   let closeCleanupStarted = false;
+  let rosterShutdownNotice: Promise<void> | undefined;
   const markClosePreludeStarted = (options?: GatewayCloseOptions) => {
     if (closeCleanupStarted) {
       return params.pluginMetadata.beginClose();
@@ -415,7 +416,9 @@ export async function prepareGatewayLifecycle(params: {
     talkClose.beginClose();
     void runtimeState.maintenance?.stopPeriodicTasks();
     healthWork.beginClose();
-    broadcast("shutdown", notice);
+    rosterShutdownNotice = shutdownRuntime
+      .closeSessionRosterPublications(runtime.getSessionRowProjection())
+      .then(() => broadcast("shutdown", notice));
     connectionDependentSidecarStopOwner.beginClose();
     // Keep late general sidecars owned until received work drains. Fence background
     // producers now, before their plugin/channel and shared-state dependencies can close.
@@ -442,6 +445,7 @@ export async function prepareGatewayLifecycle(params: {
     ]);
   const beginClosePrelude = async (options?: GatewayCloseOptions) => {
     await step("prelude-fence", () => markClosePreludeStarted(options));
+    await step("session-roster-publications", () => rosterShutdownNotice);
     // Owners are fenced synchronously above. Join them before any runtime they
     // can publish into is torn down.
     await Promise.all([

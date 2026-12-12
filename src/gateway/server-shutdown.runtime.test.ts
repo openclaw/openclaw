@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   completeClose: vi.fn(),
   flushSessionChanges: vi.fn(),
   drainSessionPublications: vi.fn(),
+  closeRosterPublications: vi.fn(),
   stopPlugins: vi.fn(),
   preparePluginRegistryShutdown: vi.fn(async () => undefined),
   artifactsAvailable: true,
@@ -39,6 +40,7 @@ vi.mock("./server-methods/session-change-event.js", () =>
 // mock-isolation: Shutdown ordering records which modules load; real modules must stay unloaded.
 vi.mock("./session-event-prepared-row.js", () =>
   state.loadedMock("session-event-publications", {
+    closeSessionRosterPublications: state.closeRosterPublications,
     get drainSessionEventPublications() {
       if (!state.artifactsAvailable) {
         throw new Error("installed session-event-prepared-row chunk was removed");
@@ -142,6 +144,7 @@ it("resolves every shutdown dependency during preparation", async () => {
   state.artifactsAvailable = false;
   try {
     expect(runtime.drainSessionEventPublications).toBe(state.drainSessionPublications);
+    expect(runtime.closeSessionRosterPublications).toBe(state.closeRosterPublications);
     await runtime.waitForPluginCacheRetirement();
     expect(state.waitForPluginCacheRetirement).toHaveBeenCalledOnce();
   } finally {

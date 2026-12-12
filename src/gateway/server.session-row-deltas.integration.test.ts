@@ -13,6 +13,7 @@ import {
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import {
   captureGatewayRootWorkReleaseObserver,
   getActiveGatewayRootWorkCount,
@@ -496,5 +497,186 @@ test("capable and legacy sockets produce identical session payloads and consumer
   await Promise.all([closeSessionRowSocket(reopened.ws), closeSessionRowSocket(legacy.ws)]);
   await vi.waitFor(async () =>
     expect(await readRetention()).toEqual({ entries: 0, estimatedBytes: 0 }),
+  );
+});
+
+test("paces off-chat tool rows on a 60-client roster and still sends the last row", async () => {
+  const keys = Array.from({ length: 20 }, (_, i) => `agent:main:roster-pacing-${i}`);
+  const caps = ["roster-message-bodies-optional"];
+  const exact = await Promise.all(keys.map(() => harness.openClient({ caps })));
+  const legacy = await Promise.all(Array.from({ length: 5 }, () => harness.openClient()));
+  const full = await harness.openClient({ caps });
+  const roster = await Promise.all(Array.from({ length: 34 }, () => harness.openClient({ caps })));
+  const clients = [...exact, ...legacy, full, ...roster];
+  onTestFinished(async () => {
+    await Promise.all(clients.map(({ ws }) => closeSessionRowSocket(ws)));
+  });
+  for (const key of keys) {
+    await request(exact[0]!.ws, "sessions.create", { key });
+  }
+  const targets = await Promise.all(keys.map(sessionTarget));
+  await Promise.all([
+    ...exact.map(({ ws }, i) => request(ws, "sessions.messages.subscribe", { key: keys[i] })),
+    ...[...legacy, ...roster].map(({ ws }) => request(ws, "sessions.subscribe")),
+    request(full.ws, "sessions.subscribe", { includeMessageBodies: true }),
+  ]);
+  const captured = clients.map(({ ws }) => {
+    const raw: string[] = [];
+    const frames = collectSessionRowFrames(ws, raw);
+    const seenAt = new Map<string, number>();
+    let previous: EventFrame | undefined;
+    ws.on("message", () => {
+      const frame = frames.at(-1);
+      if (
+        frame !== previous &&
+        frame &&
+        isRecord(frame.payload) &&
+        typeof frame.payload.messageId === "string"
+      ) {
+        seenAt.set(frame.payload.messageId, performance.now());
+      }
+      previous = frame;
+    });
+    return { frames, raw, seenAt };
+  });
+  const runIds = keys.map((_, i) => `roster-pacing-run-${i}`);
+  onTestFinished(() => runIds.forEach((id) => clearAgentRunContext(id)));
+  targets.forEach((target, i) => {
+    registerAgentRunContext(runIds[i]!, {
+      sessionKey: target.sessionKey,
+      agentId: target.agentId,
+      sessionId: target.sessionId,
+      projectSessionActive: true,
+    });
+  });
+  const cpuStart = process.threadCpuUsage();
+  const receipts = await Promise.all(
+    targets.map(async (target, i) => {
+      const commits: { id: string; at: number; hidden: boolean }[] = [];
+      const runId = runIds[i]!;
+      const ws = exact[i]!.ws;
+      const emit = async (
+        entry: Parameters<typeof persistSessionTranscriptTurn>[1]["messages"][number],
+        hidden = false,
+      ) => {
+        let seen: Promise<unknown> | undefined;
+        const { sessionEntry } = await persistSessionTranscriptTurn(target, {
+          runId,
+          touchSessionEntry: true,
+          messages: [entry],
+          onMessageCommitted: ({ messageId }) => {
+            commits.push({ id: messageId, at: performance.now(), hidden });
+            const observer = hidden ? legacy[i % legacy.length]!.ws : ws;
+            seen = onceMessage(observer, (frame) => frame.payload?.messageId === messageId);
+            void seen.catch(() => undefined);
+          },
+        });
+        await expectDefined(seen, "committed transcript update");
+        return expectDefined(sessionEntry, "committed session row").updatedAt;
+      };
+      await emit(transcriptEvent(`user-${i}`, "user", textContent("Check the synthetic fixtures")));
+      await emit(
+        transcriptEvent(`call-${i}`, "assistant", [
+          { type: "toolCall", id: `tool-${i}`, name: "read", arguments: { path: "fixture.txt" } },
+        ]),
+      );
+      let updatedAt = 0;
+      for (let step = 0; step < 6; step++) {
+        const content = textContent(`Fixture output ${i}/${step}. `.repeat(100));
+        const hidden = (step === 3 || step === 5) && i % 2 === 0;
+        updatedAt = await emit(
+          step % 2 === 0 || hidden
+            ? transcriptEvent(`result-${i}-${step}`, "toolResult", content, {
+                toolName: "read",
+                toolCallId: `tool-${i}`,
+                isError: false,
+                ...(hidden ? { display: false } : {}),
+              })
+            : {
+                eventId: `nested-${i}-${step}`,
+                message: createNestedToolActivity({
+                  runId,
+                  scopeId: `scope-${i}`,
+                  startOrder: step,
+                  afterEntryId: null,
+                  parentToolCallId: `tool-${i}`,
+                  toolCallId: `nested-${i}-${step}`,
+                  toolName: "read",
+                  input: { path: "fixture.txt" },
+                  result: { content },
+                  isError: false,
+                  startedAt: Date.now(),
+                  timestamp: Date.now(),
+                }),
+              },
+          hidden,
+        );
+      }
+      return { commits, updatedAt };
+    }),
+  );
+  const rosterObservers = captured.slice(-roster.length);
+  await vi.waitFor(
+    () => {
+      for (const observer of rosterObservers) {
+        for (const { commits } of receipts) {
+          expect(observer.seenAt.has(commits.at(-1)!.id)).toBe(true);
+        }
+      }
+    },
+    { interval: 10, timeout: 4_000 },
+  );
+  const cpu = process.threadCpuUsage(cpuStart);
+  const rosterFrames = rosterObservers.flatMap(({ frames }) => frames);
+  const rosterChangeFrames = rosterFrames.filter(({ event }) => event === "sessions.changed");
+  const maxSidebarStalenessMs = Math.max(
+    ...rosterObservers.flatMap(({ seenAt }) =>
+      receipts.flatMap(({ commits }) => {
+        let next = Number.POSITIVE_INFINITY;
+        return commits.toReversed().map(({ id, at }) => {
+          next = seenAt.get(id) ?? next;
+          return next - at;
+        });
+      }),
+    ),
+  );
+  console.info("roster-pacing-work", {
+    frames: captured.reduce((count, stream) => count + stream.raw.length, 0),
+    jsonBytes: captured.reduce(
+      (count, stream) =>
+        count + stream.raw.reduce((bytes, raw) => bytes + Buffer.byteLength(raw), 0),
+      0,
+    ),
+    rosterMessageFrames: rosterFrames.filter(({ event }) => event === "session.message").length,
+    rosterChangeFrames: rosterChangeFrames.length,
+    threadCpuMs: (cpu.user + cpu.system) / 1_000,
+    maxSidebarStalenessMs,
+  });
+  const messageIds = (stream: (typeof captured)[number], key: string) =>
+    stream.frames.flatMap((frame) =>
+      isRecord(frame.payload) &&
+      frame.payload.sessionKey === key &&
+      typeof frame.payload.messageId === "string"
+        ? [frame.payload.messageId]
+        : [],
+    );
+  for (const [i, key] of keys.entries()) {
+    const { commits, updatedAt } = receipts[i]!;
+    for (const { frames } of rosterObservers) {
+      const final = frames.find(
+        ({ payload }) => isRecord(payload) && payload.messageId === commits.at(-1)!.id,
+      );
+      expect(final?.payload).toMatchObject({ session: { key, updatedAt } });
+    }
+    expect(messageIds(captured[i]!, key)).toEqual(
+      commits.filter(({ hidden }) => !hidden).map(({ id }) => id),
+    );
+    for (const stream of captured.slice(exact.length, exact.length + legacy.length + 1)) {
+      expect(messageIds(stream, key)).toEqual(commits.map(({ id }) => id));
+    }
+  }
+  expect(rosterChangeFrames.length).toBeGreaterThanOrEqual(roster.length * (keys.length / 2));
+  expect(rosterObservers.reduce((count, observer) => count + observer.seenAt.size, 0)).toBeLessThan(
+    roster.length * receipts.reduce((count, { commits }) => count + commits.length, 0),
   );
 });

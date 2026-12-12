@@ -8,6 +8,7 @@ import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import { resolveSessionEventAgentScope } from "./session-request-agent.js";
+import { createSessionRosterEventPacing } from "./session-roster-event-pacing.js";
 import {
   type SessionRowPreparationOptions,
   type SessionRowReadView,
@@ -24,6 +25,7 @@ const publicationOwners = new WeakMap<
 >();
 
 function createPublicationOwner(projection: SessionRowProjection) {
+  const roster = createSessionRosterEventPacing();
   // A lifecycle burst can fill exact-read admission before the first worker batch returns.
   const limitLifecycle = pLimit(MAX_SESSION_ROW_FACTS_KEYS);
   const pending = new Set<Promise<unknown>>();
@@ -102,6 +104,7 @@ function createPublicationOwner(projection: SessionRowProjection) {
   return {
     rows: {
       ...rows,
+      roster,
       track,
       prepareLifecycle<T>(prepare: () => Promise<T>) {
         return track(limitLifecycle(prepare));
@@ -136,6 +139,12 @@ export function sessionEventPublicationRows(projection: SessionRowProjection) {
 
 export async function drainSessionEventPublications(projection: SessionRowProjection) {
   await publicationOwners.get(projection)?.drain();
+}
+
+export async function closeSessionRosterPublications(projection: SessionRowProjection | undefined) {
+  if (projection) {
+    await sessionEventPublicationRows(projection).roster.close();
+  }
 }
 
 export async function withPreparedEventRow(

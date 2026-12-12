@@ -208,12 +208,12 @@ export function createGatewayBroadcaster(params: {
       publication?: LiveTextPublication;
     },
   ) => {
-    if (!retained) {
+    if (!retained && !opts?.rosterSessionRecipients?.only) {
       invalidateSharedReadResponses(broadcast, event);
-    }
-    if (!retained && event === "sessions.changed") {
-      // Delivery is queued here so process-local handlers run after websocket fanout returns.
-      queuePluginSessionsChanged(payload);
+      if (event === "sessions.changed") {
+        // Delivery is queued here so process-local handlers run after websocket fanout returns.
+        queuePluginSessionsChanged(payload);
+      }
     }
     const live = opts?.liveText;
     const publication = retained ? retained.publication : delivery.publish(live);
@@ -318,6 +318,8 @@ export function createGatewayBroadcaster(params: {
       if (
         !params.clients.has(c) ||
         opts?.excludeConnIds?.has(c.connId) ||
+        (opts?.rosterSessionRecipients &&
+          opts.rosterSessionRecipients.matches(c) !== opts.rosterSessionRecipients.only) ||
         c.invalidated === true ||
         c.socket.readyState !== WEBSOCKET_OPEN_READY_STATE ||
         (modelWaitStatus &&

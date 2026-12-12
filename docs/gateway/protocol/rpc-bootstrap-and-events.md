@@ -28,16 +28,21 @@ preference. Omitting the option preserves the current preference. This option
 alone returns the acknowledgment without reading a list. Clients can set the
 initial preference with `includeSessionMessageBodies: true` in `connect`.
 
-The web Control UI advertises the additive `roster-message-bodies-optional`
-connect capability. For these clients, the Gateway omits only `message` from a
-visible `session.message` when the connection has no exact subscription for the
-resolved session and agent, and has not requested `includeMessageBodies`.
+The web Control UI advertises `roster-message-bodies-optional` at connect.
+The Gateway omits `message` when that connection has neither an exact subscription
+for the session and agent nor an active `includeMessageBodies` preference.
+Roster-only delivery may combine tool activity from the same running session.
+The first update publishes immediately, and a burst publishes its latest row
+after a short window. Each delivered row uses the negotiated row codec and the
+recipient's current access. Reconnecting clients load the current roster through
+`sessions.subscribe` or `sessions.list`.
+
+Clients without this capability, including native apps, receive complete
+messages. Clients requesting full bodies and exact subscribers also receive
+complete messages.
 Every exact subscription counts, including narration, approvals, and any
-`subscriptionId`. The event name, routing, message ID and sequence, run and
-ownership receipts, clocks, full session row, and ancestor coverage remain
-unchanged. Rows still use the connection's negotiated row codec. Clients without
-the capability, including native apps, continue receiving complete messages.
-Diagnostic event logs on opted-in roster-only clients consequently omit bodies.
+`subscriptionId`. Diagnostic event logs for body-optional roster delivery omit
+the message body.
 
 The Control UI plugin host retains complete roster bodies while any plugin has
 an `onEvent("session.message", ...)` listener. Listeners present before connect
