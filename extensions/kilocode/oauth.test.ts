@@ -444,7 +444,9 @@ describe("loopback login", () => {
     expect(server.complete).toHaveBeenCalledWith(
       expect.objectContaining({
         status: 400,
-        body: expect.stringContaining("Kilo Gateway sign-in was not completed."),
+        body: expect.stringContaining(
+          "Kilo Gateway sign-in was not completed. Return to OpenClaw and sign in again.",
+        ),
       }),
     );
     expect(server.close).toHaveBeenCalled();

@@ -555,13 +555,15 @@ async function loginLoopback(
     assertCurrent();
     const result = await server.waitForCallback();
     assertCurrent();
+    const callbackErrorHtml = () =>
+      oauthErrorHtml("Kilo Gateway sign-in was not completed. Return to OpenClaw and sign in again.");
     if (result.type !== "authorization_code") {
-      await completeWith(oauthErrorHtml("Kilo Gateway sign-in was not completed."), 400);
+      await completeWith(callbackErrorHtml(), 400);
       throw providerAuthFailureFromOAuthError(result.error);
     }
     const issuers = result.parameters.getAll("iss");
     if (issuers.length !== 1 || issuers[0] !== KILOCODE_OAUTH_ISSUER) {
-      await completeWith(oauthErrorHtml("Kilo Gateway sign-in was not completed."), 400);
+      await completeWith(callbackErrorHtml(), 400);
       throw new Error("Kilo Gateway sign-in callback did not match this sign-in. Sign in again.");
     }
     let tokens: TokenSet;
@@ -583,7 +585,7 @@ async function loginLoopback(
       tokens = parseTokenSet(exchanged.record);
     } catch (cause) {
       assertCurrent();
-      await completeWith(oauthErrorHtml("Kilo Gateway sign-in was not completed."), 400);
+      await completeWith(callbackErrorHtml(), 400);
       if (cause instanceof Error && cause.message.startsWith("Kilo Gateway OAuth returned")) {
         throw cause;
       }
@@ -594,7 +596,7 @@ async function loginLoopback(
       login = await finishLogin(tokens, ctx, assertCurrent);
     } catch (cause) {
       assertCurrent();
-      await completeWith(oauthErrorHtml("Kilo Gateway sign-in was not completed."), 400);
+      await completeWith(callbackErrorHtml(), 400);
       throw cause;
     }
     await completeWith(
