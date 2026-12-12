@@ -87,6 +87,7 @@ async function runUsersHandler(
     usersHandlers[method],
     `${method} test invariant`,
   )({
+    req: { type: "req", id: "test", method },
     client,
     context: { getRuntimeConfig: () => ({}), ...context },
     params,

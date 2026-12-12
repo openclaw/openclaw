@@ -104,6 +104,7 @@ function chatRequest() {
       systemAgentHandlers["openclaw.chat"],
       "chat handler",
     )({
+      req: { type: "req", id: "test", method: "openclaw.chat" },
       params,
       client,
       context: { systemAgentSessions: sessions },

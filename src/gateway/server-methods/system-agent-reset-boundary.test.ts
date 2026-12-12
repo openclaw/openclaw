@@ -97,6 +97,7 @@ async function resetSession(params: {
     systemAgentHandlers["openclaw.chat"],
     'systemAgentHandlers["openclaw.chat"] test invariant',
   )({
+    req: { type: "req", id: "test", method: "openclaw.chat" },
     params: { sessionId: "s1", reset: true },
     client,
     respond,

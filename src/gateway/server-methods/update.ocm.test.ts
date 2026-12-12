@@ -58,6 +58,7 @@ async function invokeUpdateRun(
     routedUpdateHandlers["update.run"],
     "update.run handler",
   )({
+    req: { type: "req", id: "test", method: "update.run" },
     params,
     ...authority,
     respond,

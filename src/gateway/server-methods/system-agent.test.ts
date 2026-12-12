@@ -104,6 +104,7 @@ describe("openclaw.setup", () => {
       const { calls, respond } = makeRespond();
       const sessionId = `custom-auth-${String(isLocalClient)}`;
       await systemAgentHandler("openclaw.setup.auth.start")({
+        req: { type: "req", id: "test", method: "openclaw.setup.auth.start" },
         params: {
           sessionId,
           authChoice: "custom-api-key",
@@ -168,6 +169,7 @@ describe("openclaw.setup", () => {
     try {
       const { calls, respond } = makeRespond();
       await systemAgentHandler("openclaw.setup.activate")({
+        req: { type: "req", id: "test", method: "openclaw.setup.activate" },
         params: { kind: "claude-cli" },
         respond,
       } as never);
@@ -209,7 +211,12 @@ describe("openclaw.setup", () => {
 
     try {
       const { calls, respond } = makeRespond();
-      await systemAgentHandler(method)({ params, respond, context } as never);
+      await systemAgentHandler(method)({
+        req: { type: "req", id: "test", method },
+        params,
+        respond,
+        context,
+      } as never);
 
       expect(calls).toEqual([
         {
@@ -341,6 +348,7 @@ describe("openclaw.chat", () => {
         );
         const { calls, respond } = makeRespond();
         await systemAgentHandler("openclaw.setup.detect")({
+          req: { type: "req", id: "test", method: "openclaw.setup.detect" },
           params: { agentId: "research" },
           respond,
         } as never);
@@ -377,6 +385,7 @@ describe("openclaw.chat", () => {
     const activeAtResponse: number[] = [];
 
     const pending = systemAgentHandler("openclaw.setup.detect")({
+      req: { type: "req", id: "test", method: "openclaw.setup.detect" },
       params: { agentId: "research" },
       respond: () => {
         activeAtResponse.push(systemAgentLane().activeCount);
@@ -424,7 +433,12 @@ describe("openclaw.chat", () => {
     }
     const { calls, respond } = makeRespond();
 
-    await systemAgentHandler("openclaw.setup.verify")({ params: {}, respond, context } as never);
+    await systemAgentHandler("openclaw.setup.verify")({
+      req: { type: "req", id: "test", method: "openclaw.setup.verify" },
+      params: {},
+      respond,
+      context,
+    } as never);
 
     expect(calls).toEqual([
       {
@@ -538,6 +552,7 @@ describe("openclaw.chat", () => {
       );
       const { calls, respond } = makeRespond();
       const pending = systemAgentHandler("openclaw.setup.activate")({
+        req: { type: "req", id: "test", method: "openclaw.setup.activate" },
         params: { kind: "codex-cli" },
         respond,
       } as never);
@@ -549,6 +564,7 @@ describe("openclaw.chat", () => {
         expect(calls).toEqual([]);
         expect(systemAgentLane().activeCount).toBe(0);
         await systemAgentHandler("openclaw.setup.verify")({
+          req: { type: "req", id: "test", method: "openclaw.setup.verify" },
           params: { agentId: "research" },
           respond: () => {},
           context: await makeVerificationContext(),
@@ -612,6 +628,7 @@ describe("openclaw.chat", () => {
       const activeAtResponse: number[] = [];
 
       const pending = systemAgentHandler("openclaw.setup.activate")({
+        req: { type: "req", id: "test", method: "openclaw.setup.activate" },
         params: {
           kind: "api-key",
           agentId: "research",
@@ -826,7 +843,11 @@ describe("openclaw.chat", () => {
     );
     const invoke = async (params: Record<string, unknown>) => {
       const { calls, respond } = makeRespond();
-      await systemAgentHandler("openclaw.chat.history")({ params, respond } as never);
+      await systemAgentHandler("openclaw.chat.history")({
+        req: { type: "req", id: "test", method: "openclaw.chat.history" },
+        params,
+        respond,
+      } as never);
       return calls[0];
     };
 
@@ -846,6 +867,7 @@ describe("openclaw.chat", () => {
     transcriptStoreMocks.readTranscriptTailAsync.mockReturnValueOnce(read.promise);
     const { calls, respond } = makeRespond();
     const pending = systemAgentHandler("openclaw.chat.history")({
+      req: { type: "req", id: "test", method: "openclaw.chat.history" },
       params: {},
       respond,
     } as never);

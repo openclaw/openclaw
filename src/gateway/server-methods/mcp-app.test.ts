@@ -117,6 +117,7 @@ async function invoke(
     mcpAppHandlers[method],
     "mcpAppHandlers[method] test invariant",
   )({
+    req: { type: "req", id: "test", method },
     respond,
     params,
     client: {
@@ -262,6 +263,7 @@ describe("MCP App gateway bridge", () => {
     const respond = vi.fn();
     try {
       await mcpAppHandlers["mcp.app.view"]!({
+        req: { type: "req", id: "test", method: "mcp.app.view" },
         params,
         respond,
         client: {

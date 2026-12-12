@@ -70,6 +70,7 @@ function startCall(
   const respond = vi.fn();
   const completion = Promise.resolve(
     handler({
+      req: { type: "req", id: "test", method: "sessions.catalog.startTerminal" },
       params,
       respond,
       client,

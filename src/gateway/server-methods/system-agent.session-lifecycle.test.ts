@@ -97,6 +97,7 @@ async function callChat(
   respond = vi.fn<RespondFn>(),
 ) {
   await chatHandler({
+    req: { type: "req", id: "test", method: "openclaw.chat" },
     params,
     client: defaultClient,
     context,

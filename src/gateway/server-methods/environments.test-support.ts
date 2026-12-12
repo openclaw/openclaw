@@ -88,6 +88,7 @@ export async function invokeEnvironment(
 ) {
   const respond = vi.fn();
   await environmentsHandlers[method]?.({
+    req: { type: "req", id: "test", method },
     params,
     respond,
     context,

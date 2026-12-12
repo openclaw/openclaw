@@ -80,7 +80,13 @@ async function callChat(
     deliver?.();
     calls.push({ ok, payload, error });
   };
-  await chatHandler({ params, respond, context, client } as never);
+  await chatHandler({
+    req: { type: "req", id: "test", method: "openclaw.chat" },
+    params,
+    respond,
+    context,
+    client,
+  } as never);
   return expectDefined(calls[0], "system-agent response");
 }
 
@@ -146,6 +152,7 @@ describe("openclaw.chat caretaker welcome", () => {
         },
         () =>
           chatHandler({
+            req: { type: "req", id: "test", method: "openclaw.chat" },
             params: { sessionId: "stopped" },
             respond,
             context,

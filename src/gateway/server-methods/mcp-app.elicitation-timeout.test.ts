@@ -131,6 +131,7 @@ afterEach(async () => {
 function invoke() {
   const respond = vi.fn();
   const pending = mcpAppHandlers["mcp.app.callTool"]!({
+    req: { type: "req", id: "test", method: "mcp.app.callTool" },
     respond,
     params: { sessionKey: "agent:main:main", viewId: view.viewId, toolName: "pick" },
     client: { connect: { scopes: ["operator.write"] } },

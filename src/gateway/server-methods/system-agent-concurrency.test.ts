@@ -57,6 +57,7 @@ describe("openclaw.chat concurrency", () => {
     const context = { systemAgentSessions: sessions } as unknown as GatewayRequestContext;
     const handleChat = (sessionId: string) =>
       systemAgentHandlers["openclaw.chat"]!({
+        req: { type: "req", id: "test", method: "openclaw.chat" },
         params: { sessionId, message: "yes" },
         client: defaultClient,
         context,

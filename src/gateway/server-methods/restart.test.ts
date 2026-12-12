@@ -42,9 +42,12 @@ async function invokeHandler(
 ) {
   const respond = vi.fn();
   const handler = expectDefined(restartHandlers[method], "restart handler");
-  await handler({ respond, params, sessionMutationCommitGuard } as unknown as Parameters<
-    typeof handler
-  >[0]);
+  await handler({
+    req: gatewayRequest("restart", method, params),
+    respond,
+    params,
+    sessionMutationCommitGuard,
+  } as unknown as Parameters<typeof handler>[0]);
   return respond;
 }
 
