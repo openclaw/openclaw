@@ -1,4 +1,5 @@
 // Channel lifecycle core contracts define account lifecycle snapshots and sync hooks.
+import { AsyncResource } from "node:async_hooks";
 import type { ChannelAccountSnapshot } from "../channels/plugins/types.core.js";
 import { createRunStateMachine, type RunStateStatusSink } from "../channels/run-state-machine.js";
 import { KeyedAsyncQueue } from "./keyed-async-queue.js";
@@ -110,7 +111,8 @@ async function runAbortCleanup(onAbort: (() => void | Promise<void>) | undefined
  * Return a promise that resolves when the signal is aborted.
  *
  * If no signal is provided, the promise stays pending forever. When provided,
- * `onAbort` runs once before the promise resolves.
+ * `onAbort` runs once, in the caller's async context (its plugin call), before
+ * the promise resolves.
  */
 export function waitUntilAbort(
   signal?: AbortSignal,
@@ -127,7 +129,7 @@ export function waitUntilAbort(
       complete();
       return;
     }
-    signal.addEventListener("abort", complete, { once: true });
+    signal.addEventListener("abort", AsyncResource.bind(complete), { once: true });
   });
 }
 
