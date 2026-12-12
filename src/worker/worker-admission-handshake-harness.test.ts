@@ -134,7 +134,7 @@ const toolSurface = {
     applyPatchWorkspaceOnly: true,
     imageSanitization: {},
     pathScopePolicy: {
-      entries: [{ path: "/home/glados/dev", mode: "deny+conceal" }],
+      entries: [{ path: "/srv/app/work", mode: "deny+conceal" }],
       allowExecWithEntries: true,
       unresolvedModel: false,
     },
