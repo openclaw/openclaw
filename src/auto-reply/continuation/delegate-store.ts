@@ -203,6 +203,13 @@ export function continuationBracketDelegateRecordId(
   return `${BRACKET_DELEGATE_RECORD_PREFIX}${digest}`;
 }
 
+// `<uuidv7>-continuation-tool` removes prefix bias and preserves FIFO within one
+// process. `uuidv7()` is monotonic only per process, so equal-millisecond writes
+// across a restart or upgrade->rollback boundary (new A at T, rolled-back old B
+// at T, or vice versa) draw independent random sequences and may reorder (~50%
+// reversal rate) under `ORDER BY created_at, record_id`. A new-writer-only
+// `created_at` bump (T+1) cannot close this: a rolled-back old writer at wall
+// clock T would sort strictly before T+1 (100% reversal).
 export function continuationToolDelegateRecordId(): string {
   return `${newContinuationRecordId()}${TOOL_DELEGATE_RECORD_SUFFIX}`;
 }
@@ -242,7 +249,7 @@ export async function findContinuationBracketDelegateFlow(
           }
           const state = decodeDelegateState(candidate);
           return (
-            candidate.createdAt > runEndedAt &&
+            candidate.createdAt >= runEndedAt &&
             state?.originRunId === bracket.originRunId &&
             state.task === bracket.task
           );

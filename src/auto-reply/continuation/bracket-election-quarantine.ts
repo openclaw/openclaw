@@ -75,7 +75,7 @@ export async function quarantineBracketElection(params: {
   const recordId = continuationBracketDelegateRecordId(ownerSessionKey, bracket.originRunId);
   const ambiguousRecordIds = params.ambiguous.map((record) => record.recordId).join(", ");
   const failureReason =
-    `Delegate record ${ambiguousRecordIds} carries this bracket's task, was recorded after ` +
+    `Delegate record ${ambiguousRecordIds} carries this bracket's task, was recorded at or after ` +
     `run ${bracket.originRunId} ended and has no producer record ID: it may already be this ` +
     "bracket, or a tool delegate.";
   const delay = bracket.delayMs ? ` (delay ${bracket.delayMs / 1000}s)` : "";
