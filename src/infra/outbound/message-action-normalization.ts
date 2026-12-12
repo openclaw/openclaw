@@ -1,7 +1,6 @@
 import {
   hasNonEmptyString,
   normalizeOptionalString,
-  normalizeOptionalStringifiedId,
 } from "@openclaw/normalization-core/string-coerce";
 import { isMessageToolSendActionName } from "../../agents/embedded-agent-messaging.js";
 import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
@@ -26,6 +25,25 @@ import { missingMessageActionTargetError } from "./target-errors.js";
 
 const THREAD_ID_PARAM_KEYS = ["threadId", "thread_id", "messageThreadId", "message_thread_id"];
 const TARGET_PARAM_KEYS = ["target", "to", "channelId"];
+
+/**
+ * Reads an id parameter as the string the core readers take. Provider readers may accept numbers
+ * (Telegram's chat and thread readers do), but only an exact integer names one conversation or
+ * thread; rounding any other number would act on one the caller did not name.
+ */
+function readExactIdParam(
+  action: ChannelMessageActionName,
+  key: string,
+  value: unknown,
+): string | undefined {
+  if (typeof value !== "number") {
+    return normalizeOptionalString(value);
+  }
+  if (!Number.isSafeInteger(value)) {
+    throw new Error(`Action ${action} received a numeric ${key} that is not an exact id.`);
+  }
+  return String(value);
+}
 
 export function resolveImplicitMessageActionTarget(
   toolContext: ChannelThreadingToolContext | undefined,
@@ -67,7 +85,7 @@ export function normalizeMessageActionInput(params: {
   // the provider all judge one thread. Compare them before the alias fold below drops
   // `thread_id`, or a conflicting spelling would be discarded instead of rejected.
   const threadIds = new Set(
-    THREAD_ID_PARAM_KEYS.map((key) => normalizeOptionalStringifiedId(normalizedArgs[key])),
+    THREAD_ID_PARAM_KEYS.map((key) => readExactIdParam(action, key, normalizedArgs[key])),
   );
   threadIds.delete(undefined);
   // An explicit null threadId opts out of threading, so any other spelling contradicts it.
@@ -92,18 +110,11 @@ export function normalizeMessageActionInput(params: {
     }
     delete normalizedArgs[alias];
   }
-  // Provider readers may take numeric ids for these keys (Telegram's chat id reader does), but
-  // the target fold below reads only strings. Stringify exact integer ids so they follow the
-  // same contract; any other number cannot name a conversation exactly.
+  // The target fold below reads only strings, so numeric ids join the same contract.
   for (const key of TARGET_PARAM_KEYS) {
-    const value = normalizedArgs[key];
-    if (typeof value !== "number") {
-      continue;
+    if (typeof normalizedArgs[key] === "number") {
+      normalizedArgs[key] = readExactIdParam(action, key, normalizedArgs[key]);
     }
-    if (!Number.isSafeInteger(value)) {
-      throw new Error(`Action ${action} received a numeric ${key} that is not an exact id.`);
-    }
-    normalizedArgs[key] = String(value);
   }
   const explicitChannel = normalizeOptionalString(normalizedArgs.channel) ?? "";
   const inferredChannel =

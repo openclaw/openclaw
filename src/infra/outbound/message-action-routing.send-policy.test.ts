@@ -325,48 +325,80 @@ describe("runMessageAction core send routing", () => {
     setActivePluginRegistry(
       createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
     );
+    // Every other row is bound to topic 42 of the same chat, either through a topic target or
+    // through the chat with a separate thread (as `/tools/invoke` headers can bind it).
+    const bindings = scenario.boundToChat
+      ? [{ currentChannelId: "telegram:-1001234567890" }]
+      : [
+          { currentChannelId: "telegram:-1001234567890:topic:42", currentThreadTs: "42" },
+          { currentChannelId: "telegram:-1001234567890", currentThreadTs: "42" },
+        ];
     // Both the chat-type confinement and the existing same-provider switch share this check.
     const outcomes: string[] = [];
-    for (const crossContext of [
-      { confineChatTypes: ["group" as const] },
-      { allowWithinProvider: false },
-    ]) {
-      const run = runMessageAction({
-        cfg: {
-          channels: { telegram: { botToken: "123:test" } },
-          tools: { message: { crossContext } },
-        },
-        action: scenario.action ?? "send",
-        params: {
-          channel: "telegram",
-          target: "-1001234567890",
-          message: "topic probe",
-          ...scenario.params,
-        },
-        toolContext: {
-          currentChannelProvider: "telegram",
-          // Every other row is bound to topic 42 of the same chat.
-          ...(scenario.boundToChat
-            ? { currentChannelId: "telegram:-1001234567890" }
-            : { currentChannelId: "telegram:-1001234567890:topic:42", currentThreadTs: "42" }),
-          currentChatType: "group",
-        },
-        dryRun: true,
-      });
-      outcomes.push(
-        await run.then(
-          () => "allowed",
-          (error: unknown) =>
-            error instanceof MessageActionDeniedError ? error.reasonCode : String(error),
-        ),
-      );
+    for (const binding of bindings) {
+      for (const crossContext of [
+        { confineChatTypes: ["group" as const] },
+        { allowWithinProvider: false },
+      ]) {
+        const run = runMessageAction({
+          cfg: {
+            channels: { telegram: { botToken: "123:test" } },
+            tools: { message: { crossContext } },
+          },
+          action: scenario.action ?? "send",
+          params: {
+            channel: "telegram",
+            target: "-1001234567890",
+            message: "topic probe",
+            ...scenario.params,
+          },
+          toolContext: {
+            currentChannelProvider: "telegram",
+            ...binding,
+            currentChatType: "group",
+          },
+          dryRun: true,
+        });
+        outcomes.push(
+          await run.then(
+            () => "allowed",
+            (error: unknown) =>
+              error instanceof MessageActionDeniedError ? error.reasonCode : String(error),
+          ),
+        );
+      }
     }
     const expected = scenario.conflict
       ? `Error: Action ${scenario.action} received conflicting target and delivery alias values.`
       : scenario.denied
         ? "message_cross_context_denied"
         : "allowed";
-    expect(outcomes).toEqual([expected, expected]);
+    expect(outcomes).toEqual(bindings.flatMap(() => [expected, expected]));
+  });
+
+  it("refuses a fractional Telegram thread id before the topic edit reaches the handler", async () => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "api.ts",
+    });
+    const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "telegram",
+          source: "test",
+          plugin: { ...telegramPlugin, actions: { ...telegramPlugin.actions, handleAction } },
+        },
+      ]),
+    );
+    const edit = runMessageAction({
+      cfg: { channels: { telegram: { botToken: "123:test" } } },
+      action: "topic-edit",
+      params: { channel: "telegram", target: "-1001234567890", threadId: 42.5, name: "Renamed" },
+      dryRun: false,
+    });
+    await expect(edit).rejects.toThrow("received a numeric threadId that is not an exact id");
+    expect(handleAction).not.toHaveBeenCalled();
   });
 
   it("drops a numeric channelId that disagrees with a Telegram topic target before the action runs", async () => {

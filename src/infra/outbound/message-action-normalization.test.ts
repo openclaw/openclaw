@@ -189,14 +189,19 @@ describe("normalizeMessageActionInput", () => {
     ).toThrow(/conflicting target and delivery alias/);
   });
 
-  it.each<Record<string, unknown>>([{ channelId: 2 ** 60 }, { to: 1.5 }])(
-    "rejects a numeric target that is not an exact id %j",
-    (targetArgs) => {
-      expect(() => normalizeMessageActionInput(makeInput("topic-create", targetArgs))).toThrow(
-        /that is not an exact id/,
-      );
-    },
-  );
+  // Rounding would name another conversation or topic than the caller asked for.
+  it.each<Record<string, unknown>>([
+    { channelId: 2 ** 60 },
+    { to: 1.5 },
+    { target: "-1001234567890", threadId: 42.5 },
+    { target: "-1001234567890", thread_id: 42.5 },
+    { target: "-1001234567890", messageThreadId: 42.5 },
+    { target: "-1001234567890", message_thread_id: 2 ** 60 },
+  ])("rejects a numeric id that is not exact %j", (idArgs) => {
+    expect(() => normalizeMessageActionInput(makeInput("topic-create", idArgs))).toThrow(
+      /that is not an exact id/,
+    );
+  });
 
   it.each<Record<string, unknown>>([
     { threadId: "42", messageThreadId: "99" },

@@ -58,6 +58,32 @@ function isCrossContextTarget(params: {
   );
 }
 
+/**
+ * Names the current conversation as destinations are judged. A source may carry its thread apart
+ * from its target (`/tools/invoke` binds a chat and a thread through separate headers), and the
+ * channel's source-reply matcher then also accepts the bare parent chat, which a resolved
+ * destination without that thread no longer is.
+ */
+function resolveJudgedSourceContext(
+  channel: ChannelId,
+  toolContext: ChannelThreadingToolContext,
+): ChannelThreadingToolContext {
+  const threadId = toolContext.currentThreadTs?.trim();
+  const resolveCurrentChannelId = getChannelPlugin(channel)?.threading?.resolveCurrentChannelId;
+  if (!threadId || !resolveCurrentChannelId) {
+    return toolContext;
+  }
+  const withThread = (current: string | undefined) => {
+    const to = current?.trim();
+    return to ? (resolveCurrentChannelId({ to, threadId }) ?? to) : current;
+  };
+  return {
+    ...toolContext,
+    currentChannelId: withThread(toolContext.currentChannelId),
+    currentMessagingTarget: withThread(toolContext.currentMessagingTarget),
+  };
+}
+
 // Delivery sends these into the conversation their thread selects.
 const THREAD_DELIVERY_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
   "send",
@@ -247,19 +273,25 @@ export function enforceCrossContextPolicy(params: {
       break;
     }
   }
+  const sourceContext =
+    params.toolContext && resolveJudgedSourceContext(params.channel, params.toolContext);
   const deniedTarget = resolveJudgedTargets(params, target, currentTarget).find((candidate) =>
     isCrossContextTarget({
       channel: params.channel,
       target: candidate,
-      toolContext: params.toolContext,
+      toolContext: sourceContext,
     }),
   );
   if (!deniedTarget) {
     return;
   }
 
+  const boundTarget =
+    sourceContext?.currentChannelId?.trim() ??
+    sourceContext?.currentMessagingTarget?.trim() ??
+    currentTarget;
   throw new MessageActionDeniedError(
-    `Cross-context messaging denied: action=${params.action} target="${deniedTarget}" while bound to "${currentTarget}" (channel=${params.channel}).${confinedReason}`,
+    `Cross-context messaging denied: action=${params.action} target="${deniedTarget}" while bound to "${boundTarget}" (channel=${params.channel}).${confinedReason}`,
     "message_cross_context_denied",
     "message-cross-context:target",
   );
