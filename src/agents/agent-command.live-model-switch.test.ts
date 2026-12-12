@@ -19,6 +19,7 @@ import { useBundledProviderPolicyArtifactsForTest } from "../plugin-sdk/test-hel
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { startSessionControllerInterruption } from "../sessions/session-controller.lifecycle.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
+import { createSqliteTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
 import type { SkillSnapshot } from "../skills/types.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
@@ -105,7 +106,6 @@ const state = vi.hoisted(() => ({
   resolveAgentSkillsFilterMock: vi.fn(
     (_cfg?: unknown, _agentId?: string): string[] | undefined => undefined,
   ),
-  resolveEffectiveModelFallbacksMock: vi.fn().mockReturnValue(undefined),
   hasLegacyAutoFallbackWithoutOriginMock: vi.fn((_entry: unknown) => false),
   isModelSelectionLockedMock: vi.fn(
     (entry: unknown) =>
@@ -329,6 +329,7 @@ vi.mock("../cli/deps.js", () => ({
 
 vi.mock("../config/io.js", () => ({
   getRuntimeConfig: () => state.runtimeConfigMock ?? state.defaultRuntimeConfig,
+  getRuntimeConfigSnapshot: () => state.runtimeConfigMock ?? state.defaultRuntimeConfig,
   readConfigFileSnapshotForWrite: async () => ({
     snapshot: { valid: false },
   }),
@@ -525,12 +526,6 @@ vi.mock("../utils/message-channel.js", () => ({
 vi.mock("./agent-scope-config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agent-scope-config.js")>()),
   resolveSessionAgentIds: () => ({ defaultAgentId: "default", sessionAgentId: "default" }),
-}));
-
-vi.mock("./model-selection-config.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./model-selection-config.js")>()),
-  resolveEffectiveModelFallbacks: (...args: unknown[]) =>
-    state.resolveEffectiveModelFallbacksMock(...args),
 }));
 
 vi.mock("./agent-scope.js", async () => {
@@ -965,16 +960,6 @@ function setupBareStoredSession(
   return { entry, store };
 }
 
-function expectFallbackOverrideCalls(first: boolean, second: boolean) {
-  expect(state.resolveEffectiveModelFallbacksMock).toHaveBeenCalledTimes(2);
-  expectRecordFields(mockCallArg(state.resolveEffectiveModelFallbacksMock, 0), {
-    hasSessionModelOverride: first,
-  });
-  expectRecordFields(mockCallArg(state.resolveEffectiveModelFallbacksMock, 1), {
-    hasSessionModelOverride: second,
-  });
-}
-
 function getAgentCommandRecoveryFixture() {
   return {
     state,
@@ -1225,7 +1210,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     {
       name: "runtime",
       switchOptions: { provider: "openai", model: "gpt-5.4", agentRuntimeOverride: "codex" },
-      expectedOverride: true,
+      expectedFallbacks: [],
     },
     {
       name: "auth",
@@ -1235,20 +1220,20 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         authProfileId: "profile-99",
         authProfileIdSource: "user",
       },
-      expectedOverride: false,
+      expectedFallbacks: undefined,
     },
     {
       name: "provider",
       switchOptions: { provider: "openai", model: "claude" },
-      expectedOverride: true,
+      expectedFallbacks: [],
     },
   ] satisfies Array<{
     name: string;
     switchOptions: ModelSwitchOptions;
-    expectedOverride: boolean;
+    expectedFallbacks: string[] | undefined;
   }>)(
     "retries a $name switch without ending the run before delivery",
-    async ({ name, switchOptions, expectedOverride }) => {
+    async ({ name, switchOptions, expectedFallbacks }) => {
       if (name === "runtime") {
         setupBareStoredSession({ agentRuntimeOverride: "openclaw" });
       }
@@ -1256,18 +1241,19 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       state.runAgentAttemptMock.mockResolvedValue(
         makeSuccessResult(switchOptions.provider, switchOptions.model),
       );
-      state.resolveEffectiveModelFallbacksMock.mockClear();
 
       await runBasicAgentCommand();
 
       expect(state.runWithModelFallbackMock).toHaveBeenCalledTimes(2);
+      const initial = mockCallArg(state.runWithModelFallbackMock) as FallbackRunnerParams;
+      expect(initial.fallbacksOverride).toBeUndefined();
       const retry = mockCallArg(state.runWithModelFallbackMock, 1) as FallbackRunnerParams;
       expectRecordFields(retry, {
         provider: switchOptions.provider,
         model: switchOptions.model,
         sessionId: "session-1",
       });
-      expectFallbackOverrideCalls(false, expectedOverride);
+      expect(retry.fallbacksOverride).toEqual(expectedFallbacks);
       if (name === "runtime") {
         expect(retry.resolveAgentHarnessRuntimeOverride?.("openai", "gpt-5.4")).toBe("codex");
         expectAttempt({
@@ -1537,7 +1523,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
 
     const fallbackParams = mockCallArg(state.runWithModelFallbackMock) as FallbackRunnerParams;
     expect(fallbackParams.fallbacksOverride).toEqual(fallbacks);
-    expect(state.resolveEffectiveModelFallbacksMock).not.toHaveBeenCalled();
+    expectFallbackModel("anthropic", "claude");
   });
 
   it.each(["live-switch", "flushed", "blocked", "internal"] as const)(
@@ -3350,14 +3336,16 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     "starts ACP only after accepted input reaches the transcript (blocked=%s)",
     async (blocked) => {
       setupAcpSession();
-      const recorder = blocked
-        ? createUserTurnTranscriptRecorder({
-            input: { text: "accepted ACP input", idempotencyKey: "acp-input:user" },
-            target: () => undefined,
-          })
-        : undefined;
-      const onExecutionStarted = vi.fn();
-      const submitPrompt = vi.fn();
+      const target = blocked
+        ? undefined
+        : createSqliteTranscriptTarget({ dir: commandDirectories.make() });
+      const recorder = createUserTurnTranscriptRecorder({
+        input: { text: "accepted ACP input", idempotencyKey: "acp-input:user" },
+        target: () => target,
+      });
+      const onExecutionStarted = vi.fn(() => {
+        expect(recorder.hasPersisted()).toBe(true);
+      });
       state.acpRunTurnMock.mockImplementationOnce(async (params: unknown) => {
         const callbacks = params as {
           onBeforePrompt?: () => Promise<void> | void;
@@ -3367,13 +3355,12 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         expect(onExecutionStarted).not.toHaveBeenCalled();
         await callbacks.onBeforePrompt?.();
         expect(onExecutionStarted).toHaveBeenCalledOnce();
-        submitPrompt();
         callbacks.onLifecycle?.({ type: "prompt_submitted", at: Date.now() });
         callbacks.onEvent?.({ type: "done", stopReason: "end_turn" });
       });
 
       const pending = agentCommand({
-        message: blocked ? "accepted ACP input" : "ACP execution boundary",
+        message: "accepted ACP input",
         sessionKey: "agent:main:main",
         userTurnTranscriptRecorder: recorder,
         onExecutionStarted,
@@ -3381,7 +3368,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       if (blocked) {
         await expect(pending).rejects.toThrow("ACP input could not enter the session transcript");
         expect(onExecutionStarted).not.toHaveBeenCalled();
-        expect(submitPrompt).not.toHaveBeenCalled();
         expect(state.persistAcpTurnTranscriptMock).not.toHaveBeenCalled();
       } else {
         await pending;
