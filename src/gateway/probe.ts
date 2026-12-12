@@ -458,7 +458,6 @@ export async function probeGateway(opts: {
       env: opts.env,
       scopes: [READ_SCOPE],
       clientName: GATEWAY_CLIENT_NAMES.CLI,
-      clientVersion: "dev",
       mode: GATEWAY_CLIENT_MODES.PROBE,
       sharedStateMode: "read-only",
       instanceId,
