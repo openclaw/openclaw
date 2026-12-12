@@ -81,6 +81,8 @@ export function createAssistantPanel(
   let handledMinimizeRequestId = 0;
   // Explicit opens and closes release the first-use hold; the saved choice returns on the next page.
   let firstUseHold: "none" | "held" | "released" = "none";
+  const sidebarDefaults = { width: 400, minWidth: 360, maxWidth: 480, persist: persistTarget };
+  const sidebars = { home: { ...sidebarDefaults }, custodian: { ...sidebarDefaults } };
   let targetScope = "";
   let refreshing = false;
   let homeDefaults: {
@@ -93,6 +95,7 @@ export function createAssistantPanel(
   const dockLayout = createDockLayout({
     layout: assistantPanelLayout,
     reservationPrefix: "assistant",
+    rightSidebar: () => (typeof destination === "string" ? sidebars[destination] : undefined),
     isAvailable: available,
     notify,
   });
@@ -119,6 +122,12 @@ export function createAssistantPanel(
         }
         destination = saved?.destination === "home" ? "home" : "custodian";
         builtInDestination = destination;
+        const restoreWidth = (width: unknown) =>
+          typeof width === "number" && Number.isFinite(width)
+            ? Math.min(sidebarDefaults.maxWidth, Math.max(sidebarDefaults.minWidth, width))
+            : sidebarDefaults.width;
+        sidebars.home.width = restoreWidth(saved?.homeWidth);
+        sidebars.custodian.width = restoreWidth(saved?.askWidth);
       }
       const context = getContext();
       if (sources?.context !== context) {
@@ -294,7 +303,14 @@ export function createAssistantPanel(
       return;
     }
     try {
-      getSafeLocalStorage()?.setItem(targetStorageKey(), JSON.stringify({ destination }));
+      getSafeLocalStorage()?.setItem(
+        targetStorageKey(),
+        JSON.stringify({
+          destination,
+          homeWidth: sidebars.home.width,
+          askWidth: sidebars.custodian.width,
+        }),
+      );
     } catch {
       // Storage can be unavailable; the current panel selection still takes effect.
     }
@@ -544,10 +560,6 @@ export function createAssistantPanel(
       return;
     }
     const detail = asNullableRecord(event instanceof CustomEvent ? event.detail : null);
-    const dock = detail?.dock;
-    if (dock === "right" || dock === "bottom") {
-      dockLayout.setDock(dock, false);
-    }
     if (detail?.open === false) {
       // A held dock is already closed; an automatic close keeps the saved choice.
       if (destination === requestedDestination && firstUseHold !== "held") {
