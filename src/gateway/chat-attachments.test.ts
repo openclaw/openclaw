@@ -537,10 +537,13 @@ describe("parseMessageWithAttachments validation errors", () => {
   it("accepts only byte-confirmed images for a model that reads them before saving anything", async () => {
     const imagesForModelOnly = { refusal: "images only" };
     const untyped = pngAttachment({ fileName: "shot", mimeType: "application/octet-stream" });
-    const parsed = await parseMessageWithAttachments("see", [pngAttachment(), untyped], {
-      imagesForModelOnly,
-    });
-    expect(parsed.images).toHaveLength(2);
+    const mislabeled = pngAttachment({ fileName: "shot.txt", mimeType: "text/plain" });
+    const parsed = await parseMessageWithAttachments(
+      "see",
+      [pngAttachment(), untyped, mislabeled],
+      { imagesForModelOnly },
+    );
+    expect(parsed.images).toHaveLength(3);
     expect(parsed.offloadedRefs).toEqual([]);
     probeMediaFilesWithinBudgetMock.mockClear();
 
@@ -558,6 +561,7 @@ describe("parseMessageWithAttachments validation errors", () => {
       [[offCanonical], {}],
       [[offloadSized, pdfAttachment()], {}],
       [[pngAttachment({ content: text, mimeType: "application/octet-stream" })], {}],
+      [[pngAttachment({ fileName: "notes.txt", content: text, mimeType: "text/plain" })], {}],
       [[pngAttachment(), pdfAttachment()], {}],
       [[pngAttachment()], { supportsImages: false }],
       [[{ type: "video", videoUploadId: "upload-1" }], { claimVideo: vi.fn() }],

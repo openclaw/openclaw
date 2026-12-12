@@ -170,7 +170,7 @@ describe("DraftSubmissionFlow submit gates", () => {
     expect(flow.submitBlock()).toBeUndefined();
   });
 
-  it("admits images into an existing device folder and blocks files that need staging", async () => {
+  it("leaves device-folder attachment classification to the Gateway", async () => {
     const { place, flow, gateway } = deviceFixture(
       "runner",
       {
@@ -192,21 +192,17 @@ describe("DraftSubmissionFlow submit gates", () => {
       dataUrl: `data:${mimeType};base64,aQ==`,
     });
 
-    flow.attachmentDraft.replace([attachment("shot.png", "image/png")]);
-    expect(flow.submitBlock()).toBeUndefined();
-    // A browser without a type for the file leaves classification to the Gateway.
-    flow.attachmentDraft.replace([attachment("shot", "application/octet-stream")]);
-    expect(flow.submitBlock()).toBeUndefined();
-
-    flow.attachmentDraft.replace([
-      attachment("shot.png", "image/png"),
-      attachment("notes.txt", "text/plain"),
-    ]);
-    expectGate(
-      flow,
-      "folder",
-      "OpenClaw can’t send file attachments to an existing folder on a device. Remove the file attachments or choose another workspace.",
-    );
+    // Browser types come from file names; the Gateway reads the bytes and refuses non-images.
+    for (const attachments of [
+      [attachment("shot.png", "image/png")],
+      [attachment("shot", "")],
+      [attachment("shot", "application/octet-stream")],
+      [attachment("shot.txt", "text/plain")],
+      [attachment("shot.png", "image/png"), attachment("notes.txt", "text/plain")],
+    ]) {
+      flow.attachmentDraft.replace(attachments);
+      expect(flow.submitBlock()).toBeUndefined();
+    }
   });
 
   it.each(["retry", "choose-workspace"] as const)(
