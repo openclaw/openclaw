@@ -25,4 +25,5 @@
 # Approved Gmail child-only push and hook credential environment sources.
 # OPENCLAW_NATIVE_APP_ROOT and OPENCLAW_NATIVE_STAGED_ROOT (#197437) are the Windows packaging launcher's native-redirect roots, pinned from Gateway startup for the managed GitHub credential child.
 # OPENCLAW_RESTART_SCRIPT carries the legacy Windows Gateway's batch helper path into cmd.exe.
-464
+# OPENCLAW_RELEASE_LAUNCHER_FORWARDED marks the cron launcher release-path handoff.
+465
