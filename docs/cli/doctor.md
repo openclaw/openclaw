@@ -8,7 +8,22 @@ title: "Doctor CLI"
 
 # `openclaw doctor`
 
-Health checks and quick fixes for the gateway, channels, plugins, skills, model routing, local state, and config migrations. Use it whenever something is not behaving as expected and you want one command to explain what is wrong.
+Doctor checks the Gateway, channels, plugins, skills, models, config, and local state. To find out what's wrong without applying repairs, run `openclaw doctor --lint`. Use `openclaw doctor --json` for a read-only report: check `ok` and `findings`, not just the exit code.
+
+Plain `openclaw doctor` can migrate state. `--non-interactive` skips prompts, not writes. `--fix` (or `--repair`) applies supported repairs and can stop the Gateway during maintenance. Ask OpenClaw can explain a finding but doesn't run Doctor repairs. A `fixHint` is advice, not permission to make the change. See [Doctor modes and options](/cli/doctor/running).
+
+## First-run findings
+
+Start with the message and the affected path or device:
+
+- **Gateway won't start:** If `gateway.mode` is unset, decide whether the Gateway should run here or on another host before changing the setting. If a configured remote Gateway is unreachable, [check the remote connection](/cli/doctor/recovery#remote-gateway-recovery) rather than starting a local service.
+- **Phone waiting for approval:** A pending request means the device is asking for access, not that the Gateway needs repair. [Review the device and requested access](/cli/devices#doctor-pairing-findings). Approve only the exact request you recognize and intend to grant.
+- **Model credentials missing:** Run `openclaw doctor --lint --only core/doctor/auth-profiles --json`. This [opt-in check](/cli/doctor/lint#check-selection) shows whether the affected credential is shared or belongs to one agent. Follow the hint for that account.
+- **Plugin failed to load:** Read the plugin ID and the underlying error. If a write failed with `ENOSPC: no space left on device`, check free space on the filesystem used by that write. See [plugin load errors](/cli/doctor/running).
+
+For other findings, use [Doctor's priorities and next steps](/cli/doctor/checks#choosing-which-findings-to-address). A recommended improvement isn't necessarily blocking setup.
+
+## Other Doctor reports
 
 During a chat-requested update, Doctor rechecks the original requester's current owner permissions between repair steps. Removing or replacing that owner prevents further changes. After the pre-mutation backup boundary, these checks reuse the maintenance session's live reader instead of repeatedly copying the shared database.
 
