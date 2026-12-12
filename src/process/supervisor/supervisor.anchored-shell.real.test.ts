@@ -208,10 +208,14 @@ describe("supervisor anchored shell real process ownership", () => {
            });
          }))).then(rows => process.stdout.write(JSON.stringify(Object.fromEntries(rows))));`,
       );
-      const run = await trackedSupervisor().spawn({
+      const supervisor = trackedSupervisor();
+      const scopeKey = `retained-target:${cwd}`;
+      supervisor.acquireScopeCleanup(scopeKey, { processTree: "owned-only" });
+      const run = await supervisor.spawn({
         mode: "child",
         executionIntent: "agent-tool",
         argv: [process.execPath, root],
+        scopeKey,
         cwd,
         stdinMode: "pipe-closed",
         releaseOnRootExit: true,
