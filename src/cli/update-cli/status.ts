@@ -547,14 +547,14 @@ async function inspectUpdateStatus(
         )
       : undefined;
   const gitLabel = formatGitInstallLabel(update);
-  const updateLine =
+  const releaseSummary =
     releaseStatus?.notice ??
     (releaseStatus?.trial && ["pending", "trial", "restoring"].includes(releaseStatus.trial.phase)
       ? `release ${releaseStatus.trial.version} · ${releaseStatus.trial.phase}`
-      : formatUpdateOneLiner(update, currentVersion, availabilitySource).replace(
-          /^Update:\s*/i,
-          "",
-        ));
+      : undefined);
+  const updateLine =
+    releaseSummary ??
+    formatUpdateOneLiner(update, currentVersion, availabilitySource).replace(/^Update:\s*/i, "");
   const tableWidth = getTerminalTableWidth();
   const installLabel =
     update.installKind === "host"
@@ -685,6 +685,14 @@ async function inspectUpdateStatus(
   }
   for (const error of inspectionErrors) {
     printWarning(`${error.section} unavailable: ${error.message}`);
+  }
+  // Resident and active-run summaries take precedence in the Update row, but
+  // must not hide an independently failed inspection.
+  if (update.error && (releaseSummary !== undefined || activeRun || progressUnavailable)) {
+    const message = safeMessage(update.error.message);
+    if (!inspectionErrors.some((error) => error.message === message)) {
+      printWarning(`Update inspection unavailable: ${message}`);
+    }
   }
 
   if ("runReconciliationError" in runStatus) {

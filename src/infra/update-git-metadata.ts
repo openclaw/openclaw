@@ -54,6 +54,23 @@ export function assertCompleteGitMetadata(
   }
 }
 
+/** Git config uses a complete, empty exit 1 to report an unset key. */
+export function isUnsetGitConfigRead(
+  result: Pick<
+    Awaited<ReturnType<CommandRunner>>,
+    "code" | "stdout" | "stderr" | "termination" | "killed" | "outputLimitExceeded"
+  >,
+): boolean {
+  return (
+    result.code === 1 &&
+    (!result.termination || result.termination === "exit") &&
+    !result.killed &&
+    !result.outputLimitExceeded &&
+    !result.stdout.trim() &&
+    !result.stderr.trim()
+  );
+}
+
 /** The checkout a release is a worktree of. */
 export async function resolveGitReleaseCheckout(
   release: string,

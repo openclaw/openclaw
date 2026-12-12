@@ -403,6 +403,45 @@ it.each(["checkout", "linked", "bare"] as const)(
       availability: { available: false },
     });
     await git(root, "remote", "set-url", "upstream", source);
+    for (const [key, code] of [
+      ["branch.main.remote", 1],
+      ["branch.main.remote", 128],
+      ["branch.main.merge", 128],
+      ["remote.upstream.fetch", 128],
+    ] as const) {
+      const invoke = processExec.runCommandWithTimeout;
+      let reached = false;
+      let fetches = 0;
+      const command = vi
+        .spyOn(processExec, "runCommandWithTimeout")
+        .mockImplementation((argv, options) => {
+          const privateRoot = argv.some((arg) => arg.startsWith("--git-dir="));
+          if (privateRoot && argv.includes("fetch")) fetches += 1;
+          if (privateRoot && argv.includes("config") && argv.at(-1) === key) {
+            reached = true;
+            return Promise.resolve(
+              createCommandResult({ code, stderr: code === 1 ? "" : "fixture unreadable config" }),
+            );
+          }
+          return invoke(argv, options);
+        });
+      try {
+        const result = await read({ update: { channel: "dev" } });
+        expect(reached).toBe(true);
+        expect(fetches).toBe(0);
+        expect(result).toMatchObject({
+          update: { git: { root: serving, sha, dirty: false } },
+          availability: { available: false },
+        });
+        if (code === 1) {
+          expect(result.update.git.error).toBeUndefined();
+        } else {
+          expect(result.update.git.error).toContain("source configuration could not be inspected");
+        }
+      } finally {
+        command.mockRestore();
+      }
+    }
     for (const phase of ["snapshot", "fetch"] as const) {
       let entered = false;
       const inspectCommand = processExec.runCommandWithTimeout;

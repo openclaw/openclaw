@@ -25,6 +25,7 @@ import {
 import { fetchNpmPackageTargetStatus } from "./update-check-package-target.js";
 import {
   assertCompleteGitMetadata,
+  isUnsetGitConfigRead,
   readGitUpdateFetchTarget,
   resolveGitUpdateTrackingRef,
   resolveGitRepositoryMetadata,
@@ -462,14 +463,14 @@ async function checkGitUpdateStatus(params: {
     }
     const sha = shaResult?.code === 0 ? shaResult.stdout.trim() : null;
     const commitAtRaw = commitAtResult?.code === 0 ? commitAtResult.stdout.trim() : null;
-    if (error) {
-      return { ...base, ...identity, error };
-    }
     const commitAtSeconds = Number.parseInt(commitAtRaw ?? "", 10);
     const commitAtMs = Number.isSafeInteger(commitAtSeconds) ? commitAtSeconds * 1000 : null;
     let dirty = dirtyRes?.code === 0 ? dirtyRes.stdout.trim().length > 0 : null;
     // A later marker/source refusal must retain the already observed serving facts.
     Object.assign(base, { sha, commitAtMs, dirty });
+    if (error) {
+      return { ...base, ...identity, error };
+    }
     if (dirtyRes?.code === 0) {
       try {
         dirty =
@@ -480,18 +481,23 @@ async function checkGitUpdateStatus(params: {
             )
           ).length > 0;
         base.dirty = dirty;
-      } catch (error) {
-        if (hasCommandProcessCleanupError(error)) {
-          throw error;
+      } catch (qualificationError) {
+        if (hasCommandProcessCleanupError(qualificationError)) {
+          throw qualificationError;
         }
         params.signal?.throwIfAborted();
-        if (isAbortError(error) || readCommandProcessFailure(error)?.termination === "signal") {
-          throw error;
+        if (
+          isAbortError(qualificationError) ||
+          readCommandProcessFailure(qualificationError)?.termination === "signal"
+        ) {
+          throw qualificationError;
         }
         throw new UpdatePreMutationError(
           "git-target-lookup-failed",
-          error instanceof Error ? error.message : String(error),
-          { cause: error },
+          qualificationError instanceof Error
+            ? qualificationError.message
+            : String(qualificationError),
+          { cause: qualificationError },
         );
       }
     }
@@ -519,6 +525,16 @@ async function checkGitUpdateStatus(params: {
         const result = await runSourceGit(...args);
         if (result) {
           assertCompleteGitMetadata(result);
+        }
+        if (
+          sourceCommand &&
+          args[0] === "config" &&
+          (!result || (result.code !== 0 && !isUnsetGitConfigRead(result)))
+        ) {
+          throw new UpdatePreMutationError(
+            "git-target-lookup-failed",
+            "Git source configuration could not be inspected. Check repository access and retry update status.",
+          );
         }
         return result?.code === 0 ? result.stdout.trim() : null;
       };

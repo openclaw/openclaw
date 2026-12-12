@@ -4,7 +4,7 @@ import { normalizeStringEntries } from "@openclaw/normalization-core/string-norm
 import { ignoreMissingPath } from "./errno.js";
 import { normalizeGitPathForFilesystem } from "./git-exec.js";
 import { gitCommandName } from "./git-network-retry.js";
-import { assertCompleteGitMetadata } from "./update-git-metadata.js";
+import { assertCompleteGitMetadata, isUnsetGitConfigRead } from "./update-git-metadata.js";
 import { isFailedUpdateStep } from "./update-run-step.js";
 import { reportUpdateStepCompletion, runStep } from "./update-runner-command.js";
 import {
@@ -208,12 +208,14 @@ export function runGitConfigReadStep<T>(
 ) {
   return runClassifiedGitStep(options, (result) => {
     if (
-      result.exitCode === 1 &&
-      (!result.termination || result.termination === "exit") &&
-      !result.killed &&
-      !result.outputLimitExceeded &&
-      !result.stdoutTail?.trim() &&
-      !result.stderrTail?.trim()
+      isUnsetGitConfigRead({
+        code: result.exitCode,
+        termination: result.termination,
+        killed: result.killed,
+        outputLimitExceeded: result.outputLimitExceeded,
+        stdout: result.stdoutTail ?? "",
+        stderr: result.stderrTail ?? "",
+      })
     ) {
       result.exitCode = 0;
       delete result.failureFacts;

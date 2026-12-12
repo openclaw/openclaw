@@ -570,6 +570,9 @@ it("records completed untagged and detached identity explicitly", async ({ repo 
 });
 
 it("does not certify Git identity when the tag observation fails", async ({ repo }) => {
+  const sha = await runGit(repo, "rev-parse", "HEAD");
+  const commitAtMs = Number(await runGit(repo, "show", "-s", "--format=%ct", "HEAD")) * 1000;
+  await fs.writeFile(path.join(repo, "local-change.txt"), "retained local change");
   const actual = processExec.runCommandWithTimeout;
   vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) =>
     argv.includes("describe")
@@ -580,6 +583,17 @@ it("does not certify Git identity when the tag observation fails", async ({ repo
   expect(identity.git).toMatchObject({ error: expect.stringContaining("tag identity") });
   expect(identity.git).not.toHaveProperty("identityKnown");
   expect(() => resolveEffectiveUpdateChannel(identity)).toThrow("tag identity");
+  const status = await inspectStatus(repo);
+  expect(status.git).toMatchObject({
+    sha,
+    commitAtMs,
+    dirty: true,
+    branch: null,
+    tag: null,
+    error: expect.stringContaining("tag identity"),
+  });
+  expect(status.git).not.toHaveProperty("identityKnown");
+  expect(() => resolveEffectiveUpdateChannel(status)).toThrow("tag identity");
 });
 
 it.for([

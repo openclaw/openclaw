@@ -32,6 +32,7 @@ import {
   recordUpdateRunVerification,
 } from "../../infra/update-run-ledger.js";
 import * as reportHealth from "../../infra/update-run-report-health.js";
+import * as updateRunStatus from "../../infra/update-run-status.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../../infra/update-run-timeouts.js";
 import { captureRetainedNativeWorkerSource } from "../../infra/worker-native-lifecycle.js";
 import {
@@ -46,6 +47,7 @@ import * as packageWriteAccess from "../../update/package-write-access.js";
 import { VERSION } from "../../version.js";
 import * as restartHealthProbe from "../daemon-cli/restart-health-probe.js";
 import * as shared from "./shared.js";
+import * as releaseInspection from "./status-releases.js";
 import { updateStatusCommand as updateStatus } from "./status.js";
 import { registerUpdateStatusWarningTests } from "./status.warnings.test-support.js";
 import * as channelConfig from "./update-command-config.js";
@@ -157,9 +159,17 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
 });
 
-it.each(["stable", "beta"] as const)(
-  "shows retained Git diagnostics for %s in JSON and human status",
-  async (channel) => {
+it.each([
+  ["stable", "normal"],
+  ["beta", "normal"],
+  ["stable", "notice"],
+  ["stable", "trial"],
+  ["stable", "active"],
+  ["stable", "offline"],
+  ["stable", "deduplicated"],
+] as const)(
+  "shows retained Git diagnostics for %s in JSON and human status (%s)",
+  async (channel, mode) => {
     mockStatusConfig({ update: { channel } });
     vi.spyOn(channelContext, "readUpdateChannelContext").mockResolvedValue({
       root: "/fixture/openclaw",
@@ -185,12 +195,70 @@ it.each(["stable", "beta"] as const)(
       options.resolveRegistryChannel?.({ installKind: "git", git });
       return { root: git.root, installKind: "git", packageManager: "pnpm", git };
     });
+    if (mode === "notice" || mode === "trial" || mode === "deduplicated") {
+      vi.spyOn(releaseInspection, "inspectUpdateReleaseStatus").mockResolvedValue({
+        releaseStatus: {
+          cli: { version: "2026.9.1", build: "build", source: "pnpm", path: git.root },
+          registryScope: "cli",
+          selectedRelease: {
+            path: "/fixture/selected",
+            identity: "1:1",
+            version: "2026.9.1",
+            build: "build",
+          },
+          trial:
+            mode === "trial"
+              ? {
+                  v: 2,
+                  runId: "trial",
+                  phase: "pending",
+                  target: "selected",
+                  previous: "previous",
+                  version: "2026.9.1",
+                  createdAt: 1,
+                  attempts: 0,
+                }
+              : null,
+          gateway: { kind: "unavailable" },
+          gatewayScope: "local",
+          split: false,
+          notice: mode === "trial" ? undefined : "resident release summary",
+        },
+        packageActivation: undefined,
+        packageActivationError: undefined,
+        packageReleases: [],
+        releaseRows: [],
+      });
+    }
+    if (mode === "deduplicated") {
+      vi.spyOn(releaseInspection, "readSelectedUpdateRelease").mockRejectedValue(
+        new Error(git.error),
+      );
+    }
+    if (mode === "active") {
+      const run = createUpdateRun({ trigger: "cli" });
+      recordUpdateRunPhase(run.runId, "validating");
+    }
+    if (mode === "offline") {
+      vi.spyOn(updateRunStatus, "readUpdateRunStatusWithOwedSteps").mockImplementation(
+        async (onStatus) => {
+          const status = {
+            runStatusError: "fixture maintenance status",
+            runStatusPending: "offline-maintenance" as const,
+          };
+          onStatus(status);
+          return status;
+        },
+      );
+    }
     expect(await jsonStatus()).toMatchObject({
       channel: { value: channel },
       update: { git: { error: git.error }, error: { status: "failed", message: git.error } },
       availability: { available: false },
     });
-    expect(await textStatus()).toContain(git.error);
+    const output = await textStatus();
+    expect(output).toContain(git.error);
+    expect(output.split(git.error)).toHaveLength(2);
   },
 );
 
