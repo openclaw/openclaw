@@ -28,7 +28,9 @@ const nativeTokens = createStaleWhileRevalidateCache<string | undefined>({
 });
 
 type NativeGitHubConfiguration = "configured" | "unconfigured" | "unknown";
-let nativeConfiguration: { host: string; state: NativeGitHubConfiguration } | undefined;
+let nativeConfiguration:
+  | { host: string; state: NativeGitHubConfiguration; hostsStamp?: string }
+  | undefined;
 
 /** Gateway-process selection only; caller environment overlays never share this fact. */
 export function readNativeGitHubConfiguration(host: string): NativeGitHubConfiguration {
@@ -38,8 +40,21 @@ export function readNativeGitHubConfiguration(host: string): NativeGitHubConfigu
 /** The GitHub lifecycle samples local configuration off the turn path, without API verification. */
 export async function refreshNativeGitHubConfiguration(): Promise<void> {
   const host = resolveGitHubHost();
-  const current = { host, state: readNativeGitHubConfiguration(host) };
+  const previous = nativeConfiguration;
+  const current: NonNullable<typeof nativeConfiguration> = {
+    host,
+    state: readNativeGitHubConfiguration(host),
+  };
   nativeConfiguration = current;
+  current.hostsStamp = await readGitHubHostsStamp();
+  if (
+    previous?.host === host &&
+    previous.state !== "unknown" &&
+    current.hostsStamp !== undefined &&
+    previous.hostsStamp === current.hostsStamp
+  ) {
+    return;
+  }
   let state: NativeGitHubConfiguration = "unknown";
   try {
     state = (await readNativeGitHubToken({}, true, host)) ? "configured" : "unconfigured";
@@ -139,7 +154,7 @@ export function normalizeGitHubToken(token: string): string {
   return normalized;
 }
 
-async function assertNoNativeGitHubConfiguration(env: NodeJS.ProcessEnv, cwd: string) {
+function resolveGitHubCliConfigDir(env: NodeJS.ProcessEnv, cwd: string): string | undefined {
   const value = (name: string) => resolveEnvironmentValue(env, name);
   const windows = process.platform === "win32";
   const nativePath = windows ? path.win32 : path.posix;
@@ -147,16 +162,35 @@ async function assertNoNativeGitHubConfiguration(env: NodeJS.ProcessEnv, cwd: st
   const xdg = value("XDG_CONFIG_HOME");
   const appData = value("APPDATA");
   // Match gh's external config contract, including Windows USERPROFILE rather
-  // than OpenClaw's own home overrides. Existing files remain indeterminate.
+  // than OpenClaw's own home overrides.
   const configured =
     value("GH_CONFIG_DIR") ||
     (xdg ? nativePath.join(xdg, "gh") : undefined) ||
     (windows && appData ? nativePath.join(appData, "GitHub CLI") : undefined) ||
     (home ? nativePath.join(home, ".config", "gh") : undefined);
-  if (!configured) {
+  return configured ? nativePath.resolve(cwd, configured) : undefined;
+}
+
+/** `gh auth login` and `gh auth logout` rewrite hosts.yml; an unchanged file needs no keyring read. */
+async function readGitHubHostsStamp(): Promise<string | undefined> {
+  const directory = resolveGitHubCliConfigDir(process.env, process.cwd());
+  if (!directory) {
+    return undefined;
+  }
+  try {
+    const stat = await fs.stat(path.join(directory, "hosts.yml"), { bigint: true });
+    return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch (error) {
+    return hasErrnoCode(error, "ENOENT") ? "absent" : undefined;
+  }
+}
+
+async function assertNoNativeGitHubConfiguration(env: NodeJS.ProcessEnv, cwd: string) {
+  const directory = resolveGitHubCliConfigDir(env, cwd);
+  if (!directory) {
     throw new GitHubIdentityError("unverified");
   }
-  const directory = nativePath.resolve(cwd, configured);
+  const nativePath = process.platform === "win32" ? path.win32 : path.posix;
   for (const file of [
     directory,
     nativePath.join(directory, "config.yml"),

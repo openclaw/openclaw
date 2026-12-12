@@ -1,3 +1,4 @@
+import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { plainTextProviderRejection } from "./provider-rejection-text.js";
 
@@ -12,6 +13,7 @@ export const HARNESS_UPDATE_REQUIRED_CODE = "harness_update_required";
 export type RunFailureCause = {
   provider: string;
   failoverReason?: string;
+  rateLimitResetAt?: number;
   code?: typeof HARNESS_UPDATE_REQUIRED_CODE;
 };
 
@@ -27,14 +29,12 @@ export type RunFailureNotice = {
 const readCauseField = (value: unknown) =>
   typeof value === "string" && value.length <= 120 ? value.trim() || undefined : undefined;
 
-/**
- * Keeps only a bounded provider id and failover reason from an error observation, plus the
- * host-authored update code (observation `providerErrorCode`, recorded cause `code`).
- */
 export function readRunFailureCause(value: unknown): RunFailureCause | undefined {
   const source = asOptionalRecord(value);
   const provider = readCauseField(source?.provider);
   const failoverReason = readCauseField(source?.failoverReason);
+  const rateLimitResetAt =
+    failoverReason === "rate_limit" ? asDateTimestampMs(source?.rateLimitResetAt) : undefined;
   const updateRequired = [source?.code, source?.providerErrorCode].includes(
     HARNESS_UPDATE_REQUIRED_CODE,
   );
@@ -42,6 +42,7 @@ export function readRunFailureCause(value: unknown): RunFailureCause | undefined
     ? {
         provider,
         ...(failoverReason && { failoverReason }),
+        ...(rateLimitResetAt !== undefined && { rateLimitResetAt }),
         ...(updateRequired && { code: HARNESS_UPDATE_REQUIRED_CODE }),
       }
     : undefined;

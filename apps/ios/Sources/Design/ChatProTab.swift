@@ -135,6 +135,9 @@ struct ChatProTab: View {
                 }
             }
             .environment(\.openClawChatUsesFloatingComposer, true)
+            .environment(
+                \.openClawForwardedSession,
+                self.selectLinkedSession == nil ? nil : { self.linkedSession = $0 })
             .environment(\.openURL, OpenURLAction { url in
                 if self.selectLinkedSession != nil, let link = self.appModel.transcriptSessionLink(url) {
                     self.linkedSession = link
