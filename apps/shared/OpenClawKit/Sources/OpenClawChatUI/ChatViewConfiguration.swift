@@ -82,10 +82,9 @@ struct ChatTranscriptNoticeInset<Banner: View>: ViewModifier {
     @ViewBuilder let banner: (String) -> Banner
 
     func body(content: Content) -> some View {
-        if let error = self.error() {
-            content.safeAreaInset(edge: .top, spacing: 0) { self.banner(error) }
-        } else {
-            content
+        // Keep the transcript and its reading position alive as a notice appears or clears.
+        content.safeAreaInset(edge: .top, spacing: 0) {
+            if let error = self.error() { self.banner(error) }
         }
     }
 }
