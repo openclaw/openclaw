@@ -736,6 +736,13 @@ describe("buildInboundUserContext", () => {
         sender: `sender-${index}`,
         body: `body-${index}`,
         timestamp: index,
+        structuredContext: [
+          {
+            label: "Contact",
+            payload: { name: `card-${index}!` },
+            sessionTranscriptDedupeMessageIds: ["transcript-only-id"],
+          },
+        ],
       })),
     } as TemplateContext).text;
 
@@ -747,6 +754,9 @@ describe("buildInboundUserContext", () => {
     expect(historyLines).toHaveLength(20);
     expect(historyLines[0]).toContain("sender-5: body-5");
     expect(historyLines.at(-1)).toContain("sender-24: body-24");
+    expect(text).not.toContain("transcript-only-id");
+    expect(text).not.toContain("card-4!");
+    expect(historyLines[0]).toContain("card-5!");
   });
 
   it("preserves every media content type for a history message with multiple attachments", () => {
