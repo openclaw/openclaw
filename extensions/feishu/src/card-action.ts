@@ -1,4 +1,9 @@
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import {
+  buildPluginBindingResolvedText,
+  parsePluginBindingApprovalCustomId,
+  resolvePluginConversationBindingApproval,
+} from "openclaw/plugin-sdk/conversation-runtime";
 import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import {
   asDateTimestampMs,
@@ -71,7 +76,7 @@ export async function handleFeishuCardAction(params: {
   const log = runtime?.log ?? console.log;
   const chatId = event.context.chat_id?.trim();
   const callbackTarget = chatId ? `chat:${chatId}` : `user:${event.operator.open_id}`;
-  let commandDispatched = false;
+  let effectStarted = false;
   const sendNotice = (text: string) =>
     sendMessageFeishu({ cfg, to: callbackTarget, text, accountId });
   async function resolveCardActionChatType(
@@ -168,7 +173,7 @@ export async function handleFeishuCardAction(params: {
         },
       };
     }
-    commandDispatched = true;
+    effectStarted = true;
     await handleFeishuMessage({
       trackTask,
       cfg,
@@ -274,6 +279,19 @@ export async function handleFeishuCardAction(params: {
           await sendInvalidInteractionNotice("malformed");
           return;
         }
+        const bindingApproval =
+          envelope.a === "feishu.payload.button"
+            ? parsePluginBindingApprovalCustomId(command)
+            : null;
+        if (bindingApproval) {
+          const resolved = await resolvePluginConversationBindingApproval({
+            ...bindingApproval,
+            senderId: event.operator.open_id,
+          });
+          effectStarted = true;
+          await sendNotice(buildPluginBindingResolvedText(resolved));
+          return;
+        }
         await dispatchSyntheticCommand(agentControlText(command) ?? command, envelope.c?.t);
         return;
       }
@@ -285,7 +303,7 @@ export async function handleFeishuCardAction(params: {
     await dispatchSyntheticCommand(decoded.text);
   } catch (error) {
     // Message handling owns post-dispatch failures; direct sends can safely retry.
-    if (claim.kind === "claimed" && !commandDispatched) {
+    if (claim.kind === "claimed" && !effectStarted) {
       claim.handle.release({ error });
     }
     throw error;

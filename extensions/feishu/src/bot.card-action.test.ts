@@ -1,4 +1,11 @@
+import {
+  createEmptyPluginRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/channel-test-helpers";
+import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { createInteractiveConversationBindingHelpers } from "openclaw/plugin-sdk/plugin-runtime";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
@@ -17,6 +24,8 @@ import {
   FEISHU_APPROVAL_CONFIRM_ACTION as CONFIRM,
   FEISHU_APPROVAL_REQUEST_ACTION as REQUEST,
 } from "./card-ux-approval.js";
+import { buildFeishuPresentationCard, resolveFeishuRichReply } from "./presentation-card.js";
+import { createFeishuThreadBindingManager } from "./thread-bindings.js";
 
 const { createClient, getChat, sendCard, sendMessage } = vi.hoisted(() => ({
   createClient: vi.fn(),
@@ -82,6 +91,7 @@ const buttonEvent = (index: number, overrides: Partial<FeishuCardActionEvent> = 
   });
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => afterEach(cleanup));
+let bindingManager: ReturnType<typeof createFeishuThreadBindingManager> | undefined;
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("feishu-card-action-"));
   vi.clearAllMocks();
@@ -94,9 +104,49 @@ beforeEach(() => {
 
 afterEach(async () => {
   vi.useRealTimers();
+  bindingManager?.stop();
+  bindingManager = undefined;
   await closeOpenClawStateDatabaseAsync();
   resetPluginStateStoreForTests();
+  resetPluginRuntimeStateForTest();
   vi.unstubAllEnvs();
+});
+
+it("binds a conversation when its rendered Allow once button is clicked", async () => {
+  setActivePluginRegistry(createEmptyPluginRegistry());
+  bindingManager = createFeishuThreadBindingManager({ cfg: {}, accountId: "mock-account" });
+  const conversation = {
+    channel: "feishu",
+    accountId: "mock-account",
+    conversationId: "chat1",
+  };
+  const helpers = createInteractiveConversationBindingHelpers({
+    registration: { pluginId: "fixture-plugin", pluginRoot: tempDirs.make("feishu-plugin-") },
+    senderId: "u123",
+    conversation,
+  });
+  const requested = await helpers.requestConversationBinding({ summary: "Fixture binding" });
+  if (requested.status !== "pending") {
+    throw new Error("Expected a pending plugin binding approval");
+  }
+  const presentation = resolveFeishuRichReply(requested.reply).presentation;
+  if (!presentation) {
+    throw new Error("Expected a rendered approval card");
+  }
+  const card = buildFeishuPresentationCard({ presentation });
+  const allowOnce = card.body.elements[0];
+  expect(allowOnce).toMatchObject({ tag: "button", text: { content: "Allow once" } });
+  const value = (allowOnce?.behaviors as Array<{ value: Record<string, unknown> }> | undefined)?.[0]
+    ?.value;
+  await dispatch(cardEvent(value));
+
+  expect(
+    (await getSessionBindingService().resolveByConversationAsync(conversation))?.targetSessionKey,
+  ).toMatch(/^plugin-binding:fixture-plugin:/);
+  expect(sendMessage.mock.calls[0]?.[0]).toMatchObject({
+    text: "Allowed fixture-plugin to bind this conversation once. Fixture binding",
+  });
+  expect(handleFeishuMessage).not.toHaveBeenCalled();
 });
 
 it.each(["cancel", "approval", "invalid"])(
