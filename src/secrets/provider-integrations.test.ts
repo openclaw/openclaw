@@ -15,7 +15,6 @@ import {
   resolveSecretProviderIntegrationConfig,
 } from "./provider-integrations.js";
 import { resolveSecretRefString } from "./resolve.js";
-import { withSecureTestNodeExecPath } from "./test-node-command.test-support.js";
 
 const tempDirs: string[] = [];
 const originalVersions = Object.getOwnPropertyDescriptor(process, "versions")!;
@@ -280,39 +279,37 @@ describe("secret provider integration presets", () => {
       },
     });
 
-    await withSecureTestNodeExecPath(async () => {
-      const registry = loadTestRegistry(rootDir, "vault-secrets", "global");
-      expect(registry.plugins[0]?.secretProviderIntegrations?.vault).not.toHaveProperty(
-        "allowInsecurePath",
-      );
-      const [preset] = listSecretProviderIntegrationPresets({ manifestRegistry: registry });
-      if (!preset) {
-        throw new Error("Expected vault preset");
-      }
+    const registry = loadTestRegistry(rootDir, "vault-secrets", "global");
+    expect(registry.plugins[0]?.secretProviderIntegrations?.vault).not.toHaveProperty(
+      "allowInsecurePath",
+    );
+    const [preset] = listSecretProviderIntegrationPresets({ manifestRegistry: registry });
+    if (!preset) {
+      throw new Error("Expected vault preset");
+    }
 
-      expect(preset.providerConfig).toEqual({
-        source: "exec",
-        pluginIntegration: {
-          pluginId: "vault-secrets",
-          integrationId: "vault",
-        },
-      });
-      await expect(
-        resolveSecretRefString(
-          { source: "exec", provider: "vault", id: "providers/openrouter/apiKey" },
-          {
-            config: {
-              secrets: {
-                providers: {
-                  vault: preset.providerConfig,
-                },
+    expect(preset.providerConfig).toEqual({
+      source: "exec",
+      pluginIntegration: {
+        pluginId: "vault-secrets",
+        integrationId: "vault",
+      },
+    });
+    await expect(
+      resolveSecretRefString(
+        { source: "exec", provider: "vault", id: "providers/openrouter/apiKey" },
+        {
+          config: {
+            secrets: {
+              providers: {
+                vault: preset.providerConfig,
               },
             },
-            manifestRegistry: registry,
           },
-        ),
-      ).resolves.toBe("value:providers/openrouter/apiKey");
-    });
+          manifestRegistry: registry,
+        },
+      ),
+    ).resolves.toBe("value:providers/openrouter/apiKey");
   });
 
   it("fails closed when a plugin-managed provider is disabled", async () => {

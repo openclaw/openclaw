@@ -180,10 +180,12 @@ its separate, explicit allowance for broker-token hardlinks.
 
 <Accordion title="Exec provider">
 - Runs the configured absolute binary path directly, no shell.
-- `command` must not be a symlink, must not be group- or world-writable, and on POSIX must be owned by the current user. For package-manager shims, resolve the real binary path (for example with `realpath "$(command -v vault)"`) and configure that absolute path. Use `trustedDirs` to restrict executables to approved directories.
+- `command` must not be a symlink, must not be group- or world-writable, and on POSIX must be owned by the current user or root. For package-manager shims, resolve the real binary path (for example with `realpath "$(command -v vault)"`) and configure that absolute path.
+- For a root-owned command used by a non-root Gateway, OpenClaw verifies the canonical executable and every ancestor through the filesystem root. Owners must be the current user or root; group/world-writable files and non-sticky directories are rejected. Script interpreters must also pass these checks, use fully resolved absolute paths, and avoid `env` indirection. OpenClaw executes the verified canonical path.
+- Use `trustedDirs` to restrict executables to approved directories. Both the configured path and the canonical root-owned command path must remain inside the allowlist.
 - [`config validate`](/cli/config#config-validate) checks every manual exec command path without executing providers. Config writes and dry runs check only changed or newly referenced providers, so an unrelated inactive provider does not block repairs. These are path trust checks, not proof that a provider can execute or return a secret.
 - Supports `timeoutMs` (default 5000), `noOutputTimeoutMs` (default equals `timeoutMs`), `maxOutputBytes` (default 1 MiB), `env`/`passEnv` allowlist, and `trustedDirs`.
-- `jsonOnly` defaults to `true`. With `jsonOnly: false` and a single requested id, plain non-JSON stdout is accepted as that id's value.
+- `jsonOnly` defaults to `true`. With `jsonOnly: false` and a single requested id, plain non-JSON stdout is accepted as that id's value. Direct commands such as macOS `/usr/bin/security find-generic-password -w` need this setting.
 - Windows ACL checks: resolution fails if ACL verification is unavailable for the command path. Use a command path whose ACLs OpenClaw can verify; there is no provider-level bypass.
 - Plugin-managed exec providers can use `pluginIntegration` instead of a copied `command`/`args`. OpenClaw resolves the current command details from the installed plugin manifest during startup/reload; if the plugin is disabled, removed, untrusted, or no longer declares the integration, active SecretRefs on that provider cannot resolve.
 
