@@ -126,9 +126,23 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
         navigation,
       );
     }, fixture.options);
-    const version = fixture.database().prepare("SELECT sqlite_version() AS version").get()!.version;
+    const fixtureDb = fixture.database();
+    const version = fixtureDb.prepare("SELECT sqlite_version() AS version").get()!.version;
     assert(typeof version === "string");
     const streamsFilteredPages = (compareValidSemver(version, "3.47.0") ?? -1) >= 0;
+    let oversizedByteCountReads = 0;
+    if (streamsFilteredPages) {
+      fixtureDb.function("observe_cold_byte_count", (sessionId, seq, bytes) => {
+        if (sessionId === lastId && seq === 1) {
+          oversizedByteCountReads++;
+        }
+        return bytes;
+      });
+      fixtureDb.exec(`CREATE TEMP VIEW transcript_events AS
+        SELECT session_id, seq, created_at, event_json, event_zstd, navigation_json,
+          observe_cold_byte_count(session_id, seq, event_utf8_bytes) AS event_utf8_bytes
+        FROM main.transcript_events`);
+    }
     const decode = vi.spyOn(payloads, "readTranscriptPayload");
     const counts: { archives: number; events: number; textBytes: number; blobBytes: number }[] = [];
     const snapshot = snapshots.runSqliteReadSnapshotSync;
@@ -192,6 +206,8 @@ it("bounds cleanup discovery across 10,000 clean archives and eventually sweeps 
     expect(continuedAfterSeq).toBeLessThan(65_537 * 2);
     expect(discovered).toEqual([boundaryId, lastId]);
     if (streamsFilteredPages) {
+      fixtureDb.exec("DROP VIEW temp.transcript_events");
+      expect(oversizedByteCountReads).toBe(0);
       // Only the 10,000 retained headers and the legacy boundary event need their text.
       expect(counts.reduce((bytes, pass) => bytes + pass.textBytes, 0)).toBeLessThanOrEqual(
         10_000 * Buffer.byteLength(header) + payloads.MAX_COMPRESSED_EVENT_BYTES,

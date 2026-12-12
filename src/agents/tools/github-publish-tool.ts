@@ -65,6 +65,7 @@ const publicationWorkspaceActions = [
   "edit",
   "ready",
   "request_review",
+  "rebase",
   "upload_evidence",
 ];
 
@@ -222,12 +223,10 @@ export function createGitHubPublishTool(
   const tool: AnyAgentTool = {
     label: options.observationOnly ? "GitHub Publication Readiness" : "GitHub Publish",
     name: githubPublishToolDefinition.name,
-    // An unbound sandboxed preparation yields this turn. Like sessions_yield, it runs only as a
-    // direct call: a Code Mode exec cannot carry a turn handoff. On-demand keeps every call
-    // direct without sending this definition before the session first uses it.
+    // Keep handoff actions ordered, whether called directly or through a catalog bridge.
     ...((prepareSupported && options.sandbox?.workspaceSource !== "managed-worktree") ||
     (publicationSupported && workspacePreparationAvailable)
-      ? { async: false as const, catalogMode: "on-demand" as const }
+      ? { async: false as const }
       : {}),
     description: options.observationOnly
       ? "Observe GitHub publication readiness and existing receipts with action readiness; no authenticated actions are offered. Retain an accepted or uncertain requestId; never resubmit it. For GitHub setup, ask the operator to check Settings → Agents → Tools."
@@ -267,6 +266,7 @@ export function createGitHubPublishTool(
             | "publish"
             | "refresh_base"
             | "edit"
+            | "rebase"
             | "request_review"
             | "add_assignee"
             | "upload_evidence"
@@ -394,7 +394,7 @@ export function createGitHubPublishTool(
           formatResult: (result) =>
             method === "sessions.github.publish"
               ? JSON.stringify(
-                  result.status === "failed"
+                  result.ok === false || result.status === "failed"
                     ? result
                     : { ...result, next: githubActionGuidance.publish },
                 )
@@ -498,6 +498,32 @@ export function createGitHubPublishTool(
               agentId: caller.agentId,
               issueNumber: input.issueNumber,
               body: input.body,
+            },
+            { signal },
+          ),
+        );
+      }
+      if (input.action === "rebase") {
+        if (
+          !publicationAvailable ||
+          !input.pullRequestUrl ||
+          Object.keys(input).some(
+            (key) => !["action", "pullRequestUrl", "expectedHeadCommit"].includes(key),
+          )
+        ) {
+          throw new Error("rebase takes the PR URL and an optional observed expectedHeadCommit.");
+        }
+        return guidedResult(
+          input.expectedHeadCommit === undefined
+            ? "To rebase, repeat with this headCommit as expectedHeadCommit."
+            : "GitHub accepted the rebase request. Check the PR head before reporting completion. No local changes were uploaded.",
+          await callGateway(
+            "sessions.github.action",
+            {
+              sessionKey: caller.sessionKey,
+              action: "rebase",
+              pullRequestUrl: input.pullRequestUrl,
+              ...(input.expectedHeadCommit ? { expectedHeadCommit: input.expectedHeadCommit } : {}),
             },
             { signal },
           ),

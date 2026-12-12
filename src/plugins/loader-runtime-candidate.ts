@@ -620,6 +620,10 @@ export function* loadRuntimePluginCandidate(params: {
       }
     }
     if (params.validateOnly) {
+      const ownedDefinition = instance?.wrap(definition) ?? definition;
+      for (const collector of ownedDefinition?.securityAuditCollectors ?? []) {
+        params.registryBuilder.registerSecurityAuditCollector(record, collector);
+      }
       finish();
       return;
     }

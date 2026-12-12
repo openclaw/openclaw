@@ -3027,6 +3027,10 @@ button.workboard-heading__scope-name:hover {
   background: var(--bg-hover);
 }
 
+.workboard-detail__agent-picker {
+  min-height: 30px;
+}
+
 .workboard-detail__property-control .agent-select__avatar {
   width: 22px;
   height: 22px;

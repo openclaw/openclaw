@@ -50,8 +50,8 @@ type McpLoopbackRequestAuth = {
   senderIsOwner: boolean;
   boundSessionKey?: string;
   boundAgentId?: string;
+  boundAttachGrant?: object;
   boundClientGrant?: NonNullable<ReturnType<typeof resolveMcpLoopbackClientGrant>>;
-  boundGrantToken?: string;
 };
 
 function resolveScopedSessionKey(cfg: OpenClawConfig, rawSessionKey: string | undefined): string {
@@ -121,13 +121,13 @@ function resolveMcpSender(params: {
     return {
       senderIsOwner: clientGrant.context.senderIsOwner,
       boundClientGrant: clientGrant,
-      boundGrantToken: grantToken,
     };
   }
   const grant = grantToken ? resolveAttachGrant(grantToken) : undefined;
   if (grant) {
     return {
       senderIsOwner: false,
+      boundAttachGrant: grant,
       boundSessionKey: grant.sessionKey,
       ...(grant.agentId ? { boundAgentId: grant.agentId } : {}),
     };

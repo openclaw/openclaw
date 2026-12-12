@@ -52,7 +52,7 @@ export function candidatePublicationFixture(
     releaseProfile?: "beta" | "stable" | "full" | "extended-stable";
     transportRef?: string;
     runId?: string;
-    purpose?: "publish" | "main-qualification" | "diagnostic";
+    purpose?: "publish" | "main-qualification";
     protectedTag?: boolean;
     publicationRoute?: PublicationSelection["route"];
   } = {},

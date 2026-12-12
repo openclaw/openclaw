@@ -1063,23 +1063,27 @@ openclaw-pending-session-create {
   animation: fade-in 150ms var(--ease-out);
 }
 
-.context-usage__header,
 .context-usage__actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  margin-top: 3.7px;
 }
 /* The panel's own gutter already insets the heading. */
 .oc-menu-heading.context-usage__header {
+  min-height: 14px;
   padding-inline: 0;
+  > * {
+    line-height: 14px;
+  }
 }
 .context-usage__open {
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 26px;
-  padding: 0;
+  height: 24px;
+  padding: 0 0 0 16px;
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -1101,12 +1105,6 @@ openclaw-pending-session-create {
       }
     }
   }
-}
-/* The label's caps sit 1px above its content-box center. Lift only the outline so it
-   centers on the line it shares with View context; both labels keep one baseline. */
-.context-usage__actions .chat-context__compact {
-  margin-top: -2px;
-  padding-top: 2px;
 }
 /* Shared Compact control: the composer popover and the context panel size it. */
 .chat-context__compact {
@@ -1138,17 +1136,21 @@ openclaw-pending-session-create {
 }
 .context-usage__separator {
   height: 1px;
-  margin: 10px 0;
+  margin: 12px 0 8.92px;
   background: var(--details-separator);
 }
 /* Usage table: label, then right-aligned Cache and Cost columns shared by every row. */
 .context-usage__usage {
   display: grid;
-  gap: 4px 16px;
-  align-items: baseline;
+  gap: 0 16px;
   color: var(--muted);
   font-size: 12px;
+  line-height: 24px;
   white-space: nowrap;
+
+  &:last-child {
+    margin-bottom: -4.92px;
+  }
 }
 .context-usage__usage-row {
   display: contents;
@@ -1157,13 +1159,22 @@ openclaw-pending-session-create {
   }
   b {
     color: var(--text);
-    font-weight: 650;
+    font-weight: 600;
   }
 }
+.context-usage__cache {
+  display: flex;
+  justify-content: flex-end;
+  grid-column: 2 / -1;
+  contain: inline-size;
+}
 .context-usage__usage-head > * {
-  font-size: 10.5px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  padding-bottom: 1.64px;
+  line-height: 14px;
+  &:not(:first-child) {
+    font-weight: 500;
+    margin-inline-end: -0.06em;
+  }
 }
 .context-usage__stats {
   margin: 0;
@@ -1297,17 +1308,19 @@ openclaw-pending-session-create {
   color: var(--danger);
 }
 .context-usage__report-skeleton {
-  margin-top: 10px;
-  height: 141px;
+  margin-top: 9px;
+  height: 129px;
 }
 .context-usage__skeleton-bar {
   height: 5px;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
   border-radius: var(--radius-full);
   background: color-mix(in srgb, var(--muted) 20%, transparent);
 }
 .context-usage__skeleton-row {
-  height: 26px;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  gap: 8px;
+  height: 24px;
   :is(i, span, b) {
     height: 8px;
     border-radius: 2px;
@@ -1315,7 +1328,6 @@ openclaw-pending-session-create {
   }
   i {
     width: 8px;
-    justify-self: center;
   }
   span {
     width: 70%;
@@ -2065,7 +2077,7 @@ button.chat-pr__diff {
   background: var(--bg-hover);
 }
 
-.chat-ci__automation-options:disabled .chat-ci__automation-option {
+.chat-ci__automation-options:disabled:not([aria-busy]) > div > label {
   opacity: 0.6;
 }
 
@@ -2791,12 +2803,16 @@ openclaw-chat-ci-details {
     --chat-composer-primary-icon-size: var(--chat-mobile-row-icon-size);
   }
 
-  .agent-chat__input--chat .chat-desktop-primary-action:not(:empty) {
+  .agent-chat__input--chat .chat-mobile-primary-action {
     display: inline-flex;
     margin-inline-start: var(--chat-mobile-row-action-gap);
   }
 
-  .agent-chat__input--chat .chat-desktop-primary-action .chat-send-btn {
+  .agent-chat__input--chat .chat-desktop-primary-action:not(.chat-mobile-primary-action) {
+    display: none;
+  }
+
+  .agent-chat__input--chat .chat-mobile-primary-action .chat-send-btn {
     border: 0;
     background-clip: border-box;
     padding: var(--chat-mobile-row-action-padding);
@@ -2826,19 +2842,6 @@ openclaw-chat-ci-details {
   }
 }
 
-/* Keep the menu beside Stop instead of overlaying the Stop target. */
-.agent-chat__input--chat .chat-talk-control--abort {
-  --chat-microphone-picker-width: var(--chat-composer-send-size);
-
-  flex-direction: row;
-  gap: var(--chat-composer-group-gap);
-
-  .chat-talk-input-picker {
-    position: static;
-  }
-}
-
-.agent-chat__input--chat .chat-talk-control--abort .chat-talk-input-picker,
 .agent-chat__input--chat .chat-talk-control .chat-talk-input-picker:focus-within {
   display: inline-flex;
 }

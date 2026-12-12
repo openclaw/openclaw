@@ -82,9 +82,9 @@ const runtimeIdentityToken = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock("../agent-runtime-identity-token.js", () => ({
+vi.mock("../agent-runtime-identity-token.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agent-runtime-identity-token.js")>()),
   measureAgentRuntimeIdentityTokenBytes: runtimeIdentityToken.measure,
-  mintAgentRuntimeIdentityToken: runtimeIdentityToken.mint,
 }));
 
 const PROVIDER_REPLAY = {
@@ -171,6 +171,7 @@ function fit(messages: Messages, parsed = false) {
       return parsed ? parseWorkerLaunchPlan(plan) : plan;
     },
     measure: measureLaunch,
+    mintToken: runtimeIdentityToken.mint,
     messages,
     runtimeIdentity: {
       agentId: "main",
@@ -179,6 +180,27 @@ function fit(messages: Messages, parsed = false) {
     },
   });
 }
+
+it("prepares and sizes a fitting launch only once, including an empty first-turn history", async () => {
+  const build = vi.fn((token: string, messages: Messages) =>
+    parseWorkerLaunchPlan(buildDescriptor(messages, token)),
+  );
+  const measure = vi.fn(measureLaunch);
+  const result = await fitLaunchDescriptorWithRuntimeIdentity({
+    build,
+    measure,
+    messages: [],
+    mintToken: runtimeIdentityToken.mint,
+    runtimeIdentity: {
+      agentId: "main",
+      sessionKey: "worker:session",
+      operationalRunInstance: runInstance,
+    },
+  });
+  expect(result.kind).toBe("launch");
+  expect(build).toHaveBeenCalledOnce();
+  expect(measure).toHaveBeenCalledOnce();
+});
 
 function completeWindow(messages: AgentMessage[], promptMessages = 1) {
   const projected = windowInitialMessages(messages, promptMessages);

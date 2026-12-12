@@ -60,7 +60,7 @@ export function normalizeReplyPayloadDirectives(params: {
     (parseMode === "always" ||
       (parseMode === "auto" &&
         (sourceText.includes("[[") ||
-          /media:|file:/i.test(sourceText) ||
+          /media:|file:|sandbox:\//i.test(sourceText) ||
           (params.extractMarkdownImages === true && /!\[[^\]]*]\(/.test(sourceText)))));
 
   const parsed = shouldParse

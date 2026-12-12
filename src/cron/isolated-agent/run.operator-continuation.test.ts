@@ -826,6 +826,22 @@ it.each([
       expect(admittedOperator).toBe(false);
       expect((await fixture.read())[0]?.operatorSource).toBeUndefined();
     }
+    if (
+      scenario === "legacy attribution" ||
+      scenario === "foreign target" ||
+      managerRename ||
+      captureRace
+    ) {
+      expect(state.lastRunStatus).toBe("error");
+      expect(state.lastError).toContain("original Gateway access wasn’t saved");
+      expect(modelAdmissions).toBe(0);
+      expect(entered).toBe(0);
+      expect(reads).toBe(0);
+      expect(writes).toEqual([]);
+      expect(results).toEqual([]);
+      expect((await fixture.read()).some((stored) => stored.id === job.id)).toBe(true);
+      return;
+    }
     if (queuedEdit || recurring) {
       expect(state.autoDisabled).toBeUndefined();
     }
@@ -954,9 +970,16 @@ it.each([
       scenario !== "role revoked during merge"
     ) {
       expect(writes).toEqual([]);
-      expect(reads).toBe(0);
-      // Local publication lookup may precede the guard; denied actions disclose no result.
-      expect(results).toEqual([]);
+      if (scenario === "cron-scoped operator") {
+        expect(results).toMatchObject([
+          {
+            details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
+          },
+        ]);
+      } else {
+        expect(reads).toBe(0);
+        expect(results).toEqual([]);
+      }
     }
     if (recurring) {
       const valid = expectDefined((await fixture.read())[0], "stored continuation");

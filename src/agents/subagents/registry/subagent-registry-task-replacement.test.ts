@@ -126,9 +126,10 @@ it("keeps the parent's observed CLI tools for a resumed child but not a new task
     completionTarget: "parent",
   });
   const sessionKey = "agent:main:main";
-  const provider = "qwen-cli";
-  const ctx = buildPreparedContext({ sessionKey, provider });
-  ctx.cliMcpSchemaHash = "original-schema";
+  const backend = "qwen-cli";
+  const provider = "qwen";
+  const ctx = buildPreparedContext({ sessionKey, provider: backend });
+  ctx.cliMcpCatalog = { schemaHash: "original-schema", toolsAllow: ["read"] };
   ctx.systemPromptReport = buildSystemPromptReport({
     sessionKey,
     sessionId: ctx.params.sessionId,
@@ -163,10 +164,11 @@ it("keeps the parent's observed CLI tools for a resumed child but not a new task
       {
         sessionId: ctx.params.sessionId,
         updatedAt: 1,
+        modelProvider: provider,
         systemPromptReport: ctx.systemPromptReport,
-        cliSessionIds: { [provider]: "native" },
+        cliSessionIds: { [backend]: "native" },
       },
-      provider,
+      backend,
     )?.cliToolAvailability;
   const tools = { native: [], openClaw: ["read"] };
   expect(replay()).toEqual(tools);

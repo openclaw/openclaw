@@ -172,7 +172,6 @@ export type CreateSlackMonitorContextParams = ReturnType<typeof resolveSlackMoni
   installationIdentity?: SlackInstallationIdentity;
 
   slashCommand: Required<SlackSlashCommandConfig>;
-  mediaMaxBytes: number;
 };
 
 function createSlackMonitorContextFields(
@@ -439,15 +438,25 @@ function createSlackMonitorContextFields(
   const resolveUserName = async (
     userId: string,
     eventScope?: SlackEventScope,
+    mode?: "cache-only",
   ): Promise<SlackUserInfo> => {
     try {
-      const profile = await resolveSlackUserProfile({
+      const scope = {
         accountId: params.accountId,
         teamId: eventScope?.teamId,
-        userId,
-        client: eventScope?.client ?? params.app.client,
         token: params.botToken,
-      });
+      };
+      const profile =
+        mode === "cache-only"
+          ? readCachedSlackUserProfile(scope, userId)
+          : await resolveSlackUserProfile({
+              ...scope,
+              userId,
+              client: eventScope?.client ?? params.app.client,
+            });
+      if (!profile) {
+        return {};
+      }
       const name = profile.displayName || profile.realName || profile.handle;
       return { name, imageUrl: profile.imageUrl };
     } catch (error) {

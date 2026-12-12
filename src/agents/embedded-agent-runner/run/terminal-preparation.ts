@@ -160,6 +160,9 @@ export function prepareEmbeddedRunTerminal(input: {
         }
       : {}),
     agentHarnessId: attempt.agentHarnessId,
+    cyberAccessProgram: attempt.cyberAccessProgram,
+    cyberAccessProgramRepair: attempt.cyberAccessProgramRepair,
+    cyberAccessProgramFallback: attempt.cyberAccessProgramFallback,
     providerRefusal: providerRefusal
       ? {
           ...providerRefusal,
@@ -173,6 +176,7 @@ export function prepareEmbeddedRunTerminal(input: {
     credentialSource: attempt.modelAttempt?.credentialSource,
     usage: usageMeta.usage,
     lastCallUsage: usageMeta.lastCallUsage,
+    promptCacheExpiresAt: attempt.promptCache?.expiresAt,
     promptTokens: usageMeta.promptTokens,
     ...(input.contextRecoveryState.lastContextBudgetStatus
       ? { contextBudgetStatus: input.contextRecoveryState.lastContextBudgetStatus }
@@ -249,6 +253,7 @@ export function prepareEmbeddedRunTerminal(input: {
   const payloads = buildEmbeddedRunPayloads({
     rateLimitRetriesExhausted: input.rateLimitRetriesExhausted,
     ...attempt,
+    cleanYield,
     agentTerminal: isEmbeddedRunTerminalInterrupted(input.terminalState.outcome)
       ? undefined
       : attempt.agentTerminal,

@@ -14,7 +14,6 @@ export function prepareSessionInputFromReplica(
   scope: ResolvedTranscriptScope,
 ): ReturnType<typeof prepareSessionTurn> | undefined {
   if (
-    plan.options.sessionTurnMutation ||
     hot.transcript.modelContext.kind !== "resident" ||
     hot.target.sessionKey !== plan.sessionKey
   ) {
@@ -87,6 +86,5 @@ export function prepareSessionInputFromReplica(
     messages,
     coldArchive: undefined,
     version: hot.transcript.version,
-    goalId: undefined,
   };
 }

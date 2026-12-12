@@ -224,7 +224,12 @@ describe("inbound dispatch", () => {
       return { status: "handled" };
     });
     try {
-      await dispatch();
+      const onYielded = vi.fn();
+      const source = Object.assign(delivered, { onYielded, ownsCompletion: () => true });
+      const replyOptions = observerOnly
+        ? { onModelSelected: delivered }
+        : { onQueuedFollowupReplyBatch: source };
+      await dispatch(replyOptions);
       const queued = dispatchRoutedChannelTurn.mock.calls.at(-1)?.[0];
       if (!queued) {
         throw new Error("Dispatch did not retain the queued source");
@@ -240,9 +245,16 @@ describe("inbound dispatch", () => {
       const callback = observerOnly
         ? () => queued.replyOptions?.onModelSelected?.(model)
         : () => queued.replyOptions?.onQueuedFollowupReplyBatch?.(batch);
+      if (!observerOnly) {
+        const boundCallback = queued.replyOptions?.onQueuedFollowupReplyBatch;
+        expect(boundCallback?.ownsCompletion?.("owned-channel")).toBe(true);
+        boundCallback?.onYielded?.(batch.runId);
+        expect(onYielded).toHaveBeenCalledExactlyOnceWith(batch.runId);
+      }
       await callback();
       expect(owner.hasRetainedConsumers).toBe(true);
       expect(delivered).toHaveBeenCalledExactlyOnceWith(observerOnly ? model : batch);
+      expect(delivered.mock.contexts).toEqual([replyOptions]);
       await settle?.();
       expect(owner.hasRetainedConsumers).toBe(false);
       expect(callback).toThrow("consumer is closed");

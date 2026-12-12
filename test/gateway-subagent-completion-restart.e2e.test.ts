@@ -565,7 +565,13 @@ it
           expect(
             await client.request("agent.wait", { runId: childRunId, timeoutMs: 15_000 }),
           ).toMatchObject({ status: "ok", yielded: true });
-          await vi.waitFor(() => expect(leafStarted).toBe(true), { timeout: 15_000 });
+          await vi.waitFor(
+            () => {
+              expect(leafStarted).toBe(true);
+              expect(readRun(childRunId!)).toMatchObject({ pauseReason: "sessions_yield" });
+            },
+            { timeout: 15_000 },
+          );
         }
         if (!busyRequester) {
           expect(
@@ -678,9 +684,6 @@ it
           expect(current?.mainRestartRecovery).toBeUndefined();
           expect(current?.lifecycleRunId).toBeUndefined();
         }
-        if (kind === "nested") {
-          expect(readRun(childRunId)).toMatchObject({ pauseReason: "sessions_yield" });
-        }
         if (refusesInterruptedAnnounce) {
           const requesterRunId = readRestartSession(
             instance.state.agentDir("main"),
@@ -718,7 +721,11 @@ it
           if (stoppedSource?.kind === "unavailable") {
             // The child owns its completion, not the yielded root's generic restart.
             // A completion that has not acquired the root lifecycle cannot donate its source.
-            expect(stoppedRequester?.lifecycleRunId).toBe(root.runId);
+            if (kind === "nested" && stoppedRequester?.lifecycleRunId === undefined) {
+              expect(stoppedRequester).toMatchObject({ lastRunId: root.runId, status: "done" });
+            } else {
+              expect(stoppedRequester?.lifecycleRunId).toBe(root.runId);
+            }
             expect(stoppedSource).toEqual({
               kind: "unavailable",
               reason: "no-source",

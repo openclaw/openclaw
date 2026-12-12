@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { git } from "../../agents/worktrees/git-fixture.test-support.js";
 import type * as ServiceModule from "../../daemon/service.js";
 import type * as LockProcessModule from "../../infra/gateway-lock-process.js";
 import type * as LockModule from "../../infra/gateway-lock.js";
@@ -8,8 +9,12 @@ import type * as RetainedRuntimeModule from "../../infra/update-retained-runtime
 import type * as RecoveryAdmissionModule from "../../infra/update-run-recovery-admission.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.js";
 import type * as ReleaseCliModule from "../../update/cli.js";
-import { checkUpdateInstallationSlot } from "../../update/installation-identity.js";
+import {
+  checkUpdateInstallationSlot,
+  readGitPinInstallation,
+} from "../../update/installation-identity.js";
 import { readTrial, resolvePrefix } from "../../update/store.js";
+import * as gatewayProbe from "../daemon-cli/restart-health-probe.js";
 import type * as SharedModule from "./shared.js";
 import type * as AdmissionModule from "./update-command-admission-report.js";
 import type * as AdmittedModule from "./update-command-admitted.js";
@@ -24,6 +29,7 @@ import { updateCommand } from "./update-command.js";
 const facts = vi.hoisted(() => ({
   root: "",
   serviceRoot: "",
+  serviceStateDir: "",
   liveRoot: "",
   opaque: false,
   pid: 123,
@@ -58,6 +64,9 @@ vi.mock("../../daemon/service.js", async (original) => ({
               path.join(facts.serviceRoot || facts.root, "dist/index.js"),
               kind === "node" ? "node" : "gateway",
             ],
+            ...(facts.serviceStateDir
+              ? { environment: { OPENCLAW_STATE_DIR: facts.serviceStateDir } }
+              : {}),
           }
         : null;
     },
@@ -144,7 +153,7 @@ async function packageAt(root: string) {
 beforeEach(async () => {
   home = await createTempHomeEnv("update-release-owner-");
   facts.root = path.join(home.home, "package");
-  facts.serviceRoot = facts.liveRoot = "";
+  facts.serviceRoot = facts.serviceStateDir = facts.liveRoot = "";
   facts.opaque = false;
   facts.pid = 123;
   facts.gateway = true;
@@ -169,10 +178,7 @@ async function converted(relativeSlot = "openclaw") {
   await fs.symlink(selected, slot, "junction");
 }
 
-it.each([
-  [{ tag: "main" }, "package", "openclaw"],
-  [{ channel: "stable" }, "git", "lib/node_modules/openclaw"],
-] as const)(
+it.each([[{ tag: "main" }, "package", "openclaw"]] as const)(
   "refuses a converted installation's mutating route %j (%s, %s)",
   async (opts, kind, slot) => {
     facts.kind = kind;
@@ -181,6 +187,23 @@ it.each([
     await expect(updateCommand({ ...options(), ...opts })).rejects.toThrow("resident launcher");
     expect(legacy).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["stable", "beta"] as const)(
+  "switches Git to the %s package release without the in-place installer",
+  async (channel) => {
+    facts.kind = "git";
+    for (const resident of [false, true]) {
+      if (resident) {
+        await converted("lib/node_modules/openclaw");
+      }
+      await updateCommand({ ...options(), channel, tag: "./openclaw.tgz", restart: false });
+      expect(release).toHaveBeenLastCalledWith(
+        expect.objectContaining({ channel, tag: expect.any(String), restart: false }),
+      );
+      expect(legacy).not.toHaveBeenCalled();
+    }
   },
 );
 
@@ -212,28 +235,6 @@ it("uses the first-switch preparer for requested or saved dev, but not for a one
   } finally {
     vi.unstubAllEnvs();
   }
-});
-
-it("keeps native flags and the admitted SHA when an unowned historical target needs its installer", async () => {
-  const sha = "b".repeat(40);
-  release.mockResolvedValueOnce({ sha, timeoutMs: 2300 });
-  await updateCommand({ ...options(), channel: "dev", fullIntegrityCheck: true, restart: false });
-  expect(legacy).toHaveBeenCalledOnce();
-  expect(legacy.mock.calls[0]).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ fullIntegrityCheck: true, restart: false }),
-      expect.objectContaining({ devTarget: { mode: "detached", ref: sha }, timeoutMs: 2300 }),
-    ]),
-  );
-});
-
-it("does not let the in-place installer overwrite a resident-owned package after historical admission", async () => {
-  await converted();
-  release.mockResolvedValueOnce({ sha: "b".repeat(40), timeoutMs: 2000 });
-  await expect(updateCommand({ ...options(), channel: "dev" })).rejects.toThrow(
-    "resident launcher",
-  );
-  expect(legacy).not.toHaveBeenCalled();
 });
 
 it.each(["package", "git"] as const)(
@@ -273,6 +274,37 @@ it("does not redirect an implicit Git update because a package channel was saved
   expect(legacy).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["v2026.12.7", "v2026.12.7"],
+  ["latest", undefined],
+  ["openclaw@latest", undefined],
+  ["_next", undefined],
+  ["2026.12.7.tgz", undefined],
+])("passes only exact release pins to the Git updater (%s)", async (tag, expected) => {
+  facts.kind = "git";
+  await updateCommand({ ...options(), tag });
+  expect(release).toHaveBeenCalledWith(expect.objectContaining({ gitTag: expected }));
+});
+
+it.each([
+  "v2026.13.7",
+  "v2026x12.7",
+  "v2026.12.7#",
+  "v206.12.7",
+  "vv2026.12.7",
+  "^2026.12.7",
+  "~2026.12.7",
+  "refs/tags/v2026.12.7",
+  "abcdef0123456789abcdef0123456789abcdef01",
+  "b63f2a870855",
+  "HEAD~1",
+  "main..stable",
+])("rejects malformed Git release %s before updating the channel", async (tag) => {
+  facts.kind = "git";
+  await expect(updateCommand({ ...options(), tag })).rejects.toThrow(tag);
+  expect(release).not.toHaveBeenCalled();
+});
+
 it.each(["service", "foreground"])(
   "refuses a second root before first conversion (%s)",
   async (owner) => {
@@ -290,6 +322,91 @@ it.each(["service", "foreground"])(
     await expect(fs.stat(resolvePrefix())).rejects.toMatchObject({ code: "ENOENT" });
   },
 );
+
+it("reads the live Git worktree's version only for pins and preserves an unreadable result", async () => {
+  await git(facts.root, "init", "--quiet");
+  facts.gateway = false;
+  facts.liveRoot = facts.root;
+  await fs.writeFile(
+    path.join(facts.root, "dist/build-info.json"),
+    JSON.stringify({ version: "2026.12.10" }),
+  );
+  const probe = vi
+    .spyOn(gatewayProbe, "confirmGatewayReachable")
+    .mockRejectedValue(new Error("Gateway unavailable"));
+  await checkUpdateInstallationSlot(facts.root);
+  expect(probe).not.toHaveBeenCalled();
+  await expect(readGitPinInstallation(facts.root)).resolves.toMatchObject({ version: null });
+});
+
+it.each(["missing", "existing"])(
+  "ignores a service unit that serves another state directory (%s)",
+  async (state) => {
+    const other = path.join(home.home, "owner");
+    await packageAt(other);
+    facts.serviceRoot = other;
+    facts.serviceStateDir = path.join(home.home, "owner-state");
+    facts.liveRoot = facts.root;
+    const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(home.home, "custom-state") };
+    if (state === "existing") {
+      await fs.mkdir(facts.serviceStateDir);
+      await fs.mkdir(env.OPENCLAW_STATE_DIR);
+    }
+    await expect(checkUpdateInstallationSlot(facts.root, env)).resolves.toBeUndefined();
+  },
+);
+
+it.each(["shared", "other device", "unknown inode"] as const)(
+  "checks the stopped service's directory identity before first conversion (%s)",
+  async (identity) => {
+    const homeReal = await fs.realpath(home.home);
+    const other = path.join(homeReal, "owner");
+    await packageAt(other);
+    const stateDir = path.join(homeReal, "caller-state");
+    facts.serviceRoot = other;
+    facts.serviceStateDir = path.join(homeReal, "service-state");
+    await fs.mkdir(stateDir);
+    await fs.mkdir(facts.serviceStateDir);
+
+    // Keep distinct real paths; only their directory metadata models a shared mount.
+    const stat = fs.stat;
+    vi.spyOn(fs, "stat").mockImplementation(async (pathname, statOptions) => {
+      const result = await stat(pathname, statOptions);
+      if (
+        result !== undefined &&
+        statOptions?.bigint &&
+        (pathname === stateDir || pathname === facts.serviceStateDir)
+      ) {
+        Object.assign(result, {
+          dev: identity === "other device" && pathname === stateDir ? 18n : 17n,
+          ino: identity === "unknown inode" ? 0n : 23n,
+        });
+      }
+      return result;
+    });
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const check = checkUpdateInstallationSlot(facts.root, env);
+    if (identity === "shared") {
+      await expect(check).rejects.toThrow(
+        `installation at ${other}, not the invoking installation`,
+      );
+    } else {
+      await expect(check).resolves.toBeUndefined();
+    }
+  },
+);
+
+it("still refuses a foreign root when the unit serves the same state directory", async () => {
+  const other = path.join(home.home, "owner");
+  await packageAt(other);
+  const stateDir = path.join(home.home, "custom-state");
+  facts.serviceRoot = other;
+  facts.serviceStateDir = stateDir;
+  const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+  await expect(checkUpdateInstallationSlot(facts.root, env)).rejects.toThrow(
+    "not the invoking installation",
+  );
+});
 
 it("does not turn unreadable service inspection into a new installation refusal", async () => {
   facts.unreadable = true;

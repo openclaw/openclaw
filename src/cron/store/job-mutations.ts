@@ -59,7 +59,7 @@ function applyCronStreamOperatorSource(params: {
 
 type CronJobMutationContext = Pick<
   CronSchedulerConfig,
-  "defaultAgentId" | "cronConfig" | "configuredChannels"
+  "defaultAgentId" | "cronConfig" | "configuredChannels" | "userTimezone"
 > & { nowMs: number };
 
 function commandDeclarationDefinition(job: CronStoredJob): unknown {
@@ -83,10 +83,11 @@ export function planCronJobMutation(
   previous: CronStoreFile,
   mutation: CronJobMutation,
   snapshot: CronJobMutationContext,
+  prepareDelivery?: (previousJob: CronStoredJob, nextJob: CronStoredJob) => void,
 ): CronJobMutationPlan {
   const next: CronStoreFile = { version: 1, jobs: [...previous.jobs] };
   const plan: CronJobMutationPlan = { previous, next, notifications: [], logs: [] };
-  const { nowMs: now, defaultAgentId, cronConfig, configuredChannels } = snapshot;
+  const { nowMs: now, defaultAgentId, cronConfig, configuredChannels, userTimezone } = snapshot;
   if (mutation.kind === "remove") {
     const ids = new Set(mutation.ids);
     next.jobs = next.jobs.filter((job) => !ids.has(job.id));
@@ -208,6 +209,7 @@ export function planCronJobMutation(
           scheduleChanged: !isDeepStrictEqual(previousJob.schedule, nextJob.schedule),
           explicitTriggerState: mutation.input.state,
           isJobActive: () => previousJob?.state.runningAtMs !== undefined,
+          userTimezone,
         });
       } else {
         if (next.jobs.some((job) => job.id === mutation.input.id)) {
@@ -219,6 +221,7 @@ export function planCronJobMutation(
           {
             ...validation,
             createdAtMs: mutation.createdAtMs,
+            userTimezone,
             createdActor: options.createdActor,
             scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
           },
@@ -315,6 +318,9 @@ export function planCronJobMutation(
         patch = otherEdits;
       }
       applyJobPatch(nextJob, patch, { ...validation, scheduleValidationNowMs: now });
+      if (options.sourceConversation) {
+        nextJob.sourceConversation = options.sourceConversation;
+      }
       if (
         nextJob.ownerProfileId !== previousJob.ownerProfileId &&
         !canRetainCronRecipientSource(previousJob, nextJob.ownerProfileId, nextJob)
@@ -326,6 +332,7 @@ export function planCronJobMutation(
         nextJob.sourceConversation = { ...options.bindSourceConversation };
       }
       applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
+      prepareDelivery?.(previousJob, nextJob);
       // Fresh source consent names the requested definition. Cadence anchors are produced below
       // by this owner; the source seal records the final committed definition afterward.
       if (options.operatorSource) {
@@ -352,6 +359,7 @@ export function planCronJobMutation(
         explicitTriggerState: mutation.patch.state,
         streamRestartExhaustedRequested: mutation.patch.state?.streamRestartExhausted === true,
         isJobActive: () => previousJob?.state.runningAtMs !== undefined,
+        userTimezone,
       });
       if (options.watchedCommandExited) {
         nextJob.state.oneShotEnded = true;

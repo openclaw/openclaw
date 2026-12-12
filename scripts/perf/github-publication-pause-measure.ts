@@ -595,7 +595,7 @@ if (values["freeze-source"] || values["refresh-harness"]) {
     testSha256: createHash("sha256").update(fixtureTest).digest("hex"),
     ownerSha256: createHash("sha256")
       .update(
-        fs.readFileSync(path.join(destination, "src/gateway/github-publication-base-refresh.ts")),
+        fs.readFileSync(path.join(destination, "src/gateway/github-pr-workspace-preparation.ts")),
       )
       .digest("hex"),
     overlays: Object.fromEntries(

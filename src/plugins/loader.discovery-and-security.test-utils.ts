@@ -1036,31 +1036,70 @@ describe("loadOpenClawPlugins", () => {
     ).toHaveLength(0);
   });
 
-  it("includes actionable plugins.allow remediation hints in the open allowlist warning", () => {
+  it("suggests explicit plugin enablement without restricting enabled bundled plugins", () => {
     useNoBundledPlugins();
     clearPluginLoaderCache();
+    writeBundledPlugin({ id: "bundled-helper" });
+    withStateDir((stateDir) => {
+      writePlugin({
+        id: "warn-open-allow-remediation",
+        dir: path.join(stateDir, "extensions", "warn-open-allow-remediation"),
+        filename: "index.cjs",
+        body: simplePluginBody("warn-open-allow-remediation"),
+      });
+      const warnings: string[] = [];
+      const config = {
+        plugins: { entries: { "bundled-helper": { enabled: true } } },
+      };
+      const registry = loadOpenClawPlugins({
+        cache: false,
+        logger: createWarningLogger(warnings),
+        config,
+      });
+      expectPluginOriginAndStatus({
+        registry,
+        pluginId: "bundled-helper",
+        origin: "bundled",
+        status: "loaded",
+        label: "before remediation",
+      });
 
-    const { workspaceDir } = writeWorkspacePlugin({
-      id: "warn-open-allow-remediation",
-    });
-    const warnings: string[] = [];
-    loadOpenClawPlugins({
-      cache: false,
-      workspaceDir,
-      logger: createWarningLogger(warnings),
-      config: {
-        plugins: {
-          enabled: true,
+      const openAllowWarning = warnings.find((msg) => msg.includes("plugins.allow is empty"));
+      expect(openAllowWarning).toContain("also restricts bundled plugins");
+      expect(openAllowWarning).toContain('"warn-open-allow-remediation": { "enabled": true }');
+      expect(openAllowWarning).not.toContain('"plugins": { "allow": [');
+      expect(openAllowWarning).toContain("openclaw plugins list --enabled --verbose");
+      expect(openAllowWarning).toContain("openclaw plugins inspect warn-open-allow-remediation");
+
+      warnings.length = 0;
+      const explicitlyEnabledRegistry = loadOpenClawPlugins({
+        cache: false,
+        logger: createWarningLogger(warnings),
+        config: {
+          plugins: {
+            entries: {
+              ...config.plugins.entries,
+              "warn-open-allow-remediation": { enabled: true },
+            },
+          },
         },
-      },
+      });
+      expectPluginOriginAndStatus({
+        registry: explicitlyEnabledRegistry,
+        pluginId: "bundled-helper",
+        origin: "bundled",
+        status: "loaded",
+        label: "bundled plugin after remediation",
+      });
+      expectPluginOriginAndStatus({
+        registry: explicitlyEnabledRegistry,
+        pluginId: "warn-open-allow-remediation",
+        origin: "global",
+        status: "loaded",
+        label: "third-party plugin after remediation",
+      });
+      expect(warnings.join("\n")).not.toContain("plugins.allow is empty");
     });
-
-    const openAllowWarning = warnings.find((msg) => msg.includes("plugins.allow is empty"));
-    expect(openAllowWarning).toBeDefined();
-    expect(openAllowWarning).toContain('"warn-open-allow-remediation"');
-    expect(openAllowWarning).toContain('"plugins": { "allow": [');
-    expect(openAllowWarning).toContain("openclaw plugins list --enabled --verbose");
-    expect(openAllowWarning).toContain("openclaw plugins inspect warn-open-allow-remediation");
   });
 
   it("distinguishes load permission from capability trust in the untracked-provenance warning", () => {
@@ -1144,7 +1183,8 @@ describe("loadOpenClawPlugins", () => {
     const message = warnings[0] ?? "";
     expect(message).toContain("plugins.allow is empty");
     expect(message).toContain("(+2 more)");
-    expect(message).not.toContain('"plugins": { "allow": [');
+    expect(message).not.toContain('"plugins":');
+    expect(message).toContain("also restricts bundled plugins");
     expect(message).toContain("openclaw plugins list --enabled --verbose");
     expect(message).toContain("openclaw plugins inspect <id>");
   });

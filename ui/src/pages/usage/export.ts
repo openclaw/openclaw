@@ -1,7 +1,6 @@
 /// <reference lib="es2024.object" />
 
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { SessionLatencyStats } from "../../../../src/infra/session-cost-usage.types.js";
 import {
   usageDailyModelIdentity,
   usageModelIdentity,
@@ -64,7 +63,7 @@ function groupByIdentity<T>(rows: readonly T[] | undefined, identity: (row: T) =
 }
 
 // The overview takes the largest quarter p95. Detail ranks the combined samples.
-function comparableLatency<T extends SessionLatencyStats>(latency: T | undefined) {
+function comparableLatency<T extends { p95Ms?: number }>(latency: T | undefined) {
   if (!latency) {
     return undefined;
   }

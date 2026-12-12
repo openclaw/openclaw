@@ -423,7 +423,7 @@ export async function executeJobCore(
       occurrence,
       abortSignal,
       options,
-    );
+    ).catch(cronOperatorSourceRefusal);
     return triggerEval ? { ...result, triggerEval } : result;
   } finally {
     occurrence?.release();
@@ -485,6 +485,7 @@ async function executeMainSessionCronJob(
     prepare: options?.assertRunCurrent,
     assertCurrent,
     deliveryContext,
+    onReplyCommitted: options?.onReplyCommitted,
   });
 }
 

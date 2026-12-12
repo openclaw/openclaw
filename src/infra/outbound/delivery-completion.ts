@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { resolveMessageReceiptPrimaryId } from "../../channels/message/receipt.js";
+import {
+  resolveMessageReceiptPrimaryId,
+  resolveReceiptSourceId,
+} from "../../channels/message/receipt.js";
 import {
   ConversationDeliveryMissingError,
   markConversationDeliveryQueued,
@@ -54,6 +57,8 @@ import {
 import {
   captureDeliveryPlacementEvidence,
   deliveryPlacementMatchesContext,
+  resolveDeliveryPlacementEvidence,
+  isConcreteDeliveryMessageId,
   type DeliveryPlacementEvidence,
 } from "./delivery-placement-evidence.js";
 import type { DurableDeliveryCompletion } from "./delivery-queue-types.js";
@@ -261,6 +266,68 @@ export async function settlePendingFinalDelivery(
     }
   });
   return { state: settled };
+}
+
+export function resolveConfirmedDeliveryEvidence(
+  batch: DeliveryEvidenceBatch,
+  destination: Parameters<typeof deliveryPlacementMatchesContext>[1],
+): { canonicalTo?: string } | undefined {
+  if (batch.payloadCount <= 0 || batch.payloadOutcomes.length !== batch.payloadCount) {
+    return undefined;
+  }
+  const indices = new Set<number>();
+  let sent = false;
+  let canonicalTo: string | undefined;
+  for (const outcome of batch.payloadOutcomes) {
+    if (
+      !Number.isInteger(outcome.index) ||
+      outcome.index < 0 ||
+      outcome.index >= batch.payloadCount ||
+      indices.has(outcome.index)
+    ) {
+      return undefined;
+    }
+    indices.add(outcome.index);
+    if (outcome.status === "suppressed") {
+      if (
+        outcome.reason === "adapter_returned_no_send" ||
+        outcome.reason === "adapter_returned_no_identity"
+      ) {
+        return undefined;
+      }
+      continue;
+    }
+    if (
+      outcome.status !== "sent" ||
+      outcome.incompleteReason ||
+      outcome.results.length === 0 ||
+      (!outcome.reportedPlacement &&
+        !outcome.results.every((result) =>
+          isConcreteDeliveryMessageId(resolveReceiptSourceId(result)),
+        ))
+    ) {
+      return undefined;
+    }
+    const placements = outcome.reportedPlacement
+      ? [outcome.reportedPlacement]
+      : outcome.results.map((result) =>
+          captureDeliveryPlacementEvidence(result, destination.channel),
+        );
+    for (const placement of placements) {
+      const proof = resolveDeliveryPlacementEvidence(placement, destination);
+      if (
+        !proof ||
+        (canonicalTo !== undefined &&
+          proof.canonicalTo !== undefined &&
+          canonicalTo !== proof.canonicalTo)
+      ) {
+        return undefined;
+      }
+      canonicalTo ??= proof.canonicalTo;
+    }
+    sent = true;
+  }
+  return sent ? (canonicalTo !== undefined ? { canonicalTo } : {}) : undefined;
 }
 
 /** Keep contradictions until every physical send has been checked against captured routing. */

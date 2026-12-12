@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { extractFrontmatterBlock } from "../../packages/markdown-core/src/frontmatter.js";
+import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import {
   DEFAULT_AGENTS_FILENAME,
@@ -58,22 +61,38 @@ const RETIRED_GENERATED_TEMPLATE_SHA256: Readonly<Record<string, readonly string
   [DEFAULT_USER_FILENAME]: ["258f2d17167a3d4574d7c540e89ff598a705504fc16b3b081ece1bcc508438a5"],
 };
 
-export async function isGeneratedTemplateContent(
-  fileName: string,
-  content: string,
-): Promise<boolean> {
-  let template: string | undefined;
+export function hashWorkspaceBootstrapEvidence(filePath: string): Promise<string> {
+  return runWithMainThreadTask("workspace:bootstrap:read-evidence", async () => {
+    await using file = await fs.open(filePath, "r");
+    const stat = await file.stat();
+    const size = stat.isFile() ? stat.size : 0;
+    const buffer = Buffer.allocUnsafeSlow(size ? Math.min(size, 256 * 1024) : 64 * 1024);
+    const hash = createHash("sha256");
+    // Attestations hash decoded UTF-8, including replacement characters for malformed input.
+    const decoder = new StringDecoder("utf8");
+    for (let remaining = size || Infinity; remaining > 0;) {
+      const { bytesRead } = await file.read(buffer, 0, Math.min(remaining, buffer.length), null);
+      if (bytesRead === 0) {
+        break;
+      }
+      hash.update(decoder.write(buffer.subarray(0, bytesRead)));
+      remaining -= bytesRead;
+    }
+    return hash.update(decoder.end()).digest("hex");
+  });
+}
+
+export async function isGeneratedTemplateHash(fileName: string, hash: string): Promise<boolean> {
   try {
-    template = await loadWorkspaceTemplate(fileName);
+    if (hash === sha256Hex(await loadWorkspaceTemplate(fileName))) {
+      return true;
+    }
   } catch (error) {
     if (!(error instanceof MissingWorkspaceTemplateError)) {
       throw error;
     }
   }
-  return (
-    content === template ||
-    RETIRED_GENERATED_TEMPLATE_SHA256[fileName]?.includes(sha256Hex(content)) === true
-  );
+  return RETIRED_GENERATED_TEMPLATE_SHA256[fileName]?.includes(hash) === true;
 }
 
 export async function fileDiffersFromTemplate(
@@ -83,11 +102,8 @@ export async function fileDiffersFromTemplate(
 ): Promise<boolean> {
   try {
     return await retryWorkspaceRead(async () => {
-      const content = await fs.readFile(path.join(dir, fileName), "utf-8");
-      return (
-        (!generatedHash || sha256Hex(content) !== generatedHash) &&
-        !(await isGeneratedTemplateContent(fileName, content))
-      );
+      const hash = await hashWorkspaceBootstrapEvidence(path.join(dir, fileName));
+      return hash !== generatedHash && !(await isGeneratedTemplateHash(fileName, hash));
     });
   } catch (err) {
     if (hasNodeErrorCode(err, "ENOENT")) {

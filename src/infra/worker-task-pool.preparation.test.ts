@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as nativeSections from "../../packages/worker-runtime/src/worker-task-native-sections.js";
 import { resolveSessionHistoryUnavailableMessage } from "../gateway/session-history-error.js";
+import { emitDiagnosticMemorySample } from "../logging/diagnostic-memory.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   onTrustedInternalDiagnosticEvent,
@@ -70,6 +71,42 @@ function createPool(options: Partial<WorkerTaskPoolOptions<string>> = {}) {
   pools.push(pool);
   return pool;
 }
+
+it("samples admitted inputs across live pools without exposing their individual URLs", async () => {
+  const gate = createDeferredCore<string>();
+  let snapshot: Extract<DiagnosticEventPayload, { type: "diagnostic.memory.sample" }>["memory"];
+  const unsubscribe = onTrustedInternalDiagnosticEvent(
+    (event) => {
+      if (event.type === "diagnostic.memory.sample") {
+        snapshot = event.memory;
+      }
+    },
+    { include: ["diagnostic.memory.sample"] },
+  );
+  const sample = async () => {
+    emitDiagnosticMemorySample();
+    await waitForDiagnosticEventsDrained();
+    return snapshot.workerPoolAdmission;
+  };
+  const first = createPool();
+  const second = createPool({ workerUrl: new URL("file:///fixture/private-worker.js") });
+  const tasks = [
+    first.run(() => gate.promise, { inputBytes: 8 }),
+    second.run(() => gate.promise, { inputBytes: 12 }),
+  ];
+  try {
+    expect(await sample()).toContainEqual({ kind: "extension", tasks: 2, inputBytes: 20 });
+    gate.resolve("done");
+    await Promise.all(tasks);
+    expect(await sample()).toContainEqual({ kind: "extension", tasks: 0, inputBytes: 0 });
+    await Promise.all([first.close(), second.close()]);
+    expect(await sample()).not.toContainEqual(expect.objectContaining({ kind: "extension" }));
+  } finally {
+    unsubscribe();
+    gate.resolve("done");
+    await Promise.allSettled(tasks);
+  }
+});
 
 it.each([
   {

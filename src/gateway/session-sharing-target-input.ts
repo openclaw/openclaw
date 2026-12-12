@@ -245,6 +245,7 @@ export function resolveTalkSessionTargetInput(
     method !== "talk.client.create" &&
     method !== "talk.client.toolCall" &&
     method !== "talk.session.create" &&
+    method !== "talk.dictation.recovery" &&
     method !== "talk.client.transcript" &&
     method !== "talk.client.close" &&
     method !== "talk.client.steer" &&
@@ -329,9 +330,11 @@ export function resolveSessionMutationTargets(params: {
       continue;
     }
     // sessions.create applies its selected agent to the parent only for the
-    // unqualified global sentinels; other parents resolve their own store.
+    // unqualified global sentinels; other parents resolve their own store. A voice
+    // call's requester is the same kind of parent and may belong to another agent.
     const parentUsesRequestedAgent =
-      field !== "parentSessionKey" || ["global", "unknown"].includes(sessionKey.toLowerCase());
+      (field !== "parentSessionKey" && field !== "requesterSessionKey") ||
+      ["global", "unknown"].includes(sessionKey.toLowerCase());
     directTargets.push({
       sessionKey,
       ...(requestedAgentId && parentUsesRequestedAgent ? { agentId: requestedAgentId } : {}),

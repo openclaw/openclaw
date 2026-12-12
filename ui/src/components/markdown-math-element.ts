@@ -14,6 +14,89 @@ export function getRenderedMarkdownMathSource(node: Node | null) {
   return node ? renderedSources.get(node) : undefined;
 }
 
+function selectedMathElements(range: Range) {
+  const ancestor = range.commonAncestorContainer;
+  const root = ancestor instanceof Element ? ancestor : ancestor.parentElement;
+  const enclosing = root?.closest("openclaw-markdown-math");
+  const leaves = enclosing
+    ? [enclosing]
+    : (root ?? document).getElementsByTagName("openclaw-markdown-math");
+  return Array.from(leaves).filter((leaf) => range.intersectsNode(leaf));
+}
+
+export function selectedMathHtml(range: Range, text: string) {
+  const html = document.createElement("div");
+  html.append(range.cloneContents());
+  const copies = Array.from(html.getElementsByTagName("openclaw-markdown-math"));
+  if (copies.length === 0) {
+    html.textContent = text;
+  } else {
+    const originals = selectedMathElements(range);
+    copies.forEach((copy, index) => {
+      const source = getRenderedMarkdownMathSource(originals[index] ?? null);
+      if (source) {
+        copy.textContent = source.literal;
+      }
+    });
+  }
+  const ancestor = range.commonAncestorContainer;
+  const root = ancestor instanceof Element ? ancestor : ancestor.parentElement;
+  const link = root?.closest("a");
+  if (link) {
+    const copy = link.cloneNode(false);
+    while (html.firstChild) {
+      copy.appendChild(html.firstChild);
+    }
+    html.append(copy);
+  }
+  for (const anchor of html.getElementsByTagName("a")) {
+    anchor.setAttribute("href", anchor.href);
+  }
+  return html.innerHTML;
+}
+
+/** Read prose and original equation literals in alternating parts. */
+export function selectedMathParts(range: Range, readText = (part: Range) => part.toString()) {
+  const parts: string[] = [];
+  const part = range.cloneRange();
+  let previousDisplay = false;
+  for (const leaf of selectedMathElements(range)) {
+    const math = getRenderedMarkdownMathSource(leaf);
+    if (math) {
+      part.setEndBefore(leaf);
+      const text = readText(part);
+      parts.push(previousDisplay && !text.startsWith("\n") ? `\n${text}` : text, math.literal);
+      previousDisplay = leaf.getAttribute("data-display") === "true";
+      part.setStartAfter(leaf);
+    }
+  }
+  if (parts.length) {
+    part.setEnd(range.endContainer, range.endOffset);
+    const text = readText(part);
+    // An isolated trailing range omits the display equation's block separator.
+    parts.push(previousDisplay && text && !text.startsWith("\n") ? `\n${text}` : text);
+    return parts;
+  }
+  return undefined;
+}
+
+/** Read prose with the browser's rendered spacing and leave the selection in place. */
+export function selectedRenderedMathParts(selection: Selection) {
+  if (selection.rangeCount !== 1) {
+    return undefined;
+  }
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  const parts = selectedMathParts(selection.getRangeAt(0), (part) => {
+    selection.removeAllRanges();
+    selection.addRange(part);
+    return selection.toString();
+  });
+  if (parts && anchorNode && focusNode) {
+    selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+  }
+  return parts;
+}
+
 export function rememberRenderedMarkdownMathSource(
   node: Node,
   source: { source: string; literal: string },

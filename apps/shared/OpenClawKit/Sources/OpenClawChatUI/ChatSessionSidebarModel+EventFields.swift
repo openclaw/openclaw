@@ -29,6 +29,7 @@ extension ChatSessionSidebarModel {
         merge("participantCount", \.participantCount)
         merge("visibility", \.visibility)
         merge("sharingRole", \.sharingRole)
+        merge("invitedAccess", \.invitedAccess)
         merge("hiddenFromInvolvingMe", \.hiddenFromInvolvingMe)
         merge("incognito", \.incognito)
         merge("archivedBy", \.archivedBy)

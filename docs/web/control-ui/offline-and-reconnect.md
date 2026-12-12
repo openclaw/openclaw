@@ -41,10 +41,10 @@ Requests load their data on the next successful retry; their original timeout
 and cancellation still apply. Other requests can proceed independently while an
 agent or method is starting.
 
-An unanswered send starts a liveness check after about five seconds. Any inbound
-frame proves the connection is alive; otherwise, ten more seconds without a
-response moves the UI into reconnecting so queued input can recover. Idle
-connections keep their longer heartbeat window.
+If the browser sends a request and sees no response for about five seconds, it
+checks whether the Gateway can still answer. A background event does not answer
+that check. One missed check gets a second attempt before the tab reconnects.
+Idle connections keep their longer heartbeat window.
 
 If an update or rollback leaves a tab using an incompatible connection protocol,
 the Control UI stops reconnecting and reloads the document served by the same
@@ -232,11 +232,14 @@ plugin, and skill changes refresh it through the existing metadata owner.
 Saved dashboards restore independently of transcript validation, so a slow
 transcript download does not delay their layout. The Gateway still revalidates
 the board, its grants, and document tickets on connection.
-Older history loads from the Gateway as you scroll up. Cache upgrades discard
-older, unbounded transcript records; a connected visit fills the new cache.
-The first upward scroll or **Show earlier** refills the Gateway's current history
-window before continuing to older pages. Automatic viewport filling does not
-trigger this refill. Overlapping cached rows are deduplicated.
+Older history loads from the Gateway as you scroll up or choose **Show earlier**.
+If the browser saved only the most recent messages, the Control UI may first
+check where those messages end before asking for an older page. A visible,
+short chat can also make that check before its single automatic fill page. The
+check doesn't add a duplicate message or load an older page by itself.
+
+Cache upgrades discard older, unbounded transcript records. A connected visit
+fills the new cache. Overlapping cached rows are deduplicated.
 Deleting a session removes its transcript and prunes its rows from the saved sidebar without clearing unrelated conversations or sidebar content. An unchanged live handoff reuses the saved sidebar; roster read receipts alone do not trigger another write. Tabs sharing the same saved sidebar write each changed presentation once. A malformed individual transcript snapshot discards only that conversation.
 Clearing site data removes local recovery data.
 If browser storage is unavailable or no usable record exists, the connection
@@ -263,6 +266,9 @@ convert that retained input back into an unowned queue.
 
 Production builds prepare a generic offline shell and the critical Chat and New
 Session interface files, plus the signed-out fallback, through the service worker.
+The prepared Chat files include the code that validates saved conversations. Once
+the document opens, a matching conversation can appear without downloading that
+code or waiting for live history, even with Save-Data enabled.
 Static asset preparation can use the browser’s existing same-origin proxy sign-in;
 only integrity-matched build bytes with cacheable responses are admitted. After preparation
 completes, a failed navigation to a built-in app route can use the cached shell,
@@ -562,19 +568,22 @@ retry waits 800–960 ms, and sustained failures spread retries across 12.5–15
 Server retry hints remain minimum waits and can extend beyond that normal cap, with up to
 20% additional spread. The Gateway's WebSocket ping/pong keepalive detects dead
 peers on the server, but browsers cannot observe those frames or receive a close
-over a silently dead link. A connected, visible tab checks inbound silence every
-five seconds. After two advertised heartbeat intervals (60 seconds by default),
-or 15 seconds after the first request sent since the last inbound frame, it sends
-one read-only `health` request without active integration probing. Sent requests
-still count after they time out; any inbound event or response resets that clock.
-It reconnects only if no event or response
-arrives during the next 10 seconds. A locally closed socket is retired immediately;
-recovery does not wait for an unreachable peer to finish the WebSocket closing handshake.
-Any inbound traffic proves the link is alive;
-a responsive but busy Gateway is not reconnected just because application ticks
-are delayed. Hidden tabs do not probe; returning to a suspended tab uses the
-existing wake recovery after two advertised heartbeat intervals of silence.
-An individual request timeout does not reset a socket that is receiving traffic.
+over a silently dead link. A connected, visible tab checks once a second. After
+two advertised heartbeat intervals of inbound silence (60 seconds by default),
+or about five seconds with an outbound request and no response, it sends a
+read-only `health` request without active integration probing. A local request
+timeout does not cancel this check. Only a reply to that probe, including a
+Gateway error, confirms the round trip. Ticks and replies to other requests
+do not retire an outstanding probe.
+
+The browser uses a 10-second probe window, or three times the last measured
+probe round trip on a slower connection (up to the idle heartbeat window when
+that window is longer than 10 seconds). If the first probe hasn't answered
+halfway through, the browser sends one confirmation. Either probe can answer.
+After one more window without either reply, the browser replaces the socket
+without waiting for the WebSocket closing handshake.
+Hidden tabs do not probe; a suspended tab can still reconnect on wake after
+two advertised heartbeat intervals of silence.
 Reconnecting does not replay
 arbitrary requests; read owners retry their reads, and write owners reconcile
 uncertain outcomes. Gateway startup hints keep their separate bounded timing
@@ -695,7 +704,11 @@ it does not by itself mean a new version was installed. If unsaved work blocks t
 reload, follow the displayed save or cancel guidance, then try again.
 
 A delayed history refresh preserves any newer run and its live output. A fresh idle
-response can clear a stale busy indicator after the run finishes.
+response can clear a stale busy indicator after the run finishes. If a visible
+chat stops receiving updates during a run, it checks the run status on the
+same connection. While the Gateway confirms that run is still active, the chat
+does not download the transcript again. Otherwise, it checks for a saved reply
+without resending your message or requiring a page reload.
 
 Transient history and live-subscription reads retry with backoff while their
 conversation and connection remain current. The bottom-left connection indicator

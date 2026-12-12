@@ -669,12 +669,20 @@ it("saves a started credential answer whose access policy fails only its live as
   });
 });
 
-it("uses operator-edited hosts and keeps invalid store submissions pending for retry", async () => {
-  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+it("rejects invalid hosts before accessing an unavailable store and accepts a corrected retry", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async (ctx) => {
     setRuntimeConfigSnapshot({});
     const id = await requestSecretQuestion();
     const value = "test-secret-value-retry-123";
     const answers = { answers: { secret_value: [value] } };
+    const write = vi.spyOn(storeWriteService, "write").mockImplementation((input) =>
+      writeSecretStoreEntry({
+        ...input,
+        scope: { kind: "team" },
+        // A directory cannot be opened as a SQLite database.
+        database: { path: ctx.root },
+      }),
+    );
 
     const invalid = await call("question.resolve", {
       id,
@@ -686,13 +694,15 @@ it("uses operator-edited hosts and keeps invalid store submissions pending for r
       undefined,
       { code: "INVALID_REQUEST", message: expect.stringContaining("wildcard") },
     ]);
+    expect(write).not.toHaveBeenCalled();
     expect(manager.get(id)?.status).toBe("pending");
     expect(isSecretValueRegisteredForRedaction(value)).toBe(true);
 
+    write.mockRestore();
     const retried = await call("question.resolve", {
       id,
       answers,
-      secretStoreAllowedHosts: ["replacement.example.test"],
+      secretStoreAllowedHosts: [" Replacement.Example.Test ", "replacement.example.test"],
     });
     expect(retried[0]).toBe(true);
     expect((await listSecretStoreEntries({ scope: { kind: "team" } }))[0]).toMatchObject({

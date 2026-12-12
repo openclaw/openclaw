@@ -725,7 +725,13 @@ syncBuiltinESMExports();
       const forged = structuredClone(artifact);
       Object.assign(
         forged.children.find((entry) => entry.key === key)!,
-        { selected: true, required: true, runId: "900", runAttempt: 1, result: "success" },
+        {
+          selected: true,
+          required: true,
+          runId: "900",
+          runAttempt: 1,
+          result: "success",
+        },
       );
       forged.sha256 = releaseExecutionPlanSha256(forged);
       expect(() => validateReleaseExecutionPlanArtifact(forged)).toThrow(/coverage policy/u);
@@ -2791,7 +2797,7 @@ console.log(JSON.stringify({
           runId: "99",
           candidateSha: reuse.evidenceSha,
           ...(reuse.name === "wrong-purpose"
-            ? { validationPurpose: "diagnostic", publicationSelection: null }
+            ? { validationPurpose: "main-qualification", publicationSelection: null }
             : {}),
         })
       : undefined;

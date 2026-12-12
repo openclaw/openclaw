@@ -257,6 +257,7 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
         ) : isEmpty() ? (
           <UsageEmptyState
             loading={loading()}
+            refreshing={props.data.manualRefreshPending}
             onRefresh={() => void props.callbacks.filters.onRefresh()}
           />
         ) : undefined}

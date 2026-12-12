@@ -3,7 +3,6 @@ import { assertAgentRunLifecycleGenerationCurrent } from "../infra/agent-events.
 import { formatErrorMessage } from "../infra/errors.js";
 import type { ImageContent } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { getAgentScopedMediaLocalRoots } from "../media/local-roots.js";
 import {
   buildAgentHookContextChannelFields,
   buildAgentHookContextIdentityFields,
@@ -60,7 +59,7 @@ import {
   readCliStreamRefusalOutput,
   resolveCliRunError,
 } from "./cli-runner/exit-error.js";
-import { loadCliPromptImages, selectCliForkImages } from "./cli-runner/helpers.js";
+import { loadCliPromptImagesOrDegrade, selectCliForkImages } from "./cli-runner/helpers.js";
 import { cliBackendLog } from "./cli-runner/log.js";
 import { createCliRunModelRequestGate } from "./cli-runner/model-request-hook.js";
 import type { ClaudeCliRunDiagnosticLifecycle } from "./cli-runner/run-diagnostics.js";
@@ -70,11 +69,11 @@ import { settlePreparedCliRunWithTrajectory } from "./cli-runner/trajectory.js";
 import { runWithCliTurn } from "./cli-runner/turn-admission.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./cli-runner/types.js";
 import { claudeCliSessionTranscriptHasContent } from "./command/attempt-execution.helpers.js";
-import type { EmbeddedAgentRunResult } from "./embedded-agent-runner.js";
+import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "./embedded-agent-runner.js";
 import { resolveSourceReplyDelivery } from "./embedded-agent-runner/delivery-evidence.js";
 import { recordModelFallbackStop } from "./failover-error.js";
 import { runBeforeAgentRunGate } from "./harness/before-agent-run.js";
-import { buildAgentHookContext } from "./harness/hook-context.js";
+import { buildAgentHookContext, type AgentHarnessHookContext } from "./harness/hook-context.js";
 import { buildAgentHookConversationMessages } from "./harness/hook-history.js";
 import {
   runAgentHarnessLlmInputHook,
@@ -250,7 +249,10 @@ async function runPreparedCliAgentOwned(
   const { provider, sessionId: runSessionId, lane } = params;
   const cliFailoverContext = { provider, model: modelId, sessionId: runSessionId, lane };
   const sessionBindingDisabled = context.preparedBackend.backend.sessionMode === "none";
-  const preparedContextAgentMeta =
+  const preparedContextAgentMeta: Pick<
+    EmbeddedAgentMeta,
+    "contextTokens" | "contextTokensSource" | "cliUsageWrite"
+  > =
     isClaudeCliBackend(params.provider) && context.contextWindowInfo
       ? {
           contextTokens: context.contextWindowInfo.tokens,
@@ -269,7 +271,9 @@ async function runPreparedCliAgentOwned(
   const needsHookHistory = hasLlmInputHooks || hasAgentEndHooks || hasBeforeAgentRunHooks;
   let historyMessages: unknown[] = [];
   let promptImages: ImageContent[] | undefined;
-  let forkImages: ImageContent[] | undefined;
+  const forkImages = context.historyImages ?? context.forkImages;
+  let inspectedForkImages = forkImages;
+  let promptImageFailedCount = 0;
   const promptForHooks = context.promptForHooks ?? params.prompt;
   const contextWindowFields = () => ({
     ...(context.contextWindowInfo?.tokens
@@ -298,7 +302,8 @@ async function runPreparedCliAgentOwned(
   } as const;
 
   context.beforeModelRequest = createCliRunModelRequestGate({
-    hookRunner,
+    // A session fork runs no turn hooks; its request passes the final model request policy.
+    hookRunner: params.controlOperation === "fork" ? getGlobalHookRunner() : hookRunner,
     hookContext: buildAgentHookContext(hookContext),
     run: params,
     model: context.modelId,
@@ -315,7 +320,11 @@ async function runPreparedCliAgentOwned(
       ],
     });
 
-  const finishAgentEndHook = (messages: unknown[], error?: string) =>
+  const finishAgentEndHook = (
+    messages: unknown[],
+    error?: string,
+    completedTurn?: AgentHarnessHookContext["completedTurn"],
+  ) =>
     runCliAgentEndHook(params, {
       event: {
         messages,
@@ -323,7 +332,7 @@ async function runPreparedCliAgentOwned(
         ...(error !== undefined ? { error } : {}),
         durationMs: Date.now() - context.started,
       },
-      ctx: hookContext,
+      ctx: { ...hookContext, completedTurn },
       hookRunner,
     });
   const finishFailedAgentEndHook = (error: unknown) =>
@@ -392,9 +401,7 @@ async function runPreparedCliAgentOwned(
       options?.forkCliSessionOnResume ?? context.params.forkCliSessionOnResume;
     const cliSessionResumeAt =
       cliSessionIdToUse && forkCliSessionOnResume
-        ? (options?.resumeAt ??
-          context.params.cliSessionResumeAt ??
-          context.params.cliSessionBinding?.resumeCheckpointId)
+        ? (options?.resumeAt ?? context.params.cliSessionResumeAt)
         : undefined;
     const persistCliSessionForkSuccessor =
       options?.onForkSuccessorPersisted && context.params.persistCliSessionForkSuccessor
@@ -421,14 +428,20 @@ async function runPreparedCliAgentOwned(
           };
     diagnosticLifecycle?.setPhase("send");
     // Control operations and isolated completions write no transcript, so they collect none.
-    const nativeReplies = collectCliNativeReplies(params, context.modelId);
-    const output = await executePreparedCliRun(
+    const nativeReplies = collectCliNativeReplies(
+      params,
+      context.modelId,
+      context.memoryScribe?.formatReport,
+    );
+    const nativeOutput = await executePreparedCliRun(
       attemptContext,
       cliSessionIdToUse,
       diagnosticLifecycle || promptImages || !turnSideEffectsDisabled
         ? {
             promptImages,
-            forkImages,
+            promptImageFailedCount,
+            forkImages: hasBeforeAgentRunHooks ? inspectedForkImages : forkImages,
+            freshForkImageContext: options?.freshForkImageContext,
             ...(turnSideEffectsDisabled ? {} : nativeReplies.callbacks),
             ...(diagnosticLifecycle
               ? {
@@ -448,6 +461,16 @@ async function runPreparedCliAgentOwned(
       await nativeReplies.persistFailed(error);
       throw error;
     });
+    const report = context.memoryScribe?.formatReport(
+      nativeOutput.rawFinalText ?? nativeOutput.rawText ?? nativeOutput.text,
+    );
+    const output = report
+      ? {
+          ...nativeOutput,
+          text: report,
+          ...(nativeOutput.pendingNativeText ? { pendingNativeText: report } : {}),
+        }
+      : nativeOutput;
     try {
       params.assertCurrent?.();
     } catch (error) {
@@ -456,7 +479,10 @@ async function runPreparedCliAgentOwned(
     }
     // Test facades and non-instrumented executors may not signal the boundary.
     diagnosticLifecycle?.setPhase("resolve");
-    const preparedReply = prepareCliRunTerminalReply(context, output);
+    const preparedReply = prepareCliRunTerminalReply(
+      context,
+      report ? { ...output, rawFinalText: report } : output,
+    );
     const { sourceReplyMirror, completedFinalSource } = preparedReply;
     const assistantText = preparedReply.text;
     const replyExpectation = resolveReplyExpectation(params);
@@ -556,18 +582,27 @@ async function runPreparedCliAgentOwned(
           `CLI backend ${context.backendResolved.id} cannot ${params.controlOperation} without a reusable native session.`,
         );
       }
-      const { output, preparedReply, usedHistoryPrompt } =
-        await executeCliAttempt(reusableCliSessionId);
-      return buildCliRunResult({
-        ...resultContext,
-        output,
-        preparedReply,
-        effectiveCliSessionId: reusableCliSessionId && (output.sessionId ?? reusableCliSessionId),
-        bindingFlushOk: true,
-        assistantTranscriptOwned: false,
-        usedHistoryPrompt,
-        userTurnHandled,
-      });
+      const finishAttempt = async (
+        { output, preparedReply, usedHistoryPrompt }: Awaited<ReturnType<typeof executeCliAttempt>>,
+        nativeSessionId?: string,
+      ) =>
+        buildCliRunResult({
+          ...resultContext,
+          output,
+          preparedReply,
+          effectiveCliSessionId: nativeSessionId && (output.sessionId ?? nativeSessionId),
+          bindingFlushOk: true,
+          assistantTranscriptOwned: false,
+          usedHistoryPrompt,
+          userTurnHandled,
+        });
+      if (params.controlOperation === "fork") {
+        return await runCliRecovery({ context, executeAttempt: executeCliAttempt, finishAttempt });
+      }
+      return await finishAttempt(
+        await executeCliAttempt(reusableCliSessionId),
+        reusableCliSessionId,
+      );
     }
     const contextEngineHistoryMessages = await startCliContextEngineTurn(context);
     const finishCliAttempt = async (
@@ -629,6 +664,10 @@ async function runPreparedCliAgentOwned(
           runParams: params,
           ...resolveCliAssistantRows({
             output,
+            deliveryText:
+              !params.privateCompletion && output.preToolText?.length
+                ? (preparedReply.textParts?.join("\n\n") ?? assistantText)
+                : undefined,
             finalMessageText: preparedReply.nativeFinalText,
             cliSessionId: effectiveCliSessionId,
             nativeReplies: nativeReplies.replies.values(),
@@ -639,6 +678,10 @@ async function runPreparedCliAgentOwned(
           stopReason: resolveCliAssistantStopReason(output),
           yielded: output.yielded,
         });
+        // Delivered-failure settlement also consumes this decision if finalization throws.
+        if (assistantTranscript.cliUsageWrite) {
+          preparedContextAgentMeta.cliUsageWrite = assistantTranscript.cliUsageWrite;
+        }
         const runResult = buildCliRunResult({
           ...resultContext,
           preparedContextAgentMeta: {
@@ -674,7 +717,11 @@ async function runPreparedCliAgentOwned(
         const interruptionError = terminalInterruption
           ? formatCliTerminalInterruption(terminalInterruption)
           : undefined;
-        await finishAgentEndHook(buildAgentEndMessages(lastAssistant), interruptionError);
+        await finishAgentEndHook(
+          buildAgentEndMessages(lastAssistant),
+          interruptionError,
+          assistantTranscript.terminalAnchor,
+        );
         return runResult;
       } catch (error) {
         if (completed) {
@@ -705,28 +752,32 @@ async function runPreparedCliAgentOwned(
       });
     };
 
-    if (
-      (hasBeforeAgentRunHooks || context.forkImages?.length) &&
-      context.executionTarget.kind !== "node"
-    ) {
-      promptImages = await loadCliPromptImages({
+    if ((hasBeforeAgentRunHooks || forkImages?.length) && context.executionTarget.kind !== "node") {
+      const loaded = await loadCliPromptImagesOrDegrade({
         prompt: params.prompt,
         imagePrompt: params.imagePrompt,
         workspaceDir: context.workspaceDir,
-        localRoots: getAgentScopedMediaLocalRoots(params.config ?? {}, params.agentId),
+        agentId: params.agentId,
         config: params.config,
         images: params.images,
         imageOrder: params.imageOrder,
         mediaImageLayout: params.mediaImageLayout,
         media: params.media,
       });
+      promptImages = loaded.images;
+      promptImageFailedCount = loaded.failedMediaCount;
       params.abortSignal?.throwIfAborted();
       params.assertCurrent?.();
-      if (context.forkImages?.length) {
-        forkImages = selectCliForkImages(params.prompt, promptImages, context.forkImages);
+      if (forkImages?.length && (hasBeforeAgentRunHooks || hasLlmInputHooks)) {
+        const prompt = resolveCliSessionId(context.reusableCliSession)
+          ? params.prompt
+          : (context.openClawHistoryPrompt ?? params.prompt);
+        inspectedForkImages = selectCliForkImages(prompt, promptImages, forkImages);
       }
     }
-    const gateImages = forkImages?.length ? [...forkImages, ...(promptImages ?? [])] : promptImages;
+    const gateImages = inspectedForkImages?.length
+      ? [...inspectedForkImages, ...(promptImages ?? [])]
+      : promptImages;
     const block = await runBeforeAgentRunGate(
       hookRunner,
       {

@@ -71,6 +71,19 @@ async function addComment(page: Page, source: Locator, comment: string) {
 }
 
 suite.define(() => {
+  it("quotes a rendered fraction as one equation when adding a comment", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const equation = String.raw`\(\frac{1}{2}\)`;
+      const { gateway } = await openChat(page, `The probability is ${equation} for this outcome.`);
+      const sentence = page.locator(".chat-bubble p").filter({ hasText: "The probability is" });
+      await sentence.locator(".katex").waitFor();
+      await addComment(page, sentence, "Why?");
+      expect((await sendComment(page, gateway)).message).toBe(
+        `> The probability is ${equation} for this outcome\\.\n\nWhy?`,
+      );
+    });
+  });
+
   it("keeps a legacy comment-file bubble stable while its attachment is read", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       await page.clock.install({ time: new Date() });

@@ -3,9 +3,9 @@
 # Format: repo-relative path, tab, positive count. Zero-count files are omitted.
 extensions/acpx/index.ts	6
 extensions/acpx/src/harness-attempt.ts	1
-extensions/acpx/src/runtime-generations.ts	2
+extensions/acpx/src/runtime-generations.ts	1
 extensions/acpx/src/runtime-session-store.ts	5
-extensions/acpx/src/runtime.ts	8
+extensions/acpx/src/runtime.ts	2
 extensions/acpx/src/service.ts	1
 extensions/acpx/src/session-owner-migration.ts	4
 extensions/active-memory/recall-run.ts	4
@@ -58,7 +58,6 @@ extensions/codex/src/app-server/compact.ts	2
 extensions/codex/src/app-server/desktop-generation-owner.ts	1
 extensions/codex/src/app-server/dynamic-tool-diagnostics.ts	4
 extensions/codex/src/app-server/inference-context.ts	3
-extensions/codex/src/app-server/mcp-app-session-preparation.ts	1
 extensions/codex/src/app-server/native-subagent-assignment-inventory.ts	6
 extensions/codex/src/app-server/native-subagent-cancellation-selection.ts	15
 extensions/codex/src/app-server/native-subagent-close-owner.ts	6
@@ -164,7 +163,7 @@ extensions/mcp-relay/src/grant-bindings.ts	1
 extensions/memory-core/src/memory-forget.ts	1
 extensions/memory-core/src/memory/manager-embedding-cache-ops.ts	7
 extensions/memory-core/src/memory/manager-embedding-ops.ts	3
-extensions/memory-core/src/memory/manager-reindex-ops.ts	2
+extensions/memory-core/src/memory/manager-reindex-ops.ts	1
 extensions/memory-core/src/memory/manager-session-sync-ops.ts	2
 extensions/memory-core/src/memory/manager-source-sync-ops.ts	1
 extensions/memory-core/src/memory/manager-sync-base.ts	1
@@ -234,7 +233,7 @@ extensions/zoom-meetings/src/transports/zoom-meetings-page-scripts.ts	4
 extensions/zoom-meetings/src/transports/zoom-meetings-status-prejoin-source.ts	4
 src/acp/control-plane/manager.cancel-session.ts	3
 src/acp/control-plane/manager.identity-reconcile.ts	4
-src/acp/control-plane/manager.runtime-handle-cache.ts	4
+src/acp/control-plane/manager.runtime-handle-cache.ts	3
 src/acp/control-plane/manager.turn-runner.ts	2
 src/acp/control-plane/spawn.ts	4
 src/acp/runtime/session-control-owner.ts	4
@@ -336,9 +335,8 @@ src/agents/embedded-agent-runner/run/compaction-runtime.ts	19
 src/agents/embedded-agent-runner/run/lane-controller.ts	2
 src/agents/embedded-agent-runner/run/model-setup.ts	7
 src/agents/embedded-agent-runner/run/permission-change.ts	1
-src/agents/embedded-agent-runner/run/pre-persisted-user-turn.ts	17
+src/agents/embedded-agent-runner/run/pre-persisted-user-turn.ts	14
 src/agents/embedded-agent-runner/run/provider-review-run.ts	1
-src/agents/embedded-agent-runner/run/request-boundary-compaction.ts	1
 src/agents/embedded-agent-runner/run/run-attempt-dispatch.ts	2
 src/agents/embedded-agent-runner/run/run-settlement.ts	1
 src/agents/embedded-agent-runner/run/session-bootstrap.ts	31
@@ -346,7 +344,7 @@ src/agents/embedded-agent-runner/run/session-prompt-state.ts	6
 src/agents/embedded-agent-runner/run/session-writer-revocation.ts	4
 src/agents/embedded-agent-runner/run/settled-turn-finalization.ts	7
 src/agents/embedded-agent-runner/run/setup.ts	4
-src/agents/embedded-agent-runner/runs.ts	32
+src/agents/embedded-agent-runner/runs.ts	24
 src/agents/embedded-agent-runner/session-prompt-state.ts	1
 src/agents/embedded-agent-runner/transcript-rewrite.ts	1
 src/agents/failover/user-copy.ts	1
@@ -492,7 +490,6 @@ src/agents/subagents/spawn/subagent-spawn-collector.ts	2
 src/agents/subagents/spawn/subagent-spawn-gateway.ts	2
 src/agents/subagents/swarm/swarm-collector-capability.ts	1
 src/agents/subagents/swarm/swarm-collector.ts	4
-src/agents/tools/agent-step.ts	5
 src/agents/tools/ask-user-tool.ts	1
 src/agents/tools/computer-tool-node.ts	4
 src/agents/tools/computer-tool-request.ts	1
@@ -520,9 +517,9 @@ src/agents/tools/sessions-list-tool.ts	2
 src/agents/tools/sessions-resolution.ts	2
 src/agents/tools/sessions-search-tool.ts	7
 src/agents/tools/sessions-send-communication-endpoint.ts	2
-src/agents/tools/sessions-send-communication.ts	25
+src/agents/tools/sessions-send-communication.ts	23
 src/agents/tools/sessions-send-executor.ts	8
-src/agents/tools/sessions-send-followup.ts	4
+src/agents/tools/sessions-send-followup.ts	3
 src/agents/tools/sessions-send-reply-flow.ts	2
 src/agents/tools/sessions-send-resume.ts	2
 src/agents/tools/sessions-send-tool.delivery.ts	6
@@ -561,7 +558,6 @@ src/auto-reply/reply/agent-runner-core.ts	6
 src/auto-reply/reply/agent-runner-embedded-candidate.ts	2
 src/auto-reply/reply/agent-runner-execution.ts	2
 src/auto-reply/reply/agent-runner-memory-runtime.ts	4
-src/auto-reply/reply/agent-runner-memory.ts	5
 src/auto-reply/reply/agent-runner-result-accounting.ts	2
 src/auto-reply/reply/agent-runner-result.ts	5
 src/auto-reply/reply/agent-runner-session-activity.ts	4
@@ -593,7 +589,7 @@ src/auto-reply/reply/goal-continuation.ts	2
 src/auto-reply/reply/model-selection.ts	2
 src/auto-reply/reply/queue/drain.ts	3
 src/auto-reply/reply/queue/state.ts	4
-src/auto-reply/reply/reply-agent-turn-preparation.ts	21
+src/auto-reply/reply/reply-agent-turn-preparation.ts	20
 src/auto-reply/reply/reply-input-admission.ts	9
 src/auto-reply/reply/reply-input-placement.ts	3
 src/auto-reply/reply/reply-tool-authority-cohort.ts	8
@@ -642,7 +638,6 @@ src/cli/update-cli/update-command-executor-delegated.ts	2
 src/cli/update-cli/update-command-executor-grant.ts	6
 src/cli/update-cli/update-command-executor-legacy.ts	2
 src/cli/update-cli/update-command-executor.ts	2
-src/cli/update-cli/update-command-git.ts	1
 src/cli/update-cli/update-command-migrate.ts	1
 src/cli/update-cli/update-command-migrated.ts	6
 src/cli/update-cli/update-command-resume.ts	2
@@ -690,7 +685,6 @@ src/commands/update-cleanup-unmanifested.ts	3
 src/config/control-ui-link-base.ts	2
 src/config/io.audit.ts	1
 src/context-engine/delegate.ts	2
-src/context-engine/transcript-byte-limit.ts	2
 src/cron/active-jobs.ts	4
 src/cron/isolated-agent/run-prepare-runtime.ts	2
 src/cron/isolated-agent/run-session-state.ts	2
@@ -723,7 +717,6 @@ src/daemon/launchd-foreign-jobs.ts	1
 src/daemon/runtime-pin-state.ts	1
 src/daemon/schtasks-control.ts	2
 src/daemon/schtasks-install.ts	1
-src/daemon/schtasks-process.ts	1
 src/daemon/service-rebind.ts	2
 src/daemon/service-stage.ts	1
 src/gateway/agent-runtime-execution-lineage.ts	4
@@ -779,21 +772,19 @@ src/gateway/gateway-codex-harness.command-evidence.live-helpers.ts	1
 src/gateway/github-oauth-lifecycle.ts	1
 src/gateway/github-personal-publication-status.ts	4
 src/gateway/github-personal-publication.ts	8
-src/gateway/github-pr-workspace-preparation.ts	7
+src/gateway/github-pr-workspace-preparation.ts	3
 src/gateway/github-publication-availability.ts	11
 src/gateway/github-publication-content.ts	2
-src/gateway/github-publication-coordinator-methods.ts	5
+src/gateway/github-publication-coordinator-methods.ts	2
 src/gateway/github-publication-defer.worker.ts	3
 src/gateway/github-publication-discovery.ts	4
-src/gateway/github-publication-git-index.ts	2
 src/gateway/github-publication-shared-read.kernel.ts	10
 src/gateway/github-publication-shared-read.ts	10
-src/gateway/github-publication-store.worker.ts	6
+src/gateway/github-publication-store.worker.ts	4
 src/gateway/github-publication-task-workspace.ts	1
 src/gateway/github-publication-transcript.ts	6
-src/gateway/github-publication-workspace.ts	1
 src/gateway/github-publication-worktree-owner.ts	3
-src/gateway/github-publication.ts	3
+src/gateway/github-publication.ts	2
 src/gateway/github-repository-publication-workspace.ts	1
 src/gateway/github-repository-publication.kernel.ts	2
 src/gateway/github-repository-publication.ts	7
@@ -873,9 +864,8 @@ src/gateway/server-methods/chat-send-commentary-media.ts	5
 src/gateway/server-methods/chat-send-dashboard-authority.ts	1
 src/gateway/server-methods/chat-send-delivery-authority.ts	1
 src/gateway/server-methods/chat-send-dispatch-errors.ts	1
-src/gateway/server-methods/chat-send-goal-admission.ts	5
-src/gateway/server-methods/chat-send-goal-retry.ts	1
 src/gateway/server-methods/chat-send-input-dispatch.ts	3
+src/gateway/server-methods/chat-send-local-input.ts	2
 src/gateway/server-methods/chat-send-pre-admission.ts	2
 src/gateway/server-methods/chat-send-reply-delivery.ts	6
 src/gateway/server-methods/chat-send-reply-dispatch.ts	20
@@ -930,7 +920,6 @@ src/gateway/server-methods/sessions-delete.ts	19
 src/gateway/server-methods/sessions-dispatch.ts	2
 src/gateway/server-methods/sessions-fork-runtime-guard.ts	4
 src/gateway/server-methods/sessions-github.ts	2
-src/gateway/server-methods/sessions-goal-replace.ts	15
 src/gateway/server-methods/sessions-goal.ts	9
 src/gateway/server-methods/sessions-mutations.ts	18
 src/gateway/server-methods/sessions-patch-archive.ts	10
@@ -1152,7 +1141,6 @@ src/gateway/worker-environments/prepared-pool-presence.ts	1
 src/gateway/worker-environments/project-seed-script.ts	1
 src/gateway/worker-environments/provider-owner-lifecycle.ts	2
 src/gateway/worker-environments/provider-provisioning-cancellation.ts	1
-src/gateway/worker-environments/repository-publication-preparation.ts	2
 src/gateway/worker-environments/repository-workspace-mutation.ts	4
 src/gateway/worker-environments/repository-workspace-snapshot.ts	6
 src/gateway/worker-environments/retained-owner-recovery.ts	2
@@ -1180,7 +1168,7 @@ src/gateway/worker-environments/worker-turn-failure.ts	4
 src/gateway/worker-environments/worker-turn-launcher.ts	10
 src/gateway/worker-environments/worker-turn-payload.ts	1
 src/gateway/worker-environments/worker-turn-retained.ts	1
-src/gateway/worker-environments/worker-turn-rpc.ts	11
+src/gateway/worker-environments/worker-turn-rpc.ts	9
 src/gateway/worker-environments/worker-turn-run-owner.ts	6
 src/gateway/worker-environments/worker-turn-transcript-target.ts	23
 src/gateway/worker-environments/worker-turn-user-message.ts	2
@@ -1202,7 +1190,7 @@ src/infra/deferred-plugin-session-source-recovery.worker.ts	1
 src/infra/deferred-plugin-session-verification.ts	1
 src/infra/device-pairing-node-state.ts	4
 src/infra/device-pairing-store-readonly.ts	2
-src/infra/device-pairing-token-policy.ts	3
+src/infra/device-pairing-token-policy.ts	2
 src/infra/directory-durability.ts	1
 src/infra/doctor-capture-retention.ts	2
 src/infra/doctor-capture-reuse.ts	2
@@ -1547,6 +1535,6 @@ src/worker/node-supervisor-protocol.ts	4
 src/worker/worker-command.runtime.ts	3
 src/worker/worker-connection-admission.ts	2
 src/worker/worker-connection-frames.ts	2
-src/worker/worker-connection.ts	10
+src/worker/worker-connection.ts	8
 src/worker/worker-rpc-inference-client.ts	4
 src/worker/worker-rpc-live-event-client.ts	2

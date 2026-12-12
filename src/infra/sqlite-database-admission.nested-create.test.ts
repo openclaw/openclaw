@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { fstatSync } from "node:fs";
+import nativeFs, { fstatSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,6 +12,7 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
+import { createMainThreadStallMonitor } from "./main-thread-stall.js";
 import * as databaseAdmission from "./sqlite-database-admission.js";
 import type {
   AdmissionTaskInput,
@@ -50,7 +51,24 @@ it("retains both descriptors when a synchronous lookup races database creation",
       awaitGateBeforeSettlement(held.entered, result, "Expected async creation"),
       signal,
     );
-    databaseAdmission.hasSqliteDatabaseSchemaAdmissionForPath(location);
+    let now = 0;
+    const monitor = createMainThreadStallMonitor(() => now);
+    const statSync = nativeFs.statSync;
+    const stat = vi.spyOn(nativeFs, "statSync").mockImplementation((...args) => {
+      if (args[0] === location) {
+        now += 300;
+      }
+      return statSync(...args);
+    });
+    try {
+      databaseAdmission.readSqliteDatabaseCleanClose(location);
+      expect(monitor.drain().stalls).toEqual([
+        expect.objectContaining({ task: "sync-wait:sqlite-path-admission", taskMs: 300 }),
+      ]);
+    } finally {
+      stat.mockRestore();
+      monitor.stop();
+    }
     const [snapshot] = databaseAdmission.captureSqliteDatabaseAdmissions(undefined, { location });
     assert(snapshot && held.descriptor !== undefined);
     pair = [snapshot.descriptor, held.descriptor];

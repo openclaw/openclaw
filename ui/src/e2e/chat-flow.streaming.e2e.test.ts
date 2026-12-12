@@ -1,3 +1,4 @@
+import { expect as browserExpect } from "playwright/test";
 import { expect, it } from "vitest";
 import type { ChatHost } from "../pages/chat/chat-send-contract.ts";
 import {
@@ -19,6 +20,7 @@ import {
   requireRecord,
   requireString,
   waitForRequests,
+  waitForChatScrollIdle,
 } from "./chat-flow.test-support.ts";
 import { waitForCommittedState } from "./settle.test-support.ts";
 
@@ -32,6 +34,31 @@ type WorkingRowSample = {
 };
 
 suite.define(() => {
+  it("reveals the first Find match when it streams into a wide table", async () => {
+    const { page, gateway } = await chatFixture(
+      suite,
+      {},
+      { viewport: { width: 600, height: 780 } },
+    );
+    await page.goto(suite.server.baseUrl + "chat");
+    const run = await sendChat(page, gateway, "Show the rollout report");
+    const id = requireString(run.idempotencyKey, "run id");
+    const columns = Array.from({ length: 10 }, (_, i) => `DeploymentRegion${i}`);
+    const row = (cells: string[]) => cells.join(" | ") + "\n";
+    const first = row(columns) + row(columns.map(() => "---")) + row(columns);
+    await gateway.emitGatewayEvent("chat", chatDelta(id, first, "main"));
+    const reply = page.locator(".chat-bubble.streaming");
+    await reply.getByRole("table").waitFor();
+    await chatComposer(page).press("ControlOrMeta+f");
+    const query = "Canary-4821";
+    await page.getByRole("textbox", { name: "Search loaded messages" }).fill(query);
+    await page.getByText("No matches in the messages loaded so far.").waitFor();
+    await waitForChatScrollIdle(page);
+    const tail = row([...columns.slice(1), `**${query}**`]);
+    await gateway.emitGatewayEvent("chat", chatEvent(id, "main", "delta", { deltaText: tail }));
+    await browserExpect(reply.getByText(query, { exact: true })).toBeInViewport({ ratio: 1 });
+  });
+
   it.each([
     { label: "desktop hover", mobile: false, viewport: { height: 900, width: 1440 } },
     { label: "mobile tap", mobile: true, viewport: { height: 844, width: 390 } },

@@ -1,5 +1,4 @@
 import { readAssistantThinkingAppend } from "@openclaw/ai/internal/shared";
-import { stripCompactionReplayCheckpointInPlace } from "@openclaw/ai/transports";
 import { createInlineCodeState } from "../../packages/markdown-core/src/code-spans.js";
 import type { AssistantHistoryMessage, ThinkingContent } from "../llm/types.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
@@ -522,7 +521,6 @@ export function promoteThinkingTagsToBlocks(message: AssistantHistoryMessage): v
     return;
   }
   message.content = next;
-  stripCompactionReplayCheckpointInPlace(message);
 }
 
 export function extractThinkingFromTaggedText(text: string): string {

@@ -3,7 +3,7 @@ import type { IncomingMessage } from "node:http";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ConnectParams } from "../../../../packages/gateway-protocol/src/index.js";
 import type { verifyDeviceBootstrapToken } from "../../../infra/device-bootstrap.js";
-import type { verifyDeviceToken } from "../../../infra/device-pairing-tokens.js";
+import { isPersonDeviceAuthToken } from "../../../infra/device-pairing-token-utils.js";
 import {
   AUTH_RATE_LIMIT_SCOPE_BOOTSTRAP_TOKEN,
   AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN,
@@ -13,10 +13,12 @@ import {
 import {
   authorizeHttpGatewayConnect,
   authorizeWsControlUiGatewayConnect,
+  resolveConnectSecret,
   type GatewayAuthResult,
   type ResolvedGatewayAuth,
 } from "../../auth.js";
 import { PROXY_ATTRIBUTION_REQUIRED_REASON } from "../../ingress-attribution.js";
+import type { verifyGatewayDeviceToken } from "../../person-device-token.js";
 import { withSerializedRateLimitAttempt } from "../../rate-limit-attempt-serialization.js";
 import { GATEWAY_DELEGATION_DENIED } from "../../trusted-proxy-delegation.js";
 
@@ -28,6 +30,9 @@ type ConnectAuthState = {
   authMethod: GatewayAuthResult["method"];
   sharedAuthOk: boolean;
   pendingSharedAuthFailure: boolean;
+  sharedSecretMatchesDeviceToken: boolean;
+  personalCredentialSupplied: boolean;
+  personalCredentialConflict: boolean;
   bootstrapTokenCandidate?: string;
   deviceTokenCandidate?: string;
   deviceTokenCandidateSource?: DeviceTokenCandidateSource;
@@ -53,7 +58,7 @@ type ResolveConnectAuthDecisionParams = {
   rateLimiter?: AuthRateLimiter;
   clientIp?: string;
   verifyBootstrapToken: typeof verifyDeviceBootstrapToken;
-  verifyDeviceToken: typeof verifyDeviceToken;
+  verifyDeviceToken: typeof verifyGatewayDeviceToken;
 };
 
 export async function resolveConnectAuthState(params: {
@@ -72,10 +77,20 @@ export async function resolveConnectAuthState(params: {
   const bootstrapTokenCandidate = params.hasDeviceIdentity
     ? normalizeOptionalString(params.connectAuth?.bootstrapToken)
     : undefined;
-  const explicitDeviceToken = params.hasDeviceIdentity
-    ? normalizeOptionalString(params.connectAuth?.deviceToken)
+  const explicitDeviceToken = normalizeOptionalString(params.connectAuth?.deviceToken);
+  const personalCredential = isPersonDeviceAuthToken(explicitDeviceToken)
+    ? explicitDeviceToken
+    : isPersonDeviceAuthToken(token)
+      ? token
+      : undefined;
+  const personalCredentialSupplied =
+    personalCredential !== undefined || isPersonDeviceAuthToken(password);
+  const personalCredentialConflict =
+    (isPersonDeviceAuthToken(token) && token !== personalCredential) ||
+    (isPersonDeviceAuthToken(password) && password !== personalCredential);
+  const deviceCredential = params.hasDeviceIdentity
+    ? (personalCredential ?? explicitDeviceToken ?? token)
     : undefined;
-  const deviceCredential = params.hasDeviceIdentity ? (explicitDeviceToken ?? token) : undefined;
   const deferRateLimitFailure = Boolean(deviceCredential);
 
   const authResult: GatewayAuthResult = await authorizeWsControlUiGatewayConnect({
@@ -116,7 +131,9 @@ export async function resolveConnectAuthState(params: {
   // Native Apple clients present a stored device token as `auth.token`, which
   // skips ambient Tailscale auth above. A verified device token keeps the person.
   const verifyTailscaleIdentity =
-    sharedConnectAuth && deviceCredential && params.resolvedAuth.allowTailscale
+    (sharedConnectAuth || isPersonDeviceAuthToken(deviceCredential)) &&
+    deviceCredential &&
+    params.resolvedAuth.allowTailscale
       ? async () => {
           const result = await authorizeWsControlUiGatewayConnect({
             auth: params.resolvedAuth,
@@ -124,7 +141,11 @@ export async function resolveConnectAuthState(params: {
             trustedProxies: params.trustedProxies,
             allowRealIpFallback: params.allowRealIpFallback,
           });
-          return result.ok && result.method === "tailscale" ? result : undefined;
+          return (result.ok && result.method === "tailscale") ||
+            (isPersonDeviceAuthToken(deviceCredential) &&
+              result.reason === "tailscale_identity_invalid")
+            ? result
+            : undefined;
         }
       : undefined;
 
@@ -135,13 +156,20 @@ export async function resolveConnectAuthState(params: {
       authResult.method ?? (params.resolvedAuth.mode === "password" ? "password" : "token"),
     sharedAuthOk,
     pendingSharedAuthFailure,
+    personalCredentialSupplied,
+    personalCredentialConflict,
+    sharedSecretMatchesDeviceToken: Boolean(
+      deviceCredential &&
+      (params.resolvedAuth.mode === "token" || params.resolvedAuth.mode === "password") &&
+      resolveConnectSecret(params.resolvedAuth.mode, sharedConnectAuth) === deviceCredential,
+    ),
     bootstrapTokenCandidate,
     deviceTokenCandidate: deviceCredential,
-    deviceTokenCandidateSource: explicitDeviceToken
-      ? "explicit-device-token"
-      : deviceCredential
-        ? "shared-token-fallback"
-        : undefined,
+    deviceTokenCandidateSource: deviceCredential
+      ? deviceCredential === explicitDeviceToken
+        ? "explicit-device-token"
+        : "shared-token-fallback"
+      : undefined,
     verifyTailscaleIdentity,
   };
 }
@@ -172,11 +200,17 @@ async function resolveConnectAuthDecisionCore(
   let authResult = params.state.authResult;
   let authOk = params.state.authOk;
   let authMethod = params.state.authMethod;
+  const sharedSecretAuthenticated = authOk && (authMethod === "token" || authMethod === "password");
   let deviceTokenSharedGatewaySessionGeneration: string | undefined;
   let pendingBootstrapFailure = false;
+  let genuineDeviceToken = false;
 
   async function finish(): Promise<ConnectAuthDecision> {
-    if (params.state.pendingSharedAuthFailure && !authOk) {
+    if (
+      params.state.pendingSharedAuthFailure &&
+      !authOk &&
+      !(genuineDeviceToken && params.state.sharedSecretMatchesDeviceToken)
+    ) {
       await params.rateLimiter?.recordFailureAndDelay(
         params.clientIp,
         AUTH_RATE_LIMIT_SCOPE_SHARED_SECRET,
@@ -208,6 +242,20 @@ async function resolveConnectAuthDecisionCore(
   }
 
   const bootstrapTokenCandidate = params.state.bootstrapTokenCandidate;
+  if (params.state.personalCredentialConflict && !sharedSecretAuthenticated) {
+    authOk = false;
+    authResult = { ok: false, reason: "device_token_mismatch" };
+    return await finish();
+  }
+  if (
+    params.state.personalCredentialSupplied &&
+    (!params.hasDeviceIdentity || !params.deviceId || !params.publicKey) &&
+    !sharedSecretAuthenticated
+  ) {
+    authOk = false;
+    authResult = { ok: false, reason: "device_identity_required" };
+    return await finish();
+  }
   if (params.hasDeviceIdentity && params.deviceId && params.publicKey && bootstrapTokenCandidate) {
     // Bootstrap verification shares the SQLite worker mutation queue.
     // Limit attempts before they can delay legitimate onboarding.
@@ -258,9 +306,21 @@ async function resolveConnectAuthDecisionCore(
   }
 
   const deviceTokenCandidate = params.state.deviceTokenCandidate;
-  if (!params.hasDeviceIdentity || !params.deviceId || authOk || !deviceTokenCandidate) {
+  const personalCredential = isPersonDeviceAuthToken(deviceTokenCandidate);
+  const personalCredentialRequired = personalCredential && !sharedSecretAuthenticated;
+  const personalAmbientCredential =
+    personalCredential &&
+    authResult.ok &&
+    (authResult.method === "trusted-proxy" || authResult.method === "tailscale");
+  if (
+    !params.hasDeviceIdentity ||
+    !params.deviceId ||
+    (authOk && !personalCredentialRequired) ||
+    !deviceTokenCandidate
+  ) {
     return await finish();
   }
+  authOk = false;
 
   const deviceRateCheck = params.rateLimiter?.check(
     params.clientIp,
@@ -275,20 +335,42 @@ async function resolveConnectAuthDecisionCore(
     };
     return await finish();
   }
+  const deferredTailscaleIdentity =
+    personalCredential && !personalAmbientCredential
+      ? await params.state.verifyTailscaleIdentity?.()
+      : undefined;
   const tokenCheck = await params.verifyDeviceToken({
     deviceId: params.deviceId,
     token: deviceTokenCandidate,
     role: params.role,
     scopes: params.scopes,
+    expectedVerifiedIdentity: personalAmbientCredential
+      ? (authResult.user ?? "")
+      : deferredTailscaleIdentity
+        ? (deferredTailscaleIdentity.user ?? "")
+        : undefined,
   });
   if (tokenCheck.ok) {
     authOk = true;
     authMethod = "device-token";
-    authResult = (await params.state.verifyTailscaleIdentity?.()) ?? authResult;
+    authResult = tokenCheck.person
+      ? {
+          ok: true,
+          method: "device-token",
+          user: tokenCheck.person.authPolicy.verifiedIdentity,
+          deviceTokenPerson: tokenCheck.person,
+        }
+      : ((await params.state.verifyTailscaleIdentity?.()) ?? authResult);
     if (tokenCheck.issuer?.kind === "shared-gateway-auth") {
       deviceTokenSharedGatewaySessionGeneration = tokenCheck.issuer.generation;
     }
     params.rateLimiter?.reset(params.clientIp, AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN);
+  } else if (
+    tokenCheck.reason === "issuer-generation-stale" ||
+    tokenCheck.reason === "legacy-browser-token"
+  ) {
+    genuineDeviceToken = true;
+    authResult = { ok: false, reason: tokenCheck.reason };
   } else {
     authResult = {
       ok: false,

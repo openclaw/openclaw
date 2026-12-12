@@ -448,6 +448,7 @@ export abstract class ChatPaneStateOwner {
     getComposerFloat: () => (this.usesMobileHost ? this.composerFloat : null),
     getComposerActivityLayout: () => (this.usesMobileHost ? this.composerActivityLayout : null),
     onViewportResize: () => this.chatState.handleTranscriptResize(),
+    deferInitialReveal: () => this.evaluateHistoryEdge(true),
     canFollowEnd: () => this.state !== undefined && canAutoFollowChat(this.state),
     hasPendingScrollCommand: () =>
       this.state !== undefined && hasPendingManualChatScroll(this.state),
@@ -675,7 +676,7 @@ export abstract class ChatPaneStateOwner {
     catalogMessages: unknown[];
     catalogLoading: boolean;
     loadingOlder: boolean;
-    olderError: string | null;
+    olderError: { message: string; retryMessage?: boolean } | null;
     catalogCursor: string | undefined;
     catalogSession: SessionCatalogSession | null;
     catalogHost: SessionCatalogHost | null;
@@ -758,6 +759,7 @@ export abstract class ChatPaneStateOwner {
   protected abstract cancelHeaderRename(): void;
   protected abstract handleArchiveSessionShortcut(event: KeyboardEvent): boolean;
   protected abstract resetOlderMessagesViewport(): void;
+  protected abstract evaluateHistoryEdge(beforeInitialReveal?: boolean): boolean | void;
   protected abstract handleTranscriptScroll(event: Event): void;
   protected abstract syncQueuedEditRetention(): void;
 }

@@ -196,7 +196,7 @@ it("the registered annotation tool explains nested fields and accepts the correc
     reason: "Link the subject",
   };
   const hint =
-    "{ expectedHash: string; expectedRevision: number /* integer, >= 1 */; id: string; reason: string; requestId: string; addEvidence?: Array<...>; aliases?: { ... }; annotations?: { ... }; entities?: Array<...>; expectedVaultId?: string; ... }";
+    '{ expectedHash: string /* pattern "^[a-f0-9]{16,64}$" */; expectedRevision: number /* integer, >= 1 */; id: string /* pattern "^[a-zA-Z0-9][a-zA-Z0-9_-]{7,95}$" */; reason: string /* minLength 1, maxLength 2000 */; requestId: string; ... }';
   expect(hint.length).toBeLessThanOrEqual(300);
   await expect(
     tool.execute(randomUUID(), { ...input, annotations: { entities: [f.source.id] } }),

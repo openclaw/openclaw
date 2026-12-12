@@ -39,6 +39,18 @@ it("flags browser control without auth", () => {
   ).toMatchObject({ severity: "critical" });
 });
 
+it("does not flag trusted-proxy browser control, which gets a process-local password", () => {
+  expect(
+    finding(
+      {
+        gateway: { auth: { mode: "trusted-proxy", trustedProxy: { userHeader: "x-user" } } },
+        browser: { enabled: true },
+      },
+      "control_no_auth",
+    ),
+  ).toBeUndefined();
+});
+
 it.each<[string, string, string?]>([
   ["http://example.com:9222", "remote_cdp_http", undefined],
   [

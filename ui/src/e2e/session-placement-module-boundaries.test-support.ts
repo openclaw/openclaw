@@ -57,7 +57,7 @@ export function defineSessionPlacementModuleBoundaryTests(
   };
   const popoverOpen = (locator: Locator) =>
     expect.poll(() => locator.evaluate((element) => element.matches(":popover-open")));
-  it("dispatches a cloud target before sending its first turn and shows placement", async () => {
+  it("queues the first cloud turn during dispatch and shows placement", async () => {
     const context = await suite.browser.newContext({
       locale: "en-US",
       serviceWorkers: "block",
@@ -366,6 +366,9 @@ export function defineSessionPlacementModuleBoundaryTests(
         sessionKey,
       );
       await pollLocatorText(page.locator(".chat-thread")).toContain(message);
+      const pendingTurn = page.locator(".chat-group.user", { hasText: message });
+      await pollLocatorText(pendingTurn.locator(".chat-send-status")).toContain("Waiting to send");
+      expect(await pendingTurn.locator("time, .chat-send-status button").count()).toBe(0);
       runtimeLoad.resolve();
       const dispatch = await gateway.waitForRequest("sessions.dispatch");
       expect(dispatch.params).toMatchObject({
@@ -427,9 +430,10 @@ export function defineSessionPlacementModuleBoundaryTests(
         ["syncing", 3, "Preparing workspace"],
         ["starting", 4, "Starting"],
       ] as const;
+      const send = await gateway.waitForRequest("chat.send");
       for (const [state, generation, label] of transitions) {
         await publishPlacement(state, generation, label);
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       }
       await gateway.resolveDeferred("sessions.describe", undefined, {
         match: { key: sessionKey },
@@ -462,7 +466,7 @@ export function defineSessionPlacementModuleBoundaryTests(
       });
       expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
       expect(await gateway.getRequests("sessions.delete")).toHaveLength(0);
-      const send = await gateway.waitForRequest("chat.send");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       expect(send.params).toMatchObject({
         sessionKey,
         sessionId: "session-cloud-e2e",

@@ -16,7 +16,7 @@ import {
 import { McpAuthStatusResultSchema } from "./mcp-auth-status.js";
 import { PluginCatalogInstallActionSchema } from "./plugin-catalog-install.js";
 import { PluginSdkDeprecationNoticeSchema } from "./plugin-compatibility.js";
-import { PluginCredentialDescriptorSchema } from "./plugin-credentials.js";
+import { PluginCredentialDescriptorSchema } from "./plugin-credentials-schemas.js";
 import {
   PluginDiscoveryCategorySchema,
   PluginDiscoveryIconKeySchema,
@@ -176,7 +176,7 @@ export const PluginsControlUiReloadParamsSchema = closedObject({
 });
 export const PluginsControlUiCatalogSchema = closedObject({
   revision: NonEmptyString,
-  plugins: Type.Array(PluginControlUiModuleSchema, { maxItems: 64 }),
+  plugins: Type.Array(PluginControlUiModuleSchema),
   inlineViews: Type.Optional(
     Type.Array(
       closedObject({
@@ -187,7 +187,7 @@ export const PluginsControlUiCatalogSchema = closedObject({
       }),
     ),
   ),
-  diagnostics: Type.Array(PluginControlUiDiagnosticSchema, { maxItems: 64 }),
+  diagnostics: Type.Array(PluginControlUiDiagnosticSchema),
 });
 export const PluginsControlUiChangedEventSchema = closedObject({ revision: NonEmptyString });
 const PluginControlUiActivationSchema = closedObject({
@@ -197,7 +197,7 @@ const PluginControlUiActivationSchema = closedObject({
   error: Type.Optional(Type.String({ maxLength: 512 })),
 });
 export const PluginsControlUiReportParamsSchema = closedObject({
-  reports: Type.Array(PluginControlUiActivationSchema, { minItems: 1, maxItems: 64 }),
+  reports: Type.Array(PluginControlUiActivationSchema, { minItems: 1 }),
 });
 export const PluginsControlUiStatusParamsSchema = closedObject({
   pluginId: Type.Optional(NonEmptyString),
@@ -206,7 +206,7 @@ export const PluginsControlUiStatusResultSchema = closedObject({
   clients: Type.Array(
     closedObject({
       connId: NonEmptyString,
-      activations: Type.Array(PluginControlUiActivationSchema, { maxItems: 64 }),
+      activations: Type.Array(PluginControlUiActivationSchema),
     }),
     { maxItems: 128 },
   ),
@@ -303,6 +303,8 @@ export const PluginCatalogEntrySchema = closedObject({
   category: Type.Optional(NonEmptyString),
   /** True when the plugin has an install record and can be removed via plugins.uninstall. */
   removable: Type.Optional(Type.Boolean()),
+  /** Stored shared OAuth state for this enabled plugin's operator-configured HTTP servers. */
+  mcpAuth: Type.Optional(McpAuthStatusResultSchema.properties.servers),
 });
 
 /** Omit projection for the full inventory. */
@@ -431,6 +433,12 @@ export const PluginDiscoveryEntrySchema = closedObject({
 });
 
 export const PluginsCatalogBrowseParamsSchema = closedObject({
+  archivedApp: Type.Optional(
+    closedObject({
+      pluginId: Type.String({ minLength: 1, maxLength: 128 }),
+      slug: Type.String({ minLength: 1, maxLength: 128, pattern: "^[a-zA-Z0-9_-]+$" }),
+    }),
+  ),
   query: Type.Optional(Type.String({ maxLength: 200 })),
   searchSource: Type.Optional(Type.Literal("openclaw-control-ui")),
   intent: Type.Optional(PluginDiscoveryIntentSchema),
@@ -443,6 +451,16 @@ export const PluginsCatalogBrowseParamsSchema = closedObject({
 
 export const PluginsCatalogBrowseResultSchema = closedObject({
   items: Type.Array(PluginDiscoveryEntrySchema),
+  archivedApp: Type.Optional(
+    closedObject({
+      installed: Type.Boolean(),
+      pluginName: Type.Optional(NonEmptyString),
+      catalogId: Type.Optional(PluginDiscoveryEntrySchema.properties.id),
+      packageName: Type.Optional(NonEmptyString),
+      iconUrl: Type.Optional(NonEmptyString),
+      pluginIconUrl: Type.Optional(NonEmptyString),
+    }),
+  ),
   categories: Type.Optional(Type.Array(PluginDiscoveryCategorySchema)),
   nextCursor: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
   remoteError: Type.Optional(Type.String()),
@@ -608,6 +626,10 @@ const PluginInstallOptions = {
   enable: Type.Optional(Type.Boolean()),
   mode: Type.Optional(stringLiteralUnion(["install", "update"])),
   acknowledgeInstallPolicyWarning: Type.Optional(Type.Literal(true)),
+  /** Dictation effects disclosed alongside this Install button. */
+  acknowledgeDictation: Type.Optional(
+    closedObject({ provider: NonEmptyString, download: Type.Boolean() }),
+  ),
   acknowledgeCapabilities: Type.Optional(PluginCapabilityAcknowledgmentSchema),
 };
 

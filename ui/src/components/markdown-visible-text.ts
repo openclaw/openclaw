@@ -26,6 +26,21 @@ type VisibleTextOptions = Pick<MarkdownRenderOptions, "mode"> & {
   assistant?: boolean;
   userSkillCommands?: readonly SlashCommandDef[];
 };
+type SessionLinkReference = {
+  key: string;
+  href: string;
+  start: number;
+  end: number;
+  title?: string;
+};
+type SessionTextPart = string | { link: SessionLinkReference; text: string };
+type SessionTextProjection = { text: string; start: number; end: number };
+type VisibleTexts = {
+  texts: readonly string[];
+  readSessionProjections?: (
+    readTitle: (key: string, href: string) => string | undefined,
+  ) => readonly SessionTextProjection[];
+};
 const visibleTexts = new WeakMap<
   object,
   {
@@ -33,7 +48,7 @@ const visibleTexts = new WeakMap<
     document: boolean;
     assistant: boolean;
     userSkillCommands: VisibleTextOptions["userSkillCommands"];
-    texts: readonly string[];
+    visible: VisibleTexts;
   }
 >();
 
@@ -41,11 +56,33 @@ function collectVisibleText(
   tokens: readonly Token[],
   parts: string[],
   trees: [number, string][] | undefined,
+  sessionLinks: SessionLinkReference[],
 ): void {
+  let sessionLink: SessionLinkReference | undefined;
   for (const token of tokens) {
     switch (token.type) {
       case "inline":
-        collectVisibleText(token.children ?? [], parts, trees);
+        collectVisibleText(token.children ?? [], parts, trees, sessionLinks);
+        break;
+      case "link_open": {
+        const key = String(token.attrGet("data-session-key") ?? "");
+        const href = String(token.attrGet("data-session-href") ?? "");
+        if (
+          (key || href) &&
+          !String(token.attrGet("class") ?? "")
+            .split(/\s+/u)
+            .includes("markdown-session-link--stored")
+        ) {
+          sessionLink = { key, href, start: parts.length, end: parts.length };
+          sessionLinks.push(sessionLink);
+        }
+        break;
+      }
+      case "link_close":
+        if (sessionLink) {
+          sessionLink.end = parts.length;
+          sessionLink = undefined;
+        }
         break;
       case "text":
       case "skill_reference":
@@ -100,7 +137,7 @@ export function markdownVisibleTexts(
   owner: unknown,
   markdown: string,
   options: VisibleTextOptions = {},
-): readonly string[] {
+): VisibleTexts {
   // Recovered views may wrap the same saved message in a new expansion. Its
   // immutable source owns the selected mention offsets for these exact bytes.
   const prepared = options.prepared?.displayMarkdown === markdown ? options.prepared : undefined;
@@ -117,8 +154,10 @@ export function markdownVisibleTexts(
     cached.assistant === assistant &&
     cached.userSkillCommands === options.userSkillCommands
   ) {
-    return cached.texts;
+    return cached.visible;
   }
+  const sessionLinks: SessionLinkReference[] = [];
+  let sessionTexts: SessionTextPart[][] | undefined;
   let raw = markdown;
   let tree: string | undefined;
   // Selected mention offsets belong to the same immutable message as this cache.
@@ -151,13 +190,30 @@ export function markdownVisibleTexts(
       });
       environment.humanMentionTokens = selected.tokens;
       const trees: [number, string][] | undefined = assistant ? [] : undefined;
-      collectVisibleText(parser.parse(source, environment), parts, trees);
+      collectVisibleText(parser.parse(source, environment), parts, trees, sessionLinks);
       raw = parts.join("");
+      const projections = sessionLinks.length ? [trees?.length ? [...parts] : parts] : undefined;
       if (trees?.length) {
         for (const [index, text] of trees) {
           parts[index] = text;
         }
         tree = parts.join("");
+        projections?.push(parts);
+      }
+      if (projections) {
+        sessionTexts = projections.map((projection) => {
+          const segments: SessionTextPart[] = [];
+          let cursor = 0;
+          for (const link of sessionLinks) {
+            segments.push(projection.slice(cursor, link.start).join(""), {
+              link,
+              text: projection.slice(link.start, link.end).join(""),
+            });
+            cursor = link.end;
+          }
+          segments.push(projection.slice(cursor).join(""));
+          return segments;
+        });
       }
     } catch {
       // As in the renderer, failed parses keep literal source. Cache that result too.
@@ -167,14 +223,59 @@ export function markdownVisibleTexts(
   if (tree !== undefined && tree !== raw) {
     texts.push(tree.normalize("NFC"));
   }
+  const visible: VisibleTexts = { texts };
+  if (sessionTexts) {
+    const templates = sessionTexts;
+    let resolved: readonly SessionTextProjection[] | undefined;
+    visible.readSessionProjections = (readTitle) => {
+      let changed = false;
+      let hasTitle = false;
+      for (const link of sessionLinks) {
+        const title = readTitle(link.key, link.href);
+        hasTitle ||= title !== undefined;
+        if (link.title !== title) {
+          link.title = title;
+          changed = true;
+        }
+      }
+      if (!resolved || changed) {
+        resolved = hasTitle
+          ? templates.map((parts, index) => {
+              const source = (texts[index] ?? texts[0]!).replace(/\s+/gu, " ");
+              const text = parts
+                .map((part) => (typeof part === "string" ? part : (part.link.title ?? part.text)))
+                .join("")
+                .normalize("NFC")
+                .replace(/\s+/gu, " ");
+              let start = 0;
+              while (
+                start < source.length &&
+                start < text.length &&
+                source[start] === text[start]
+              ) {
+                start += 1;
+              }
+              let end = text.length;
+              let sourceEnd = source.length;
+              while (end > start && sourceEnd > start && text[end - 1] === source[sourceEnd - 1]) {
+                end -= 1;
+                sourceEnd -= 1;
+              }
+              return { text, start, end };
+            })
+          : [];
+      }
+      return resolved;
+    };
+  }
   if (cacheOwner) {
     visibleTexts.set(cacheOwner, {
       markdown,
       document,
       assistant,
       userSkillCommands: options.userSkillCommands,
-      texts,
+      visible,
     });
   }
-  return texts;
+  return visible;
 }

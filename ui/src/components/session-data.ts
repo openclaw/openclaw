@@ -11,7 +11,10 @@ import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { projectPresencePayload } from "../lib/presence-users.ts";
 import type { CatalogSessionContinuedDetail } from "../lib/sessions/catalog-key.ts";
-import { childSessionListQuery } from "../lib/sessions/child-session-data.ts";
+import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  childSessionListQuery,
+} from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import {
@@ -89,8 +92,15 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
 
   sessionResultsByAgent: Record<string, SessionsListResult> = {};
 
+  get chipUnreadRows(): readonly GatewaySessionRow[] | undefined {
+    return this.stopChipUnread
+      ? rosterActivityStore(this.context).snapshot.result?.sessions
+      : undefined;
+  }
+
   private stopSources: (() => void) | undefined;
   private stopRoster: (() => void) | undefined;
+  private stopChipUnread: (() => void) | undefined;
   private roster: ReturnType<typeof rosterActivityStore> | undefined;
   private renderFrame: number | undefined;
   private active = false;
@@ -274,6 +284,17 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       this.requestSessionDataUpdate();
       void this.scheduleSidebarSessions();
     }
+    const chipUnread =
+      this.inputs.sidebarAgentsMode === "chip" &&
+      this.inputs.navigationVisible &&
+      !hasSidebarListFilter(this.inputs) &&
+      (this.context.agents.state.agentsList?.agents.length ?? 0) > 1;
+    if (chipUnread !== Boolean(this.stopChipUnread)) {
+      this.stopChipUnread?.();
+      this.stopChipUnread = chipUnread
+        ? rosterActivityStore(this.context).subscribe(this.requestSessionDataUpdate)
+        : undefined;
+    }
     this.lineage.synchronize();
     const scope = this.readPresentationScope();
     if (scope.some((value, index) => value !== this.presentationScope[index])) {
@@ -324,6 +345,8 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.stopSources = undefined;
     this.stopRoster?.();
     this.stopRoster = undefined;
+    this.stopChipUnread?.();
+    this.stopChipUnread = undefined;
     this.roster?.setInvolvingMe(false);
     this.roster = undefined;
     // A provider replacement releases the view while retaining its sidebar owner.
@@ -682,7 +705,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       await existing.hydration;
       return;
     }
-    const scope = { ...childSessionListQuery(parentKey), source: "sidebar" as const };
+    const scope = {
+      ...childSessionListQuery(parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
+      source: "sidebar" as const,
+    };
     const query: SidebarChildSessionQuery = {};
     this.childSessionQueries.set(parentKey, query);
     const isCurrent = () =>
@@ -707,8 +733,8 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       query.observation.dispose();
       return;
     }
-    query.refresh = query.observation
-      .refresh()
+    query.refresh = sessions
+      .refreshList(scope)
       .catch(() => undefined)
       .finally(() => {
         query.refresh = undefined;

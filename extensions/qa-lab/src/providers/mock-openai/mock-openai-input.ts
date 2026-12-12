@@ -1,3 +1,4 @@
+import { CHECKPOINT_INSTRUCTION_MARKER } from "openclaw/plugin-sdk/qa-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { countImageInputs } from "../shared/image-inputs.js";
 import { isInternalRuntimeContextCarrierText } from "../shared/runtime-context.js";
@@ -212,7 +213,16 @@ function extractCurrentRuntimeContextCarriers(input: ResponsesInputItem[]): stri
   if (!turn) {
     return [];
   }
-  return input.slice(turn.index + 1).flatMap((item) => {
+  const preceding = input[turn.index - 1];
+  const precedingTurn = input[turn.index - 2];
+  const start =
+    isInternalRuntimeContextCarrierText(extractInputText(preceding?.content)) &&
+    (classifyScenarioContinuation(turn.text) === "continue" ||
+      !precedingTurn ||
+      !isUserTurn(precedingTurn))
+      ? turn.index - 1
+      : turn.index + 1;
+  return input.slice(start).flatMap((item) => {
     const text = extractInputText(item.content);
     return isInternalRuntimeContextCarrierText(text) ? [text] : [];
   });
@@ -293,7 +303,12 @@ export function resolveMockSubagentTurn(input: ResponsesInputItem[]):
     const kickoff = QA_SUBAGENT_TERMINAL_MATRIX_PROMPT_RE.exec(current)?.[1]?.toLowerCase();
     // Explicit recovery resumes the preceding task; a fresh unrelated user turn
     // fences history even when old turns mention one of these QA scenarios.
-    if (!privateWorker && !worker && !kickoff && isSubagentRecoveryText(current)) {
+    if (
+      !privateWorker &&
+      !worker &&
+      !kickoff &&
+      classifyScenarioContinuation(current) === "continue"
+    ) {
       continue;
     }
     return {
@@ -635,10 +650,11 @@ export function classifyMockOpenAiRequest(
   if (instructionText.startsWith("Write an Activity recap for someone scanning their tasks:")) {
     return "activity-summary";
   }
+  // Warm and cold checkpoint requests both end with the instruction as their last user item.
+  const last = input.at(-1);
   if (
-    /context summarization assistant[\s\S]*structured summary[\s\S]*do not continue/i.test(
-      instructionText,
-    )
+    last?.role === "user" &&
+    extractInputText(last.content).startsWith(CHECKPOINT_INSTRUCTION_MARKER)
   ) {
     return "compaction-summary";
   }
@@ -761,4 +777,11 @@ export function parseToolOutputJson(toolOutput: string): Record<string, unknown>
   } catch {
     return null;
   }
+}
+
+export function parseCodeModeOutput(toolOutput: string): Record<string, unknown> {
+  const json = parseToolOutputJson(toolOutput);
+  return typeof json?.status === "string"
+    ? json
+    : { status: "completed", value: json ?? toolOutput };
 }

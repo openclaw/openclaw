@@ -34,7 +34,7 @@ export const ADMISSION_FILES = new Map([
   ["src/gateway/control-ui-session-pr-read.ts", 4],
   ["src/gateway/factory-github-proof.ts", 2],
   ["src/gateway/github-publication-inspect-reader.ts", 2],
-  ["src/gateway/github-publication-requester.ts", 3],
+  ["src/gateway/github-publication-requester.ts", 2],
   ["src/gateway/http-auth-user-profile.ts", 5],
   ["src/gateway/human-mention-policy.ts", 7],
   ["src/gateway/ios-approval-push-authority.ts", 2],
@@ -102,7 +102,7 @@ export const MINT_FILES = new Map([
 // gate; a tool reads the admitted grant, never the sender. Forwarding the bit to another
 // factory counts too. `session-portal-target.ts` builds the turn gate's owner-only denylist.
 export const TOOL_OWNER_READ_FILES = new Map([
-  ["src/agents/openclaw-tools.gateway.ts", 2],
+  ["src/agents/openclaw-tools.gateway.ts", 1],
   ["src/agents/openclaw-tools.plugin-context.ts", 1],
   ["src/agents/openclaw-tools.ts", 1],
   ["src/agents/tools/gateway-tool.ts", 1],

@@ -18,10 +18,13 @@ import {
   withWorktreeSourceWait,
   WORKTREE_CREATE_LEASE_WAIT_MS,
 } from "../agents/worktrees/allocation.js";
-import { InvalidWorktreeBaseRefError, resolveWorktreeBase } from "../agents/worktrees/base-ref.js";
+import {
+  InvalidWorktreeBaseRefError,
+  namesRemoteDefault,
+  resolveWorktreeBase,
+} from "../agents/worktrees/base-ref.js";
 import { SessionWorktreeSourceChangedError } from "../agents/worktrees/errors.js";
 import { insideGitCheckout } from "../agents/worktrees/git.js";
-import { slugifyWorktreeTitle } from "../agents/worktrees/name.js";
 import {
   captureWorktreeRegistryReadGuard,
   readRegistryWorktree,
@@ -70,6 +73,7 @@ import { resolveExplicitSessionName } from "./session-title-state.js";
 import {
   createSessionWorktreeBinding,
   prepareSessionWorktreeCwd,
+  sessionBranchSlug,
 } from "./session-worktree-binding.js";
 import type { createRepositoryWorkspaceMutationService } from "./worker-environments/repository-workspace-mutation.js";
 import { forkSessionRepositoryWorkspace } from "./worker-environments/session-repository-checkpoints.js";
@@ -313,7 +317,7 @@ export async function prepareSessionWorktree(params: {
       ownerKind: "session" as const,
       ownerId: target.key,
       name: params.name,
-      suggestedName: slugifyWorktreeTitle(params.label ?? ""),
+      suggestedName: sessionBranchSlug(params.label),
       signal: params.signal,
       commitGuard,
       withSource,
@@ -626,11 +630,13 @@ export async function prepareSessionWorktreeCreation(params: {
     return invalidSessionRequest(nonGitWorktreeSourceMessage(params.workspace));
   }
   // Reuse validates the binding, not a selected ref that may have since disappeared.
+  // A deferred base naming origin's default branch resolves in the run, where an empty base fetches.
   const resolvedBase =
     typeof workspace === "string" &&
     baseRef &&
     !params.projectGitUrl &&
-    !lifecycleTarget.entry?.worktree
+    !lifecycleTarget.entry?.worktree &&
+    !(params.deferWorktree && (await namesRemoteDefault(workspace, baseRef, signal, commitGuard)))
       ? withSource
         ? await withWorktreeSourceWait(withSource, waitBudget, (current) =>
             resolveSessionWorktreeBase(workspace, baseRef, signal, () => {

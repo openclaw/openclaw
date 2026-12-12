@@ -12,6 +12,7 @@ import {
 import { createCopilotAgentHarness, type CopilotSessionBinding } from "./harness.js";
 import { createCopilotClientPool, type CopilotClientPool } from "./src/runtime.js";
 
+export { createCopilotAgentHarness };
 export { makeUserTurnRecorder } from "./src/attempt.test-support.js";
 
 export type CopilotSessionBindingForTest = CopilotSessionBinding;

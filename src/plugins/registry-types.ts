@@ -56,7 +56,6 @@ import type {
   MemoryPluginCapabilityRegistration,
   MemoryPromptPreparationRegistration,
   MemoryPromptSupplementRegistration,
-  RegisteredCompactionProvider,
   ResolvedPluginRuntimeArtifact,
   SessionDiscussionProvider,
 } from "./registry-contribution-types.js";
@@ -343,7 +342,6 @@ export type PluginRegistry = {
     nativeCompaction?: AgentHarnessNativeCompaction;
   })[];
   pluginRuntimeArtifacts: Map<string, ResolvedPluginRuntimeArtifact>;
-  compactionProviders: RegisteredCompactionProvider[];
   decisionProviders: Array<{
     pluginId: string;
     host: import("../decisions/provider-host.js").DecisionProviderHost;

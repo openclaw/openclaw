@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { pageNotification } from "./mention-inbox-input.js";
 import { MENTION_RETENTION_MS, type MentionStoreSource } from "./mention-inbox-store.js";
 import { commitMentionChanges, readMentionSnapshot } from "./mention-inbox-worker.js";
 import {
@@ -66,6 +67,21 @@ it("keeps every retained mention visible when query-only target aliases fill the
       ),
     ).toMatchObject({ kind: "committed" });
 
+    await expect(
+      f.inbox.recordCommittedInputAsync(
+        {
+          sourceId: "one-too-many",
+          committedSource: { generation: "test", sequence: sources.size + 1, timestamp: createdAt },
+          sessionKey: SESSION_KEY,
+          sessionId: SESSION_ID,
+          senderProfileId: f.alice.id,
+          recipientProfileIds: [f.bob.id],
+          messageId: "page-notification",
+          ...pageNotification({ pluginId: "notes", id: "detail" }),
+        },
+        f.aliceClient,
+      ),
+    ).rejects.toThrow(/mention notifications could not be delivered/i);
     expect(
       (await readMentionInbox(f.inbox, f.bobClient)).items.map((item) => item.sessionKey),
     ).toEqual(sessionKeys.toReversed());

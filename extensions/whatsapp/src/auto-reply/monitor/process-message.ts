@@ -32,6 +32,8 @@ import { whatsappInboundLog } from "../loggers.js";
 import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
+  groupHistoryScope,
+  isWhatsAppGroupHistorySenderVisible,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
   snapshotGroupHistory,
@@ -150,11 +152,7 @@ export async function processMessage(params: {
     params.msg.payload.media?.path
   ) {
     try {
-      audioTranscript = await transcribeWhatsAppAudioMessage(
-        params.cfg,
-        params.msg,
-        params.route.accountId,
-      );
+      audioTranscript = await transcribeWhatsAppAudioMessage(params.cfg, params.msg, params.route);
     } catch {
       // Transcription failure is non-fatal: keep the empty caption and structured audio fact.
       if (shouldLogVerbose()) {
@@ -214,17 +212,22 @@ export async function processMessage(params: {
         )
       : undefined;
   const historySnapshot = params.groupHistory ?? snapshot;
-  const visibleGroupHistory =
+  const historyLimit = params.groupHistoryLimit ?? 0;
+  const historyVisibility = {
+    mode: contextVisibilityMode,
+    groupPolicy: inboundPolicy.groupPolicy,
+    groupAllowFrom: [...inboundPolicy.groupAllowFrom],
+    authDir: account.authDir,
+  };
+  const visibleRows =
     conversationKind === "group"
       ? resolveVisibleWhatsAppGroupHistory({
           history: historySnapshot?.entries ?? [],
-          mode: contextVisibilityMode,
-          groupPolicy: inboundPolicy.groupPolicy,
-          groupAllowFrom: inboundPolicy.groupAllowFrom,
-          authDir: account.authDir,
+          ...historyVisibility,
         })
       : undefined;
 
+  const visibleGroupHistory = visibleRows?.map(({ entry }) => entry);
   if (conversationKind === "group") {
     const history = visibleGroupHistory ?? [];
     if (history.length > 0) {
@@ -444,7 +447,9 @@ export async function processMessage(params: {
           result.dispatched &&
           turnAdmission.kind === "dispatch" &&
           !result.dispatchResult.commandReply &&
-          !result.dispatchResult.queueCapRejected
+          !result.dispatchResult.queueCapRejected &&
+          !result.dispatchResult.collaborativeSteeringRefused &&
+          !result.dispatchResult.beforeAgentRunBlocked
         ) {
           historySnapshot.markConsumed();
         }
@@ -493,6 +498,28 @@ export async function processMessage(params: {
             },
           },
           ...replyPlan,
+          replyOptions: {
+            ...replyPlan.replyOptions,
+            ...(visibleRows && turnAdmission.kind === "dispatch" && historyLimit > 0
+              ? {
+                  pendingGroupHistory: {
+                    ...groupHistoryScope(
+                      params.groupHistories,
+                      params.groupHistoryKey,
+                      historyVisibility.authDir,
+                      inbound.message.inboundHistory ?? [],
+                      visibleRows,
+                    ),
+                    limit: historyLimit,
+                    rowCount: visibleRows.length,
+                    includesSender: isWhatsAppGroupHistorySenderVisible.bind(
+                      null,
+                      historyVisibility,
+                    ),
+                  },
+                }
+              : {}),
+          },
         };
       },
     },

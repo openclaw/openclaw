@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { runPluginUpdateCommand } from "../../../cli/plugins-update-command.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -18,6 +18,10 @@ import { seedInstalledPluginIndex } from "../../../plugins/test-helpers/installe
 import { convergePluginReleaseCohort } from "../../../plugins/update-cohort.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
+import {
+  detectConfiguredPluginInstallHealthIssues,
+  repairMissingConfiguredPluginInstalls,
+} from "./missing-configured-plugin-install.js";
 import { runPostCorePluginConvergence } from "./post-core-plugin-convergence.js";
 
 const mocks = vi.hoisted(() => ({
@@ -264,3 +268,232 @@ it.each([
     }
   },
 );
+
+const DISCORD_CORE_VERSION = "2026.9.6";
+const DISCORD_CONFIG: OpenClawConfig = { channels: { discord: { enabled: true, token: "x" } } };
+
+function writeDiscordPackage(root: string, version: string): void {
+  writeJson(path.join(root, "package.json"), {
+    name: "@openclaw/discord",
+    version,
+    type: "module",
+    openclaw: { extensions: ["./index.js"] },
+  });
+  writeJson(path.join(root, "openclaw.plugin.json"), {
+    id: "discord",
+    version,
+    channels: ["discord"],
+    configSchema: { type: "object" },
+    channelConfigs: { discord: { schema: { type: "object" } } },
+  });
+  writeText(path.join(root, "index.js"), 'export default { id: "discord", register() {} };\n');
+}
+
+describe("retired source-checkout plugin path records", () => {
+  async function seedRetiredCheckout(options: { coreBundlesDiscord?: boolean } = {}) {
+    const root = tempDirs.make("openclaw-retired-checkout-");
+    const hostRoot = path.join(root, "host");
+    const checkout = path.join(root, "checkout");
+    const stateDir = path.join(root, "state");
+    const bundledDir = path.join(hostRoot, "dist", "extensions");
+    const checkoutPluginDir = path.join(checkout, "extensions", "discord");
+    const npmDir = path.join(stateDir, "npm", "node_modules", "@openclaw", "discord");
+    mocks.hostRoot = hostRoot;
+    writeJson(path.join(hostRoot, "package.json"), {
+      name: "openclaw",
+      version: DISCORD_CORE_VERSION,
+    });
+    fs.mkdirSync(bundledDir, { recursive: true });
+    if (options.coreBundlesDiscord) {
+      writeDiscordPackage(path.join(bundledDir, "discord"), DISCORD_CORE_VERSION);
+    }
+    writeJson(path.join(checkout, "package.json"), { name: "openclaw" });
+    fs.mkdirSync(path.join(checkout, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(checkout, "src"), { recursive: true });
+    fs.writeFileSync(path.join(checkout, "pnpm-workspace.yaml"), "packages: []\n");
+    writeDiscordPackage(checkoutPluginDir, "2026.9.2");
+    const env: NodeJS.ProcessEnv = {
+      HOME: root,
+      OPENCLAW_HOME: root,
+      OPENCLAW_STATE_DIR: stateDir,
+      OPENCLAW_VERSION: DISCORD_CORE_VERSION,
+      OPENCLAW_COMPATIBILITY_HOST_VERSION: DISCORD_CORE_VERSION,
+      OPENCLAW_BUNDLED_PLUGINS_DIR: bundledDir,
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+      OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+      OPENCLAW_DEV_SOURCE_ROOT: undefined,
+    };
+    for (const [key, value] of Object.entries(env)) {
+      vi.stubEnv(key, value);
+    }
+    mocks.getRuntimeConfig.mockReturnValue(DISCORD_CONFIG);
+    const records: Record<string, PluginInstallRecord> = {
+      discord: {
+        source: "path",
+        sourcePath: checkoutPluginDir,
+        installPath: checkoutPluginDir,
+        spec: "@openclaw/discord@2026.9.2",
+        version: "2026.9.2",
+      },
+    };
+    const metadata = {
+      name: "@openclaw/discord",
+      version: DISCORD_CORE_VERSION,
+      resolvedSpec: `@openclaw/discord@${DISCORD_CORE_VERSION}`,
+    };
+    mocks.resolveNpmSpecMetadata.mockResolvedValue({ ok: true, metadata });
+    mocks.installPluginFromNpmSpec.mockImplementation(async (installOptions) => {
+      writeDiscordPackage(npmDir, DISCORD_CORE_VERSION);
+      await installOptions.onBeforePluginArtifactCommit?.({
+        pluginId: "discord",
+        stagedArtifactDir: npmDir,
+        mode: "install",
+        sourceRecord: { source: "npm", spec: installOptions.spec, ...metadata },
+      });
+      return {
+        ok: true,
+        pluginId: "discord",
+        targetDir: npmDir,
+        version: DISCORD_CORE_VERSION,
+        extensions: ["./index.js"],
+        npmResolution: metadata,
+      };
+    });
+    await withPluginCache(createPluginCache(), () =>
+      seedInstalledPluginIndex(records, { config: DISCORD_CONFIG, env }),
+    );
+    return { env, records, checkout, checkoutPluginDir, npmDir };
+  }
+
+  const converge = (cfg: OpenClawConfig, env: NodeJS.ProcessEnv) =>
+    withPluginCache(createPluginCache(), () =>
+      runPostCorePluginConvergence({ cfg, env, compatibilityHostVersion: DISCORD_CORE_VERSION }),
+    );
+
+  it("installs the official package beside the checkout copy once", async () => {
+    const { env, checkoutPluginDir, npmDir } = await seedRetiredCheckout();
+    try {
+      const issues = await withPluginCache(createPluginCache(), () =>
+        detectConfiguredPluginInstallHealthIssues({ cfg: DISCORD_CONFIG, env }),
+      );
+      expect(issues).toEqual([
+        {
+          kind: "source-checkout-copy",
+          pluginId: "discord",
+          installPath: checkoutPluginDir,
+          installSpec: "@openclaw/discord",
+          installSource: "path",
+        },
+      ]);
+
+      const result = await converge(DISCORD_CONFIG, env);
+      expect(mocks.installPluginFromNpmSpec).toHaveBeenCalledTimes(1);
+      expect(mocks.installPluginFromNpmSpec.mock.calls[0]?.[0]).toMatchObject({
+        expectedPluginId: "discord",
+        trustedSourceLinkedOfficialInstall: true,
+      });
+      expect(result.installRecords.discord).toMatchObject({ source: "npm", installPath: npmDir });
+      expect(result.repairedPluginIds).toEqual(["discord"]);
+      expect(result.changes.join("\n")).toContain(
+        'Replaced source-checkout copy of plugin "discord"',
+      );
+      expect((await readRecords({ env }))?.discord?.source).toBe("npm");
+      expect(fs.existsSync(path.join(checkoutPluginDir, "openclaw.plugin.json"))).toBe(true);
+
+      const again = await converge(DISCORD_CONFIG, env);
+      expect(mocks.installPluginFromNpmSpec).toHaveBeenCalledTimes(1);
+      expect(again.repairedPluginIds).toBeUndefined();
+      expect(again.installRecords.discord).toMatchObject({ source: "npm", installPath: npmDir });
+    } finally {
+      await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
+    }
+  });
+
+  it.each([
+    [
+      "plugins install --link selects the checkout copy",
+      (dir: string) => ({ load: { paths: [dir] } }),
+    ],
+    [
+      "a load path selects the checkout extensions root",
+      (dir: string) => ({ load: { paths: [path.dirname(dir)] } }),
+    ],
+    ["the plugin is disabled", () => ({ entries: { discord: { enabled: false } } })],
+    ["the checkout is not a git checkout", undefined],
+  ] as const)("keeps the path record while %s", async (_guard, plugins) => {
+    const { env, records, checkout, checkoutPluginDir } = await seedRetiredCheckout();
+    try {
+      if (!plugins) {
+        fs.rmSync(path.join(checkout, ".git"), { recursive: true });
+      }
+      const result = await converge(
+        { ...DISCORD_CONFIG, ...(plugins ? { plugins: plugins(checkoutPluginDir) } : {}) },
+        env,
+      );
+      expect(mocks.installPluginFromNpmSpec).not.toHaveBeenCalled();
+      expect(result.installRecords.discord).toEqual(records.discord);
+      expect((await readRecords({ env }))?.discord).toEqual(records.discord);
+
+      fs.mkdirSync(path.join(checkout, ".git"), { recursive: true });
+      expect((await converge(DISCORD_CONFIG, env)).repairedPluginIds).toEqual(["discord"]);
+    } finally {
+      await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
+    }
+  });
+
+  it("leaves a checkout copy alone when the running core bundles the plugin", async () => {
+    const { env, records } = await seedRetiredCheckout({ coreBundlesDiscord: true });
+    try {
+      const result = await converge(DISCORD_CONFIG, env);
+      expect(mocks.installPluginFromNpmSpec).not.toHaveBeenCalled();
+      expect((await readRecords({ env }))?.discord).toEqual(records.discord);
+      expect(result.changes.join("\n")).not.toContain("source-checkout");
+    } finally {
+      await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
+    }
+  });
+
+  it("keeps the checkout record and warns when the official install fails", async () => {
+    const { env, records, checkoutPluginDir } = await seedRetiredCheckout();
+    mocks.installPluginFromNpmSpec.mockResolvedValue({
+      ok: false,
+      error: "npm install failed: EACCES",
+    });
+    try {
+      const result = await converge(DISCORD_CONFIG, env);
+      expect(result.installRecords.discord).toEqual(records.discord);
+      expect((await readRecords({ env }))?.discord).toEqual(records.discord);
+      const messages = result.warnings.map((warning) => warning.message);
+      expect(messages).toContainEqual(
+        expect.stringContaining('Failed to replace source-checkout copy of plugin "discord"'),
+      );
+      expect(messages).toContain(
+        `Plugin "discord" still uses the OpenClaw source-checkout copy at ${checkoutPluginDir}. Run openclaw plugins install @openclaw/discord --force to replace it.`,
+      );
+    } finally {
+      await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
+    }
+  });
+
+  it("defers the replacement while the core package swap is in progress", async () => {
+    const { env, records } = await seedRetiredCheckout();
+    try {
+      const deferred = await withPluginCache(createPluginCache(), () =>
+        repairMissingConfiguredPluginInstalls({
+          cfg: DISCORD_CONFIG,
+          env: {
+            ...env,
+            OPENCLAW_UPDATE_IN_PROGRESS: "1",
+            OPENCLAW_UPDATE_DEFER_CONFIGURED_PLUGIN_INSTALL_REPAIR: "1",
+          },
+        }),
+      );
+      expect(mocks.installPluginFromNpmSpec).not.toHaveBeenCalled();
+      expect(deferred.deferredRepairDetails?.join("\n")).toContain('"discord"');
+      expect((await readRecords({ env }))?.discord).toEqual(records.discord);
+      expect((await converge(DISCORD_CONFIG, env)).repairedPluginIds).toEqual(["discord"]);
+    } finally {
+      await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
+    }
+  });
+});

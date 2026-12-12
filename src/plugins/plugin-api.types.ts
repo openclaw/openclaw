@@ -409,10 +409,6 @@ export type OpenClawPluginApi = {
       | import("../decisions/provider-types.js").DecisionProviderV1
       | import("../decisions/provider-types.js").DecisionProviderV2,
   ) => void;
-  /** Register a compaction provider (pluggable summarization backend). */
-  registerCompactionProvider: (
-    provider: import("./compaction-provider.js").CompactionProvider,
-  ) => void;
   /** Register an agent harness implementation. */
   registerAgentHarness: {
     (
