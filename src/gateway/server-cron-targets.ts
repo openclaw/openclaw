@@ -461,6 +461,8 @@ export function createGatewayCronTargetResolver(
         const conversation = conversationFor(job, target, generation);
         const queue = (id: string, notice: Notice) => {
           const receiver = incoming?.coalescing;
+          const paced = incoming?.pacedNoticeIds;
+          const belongsToRun = paced && (id === incoming?.id || paced.has(id));
           return enqueueAutomationSystemEvent(
             notice.text,
             { sessionKey: resolveSystemEventQueueKey(sessionKey, agentId) },
@@ -483,6 +485,7 @@ export function createGatewayCronTargetResolver(
                         conversation,
                         generation.sessionId,
                         target.generation,
+                        belongsToRun ? job.state.runningReceiptId : undefined,
                       ]),
                       assertCurrent: () => {
                         receiver.assertCurrent();
@@ -779,7 +782,9 @@ export function createGatewayCronTargetResolver(
     await restoreAndEnqueueNotices(job, {
       id: uuidv7(),
       pacedNoticeIds:
-        job.pacing && job.schedule.kind !== "at" && job.state.runningAtMs !== undefined
+        job.pacing &&
+        job.state.runningAtMs !== undefined &&
+        (job.state.nextRunAtMs ?? 0) <= job.state.runningAtMs
           ? activeCronJobNoticeIds(job.id)
           : undefined,
       notice: {
@@ -1007,19 +1012,16 @@ export function createGatewayCronTargetResolver(
     },
     rescheduleDeferredSessionEvents(
       jobId: string,
-      fromMs: number,
+      from: number | ReadonlySet<string>,
       toMs: number,
-      pacedNoticeIds?: ReadonlySet<string>,
     ) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         const store = inbox(key);
-        const cancelled = pacedNoticeIds ? undefined : cancelDispatches(key);
+        const cancelled = typeof from === "number" ? cancelDispatches(key) : undefined;
         for (const { key: id, value } of await store.entries()) {
-          if (pacedNoticeIds && !pacedNoticeIds.has(id)) {
-            continue;
-          }
-          if (value.notBeforeRunAtMs === fromMs || cancelled?.has(id)) {
+          const matches = typeof from === "number" ? value.notBeforeRunAtMs === from : from.has(id);
+          if (matches || cancelled?.has(id)) {
             await store.register(id, { ...value, notBeforeRunAtMs: toMs });
             // Restore from the updated row rather than coalescing with the old live cutoff.
             withdrawAutomationSystemEvents("durableKey", id);

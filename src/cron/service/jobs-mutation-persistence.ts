@@ -168,7 +168,7 @@ export async function persistUpdatedJob(params: {
   } else if (
     isTimeScheduledJob(previousJob) &&
     isTimeScheduledJob(committedJob) &&
-    !isDeepStrictEqual(previousJob.schedule, committedJob.schedule) &&
+    scheduleChanged &&
     toMs !== undefined
   ) {
     const fromMs =
@@ -177,7 +177,7 @@ export async function persistUpdatedJob(params: {
         params.jobMutationSnapshot.nowMs,
         params.jobMutationSnapshot.scheduler?.config.userTimezone,
       ) ?? previousJob.state.nextRunAtMs;
-    if (fromMs !== undefined) {
+    if (fromMs !== undefined && fromMs !== toMs) {
       await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, fromMs, toMs);
     }
   }
