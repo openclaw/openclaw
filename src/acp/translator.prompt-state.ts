@@ -12,6 +12,13 @@ export type AcpPendingPrompt = {
   sessionKey: string;
   ledgerSessionId?: string;
   idempotencyKey: string;
+  replyRunId?: string;
+  steerPreHandoffPrefix?: {
+    text: string;
+    agentId?: unknown;
+    observedFirstDelta: boolean;
+    replacedAfterHandoff?: boolean;
+  };
   sendAccepted?: boolean;
   confirmAcceptance?: () => Promise<void>;
   restoreSubscription?: () => Promise<void>;
@@ -26,7 +33,6 @@ export type AcpPendingPrompt = {
   preambleNeedsSeparator?: boolean;
   preamblePreview?: { itemId: string; text: string; sent: string };
   sentThought?: string;
-  streamMessage?: unknown;
   toolCalls?: Map<string, AcpPendingToolCall>;
   toolEventSeq?: Map<string, number>;
   /** IDs already reported to this client, including tools that finished before a disconnect. */
@@ -54,4 +60,24 @@ export type AcpAgentWaitResult = {
   stopReason?: string;
   error?: string;
   terminalReply?: AgentRunTerminalReplySnapshot;
+  steerTargetRunId?: string;
 };
+
+export function activeReplyRunId(pending: AcpPendingPrompt): string {
+  return pending.replyRunId ?? pending.idempotencyKey;
+}
+
+export function isTerminalAgentWaitResult(
+  result: AcpAgentWaitResult | undefined,
+  allowEndedTimeoutWithoutDisposition = false,
+): result is AcpAgentWaitResult {
+  const disposition = result?.terminalReply?.disposition;
+  return (
+    result?.status === "ok" ||
+    result?.status === "error" ||
+    (result?.status === "timeout" &&
+      (disposition === "visible" ||
+        (result.endedAt !== undefined &&
+          (disposition !== undefined || allowEndedTimeoutWithoutDisposition))))
+  );
+}

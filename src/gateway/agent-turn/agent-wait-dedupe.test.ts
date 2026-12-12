@@ -400,6 +400,18 @@ it("keeps whitespace-distinct protocol run IDs separate", async () => {
   });
 });
 
+it("preserves steerTargetRunId from completed chat steering dedupe entries", async () => {
+  const dedupe = new Map<string, DedupeEntry>();
+  writeObservation(dedupe, "steer-b", { status: "ok", steerTargetRunId: "consuming-run-a" });
+  expect(
+    (await prepareExactAgentTurnWait({ dedupe }, { runId: "steer-b", timeoutMs: 0 }).wait()).result,
+  ).toMatchObject({
+    runId: "steer-b",
+    status: "ok",
+    steerTargetRunId: "consuming-run-a",
+  });
+});
+
 it.each([
   ["ok", "active"],
   ["error", "retired"],

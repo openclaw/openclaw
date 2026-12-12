@@ -71,6 +71,7 @@ export type AgentJobTerminalSnapshot = Omit<AgentRunTerminalOutcome, "reason"> &
   /** Final payloads of an `ok` run, from its published result; agent.wait returns them. */
   payloads?: unknown[];
   terminalReply?: AgentRunTerminalReplySnapshot;
+  steerTargetRunId?: string;
 };
 
 export type AgentJobSession = {

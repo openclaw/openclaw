@@ -176,3 +176,30 @@ it.each([
   await expect(recover(request)).resolves.toEqual({ unavailable: reason });
   expect(request).toHaveBeenCalledTimes(reads);
 });
+
+it("bounds consuming-run history recovery after the steered userTurnRunId boundary", async () => {
+  const onMessage = vi.fn();
+  const preSteer = assistant("Pre-steer answer", { runId: "run-a", id: "pre" });
+  const steerUser = {
+    role: "user",
+    content: "follow-up",
+    __openclaw: { idempotencyKey: "steer-b:user" },
+  };
+  const postSteer = assistant("Post-steer answer", { runId: "run-a", id: "post" });
+  const request: RecoveryRequest = async () => ({
+    sessionId: "session",
+    messages: [preSteer, steerUser, postSteer],
+  });
+  await expect(
+    recoverTerminalReply({
+      runId: "run-a",
+      userTurnRunId: "steer-b",
+      scope,
+      result: {},
+      request,
+      signal: new AbortController().signal,
+      onMessage,
+    }),
+  ).resolves.toEqual({ outputText: "Post-steer answer" });
+  expect(onMessage.mock.calls).toEqual([[postSteer]]);
+});

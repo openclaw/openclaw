@@ -42,6 +42,20 @@ export class GatewayChatStreamProjection {
     return { event, missingBaseline: false };
   }
 
+  getRunSnapshot(
+    runId: string,
+    scope: { sessionKey: string; agentId?: unknown },
+  ): { message: unknown; agentId: unknown } | undefined {
+    const entry = this.runs.get(runId);
+    if (!entry || entry.sessionKey !== scope.sessionKey) {
+      return undefined;
+    }
+    if (scope.agentId !== undefined && entry.agentId !== scope.agentId) {
+      return undefined;
+    }
+    return { message: entry.message, agentId: entry.agentId };
+  }
+
   retire(isRetired: (scope: ChatStreamScope) => boolean): void {
     for (const [runId, scope] of this.runs) {
       if (isRetired(scope)) {

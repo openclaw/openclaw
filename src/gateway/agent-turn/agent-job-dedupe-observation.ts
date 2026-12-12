@@ -51,6 +51,7 @@ export function parseDedupeObservation(
     completed?.stopReason;
   const livenessState =
     readNonBlankString(payload?.livenessState) ?? readNonBlankString(resultMeta?.livenessState);
+  const steerTargetRunId = readNonBlankString(payload?.steerTargetRunId);
   const errorMessage =
     typeof payload?.error === "string"
       ? payload.error
@@ -86,6 +87,7 @@ export function parseDedupeObservation(
         ? { providerStarted: terminalOutcome.providerStarted }
         : {}),
       ...(terminalReply ? { terminalReply } : {}),
+      ...(terminalOutcome.status === "ok" && steerTargetRunId ? { steerTargetRunId } : {}),
       // Only the run's own `ok` replay carries its reply; a sticky timeout keeps none.
       ...(terminalOutcome.status === "ok" && Array.isArray(result?.payloads)
         ? { payloads: result.payloads }

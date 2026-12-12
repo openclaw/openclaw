@@ -574,6 +574,7 @@ export function projectAgentJobObservation(snapshot: AgentJobObservation): Agent
     payloads: snapshot.payloads,
     terminalReceipt: snapshot.terminalReceipt,
     terminalReply: snapshot.terminalReply,
+    ...(snapshot.steerTargetRunId ? { steerTargetRunId: snapshot.steerTargetRunId } : {}),
   };
 }
 

@@ -481,6 +481,7 @@ test.for(["accepted", "unavailable", "rejected", "withdrawn", "long-tool"] as co
         const terminal = await withinTest(steerTerminal.promise, signal);
         expect(terminal.state).toBe("final");
         expect(terminal.message).toBeUndefined();
+        expect(terminal.steerTargetRunId).toBe(createdSession.runId);
         expect(consumed).toEqual([
           { runId: createdSession.runId, text: expect.stringContaining(steerText) },
         ]);
