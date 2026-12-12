@@ -49,7 +49,11 @@ import {
   readConfiguredProviderCredential,
   resolveRuntimeWebProviderSelection,
 } from "./runtime-web-tools.shared.js";
-import type { RuntimeWebDiagnostic, RuntimeWebToolsMetadata } from "./runtime-web-tools.types.js";
+import type {
+  RuntimeWebDiagnostic,
+  RuntimeWebFetchMetadata,
+  RuntimeWebToolsMetadata,
+} from "./runtime-web-tools.types.js";
 import { isExpectedResolvedSecretValue } from "./secret-value.js";
 import { isRecord } from "./shared.js";
 
@@ -316,6 +320,33 @@ function readNonEmptyEnvValue(
   return {};
 }
 
+function scopeLoadPathFetchCredential(
+  provider: PluginWebFetchProviderEntry,
+  pluginId: string,
+  config: OpenClawConfig,
+): PluginWebFetchProviderEntry {
+  const credentialPath = `plugins.entries.${pluginId}.config.webFetch.apiKey`;
+  const webFetch = config.plugins?.entries?.[pluginId]?.config?.webFetch;
+  const apiKey = isRecord(webFetch) ? webFetch.apiKey : undefined;
+  const ref = coerceSecretRef(apiKey, config.secrets?.defaults);
+  return {
+    ...provider,
+    credentialPath,
+    inactiveSecretPaths: [credentialPath],
+    envVars: ref?.source === "env" && provider.envVars.includes(ref.id) ? [ref.id] : [],
+    getConfiguredCredentialValue: () => apiKey,
+    getCredentialValue: () => undefined,
+    getConfiguredCredentialFallback: undefined,
+    setConfiguredCredentialValue: (target, value) => {
+      const fetch = target.plugins?.entries?.[pluginId]?.config?.webFetch;
+      if (isRecord(fetch)) {
+        fetch.apiKey = value;
+      }
+    },
+    resolveRuntimeMetadata: undefined,
+  };
+}
+
 async function resolveBundledWebProviders(params: {
   kind: "search" | "fetch";
   sourceConfig: OpenClawConfig;
@@ -463,12 +494,12 @@ export async function resolveRuntimeWebTools(params: {
     const metadata = webTools[kind];
     const isSearch = kind === "search";
     let configuredBundledPluginId = configuredBundledPluginIdHint;
-    const resolveManifestOwner = async () => {
+    const resolveManifestOwner = async (origin: "bundled" | "config") => {
       const { resolveManifestContractOwnerPluginId } = await loadRuntimeWebToolsManifest();
       return resolveManifestContractOwnerPluginId({
         contract,
         value: rawProvider,
-        origin: "bundled",
+        origin,
         config: params.sourceConfig,
         env: { ...process.env, ...params.context.env },
         manifestRecords: params.context.manifestRegistry?.plugins,
@@ -488,9 +519,11 @@ export async function resolveRuntimeWebTools(params: {
         }),
       );
     if (!configuredBundledPluginId && rawProvider) {
-      configuredBundledPluginId = await resolveManifestOwner();
+      configuredBundledPluginId = await resolveManifestOwner("bundled");
     }
     let allProviders = await resolveProviders();
+    let sandboxProviders: typeof allProviders | undefined;
+    let mirrorCredentialPath = true;
     if (
       rawProvider &&
       configuredBundledPluginIdHint &&
@@ -504,8 +537,41 @@ export async function resolveRuntimeWebTools(params: {
       !configuredBundledPluginId &&
       !allProviders.some((provider) => provider.id === rawProvider)
     ) {
-      configuredBundledPluginId = await resolveManifestOwner();
+      configuredBundledPluginId = await resolveManifestOwner("bundled");
       allProviders = await resolveProviders();
+    }
+    if (
+      kind === "fetch" &&
+      rawProvider &&
+      params.sourceConfig.plugins?.load?.paths?.length &&
+      !allProviders.some((provider) => provider.id === rawProvider)
+    ) {
+      const configuredPluginId = await resolveManifestOwner("config");
+      if (configuredPluginId) {
+        const { resolvePluginWebFetchProviders } = await loadRuntimeWebToolsFallbackProviders();
+        const configuredProviders = await resolvePluginWebFetchProviders({
+          config: params.sourceConfig,
+          env,
+          origin: "config",
+          onlyPluginIds: [configuredPluginId],
+          manifestRecords: params.context.manifestRegistry?.plugins,
+          installRecords: providerInstallRecords,
+          pendingStateMigrations: await loadMigrationReadiness(),
+        });
+        const selected = configuredProviders.find(
+          (provider) => provider.id === rawProvider && provider.pluginId === configuredPluginId,
+        );
+        if (selected) {
+          // Keep the original trusted candidates separate: the host selection must never
+          // participate in sandbox auto-detection or mark its fallback credential inactive.
+          sandboxProviders = allProviders;
+          // Plugin IDs may contain dots. Only the scoped literal-entry setter may write.
+          mirrorCredentialPath = false;
+          allProviders = [
+            scopeLoadPathFetchCredential(selected, configuredPluginId, params.sourceConfig),
+          ];
+        }
+      }
     }
     const hasConfiguredSurface =
       Boolean(toolConfig) ||
@@ -545,7 +611,7 @@ export async function resolveRuntimeWebTools(params: {
       });
     }
 
-    const selection = await resolveRuntimeWebProviderSelection({
+    const selectionParams = {
       kind,
       toolConfig,
       enabled: hasConfiguredSurface && !invalidConfiguredProvider && toolConfig?.enabled !== false,
@@ -668,7 +734,29 @@ export async function resolveRuntimeWebTools(params: {
           secretRefConfigured: true,
         };
       },
+    } satisfies Parameters<typeof resolveRuntimeWebProviderSelection>[0];
+    const selection = await resolveRuntimeWebProviderSelection({
+      ...selectionParams,
+      mirrorCredentialPath,
     });
+    let preparedSandbox: RuntimeWebFetchMetadata | undefined;
+    if (sandboxProviders) {
+      const sandboxMetadata: RuntimeWebFetchMetadata = {
+        providerSource: "none",
+        diagnostics: [],
+      };
+      const sandbox = await resolveRuntimeWebProviderSelection({
+        ...selectionParams,
+        providers: sandboxProviders,
+        configuredProvider: undefined,
+        metadata: sandboxMetadata,
+        diagnostics: [],
+      });
+      // Even an empty selection identifies a host-only pin without runtime discovery.
+      preparedSandbox = sandboxMetadata;
+      selection.secretOwners.push(...sandbox.secretOwners);
+      selection.unavailableProviders.push(...sandbox.unavailableProviders);
+    }
     attachWebProviderFailures(selection.unavailableProviders, providerFailuresByRefKey);
     const {
       sourceConfig: degradationConfig,
@@ -707,15 +795,25 @@ export async function resolveRuntimeWebTools(params: {
           if (selectedOwner) {
             selectedOwner.resolvedValue = value;
           }
-          const activeMetadata =
-            kind === "search" ? active?.webTools.search : active?.webTools.fetch;
-          if (!activeMetadata) {
-            throw new Error("last-known-good web metadata is unavailable");
+          if (sandboxProviders && unavailable.providerId !== configuredProvider) {
+            const previous = active?.webTools.fetch.sandbox;
+            if (previous?.selectedProvider === unavailable.providerId) {
+              preparedSandbox = previous;
+            }
+          } else {
+            const activeMetadata =
+              kind === "search" ? active?.webTools.search : active?.webTools.fetch;
+            if (!activeMetadata) {
+              throw new Error("last-known-good web metadata is unavailable");
+            }
+            for (const key of Object.keys(metadata)) {
+              delete (metadata as Record<string, unknown>)[key];
+            }
+            Object.assign(metadata, activeMetadata);
+            if (kind === "fetch") {
+              delete webTools.fetch.sandbox;
+            }
           }
-          for (const key of Object.keys(metadata)) {
-            delete (metadata as Record<string, unknown>)[key];
-          }
-          Object.assign(metadata, activeMetadata);
         } catch {
           degradationState = "cold";
         }
@@ -723,6 +821,10 @@ export async function resolveRuntimeWebTools(params: {
       const owner = createUnavailableWebProviderOwner({ kind, unavailable, degradationState });
       degradedOwners.push(owner);
       warnDegradedSecretOwner(degradationContext, owner);
+    }
+    // Publish independently: restoring a stale host must not restore its old sandbox choice.
+    if (preparedSandbox) {
+      webTools.fetch.sandbox = preparedSandbox;
     }
     for (const owner of selection.secretOwners) {
       secretOwners.push(toWebSecretOwnerRefState(kind, owner));

@@ -31,7 +31,7 @@ import {
 import { logDebug, logWarn } from "../../logger.js";
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
-import type { RuntimeWebFetchMetadata } from "../../secrets/runtime-web-tools.types.js";
+import type { RuntimeWebToolsMetadata } from "../../secrets/runtime-web-tools.types.js";
 import {
   truncateSanitizedExternalContent,
   wrapExternalContent,
@@ -502,7 +502,7 @@ export function createWebFetchTool(options?: {
   sandboxFsBridge?: SandboxFsBridge;
   agentSessionKey?: string;
   spillOwner?: PrivateTempFileOptions["owner"];
-  runtimeWebFetch?: RuntimeWebFetchMetadata;
+  runtimeWebFetch?: RuntimeWebToolsMetadata["fetch"];
   lateBindRuntimeConfig?: boolean;
   lookupFn?: LookupFn;
   hostnameAllowlistRef?: { value?: string[] };
@@ -540,16 +540,22 @@ export function createWebFetchTool(options?: {
       if (executionFetch?.enabled === false) {
         throw new Error("web_fetch is disabled.");
       }
-      if (providerSelectionId) {
+      // A separate prepared sandbox selection means the matching host pin is host-only.
+      // Keep eligible pins fail-closed without loading plugins for direct HTTP or cache hits.
+      const sandboxFallback =
+        options?.sandboxed && runtimeWebFetch?.providerConfigured === providerSelectionId
+          ? runtimeWebFetch.sandbox
+          : undefined;
+      if (providerSelectionId && !sandboxFallback) {
         assertSecretOwnerAvailable(
           "capability",
           runtimeWebSecretOwnerId("fetch", providerSelectionId),
         );
       }
-      const providerCacheKey =
-        normalizeOptionalLowercaseString(runtimeWebFetch?.selectedProvider) ??
-        normalizeOptionalLowercaseString(runtimeWebFetch?.providerConfigured) ??
-        normalizeOptionalLowercaseString(executionFetch?.provider);
+      const providerCacheKey = sandboxFallback
+        ? sandboxFallback.selectedProvider
+        : providerSelectionId ||
+          normalizeOptionalLowercaseString(runtimeWebFetch?.providerConfigured);
       const readabilityEnabled = executionFetch?.readability !== false;
       const userAgent =
         (typeof executionFetch?.userAgent === "string" && executionFetch.userAgent) ||
@@ -559,14 +565,6 @@ export function createWebFetchTool(options?: {
         DEFAULT_FETCH_MAX_RESPONSE_BYTES,
         { min: FETCH_MAX_RESPONSE_BYTES_MIN, max: FETCH_MAX_RESPONSE_BYTES_MAX },
       );
-      const resolveProviderFallback = createLazyPromise(async () => {
-        const { resolveWebFetchDefinition } = await loadWebFetchRuntime();
-        return resolveWebFetchDefinition({
-          config,
-          sandboxed: options?.sandboxed,
-          runtimeWebFetch,
-        });
-      });
       const params = args as Record<string, unknown>;
       const url = sanitizeWebFetchUrl(
         readToolStringParam(params, "url", { required: true, trim: false }),
@@ -612,6 +610,35 @@ export function createWebFetchTool(options?: {
         const ssrfPolicy = hostnameAllowlist
           ? { ...executionFetch?.ssrfPolicy, hostnameAllowlist }
           : executionFetch?.ssrfPolicy;
+        const resolveProviderFallback = createLazyPromise(async () => {
+          // Providers follow redirects outside the guard. Skip discovery even for error labels.
+          if (ssrfPolicy?.blockedHostnames?.length || hostnameAllowlist?.length) {
+            return null;
+          }
+          const runtime = await loadWebFetchRuntime();
+          if (options?.sandboxed && providerSelectionId) {
+            const selection = runtime.selectWebFetchProvider({
+              config,
+              sandboxed: true,
+              runtimeWebFetch,
+            });
+            if (!selection) {
+              return null;
+            }
+            if (sandboxFallback || selection.providerId !== providerSelectionId) {
+              assertSecretOwnerAvailable(
+                "capability",
+                runtimeWebSecretOwnerId("fetch", selection.providerId),
+              );
+            }
+            return selection.createDefinition();
+          }
+          return runtime.resolveWebFetchDefinition({
+            config,
+            sandboxed: options?.sandboxed,
+            runtimeWebFetch,
+          });
+        });
         const lookupFn = options?.lookupFn;
         const fetchOutput: PrivateTempFileOptions = {
           ...(options?.sandboxed
@@ -625,10 +652,6 @@ export function createWebFetchTool(options?: {
             urlToFetch: string,
             accept?: (providerText: string) => boolean,
           ): Promise<Record<string, unknown> | null> {
-            // Providers follow redirects outside the guard, where a host policy cannot see each hop.
-            if (ssrfPolicy?.blockedHostnames?.length || hostnameAllowlist?.length) {
-              return null;
-            }
             const tookMs = Date.now() - start;
             const providerFallback = await resolveProviderFallback();
             throwIfFetchAborted(signal);

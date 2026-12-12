@@ -37,6 +37,9 @@ export type RuntimeWebFetchMetadata = {
 /** Combined runtime metadata for web search/fetch tools and shared diagnostics. */
 export type RuntimeWebToolsMetadata = {
   search: RuntimeWebSearchMetadata;
-  fetch: RuntimeWebFetchMetadata;
+  fetch: RuntimeWebFetchMetadata & {
+    /** Trusted fallback prepared separately from an explicit host-only selection. */
+    sandbox?: RuntimeWebFetchMetadata;
+  };
   diagnostics: RuntimeWebDiagnostic[];
 };

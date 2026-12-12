@@ -7,7 +7,7 @@ import type {
 } from "../plugins/types.js";
 import { resolvePluginWebFetchProviders } from "../plugins/web-fetch-providers.runtime.js";
 import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-web-tools-state.js";
-import type { RuntimeWebFetchMetadata } from "../secrets/runtime-web-tools.types.js";
+import type { RuntimeWebToolsMetadata } from "../secrets/runtime-web-tools.types.js";
 import {
   hasWebProviderEntryCredential,
   providerRequiresCredential,
@@ -21,7 +21,7 @@ type WebFetchConfig = NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["
 type ResolveWebFetchDefinitionParams = {
   config?: OpenClawConfig;
   sandboxed?: boolean;
-  runtimeWebFetch?: RuntimeWebFetchMetadata;
+  runtimeWebFetch?: RuntimeWebToolsMetadata["fetch"];
   providerId?: string;
 };
 type WebFetchDefinitionResolution = {
@@ -65,6 +65,11 @@ export function listWebFetchProviders(params?: {
 export function resolveWebFetchDefinition(
   options?: ResolveWebFetchDefinitionParams,
 ): WebFetchDefinitionResolution {
+  return selectWebFetchProvider(options)?.createDefinition() ?? null;
+}
+
+/** Select once so callers can check the effective owner before constructing a tool. */
+export function selectWebFetchProvider(options?: ResolveWebFetchDefinitionParams) {
   /** Auto-detects a web_fetch provider after explicit selections have been resolved. */
   function resolveAutoWebFetchProviderId(): string {
     const config = options?.config;
@@ -100,21 +105,43 @@ export function resolveWebFetchDefinition(
     return null;
   }
   const configuredProviderId = normalizeLowercaseStringOrEmpty(fetch?.provider);
+  const configured = configuredProviderId
+    ? providers.find((entry) => entry.id === configuredProviderId)
+    : undefined;
+  const filteredSelection =
+    options?.sandboxed &&
+    configuredProviderId &&
+    !configured &&
+    (runtimeWebFetch?.selectedProvider ?? runtimeWebFetch?.providerConfigured) ===
+      configuredProviderId;
+  let runtimeMetadata = runtimeWebFetch;
+  if (filteredSelection) {
+    runtimeMetadata = runtimeWebFetch?.sandbox;
+  } else if (runtimeWebFetch?.sandbox) {
+    const { sandbox: _sandbox, ...host } = runtimeWebFetch;
+    runtimeMetadata = host;
+  }
   const providerId =
     options?.providerId ??
-    (configuredProviderId
-      ? providers.find((entry) => entry.id === configuredProviderId)?.id
-      : undefined) ??
-    runtimeWebFetch?.selectedProvider ??
+    configured?.id ??
+    runtimeMetadata?.selectedProvider ??
     resolveAutoWebFetchProviderId();
   const provider = providers.find((entry) => entry.id === providerId);
   if (!provider) {
     return null;
   }
-  const definition = provider.createTool({
-    config: options?.config,
-    fetchConfig: fetch as Record<string, unknown> | undefined,
-    runtimeMetadata: runtimeWebFetch,
-  });
-  return definition ? { provider, definition } : null;
+  return {
+    providerId: provider.id,
+    createDefinition(): WebFetchDefinitionResolution {
+      const definition = provider.createTool({
+        config: options?.config,
+        fetchConfig: fetch as Record<string, unknown> | undefined,
+        runtimeMetadata:
+          filteredSelection && provider.id !== runtimeMetadata?.selectedProvider
+            ? undefined
+            : runtimeMetadata,
+      });
+      return definition ? { provider, definition } : null;
+    },
+  };
 }
