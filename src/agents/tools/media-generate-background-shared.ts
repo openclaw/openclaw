@@ -43,6 +43,7 @@ import type { AgentGeneratedAttachment } from "../generated-attachments.js";
 import {
   clearGeneratedMediaTaskActivity,
   createMediaGenerationOperation,
+  findMediaGenerationOperation,
   isMediaGenerationOperationCurrent,
   registerGeneratedMediaTaskActivity,
   updateMediaGenerationOperation,
@@ -287,6 +288,30 @@ async function createMediaGenerationTaskRun(
     const deliveryQueueContext = requesterTranscript
       ? captureOpenClawStateWorkerContext()
       : undefined;
+    const input = params.inputProvenance;
+    let requestedThreadOrigin =
+      params.inboundEventKind === "user_request" && input?.kind === "external_user"
+        ? params.requesterOrigin
+        : undefined;
+    if (
+      requesterTranscript &&
+      input?.kind === "inter_session" &&
+      input.sourceTool === params.toolName &&
+      input.sourceSessionKey?.startsWith(params.toolName + ":")
+    ) {
+      const source = findMediaGenerationOperation(
+        input.sourceSessionKey.slice(params.toolName.length + 1),
+      );
+      if (
+        source?.requesterSessionKey === sessionKey &&
+        source.requesterAgentId === params.requesterAgentId &&
+        source.requesterStorePath === requesterTranscript.storePath &&
+        source.requesterSessionId === requesterTranscript.sessionId &&
+        source.requesterLifecycleRevision === requesterTranscript.lifecycleRevision
+      ) {
+        requestedThreadOrigin = source.boundReplyOrigin;
+      }
+    }
     const task = createMediaGenerationOperation({
       taskId: runId,
       status: "running",
@@ -308,11 +333,7 @@ async function createMediaGenerationTaskRun(
       requesterSessionKey: sessionKey,
       requesterAgentId: params.requesterAgentId,
       requesterOrigin,
-      userRequestOrigin:
-        params.inboundEventKind === "user_request" &&
-        params.inputProvenance?.kind === "external_user"
-          ? params.requesterOrigin
-          : undefined,
+      requestedThreadOrigin,
       detach,
       deliveryMode: params.deliveryMode,
       deliveryQueueContext,

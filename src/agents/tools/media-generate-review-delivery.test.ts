@@ -29,6 +29,7 @@ import {
 import * as queue from "../../infra/session-delivery-queue-storage.js";
 import { observeSessionDeliveryPublications } from "../../infra/session-delivery-queue.test-helpers.js";
 import { cleanOldMedia } from "../../media/store.js";
+import { normalizeInputProvenance } from "../../sessions/input-provenance.js";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db.js";
@@ -185,14 +186,17 @@ it.each([
         throw new Error("Unexpected external send");
       });
       setSubagentAnnounceDeliveryDepsForTest({ callGateway, sendMessage });
-      const handle = await lifecycle.createTaskRun({
+      const taskParams = {
         sessionKey: reviewerKey,
         requesterAgentId: "main",
         requesterOrigin: origin,
-        inboundEventKind: followup ? "user_request" : undefined,
-        inputProvenance: { kind: "external_user" },
         prompt: "synthetic review",
         deliveryMode: "review",
+      } as const;
+      const handle = await lifecycle.createTaskRun({
+        ...taskParams,
+        inboundEventKind: followup ? "user_request" : undefined,
+        inputProvenance: { kind: "external_user" },
       });
       assert(handle?.detach);
       const file = state.statePath("media", "candidate.png");
@@ -219,17 +223,38 @@ it.each([
       expect(request.channel).toBe(visible ? "discord" : undefined);
       expect(request.to).toBe(bound ? "channel:review-thread" : visible ? origin.to : undefined);
       expect(request.threadId).toBe(bound ? "review-thread" : undefined);
-      expect(sendMessage).not.toHaveBeenCalled();
       if (!failure) {
+        const candidate = { taskId: handle.taskId, sessionKey: reviewerKey, agentId: "main" };
         const reviewed = await createImageGenerateReviewActionResult({
           action: "review",
-          taskId: handle.taskId,
-          sessionKey: reviewerKey,
-          agentId: "main",
+          ...candidate,
         });
         expect(JSON.stringify(reviewed)).toContain("review_pending");
         expect(JSON.stringify(reviewed)).toContain(handle.taskId);
+        if (mode === "run" || mode === "run-followup") {
+          await expect(
+            createImageGenerateReviewActionResult({ action: "supersede", ...candidate }),
+          ).resolves.toMatchObject({ details: { status: "superseded" } });
+          const retry = await lifecycle.createTaskRun({
+            ...taskParams,
+            inputProvenance: normalizeInputProvenance(request.inputProvenance),
+            prompt: "corrected image",
+          });
+          assert(retry?.detach);
+          await lifecycle.wakeTaskCompletion({
+            handle: retry,
+            status: "error",
+            statusLabel: "failed",
+            result: "correction failed",
+          });
+          expect(callGateway).toHaveBeenCalledTimes(2);
+          const notice = asRecord(callGateway.mock.calls[1]?.[0]?.params);
+          expect(notice).toMatchObject({ sessionKey: reviewerKey, deliver: visible });
+          expect(notice.to).toBe(request.to);
+          expect(notice.threadId).toBe(request.threadId);
+        }
       }
+      expect(sendMessage).not.toHaveBeenCalled();
     });
   },
 );

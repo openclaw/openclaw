@@ -41,6 +41,7 @@ import { formatAgentInternalEventsForPrompt, type AgentInternalEvent } from "../
 import {
   findMediaGenerationOperation,
   registerMediaGenerationOutputRetainer,
+  updateMediaGenerationOperation,
   type MediaGenerationOperation,
 } from "../media-generation-activity.js";
 import { deliverSubagentAnnouncement } from "../subagents/announce/subagent-announce-delivery.js";
@@ -61,7 +62,7 @@ export type MediaGenerationTaskHandle = {
   requesterSessionKey: string;
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
-  userRequestOrigin?: DeliveryContext;
+  requestedThreadOrigin?: DeliveryContext;
   detach: boolean;
   deliveryMode?: "review";
   /** Original physical queue owner retained when accepted generation outlives its requester. */
@@ -556,18 +557,19 @@ async function wakeMediaGenerationTaskCompletionOnce(
     const directLaunch =
       !run || (run.spawnMode === "session" && run.expectsCompletionMessage === false);
     if (
-      (directLaunch || handle.userRequestOrigin) &&
+      (directLaunch || handle.requestedThreadOrigin) &&
       (!run ||
         matchesSessionGeneration({ ...target, exact: "transcript" }, run.childSessionIdentity))
     ) {
       const bound = await resolveBoundCompletionOrigin(
         [target.sessionKey],
-        handle.userRequestOrigin ?? handle.requesterOrigin,
+        handle.requestedThreadOrigin ?? handle.requesterOrigin,
       );
-      if (!handle.userRequestOrigin || bound?.matchesRequester) {
+      if (!handle.requestedThreadOrigin || bound?.matchesRequester) {
         threadOrigin = bound?.origin;
       }
     }
+    updateMediaGenerationOperation(handle.runId, { boundReplyOrigin: threadOrigin });
   }
   const completionOrigin = threadOrigin ?? handle.requesterOrigin;
   const delivery = await deliverSubagentAnnouncement({
