@@ -104,7 +104,16 @@ afterEach(async () => {
 
 it.each(
   (["git", "package"] as const).flatMap((kind) =>
-    (["committed", "rolled-back", "foreign", "marker-failure"] as const).map((outcome) => ({
+    (
+      [
+        "committed",
+        "rolled-back",
+        "foreign",
+        "marker-failure",
+        "foreign-marker",
+        "tracked-marker",
+      ] as const
+    ).map((outcome) => ({
       kind,
       outcome,
     })),
@@ -145,7 +154,9 @@ it.each(
       );
     }
     const frontendMarker =
-      kind === "git" && outcome !== "foreign"
+      (kind === "git" && outcome !== "foreign") ||
+      outcome === "foreign-marker" ||
+      outcome === "tracked-marker"
         ? path.join(frontend, ".openclaw-launcher")
         : path.join(frontend, ".git", "openclaw-launcher");
     const servingMarker =
@@ -253,6 +264,17 @@ it.each(
         return write(file, ...args);
       });
     }
+    let preservedMarker: string | undefined;
+    if (outcome === "foreign-marker" || outcome === "tracked-marker") {
+      const foreignLauncher = path.join(root, "foreign-launcher.mjs");
+      await fs.writeFile(foreignLauncher, 'console.log("foreign-frontend");');
+      preservedMarker = `${foreignLauncher}\n`;
+      await fs.writeFile(frontendMarker, preservedMarker);
+      if (outcome === "tracked-marker") {
+        await exec("git", ["-C", frontend, "add", ".openclaw-launcher"]);
+        await exec("git", ["-C", frontend, "commit", "-m", "track operator marker"]);
+      }
+    }
     const update = runReleaseUpdateCli({
       runningRoot: frontend,
       channel: kind === "git" ? "dev" : "stable",
@@ -273,11 +295,27 @@ it.each(
       }
       await update;
       const [record] = await listUpdateRunsAsync();
-      if (outcome === "marker-failure") {
+      if (outcome === "marker-failure" || preservedMarker) {
         expect(record).toMatchObject({ status: "failed", reason: "update-failed" });
-        expect(JSON.stringify(record)).toContain("frontend marker write failed");
+        expect(JSON.stringify(record)).toContain(
+          preservedMarker ? "was preserved" : "frontend marker write failed",
+        );
         expect(renderUpdateRunSummary(record!)).toContain("The update could not be completed");
         expect(await readTrial()).toBeNull();
+        if (preservedMarker) {
+          expect(await fs.readFile(frontendMarker, "utf8")).toBe(preservedMarker);
+          const env = Object.fromEntries(
+            Object.entries(process.env).filter(([key]) => !key.startsWith("OPENCLAW_")),
+          );
+          expect((await exec(node, [entry, "--version"], { env })).stdout.trim()).toBe(
+            "foreign-frontend",
+          );
+          if (outcome === "tracked-marker") {
+            expect(
+              (await exec("git", ["-C", frontend, "show", "HEAD:.openclaw-launcher"])).stdout,
+            ).toBe(preservedMarker);
+          }
+        }
         return;
       }
       expect(record).toMatchObject({

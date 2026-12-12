@@ -259,7 +259,7 @@ describe("update command admission with fresh state", () => {
       ],
     });
 
-    await markForwarding(frontend, manifest, prefix);
+    fs.writeFileSync(path.join(frontend, ".openclaw-launcher"), `${manifest}\n`);
     await expect(status()).resolves.toMatchObject({ packageManager: "unknown" });
     fs.unlinkSync(path.join(frontend, ".openclaw-launcher"));
     await expect(updateCommand({ dryRun: true, json: true })).rejects.toMatchObject({ code: 0 });

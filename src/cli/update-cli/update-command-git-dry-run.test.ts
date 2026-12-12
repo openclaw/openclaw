@@ -497,6 +497,7 @@ it.each([
       expect.objectContaining({
         currentVersion: observedCurrentVersion,
         targetVersion: channel === "dev" ? null : releasedVersion,
+        ...(opts.sha ? { targetSha: releasedSha } : {}),
         downgradeRisk:
           "risk" in scenario ? scenario.risk : legacy ? false : channel === "dev" ? null : true,
         run: historicalRun,
@@ -530,6 +531,16 @@ it.each([
       await previewUpdateCommand({ ...preview, opts: { ...opts, json: false } });
       const printed = log.mock.calls.map(([line]) => line).join("\n");
       expect(printed).not.toMatch(/confirmation|would be required/iu);
+      if (opts.sha) {
+        expect(printed).toContain(`Target commit: ${releasedSha}`);
+        expect(printed).toContain(`Prepare Git release at commit ${releasedSha} (build/doctor)`);
+        expect(printed).not.toContain("fetch/rebase");
+        expect(output.mock.calls[0]?.[0]).toMatchObject({
+          actions: expect.arrayContaining([
+            `Prepare Git release at commit ${releasedSha} (build/doctor)`,
+          ]),
+        });
+      }
       if ("unknownCurrent" in scenario) {
         expect(printed).toContain("Current version: unknown");
         expect(printed).toContain(`Target version: ${releasedVersion}`);

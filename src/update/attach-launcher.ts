@@ -2,6 +2,7 @@
 // launcher, whose next start switches to the pending trial.
 import fs from "node:fs/promises";
 import path from "node:path";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { stageReleaseService } from "./convert-service.js";
 import { writeLauncher } from "./launcher.js";
 import { switchLink } from "./store.js";
@@ -44,11 +45,46 @@ export async function markForwarding(runningRoot: string, launcher: string, pref
   if (runningRoot.startsWith(path.join(prefix, "releases") + path.sep)) {
     return;
   }
-  // A main working tree keeps the marker inside `.git`; a linked worktree's `.git` is a file,
-  // so it and package trees use the root-level marker the forwarder also reads.
-  const gitDir = await fs.stat(path.join(runningRoot, ".git")).catch(() => null);
+  const matchesExisting = async (marker: string) => {
+    if (!(await fs.lstat(marker).catch(ignoreMissingPath))) {
+      return false;
+    }
+    let cause: unknown;
+    try {
+      const current = (await fs.readFile(marker, "utf8")).trim();
+      if (
+        path.isAbsolute(current) &&
+        (await fs.realpath(current)) === (await fs.realpath(launcher))
+      ) {
+        return true;
+      }
+    } catch (error) {
+      cause = error;
+    }
+    throw new Error(
+      `The existing forwarding marker at ${marker} conflicts with this launcher and was preserved. Review that marker before retrying the update.`,
+      { cause },
+    );
+  };
+  // The forwarder reads the root marker first. Never overwrite another owner or rewrite
+  // a matching marker (which may be tracked or name this launcher through a path alias).
+  const rootMarker = path.join(runningRoot, ".openclaw-launcher");
+  if (await matchesExisting(rootMarker)) {
+    return;
+  }
+  // Main checkouts keep new markers inside `.git`; linked worktrees and packages do not.
+  const gitDir = await fs.stat(path.join(runningRoot, ".git")).catch(ignoreMissingPath);
   const marker = gitDir?.isDirectory()
     ? path.join(runningRoot, ".git", "openclaw-launcher")
-    : path.join(runningRoot, ".openclaw-launcher");
-  await fs.writeFile(marker, `${launcher}\n`);
+    : rootMarker;
+  if (marker !== rootMarker && (await matchesExisting(marker))) {
+    return;
+  }
+  try {
+    await fs.writeFile(marker, `${launcher}\n`, { flag: "wx" });
+  } catch (error) {
+    if (!hasErrnoCode(error, "EEXIST") || !(await matchesExisting(marker))) {
+      throw error;
+    }
+  }
 }

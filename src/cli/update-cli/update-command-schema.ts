@@ -182,11 +182,15 @@ export async function previewUpdateCommand(params: {
       );
     } else if (target.updateInstallKind === "git") {
       actions.push(
-        preflight.releaseTag
-          ? `Select Git release ${preflight.releaseTag}`
-          : gitDowngrade
-            ? "Keep the serving Git release; select an explicit commit to downgrade"
-            : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
+        opts.sha
+          ? gitTarget?.sha
+            ? `Prepare Git release at commit ${gitTarget.sha} (build/doctor)`
+            : "Resolve the requested Git commit before preparing the release"
+          : preflight.releaseTag
+            ? `Select Git release ${preflight.releaseTag}`
+            : gitDowngrade
+              ? "Keep the serving Git release; select an explicit commit to downgrade"
+              : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
       );
     } else if (currentRelease) {
       actions.push(
@@ -271,6 +275,7 @@ export async function previewUpdateCommand(params: {
       tag: target.packageInstallSpec ?? target.tag,
       currentVersion,
       targetVersion,
+      ...(opts.sha && gitTarget?.sha ? { targetSha: gitTarget.sha } : {}),
       ...(targetVersionReason ? { targetVersionReason } : {}),
       downgradeRisk:
         target.updateInstallKind === "git"
@@ -293,6 +298,9 @@ export async function previewUpdateCommand(params: {
       defaultRuntime.log(`  Mode: ${theme.muted(preview.mode)}`);
       defaultRuntime.log(`  Channel: ${theme.muted(preview.effectiveChannel)}`);
       defaultRuntime.log(`  Tag/spec: ${theme.muted(preview.tag)}`);
+      if (preview.targetSha) {
+        defaultRuntime.log(`  Target commit: ${theme.muted(preview.targetSha)}`);
+      }
       if (target.updateInstallKind === "git" && !preview.currentVersion) {
         defaultRuntime.log("  Current version: unknown");
       } else if (preview.currentVersion) {
