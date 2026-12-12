@@ -87,7 +87,7 @@ it.for([
     const acknowledgment = createDeferred();
     const received: string[] = [];
     const receive = async (text: string) => {
-      received.push(text);
+      received.push(text.replace(/^\[[^\]]+\]\n/, ""));
       if (interrupted !== "before-delivery" && received.length === 1) {
         reachedInterruption.resolve();
         await acknowledgment.promise;
