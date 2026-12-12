@@ -276,10 +276,11 @@ it.each(["default", "selectors", "suffix"])("keeps saved MCP calls stable: %s", 
       ...makeCall("dispatch_action", id),
       arguments: { id, args: {} },
     });
+    const directCalls = mode === "selectors" && available ? 11 : 1;
     const { agent } = captureAgent(listed, {
       streamFn: wrapStreamFnTrimToolCallNames(
         createTurnSequenceStream([
-          [makeCall(alias, "direct")],
+          ...Array.from({ length: directCalls }, (_, i) => [makeCall(alias, `direct-${i}`)]),
           ...(mode === "suffix" ? [] : [[dispatch(alias)], [dispatch("mcp:weather:" + alias)]]),
           [{ type: "text", text: "done" }],
         ]),
@@ -297,9 +298,12 @@ it.each(["default", "selectors", "suffix"])("keeps saved MCP calls stable: %s", 
       expect(calls).toEqual([]);
       return;
     }
-    expect(calls).toEqual(available ? ["weather.probe", "weather-probe"] : ["weather-probe"]);
-    expect(JSON.stringify(results[1]?.content)).toContain("Ambiguous tool name");
-    expect(results[2]).toMatchObject({ toolName: "dispatch_action", isError: false });
+    expect(calls).toEqual([
+      ...Array.from({ length: available ? directCalls : 0 }, () => "weather.probe"),
+      "weather-probe",
+    ]);
+    expect(JSON.stringify(results.at(-2)?.content)).toContain("Ambiguous tool name");
+    expect(results.at(-1)).toMatchObject({ toolName: "dispatch_action", isError: false });
   };
   await plan({
     ...options,

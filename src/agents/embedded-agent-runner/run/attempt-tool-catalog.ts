@@ -429,16 +429,17 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
             : undefined;
         const next = restored.names ?? previous ?? firstMcp;
         catalogRef.sessionPinnedToolNames = next;
-        const pinnedMcp = firstMcp ?? (next && selectDirectMcpToolNames(tools, next));
-        catalogChanged =
-          restored.aliasesRequireRefresh ||
-          entries.some((entry) =>
+        catalogChanged = restored.aliasesRequireRefresh;
+        if (!catalogChanged) {
+          const pinnedMcp = firstMcp ?? (next && selectDirectMcpToolNames(tools, next));
+          catalogChanged = entries.some((entry) =>
             entry.source === "mcp"
               ? Boolean(entry.directVisible) !== (pinnedMcp?.has(entry.name) === true)
               : next?.has(entry.name) === true &&
                 !entry.directVisible &&
                 !TOOL_SEARCH_CONTROL_TOOL_NAMES.has(entry.name),
           );
+        }
       }
       if (catalogChanged || pin(tools, false) !== tools) {
         await withRuntimeToolSchemaQuarantine((record) => refreshTools(record, false));
