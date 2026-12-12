@@ -728,6 +728,7 @@ export async function admitChatSend(
       rejectSessionRoutingChanged,
       releaseSourceWorkAdmission: retainedWork.release,
       retainGatewayWorkAdmission: retainedWork.retain,
+      assertCommittedDestinationCurrent: retainedWork.assertCommittedDestinationCurrent,
       recordFailureNotice: retainedWork.recordFailureNotice,
       withInputCommitPublication: retainedWork.withInputCommitPublication,
       acquireInputActor: () => retainedWork.acquireInputActor(),

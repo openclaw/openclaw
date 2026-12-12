@@ -290,8 +290,11 @@ type SessionTranscriptAssistantAppendOptions = {
   /** Prepare display attachments in the writer queue; replays retain their accepted IDs. */
   prepareDisplayContent?: () => Promise<Array<Record<string, unknown>> | undefined>;
   contextFreeCommand?: true;
+  stopReason?: "stop" | "aborted";
+  ttsSupplement?: { textSha256: string };
   /** Delivered command exchanges are replayable conversation, not delivery bookkeeping. */
   command?: { text: string; idempotencyKey: string };
+  commandReplyOnly?: boolean;
 };
 
 export async function appendAssistantMessageToSessionTranscript(
@@ -334,10 +337,11 @@ export async function appendAssistantMessageToSessionTranscript(
       ...(displayContent ? { [ASSISTANT_DISPLAY_CONTENT_FIELD]: displayContent } : {}),
       api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
       provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-      model: params.command ? "command" : OPENCLAW_DELIVERY_MIRROR_MODEL,
+      model: params.command || params.commandReplyOnly ? "command" : OPENCLAW_DELIVERY_MIRROR_MODEL,
       usage: makeZeroUsageSnapshot(),
-      stopReason: "stop" as const,
+      stopReason: params.stopReason ?? ("stop" as const),
       timestamp: Date.now(),
+      ...(params.ttsSupplement ? { openclawTtsSupplement: params.ttsSupplement } : {}),
       ...(!params.command && params.deliveryMirror
         ? { openclawDeliveryMirror: params.deliveryMirror }
         : {}),
@@ -530,7 +534,7 @@ async function appendExactAssistantMessageWithSource(
     publishWhen: params.prepareDisplayContent ? "always" : undefined,
     touchSessionEntry: true,
     messages: [
-      ...(params.command
+      ...(params.command && !params.commandReplyOnly
         ? [
             {
               message: {

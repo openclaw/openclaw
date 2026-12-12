@@ -1,7 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
-import { prepareCommandTranscriptReply } from "../../config/sessions/command-transcript.js";
+import {
+  deferGatewayTranscriptAppendAfterActiveTurn,
+  prepareCommandTranscriptReply,
+  shouldDeferDeliveredCommandExchange,
+} from "../../config/sessions/command-transcript.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import {
   projectAssistantDisplayContent,
@@ -138,6 +143,8 @@ export async function finalizeChatSendDispatchedReplies(
     stopReason?: string;
     commandText?: string;
     requesterConnId?: string;
+    retainDeferredCommandPersistence?: () => () => void;
+    assertDeferredCommandDestination?: () => void;
   },
 ): Promise<ReplyPayload | undefined> {
   const {
@@ -178,8 +185,9 @@ export async function finalizeChatSendDispatchedReplies(
     };
   }
 
+  const runtimeOwnsTranscript = params.runtimeOwnsTranscript === true;
   const contextFreeCommand =
-    !params.runtimeOwnsTranscript &&
+    !runtimeOwnsTranscript &&
     deliveredReplies.length > 0 &&
     deliveredReplies.every(({ input }) => {
       const payload = readChatSendReplyPayload(input);
@@ -317,75 +325,155 @@ export async function finalizeChatSendDispatchedReplies(
       (payload) => getReplyPayloadMetadata(payload)?.assistantTranscriptOwned === true,
     );
     const shouldAppendAssistantTranscript = Boolean(
-      ((!params.runtimeOwnsTranscript && !payloadOwnsAssistantTranscript) ||
-        useTranscriptMirrorOwner) &&
+      ((!runtimeOwnsTranscript && !payloadOwnsAssistantTranscript) || useTranscriptMirrorOwner) &&
       canAppendAssistantTranscript &&
       (transcriptReply || persistedContentForAppend?.length),
     );
-    if (contextFreeCommand) {
-      await persistUserTurnTranscript({ contextFreeCommand: true });
-    } else {
-      await persistUserTurnTranscript();
-    }
-    if (!authorizeDelivery("transcript append")) {
-      return undefined;
-    }
-    if (shouldAppendAssistantTranscript) {
-      const appended = await appendInjectedAssistantMessageToTranscript({
+    const commandText = params.commandText;
+    const deferCommandTranscript =
+      !runtimeOwnsTranscript &&
+      !contextFreeCommand &&
+      commandText !== undefined &&
+      rawFinalPayloads.length > 0 &&
+      rawFinalPayloads.every(
+        (payload) => getReplyPayloadMetadata(payload)?.commandReply === true,
+      ) &&
+      shouldDeferDeliveredCommandExchange({
         sessionKey: transcriptSessionKey,
-        message: transcriptReply,
-        ...(persistedContentForAppend?.length ? { content: persistedContentForAppend } : {}),
-        sessionId,
-        storePath: latestStorePath,
         agentId: transcriptAgentId,
-        idempotencyKey: clientRunId,
-        stopReason,
-        ttsSupplement: ttsSupplementMarker,
-        ...(contextFreeCommand ? { contextFreeCommand: true } : {}),
+        storePath: latestStorePath,
         config: cfg,
-        onMessageCommitted: retainCommittedChatReplyMedia,
       });
-      if (appended.ok) {
-        message = broadcastAssistantContent?.length
-          ? applyAssistantDeliveryDirectives({
-              ...(appended.message ? projectAssistantDisplayContent(appended.message) : {}),
-              content: broadcastAssistantContent.map((block) => ({ ...block })),
-            })
-          : appended.message;
-        if (params.commandText !== undefined && message && appended.messageId) {
-          // The append receipt owns the durable row ID; raw append bodies can lack it.
-          // Private command display must survive the later canonical history projection.
-          message = {
-            ...message,
-            __openclaw: {
-              ...asOptionalRecord(message["__openclaw"]),
-              id: appended.messageId,
+    if (deferCommandTranscript && commandText !== undefined) {
+      const deferredReplyEventId = randomUUID();
+      if (authorizeDelivery("transcript append")) {
+        const releaseDeferredPersistence = params.retainDeferredCommandPersistence?.();
+        try {
+          // Keep one finalization owner: the deferred path only moves the Gateway append's
+          // commit past the running turn; the stored reply keeps the same gateway-injected
+          // serialization (api/provider/model, display content, media and TTS markers) as
+          // the idle path.
+          deferGatewayTranscriptAppendAfterActiveTurn(
+            {
+              sessionKey: transcriptSessionKey,
+              agentId: transcriptAgentId,
+              storePath: latestStorePath,
+              config: cfg,
+              persistDeferredInput: () => persistUserTurnTranscript(),
+              onDeferredSettled: releaseDeferredPersistence,
             },
-          };
+            async () => {
+              if (!shouldAppendAssistantTranscript) {
+                return;
+              }
+              const appended = await appendInjectedAssistantMessageToTranscript({
+                sessionKey: transcriptSessionKey,
+                message: transcriptReply,
+                ...(persistedContentForAppend?.length
+                  ? { content: persistedContentForAppend }
+                  : {}),
+                sessionId,
+                storePath: latestStorePath,
+                agentId: transcriptAgentId,
+                idempotencyKey: clientRunId,
+                stopReason,
+                ttsSupplement: ttsSupplementMarker,
+                assertCurrent: params.assertDeferredCommandDestination,
+                config: cfg,
+                onMessageCommitted: retainCommittedChatReplyMedia,
+              });
+              if (!appended.ok) {
+                context.logGateway.warn(
+                  `webchat transcript append failed: ${appended.error ?? "unknown error"}`,
+                );
+              }
+            },
+          );
+        } catch (error) {
+          releaseDeferredPersistence?.();
+          throw error;
         }
-      } else {
-        context.logGateway.warn(
-          `webchat transcript append failed: ${appended.error ?? "unknown error"}`,
-        );
-        const fallbackAssistantContent =
-          stripManagedOutgoingAssistantContentBlocks(persistedAssistantContent) ??
-          stripManagedOutgoingAssistantContentBlocks(assistantContent);
-        const fallbackText = extractAssistantDisplayText(fallbackAssistantContent) ?? displayReply;
-        message = {
+        const liveAssistantContent = broadcastAssistantContent?.length
+          ? broadcastAssistantContent.map((block) => ({ ...block }))
+          : assistantContent;
+        const liveDisplayReply = extractAssistantDisplayText(liveAssistantContent) ?? displayReply;
+        message = applyAssistantDeliveryDirectives({
           role: "assistant",
-          ...(fallbackAssistantContent?.length
-            ? { content: fallbackAssistantContent }
-            : fallbackText
-              ? { content: [{ type: "text", text: fallbackText }] }
-              : {}),
-          ...(fallbackText ? { text: fallbackText } : {}),
+          ...(liveAssistantContent?.length ? { content: liveAssistantContent } : {}),
+          ...(liveDisplayReply ? { text: liveDisplayReply } : {}),
           timestamp: Date.now(),
           ...(ttsSupplementMarker ? { openclawTtsSupplement: ttsSupplementMarker } : {}),
-          stopReason,
-          usage: { input: 0, output: 0, totalTokens: 0 },
-        };
+          __openclaw: { id: deferredReplyEventId },
+        });
       }
-    } else if (broadcastAssistantContent?.length) {
+    } else {
+      if (contextFreeCommand) {
+        await persistUserTurnTranscript({ contextFreeCommand: true });
+      } else {
+        await persistUserTurnTranscript();
+      }
+      if (!authorizeDelivery("transcript append")) {
+        return undefined;
+      }
+      if (shouldAppendAssistantTranscript) {
+        const appended = await appendInjectedAssistantMessageToTranscript({
+          sessionKey: transcriptSessionKey,
+          message: transcriptReply,
+          ...(persistedContentForAppend?.length ? { content: persistedContentForAppend } : {}),
+          sessionId,
+          storePath: latestStorePath,
+          agentId: transcriptAgentId,
+          idempotencyKey: clientRunId,
+          stopReason,
+          ttsSupplement: ttsSupplementMarker,
+          ...(contextFreeCommand ? { contextFreeCommand: true } : {}),
+          config: cfg,
+          onMessageCommitted: retainCommittedChatReplyMedia,
+        });
+        if (appended.ok) {
+          message = broadcastAssistantContent?.length
+            ? applyAssistantDeliveryDirectives({
+                ...(appended.message ? projectAssistantDisplayContent(appended.message) : {}),
+                content: broadcastAssistantContent.map((block) => ({ ...block })),
+              })
+            : appended.message;
+          if (params.commandText !== undefined && message && appended.messageId) {
+            // The append receipt owns the durable row ID; raw append bodies can lack it.
+            // Private command display must survive the later canonical history projection.
+            message = {
+              ...message,
+              __openclaw: {
+                ...asOptionalRecord(message["__openclaw"]),
+                id: appended.messageId,
+              },
+            };
+          }
+        } else {
+          context.logGateway.warn(
+            `webchat transcript append failed: ${appended.error ?? "unknown error"}`,
+          );
+          const fallbackAssistantContent =
+            stripManagedOutgoingAssistantContentBlocks(persistedAssistantContent) ??
+            stripManagedOutgoingAssistantContentBlocks(assistantContent);
+          const fallbackText =
+            extractAssistantDisplayText(fallbackAssistantContent) ?? displayReply;
+          message = {
+            role: "assistant",
+            ...(fallbackAssistantContent?.length
+              ? { content: fallbackAssistantContent }
+              : fallbackText
+                ? { content: [{ type: "text", text: fallbackText }] }
+                : {}),
+            ...(fallbackText ? { text: fallbackText } : {}),
+            timestamp: Date.now(),
+            ...(ttsSupplementMarker ? { openclawTtsSupplement: ttsSupplementMarker } : {}),
+            stopReason,
+            usage: { input: 0, output: 0, totalTokens: 0 },
+          };
+        }
+      }
+    }
+    if (message === undefined && broadcastAssistantContent?.length) {
       message = {
         role: "assistant",
         content: broadcastAssistantContent,
