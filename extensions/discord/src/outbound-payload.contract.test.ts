@@ -46,6 +46,12 @@ describe("Discord starter reply delivery", () => {
       text: "Report",
       blocks: [
         { type: "file", file: "attachment://missing.pdf" },
+        {
+          type: "section",
+          text: "Report details",
+          texts: [],
+          accessory: { type: "thumbnail", url: "attachment://missing.pdf" },
+        },
         { type: "actions", buttons: [{ label: "Open", url: "https://example.org" }] },
       ],
     };
@@ -59,6 +65,7 @@ describe("Discord starter reply delivery", () => {
     expect(posts).toHaveLength(1);
     expect(posts[0]).toContain("Report\\n⚠️ missing.pdf: File not found.");
     expect(posts[0]).toContain('"label":"Open"');
+    expect(posts[0]).toContain("Report details");
     expect(posts[0]).not.toContain("attachment://");
   });
 

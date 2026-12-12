@@ -189,7 +189,7 @@ export async function resolveDiscordComponentSpec(
         block.accessory?.type === "thumbnail" &&
         block.accessory.url.startsWith(DISCORD_COMPONENT_ATTACHMENT_PREFIX)
       ) {
-        return (block.texts ?? (block.text ? [block.text] : [])).map((text) => ({
+        return (block.texts?.length ? block.texts : block.text ? [block.text] : []).map((text) => ({
           type: "text",
           text,
         }));

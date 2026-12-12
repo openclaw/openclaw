@@ -498,7 +498,12 @@ export async function deliverOutboundPayloadsCore(
         }
         const { applyReplyMediaLoadFailure } =
           await import("../../auto-reply/reply/reply-media-paths.js");
-        deliveredPayload = applyReplyMediaLoadFailure(deliveredPayload, source, error);
+        deliveredPayload = applyReplyMediaLoadFailure(
+          deliveredPayload,
+          source,
+          error,
+          params.requiredUnknownSendReconciliation === true,
+        );
         effectivePayload = deliveredPayload;
         deliveredSummary = buildPayloadSummary(deliveredPayload);
         effectiveDeliveryKind = deliveryKindForPayload(deliveredPayload, deliveredSummary);

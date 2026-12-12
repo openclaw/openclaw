@@ -3048,7 +3048,8 @@ describe("deliverOutboundPayloads", () => {
       }),
       { sendMedia, chunker: (text) => text.split("\n"), textChunkLimit: 4000 },
     );
-    const warning = "⚠️ missing.pdf: File not found. Check the path and try again.";
+    const warning =
+      "⚠️ missing.pdf: File not found. Send a working link or attach the file directly.";
     await deliverMatrix({
       payloads: [
         { text: "Answer", mediaUrls: ["https://example.org/missing.pdf?private=1", valid] },
@@ -3099,6 +3100,32 @@ describe("deliverOutboundPayloads", () => {
     expect(sendPayload.mock.calls[1]?.[0].mediaFailures).toMatchObject([
       { code: "file-too-large", label: "big.pdf" },
     ]);
+  });
+
+  it("keeps the queued attachment on a retryable download failure before dispatch", async () => {
+    const text = vi.fn(async () => createMatrixMessageSendResult("fallback"));
+    setMatrixMessageAdapter({
+      id: "matrix",
+      durableFinal: {
+        capabilities: { text: true, media: true, reconcileUnknownSend: true },
+        reconcileUnknownSend: async () => ({ status: "not_sent" }),
+      },
+      send: {
+        text,
+        media: vi
+          .fn()
+          .mockRejectedValue(new MediaFetchError("http_error", "HTTP 503", { status: 503 })),
+      },
+    });
+    await expect(
+      deliverMatrix({
+        payloads: [{ text: "Answer", mediaUrl: "https://example.org/report.pdf" }],
+        queuePolicy: "required",
+        requireUnknownSendReconciliation: true,
+      }),
+    ).rejects.toThrow("HTTP 503");
+    expect(text).not.toHaveBeenCalled();
+    expect(queueMocks.failDelivery).toHaveBeenCalledWith("mock-queue-id", "HTTP 503");
   });
 
   it.each(["dispatch", "receipt"])("never repeats a caption after %s", async (stage) => {

@@ -30,7 +30,7 @@ import { FsSafeError } from "../../infra/fs-safe.js";
 import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
-import { MediaFetchError } from "../../media/fetch.js";
+import { MediaFetchError, shouldRetryMediaFetch } from "../../media/fetch.js";
 import { ImageOptimizationLimitError } from "../../media/image-optimization-error.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import { HostReadMediaTypeError, LocalMediaAccessError } from "../../media/local-media-access.js";
@@ -112,6 +112,7 @@ function createReplyMediaFailure(media: string, index: number, error: unknown): 
     code: resolveReplyMediaFailureCode(error),
     kind: kind === "image" || kind === "audio" || kind === "video" ? kind : "document",
     label: resolveReplyMediaFailureLabel(media, index),
+    ...(error instanceof MediaFetchError ? { remote: true } : {}),
     ...(mimeType ? { mimeType } : {}),
   };
 }
@@ -666,7 +667,11 @@ export function applyReplyMediaLoadFailure(
   payload: ReplyPayload,
   source: string,
   error: unknown,
+  canRetryBeforeDispatch: boolean,
 ): ReplyPayload {
+  if (canRetryBeforeDispatch && shouldRetryMediaFetch(error)) {
+    throw error;
+  }
   const failure = createReplyMediaFailure(source, 0, error);
   if (
     !(error instanceof MediaFetchError) &&

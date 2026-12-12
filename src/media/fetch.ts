@@ -564,7 +564,7 @@ async function saveOkMediaResponse(
   }
 }
 
-function shouldRetryMediaFetch(err: unknown): boolean {
+export function shouldRetryMediaFetch(err: unknown): boolean {
   if (err instanceof MediaFetchError) {
     if (err.code === "max_bytes") {
       return false;
