@@ -116,17 +116,8 @@ export function createVitestWorkerRun(
       const code = await runManagedCommand({
         bin: traceFile ? "strace" : compilerExecPath,
         args: [
-          // Follow native worker threads, recording only SIGSEGV and its stack.
           ...(traceFile
-            ? [
-                "-fqk",
-                "--seccomp-bpf",
-                "--trace=none",
-                "--signal=SIGSEGV",
-                "-o",
-                traceFile,
-                compilerExecPath,
-              ]
+            ? ["-Dfqk", "--trace=none", "--signal=SIGSEGV", "-o", traceFile, compilerExecPath]
             : []),
           fileURLToPath(new URL("./vitest-worker-compiler.mts", import.meta.url)),
           directory,

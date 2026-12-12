@@ -320,6 +320,7 @@ export type ProviderPlugin = ProviderModelProfilePolicy & {
    * wrapper around the normal `streamSimple` path.
    */
   createStreamFn?: (ctx: ProviderCreateStreamFnContext) => StreamFn | null | undefined;
+  transportIgnoresBaseUrl?: boolean;
   /**
    * Opt custom streams into the internal stable/dynamic system-prompt boundary.
    * The transport must consume the boundary before sending its provider payload.

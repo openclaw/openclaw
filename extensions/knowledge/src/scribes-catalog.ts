@@ -162,7 +162,7 @@ export const SCRIBES: readonly ScribeDefinition[] = [
   {
     id: "memory",
     requiredTools: {
-      core: ["skills_read"],
+      core: ["skills_read", "read"],
       knowledge: ["knowledge_status", "knowledge_memory_import_progress"],
     },
     title: "Learn from Memory",
@@ -310,7 +310,7 @@ const SLACK_DM_WORDS = {
 } as const;
 const MEMORY_WORDS: Record<MemorySource, string> = {
   "memory-md": "MEMORY.md",
-  "daily-notes": "daily notes (memory/YYYY-MM-DD.md)",
+  "daily-notes": "daily notes (memory/YYYY-MM-DD.md) and reset notes (memory/YYYY-MM-DD-slug.md)",
   dreams: "the Dreaming diary (DREAMS.md)",
 };
 

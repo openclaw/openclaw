@@ -1,4 +1,5 @@
 import { lstat } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { memoryPrincipal } from "./access.js";
@@ -16,7 +17,7 @@ export type HookContext = {
   sandboxed?: boolean;
   memoryAudience?: SessionAuthority["audience"];
   assertMemoryAudienceCurrent?: () => void;
-  hookInvocation?: Readonly<{ assertActive(): void }>;
+  hookInvocation?: Readonly<{ assertActive(): void; cacheOnly?: boolean }>;
 };
 
 /** The index cutoff: the first retained message's timestamp. It is the session's
@@ -85,7 +86,14 @@ export async function openPrivatePartition(stores: Stores, ctx: HookContext) {
     return undefined;
   }
   // Grants live in the registry; the first turn after a restart waits for it.
-  await stores.ensure();
+  const cacheOnly = ctx.hookInvocation?.cacheOnly;
+  if (cacheOnly) {
+    if (!stores.hasCurrentRegistry()) {
+      return undefined;
+    }
+  } else {
+    await stores.ensure();
+  }
   const principal = memoryPrincipal(context, ctx.agentId, false, "default", stores.grantFor);
   // An ungranted conversation gets nothing. A grant made or revoked mid-session
   // changes the prompt on the next turn: the owner's change is the invalidation.
@@ -93,7 +101,7 @@ export async function openPrivatePartition(stores: Stores, ctx: HookContext) {
     return undefined;
   }
   // Reading never provisions: an agent without a store has nothing to read.
-  const opened = await stores.open(principal, { provision: false });
+  const opened = await stores.open(principal, { provision: false, cacheOnly });
   if (opened.kind !== "ready") {
     return undefined;
   }
@@ -132,8 +140,11 @@ export async function readMemoryIndex(
     access.assertCurrent();
     return pinned;
   }
+  if (ctx.hookInvocation?.cacheOnly) {
+    throw new Error("timed out after 1000ms");
+  }
   const result = await runtime.enqueue(access.assertCurrent, () =>
-    runtime.client.call("memoryIndex", access, { asOf }),
+    stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf }),
   );
   access.assertCurrent();
   pinIndex(key, result.text);
@@ -173,7 +184,7 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
       }
       const { runtime, access } = opened;
       const found = await runtime.enqueue(access.assertCurrent, () =>
-        runtime.client.call("search", access, {
+        stores.recallRead(runtime.vaultId, "search", access, {
           query,
           kind: "claim",
           mode: "any",
@@ -189,18 +200,27 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
         hit.evidence.some((source) => supplied.has(source.sha256)),
       );
       authority.assertActive();
-      const ids = found.hits.map(({ record }) => record.id);
-      if (!ids.length) {
+      const [first, second] = found.hits;
+      if (!first) {
         return undefined;
       }
+      const ids = found.hits.map(({ record }) => record.id);
+      const sharedPassage =
+        !quotesSavedPassage &&
+        second &&
+        first.evidence.length === 1 &&
+        first.evidence[0]?.start_line !== undefined &&
+        first.attribution === second.attribution &&
+        first.assertionOrigin === second.assertionOrigin &&
+        isDeepStrictEqual(first.evidence, second.evidence);
       const deferred = route === "dispatch";
       const tool = deferred
         ? "dispatch_action"
         : typeof route === "object"
           ? "exec"
           : "knowledge_record";
-      const inputs = ids.map((id) => {
-        const args = { id, includeEvidence: true };
+      const inputs = ids.map((id, index) => {
+        const args = { id, includeEvidence: index === 0 || !sharedPassage };
         return JSON.stringify(
           deferred
             ? { id: "openclaw:knowledge:knowledge_record", args }
@@ -225,27 +245,33 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
       const read = inputs
         .map((input) => `${deferred ? "If deferred, call" : "Call"} ${tool} with ${input}.`)
         .join(" ");
-      const compare =
-        ids.length > 1
-          ? " Read both cited passages. Use source dates and attribution to distinguish a later owner statement from a later-filed copy. A later owner statement can restore an older value even when its wording matches the workspace note."
-          : "";
+      const compare = sharedPassage
+        ? "Both records cite the same passage."
+        : "Read both cited passages. Use source dates and attribution to distinguish a later owner statement from a later-filed copy. A later owner statement can restore an older value even when its wording matches the workspace note.";
       return {
-        appendContext: `${intro} ${ids.length > 1 ? "both records" : "record"} ${ids.join(" and ")} before answering. ${read}${compare} Compare the dates and changes described in the original sources. Use the saved correction when it updates the same fact in MEMORY.md. Use the workspace fact when the record concerns another subject or describes an earlier state the note explicitly replaces. Read existing claims without saving them again.`,
+        appendContext: `${intro} both records ${ids.join(" and ")} before answering. ${read} ${compare} Compare the dates and changes described in the original sources. Use the saved correction when it updates the same fact in MEMORY.md. Use the workspace fact when the record concerns another subject or describes an earlier state the note explicitly replaces. Read existing claims without saving them again.`,
       };
     },
-    { requiresToolAuthority: "after-prefilter" },
+    { requiresToolAuthority: "after-prefilter", timeoutMs: 1_000 },
   );
-  api.on("before_prompt_build", async (event, ctx) => {
-    try {
-      const text = await readMemoryIndex(
-        stores,
-        ctx,
-        memoryIndexCutoff(event.messages, Date.now()),
-      );
-      return text ? { appendSystemContext: text } : undefined;
-    } catch (error) {
-      api.logger?.debug?.(`knowledge index omitted: ${String(error)}`);
-      return undefined;
-    }
-  });
+  api.on(
+    "before_prompt_build",
+    async (event, ctx) => {
+      try {
+        const text = await readMemoryIndex(
+          stores,
+          ctx,
+          memoryIndexCutoff(event.messages, Date.now()),
+        );
+        return text ? { appendSystemContext: text } : undefined;
+      } catch (error) {
+        if (ctx.hookInvocation?.cacheOnly) {
+          throw error;
+        }
+        api.logger?.debug?.(`knowledge index omitted: ${String(error)}`);
+        return undefined;
+      }
+    },
+    { timeoutMs: 1_000, registrationId: "standing-memory-index" },
+  );
 }
