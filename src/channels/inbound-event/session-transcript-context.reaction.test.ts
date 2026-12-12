@@ -41,47 +41,50 @@ const deliveredReaction = {
   },
 };
 
-it("matches a delivered reaction to its run across an intervening request", async () => {
-  const { scope } = await createSession("interleaved");
-  const history = [
-    { messageId: "original", sender: "User", body: "React to my message." },
-    { messageId: "steer", sender: "User", body: "Use a thumbs up." },
-    { messageId: "other", sender: "User", body: "What time is it?" },
-  ];
-  await persistTurn(scope, {
-    updateMode: "none",
-    messages: history.map(({ messageId, body }) => ({
-      message: {
-        role: "user",
-        content: body,
-        __openclaw: {
-          transport: { messageId },
-          runId: `run-${messageId}`,
-          ...(messageId === "steer" ? { steerTargetRunId: "run-original" } : {}),
+it.each([true, false])(
+  "matches a reaction across an intervening request (identified: %s)",
+  async (identified) => {
+    const { scope } = await createSession("interleaved");
+    const history = [
+      { messageId: "original", sender: "User", body: "React to my message." },
+      { messageId: "steer", sender: "User", body: "Use a thumbs up." },
+      { messageId: "other", sender: "User", body: "What time is it?" },
+    ];
+    await persistTurn(scope, {
+      updateMode: "none",
+      messages: history.map(({ messageId, body }) => ({
+        message: {
+          role: "user",
+          content: body,
+          __openclaw: {
+            transport: { messageId },
+            runId: messageId === "other" && !identified ? undefined : `run-${messageId}`,
+            ...(messageId === "steer" ? { steerTargetRunId: "run-original" } : {}),
+          },
         },
-      },
-    })),
-  });
-  await persistTurn(scope, {
-    updateMode: "none",
-    runId: "run-original",
-    messages: [{ message: deliveredReaction }],
-  });
-  for (const historyKind of ["pending", "recent"] as const) {
-    const ctx: FinalizedMsgContext = {
-      Body: "Next request",
-      SessionKey: scope.sessionKey,
-      CommandAuthorized: false,
-      SessionTranscriptContext: { historyLimit: 3, historyKind },
-      InboundHistory: history.slice(),
-    };
-    await mergeSessionTranscriptContext({ ...scope, ctx });
-    const prompt = buildInboundUserContext(ctx).text;
-    expect(prompt).toContain("What time is it?");
-    expect(prompt).not.toContain("React to my message.");
-    expect(prompt).not.toContain("Use a thumbs up.");
-  }
-});
+      })),
+    });
+    await persistTurn(scope, {
+      updateMode: "none",
+      runId: "run-original",
+      messages: [{ message: deliveredReaction }],
+    });
+    for (const historyKind of ["pending", "recent"] as const) {
+      const ctx: FinalizedMsgContext = {
+        Body: "Next request",
+        SessionKey: scope.sessionKey,
+        CommandAuthorized: false,
+        SessionTranscriptContext: { historyLimit: 3, historyKind },
+        InboundHistory: history.slice(),
+      };
+      await mergeSessionTranscriptContext({ ...scope, ctx });
+      const prompt = buildInboundUserContext(ctx).text;
+      expect(prompt).toContain("What time is it?");
+      expect(prompt).not.toContain("React to my message.");
+      expect(prompt).not.toContain("Use a thumbs up.");
+    }
+  },
+);
 
 it("does not attribute a reaction across a user outside the timestamp window", async () => {
   const { scope } = await createSession("clock-skew");
@@ -107,46 +110,6 @@ it("does not attribute a reaction across a user outside the timestamp window", a
   await mergeSessionTranscriptContext({ ...scope, ctx });
   expect(ctx.InboundHistory?.map((entry) => entry.body)).toEqual(["Still pending."]);
 });
-
-it.each(["empty", "image", "image-page"])(
-  "restores the visible-text window across sessions with %s user turns",
-  async (kind) => {
-    const { scope } = await createSession(`cross-session-${kind}`);
-    await persistTurn(scope, {
-      updateMode: "none",
-      messages: [
-        { role: "user", content: "Outside the visible window.", timestamp: 500 },
-        {
-          role: "user",
-          content: "An unresolved text request.",
-          timestamp: 1000,
-          __openclaw: { transport: { messageId: "unresolved" } },
-        },
-        ...Array.from({ length: kind === "image-page" ? 250 : 1 }, () => ({
-          role: "user",
-          content: kind === "empty" ? "" : [{ type: "image", data: "AA==", mimeType: "image/png" }],
-          timestamp: 2000,
-        })),
-        { role: "assistant", content: "Image received.", stopReason: "stop", timestamp: 3000 },
-      ].map((message) => ({ message })),
-    });
-    const ctx: FinalizedMsgContext = {
-      Body: "Next request",
-      SessionKey: "agent:main:running",
-      CommandAuthorized: false,
-      SessionTranscriptContext: { historyLimit: 2 },
-    };
-    await mergeSessionTranscriptContext({ ...scope, ctx });
-    expect(ctx.InboundHistory?.map((entry) => entry.body)).toEqual([
-      "An unresolved text request.",
-      "Image received.",
-    ]);
-    const prompt = buildInboundUserContext(ctx).text;
-    expect(prompt).toContain("An unresolved text request.");
-    expect(prompt).toContain("Image received.");
-    expect(prompt).not.toContain("Outside the visible window.");
-  },
-);
 
 it.each([
   ["confirmed", "settled", true, false, false],

@@ -24,6 +24,7 @@ import {
   MAX_VISIBLE_MESSAGE_MAX_BYTES,
   MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
 } from "./session-accessor.sqlite-visible-cursor.js";
+import { TranscriptAnswerMatcher } from "./transcript-answer-matcher.js";
 
 function readPreferredUpstreamUserText(message: {
   __openclaw?: unknown;
@@ -48,6 +49,7 @@ export type SessionRecentConversationTurn = SessionRecentConversationText & {
   messageId?: string;
   messageIds?: string[];
   isCompletedAnswer?: true;
+  isAnswered?: true;
   runId?: string;
   steerTargetRunId?: string;
 };
@@ -83,31 +85,6 @@ function extractRecentConversationText(
 ): ExtractedRecentConversationText | undefined {
   const parsed = asOptionalRecord(event);
   const message = asOptionalRecord(parsed?.message);
-  if (
-    options.includeTurnIdentity &&
-    options.includeMessageToolSourceReplies &&
-    options.role !== "user" &&
-    message?.role === "toolResult" &&
-    message.toolName === "message"
-  ) {
-    const delivery = asOptionalRecord(asOptionalRecord(message.details)?.messageDelivery);
-    if (
-      delivery?.status === "settled" &&
-      delivery.partialDelivery === false &&
-      delivery.sourceReplyDelivered === true
-    ) {
-      return {
-        deliveryOnly: false,
-        entry: {
-          role: "assistant",
-          text: "",
-          timestamp: asFiniteNumber(message.timestamp),
-          runId: readSessionTranscriptRunId(message),
-          isCompletedAnswer: true,
-        },
-      };
-    }
-  }
   if (
     !message ||
     (message.role !== "user" && message.role !== "assistant") ||
@@ -215,6 +192,8 @@ export function readRecentTranscriptConversationText(
   const maxMessages = pending ? MAX_VISIBLE_MESSAGE_MAX_MESSAGES : Number.POSITIVE_INFINITY;
   let remainingBytes = MAX_VISIBLE_MESSAGE_MAX_BYTES;
   const recent: ExtractedRecentConversationText[] = [];
+  const answers =
+    options.includeTurnIdentity && !options.role ? new TranscriptAnswerMatcher() : undefined;
   let visibleMessages = 0;
   scan: for (
     let offset = 0;
@@ -243,28 +222,30 @@ export function readRecentTranscriptConversationText(
       if (pending && tooOld) {
         break scan;
       }
-      if (
-        tooOld ||
-        (timestamp !== undefined &&
-          options.beforeTimestampMs !== undefined &&
-          timestamp >= options.beforeTimestampMs)
-      ) {
-        if (
-          options.includeTurnIdentity &&
-          !options.role &&
-          message?.role === "user" &&
-          recent.at(-1)?.entry.role === "assistant"
-        ) {
-          recent.push({ deliveryOnly: false, entry: { role: "user", text: "" } });
+      const inWindow =
+        !tooOld &&
+        (timestamp === undefined ||
+          options.beforeTimestampMs === undefined ||
+          timestamp < options.beforeTimestampMs);
+      const extracted = inWindow ? extractRecentConversationText(event.event, options) : undefined;
+      const entry = extracted?.entry;
+      if (answers && message?.role === "user") {
+        const answered = answers.consumeUser(entry?.steerTargetRunId ?? entry?.runId);
+        if (answered && entry?.messageId) {
+          entry.isAnswered = true;
         }
-        continue;
+      } else if (entry?.isCompletedAnswer) {
+        answers?.recordTextReply(entry.runId);
+      } else if (
+        inWindow &&
+        options.includeMessageToolSourceReplies &&
+        message?.role === "toolResult"
+      ) {
+        answers?.recordMessageToolResult(message);
       }
-      const extracted = extractRecentConversationText(event.event, options);
       if (extracted) {
-        // Preserve intervening user rows: they prevent unrelated later answers
-        // from suppressing an earlier unanswered candidate.
         recent.push(extracted);
-        if (extracted.entry.text) {
+        if (extracted.entry.text && !extracted.entry.isAnswered) {
           visibleMessages++;
         }
         if (pending && extracted.entry.messageId) {
