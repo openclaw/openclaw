@@ -340,6 +340,7 @@ async function updateLoadedJob(params: {
         cronConfig: state.deps.cronConfig,
         defaultAgentId: resolveCurrentDefaultAgentId(state),
         rememberedDelivery,
+        configuredChannels,
       });
       if (
         patch.delivery &&

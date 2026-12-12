@@ -43,6 +43,7 @@ import {
 import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
 import {
   failureThreadSessionKey,
+  hasStoredFailureThread,
   resolveFailureAlert,
   retargetFailureThreads,
 } from "../../cron/service/failure-alerts.js";
@@ -55,6 +56,7 @@ import {
 } from "../../cron/session-target.js";
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
+import { listConfiguredMessageChannels } from "../../infra/outbound/channel-selection.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import {
@@ -185,6 +187,14 @@ export async function assertValidCronUpdatePatch(params: {
   const sessionKey = failureThreadSessionKey(params.currentJob, params.patch);
   retargetFailureThreads(params.currentJob, nextJob, params.patch, {
     ...alertDeps.deps,
+    configuredChannels:
+      params.patch.delivery &&
+      hasStoredFailureThread(params.currentJob) &&
+      [params.currentJob, nextJob].some(
+        (job) => !job.delivery?.channel || job.delivery.channel === "last",
+      )
+        ? await listConfiguredMessageChannels(params.cfg)
+        : undefined,
     rememberedDelivery: sessionKey
       ? await resolveCronStoredDeliveryContext({
           cfg: params.cfg,

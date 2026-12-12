@@ -38,7 +38,12 @@ const alert = (
 describe("failure destination threads", () => {
   const { makeStorePath } = createCronStoreHarness();
 
-  async function update(job: CronJob, patch: CronJobPatch, cronConfig: CronConfig = {}) {
+  async function update(
+    job: CronJob,
+    patch: CronJobPatch,
+    cronConfig: CronConfig = {},
+    configuredChannels?: string[],
+  ) {
     const { storePath } = await makeStorePath();
     await writeCronStoreSnapshot({ storePath, jobs: [job] });
     const cron = new CronService(
@@ -47,6 +52,7 @@ describe("failure destination threads", () => {
         cronEnabled: false,
         defaultAgentId: "main",
         cronConfig,
+        listConfiguredChannels: configuredChannels ? () => configuredChannels : undefined,
         resolveOriginDeliveryContext: ({ sessionKey }) =>
           sessionKey === `agent:main:telegram:group:${target.to}` ? target : undefined,
       }),
@@ -58,6 +64,18 @@ describe("failure destination threads", () => {
     assert(saved);
     return saved;
   }
+
+  it("keeps a separate failure topic when the sole configured channel supplies Telegram", async () => {
+    const job = makeCronJob({
+      delivery: { mode: "announce", channel: "last", to: target.to },
+      failureAlert: { threadId: 41 },
+    });
+    const to = `telegram:${target.to}`;
+    const named = await update(job, { delivery: { to, threadId: 77 } }, {}, ["telegram"]);
+    expect(alert({}, named)).toMatchObject({ to, threadId: 41 });
+    const bare = await update(named, { delivery: { to: target.to } }, {}, ["telegram"]);
+    expect(alert({}, bare)).toMatchObject({ to: target.to, threadId: 41 });
+  });
 
   it.each([
     ["telegram", undefined, target.to, 41],

@@ -74,7 +74,7 @@ export function failureNotificationDeliveryFromJobState(
   };
 }
 
-function hasStoredFailureThread(job: CronStoredJob) {
+export function hasStoredFailureThread(job: CronStoredJob) {
   return (
     Boolean(job.failureAlert && job.failureAlert.threadId != null) ||
     job.delivery?.failureDestination?.threadId != null
@@ -96,7 +96,12 @@ export function retargetFailureThreads(
   previous: CronStoredJob,
   job: CronStoredJob,
   patch: CronJobPatch,
-  deps: { cronConfig?: CronConfig; defaultAgentId?: string; rememberedDelivery?: DeliveryContext },
+  deps: {
+    cronConfig?: CronConfig;
+    defaultAgentId?: string;
+    rememberedDelivery?: DeliveryContext;
+    configuredChannels?: readonly string[];
+  },
 ) {
   if (
     !hasStoredFailureThread(previous) ||
@@ -122,6 +127,8 @@ export function retargetFailureThreads(
     return resolveSessionDeliveryTarget({
       requestedChannel: route.channel,
       explicitTo: route.to,
+      fallbackChannel:
+        deps.configuredChannels?.length === 1 ? deps.configuredChannels[0] : undefined,
       turnSourceChannel: deps.rememberedDelivery?.channel,
       turnSourceTo: deps.rememberedDelivery?.to,
       allowMismatchedLastTo: route.channel === "last",
