@@ -42,7 +42,7 @@ it(
         const streamCount = liveStreams.size;
         const scopes = new Set<NonNullable<ReturnType<typeof getGatewayToolCallerIdentity>>>();
         const seen = new Set<DiagnosticsChannel.RequestBodyChunkReceivedMessage["request"]>();
-        const observed = createDeferred<void>();
+        const observed = createDeferred();
         const observe = (message: unknown) => {
           const { request, chunk } = message as DiagnosticsChannel.RequestBodyChunkReceivedMessage;
           if (
