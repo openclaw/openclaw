@@ -764,9 +764,16 @@ internal class WearViewModel(
     }
   }
 
-  fun beginInput(displayed: WearUiState): Boolean {
+  fun beginInput(
+    displayed: WearUiState,
+    onExistingDraft: () -> Unit = {},
+  ): Boolean {
     val target = displayed.draftTarget ?: return false
-    if (!displayed.connected || target != state.value.draftTarget || target in drafts.value || savedState.get<WearDraftTarget>("inputTarget") != null) return false
+    if (!displayed.connected || target != state.value.draftTarget || savedState.get<WearDraftTarget>("inputTarget") != null) return false
+    if (!drafts.value[target]?.text.isNullOrEmpty()) {
+      onExistingDraft()
+      return false
+    }
     savedState["inputTarget"] = target
     return true
   }
