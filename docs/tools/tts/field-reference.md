@@ -70,7 +70,7 @@ and resolved values still fail startup or reject the update.
 
   <Accordion title="ElevenLabs">
     <ParamField path="apiKey" type="string">Falls back to `ELEVENLABS_API_KEY` or `XI_API_KEY`.</ParamField>
-    <ParamField id="param-model" path="modelId" type="string">Model id. Default `eleven_multilingual_v2`; set `modelId: "eleven_v3"` for v3. The config key `model` is ignored. Legacy ids `eleven_turbo_v2_5`/`eleven_turbo_v2` are normalized to the matching `flash` model.</ParamField>
+    <ParamField id="param-model" path="modelId" type="string">Model id. Default `eleven_multilingual_v2`; set `modelId: "eleven_v3"` for v3. Run `openclaw doctor --fix` to migrate the legacy `model` key; runtime config uses only `modelId`. Legacy ids `eleven_turbo_v2_5`/`eleven_turbo_v2` are normalized to the matching `flash` model.</ParamField>
     <ParamField path="speakerVoiceId" type="string">ElevenLabs voice id. Default `pMsXgVXv3BLzUgSXRplE`. Legacy alias: `voiceId`.</ParamField>
     <ParamField path="voiceSettings" type="object">
       `stability`, `similarityBoost`, `style` (each `0..1`, defaults `0.5`/`0.75`/`0`), `useSpeakerBoost` (`true|false`, default `true`), `speed` ([`0.7..1.2`](https://elevenlabs.io/docs/overview/capabilities/text-to-speech/best-practices), checked 2026-12-06; default `1.0`). Out-of-range speeds use the nearest supported speed.
