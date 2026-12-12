@@ -53,14 +53,12 @@ export async function prepareHostExecSpawn(params: {
       env,
     });
     const shellArgv = [shell, ...shellArgs, carryShellScript(shell, commandWithShellSnapshot, env)];
-    if (githubBinDir) {
-      env.BASH_ENV ??= path.join(githubBinDir, "bash-env");
-    }
     return {
       mode: params.usePty ? ("pty" as const) : ("child" as const),
       argv: params.githubProfileDir
         ? buildGitHubExecLaunchArgv(shellArgv, params.githubProfileDir, {
             githubHost: env.GH_HOST,
+            bashEnv: githubBinDir && path.join(githubBinDir, "bash-env"),
           })
         : shellArgv,
       env,
