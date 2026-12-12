@@ -1,5 +1,8 @@
 import { createMemo, For, onSettled, Show } from "solid-js";
-import type { ControlUiSessionPullRequest } from "../../../../src/gateway/control-ui-contract.js";
+import type {
+  ControlUiSessionBranch,
+  ControlUiSessionPullRequest,
+} from "../../../../src/gateway/control-ui-contract.js";
 import type { ControlUiLinkReaderPreview } from "../../../../src/shared/control-ui-link-reader.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { availableLinkPreviewReaders } from "../../app/link-reader-routing.ts";
@@ -79,6 +82,7 @@ type ActivitySessionGitProps = {
   context: ApplicationContext;
   sessionKey?: string;
   agentId?: string;
+  fallbackBranch?: string;
 };
 
 export function ActivitySessionGit(props: ActivitySessionGitProps) {
@@ -108,12 +112,19 @@ function SessionGit(
   });
   const connection = () => gatewayProjection.read().snapshot;
   const snapshot = () => projection.read().get(source.key);
-  const branch = createMemo(() => {
-    const current = snapshot();
-    return current?.pullRequests.some((pr) => pr.state === "open" || pr.state === "draft")
-      ? undefined
-      : current?.branch;
-  });
+  const branch = createMemo(
+    ():
+      | Pick<ControlUiSessionBranch, "branch" | "additions" | "deletions" | "changedFiles">
+      | undefined => {
+      const current = snapshot();
+      return current?.pullRequests.some((pr) => pr.state === "open" || pr.state === "draft")
+        ? undefined
+        : (current?.branch ??
+            (current?.pullRequests.length || !props.fallbackBranch
+              ? undefined
+              : { branch: props.fallbackBranch }));
+    },
+  );
   const pullRequests = createMemo(() => orderSessionPullRequests(snapshot()?.pullRequests ?? []));
   const visible = () => Boolean(branch() || pullRequests().length);
   const stale = () => snapshot()?.status !== "ready" || connection().phase !== "connected";
@@ -139,6 +150,15 @@ function SessionGit(
                   </span>
                   <span class="activity-feed__git-label">{current().branch}</span>
                   <SessionGitDiff classPrefix="activity-feed" item={current()} />
+                  <Show when={current().changedFiles}>
+                    {(count) => (
+                      <span class="activity-feed__files">
+                        {t(count() === 1 ? "activity.git.filesOne" : "activity.git.files", {
+                          count: count().toLocaleString(),
+                        })}
+                      </span>
+                    )}
+                  </Show>
                 </span>
               )}
             </Show>

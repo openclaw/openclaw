@@ -212,7 +212,6 @@ function pageWatch(
 }
 
 const ownerWatches: readonly UiE2eOwnerWatch[] = [
-  pageWatch("ui/src/e2e/activity-current-work.e2e.test.ts", ["activity", "chat"]),
   pageWatch(
     "ui/src/e2e/activity-polish.e2e.test.ts",
     ["activity"],

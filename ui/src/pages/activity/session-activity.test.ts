@@ -20,7 +20,7 @@ const { active, listing, setup } = useSessionActivityControllerFixture();
 
 it("discards retained activity after access is revoked and preserves the explicit denial", async () => {
   const { client, request, controller } = setup();
-  const query = { personId: "person", time: "all" as const, query: "" };
+  const query = { personId: "person", time: "7d" as const, query: "" };
   await controller.load(client, query);
   expect(controller.result?.sessions).toHaveLength(1);
   const message =
@@ -197,10 +197,6 @@ describe("session activity projection", () => {
       { id: "bob", count: 3 },
     ]);
     expect(activity.people.every((person) => !("lastActiveAt" in person))).toBe(true);
-    expect(activity.days.map((day) => day.sessions.map((row) => row.key))).toEqual([
-      ["agent:main:first", "agent:main:second"],
-      ["agent:main:older"],
-    ]);
     expect(activity.matchedCount).toBe(12);
     expect(activity.timeCount).toBe(15);
     expect(activity.sessions).toBe(rows);
@@ -235,10 +231,16 @@ describe("session activity projection", () => {
   });
 
   it("round-trips person paths and query filters under a mounted base path", () => {
-    const filters = { personId: "profile/a", query: "release notes", time: "30d" as const };
+    const filters = { personId: "profile/a", query: "release notes", time: "90d" as const };
     const { pathname, search } = sessionActivityLocation(filters, "/ui");
     expect(pathname).toBe("/ui/activity/profile%2Fa");
-    expect(search).toBe("?time=30d&q=release+notes");
+    expect(search).toBe("?time=90d&q=release+notes");
+    // A profile shows the last 30 days unless another period is chosen.
+    expect(sessionActivityLocation({ ...filters, time: "30d" }, "/ui").search).toBe(
+      "?q=release+notes",
+    );
+    expect(parseSessionActivityFilters("?time=24h", "profile/a").time).toBe("30d");
+    expect(parseSessionActivityFilters("?time=24h").time).toBe("7d");
     expect(parseSessionActivityFilters(search, activityPersonFromPath(pathname, "/ui"))).toEqual(
       filters,
     );
@@ -267,7 +269,7 @@ it.each(["ancestor-omitted", "ancestor-cleared"])(
       activitySummary: { state: "current" as const, text: "The cached recap." },
     };
     request.mockResolvedValue(listing([first, second]));
-    await controller.load(client, { personId: null, time: "all", query: "" });
+    await controller.load(client, { personId: null, time: "7d", query: "" });
     const { activitySummary, ...snapshot } = second;
     const event = (lastActivityAt: number, updatedAt: number) => {
       const changed = {
@@ -323,7 +325,7 @@ it("applies excluded child events to held History ancestors without refetching",
   };
   const initial = listing([parent]);
   request.mockResolvedValue(initial);
-  const query = { personId: null, time: "all" as const, query: "" };
+  const query = { personId: null, time: "7d" as const, query: "" };
   await controller.load(client, query);
   controller.invalidate({
     agentId: active.agentId,
@@ -384,7 +386,7 @@ it.each(["excluded-chain", "unheld", "missing", "incomplete", "uncertified-refer
     };
     const rows = excluded || coverage === "unheld" ? [] : [parent];
     request.mockResolvedValue(listing(rows));
-    await controller.load(client, { personId: null, time: "all", query: "" });
+    await controller.load(client, { personId: null, time: "7d", query: "" });
     controller.invalidate({
       agentId: active.agentId,
       session: {

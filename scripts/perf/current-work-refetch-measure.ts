@@ -1,7 +1,8 @@
 /**
  * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/current-work-refetch-measure.ts
  * Run unchanged on base and candidate. Measures 3,000 certified-event/fallback
- * windows through the production Current Work owner with 21 active sessions.
+ * windows through the production Activity session owner (unfiltered, last 7 days)
+ * with 21 active sessions.
  * Node's clock advances 65 seconds per window; this is NOT a live load test.
  * The RPC boundary returns fresh decoded rows, excluding server query/transport
  * costs. Five untraced CPU passes and one separate inclusive allocation pass.
@@ -54,7 +55,7 @@ async function run() {
   });
   const owner = createSessionActivity(() => {});
   try {
-    await owner.load(client, "current");
+    await owner.load(client, { personId: null, query: "", time: "7d" });
     for (let i = 0; i < iterations; i++) {
       const row = rows[i % rows.length]!;
       Object.assign(row, {
@@ -72,7 +73,7 @@ async function run() {
         .map(({ key, label, updatedAt }) => ({ key, label, updatedAt }))
         .toSorted((a, b) => a.key.localeCompare(b.key));
     assert.deepEqual(facts(owner.result?.sessions ?? []), facts(rows));
-    assert.equal(owner.incomplete, false);
+    assert.equal(owner.loading, false);
     return { listCalls: calls, finalRows: owner.result?.sessions.length };
   } finally {
     owner.dispose();

@@ -21,8 +21,6 @@ const dayAt = (month: number, day: number, hour = 0, minute = 0, year = 2026) =>
   new Date(year, month, day, hour, minute);
 let request: ReturnType<typeof setup>["request"];
 let held: ReturnType<typeof createDeferred<BackfillResponse>>;
-const pulse = (index: number) =>
-  request.mock.calls[index]![1] as { activityPulseBoundaries: number[]; activeMinutes?: number };
 const advance = async (ms: number, calls: number) => {
   await vi.advanceTimersByTimeAsync(ms);
   expect(request).toHaveBeenCalledTimes(calls);
@@ -41,7 +39,7 @@ afterEach(async () => {
 });
 
 it("retains same-query rows across conditional refreshes and clears changed people", async () => {
-  const filters = { personId: "former", time: "all" as const, query: "" };
+  const filters = { personId: "former", time: "7d" as const, query: "" };
   const initial = sessionActivityListing([active], {
     rowsRevision: "first",
     involvingProfileId: "current",
@@ -85,99 +83,18 @@ it("retains same-query rows across conditional refreshes and clears changed peop
   expect(controller.result).toBeUndefined();
 });
 
-it("requests calendar-aligned pulse windows, including clock-change dates", async () => {
-  const windows = [
-    ["24h", dayAt(8, 27, 14, 30), 26, dayAt(8, 26, 14), dayAt(8, 27, 15), 1440],
-    ["7d", dayAt(8, 27, 14, 30), 9, dayAt(8, 20), dayAt(8, 28), 10080],
-    ["30d", dayAt(8, 27, 14, 30), 32, dayAt(7, 28), dayAt(8, 28), 43200],
-    ["all", dayAt(8, 27, 14, 30), 13, dayAt(9, 1, 0, 0, 2025), dayAt(9, 1), undefined],
-    ["24h", dayAt(3, 5, 15, 30), 26, null, dayAt(3, 5, 16), 1440],
-    ["24h", dayAt(9, 4, 15, 30), 26, null, dayAt(9, 4, 16), 1440],
-    ["7d", dayAt(2, 10, 12), 9, dayAt(2, 3), dayAt(2, 11), 10080],
-    ["7d", dayAt(10, 3, 12), 9, dayAt(9, 27), dayAt(10, 4), 10080],
-  ] as const;
-  for (const [index, [time, now, count, first, last, activeMinutes]] of windows.entries()) {
-    vi.setSystemTime(now);
-    await controller.load(client, { personId: null, time, query: "" });
-    expect(request).toHaveBeenCalledTimes(index + 1);
-    const params = pulse(index);
-    const boundaries = params.activityPulseBoundaries;
-    const oldest = new Date(now.getTime() - 24 * 3_600_000);
-    oldest.setMinutes(0, 0, 0);
-    expect(boundaries).toHaveLength(count);
-    expect(boundaries[0]).toBe((first ?? oldest).getTime());
-    expect(boundaries.at(-1)).toBe(last.getTime());
-    expect(boundaries.every((value, i) => i === 0 || value > boundaries[i - 1]!)).toBe(true);
-    expect(params.activeMinutes).toBe(activeMinutes);
-    expect(params).not.toHaveProperty("activityPulseSince");
-    expect(params).not.toHaveProperty("activityPulseUntil");
-    for (const [i, boundary] of boundaries.entries()) {
-      const date = new Date(boundary);
-      expect([date.getMinutes(), date.getSeconds(), date.getMilliseconds()]).toEqual([0, 0, 0]);
-      if (time !== "24h") {
-        expect(date.getHours()).toBe(0);
-      }
-      if (time === "all") {
-        expect(date.getDate()).toBe(1);
-      }
-      if (time === "7d") {
-        expect(boundary).toBe(
-          new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7 + i).getTime(),
-        );
-      }
-    }
-  }
-});
-
 it.each([
-  { time: "24h", month: 8, day: 27, hour: 14 },
-  { time: "7d", month: 2, day: 8, hour: 23 },
-  { time: "30d", month: 10, day: 1, hour: 23 },
-  { time: "all", month: 8, day: 27, hour: 23 },
+  ["7d", 10_080],
+  ["15d", 21_600],
+  ["30d", 43_200],
+  ["90d", 129_600],
 ] as const)(
-  "refreshes $time at the bucket end or next midnight and leaves current work unaggregated",
-  async ({ time, month, day, hour }) => {
-    const start = dayAt(month, day, hour, 59);
-    vi.setSystemTime(start);
-    const filters = { personId: null, time, query: "" };
-    await controller.load(client, filters);
-    const { activityPulseBoundaries: initial } = pulse(0);
-    await controller.load(client, filters);
-    expect(request).toHaveBeenCalledTimes(1);
-
-    await advance(60_999, 1);
-    await advance(5_001, 2);
-    const { activityPulseBoundaries: refreshed } = pulse(1);
-    if (time === "all") {
-      expect(refreshed).toEqual(initial);
-    } else if (time === "24h") {
-      expect(refreshed.slice(0, -1)).toEqual(initial.slice(1));
-      expect(refreshed.at(-1)).toBeGreaterThan(initial.at(-1)!);
-    } else {
-      const windowMs = (time === "7d" ? 7 : 30) * 86_400_000;
-      for (const [boundaries, now] of [
-        [initial, start],
-        [refreshed, new Date()],
-      ] as const) {
-        const cutoff = now.getTime() - windowMs;
-        const expected = [dayAt(now.getMonth(), now.getDate() + 1).getTime()];
-        for (let date = now.getDate(); expected[0]! > cutoff; date--) {
-          expected.unshift(dayAt(now.getMonth(), date).getTime());
-        }
-        expect(boundaries).toEqual(expected);
-      }
-    }
-
-    await controller.load(client, "current");
-    expect(request).toHaveBeenCalledTimes(3);
-    expect(request.mock.calls[2]?.[1]).not.toHaveProperty("activityPulseBoundaries");
-    await advance(24 * 3_600_000, 3);
-
-    await controller.load(client, filters);
-    expect(request).toHaveBeenCalledTimes(4);
-    controller.dispose();
-    expect(vi.getTimerCount()).toBe(0);
-    await advance(24 * 3_600_000, 4);
+  "requests %s as a rolling window without pulse buckets",
+  async (time, activeMinutes) => {
+    await controller.load(client, { personId: null, time, query: "" });
+    const params = request.mock.calls[0]![1] as Record<string, unknown>;
+    expect(params.activeMinutes).toBe(activeMinutes);
+    expect(params).not.toHaveProperty("activityPulseBoundaries");
   },
 );
 
@@ -194,7 +111,7 @@ it.each([
     .mockResolvedValueOnce(result)
     .mockReturnValueOnce(held.promise)
     .mockResolvedValue(replacement);
-  const filters = { personId: null, time: "all" as const, query: "" };
+  const filters = { personId: null, time: "7d" as const, query: "" };
   void controller.load(client, filters);
   await vi.advanceTimersByTimeAsync(0);
   controller.invalidate();
@@ -249,7 +166,7 @@ it("holds a trailing Activity refresh through page hiding and retires it on disc
 });
 
 describe("Activity recap generation", () => {
-  const filters = { personId: null, time: "all" as const, query: "" };
+  const filters = { personId: null, time: "7d" as const, query: "" };
   const recap = (text: string, state: "stale" | "unavailable" = "stale") => ({
     state,
     canEnsure: true,
@@ -457,7 +374,7 @@ describe("Activity recap generation", () => {
 });
 
 it("keeps denial across pulse rollovers but admits explicit retry, reconnect and new selections", async () => {
-  const filters = { personId: "other", time: "24h" as const, query: "" };
+  const filters = { personId: "other", time: "7d" as const, query: "" };
   const denied = new GatewayRequestError({ code: "FORBIDDEN", message: "Not available" });
   request.mockRejectedValue(denied);
   await controller.load(client, filters);
@@ -521,4 +438,35 @@ it("defers hidden authority changes, absorbs the catch-up and rejects pre-change
   await vi.waitFor(() => expect(controller.loading).toBe(false));
   expect(request).toHaveBeenCalledTimes(4);
   expect(controller.result).toEqual(result);
+});
+
+it("retains certified rows through a busy overlapping read without overflowing", async () => {
+  // Keep the busy-read assertion separate from the owner's midnight rollover.
+  vi.setSystemTime(new Date(2026, 0, 15, 12));
+  const filters = { personId: null, time: "7d" as const, query: "" };
+  const sample = (at: number, label: string) => ({
+    ...active,
+    updatedAt: at,
+    snapshotAt: at,
+    label,
+  });
+  request.mockResolvedValueOnce(sessionActivityListing([active]));
+  await controller.load(client, filters);
+  const pending = createDeferred<SessionsListResult>();
+  request.mockReturnValueOnce(pending.promise);
+  void controller.load(client, filters, "refresh");
+  for (let revision = 1; revision <= 1_500; revision += 1) {
+    controller.invalidate({
+      agentId: active.agentId,
+      session: sample(100 + revision, `Revision ${revision}`),
+      ancestorSessions: [],
+      reason: "patch",
+    });
+  }
+  pending.resolve(sessionActivityListing([active]));
+  await vi.advanceTimersByTimeAsync(59_999);
+  expect(controller.result?.sessions).toEqual([sample(1_600, "Revision 1500")]);
+  expect(controller.loading).toBe(false);
+  expect(request).toHaveBeenCalledTimes(2);
+  await advance(5_001, 3);
 });

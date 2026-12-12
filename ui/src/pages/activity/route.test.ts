@@ -57,10 +57,9 @@ it("scopes readable person paths independently of query filters and mounted pref
   ]) {
     expect(loadRoute(search, pathname, "/ui")).toEqual(sessions("12345678", "release", "30d"));
   }
-  expect(loadRoute("?view=live", "/activity/ada-12345678")).toEqual({
-    mode: "live",
-    selector: null,
-  });
+  expect(loadRoute("?view=live", "/activity/ada-12345678")).toEqual(
+    sessions("12345678", "", "30d"),
+  );
 });
 
 it("selects one exact execution without also sending the run selector", () => {

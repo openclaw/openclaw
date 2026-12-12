@@ -139,8 +139,10 @@ export function activityRoster(
 export const activityResponse = (method: string, params: unknown) =>
   method === "sessions.list"
     ? activityRoster()
-    : method === "sessions.subscribe"
-      ? { subscribed: true }
-      : method === "sessions.messages.subscribe"
-        ? params
-        : {};
+    : method === "agents.list"
+      ? { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] }
+      : method === "sessions.subscribe"
+        ? { subscribed: true }
+        : method === "sessions.messages.subscribe"
+          ? params
+          : {};

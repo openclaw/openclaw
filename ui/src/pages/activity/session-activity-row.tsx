@@ -1,17 +1,17 @@
 import { createMemo as createActivityMemo } from "@solidjs/signals";
-import { dynamic } from "@solidjs/web";
-import { createMemo, Show } from "solid-js";
+import { dynamic, type JSX } from "@solidjs/web";
+import { createMemo, For, Show } from "solid-js";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import { AgentRowChip } from "../../components/agent-row-chip.tsx";
+import { sessionMachineParts } from "../../components/session-machine.ts";
+import { Icon } from "../../components/solid/icon.tsx";
+import { SessionOwnerChip } from "../../components/solid/session-owner-chip.tsx";
 import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
-import "../../components/solid/viewer-facepile.tsx";
+import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-session-organization.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { shouldHandleNavigationClick } from "../../lib/navigation-click.ts";
-import { presenceViewerLabel } from "../../lib/presence-users.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, getLocale, t } from "../../lib/reactive/i18n.ts";
-import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import {
   sharedAgentIdentityProjection,
   sharedAgentsProjection,
@@ -30,21 +30,48 @@ import {
   resolveUiConfiguredMainKey,
   scopedSessionArtifactKey,
 } from "../../lib/sessions/session-key.ts";
+import "../../styles/sessions.css";
+import {
+  isViewerUnread,
+  SessionAgentAvatar,
+  type SessionFact,
+  sessionFacts,
+  SessionStateSlot,
+} from "../sessions/session-row.tsx";
 import { activityRunInspectorHref } from "./run-inspector-model.ts";
 import { ActivitySessionGit } from "./session-activity-git.tsx";
+import { ActivitySessionImages } from "./session-activity-images.tsx";
 import { isUnresolvedPerson, UnknownPersonAvatar } from "./session-activity-people.tsx";
-import { ACTIVITY_PHONE_QUERY, sessionActivityOwner } from "./session-activity.ts";
+import { sessionActivityOwner } from "./session-activity.ts";
 
 registerEnglishCatalog(registerActivityEnglish);
+registerEnglishCatalog(registerSessionOrganizationEnglish);
+
+function FactList(props: { facts: SessionFact[]; children?: JSX.Element }) {
+  return (
+    <span class="session-row__facts">
+      <For each={props.facts} keyed={(fact) => fact.key}>
+        {(fact) => (
+          <span class={["session-row__fact", { "session-row__fact--mono": fact().mono }]}>
+            <Show when={fact().icon}>{(icon) => <Icon name={icon()} />}</Show>
+            {fact().text}
+          </span>
+        )}
+      </For>
+      {props.children}
+    </span>
+  );
+}
 
 export function SessionLinkView(props: {
   elementRef?: (key: string) => (element: HTMLDivElement) => void;
   row: GatewaySessionRow;
   onSummaryRetry?: (row: GatewaySessionRow) => void;
   presentationRevision?: number;
+  /** The profile's person has this session open right now. */
+  viewing?: boolean;
 }) {
   const context = useApplication();
-  const phone = createMediaQuery(ACTIVITY_PHONE_QUERY);
   const agentId = createMemo(
     () =>
       parseAgentSessionKey(props.row.key)?.agentId ??
@@ -72,7 +99,7 @@ export function SessionLinkView(props: {
         })
       : null,
   );
-  const SessionLink = dynamic(() => (target() ? "a" : "div"));
+  const SessionLink = dynamic(() => (target() ? "a" : "span"));
   const agents = sharedAgentsProjection(context.agents);
   const agentIdentity = sharedAgentIdentityProjection(context.agentIdentity);
   const owner = createMemo(() =>
@@ -82,16 +109,58 @@ export function SessionLinkView(props: {
       agentIdentity.read().get(props.row.agentId),
     ),
   );
-  const ownerName = () => {
+  const creator = createMemo(() => {
+    const actor = props.row.createdActor ?? props.row.owner?.actor;
+    return actor?.type === "human" && actor.id ? actor : null;
+  });
+  const agentIdentityById = createMemo(() => {
+    const identity = agentIdentity.read().get(agentId());
+    return identity ? { [agentId()]: identity } : {};
+  });
+  const rowFacts = createMemo(() => {
     getLocale();
-    return presenceViewerLabel(owner());
-  };
-  const activityAt = () => sessionActivityTimestamp(props.row);
+    return sessionFacts(props.row);
+  });
+  // Branch and pull request chips carry the diff; the row's branch only fills in for them.
+  const branch = () => rowFacts().find((fact) => fact.key === "branch")?.text;
+  const facts = createMemo((): SessionFact[] => {
+    const placement = props.row.placement;
+    const worker =
+      placement &&
+      placement.state !== "local" &&
+      placement.state !== "requested" &&
+      placement.state !== "reclaimed"
+        ? placement
+        : undefined;
+    const others = rowFacts().filter((fact) => fact.key !== "branch");
+    if (!worker) {
+      return others;
+    }
+    const environment = {
+      key: "environment",
+      text:
+        [worker.providerId, worker.profileId].filter(Boolean).join(" · ") ||
+        t("sessionsView.cloudWorkerPlacement", { state: worker.state }),
+      icon: "globe" as const,
+    };
+    const machine = sessionMachineParts(worker.machine).filter(Boolean).join(" · ");
+    const host = others.some((fact) => fact.key === "host");
+    return [
+      ...others.filter((fact) => fact.key === "group"),
+      environment,
+      ...(machine && !host ? [{ key: "machine", text: machine, icon: "server" as const }] : []),
+      ...others.filter((fact) => fact.key !== "group"),
+    ];
+  });
+  const unread = createMemo(() =>
+    isViewerUnread(props.row, context.gateway.snapshot.selfUser?.id ?? null),
+  );
   const relativeTime = () => {
     void props.presentationRevision;
     getLocale();
     readVisibleTime(60_000);
-    return formatRelativeTimestamp(activityAt(), { fallback: "" });
+    const activityAt = sessionActivityTimestamp(props.row);
+    return activityAt > 0 ? formatRelativeTimestamp(activityAt, { suffix: false }) : "";
   };
   const activeObserverRunId = createMemo(() => {
     const runId = props.row.observerDigest?.runId;
@@ -100,10 +169,6 @@ export function SessionLinkView(props: {
       : undefined;
   });
   const headline = () => (activeObserverRunId() ? props.row.observerDigest?.headline.trim() : "");
-  const scope = () =>
-    props.row.channel ? t("activityFeed.channelLabel", { value: props.row.channel }) : null;
-  const showAgent = () => props.row.kind !== "global" || Boolean(props.row.agentId);
-  const source = () => (props.row.createdVia === "cron" ? t("activityFeed.automation") : null);
   const summary = () => props.row.activitySummary;
   const state = () =>
     summary()?.state === "current" && !summary()?.text
@@ -134,120 +199,82 @@ export function SessionLinkView(props: {
         })
       : undefined;
   });
-  const Headline = () => (
-    <span
-      class="activity-feed__session-headline"
-      data-health={props.row.observerDigest?.health ?? undefined}
-    >
-      {headline()}
-    </span>
-  );
-  const AgentScope = () =>
-    showAgent() ? (
-      <span class="activity-feed__session-scope">
-        <AgentRowChip agentId={agentId()} />
-      </span>
-    ) : undefined;
-  const ChannelScope = () =>
-    scope() ? <span class="activity-feed__session-scope">{scope()}</span> : undefined;
-  const InspectRun = () => (
-    <Show when={activeObserverRunId()}>
-      {(runId) => (
-        <a
-          class="activity-feed__inspect-run"
-          href={activityRunInspectorHref(runId(), context.basePath)}
-        >
-          {t("activityFeed.inspectRun")}
-        </a>
-      )}
-    </Show>
-  );
   return (
     <div
       ref={[props.elementRef?.(props.row.key)]}
       class={[
         "activity-feed__session-row",
-        { "activity-feed__session-row--link": Boolean(target()) },
+        {
+          "activity-feed__session-row--link": Boolean(target()),
+          "session-row--unread": unread(),
+        },
       ]}
+      onClick={(event: MouseEvent) => {
+        const destination = target();
+        const origin = event.target instanceof Element ? event.target : null;
+        if (
+          !destination ||
+          origin?.closest("a, button") ||
+          !document.getSelection()?.isCollapsed ||
+          !shouldHandleNavigationClick(event)
+        ) {
+          return;
+        }
+        context.navigate(face(), destination.options);
+      }}
     >
-      <SessionLink
-        class="activity-feed__session"
-        data-activity-session={props.row.key}
-        href={target()?.href ?? undefined}
-        onClick={(event: MouseEvent) => {
-          const destination = target();
-          if (destination && shouldHandleNavigationClick(event)) {
-            event.preventDefault();
-            context.navigate(face(), destination.options);
-          }
-        }}
-      >
-        <span class="activity-feed__session-avatar">
-          {props.row.hasActiveRun === true ? (
-            <span
-              class="activity-feed__presence-dot activity-feed__run-dot"
-              role="img"
-              aria-label={t("sessionsView.statusLive")}
-            />
-          ) : undefined}
-          {phone() && isUnresolvedPerson(owner()) && !owner().avatarUrl ? (
-            <UnknownPersonAvatar />
-          ) : (
-            <openclaw-viewer-avatar
-              prop:identity={props.row.owner?.actor.identity ?? props.row.createdActor?.identity}
-              prop:user={owner()}
-              prop:markAsViewer={false}
-              variant="footer"
-            />
-          )}
+      <div class="activity-feed__session" data-activity-session={props.row.key}>
+        <span class="activity-feed__lead">
+          <SessionAgentAvatar
+            agentId={agentId()}
+            agents={agents.read().agentsList?.agents ?? []}
+            agentIdentityById={agentIdentityById()}
+          />
+          <Show
+            when={!isUnresolvedPerson(owner()) || owner().avatarUrl}
+            fallback={<UnknownPersonAvatar />}
+          >
+            <Show when={creator()}>
+              {(actor) => <SessionOwnerChip owner={actor()} attribution="created" />}
+            </Show>
+          </Show>
         </span>
         <span class="activity-feed__session-main">
-          <span class="activity-feed__session-title">
+          <SessionLink
+            class="session-row__title activity-feed__session-title"
+            href={target()?.href ?? undefined}
+            onClick={(event: MouseEvent) => {
+              const destination = target();
+              if (destination && shouldHandleNavigationClick(event)) {
+                event.preventDefault();
+                context.navigate(face(), destination.options);
+              }
+            }}
+          >
             {resolveSessionDisplayName(props.row.key, props.row)}
-          </span>
-          {phone() ? (
-            <>
-              {headline() ? <Headline /> : undefined}
-              <span class="activity-feed__session-meta activity-feed__session-meta--line">
-                {/* A raw actor id stays reachable through the person filter. */}
-                {isUnresolvedPerson(owner()) ? undefined : (
-                  <span class="activity-feed__session-owner">{ownerName()}</span>
-                )}
-                {source() ? (
-                  <span class="activity-feed__session-source" data-activity-created-via="cron">
-                    {source()}
-                  </span>
-                ) : undefined}
-                <AgentScope />
-                <ChannelScope />
-                {activityAt() > 0 ? (
-                  <span class="activity-feed__session-time">{relativeTime()}</span>
-                ) : undefined}
-              </span>
-            </>
-          ) : (
-            <span class="activity-feed__session-meta">
-              {headline() ? <Headline /> : <span>{ownerName()}</span>}
-              {source() ? (
-                <span class="activity-feed__session-source" data-activity-created-via="cron">
-                  · {source()}
-                  {scope() || showAgent() ? " ·" : ""}
+          </SessionLink>
+          <span class="activity-feed__session-meta">
+            <FactList facts={facts().filter((fact) => fact.key === "group")} />
+            <ActivitySessionGit
+              context={context}
+              sessionKey={scopedSessionArtifactKey(props.row.key, agentId())}
+              agentId={agentId()}
+              fallbackBranch={branch()}
+            />
+            <FactList facts={facts().filter((fact) => fact.key !== "group")}>
+              <Show when={props.viewing}>
+                <span class="session-row__fact activity-feed__session-viewing">
+                  <Icon name="eye" />
+                  {t("activity.profile.viewing")}
                 </span>
-              ) : undefined}
-              <AgentScope />
-              <ChannelScope />
-            </span>
-          )}
-        </span>
-        {phone() ? undefined : (
-          <span class="activity-feed__session-time">
-            {headline() ? (
-              <span class="activity-feed__session-owner">{ownerName()}</span>
-            ) : undefined}
-            {activityAt() > 0 ? <span>{relativeTime()}</span> : undefined}
+              </Show>
+            </FactList>
           </span>
-        )}
-      </SessionLink>
+        </span>
+        <span class="session-row__end activity-feed__session-end">
+          <SessionStateSlot row={props.row} unread={unread()} idle={relativeTime()} />
+        </span>
+      </div>
       <div
         class="activity-feed__recap"
         data-activity-recap={props.row.key}
@@ -257,39 +284,61 @@ export function SessionLinkView(props: {
         aria-label={t("activityFeed.recap")}
         title={title()}
       >
-        {summary()?.text ? (
-          <p class={["activity-feed__recap-text", { "text-shimmer": updating() }]}>
-            {summary()?.text}
+        <Show
+          when={headline()}
+          fallback={
+            <>
+              {summary()?.text ? (
+                <p class={["activity-feed__recap-text", { "text-shimmer": updating() }]}>
+                  {summary()?.text}
+                </p>
+              ) : undefined}
+              {updating() && summary()?.text ? (
+                <span class="sr-only" role="status">
+                  {t("activityFeed.recapUpdating")}
+                </span>
+              ) : undefined}
+              {feedback() ? (
+                <div class="activity-feed__note">
+                  <span role={updating() ? "status" : undefined}>{feedback()}</span>
+                  {props.onSummaryRetry &&
+                  summary()?.canEnsure === true &&
+                  (state() === "unavailable" || state() === "stale") ? (
+                    <button
+                      class="activity-feed__note-action"
+                      onClick={() => props.onSummaryRetry?.(props.row)}
+                    >
+                      {t("activityFeed.recapRetry")}
+                    </button>
+                  ) : undefined}
+                </div>
+              ) : undefined}
+            </>
+          }
+        >
+          <p
+            class="activity-feed__recap-text activity-feed__session-headline"
+            data-health={props.row.observerDigest?.health ?? undefined}
+          >
+            {headline()}
           </p>
-        ) : undefined}
-        {updating() && summary()?.text ? (
-          <span class="sr-only" role="status">
-            {t("activityFeed.recapUpdating")}
-          </span>
-        ) : undefined}
-        {feedback() ? (
-          <div class="activity-feed__note">
-            <span role={updating() ? "status" : undefined}>{feedback()}</span>
-            {props.onSummaryRetry &&
-            summary()?.canEnsure === true &&
-            (state() === "unavailable" || state() === "stale") ? (
-              <button
-                class="activity-feed__note-action"
-                onClick={() => props.onSummaryRetry?.(props.row)}
-              >
-                {t("activityFeed.recapRetry")}
-              </button>
-            ) : undefined}
-          </div>
-        ) : undefined}
-        {phone() ? <InspectRun /> : undefined}
+        </Show>
       </div>
-      <ActivitySessionGit
+      <ActivitySessionImages
         context={context}
-        sessionKey={scopedSessionArtifactKey(props.row.key, agentId())}
-        agentId={agentId()}
+        sessionKey={props.row.key}
+        agentId={props.row.agentId ?? undefined}
       />
-      {phone() ? undefined : <InspectRun />}
+      <Show when={activeObserverRunId()}>
+        {(runId) => (
+          <a
+            class="activity-feed__inspect-run"
+            href={activityRunInspectorHref(runId(), context.basePath)}
+          >
+            {t("activityFeed.inspectRun")}
+          </a>
+        )}
+      </Show>
     </div>
   );
 }

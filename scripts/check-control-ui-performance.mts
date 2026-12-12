@@ -172,8 +172,10 @@ const controlUiPerformanceBudgets = {
   // The approved 64 B of headroom fits the existing raw ceiling.
   // Vyctor approved the Home session name header (2026-12-10): with #216735 on main f9b634683567,
   // measured 353,671 B gzip (within the existing ceiling) / 1,802,559 B raw, with no added headroom.
-  totalCssGzipBytes: 354_060,
-  totalCssRawBytes: 1_805_518,
+  // Vyctor approved the Activity home and person profile (2026-12-11): on main
+  // 0bbfa8c51950, measured 355,646 B gzip / 1,815,399 B raw, with no added headroom.
+  totalCssGzipBytes: 355_646,
+  totalCssRawBytes: 1_815_399,
 } satisfies Record<string, number>;
 // Keep the measured math allowance separate from upstream baseline updates.
 // Matched 60a0ffc99ca: 1,298,140 B + 192 B headroom = 1,296,054 B + 2,278 B.

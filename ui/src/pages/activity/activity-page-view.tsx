@@ -8,8 +8,8 @@ import "../../styles/identity-avatar.css";
 import "../../styles/agent-row-chip.css";
 import { createMemo, createSignal, Match, onSettled, Show, Switch } from "solid-js";
 import { pathForRoute } from "../../app-route-paths.ts";
+import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
-import { HubTabs } from "../../components/solid/hub-tabs.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { LoadingState } from "../../components/solid/loading-state.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
@@ -18,13 +18,7 @@ import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { createPresenceActivityLifecycle } from "../../lib/presence-activity-lifecycle.ts";
 import { projectPresencePayload } from "../../lib/presence-users.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
-import {
-  isUiGlobalScopeConfigured,
-  resolveUiConfiguredMainKey,
-  resolveUiDefaultAgentId,
-} from "../../lib/sessions/session-key.ts";
 import type { ActivityPageState } from "./activity-page-state.ts";
-import { renderCurrentWork as CurrentWork } from "./current-work-view.tsx";
 import { renderRunInspector as RunInspector } from "./run-inspector-view.tsx";
 import { ACTIVITY_SUMMARY_ENSURE_METHOD } from "./session-activity-owner.ts";
 import { renderSessionActivityView as SessionActivityView } from "./session-activity-view.tsx";
@@ -57,11 +51,9 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
     return current?.mode === "run" ? current : undefined;
   });
   const pending = () => !state().routeData || !state().routeLocation;
+  // A person's profile is a detail page: its own back link replaces the hub header.
+  const profile = () => Boolean(sessionRoute()?.filters.personId);
   const presence = () => projectPresencePayload(state().presencePayload).users;
-  const sessionHost = () => ({
-    agentsList: pageProps.page.agents.read().agentsList,
-    hello: state().context.gateway.snapshot.hello,
-  });
   const [presentationTime, setPresentationTime] = createSignal(Date.now());
   const activityExpiry = createPresenceActivityLifecycle(presence, () =>
     setPresentationTime(Date.now()),
@@ -76,39 +68,14 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
   });
   return (
     <Show when={Boolean(route() && location())} fallback={<LoadingState />}>
-      <HubPageHeader
-        active="activity"
-        wide
-        docsUrl="https://docs.openclaw.ai/web/control-ui/settings#activity-tab"
-      />
+      <Show
+        when={!profile()}
+        fallback={<ShellLayoutBoundary traits={{ hubHeader: true }}>{null}</ShellLayoutBoundary>}
+      >
+        <HubPageHeader active="activity" wide subtitle="" class="activity-hub-header" />
+      </Show>
       <SettingsWorkspace fillHeight>
-        <Show when={route()?.mode !== "run"}>
-          <HubTabs
-            {...{
-              id: "activity-mode",
-              active: route()?.mode ?? "sessions",
-              tabs: [
-                { value: "sessions", label: t("activityFeed.sessionsMode") },
-                { value: "live", label: t("activity.runInspector.liveMode") },
-              ],
-              ariaLabel: t("activity.runInspector.activityView"),
-              panelId: "activity-mode-panel",
-              class: "activity-mode-tabs",
-              variant: "sub",
-              onSelect: (selected) =>
-                state().context.navigate("activity", {
-                  search: selected === "live" ? "?view=live" : "",
-                }),
-            }}
-          />
-        </Show>
-        <div
-          id="activity-mode-panel"
-          role={route()?.mode === "run" ? undefined : "tabpanel"}
-          aria-labelledby={
-            route()?.mode === "run" ? undefined : `activity-mode-tab-${route()?.mode}`
-          }
-        >
+        <div id="activity-mode-panel">
           <Switch>
             <Match when={route()?.mode === "sessions"}>
               <SessionActivityView
@@ -187,25 +154,6 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
                   }
                 />
               </Show>
-            </Match>
-            <Match when={route()?.mode === "live"}>
-              <div id="activity-live-panel">
-                <CurrentWork
-                  agents={pageProps.page.agents.read().agentsList?.agents}
-                  basePath={state().context.basePath}
-                  fallbackAgentId={resolveUiDefaultAgentId(sessionHost())}
-                  mainKey={resolveUiConfiguredMainKey(sessionHost())}
-                  globalScope={isUiGlobalScopeConfigured(sessionHost())}
-                  navigate={state().context.navigate}
-                  connected={state().context.gateway.snapshot.phase === "connected"}
-                  result={state().sessionActivity.result}
-                  read={state().sessionActivity.read}
-                  loading={pending() || state().sessionActivity.incomplete}
-                  incomplete={state().sessionActivity.incomplete}
-                  error={state().sessionActivity.error}
-                  onRetry={() => pageProps.page.syncSessionActivity("retry")}
-                />
-              </div>
             </Match>
           </Switch>
         </div>

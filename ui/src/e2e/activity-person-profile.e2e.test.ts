@@ -1,0 +1,781 @@
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { Page } from "playwright";
+import { expect, it } from "vitest";
+import {
+  CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
+  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+  type ControlUiSessionPullRequestsChanged,
+} from "../../../src/gateway/control-ui-contract.js";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import {
+  controlUiBundledGatewayUrl,
+  defaultControlUiFeatureMethods,
+  installMockGateway,
+  waitForControlUiRoute,
+} from "../test-helpers/control-ui-e2e.ts";
+import { chatSessionListResponse } from "./chat-flow.test-support.ts";
+import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+
+const suite = createControlUiE2eSuite({
+  name: "Activity person profile",
+  startServerBeforeBrowser: true,
+});
+
+const DAY = 86_400_000;
+const maya = { id: "profile-maya", identity: { type: "profile" as const, id: "profile-maya" } };
+const priya = { id: "profile-priya", identity: { type: "profile" as const, id: "profile-priya" } };
+const names = { [maya.id]: "Maya Okafor", [priya.id]: "Priya Raman" };
+const viewer = {
+  id: "profile-vyctor",
+  identity: { type: "profile" as const, id: "profile-vyctor" },
+};
+const rowAgents = {
+  inventory: "lumen",
+  cardsort: "scout",
+  changelog: "lumen",
+  labels: "scout",
+  escalations: "relay",
+  reconnect: "molty",
+  badges: "lumen",
+} as const;
+const agentFaces = [
+  { id: "main", name: "Main", emoji: "🦞" },
+  { id: "lumen", name: "Lumen", emoji: "🎨" },
+  { id: "scout", name: "Scout", emoji: "🔍" },
+  { id: "relay", name: "Relay", emoji: "📌" },
+  { id: "molty", name: "Molty", emoji: "🦞" },
+];
+
+function isoDay(timestamp: number) {
+  const date = new Date(timestamp);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+function fixture(now: number) {
+  const recap = (text: string) => ({ state: "current", text, updatedAt: now });
+  const row = (
+    person: typeof maya,
+    name: keyof typeof rowAgents,
+    label: string,
+    ageMs: number,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    key: `agent:${rowAgents[name]}:${name}`,
+    kind: "direct",
+    label,
+    displayName: label,
+    agentId: rowAgents[name],
+    updatedAt: now - ageMs,
+    createdActor: { type: "human" as const, ...person, label: names[person.id] },
+    ...extra,
+  });
+  const sessions = [
+    row(maya, "inventory", "Control UI page inventory and interaction patterns", 4 * 60_000, {
+      hasActiveRun: true,
+      activeRunIds: ["run-inventory"],
+      category: "Design",
+      worktree: { id: "wt-inventory", branch: "design/control-ui-inventory", repoRoot: "/repo" },
+      execNode: "mac-studio",
+      activitySummary: recap("Writing the Workboard inventory and its kit fixture."),
+    }),
+    row(maya, "cardsort", "Second card-sort round for the People navigation", 9 * 60_000, {
+      hasActiveRun: true,
+      activeRunIds: ["run-cardsort"],
+      category: "Research",
+      activitySummary: recap("Clustering 96 new card-sort results against last week's groups."),
+    }),
+    row(
+      maya,
+      "changelog",
+      "Prepare the design systems changelog for the next release",
+      40 * 60_000,
+      {
+        category: "Release",
+        unread: true,
+        participants: [{ identity: viewer.identity, label: "Vyctor" }],
+        placement: {
+          state: "active",
+          providerId: "aws",
+          profileId: "linux-standard",
+          environmentId: "env-changelog",
+          machine: { osLabel: "Ubuntu 24.04", class: "standard" },
+        },
+        activitySummary: {
+          ...recap(
+            "Drafted the changelog with 23 entries grouped by component and asked for a release decision.",
+          ),
+          state: "stale",
+          canEnsure: true,
+        },
+      },
+    ),
+    row(maya, "labels", "Research journal: navigation labels", 2 * DAY, {
+      activitySummary: recap("Clustered 212 card-sort results into five groups."),
+    }),
+    row(priya, "escalations", "Triage #support-escalations for the week", 2 * DAY, {
+      execNode: "mac-mini-office",
+      activitySummary: recap(
+        "Sorted 31 escalations: 6 need a reply today and 4 are pairing failures.",
+      ),
+    }),
+    row(priya, "reconnect", "Investigate inconsistent rows after reconnect", 2 * DAY + 3_600_000, {
+      worktree: { id: "wt-reconnect", branch: "fix/activity-reconnect", repoRoot: "/repo" },
+      activitySummary: recap("Reproduced duplicate rows after a Gateway restart."),
+    }),
+    row(priya, "badges", "Audit notification badges across sessions", 3 * DAY, {
+      activitySummary: recap("Found 7 places where the unread badge and the spinner overlap."),
+    }),
+  ];
+  const usageCreator = (
+    person: typeof maya,
+    joinedDaysAgo: number,
+    seed: number,
+    scale: number,
+  ) => {
+    const daily = [];
+    const sessionActivity = [];
+    for (let index = Math.min(joinedDaysAgo, 89); index >= 0; index -= 1) {
+      const value = Math.sin(index * 0.7 + seed) + Math.sin(index * 0.23 + seed * 2);
+      if (value < -0.6 || new Date(now - index * DAY).getDay() % 6 === 0) {
+        continue;
+      }
+      const date = isoDay(now - index * DAY);
+      const totalTokens = Math.round((value + 1.4) * scale);
+      daily.push({ date, totalTokens });
+      sessionActivity.push({ dates: [date], sessionCount: 1 + Math.round(value + 1) });
+    }
+    return {
+      key: JSON.stringify(["profile", person.id]),
+      actor: { type: "human", ...person, label: names[person.id] },
+      totals: { totalTokens: daily.reduce((sum, day) => sum + day.totalTokens, 0) },
+      sessionCount: sessionActivity.reduce((sum, day) => sum + day.sessionCount, 0),
+      daily,
+      sessionActivity,
+    };
+  };
+  const usage = {
+    updatedAt: now,
+    startDate: isoDay(now - 89 * DAY),
+    endDate: isoDay(now),
+    sessions: [],
+    totals: { totalTokens: 0 },
+    aggregates: {
+      messages: { total: 0, user: 0, assistant: 0, toolCalls: 0, toolResults: 0, errors: 0 },
+      tools: { totalCalls: 0, uniqueTools: 0, tools: [] },
+      byModel: [],
+      byProvider: [],
+      byAgent: [],
+      byChannel: [],
+      daily: [],
+      byCreator: [usageCreator(maya, 400, 1, 1_100_000), usageCreator(priya, 19, 4, 260_000)],
+    },
+  };
+  const profile = (person: typeof maya, role: string, createdDaysAgo: number) => ({
+    id: person.id,
+    displayName: names[person.id],
+    avatarMime: null,
+    mergedInto: null,
+    createdAt: now - createdDaysAgo * DAY,
+    updatedAt: now - DAY,
+    emails: [],
+    githubIdentity: null,
+    hasAvatar: false,
+    role,
+    effectiveRole: role,
+  });
+  const pullRequest = (
+    number: number,
+    branch: string,
+    title: string,
+    state: "open" | "merged",
+    additions: number,
+    deletions: number,
+  ) => ({
+    number,
+    owner: "openclaw",
+    repo: "openclaw",
+    branch,
+    title,
+    url: `https://github.com/openclaw/openclaw/pull/${number}`,
+    state,
+    additions,
+    deletions,
+  });
+  const ready = { rateLimited: false, status: "ready" as const };
+  const pullRequests: ControlUiSessionPullRequestsChanged = {
+    sessions: {
+      "agent:lumen:inventory": {
+        ...ready,
+        pullRequests: [],
+        branch: {
+          owner: "openclaw",
+          repo: "openclaw",
+          branch: "design/control-ui-inventory",
+          additions: 540,
+          deletions: 22,
+          changedFiles: 14,
+        },
+      },
+      "agent:lumen:changelog": {
+        ...ready,
+        pullRequests: [
+          pullRequest(4807, "docs/changelog", "Design systems changelog", "open", 64, 19),
+        ],
+      },
+      "agent:molty:reconnect": {
+        ...ready,
+        pullRequests: [
+          pullRequest(
+            4817,
+            "fix/activity-reconnect",
+            "Keep rows after reconnect",
+            "merged",
+            86,
+            12,
+          ),
+        ],
+      },
+    },
+  };
+  const images: Record<string, ImageName[]> = {
+    "agent:lumen:inventory": ["sky", "avatar"],
+    "agent:lumen:badges": ["sky"],
+  };
+  return {
+    sessions,
+    usage,
+    pullRequests,
+    images,
+    profiles: [profile(maya, "admin", 400), profile(priya, "member", 19)],
+  };
+}
+
+type ImageName = "sky" | "avatar";
+
+const imageFiles: Record<ImageName, { url: URL; mimeType: string }> = {
+  sky: {
+    url: new URL("../../../test/fixtures/media/roof-camera-sky.jpg", import.meta.url),
+    mimeType: "image/jpeg",
+  },
+  avatar: {
+    url: new URL("../../../src/gateway/fixtures/notification-avatar.webp", import.meta.url),
+    mimeType: "image/webp",
+  },
+};
+
+async function imageResponses(images: Record<string, ImageName[]>) {
+  const data = {
+    sky: (await readFile(imageFiles.sky.url)).toString("base64"),
+    avatar: (await readFile(imageFiles.avatar.url)).toString("base64"),
+  };
+  const entries = Object.entries(images).map(([sessionKey, files]) => ({
+    sessionKey,
+    summaries: files.map((name) => ({
+      name,
+      artifact: {
+        id: `${sessionKey}:${name}`,
+        type: "image",
+        title: `${name}.png`,
+        mimeType: imageFiles[name].mimeType,
+        sessionKey,
+        download: { mode: "bytes" },
+      },
+    })),
+  }));
+  return {
+    "artifacts.list": {
+      cases: [
+        ...entries.map(({ sessionKey, summaries }) => ({
+          match: { sessionKey },
+          response: { artifacts: summaries.map(({ artifact }) => artifact) },
+        })),
+        { response: { artifacts: [] } },
+      ],
+    },
+    "artifacts.download": {
+      cases: entries.flatMap(({ summaries }) =>
+        summaries.map(({ name, artifact }) => ({
+          match: { artifactId: artifact.id },
+          response: { artifact, encoding: "base64", data: data[name] },
+        })),
+      ),
+    },
+  };
+}
+
+async function openProfile(page: Page, personId: string | null, themeMode: "light" | "dark") {
+  const now = Date.now();
+  const data = fixture(now);
+  const listing = (personRows: typeof data.sessions, involvingProfileId?: string) => ({
+    ...chatSessionListResponse(personRows),
+    people: [maya, priya].map((person) =>
+      Object.assign({}, person, {
+        label: names[person.id],
+        sessionCount: data.sessions.filter((row) => row.createdActor.id === person.id).length,
+      }),
+    ),
+    peopleSessionCount: data.sessions.length,
+    ...(involvingProfileId ? { involvingProfileId } : {}),
+  });
+  await page.addInitScript(
+    ({ gatewayUrl, mode }) => {
+      const key = `openclaw.control.settings.v1:${gatewayUrl}`;
+      if (!localStorage.getItem(key)) {
+        localStorage.setItem(key, JSON.stringify({ gatewayUrl, themeMode: mode }));
+      }
+    },
+    { gatewayUrl: controlUiBundledGatewayUrl(suite.server.baseUrl), mode: themeMode },
+  );
+  const gateway = await installMockGateway(page, {
+    sessionKey: "agent:lumen:inventory",
+    openclawIdEnabled: true,
+    featureMethods: [
+      ...defaultControlUiFeatureMethods,
+      SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+      "artifacts.list",
+      "artifacts.download",
+    ],
+    presenceUsers: [
+      { ...viewer, name: "Vyctor", self: true },
+      {
+        ...maya,
+        name: names[maya.id],
+        platform: "macOS",
+        deviceFamily: "Mac",
+        onlineSince: now - 13 * 3_600_000,
+        lastActivityAt: now - 60_000,
+        timeZone: "Asia/Kolkata",
+        watchedSessions: ["agent:lumen:inventory"],
+      },
+    ],
+    methodResponses: {
+      "sessions.list": {
+        cases: [
+          ...[maya, priya].map((person) => ({
+            match: { involvingProfileId: person.id },
+            response: listing(
+              data.sessions.filter((row) => row.createdActor.id === person.id),
+              person.id,
+            ),
+          })),
+          { response: listing(data.sessions) },
+        ],
+      },
+      "sessions.usage": data.usage,
+      "users.list": { profiles: data.profiles },
+      [SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD]: { subscribed: true },
+      "agents.list": {
+        defaultId: "main",
+        mainKey: "main",
+        scope: "per-sender",
+        agents: agentFaces.map(({ id, name, emoji }) => ({ id, name, identity: { name, emoji } })),
+      },
+      "agent.identity.get": {
+        cases: agentFaces.map(({ id, name, emoji }) => ({
+          match: { agentId: id },
+          response: { agentId: id, name, emoji },
+        })),
+      },
+      "sessions.activitySummary.ensure": {
+        sessions: [
+          {
+            key: "agent:lumen:changelog",
+            agentId: "lumen",
+            activitySummary: {
+              state: "stale",
+              canEnsure: true,
+              text: "Drafted the changelog with 23 entries grouped by component and asked for a release decision.",
+              updatedAt: now,
+            },
+          },
+        ],
+      },
+      ...(await imageResponses(data.images)),
+    },
+  });
+  const pathname = personId ? `/activity/${personId}` : "/activity";
+  await page.goto(new URL(pathname.slice(1), suite.server.baseUrl).href);
+  await waitForControlUiRoute(page, { pathname, routeId: "activity" });
+  await page.locator(`[data-activity-session]`).first().waitFor();
+  await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, data.pullRequests);
+  return gateway;
+}
+
+async function settleRows(page: Page, withImages = true) {
+  const activity = page.locator("openclaw-activity-page");
+  await activity.locator(".activity-feed__pr").first().waitFor();
+  if (withImages) {
+    await activity.locator(".activity-feed__thumb img").first().waitFor();
+  }
+  await expect
+    .poll(() =>
+      activity
+        .locator(".activity-feed__thumb img")
+        .evaluateAll((images) =>
+          images.every((image) => (image as HTMLImageElement).complete && image.clientWidth > 0),
+        ),
+    )
+    .toBe(true);
+}
+
+async function triggerGeometry(trigger: ReturnType<Page["locator"]>) {
+  return trigger.evaluate((button) => {
+    const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+    let text: DOMRect | undefined;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const rect = range.getBoundingClientRect();
+      if (node.textContent?.trim() && rect.width > 0) {
+        text = rect;
+      }
+    }
+    const icon = button.querySelector("svg")!.getBoundingClientRect();
+    return {
+      offset: icon.top + icon.height / 2 - (text!.top + text!.height / 2),
+      gap: icon.left - text!.right - Number.parseFloat(getComputedStyle(button).columnGap),
+    };
+  });
+}
+
+async function expectToolbarTriggersAligned(page: Page, triggers: string[]) {
+  for (const selector of triggers) {
+    const geometry = await triggerGeometry(page.locator(selector).first());
+    expect(Math.abs(geometry.offset), `${selector} icon center`).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(geometry.gap), `${selector} gap`).toBeLessThanOrEqual(0.5);
+  }
+}
+
+async function settleUsage(page: Page) {
+  await page.locator(".activity-profile__curve-line").waitFor();
+  await page.mouse.move(2, 2);
+}
+
+async function capture(page: Page, name: string) {
+  if (process.env.OPENCLAW_CAPTURE_UI_PROOF !== "1") {
+    return;
+  }
+  const frame = await takeControlUiScreenshotFrame(page, page.locator("main.content"), [], {
+    animations: "disabled",
+  });
+  await writeFile(path.join(suite.artifactDir, `${name}.png`), frame.png);
+}
+
+suite.define(() => {
+  it("shows Activity as a title, the search row and Running and Recent groups", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "dark");
+        const activity = page.locator("openclaw-activity-page");
+        expect(await activity.locator(".page-title").textContent()).toBe("Activity");
+        expect(await activity.locator(".page-subtitle").isVisible()).toBe(false);
+        expect(await activity.locator(".activity-pulse").count()).toBe(0);
+        expect(await activity.locator(".activity-feed__people-trigger").textContent()).toBe(
+          "All sessions",
+        );
+        expect(await activity.locator(".activity-feed__period-full").textContent()).toBe(
+          "Last 7 days",
+        );
+        expect(await activity.locator(".activity-feed__day > h3").allTextContents()).toEqual([
+          "Running",
+          "Recent",
+        ]);
+        const running = activity.locator('[data-activity-session="agent:lumen:inventory"]');
+        expect(await running.locator(".session-row__spinner").count()).toBe(1);
+        expect(await running.locator(".session-row__time").count()).toBe(0);
+        const recent = activity.locator('[data-activity-session="agent:lumen:changelog"]');
+        expect(await recent.locator(".session-row__time").count()).toBe(0);
+        expect(
+          await activity
+            .locator('[data-activity-session="agent:scout:labels"] .session-row__time')
+            .textContent(),
+        ).toBe("2d");
+        expect(await activity.locator('[role="tablist"], [role="tab"]').count()).toBe(0);
+        await expectToolbarTriggersAligned(page, [
+          ".activity-feed__people-trigger",
+          ".activity-feed__period-trigger",
+        ]);
+        const titleBottom = (await activity.locator(".page-title").boundingBox())!;
+        const searchTop = (await activity.locator(".activity-feed__search").boundingBox())!;
+        expect(Math.round(searchTop.y - (titleBottom.y + titleBottom.height))).toBe(24);
+        const searchStyle = (input: ReturnType<Page["locator"]>) =>
+          input.evaluate((element) => {
+            const style = getComputedStyle(element);
+            const icon = element.parentElement!.querySelector(".sessions-search__icon")!;
+            return [
+              style.height,
+              style.backgroundColor,
+              style.borderTopColor,
+              style.borderRadius,
+              style.paddingInlineStart,
+              style.fontSize,
+              getComputedStyle(icon).width,
+              element.getBoundingClientRect().width,
+            ];
+          });
+        const activitySearch = await searchStyle(
+          activity.locator(".activity-feed__search .sessions-search__input"),
+        );
+
+        await settleRows(page);
+        const runningMeta = running.locator(".activity-feed__session-meta");
+        expect(await runningMeta.locator(".activity-feed__branch").textContent()).toContain(
+          "design/control-ui-inventory",
+        );
+        expect(await runningMeta.locator(".activity-feed__diff").textContent()).toMatch(/540.*22/);
+        expect(await runningMeta.textContent()).toContain("mac-studio");
+        expect(await runningMeta.locator(".activity-feed__files").textContent()).toBe("14 files");
+        expect(
+          await runningMeta.locator(".activity-feed__branch").evaluate((el) => {
+            const style = getComputedStyle(el);
+            return [style.borderTopWidth, style.backgroundColor, style.paddingLeft];
+          }),
+        ).toEqual(["0px", "rgba(0, 0, 0, 0)", "0px"]);
+        const lead = running.locator(".activity-feed__lead");
+        expect(Math.round((await lead.locator(".session-row__agent").boundingBox())!.width)).toBe(
+          32,
+        );
+        expect(Math.round((await lead.locator(".session-owner-chip").boundingBox())!.width)).toBe(
+          16,
+        );
+        expect(await recent.locator(".session-row__unread").count()).toBe(1);
+        const note = activity.locator(
+          '[data-activity-recap="agent:lumen:changelog"] .activity-feed__note',
+        );
+        expect(await note.textContent()).toBe("New activity since this recapRetry recap");
+        const recentMeta = recent.locator(".activity-feed__session-meta");
+        expect(await recentMeta.locator(".activity-feed__pr").textContent()).toContain(
+          "openclaw#4807",
+        );
+        expect(await recentMeta.textContent()).toContain("aws · linux-standard");
+        expect(await recentMeta.textContent()).toContain("Ubuntu 24.04 · standard");
+        const runningRow = activity.locator(".activity-feed__session-row", {
+          has: page.locator('[data-activity-session="agent:lumen:inventory"]'),
+        });
+        await expect.poll(() => runningRow.locator(".activity-feed__thumb img").count()).toBe(2);
+        const listed = await gateway.getRequests("artifacts.list");
+        expect(listed.at(-1)?.params).toMatchObject({
+          messageRole: "assistant",
+          type: "image",
+          limit: 3,
+        });
+        expect(
+          (await gateway.getRequests("artifacts.download")).every(
+            ({ params }) => (params as { previewWidth?: number }).previewWidth === 480,
+          ),
+        ).toBe(true);
+
+        const bare = activity.locator('[data-activity-session="agent:scout:labels"]');
+        expect(await bare.locator(".activity-feed__session-meta").isVisible()).toBe(false);
+        const gap = async (key: string, above: string) => {
+          const row = activity.locator(".activity-feed__session-row", {
+            has: page.locator(`[data-activity-session="${key}"]`),
+          });
+          const top = (await row.locator(above).boundingBox())!;
+          const recap = (await row.locator(".activity-feed__recap-text").boundingBox())!;
+          return Math.round(recap.y - (top.y + top.height));
+        };
+        expect(await gap("agent:scout:labels", ".activity-feed__session-title")).toBe(
+          await gap("agent:lumen:changelog", ".activity-feed__session-meta"),
+        );
+        const list = await gateway.getRequests("sessions.list", { includePeople: true });
+        expect(list.at(-1)?.params).toMatchObject({ activeMinutes: 10_080 });
+        expect(list.at(-1)?.params).not.toHaveProperty("activityPulseBoundaries");
+        await activity.locator(".activity-feed__period-trigger").click();
+        await page.locator('[data-value="30d"]').click();
+        await waitForControlUiRoute(page, {
+          pathname: "/activity",
+          routeId: "activity",
+          search: "?time=30d",
+        });
+        await page.goto(`${suite.server.baseUrl}sessions`);
+        expect(
+          await searchStyle(page.locator(".sessions-controls .sessions-search__input")),
+        ).toEqual(activitySearch);
+        await page.goBack();
+        await activity.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${priya.id}"]`).click();
+        await waitForControlUiRoute(page, {
+          pathname: `/activity/${priya.id}`,
+          routeId: "activity",
+        });
+      },
+    ));
+
+  for (const themeMode of ["light", "dark"] as const) {
+    for (const [layout, viewport] of [
+      ["desktop", { width: 1280, height: 900 }],
+      ["phone", { width: 390, height: 844 }],
+    ] as const) {
+      it(`captures Activity on ${layout} in ${themeMode} mode`, () =>
+        suite.withPage({ locale: "en-US", serviceWorkers: "block", viewport }, async ({ page }) => {
+          await openProfile(page, null, themeMode);
+          await settleRows(page, layout === "desktop");
+          await page.locator(".session-row__unread").waitFor();
+          await expectToolbarTriggersAligned(page, [
+            ".activity-feed__people-trigger",
+            ".activity-feed__period-trigger",
+          ]);
+          await page.mouse.move(2, 2);
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+          ).toBe(true);
+          await capture(page, `activity-${layout}-${themeMode}`);
+          if (layout === "desktop" && themeMode === "dark") {
+            await page.locator('[data-activity-recap="agent:lumen:changelog"]').hover();
+            await capture(page, "activity-desktop-dark-row-hover");
+          }
+        }));
+    }
+  }
+
+  it("shows the person's header, usage curve, period and Running and Recent groups", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, maya.id, "dark");
+        const profile = page.locator(".activity-profile");
+        await expect
+          .poll(() => profile.locator(".activity-profile__name").textContent())
+          .toContain("Maya Okafor");
+        expect(await profile.locator(".activity-profile__role").getAttribute("data-role")).toBe(
+          "admin",
+        );
+        expect(await profile.locator(".activity-profile__manage").getAttribute("href")).toBe(
+          `/access?member=${maya.id}`,
+        );
+        expect(await profile.locator(".activity-profile__presence-state").textContent()).toBe(
+          "Online for 13h",
+        );
+        expect(
+          await profile.locator(".activity-profile__presence-state + * + span").textContent(),
+        ).toMatch(/ local$/);
+        expect(await page.locator(".hub-page-header").count()).toBe(0);
+        await settleUsage(page);
+        const usage = await gateway.getRequests("sessions.usage");
+        expect(usage.at(-1)?.params).toMatchObject({
+          projection: "overview",
+          limit: 1,
+          agentScope: "all",
+        });
+        const summary = profile.locator(".activity-profile__usage-summary");
+        await expect
+          .poll(() => summary.textContent())
+          .toMatch(/tokens and \d+ sessions in the last 30 days/);
+        expect(await profile.locator(".activity-feed__day > h3").allTextContents()).toEqual([
+          "Running",
+          "Recent",
+        ]);
+        expect(await profile.locator(".activity-feed__session-viewing").count()).toBe(1);
+
+        const plot = profile.locator(".activity-profile__plot");
+        const box = (await plot.boundingBox())!;
+        expect(Math.round(box.height)).toBe(40);
+        await page.mouse.move(box.x + box.width * 0.62, box.y + box.height / 2);
+        await expect
+          .poll(() => profile.locator(".activity-profile__tip").textContent())
+          .toMatch(/day, \w+ \d+/);
+        await capture(page, `${maya.id}-desktop-dark-hover`);
+
+        await profile.locator(".activity-feed__period-trigger").click();
+        await page.locator('[data-value="7d"]').click();
+        await waitForControlUiRoute(page, {
+          pathname: `/activity/${maya.id}`,
+          routeId: "activity",
+        });
+        await expect.poll(() => summary.textContent()).toMatch(/in the last 7 days$/);
+        await expect.poll(() => new URL(page.url()).searchParams.get("time")).toBe("7d");
+        expect(await profile.locator(".activity-profile__axis span").allTextContents()).toContain(
+          "Today",
+        );
+
+        // Collapsing is the viewer's preference and applies to every profile they open.
+        const toggle = profile.locator(".activity-profile__usage-toggle");
+        const before = (await summary.boundingBox())!;
+        await toggle.click();
+        expect(await toggle.getAttribute("aria-expanded")).toBe("false");
+        expect(await plot.count()).toBe(0);
+        const after = (await summary.boundingBox())!;
+        expect([after.x, after.y]).toEqual([before.x, before.y]);
+        await page.mouse.move(2, 2);
+        await capture(page, `${maya.id}-desktop-dark-collapsed`);
+        await page.locator(".activity-profile__crumb a").click();
+        await waitForControlUiRoute(page, { pathname: "/activity", routeId: "activity" });
+        await page.goto(`${suite.server.baseUrl}activity/${priya.id}`);
+        await page.locator('[data-activity-identity="profile-priya"]').waitFor();
+        expect(
+          await page.locator(".activity-profile__usage-toggle").getAttribute("aria-expanded"),
+        ).toBe("false");
+        await page.locator(".activity-profile__usage-toggle").click();
+        await page.locator(".activity-profile__curve-line").waitFor();
+        await expect
+          .poll(() => page.locator(".activity-profile__joined").textContent())
+          .toMatch(/^Joined \w+ \d+$/);
+        await expect
+          .poll(() => page.locator(".activity-profile__usage-summary").textContent())
+          .toMatch(/ since \w+ \d+$/);
+
+        // Rows hover like the Sessions list and open the session from anywhere in the row.
+        await page.goto(`${suite.server.baseUrl}activity/${maya.id}`);
+        const row = page.locator(".activity-feed__session-row").first();
+        const recap = row.locator(".activity-feed__recap");
+        await recap.hover();
+        await expect
+          .poll(() =>
+            row.evaluate((element) => getComputedStyle(element, "::before").backgroundColor),
+          )
+          .not.toBe("rgba(0, 0, 0, 0)");
+        expect(
+          await row.evaluate(
+            (element) =>
+              getComputedStyle(element).cursor ===
+              getComputedStyle(element).getPropertyValue("--cursor-action").trim(),
+          ),
+        ).toBe(true);
+        await capture(page, `${maya.id}-desktop-dark-row-hover`);
+        await recap.click();
+        await expect.poll(() => new URL(page.url()).pathname).not.toContain("/activity");
+      },
+    ));
+
+  for (const themeMode of ["light", "dark"] as const) {
+    for (const [layout, viewport] of [
+      ["desktop", { width: 1280, height: 900 }],
+      ["phone", { width: 390, height: 844 }],
+    ] as const) {
+      for (const person of [maya, priya]) {
+        it(`captures ${person.id} on ${layout} in ${themeMode} mode`, () =>
+          suite.withPage(
+            { locale: "en-US", serviceWorkers: "block", viewport },
+            async ({ page }) => {
+              await openProfile(page, person.id, themeMode);
+              await settleRows(page, layout === "desktop");
+              if (person === maya) {
+                await page.locator(".session-row__unread").waitFor();
+              }
+              await settleUsage(page);
+              await expectToolbarTriggersAligned(page, [".activity-feed__period-trigger"]);
+              if (layout === "phone") {
+                expect(
+                  Math.round((await page.locator(".activity-profile__plot").boundingBox())!.height),
+                ).toBe(32);
+              }
+              expect(
+                await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+              ).toBe(true);
+              await capture(page, `${person.id}-${layout}-${themeMode}`);
+              if (person === maya) {
+                await page.locator(".activity-profile__usage-toggle").click();
+                await page.mouse.move(2, 2);
+                await capture(page, `${person.id}-${layout}-${themeMode}-collapsed`);
+              }
+            },
+          ));
+      }
+    }
+  }
+});

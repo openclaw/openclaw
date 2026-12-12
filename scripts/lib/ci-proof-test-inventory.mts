@@ -3751,7 +3751,6 @@ export const PR_PROTECTED_RUNTIME_TEST_FILES: readonly string[] = [
   "ui/src/lib/sessions/session-roster-refresh.test.ts",
   "ui/src/lib/sessions/swarm-activity.integration.test.ts",
   "ui/src/lib/toast.test.ts",
-  "ui/src/pages/activity/current-work.test.ts",
   "ui/src/pages/activity/session-activity-view.browser.test.ts",
   "ui/src/pages/agents-home/agents-home-page-orphans.test.ts",
   "ui/src/pages/agents-home/agents-home-page.test.ts",

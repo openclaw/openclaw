@@ -524,10 +524,10 @@ suite.define(() => {
         await page.keyboard.press("Escape");
         await pollCount(card).toBe(0);
         expect(await focused(person)).toBe(true);
-        await page.mouse.click(1100, 200);
+        await page.locator("openclaw-activity-page .page-title").click();
         await person.hover();
         await card.waitFor({ state: "visible" });
-        await page.mouse.click(1100, 200);
+        await page.locator("openclaw-activity-page .page-title").click();
         await pollCount(card).toBe(0);
         await person.hover();
         await card.waitFor({ state: "visible" });

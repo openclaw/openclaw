@@ -165,10 +165,11 @@ suite.define(() => {
       await page.goto(new URL(adaPath, suite.server.baseUrl).href);
       await waitForActivity(page, adaPath);
       await expectVisible(adaIdentity);
-      await activityPage.getByRole("button", { name: "Last 30 days", exact: true }).click();
-      await waitForActivity(page, adaPath, "?time=30d");
+      await activityPage.locator(".activity-feed__period-trigger").click();
+      await page.getByRole("menuitemradio", { name: "Last 90 days" }).click();
+      await waitForActivity(page, adaPath, "?time=90d");
       await activityPage.getByRole("searchbox").fill("Ada");
-      const filterSearch = "?time=30d&q=Ada";
+      const filterSearch = "?time=90d&q=Ada";
       await waitForActivity(page, adaPath, filterSearch);
       await page.reload();
       await waitForActivity(page, adaPath, filterSearch);
@@ -179,8 +180,6 @@ suite.define(() => {
       await page.goto(missingUrl.href);
       await expectVisible(missingPerson);
       expect(page.url()).toBe(missingUrl.href);
-      await activityPage.getByRole("button", { name: "Last 30 days", exact: true }).click();
-      await waitForActivity(page, `/activity/${missingId.replaceAll("-", "")}`, "?time=30d");
       await page.reload();
       await expectVisible(missingPerson);
       expect(await adaIdentity.count()).toBe(0);

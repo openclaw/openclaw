@@ -18,31 +18,40 @@ import type { PresenceViewer } from "../../lib/presence-users.ts";
 import { reconcileSessionChanged } from "../../lib/sessions/reconcile.ts";
 import { canApplySessionListSnapshot } from "../../lib/sessions/session-list-query.ts";
 import type { createSessionRowProvenance } from "../../lib/sessions/session-row-provenance.ts";
-import type { CurrentWorkChange } from "./current-work.ts";
+import { parseSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 
-export const ACTIVITY_TIME_FILTERS = ["24h", "7d", "30d", "all"] as const;
+/** Day periods offered on Activity and on a person's profile. */
+export const ACTIVITY_TIME_FILTERS = ["7d", "15d", "30d", "90d"] as const;
 /** Phone layouts rearrange controls and rows; matches the settings control sizing breakpoint. */
 export const ACTIVITY_PHONE_QUERY = "(max-width: 640px)";
 export type ActivityTimeFilter = (typeof ACTIVITY_TIME_FILTERS)[number];
 
 export const TIME_LABELS: Record<ActivityTimeFilter, string> = {
-  "24h": "activityFeed.time24h",
   "7d": "activityFeed.time7d",
+  "15d": "activityFeed.time15d",
   "30d": "activityFeed.time30d",
-  all: "activityFeed.timeAll",
+  "90d": "activityFeed.time90d",
 };
+
+export function timeFilterDays(time: ActivityTimeFilter): number {
+  return Number.parseInt(time, 10);
+}
 
 export type SessionActivityFilters = ReturnType<typeof parseSessionActivityFilters>;
 
-const DEFAULT_ACTIVITY_TIME_FILTER: ActivityTimeFilter = "7d";
+function defaultTimeFilter(personId: string | null): ActivityTimeFilter {
+  return personId ? "30d" : "7d";
+}
 
 export function parseSessionActivityFilters(search: string, pathPersonId?: string | null) {
   const params = new URLSearchParams(search);
   const rawTime = params.get("time");
+  const personId =
+    pathPersonId ?? normalizeOptionalString(params.get(ACTIVITY_PERSON_PARAM)) ?? null;
   return {
-    personId: pathPersonId ?? normalizeOptionalString(params.get(ACTIVITY_PERSON_PARAM)) ?? null,
+    personId,
     query: params.get("q")?.trim() ?? "",
-    time: ACTIVITY_TIME_FILTERS.find((time) => time === rawTime) ?? DEFAULT_ACTIVITY_TIME_FILTER,
+    time: ACTIVITY_TIME_FILTERS.find((time) => time === rawTime) ?? defaultTimeFilter(personId),
   };
 }
 
@@ -52,7 +61,7 @@ export function sessionActivityLocation(
   personLabel?: string,
 ): { pathname: string; search: string } {
   const params = new URLSearchParams();
-  if (filters.time !== DEFAULT_ACTIVITY_TIME_FILTER) {
+  if (filters.time !== defaultTimeFilter(filters.personId)) {
     params.set("time", filters.time);
   }
   if (filters.query) {
@@ -132,10 +141,32 @@ export function reconcileSessionActivityRead(
   };
 }
 
+export type SessionActivityChange = NonNullable<ReturnType<typeof parseSessionChangedEvent>>[0] & {
+  snapshot?: unknown;
+};
+
+export function readSessionActivityChange(payload: unknown): SessionActivityChange | null {
+  const parsed = parseSessionChangedEvent(payload);
+  const change = parsed?.[0];
+  const snapshot =
+    Array.isArray(parsed?.[1].ancestorSessions) && parsed?.[1].session ? payload : undefined;
+  if (
+    !change?.sessionId ||
+    (!snapshot &&
+      change.hasActiveRun === null &&
+      change.activeRunIds === undefined &&
+      change.status === null &&
+      change.reason !== "delete")
+  ) {
+    return null;
+  }
+  return snapshot ? { ...change, snapshot } : change;
+}
+
 /** Unfiltered Activity holds its admitted window; aggregate facets refresh separately. */
 export function reconcileSessionActivity(
   result: SessionsListResult,
-  changes: Iterable<CurrentWorkChange>,
+  changes: Iterable<SessionActivityChange>,
   provenance: ActivityRowProvenance,
   revision: number,
 ): { result: SessionsListResult; requiresRefresh: boolean } {
@@ -194,13 +225,6 @@ export function sessionActivityOwner(
   };
 }
 
-function dayKey(timestamp: number): string {
-  const date = new Date(timestamp);
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${date.getFullYear()}-${month}-${day}`;
-}
-
 export function projectSessionActivity(result: SessionsListResult | undefined) {
   const visible = result?.sessions ?? [];
   const people = (result?.people ?? []).map((person) => ({
@@ -210,38 +234,10 @@ export function projectSessionActivity(result: SessionsListResult | undefined) {
     watchedSessions: [],
     count: person.sessionCount,
   }));
-  const grouped = new Map<string, GatewaySessionRow[]>();
-  for (const row of visible) {
-    const timestamp = sessionActivityTimestamp(row);
-    const key = timestamp > 0 ? dayKey(timestamp) : "unknown";
-    const existing = grouped.get(key);
-    if (existing) {
-      existing.push(row);
-    } else {
-      grouped.set(key, [row]);
-    }
-  }
-  const days = [...grouped.entries()].map(([key, sessions]) => ({
-    key,
-    timestamp:
-      key === "unknown"
-        ? null
-        : new Date(sessionActivityTimestamp(sessions[0]!)).setHours(0, 0, 0, 0),
-    sessions,
-  }));
   return {
-    days,
     matchedCount: result?.totalCount ?? visible.length,
     people,
     sessions: visible,
     timeCount: result ? (result.peopleSessionCount ?? visible.length) : undefined,
   };
-}
-
-export function resolveViewingNow(
-  identity: PresenceViewer,
-  rows: readonly GatewaySessionRow[],
-): readonly GatewaySessionRow[] {
-  const watched = new Set(identity.watchedSessions);
-  return rows.filter((row) => watched.has(row.key)).toSorted(compareSessionActivity);
 }

@@ -119,7 +119,7 @@ it("reloads a stale document onto the current build when an unvisited lazy route
         pathname: "/activity",
         search: "?view=live",
       });
-      await page.getByRole("region", { name: "Active sessions", exact: true }).waitFor();
+      await page.locator("openclaw-activity-page .activity-feed__toolbar").waitFor();
       await expectBuild(buildB);
       expect(requests.slice(requestStart)).toContainEqual({
         method: "GET",

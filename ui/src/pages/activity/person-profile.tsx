@@ -1,0 +1,586 @@
+import type { JSX } from "@solidjs/web";
+import { createMemo, createSignal, Errored, For, Loading, Show } from "solid-js";
+import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
+import { loadSettings, patchSettings } from "../../app/settings.ts";
+import { IpLocation } from "../../components/ip-location.tsx";
+import { Icon } from "../../components/solid/icon.tsx";
+import { Menu } from "../../components/solid/menu.tsx";
+import { Popover } from "../../components/solid/popover.tsx";
+import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
+import { formatCompactTokenCount, formatTimeAgo } from "../../lib/format.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
+import { resolveIdentityHue } from "../../lib/identity-avatar.ts";
+import { projectPresenceConnections } from "../../lib/presence-connections.ts";
+import {
+  presenceViewerActivity,
+  presenceViewerLabel,
+  type PresenceViewer,
+} from "../../lib/presence-users.ts";
+import { profileDirectory } from "../../lib/profile-directory.ts";
+import { projectGateway } from "../../lib/reactive/application.ts";
+import { useApplication } from "../../lib/reactive/context.ts";
+import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { createMediaQuery } from "../../lib/reactive/platform.ts";
+import { sharedProfileDirectoryProjection } from "../../lib/reactive/shared-application-projections.ts";
+import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
+import { requestSessionUsage } from "../../lib/sessions/usage.ts";
+import { accessPageHref } from "../access/access-location.ts";
+import { roleName } from "../access/people-format.ts";
+import {
+  findPersonUsage,
+  PERSON_USAGE_REPORT_DAYS,
+  periodDates,
+  projectPersonUsage,
+  usageCurve,
+  type PersonUsage,
+} from "./person-usage.ts";
+import {
+  ACTIVITY_PHONE_QUERY,
+  ACTIVITY_TIME_FILTERS,
+  TIME_LABELS,
+  timeFilterDays,
+  type ActivityTimeFilter,
+} from "./session-activity.ts";
+
+registerEnglishCatalog(registerActivityEnglish);
+
+/** The person's identity hue, shared with their avatar initials. */
+export function personHue(person: PresenceViewer): number {
+  return resolveIdentityHue({
+    identity: person.identity,
+    id: person.id,
+    name: person.name,
+    username: person.email,
+  });
+}
+
+function usePersonProfile(personId: () => string) {
+  const context = useApplication();
+  const directory = sharedProfileDirectoryProjection(profileDirectory(context.gateway));
+  return createMemo(() => directory.read().get(personId()));
+}
+
+function Presence(props: { person: PresenceViewer; presentationRevision?: number }) {
+  const entries = () => props.person.entries ?? [];
+  const now = () => {
+    void props.presentationRevision;
+    return readVisibleTime(60_000);
+  };
+  const state = createMemo(() => {
+    void props.presentationRevision;
+    return entries().length ? presenceViewerActivity(props.person) : "offline";
+  });
+  const label = () => {
+    getLocale();
+    if (state() === "offline") {
+      return t("activity.profile.offline");
+    }
+    const since = Math.min(...entries().flatMap((entry) => entry.onlineSince ?? []));
+    const last = Math.max(...entries().flatMap((entry) => entry.lastActivityAt ?? []));
+    if (state() === "idle" && Number.isFinite(last)) {
+      return t("activity.profile.idleFor", {
+        time: formatTimeAgo(now() - last, { suffix: false }),
+      });
+    }
+    return Number.isFinite(since)
+      ? t("activity.profile.onlineFor", { time: formatTimeAgo(now() - since, { suffix: false }) })
+      : t("activity.profile.online");
+  };
+  // Their wall-clock time, shown only when it differs from the viewer's.
+  const localTime = createMemo(() => {
+    const zone = entries().find((entry) => entry.timeZone)?.timeZone;
+    if (!zone) {
+      return undefined;
+    }
+    const options = { hour: "numeric", minute: "2-digit" } as const;
+    try {
+      const theirs = new Intl.DateTimeFormat(getLocale(), { ...options, timeZone: zone }).format(
+        now(),
+      );
+      const mine = new Intl.DateTimeFormat(getLocale(), options).format(now());
+      return theirs === mine ? undefined : t("activity.profile.localTime", { time: theirs });
+    } catch {
+      return undefined;
+    }
+  });
+  const connections = createMemo(() => {
+    getLocale();
+    return projectPresenceConnections(entries());
+  });
+  const summary = () => (
+    <>
+      <span class="activity-profile__presence-dot" aria-hidden="true" />
+      <span class="activity-profile__presence-state">{label()}</span>
+      <Show when={localTime()}>
+        {(time) => (
+          <>
+            <span class="activity-profile__presence-divider" aria-hidden="true" />
+            <span>{time()}</span>
+          </>
+        )}
+      </Show>
+    </>
+  );
+  return (
+    <div class="activity-profile__presence" data-presence={state()}>
+      <Show when={entries().length > 0} fallback={summary()}>
+        {/* Where they are connected from; the former connection details, behind the presence. */}
+        <Popover
+          id="activity-profile-presence"
+          label={t("activityFeed.connectionDetails", { count: String(entries().length) })}
+          triggerClass="activity-profile__presence-trigger"
+          triggerAriaLabel={null}
+          class="activity-profile__connections"
+          placement="bottom-start"
+          trigger={summary()}
+        >
+          <For each={connections().groups} keyed={false}>
+            {(group) => (
+              <div class="activity-profile__connection">
+                <strong>
+                  {group().description || group().entry.host || t("activityFeed.unknownConnection")}
+                </strong>
+                <span>
+                  {t(
+                    group().count === 1
+                      ? "activityFeed.connectionOne"
+                      : "activityFeed.connectionMany",
+                    { count: String(group().count) },
+                  )}
+                </span>
+                <span>
+                  {[
+                    group().entry.host,
+                    group().entry.platform,
+                    group().entry.ip,
+                    group().entry.timeZone,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+                {group().entry.ip ? <IpLocation ip={group().entry.ip} /> : undefined}
+                {group().entry.lastInputSeconds !== undefined ? (
+                  <span>
+                    {t("activityFeed.lastInput", {
+                      time: formatTimeAgo(group().entry.lastInputSeconds! * 1000, {
+                        suffix: false,
+                      }),
+                    })}
+                  </span>
+                ) : undefined}
+              </div>
+            )}
+          </For>
+        </Popover>
+      </Show>
+    </div>
+  );
+}
+
+export function PersonProfileHeader(props: {
+  person: PresenceViewer;
+  presentationRevision?: number;
+}) {
+  const context = useApplication();
+  const gateway = projectGateway(context.gateway);
+  const profile = usePersonProfile(() => props.person.id);
+  const role = () => profile()?.effectiveRole ?? profile()?.role;
+  const canManage = () =>
+    context.config.current.openclawIdEnabled === true &&
+    hasOperatorAdminAccess(gateway.read().snapshot.hello?.auth ?? null);
+  return (
+    <header class="activity-profile__header" data-activity-identity={props.person.id}>
+      <span class="activity-profile__avatar">
+        <openclaw-viewer-avatar
+          prop:identity={{ type: "profile", id: props.person.id }}
+          prop:user={props.person}
+          prop:markAsViewer={false}
+          variant="profile"
+        />
+      </span>
+      <div class="activity-profile__identity">
+        <div class="activity-profile__name-line">
+          <h1 class="activity-profile__name">
+            {presenceViewerLabel(props.person)}
+            <Show when={role()}>
+              {(current) => (
+                <span class="activity-profile__role" data-role={current()}>
+                  {current() === "admin" ? <Icon name="shield" /> : undefined}
+                  {roleName(current())}
+                </span>
+              )}
+            </Show>
+          </h1>
+          <Show when={canManage()}>
+            <a
+              class="activity-profile__manage"
+              href={accessPageHref(context.basePath, { member: props.person.id })}
+              aria-label={t("activity.profile.manageAccess")}
+            >
+              <Icon name="keyRound" />
+              <span>{t("activity.profile.manageAccess")}</span>
+            </a>
+          </Show>
+        </div>
+        <Presence person={props.person} presentationRevision={props.presentationRevision} />
+      </div>
+    </header>
+  );
+}
+
+function formatDate(date: string, options: Intl.DateTimeFormatOptions): string {
+  const [year, month, day] = date.split("-").map(Number);
+  return new Intl.DateTimeFormat(getLocale(), options).format(new Date(year!, month! - 1, day!));
+}
+
+function axisLabels(dates: readonly string[], phone: boolean) {
+  getLocale();
+  const count = dates.length;
+  const x = (index: number) => (count === 1 ? 0.5 : index / (count - 1));
+  const today = { x: 1, text: t("activityFeed.today") };
+  const short = (index: number) => formatDate(dates[index]!, { month: "short", day: "numeric" });
+  if (count <= 7) {
+    return dates.map((date, index) =>
+      index === count - 1 ? today : { x: x(index), text: formatDate(date, { weekday: "short" }) },
+    );
+  }
+  const labels = [today];
+  if (count <= 15) {
+    for (let index = count - 1 - (phone ? 4 : 2); index >= 0; index -= phone ? 4 : 2) {
+      labels.push({ x: x(index), text: short(index) });
+    }
+  } else if (count <= 30) {
+    for (let index = count - 8; index >= 2; index -= 7) {
+      labels.push({ x: x(index), text: short(index) });
+    }
+  } else {
+    for (let index = count - 2; index > 3; index -= 1) {
+      if (dates[index]!.endsWith("-01") && count - 1 - index > (phone ? 12 : 6)) {
+        labels.push({ x: x(index), text: formatDate(dates[index]!, { month: "short" }) });
+      }
+    }
+  }
+  return labels;
+}
+
+function UsageSummary(props: { usage: PersonUsage; days: number }) {
+  const parts = createMemo(() => {
+    getLocale();
+    const tokens = t("activity.profile.tokens", {
+      count: formatCompactTokenCount(props.usage.tokens),
+    });
+    const sessions = t(
+      props.usage.sessions === 1 ? "activity.profile.sessionOne" : "activity.profile.sessions",
+      { count: props.usage.sessions.toLocaleString(getLocale()) },
+    );
+    const joined = props.usage.joinedIndex;
+    const text =
+      joined === null
+        ? t("activity.profile.usageInPeriod", { tokens, sessions, days: String(props.days) })
+        : t("activity.profile.usageSince", {
+            tokens,
+            sessions,
+            date: formatDate(props.usage.days[joined]!.date, { month: "short", day: "numeric" }),
+          });
+    // Emphasize both numbers within the translated sentence, whatever its word order.
+    const nodes: JSX.Element[] = [];
+    let rest = text;
+    for (const value of [tokens, sessions].toSorted((a, b) => text.indexOf(a) - text.indexOf(b))) {
+      const at = rest.indexOf(value);
+      if (at < 0) {
+        continue;
+      }
+      nodes.push(rest.slice(0, at), <b>{value}</b>);
+      rest = rest.slice(at + value.length);
+    }
+    nodes.push(rest);
+    return nodes;
+  });
+  return <span class="activity-profile__usage-summary">{parts()}</span>;
+}
+
+function UsagePlot(props: { usage: PersonUsage; phone: boolean; hue: number }) {
+  const height = () => (props.phone ? 32 : 40);
+  const curve = createMemo(() =>
+    usageCurve(props.usage.days, height(), props.phone && props.usage.days.length >= 90 ? 2 : 1),
+  );
+  const [hover, setHover] = createSignal<number | null>(null);
+  const joinedX = () =>
+    props.usage.joinedIndex === null ? null : (curve().points[props.usage.joinedIndex]?.x ?? null);
+  const labels = createMemo(() => {
+    const joined = joinedX();
+    const gap = props.phone ? 0.12 : 0.05;
+    return axisLabels(
+      props.usage.days.map((day) => day.date),
+      props.phone,
+    ).filter((label) => joined === null || label.x >= joined + gap);
+  });
+  const hovered = createMemo(() => {
+    const index = hover();
+    const day = index === null ? undefined : props.usage.days[index];
+    const point = index === null ? undefined : curve().points[index];
+    return day && point && point.y !== null && !day.absent ? { day, point } : undefined;
+  });
+  const gradientId = createMemo(() => `activity-profile-usage-${props.hue}-${height()}`);
+  return (
+    <>
+      <div
+        class={["activity-profile__plot", { "activity-profile__plot--joined": joinedX() !== null }]}
+        style={{
+          "--activity-profile-plot-height": `${height()}px`,
+          "--activity-profile-joined": `${(joinedX() ?? 0) * 100}%`,
+        }}
+        onPointerMove={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect();
+          const count = props.usage.days.length;
+          const index = Math.round(((event.clientX - rect.left) / rect.width) * (count - 1));
+          setHover(Math.max(0, Math.min(count - 1, index)));
+        }}
+        onPointerLeave={() => setHover(null)}
+      >
+        <svg
+          class="activity-profile__curve"
+          viewBox={`0 0 1000 ${height()}`}
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <defs>
+            <linearGradient id={gradientId()} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" class="activity-profile__curve-stop-top" />
+              <stop offset="0.6" class="activity-profile__curve-stop-middle" />
+              <stop offset="1" class="activity-profile__curve-stop-bottom" />
+            </linearGradient>
+          </defs>
+          <Show when={curve().line}>
+            <path
+              class="activity-profile__curve-area"
+              d={curve().area}
+              fill={`url(#${gradientId()})`}
+            />
+            <path class="activity-profile__curve-line" d={curve().line} />
+          </Show>
+        </svg>
+        <Show when={props.usage.joinedIndex !== null && joinedX() !== null}>
+          <span class="activity-profile__joined" style={{ left: `${joinedX()! * 100}%` }}>
+            {t("activity.profile.joined", {
+              date: formatDate(props.usage.days[props.usage.joinedIndex!]!.date, {
+                month: "short",
+                day: "numeric",
+              }),
+            })}
+          </span>
+        </Show>
+        <Show when={hovered()}>
+          {(current) => (
+            <>
+              <span
+                class="activity-profile__hover-line"
+                style={{ left: `${current().point.x * 100}%` }}
+              />
+              <span
+                class="activity-profile__hover-dot"
+                style={{
+                  left: `${current().point.x * 100}%`,
+                  top: `${current().point.y! * 100}%`,
+                }}
+              />
+              <span
+                class="activity-profile__tip"
+                role="status"
+                data-edge={
+                  current().point.x < 0.12 ? "start" : current().point.x > 0.88 ? "end" : undefined
+                }
+                style={{ left: `${current().point.x * 100}%` }}
+              >
+                <b>
+                  {formatDate(current().day.date, {
+                    weekday: "long",
+                    month: "long",
+                    day: "numeric",
+                  })}
+                </b>
+                <Show
+                  when={current().day.sessions > 0 || current().day.tokens > 0}
+                  fallback={<span>{t("activity.profile.noSessions")}</span>}
+                >
+                  <span class="activity-profile__tip-value">
+                    {t("activity.profile.tokens", {
+                      count: formatCompactTokenCount(current().day.tokens),
+                    })}
+                  </span>
+                  <span>
+                    {t(
+                      current().day.sessions === 1
+                        ? "activity.profile.sessionOne"
+                        : "activity.profile.sessions",
+                      { count: String(current().day.sessions) },
+                    )}
+                  </span>
+                </Show>
+              </span>
+            </>
+          )}
+        </Show>
+      </div>
+      <div class="activity-profile__axis" aria-hidden="true">
+        <For each={labels()} keyed={false}>
+          {(label) => (
+            <span
+              data-edge={label().x >= 0.999 ? "end" : label().x <= 0.001 ? "start" : undefined}
+              style={{ left: `${label().x * 100}%` }}
+            >
+              {label().text}
+            </span>
+          )}
+        </For>
+      </div>
+    </>
+  );
+}
+
+/** Tokens per day for one person; decorative, so hovering shows numbers and never filters. */
+export function PersonUsageBlock(props: {
+  person: PresenceViewer;
+  time: ActivityTimeFilter;
+  hue: number;
+}) {
+  const context = useApplication();
+  const gateway = projectGateway(context.gateway);
+  const phone = createMediaQuery(ACTIVITY_PHONE_QUERY);
+  const profile = usePersonProfile(() => props.person.id);
+  const [collapsed, setCollapsed] = createSignal(
+    loadSettings().activityProfileUsageCollapsed === true,
+  );
+  const client = createMemo(() => {
+    const snapshot = gateway.read().snapshot;
+    return snapshot.phase === "connected" &&
+      // Usage reads are registered but intentionally omitted from the advertised method catalog.
+      canCallGatewayMethod(snapshot, "sessions.usage", "operator.read", {
+        requireAdvertisement: false,
+      })
+      ? snapshot.client
+      : null;
+  });
+  // One report covers every period; switching periods only slices it.
+  const reportDates = periodDates(PERSON_USAGE_REPORT_DAYS, Date.now());
+  const report = createMemo(() => {
+    const current = client();
+    return current
+      ? requestSessionUsage(
+          current,
+          {
+            startDate: reportDates[0]!,
+            endDate: reportDates.at(-1)!,
+            scope: "instance",
+            timeZone: "local",
+          },
+          { projection: "overview", limit: 1 },
+        )
+      : undefined;
+  });
+  const days = () => timeFilterDays(props.time);
+  const usage = createMemo(() => {
+    const result = report();
+    return result
+      ? projectPersonUsage(
+          findPersonUsage(result, props.person.id),
+          reportDates.slice(-days()),
+          profile()?.createdAt,
+        )
+      : undefined;
+  });
+  function toggle() {
+    const next = !collapsed();
+    setCollapsed(next);
+    patchSettings({ activityProfileUsageCollapsed: next });
+  }
+  const reserved = () => (
+    <>
+      <div
+        class="activity-profile__plot"
+        style={{ "--activity-profile-plot-height": `${phone() ? 32 : 40}px` }}
+      />
+      <div class="activity-profile__axis" />
+    </>
+  );
+  return (
+    <Show when={client()}>
+      <section
+        class={["activity-profile__usage", { "activity-profile__usage--collapsed": collapsed() }]}
+        aria-label={t("activity.profile.usage")}
+        style={{ "--activity-profile-hue": String(props.hue) }}
+      >
+        <div class="activity-profile__usage-head">
+          <button
+            type="button"
+            class="activity-profile__usage-toggle"
+            aria-expanded={collapsed() ? "false" : "true"}
+            onClick={toggle}
+          >
+            {t("activity.profile.usage")}
+            <Icon name="chevronDown" />
+          </button>
+          <Errored
+            fallback={() => (
+              <span class="activity-profile__usage-summary">
+                {t("activity.profile.usageUnavailable")}
+              </span>
+            )}
+          >
+            <Loading fallback={<span class="activity-profile__usage-summary" />}>
+              <Show when={usage()}>
+                {(current) => <UsageSummary usage={current()} days={days()} />}
+              </Show>
+            </Loading>
+          </Errored>
+        </div>
+        <Show when={!collapsed()}>
+          <Errored fallback={reserved}>
+            <Loading fallback={reserved()}>
+              <Show when={usage()} fallback={reserved()}>
+                {(current) => <UsagePlot usage={current()} phone={phone()} hue={props.hue} />}
+              </Show>
+            </Loading>
+          </Errored>
+        </Show>
+      </section>
+    </Show>
+  );
+}
+
+export function PeriodMenu(props: {
+  time: ActivityTimeFilter;
+  onChange: (time: ActivityTimeFilter) => void;
+}) {
+  const days = () => String(timeFilterDays(props.time));
+  return (
+    <Menu
+      id="activity-period"
+      label={t("activity.profile.period")}
+      class="activity-feed__period"
+      triggerClass="activity-feed__select activity-feed__period-trigger"
+      placement="bottom-end"
+      items={ACTIVITY_TIME_FILTERS.map((time) => ({
+        id: time,
+        label: t(TIME_LABELS[time]),
+        type: "radio" as const,
+        checked: time === props.time,
+      }))}
+      onSelect={(item) => {
+        const time = ACTIVITY_TIME_FILTERS.find((value) => value === item.id);
+        if (time) {
+          props.onChange(time);
+        }
+      }}
+      trigger={
+        <>
+          <span class="activity-feed__period-full">{t(TIME_LABELS[props.time])}</span>
+          <span class="activity-feed__period-compact">
+            {t("activity.profile.days", { count: days() })}
+          </span>
+          <Icon name="chevronDown" />
+        </>
+      }
+    />
+  );
+}

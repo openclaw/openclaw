@@ -7,12 +7,7 @@ import {
   type MockGatewayControls,
   type MockGatewayRequest,
 } from "../test-helpers/control-ui-e2e.ts";
-import {
-  expectCount,
-  expectText,
-  setVisibility,
-  showText,
-} from "./activity-assertions.test-support.ts";
+import { expectCount, expectText, setVisibility } from "./activity-assertions.test-support.ts";
 import {
   captureUiProof,
   chatSessionListResponse,
@@ -43,7 +38,7 @@ async function openHistory(page: Page, key: string, label: string) {
 }
 
 function titleSearchControls(page: Page) {
-  const field = page.getByRole("searchbox", { name: "Search session titles…" });
+  const field = page.locator(".activity-feed__search input");
   const expectBookmark = async (search: string, value: string, pathname = "/openclaw/activity") => {
     await waitForControlUiRoute(page, {
       routeId: "activity",
@@ -89,51 +84,43 @@ async function openTitleSearch(page: Page) {
 }
 
 suite.define(() => {
-  it.each(["current", "history"])(
-    "updates %s from certified row events without refetching the list",
-    async (view) => {
-      await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
-        const key = "agent:main:activity-row-delta";
-        const session = {
-          key,
-          agentId: "main",
-          sessionId: "activity-row-delta",
-          kind: "direct" as const,
-          label: "Initial current work",
-          updatedAt: 100,
-          snapshotAt: 100,
-          hasActiveRun: true,
-          activeRunIds: ["active-run"],
-          status: "running",
-        };
-        const gateway = await installMockGateway(page, {
-          sessionKey: key,
-          methodResponses: { "sessions.list": chatSessionListResponse([session]) },
-        });
-        await page.goto(`${suite.server.baseUrl}activity${view === "current" ? "?view=live" : ""}`);
-        const row =
-          view === "current"
-            ? page
-                .getByRole("region", { name: "Active sessions", exact: true })
-                .locator(`[data-session-key="${key}"]`)
-            : page.locator(`[data-activity-session="${key}"]`);
-        await expectText(row).toContain("Initial current work");
-        await page.clock.install();
-        await pauseVirtualClock(page);
-        const match = view === "current" ? { activeOnly: true } : { includePeople: true };
-        const initial = (await gateway.getRequests("sessions.list", match)).length;
-        await gateway.emitGatewayEvent("sessions.changed", {
-          agentId: "main",
-          reason: "patch",
-          ancestorSessions: [],
-          session: { ...session, label: "Updated by row event", updatedAt: 200, snapshotAt: 200 },
-        });
-        await expectText(row).toContain("Updated by row event");
-        await page.clock.runFor(59_999);
-        expect((await gateway.getRequests("sessions.list", match)).length).toBe(initial);
+  it("updates History from certified row events without refetching the list", async () => {
+    await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
+      const key = "agent:main:activity-row-delta";
+      const session = {
+        key,
+        agentId: "main",
+        sessionId: "activity-row-delta",
+        kind: "direct" as const,
+        label: "Initial current work",
+        updatedAt: 100,
+        snapshotAt: 100,
+        hasActiveRun: true,
+        activeRunIds: ["active-run"],
+        status: "running",
+      };
+      const gateway = await installMockGateway(page, {
+        sessionKey: key,
+        methodResponses: { "sessions.list": chatSessionListResponse([session]) },
       });
-    },
-  );
+      await page.goto(`${suite.server.baseUrl}activity`);
+      const row = page.locator(`[data-activity-session="${key}"]`);
+      await expectText(row).toContain("Initial current work");
+      await page.clock.install();
+      await pauseVirtualClock(page);
+      const match = { includePeople: true };
+      const initial = (await gateway.getRequests("sessions.list", match)).length;
+      await gateway.emitGatewayEvent("sessions.changed", {
+        agentId: "main",
+        reason: "patch",
+        ancestorSessions: [],
+        session: { ...session, label: "Updated by row event", updatedAt: 200, snapshotAt: 200 },
+      });
+      await expectText(row).toContain("Updated by row event");
+      await page.clock.runFor(59_999);
+      expect((await gateway.getRequests("sessions.list", match)).length).toBe(initial);
+    });
+  });
 
   it("loads only the requested initial person-filtered Activity route", async () => {
     await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
@@ -193,7 +180,12 @@ suite.define(() => {
       expect(await gateway.getRequests("sessions.list", feed)).toEqual(atSeparator);
       await expectIds([key]);
 
-      const month = page.getByRole("button", { name: "Last 30 days", exact: true });
+      const month = {
+        click: async () => {
+          await page.locator(".activity-feed__period-trigger").click();
+          await page.getByRole("menuitemradio", { name: "Last 30 days" }).click();
+        },
+      };
       await month.click();
       await expectBookmark("?time=30d&q=A+", "A ");
       await gateway.waitForRequest("sessions.list", {
@@ -237,117 +229,109 @@ suite.define(() => {
     });
   });
 
-  it.each(["select", "everyone", "clear"] as const)(
-    "keeps the editable title when People changes via %s",
-    async (action) => {
-      await suite.withPage(
-        { viewport: { width: 1280, height: 900 }, serviceWorkers: "block", locale: "en-US" },
-        async ({ page }) => {
-          const activityPath = "/openclaw/activity";
-          const person = "profile-ada";
-          const selected = action === "select";
-          const initialPath = selected ? activityPath : `${activityPath}/${person}`;
-          const nextPath = selected ? `${activityPath}/${person}` : activityPath;
-          const mine = historyRow("agent:main:ada-title", "A B");
-          const other = {
-            ...historyRow("agent:main:other-title", "A B elsewhere"),
-            updatedAt: mine.updatedAt - 1_000,
-          };
-          const gateway = await installMockGateway(
-            page,
-            { basePath: "/openclaw" },
-            {
-              requestHandlers: {
-                "sessions.list": (params) => {
-                  const { search = "", involvingProfileId } = requireRecord(params);
-                  const scoped = involvingProfileId === person ? [mine] : [mine, other];
-                  return {
-                    ...chatSessionListResponse(
-                      scoped.filter(
-                        (row) => typeof search === "string" && row.label.includes(search),
-                      ),
+  // A profile leaves through its back link; only choosing a person changes People with a draft.
+  it.each(["select"] as const)("keeps the editable title when People changes via %s", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, serviceWorkers: "block", locale: "en-US" },
+      async ({ page }) => {
+        const activityPath = "/openclaw/activity";
+        const person = "profile-ada";
+        const initialPath = activityPath;
+        const nextPath = `${activityPath}/${person}`;
+        const mine = historyRow("agent:main:ada-title", "A B");
+        const other = {
+          ...historyRow("agent:main:other-title", "A B elsewhere"),
+          updatedAt: mine.updatedAt - 1_000,
+        };
+        const gateway = await installMockGateway(
+          page,
+          { basePath: "/openclaw" },
+          {
+            requestHandlers: {
+              "sessions.list": (params) => {
+                const { search = "", involvingProfileId } = requireRecord(params);
+                const scoped = involvingProfileId === person ? [mine] : [mine, other];
+                return {
+                  ...chatSessionListResponse(
+                    scoped.filter(
+                      (row) => typeof search === "string" && row.label.includes(search),
                     ),
-                    ...(involvingProfileId === person ? { involvingProfileId: person } : {}),
-                    people: [
-                      { identity: { type: "profile", id: person }, label: "Ada", sessionCount: 1 },
-                    ],
-                  };
-                },
+                  ),
+                  ...(involvingProfileId === person ? { involvingProfileId: person } : {}),
+                  people: [
+                    { identity: { type: "profile", id: person }, label: "Ada", sessionCount: 1 },
+                  ],
+                };
               },
             },
-          );
-          const { expectBookmark, expectIds, field } = titleSearchControls(page);
-          await page.goto(new URL(initialPath + "?time=30d", suite.server.baseUrl).href);
-          await expectBookmark("?time=30d", "", initialPath);
-          await field.pressSequentially("A");
-          await expectBookmark("?time=30d&q=A", "A", initialPath);
-          await field.press("Space");
-          await expectBookmark("?time=30d&q=A+", "A ", initialPath);
+          },
+        );
+        const { expectBookmark, expectIds, field } = titleSearchControls(page);
+        await page.goto(new URL(initialPath + "?time=30d", suite.server.baseUrl).href);
+        await expectBookmark("?time=30d", "", initialPath);
+        await field.pressSequentially("A");
+        await expectBookmark("?time=30d&q=A", "A", initialPath);
+        await field.press("Space");
+        await expectBookmark("?time=30d&q=A+", "A ", initialPath);
 
-          const feed = { includePeople: true, activeMinutes: 43200 };
-          await expectIds(selected ? [mine.key, other.key] : [mine.key]);
-          const before = (await gateway.getRequests("sessions.list", feed)).length;
-          if (action === "clear") {
-            await page.getByRole("button", { name: "Clear person filter", exact: true }).click();
-          } else {
-            await page
-              .getByRole("button", { name: "Filter sessions by person", exact: true })
-              .click();
-            await page.locator(`[data-activity-person="${selected ? person : ""}"]`).click();
-          }
-          await waitForControlUiRoute(page, { routeId: "activity", pathname: nextPath });
-          const ids = selected ? [mine.key] : [mine.key, other.key];
-          await expectIds(ids);
-          const switched = await gateway.waitForRequest("sessions.list", {
-            after: before,
-            match: feed,
-          });
-          const scoped = requireRecord(switched.params);
-          expect(scoped.involvingProfileId).toBe(selected ? person : undefined);
-          expect(scoped.search).toBe("A");
-          const bookmark = new URL(page.url()).search;
-          const draft = await field.inputValue();
+        const feed = { includePeople: true, activeMinutes: 43200 };
+        await expectIds([mine.key, other.key]);
+        const before = (await gateway.getRequests("sessions.list", feed)).length;
+        await page.getByRole("button", { name: "Filter sessions by person", exact: true }).click();
+        await page.locator(`[data-activity-person="${person}"]`).click();
+        await waitForControlUiRoute(page, { routeId: "activity", pathname: nextPath });
+        const ids = [mine.key];
+        await expectIds(ids);
+        const switched = await gateway.waitForRequest("sessions.list", {
+          after: before,
+          match: feed,
+        });
+        const scoped = requireRecord(switched.params);
+        expect(scoped.involvingProfileId).toBe(person);
+        expect(scoped.search).toBe("A");
+        const bookmark = new URL(page.url()).search;
+        const draft = await field.inputValue();
 
-          // The picker returns focus to its trigger. Resume at the end of the actual draft.
-          await field.focus();
-          const caret = await field.evaluate((input: HTMLInputElement) => {
-            input.setSelectionRange(input.value.length, input.value.length);
-            return [document.activeElement === input, input.selectionStart, input.selectionEnd];
-          });
-          await page.keyboard.type("B");
-          const typed = draft + "B";
-          const search = "?" + new URLSearchParams({ time: "30d", q: typed }).toString();
-          await expectBookmark(search, typed, nextPath);
-          const match = { ...feed, search: typed };
-          const warm = await gateway.waitForRequest("sessions.list", { match });
-          const deliveredIds = typed === "A B" ? ids : [];
-          await expectIds(deliveredIds);
-          await page.reload();
-          await expectBookmark(search, typed, nextPath);
-          const cold = await gateway.waitForRequest("sessions.list", { match });
-          await expectIds(deliveredIds);
-          const expectedRequest = ["A B", selected ? person : undefined];
-          expect({
-            bookmark,
-            draft,
-            caret,
-            typed,
-            requests: [warm, cold].map((read) => {
-              const params = requireRecord(read.params);
-              return [params.search, params.involvingProfileId];
-            }),
-          }).toEqual({
-            bookmark: "?time=30d&q=A+",
-            draft: "A ",
-            caret: [true, 2, 2],
-            typed: "A B",
-            requests: [expectedRequest, expectedRequest],
-          });
-          await expectIds(ids);
-        },
-      );
-    },
-  );
+        // The picker returns focus to its trigger. Resume at the end of the actual draft.
+        await field.focus();
+        const caret = await field.evaluate((input: HTMLInputElement) => {
+          input.setSelectionRange(input.value.length, input.value.length);
+          return [document.activeElement === input, input.selectionStart, input.selectionEnd];
+        });
+        await page.keyboard.type("B");
+        const typed = draft + "B";
+        // The last 30 days are a profile's default period, so its bookmark omits them.
+        const search = "?" + new URLSearchParams({ q: typed }).toString();
+        await expectBookmark(search, typed, nextPath);
+        const match = { ...feed, search: typed };
+        const warm = await gateway.waitForRequest("sessions.list", { match });
+        const deliveredIds = typed === "A B" ? ids : [];
+        await expectIds(deliveredIds);
+        await page.reload();
+        await expectBookmark(search, typed, nextPath);
+        const cold = await gateway.waitForRequest("sessions.list", { match });
+        await expectIds(deliveredIds);
+        const expectedRequest = ["A B", person];
+        expect({
+          bookmark,
+          draft,
+          caret,
+          typed,
+          requests: [warm, cold].map((read) => {
+            const params = requireRecord(read.params);
+            return [params.search, params.involvingProfileId];
+          }),
+        }).toEqual({
+          bookmark: "?q=A+",
+          draft: "A ",
+          caret: [true, 2, 2],
+          typed: "A B",
+          requests: [expectedRequest, expectedRequest],
+        });
+        await expectIds(ids);
+      },
+    );
+  });
 
   it("keeps the insertion point between consecutive interior title edits", async () => {
     await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
@@ -519,45 +503,6 @@ suite.define(() => {
         expect(await activityRequests()).toBe(initialRequests + 2);
         await page.screenshot({ path: path.join(suite.artifactDir, "03-visible-burst.png") });
         await page.clock.resume();
-
-        await gateway.setSessionsListResponse({
-          ...response("Latest activity"),
-          sessions: [
-            {
-              ...historyRow(key, "Latest activity"),
-              hasActiveRun: true,
-              status: "running",
-            },
-          ],
-          hasMore: true,
-          totalCount: 101,
-        });
-        await page.getByRole("tab", { name: "Current work", exact: true }).click();
-        const current = page.getByRole("region", { name: "Active sessions", exact: true });
-        await showText(current.locator(`[data-session-key="${key}"]`), "Latest activity");
-        await showText(current, "Showing 1 of 101 active sessions.");
-        await expect
-          .poll(() =>
-            current.evaluate((element) => {
-              const clip = element
-                .querySelector(".activity-current-work__rows")
-                ?.getBoundingClientRect();
-              const content = element
-                .querySelector(".activity-current-work__feedback")
-                ?.getBoundingClientRect();
-              return Boolean(
-                clip &&
-                content &&
-                content.height > 0 &&
-                content.top >= clip.top - 1 &&
-                content.bottom <= clip.bottom + 1,
-              );
-            }),
-          )
-          .toBe(true);
-        await page.screenshot({ path: path.join(suite.artifactDir, "05-live-burst.png") });
-        await page.getByRole("tab", { name: "Sessions", exact: true }).click();
-        await expectText(row).toContain("Latest activity");
       },
     );
   });

@@ -39,6 +39,10 @@ const activeIdentities = new Map<
   ApplicationContext["gateway"],
   ApplicationContext["agentIdentity"]
 >();
+const activeSelections = new Map<
+  ApplicationContext["gateway"],
+  ReturnType<typeof createAgentSelectionCapability>
+>();
 
 function activityContext(source: ApplicationContext["gateway"], basePath = ""): ApplicationContext {
   let sessions = activeSessions.get(source);
@@ -56,7 +60,18 @@ function activityContext(source: ApplicationContext["gateway"], basePath = ""): 
     agentIdentity = createAgentIdentityCapability(source);
     activeIdentities.set(source, agentIdentity);
   }
-  return createActivityContext(source, { sessions, agents, agentIdentity }, basePath);
+  const context = createActivityContext(source, { sessions, agents, agentIdentity }, basePath);
+  Object.defineProperty(context, "agentSelection", {
+    get() {
+      let selection = activeSelections.get(source);
+      if (!selection) {
+        selection = createAgentSelectionCapability(source, context.agents);
+        activeSelections.set(source, selection);
+      }
+      return selection;
+    },
+  });
+  return context;
 }
 
 function activityGateway() {
@@ -79,19 +94,18 @@ async function bindActivity(
 ): Promise<TestActivityPage> {
   const page = createActivityPage(activityContext(source, basePath), {
     pathname: `${basePath}/activity`,
-    search: "?view=live",
+    search: "",
     hash: "",
   });
   await syncActivityRoster(page);
   return page;
 }
 
+const feedRows = (page: TestActivityPage) =>
+  page.container.querySelectorAll("[data-activity-session]");
+
 async function syncActivityRoster(page: TestActivityPage) {
-  await waitForSolid(() =>
-    expect(page.container.querySelectorAll(".activity-current-work__row").length).toBeGreaterThan(
-      0,
-    ),
-  );
+  await waitForSolid(() => expect(feedRows(page).length).toBeGreaterThan(0));
 }
 
 afterEach(async () => {
@@ -102,6 +116,9 @@ afterEach(async () => {
   for (const agents of activeAgents.values()) {
     agents.dispose();
   }
+  for (const selection of activeSelections.values()) {
+    selection.dispose();
+  }
   for (const source of activeGateways) {
     source.stop();
   }
@@ -111,6 +128,7 @@ afterEach(async () => {
   activeSessions.clear();
   activeAgents.clear();
   activeIdentities.clear();
+  activeSelections.clear();
   setAvatarGatewayOrigin(null);
   localStorage.clear();
   sessionStorage.clear();
@@ -118,7 +136,7 @@ afterEach(async () => {
 
 describe("ActivityPage gateway lifecycle", () => {
   it.each(["complete", "omitted"])(
-    "preserves live and History routing for a %s roster message body",
+    "keeps History rows on their read for a %s roster message body",
     async (body) => {
       const active: GatewaySessionRow = {
         key: "agent:main:roster",
@@ -135,12 +153,9 @@ describe("ActivityPage gateway lifecycle", () => {
       current().request.mockImplementation(async (method, params) =>
         method === "sessions.list" ? activityRoster([active]) : activityResponse(method, params),
       );
-      const context = activityContext(source);
-      const selection = createAgentSelectionCapability(source, context.agents);
-      Object.defineProperty(context, "agentSelection", { value: selection });
-      const page = createActivityPage(context, {
+      const page = createActivityPage(activityContext(source), {
         pathname: "/activity",
-        search: "?view=live",
+        search: "",
         hash: "",
       });
       await syncActivityRoster(page);
@@ -163,26 +178,6 @@ describe("ActivityPage gateway lifecycle", () => {
             ([method, params]) =>
               method === "sessions.list" && asOptionalRecord(params)?.source === "activity",
           ).length;
-        const before = listReads();
-        message({ ...active, updatedAt: 200 });
-        await vi.advanceTimersByTimeAsync(10_000);
-        expect(page.container.querySelectorAll(".activity-current-work__row")).toHaveLength(1);
-        expect(listReads()).toBe(before);
-        message({
-          ...active,
-          updatedAt: 300,
-          status: "done",
-          hasActiveRun: false,
-          activeRunIds: [],
-        });
-        await vi.advanceTimersByTimeAsync(0);
-        flush();
-        expect(page.container.querySelectorAll(".activity-current-work__row")).toHaveLength(0);
-        expect(listReads()).toBe(before);
-
-        page.setRouteLocation({ pathname: "/activity", search: "", hash: "" });
-        await vi.advanceTimersByTimeAsync(0);
-        flush();
         const historyReads = listReads();
         expect(page.container.querySelector(".activity-feed__session-title")?.textContent).toBe(
           "Roster task",
@@ -196,85 +191,8 @@ describe("ActivityPage gateway lifecycle", () => {
         expect(listReads()).toBe(historyReads);
       } finally {
         page.dispose();
-        selection.dispose();
         vi.useRealTimers();
       }
-    },
-  );
-
-  it.each([5, 50, 100])(
-    "keeps unaffected Current Work rows out of a no-op sort (%i held)",
-    async (size) => {
-      const { gateway, current } = activityGateway();
-      let clocks = 0;
-      let keys = 0;
-      const rows: GatewaySessionRow[] = Array.from({ length: size }, (_, index) => ({
-        get key() {
-          if (index > 1) {
-            keys++;
-          }
-          return `agent:work:task-${index}`;
-        },
-        agentId: "work",
-        sessionId: `task-${index}`,
-        kind: "direct",
-        label: `Task ${index}`,
-        status: "running",
-        hasActiveRun: true,
-        activeRunIds: [`run-${index}`],
-        get updatedAt() {
-          if (index !== 1) {
-            clocks++;
-          }
-          return 1_000 - index;
-        },
-        snapshotAt: 1_000,
-      }));
-      const target = { ...rows[1]! };
-      current().request.mockImplementation(async (method, params) =>
-        method === "sessions.list" && asOptionalRecord(params)?.activeOnly
-          ? activityRoster(rows)
-          : activityResponse(method, params),
-      );
-      const page = await bindActivity(gateway);
-      const tiles = () => [...page.container.querySelectorAll(".activity-current-work__row")];
-      const before = tiles();
-      expect(before).toHaveLength(size);
-      const emit = (session: GatewaySessionRow) => {
-        current().testOptions.onEvent?.(
-          createGatewayEvent("sessions.changed", {
-            agentId: "work",
-            session,
-            ancestorSessions: [],
-          }),
-        );
-        flush();
-      };
-      clocks = keys = 0;
-      emit(target);
-      const equal = { clocks, keys };
-      clocks = keys = 0;
-      emit({ ...target, updatedAt: 998, snapshotAt: 999 });
-      const older = { clocks, keys };
-      expect(tiles()).toEqual(before);
-      emit({ ...target, updatedAt: 2_000, snapshotAt: 2_000, label: "Newest task" });
-      expect(tiles()[0]).toBe(before[1]);
-      expect(tiles()[0]?.textContent).toContain("Newest task");
-      emit({
-        ...target,
-        updatedAt: 2_001,
-        snapshotAt: 2_001,
-        status: "done",
-        hasActiveRun: false,
-        activeRunIds: [],
-      });
-      expect(tiles()).toEqual(before.filter((_, index) => index !== 1));
-      page.dispose();
-      clocks = keys = 0;
-      emit(target);
-      expect({ clocks, keys }).toEqual({ clocks: 0, keys: 0 });
-      expect(equal).toEqual({ clocks: 0, keys: 0 });
-      expect(older).toEqual({ clocks: 0, keys: 0 });
     },
   );
 
@@ -299,58 +217,13 @@ describe("ActivityPage gateway lifecycle", () => {
     ]);
   });
 
-  it("retains Current Work while the same client reconnects", async () => {
-    const { gateway: source, current } = activityGateway();
-    const page = await bindActivity(source);
-    const rows = () => page.container.querySelectorAll(".activity-current-work__row");
-    expect(rows()).toHaveLength(2);
-    const firstRow = rows()[0];
-    const currentWork = () => page.container.querySelector(".activity-current-work");
-
-    current().testOptions.onClose?.({ code: 1006, reason: "reconnecting", willRetry: true });
-    flush();
-    expect(rows()).toHaveLength(2);
-
-    const failed = createDeferred<SessionsListResult>();
-    current().request.mockImplementation(async (method, params) =>
-      method === "sessions.list" ? failed.promise : activityResponse(method, params),
-    );
-    current().testOptions.onHello?.(activityHello());
-    flush();
-    expect(rows()).toHaveLength(2);
-    expect(rows()[0]).toBe(firstRow);
-    expect(currentWork()?.getAttribute("aria-busy")).toBe("true");
-    failed.reject(new Error("Current Work refresh unavailable"));
-    const retry = () =>
-      page.container.querySelector<HTMLButtonElement>(".activity-current-work__feedback button");
-    await waitForSolid(() => expect(retry()?.textContent?.trim()).toBe("Retry"));
-    expect(page.container.querySelector(".activity-current-work__feedback")?.textContent).toContain(
-      "Couldn’t load active sessions. Try again.",
-    );
-    expect(rows()).toHaveLength(2);
-    expect(rows()[0]).toBe(firstRow);
-    expect(currentWork()?.getAttribute("aria-busy")).toBe("false");
-    const refreshed = createDeferred<SessionsListResult>();
-    current().request.mockImplementation(async (method, params) =>
-      method === "sessions.list" ? refreshed.promise : activityResponse(method, params),
-    );
-    retry()!.click();
-    flush();
-    expect(rows()).toHaveLength(2);
-    expect(rows()[0]).toBe(firstRow);
-    expect(currentWork()?.getAttribute("aria-busy")).toBe("true");
-    refreshed.resolve(activityRoster([]));
-    await waitForSolid(() => expect(rows()).toHaveLength(0));
-    expect(retry()).toBeNull();
-  });
-
-  it("keeps reading Current Work across a session-scoped reconnect and clears it when read access is lost", async () => {
+  it("keeps reading Activity across a session-scoped reconnect and clears it when read access is lost", async () => {
     const { gateway: source, current } = activityGateway();
     const hello = activityHello();
     hello.auth = { ...hello.auth, scopes: ["operator.sessions.read"] };
     current().testOptions.onHello?.(hello);
     const page = await bindActivity(source);
-    const rows = () => page.container.querySelectorAll(".activity-current-work__row");
+    const rows = () => feedRows(page);
     expect(rows()).toHaveLength(2);
 
     current().testOptions.onClose?.({ code: 1006, reason: "reconnecting", willRetry: true });
@@ -379,7 +252,7 @@ describe("ActivityPage gateway lifecycle", () => {
     expect(rows()).toHaveLength(0);
   });
 
-  it.each(["live", "run"] as const)(
+  it.each(["sessions", "run"] as const)(
     "retires %s data when the account changes without a client or event-log reset",
     async (mode) => {
       const { gateway: source, current } = activityGateway();
@@ -408,12 +281,12 @@ describe("ActivityPage gateway lifecycle", () => {
       );
       const page = createActivityPage(activityContext(source), {
         pathname: "/activity",
-        search: mode === "run" ? "?view=run&run=account-run" : "?view=live",
+        search: mode === "run" ? "?view=run&run=account-run" : "",
         hash: "",
       });
       const visibleData = () =>
         page.container.querySelectorAll(
-          mode === "run" ? ".run-inspector__receipt-list li" : ".activity-current-work__row",
+          mode === "run" ? ".run-inspector__receipt-list li" : "[data-activity-session]",
         );
       await waitForSolid(() => expect(visibleData()).toHaveLength(mode === "run" ? 1 : 2));
       const stale = createDeferred<AuditRunInspectResult>();
