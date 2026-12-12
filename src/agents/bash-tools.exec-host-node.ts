@@ -588,6 +588,7 @@ export async function executeNodeHostCommand(
 
         return execHostShared.buildExecApprovalPendingToolResult({
           host: "node",
+          envKeys: Object.keys(target.env ?? {}).toSorted(),
           command: params.command,
           cwd: params.workdir,
           warningText,

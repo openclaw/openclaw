@@ -1343,11 +1343,13 @@ describe("handleToolExecutionEnd exec approval prompts", () => {
         host: "gateway",
         command: "npm view diver name version description",
         cwd: "/tmp/work",
+        envKeys: ["NODE_OPTIONS"],
         warningText: "Warning: heredoc execution requires explicit approval in allowlist mode.",
       }),
     });
 
     const result = requireMockCallArg(onToolResult, 0, "tool result");
+    expect(requireString(result.text, "tool result text")).toContain("Env overrides: NODE_OPTIONS");
     expect(requireString(result.text, "tool result text")).toContain(
       "```txt\n/approve 12345678 allow-once\n```",
     );

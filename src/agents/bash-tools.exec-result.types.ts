@@ -60,6 +60,7 @@ export type ExecToolDetails = {
     }
   | {
       status: "approval-pending";
+      envKeys?: readonly string[];
       approvalId: string;
       approvalSlug: string;
       expiresAtMs: number;

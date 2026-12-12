@@ -428,6 +428,9 @@ function readExecApprovalPendingDetails(result: unknown): ExecApprovalPendingRep
     host,
     command,
     cwd: readStringValue(details.cwd),
+    envKeys: Array.isArray(details.envKeys)
+      ? details.envKeys.filter((key): key is string => typeof key === "string")
+      : undefined,
     nodeId: readStringValue(details.nodeId),
     warningText: readStringValue(details.warningText),
   };

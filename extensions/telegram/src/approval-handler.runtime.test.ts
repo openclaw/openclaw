@@ -20,6 +20,7 @@ import { telegramApprovalNativeRuntime } from "./approval-handler.runtime.js";
 import { telegramApprovalCapability } from "./approval-native.js";
 import { buildTelegramCanonicalApprovalTerminalText } from "./approval-terminal.js";
 import { telegramPlugin } from "./channel.js";
+import { buildTelegramExecApprovalPendingPayload } from "./exec-approval-forwarding.js";
 import { parseTelegramTarget } from "./targets.js";
 
 // The real sender resolves the routed target to its chat id.
@@ -172,6 +173,35 @@ function terminalEntry(request: SystemAgentApprovalRequest, text: string) {
     payload: { text },
   };
 }
+
+it("shows override names in native Telegram cards and forwarding replies", async () => {
+  const envKeys = ["GIT_SSH_COMMAND", "NODE_OPTIONS"];
+  const request = {
+    ...execRequest("env-review"),
+    request: { command: "git ls-remote origin", envKeys },
+  };
+  const payload = await presentation.buildPendingPayload({
+    ...base,
+    nowMs: 0,
+    approvalKind: "exec",
+    request,
+    view: {
+      approvalKind: "exec",
+      approvalId: request.id,
+      phase: "pending",
+      title: "Exec approval",
+      metadata: [],
+      commandText: request.request.command,
+      envKeys,
+      actions: [],
+      expiresAtMs: request.expiresAtMs,
+    },
+  });
+  expect(payload.text).toContain("Env overrides: GIT_SSH_COMMAND, NODE_OPTIONS");
+  expect(buildTelegramExecApprovalPendingPayload({ request, nowMs: 0 }).text).toContain(
+    "Env overrides: GIT_SSH_COMMAND, NODE_OPTIONS",
+  );
+});
 
 it("renders a cancelled system-agent result as lifecycle cancellation", () => {
   expect(
