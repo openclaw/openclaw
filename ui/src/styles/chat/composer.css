@@ -2005,6 +2005,13 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   gap: 2px;
 }
 
+@container chat-composer (width > 560px) {
+  .agent-chat__input--chat .chat-controls__model-settings {
+    display: grid;
+    grid-template-columns: minmax(44px, auto) calc(8 * var(--chat-composer-chip-text));
+  }
+}
+
 .chat-controls__inline-select {
   min-width: 0;
 }
