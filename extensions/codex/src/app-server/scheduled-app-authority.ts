@@ -604,17 +604,19 @@ export function buildLegacyScheduledCodexAppRecoveryPrompt(
     | "trigger"
     | "scheduledRuntimeAuthority"
     | "scheduledRuntimeAuthorityRecoveryRequired"
+    | "exactToolGrant"
     | "toolsAllow"
     | "disableTools"
   >,
 ): string | undefined {
-  const matches = toolPolicy.createToolPolicyMatcher({ allow: params.toolsAllow });
+  const names = params.exactToolGrant?.allow ?? params.toolsAllow;
+  const matches = toolPolicy.createToolPolicyMatcher(params.exactToolGrant ?? { allow: names });
   if (
     params.trigger !== "cron" ||
     !params.scheduledRuntimeAuthorityRecoveryRequired ||
     params.scheduledRuntimeAuthority ||
     params.disableTools ||
-    params.toolsAllow?.every((name) => {
+    names?.every((name) => {
       const normalized = name.trim().toLowerCase();
       // Complete each namespace with the cap's suffix so suffix globs also use runtime matching.
       const suffix = normalized.slice(normalized.indexOf("*") + 1).replaceAll("*", "");

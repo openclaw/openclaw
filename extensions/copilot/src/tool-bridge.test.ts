@@ -121,6 +121,23 @@ describe("createCopilotToolBridge", () => {
     expect(createOpenClawCodingTools).toHaveBeenCalledTimes(0);
   });
 
+  it("offers a supplied scribe its exact tool names on Copilot", async () => {
+    const granted = ["knowledge_status", "skills_read", "write"];
+    const bridge = await bridgeWithTools(makeTools(...granted, "apply_patch"), {
+      ...searchAttempt,
+      toolsAllow: [],
+      exactToolGrant: { mode: "exact", allow: granted },
+    });
+    expect(bridge.promptToolPolicy.apply().callableToolNames.toSorted()).toEqual(
+      granted.toSorted(),
+    );
+    expect(
+      bridge.promptToolPolicy.apply({ toolsAllow: ["skills_read", "apply_patch"] })
+        .callableToolNames,
+    ).toEqual(["skills_read"]);
+    expect(bridge.promptToolPolicy.apply({ toolsAllow: [] }).callableToolNames).toEqual([]);
+  });
+
   it("filters the hidden tool_search catalog before compacting narrowed tools", async () => {
     const opts = await captureOptions(
       { attemptParams: { ...searchAttempt, toolsAllow: ["read"] } },

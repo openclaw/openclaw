@@ -77,8 +77,13 @@ export async function createCopilotSessionSetup(params: {
       })
     : undefined;
   const forceToolNames =
-    ordinaryAttemptInput && shouldForceCopilotMessageTool(ordinaryAttemptInput)
-      ? (["message"] as const)
+    ordinaryAttemptInput && !ordinaryAttemptInput.exactToolGrant
+      ? [
+          ...(shouldForceCopilotMessageTool(ordinaryAttemptInput) ? ["message"] : []),
+          ...(ordinaryAttemptInput.swarmCollector && ordinaryAttemptInput.swarmOutputSchema
+            ? ["structured_output"]
+            : []),
+        ]
       : undefined;
   let promptPolicyResult: ReturnType<NonNullable<typeof promptToolPolicy>["apply"]> | undefined;
   let promptBuild: Awaited<ReturnType<typeof resolveAgentHarnessBeforePromptBuildResult>>;
