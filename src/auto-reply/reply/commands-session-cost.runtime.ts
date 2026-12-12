@@ -78,20 +78,31 @@ export async function formatSessionUsageCostSummary(
   options?: InternalGetReplyOptions,
 ): Promise<string> {
   const agentId = resolveSessionCostAgentId(params);
-  const reportSignal = options?.abortSignal;
-  reportSignal?.throwIfAborted();
+  const controller = new AbortController();
+  const reportSignal = options?.abortSignal
+    ? AbortSignal.any([options.abortSignal, controller.signal])
+    : controller.signal;
+  reportSignal.throwIfAborted();
   const report = { publicationDeadline: createUsageCostPublicationDeadline(), reportSignal };
   const window = defaultCostUsageWindow(Date.now());
   const { endMs } = window;
-  const [sessionSummary, summary] = await Promise.all([
+  const reads = [
     loadCurrentSessionCostSummary(params, {
       ...report,
       endMs,
-      onSourceCaptured: () => releaseReplyInputLane(options),
+      onSourceCaptured: () => {
+        reportSignal.throwIfAborted();
+        releaseReplyInputLane(options);
+      },
     }),
     loadCostUsageSummaryFromCache({ config: params.cfg, agentId, ...window, ...report }),
-  ]);
-  reportSignal?.throwIfAborted();
+  ] as const;
+  const [sessionSummary, summary] = await Promise.all(reads).catch(async (error: unknown) => {
+    controller.abort(error);
+    await Promise.allSettled(reads);
+    throw error;
+  });
+  reportSignal.throwIfAborted();
 
   const sessionCost = formatUsd(sessionSummary?.totalCost);
   const sessionTokens = sessionSummary?.totalTokens

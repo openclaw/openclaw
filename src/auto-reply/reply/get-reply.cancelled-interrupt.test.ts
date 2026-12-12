@@ -120,6 +120,27 @@ it("counts surviving archives when selected files disappear across batches", asy
   expect(text).toContain("Usage totals may be incomplete");
 });
 
+it("settles the session read without releasing input after the aggregate fails", async () => {
+  const { cfg } = await setupReply("followup");
+  const cache = await import("../../infra/session-cost-usage-cache-runtime.js");
+  const session = await import("../../infra/session-cost-usage-reporting.js");
+  const failure = new Error("aggregate unavailable");
+  const events: string[] = [];
+  const read = session.loadSessionCostSummary;
+  using sessionRead = vi.spyOn(session, "loadSessionCostSummary");
+  using aggregateRead = vi.spyOn(cache, "loadCostUsageSummaryFromCache");
+  sessionRead.mockImplementationOnce((params) =>
+    read(params).finally(() => events.push("settled")),
+  );
+  aggregateRead.mockRejectedValueOnce(failure);
+  const turnAdoptionLifecycle = {
+    onAdopted: () => {},
+    releaseInputLane: () => events.push("release"),
+  };
+  await expect(getSdkReply(sdkMessage(), { turnAdoptionLifecycle }, cfg)).rejects.toBe(failure);
+  expect(events).toEqual(["settled"]);
+});
+
 it("cancels a direct SDK cost report after input release", async () => {
   const { cfg } = await setupReply("followup");
   const controller = new AbortController();
