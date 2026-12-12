@@ -3522,6 +3522,13 @@ CLI
       test "$(cat prepared)" = "$OPENCLAW_VERSION"
       grep -Fxq "$PWD/linked/dist/entry.js update" runtime-calls
       grep -Fxq "$prefix/openclaw-launcher.mjs update" runtime-calls
+      ln -s "$HOME/settings/gateway.json" config-alias
+      node -e 'const fs=require("fs"), f=process.argv[1], t=JSON.parse(fs.readFileSync(f));t.config=process.cwd()+"/config-alias";fs.writeFileSync(f,JSON.stringify(t))' "$prefix/releases/.trial"
+      gateway_status_before="$PWD/status.json" git_gateway_release_seen=true
+      mv prepared saved-prepared
+      prepare_stopped_git_gateway node "$PWD/linked"
+      test ! -e prepared || { echo "rebuilt matching aliased trial"; exit 1; }
+      mv saved-prepared prepared
       ln -sfn "$PWD/linked" "$GIT_DIR"
       ln -sfn "$PWD/linked" "$slot"
       original_head="$(git -C "$release" rev-parse HEAD)"
@@ -3574,6 +3581,11 @@ CLI
       if prepare_stopped_git_gateway node "$PWD/linked"; then exit 1; fi
       echo '{"phase":"committed"}' > "$prefix/releases/.trial"
       prepare_stopped_git_gateway node "$PWD/linked"
+      node -e 'const s=require("./status.json");s.service.command.programArguments=["node",s.service.layout.packageRootReal+"/dist/entry.js","gateway"];require("fs").writeFileSync("status.json",JSON.stringify(s))'
+      echo '{"phase":"pending","target":"releases/prepared/openclaw","buildId":"requested-build"}' > "$prefix/releases/.trial"
+      prepare_stopped_git_gateway node "$PWD/linked" > pinned.log 2>&1
+      grep -Fq 'will keep using it' pinned.log
+      if grep -Fq 'next time it starts' pinned.log; then exit 1; fi
       test ! -e maintenance
     `);
     expect(result.status, result.stdout + result.stderr).toBe(0);

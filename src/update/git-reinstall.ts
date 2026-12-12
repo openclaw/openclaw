@@ -10,7 +10,7 @@ import {
   resolveServiceRefreshEnv,
   stripGatewayServiceMarkerEnv,
 } from "../cli/update-cli/update-command-service-env.js";
-import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
+import { resolveStateDir } from "../config/paths.js";
 import { readLaunchAgentProgramArguments } from "../daemon/launchd.js";
 import { resolveRuntimeScriptPosition } from "../daemon/runtime-binary.js";
 import { resolveRecordedDaemonRuntime } from "../daemon/runtime-paths.js";
@@ -53,13 +53,7 @@ async function nextCommit(prefix: string, launcher: string, env: NodeJS.ProcessE
   let root: string | undefined;
   if (trial.phase === "pending" && (await isManagedReleaseLauncher(launcher, env))) {
     root = await fs.realpath(path.resolve(prefix, trial.target));
-    if (
-      !root.startsWith(path.join(prefix, "releases") + path.sep) ||
-      !trial.buildId ||
-      (env.OPENCLAW_CONFIG_PATH &&
-        trial.config &&
-        path.resolve(trial.config) !== resolveConfigPath(env))
-    ) {
+    if (!root.startsWith(path.join(prefix, "releases") + path.sep) || !trial.buildId) {
       return null;
     }
   } else if (!trial.phase && selected) {
