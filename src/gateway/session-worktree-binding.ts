@@ -1,8 +1,80 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isCrustaceanSlug } from "../agents/session-slug.js";
+import { appendWorktreeIdSuffix, slugifyWorktreeTitle } from "../agents/worktrees/name.js";
+import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
 import type { ManagedWorktreeRecord } from "../agents/worktrees/types.js";
+import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
+import type { SessionAccessScope } from "../config/sessions/session-accessor.types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { resolveExplicitSessionName } from "./session-title-state.js";
+
+const log = createSubsystemLogger("session-worktree");
+
+/** The readable part of a session branch: a label or title cut at a word, at most 40 characters. */
+export function sessionBranchSlug(title: string | undefined): string | undefined {
+  return slugifyWorktreeTitle(title ?? "", 40);
+}
+
+/**
+ * A session created with a first message gets a generated fallback branch
+ * (`openclaw/crisp-shrimp-8a82bd`) because its worktree exists before its title. Its first
+ * publication uses `openclaw/<title slug>-8a82bd` instead. Only the label or generated title
+ * names a branch, never message text, and incognito sessions keep the fallback.
+ */
+export function readableFirstPublicationBranch(
+  worktree: Pick<ManagedWorktreeRecord, "id" | "branch">,
+  entry: SessionEntry | undefined,
+): string | undefined {
+  const id = appendWorktreeIdSuffix("", worktree.id);
+  const generated = new RegExp(`^openclaw/(.+)${id}(?:-\\d+)?$`, "u").exec(worktree.branch)?.[1];
+  if (entry?.incognito || !generated || !isCrustaceanSlug(generated)) {
+    return undefined;
+  }
+  const slug = sessionBranchSlug(resolveExplicitSessionName(entry));
+  return slug && !isCrustaceanSlug(slug)
+    ? `openclaw/${appendWorktreeIdSuffix(slug, worktree.id)}`
+    : undefined;
+}
+
+/**
+ * Records the branch a first publication pushed as the session's `worktree.branch`. The registry
+ * row is the authority and the session binding mirrors it. Best effort: the push already
+ * succeeded, and a later publication derives the same name while the fallback is unpublished.
+ */
+export async function recordPublishedSessionBranch(
+  scope: SessionAccessScope,
+  worktree: ManagedWorktreeRecord,
+  branch: string,
+): Promise<void> {
+  if (branch === worktree.branch) {
+    return;
+  }
+  try {
+    await updateRegistryWorktree(
+      process.env,
+      worktree.id,
+      { branch },
+      { workerAuthority: { predicates: [{ kind: "live-binding", record: worktree }] } },
+    );
+    await patchSessionEntryCore(
+      scope,
+      (entry) =>
+        entry.worktree?.id === worktree.id && entry.worktree.branch === worktree.branch
+          ? { worktree: { ...entry.worktree, branch } }
+          : null,
+      { requireWriteSuccess: true, skipMaintenance: true, preserveActivity: true },
+    );
+  } catch (error) {
+    log.warn("Published session branch was not recorded", {
+      worktreeId: worktree.id,
+      error: formatErrorMessage(error),
+    });
+  }
+}
 
 /** A nested source workspace keeps its relative cwd inside the new checkout. */
 export async function prepareSessionWorktreeCwd(

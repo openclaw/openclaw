@@ -63,7 +63,10 @@ const BINDING_FIELDS = [
 ] as const;
 
 export type WorktreeRegistryPatch = Partial<
-  Pick<ManagedWorktreeRecord, "lastActiveAt" | "removedAt" | "runEndCleanup" | "snapshotRef">
+  Pick<
+    ManagedWorktreeRecord,
+    "branch" | "lastActiveAt" | "removedAt" | "runEndCleanup" | "snapshotRef"
+  >
 > & {
   repositoryIdentity?: Pick<ManagedWorktreeRecord, "repoRoot" | "repoFingerprint">;
   provisionedPaths?: readonly string[];
@@ -140,6 +143,9 @@ export function updateRegistryWorktreeInDatabase(
     publishPendingWorktreeInDatabase(db, id, record, leases);
   }
   const values: Partial<Selectable<DB["worktrees"]>> = {};
+  if (patch.branch !== undefined) {
+    values.branch = patch.branch;
+  }
   if (patch.lastActiveAt !== undefined) {
     values.last_active_at = patch.lastActiveAt;
   }
@@ -165,6 +171,7 @@ export function updateRegistryWorktreeInDatabase(
   assertRegistryMutationCustody(db, query(db), id, input.removalToken);
   const changedColumns = (
     [
+      "branch",
       "last_active_at",
       "removed_at",
       "snapshot_ref",

@@ -74,6 +74,7 @@ import { createRepositoryGitHubPublicationCoordinator } from "./github-repositor
 import { GatewayOperatorAccessUnavailableError } from "./operator-access-policy.js";
 import { SessionMutationAuthorizationChangedError } from "./session-sharing.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
+import { recordPublishedSessionBranch } from "./session-worktree-binding.js";
 import type {
   WorkerSessionPlacementStore,
   WorkerSessionTurnClaim,
@@ -298,6 +299,7 @@ export function createGitHubPublicationCoordinator(params: {
               worktree: owner.worktree,
               identity,
               pullRequest,
+              entry: owner.loaded.entry,
             });
             const actor = requester.snapshot.actor;
             const policy = requester;
@@ -361,16 +363,26 @@ export function createGitHubPublicationCoordinator(params: {
                 }),
             });
             // Step 7: record the URL and head; the transcript sweep reports the row.
-            return publicationResult(
-              await store.complete(row, {
-                requestId: row.request_id,
-                status: "published",
-                url: published.url,
-                repository: target.repository,
-                branch: target.branch,
-                headCommit: published.headCommit,
-              }),
-            );
+            const completed = await store.complete(row, {
+              requestId: row.request_id,
+              status: "published",
+              url: published.url,
+              repository: target.repository,
+              branch: target.branch,
+              headCommit: published.headCommit,
+            });
+            if (!pullRequest) {
+              await recordPublishedSessionBranch(
+                {
+                  agentId: row.agent_id,
+                  sessionKey: row.session_key,
+                  storePath: owner.loaded.storePath,
+                },
+                owner.worktree,
+                target.branch,
+              );
+            }
+            return publicationResult(completed);
           } catch (error) {
             if (
               isAbortError(error) ||

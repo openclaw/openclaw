@@ -182,6 +182,9 @@ function commandChanges(
           fields.push("fingerprint");
         }
       }
+      if ("branch" in patch) {
+        fields.push("identity");
+      }
       if ("lastActiveAt" in patch) {
         fields.push("activity");
       }
