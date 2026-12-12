@@ -53,7 +53,7 @@ it.for([
     const { context } = await createExecution({ config: {}, timeoutMs: 60_000 });
     const originalCaption =
       anchored || missing
-        ? "Original screenshots ".padEnd(16_000, "x") + " Use the final row."
+        ? "Original screenshots ".padEnd(80_000, "x") + " Use the final row."
         : "Original screenshots";
     const maxHistoryChars = 64_000;
     const run = context.params.admittedRunContext.operationalRunInstance;
@@ -166,14 +166,17 @@ it.for([
     });
     const request = execute.mock.lastCall?.[0];
     assert(request);
-    const expectOnce = (input: CliBackendExecuteContext | undefined) => {
+    const expectOnce = (input: CliBackendExecuteContext | undefined, keepTail = anchored) => {
       assert(input);
       const all = [
         input.prompt,
         input.promptContext?.prependContext,
         input.promptContext?.appendContext,
       ].join("\n");
-      for (const caption of [originalCaption, "Use these instead"]) {
+      for (const caption of [
+        keepTail ? "Use the final row." : "Original screenshots",
+        "Use these instead",
+      ]) {
         expect(all.split(caption)).toHaveLength(2);
       }
     };
@@ -182,7 +185,10 @@ it.for([
       request.promptContext?.prependContext?.split("```json\n")[1]?.split("\n```")[0] ?? "null",
     );
     expect(captions).toMatchObject([
-      { content: originalCaption, images: split === 2 ? [1, 2] : [1] },
+      {
+        content: expect.stringContaining(anchored ? "Use the final row." : "Original screenshots"),
+        images: split === 2 ? [1, 2] : [1],
+      },
       { content: "Use these instead", images: split === 2 ? [3] : [2, 3] },
     ]);
     expect(request.promptContext?.appendContext).toContain(
@@ -214,7 +220,7 @@ it.for([
         },
         finishAttempt: async () => ({ meta: { durationMs: 0 } }),
       });
-      expectOnce(execute.mock.lastCall?.[0]);
+      expectOnce(execute.mock.lastCall?.[0], true);
       expect(execute.mock.lastCall?.[0].promptContext?.appendContext).toContain(
         "Attached screenshots in order: none. Other numbered screenshots are unavailable.",
       );

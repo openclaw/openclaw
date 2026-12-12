@@ -550,13 +550,30 @@ function renderFreshForkImages(
   label: string,
   messages: { role: string; content: string; reference?: string; images?: number[] }[],
   maxChars = MAX_CLI_SESSION_RESEED_HISTORY_CHARS,
+  keepTail = false,
 ) {
   const captions = messages.map(({ role, content, reference, images }) => ({
     role,
     reference,
     images,
-    content: neutralizeMarkdownFences(content.slice(0, maxChars + 1)),
+    content: neutralizeMarkdownFences(
+      keepTail ? sliceUtf16Safe(content, -maxChars - 1) : content.slice(0, maxChars + 1),
+    ),
   }));
+  if (keepTail) {
+    let remaining = maxChars;
+    const marker = "…[truncated]";
+    for (const caption of captions.toReversed()) {
+      if (caption.content.length > remaining) {
+        caption.content =
+          remaining > marker.length
+            ? marker + sliceUtf16Safe(caption.content, -(remaining - marker.length))
+            : "";
+      }
+      remaining -= caption.content.length;
+    }
+    return [label, "```json", JSON.stringify(captions), "```"].join("\n");
+  }
   const reserved = captions.reduce(
     (sum, { content }) => sum + Math.min(content.length, MAX_CONTEXT_JSON_STRING_CHARS),
     0,
@@ -696,6 +713,7 @@ function renderCliPreservedTurns(
           ),
           imageMessages,
           params.maxHistoryChars,
+          true,
         )
       : undefined,
     entries: handoffEntries,
@@ -713,7 +731,12 @@ function renderCliPreservedTurns(
     context: !messages.length
       ? undefined
       : freshOpening
-        ? renderFreshForkImages(label, messages, params.maxHistoryChars)
+        ? renderFreshForkImages(
+            label,
+            messages,
+            params.maxHistoryChars,
+            Boolean(params.sessionManager),
+          )
         : formatContextJsonBlock(label, messages, `\n${STOPPED_PARTIAL_MODEL_TAG}`),
   };
 }
