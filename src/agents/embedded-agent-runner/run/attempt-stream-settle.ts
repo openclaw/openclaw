@@ -588,6 +588,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     streamFn: session.agent.streamFn,
     ...input.providerPromptState,
     persistent: attempt.thinkLevel === "persistent",
+    readBranch: () => session.sessionManager[sessionManagerReadTranscriptBranch](),
     transformPayload: createAttemptModelRequestTransformer(attempt, input.sessionAgentId),
     ...(sessionFork
       ? {

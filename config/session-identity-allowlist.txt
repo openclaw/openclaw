@@ -3,9 +3,9 @@
 # Format: repo-relative path, tab, positive count. Zero-count files are omitted.
 extensions/acpx/index.ts	6
 extensions/acpx/src/harness-attempt.ts	1
-extensions/acpx/src/runtime-generations.ts	2
+extensions/acpx/src/runtime-generations.ts	1
 extensions/acpx/src/runtime-session-store.ts	5
-extensions/acpx/src/runtime.ts	8
+extensions/acpx/src/runtime.ts	2
 extensions/acpx/src/service.ts	1
 extensions/acpx/src/session-owner-migration.ts	4
 extensions/active-memory/recall-run.ts	4
@@ -233,7 +233,7 @@ extensions/zoom-meetings/src/transports/zoom-meetings-page-scripts.ts	4
 extensions/zoom-meetings/src/transports/zoom-meetings-status-prejoin-source.ts	4
 src/acp/control-plane/manager.cancel-session.ts	3
 src/acp/control-plane/manager.identity-reconcile.ts	4
-src/acp/control-plane/manager.runtime-handle-cache.ts	4
+src/acp/control-plane/manager.runtime-handle-cache.ts	3
 src/acp/control-plane/manager.turn-runner.ts	2
 src/acp/control-plane/spawn.ts	4
 src/acp/runtime/session-control-owner.ts	4
@@ -584,7 +584,6 @@ src/auto-reply/reply/dispatch-session-refresh-error.ts	1
 src/auto-reply/reply/get-reply-run-admission.ts	2
 src/auto-reply/reply/get-reply-run-execute.ts	1
 src/auto-reply/reply/get-reply-run-helpers.ts	3
-src/auto-reply/reply/goal-continuation-return.ts	20
 src/auto-reply/reply/goal-continuation.ts	2
 src/auto-reply/reply/model-selection.ts	2
 src/auto-reply/reply/queue/drain.ts	3
@@ -864,9 +863,8 @@ src/gateway/server-methods/chat-send-commentary-media.ts	5
 src/gateway/server-methods/chat-send-dashboard-authority.ts	1
 src/gateway/server-methods/chat-send-delivery-authority.ts	1
 src/gateway/server-methods/chat-send-dispatch-errors.ts	1
-src/gateway/server-methods/chat-send-goal-admission.ts	5
-src/gateway/server-methods/chat-send-goal-retry.ts	1
 src/gateway/server-methods/chat-send-input-dispatch.ts	3
+src/gateway/server-methods/chat-send-local-input.ts	2
 src/gateway/server-methods/chat-send-pre-admission.ts	2
 src/gateway/server-methods/chat-send-reply-delivery.ts	6
 src/gateway/server-methods/chat-send-reply-dispatch.ts	20

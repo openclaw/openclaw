@@ -1,6 +1,6 @@
 import { resolveGitHubHost } from "../agents/github-host-runtime.js";
 import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.js";
-import type { SessionGitHubPullRequestBinding } from "../config/sessions/types.js";
+import type { SessionEntry, SessionGitHubPullRequestBinding } from "../config/sessions/types.js";
 import {
   prepareGitHubPublicationRepositoryIdentity,
   type readGitHubPublicationWorktreeOwner,
@@ -17,12 +17,15 @@ import {
 } from "./github-publication-recorded-base.js";
 import { parseGitHubRemoteUrl } from "./github-remote.js";
 import { resolveGitHubRepositoryTarget } from "./github-repository-target.js";
+import { readableFirstPublicationBranch } from "./session-worktree-binding.js";
 
 /** Resolve the authoritative Git remote and GitHub PR parent with the selected publisher. */
 export async function prepareGitHubPublicationTarget(params: {
   worktree: Awaited<ReturnType<typeof readGitHubPublicationWorktreeOwner>>["worktree"];
   identity: PreparedGitHubPublicationIdentity;
   pullRequest?: SessionGitHubPullRequestBinding;
+  /** A publishing session; its first publication may replace a generated fallback branch. */
+  entry?: SessionEntry;
   assertCurrent?: () => void;
 }): Promise<GitHubPublicationTarget> {
   const { worktree } = params;
@@ -59,7 +62,18 @@ export async function prepareGitHubPublicationTarget(params: {
   }
   const pushRepository = `${remote.owner}/${remote.repo}`;
   // Publication pushes HEAD's commit to the recorded session branch; the local name may differ.
-  const branch = worktree.branch;
+  let branch = worktree.branch;
+  const readable = readableFirstPublicationBranch(worktree, params.entry);
+  if (
+    readable &&
+    (await gitHubBranchPresence({
+      repository: pushRepository,
+      host: githubHost,
+      env: params.identity.env,
+    })(branch)) === false
+  ) {
+    branch = readable;
+  }
   const raw = await requirePublicationCommand(
     [
       "gh",

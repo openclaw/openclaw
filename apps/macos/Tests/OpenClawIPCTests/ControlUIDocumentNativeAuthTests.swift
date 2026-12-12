@@ -16,7 +16,7 @@ private final class ConversationAuthDocumentReady: NSObject, WKScriptMessageHand
 }
 
 /// Runs only in the disposable macOS runner; owns its HTTP, native socket, identity and WebKit state.
-@Suite(.serialized)
+@Suite(.serialized, .testWaitLimit)
 @MainActor
 struct ControlUIDocumentNativeAuthTests {
     @Test func `conversation factory signs with native authority and retires replies before blank commit`() async throws {
@@ -90,8 +90,7 @@ struct ControlUIDocumentNativeAuthTests {
                 handler.owner = bridge
                 hostedBridge = bridge
                 bridge.load(server.url("/control/chat/main"))
-                try await AsyncTimeout.withTimeout(
-                    seconds: 5, onTimeout: { URLError(.timedOut) }, operation: { await ready.loaded.wait() })
+                try await ready.loaded.wait("conversation document bridge readiness")
                 let bootstrap = try #require(try await document.webView.evaluateJavaScript(
                     "window.__OPENCLAW_NATIVE_CONTROL_AUTH__") as? [String: Any])
                 #expect(bootstrap["nativeConnectAuth"] as? Bool == true)
@@ -120,8 +119,7 @@ struct ControlUIDocumentNativeAuthTests {
                 }
                 let pending = Task { try await Self.challenge(in: document.webView) }
                 pendingReply = pending
-                try await AsyncTimeout.withTimeout(
-                    seconds: 5, onTimeout: { URLError(.timedOut) }, operation: { await requested.wait() })
+                try await requested.wait("native auth reply reaching the retirement gate")
                 let retirement = DashboardRetirementNavigation()
                 defer { withExtendedLifetime(retirement) {} }
                 document.webView.navigationDelegate = retirement
@@ -147,8 +145,7 @@ struct ControlUIDocumentNativeAuthTests {
                 // Retry the blank load that the retirement fixture deliberately held.
                 bridge.document.webView.loadHTMLString("", baseURL: nil)
                 do {
-                    try await AsyncTimeout.withTimeout(
-                        seconds: 5, onTimeout: { URLError(.timedOut) }, operation: { await shutdown.wait() })
+                    try await shutdown.wait("conversation document blank navigation")
                 } catch {
                     if case .success = outcome { outcome = .failure(error) }
                 }

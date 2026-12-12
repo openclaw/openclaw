@@ -88,9 +88,24 @@ describe("unified skill discovery", () => {
     expect(search).toHaveBeenCalledOnce();
 
     const input = page.querySelector<HTMLInputElement>('input[name="skills-search"]')!;
+    input.value = "re";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+    );
+    await Promise.resolve();
+    expect(search).toHaveBeenCalledOnce();
     input.value = "repo";
     input.dispatchEvent(new Event("input", { bubbles: true }));
+    const submit = () =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    submit();
+    submit();
+    await Promise.resolve();
+    expect(search).toHaveBeenCalledTimes(2);
     await waitForFast(() => expect(card()?.textContent).toContain("Revised summary"));
+    submit();
+    expect(search).toHaveBeenCalledTimes(2);
   });
 
   it.each(["", "calendar"])(

@@ -75,9 +75,6 @@ const ReplyPreview = lazy(() => import("./chat-composer-reply-preview.tsx"), {
   export: "ComposerReplyPreview",
 });
 const ChatGoal = lazy(() => import("./chat-composer-goal.tsx"), { export: "ChatGoal" });
-const ChatGoalRecoveryNotice = lazy(() => import("./chat-composer-goal.tsx"), {
-  export: "ChatGoalRecoveryNotice",
-});
 const GoalComposerMode = lazy(() => import("./chat-composer-goal-mode-view.tsx"), {
   export: "GoalComposerMode",
 });
@@ -128,14 +125,9 @@ export function renderChatComposerView(
       : undefined,
   );
 
-  const resumeRecovery = createMemo(() => {
-    const recovery = props.goalRecovery;
-    return recovery?.action === "resume" &&
-      !recovery.retired &&
-      recovery.goalId === props.selectedSession?.goal?.id
-      ? recovery
-      : undefined;
-  });
+  const resuming = () =>
+    props.goalPending?.action === "resume" &&
+    props.goalPending.goalId === props.selectedSession?.goal?.id;
   const composerLeadControl = (
     <Show when={props.permissionPicker}>{(picker) => <ChatPermissionPicker {...picker()} />}</Show>
   );
@@ -411,13 +403,6 @@ export function renderChatComposerView(
           <Show when={!props.mobileComposer}>
             <regions.ComposerQueue composer={props} showAbortableUi={context().showAbortableUi} />
           </Show>
-          <Show when={!resumeRecovery() && props.goalRecovery}>
-            {(recovery) => (
-              <ChatLazyBoundary>
-                <ChatGoalRecoveryNotice recovery={recovery()} connected={props.connected} />
-              </ChatLazyBoundary>
-            )}
-          </Show>
           <Show when={!props.mobileActivityPills?.goal && props.selectedSession?.goal}>
             {(goal) => (
               <div class="agent-chat__goal-float">
@@ -425,7 +410,7 @@ export function renderChatComposerView(
                   <ChatGoal
                     goal={goal()}
                     sessionId={props.currentSessionId ?? undefined}
-                    resumeRecovery={resumeRecovery()}
+                    resuming={resuming()}
                     resumeBusy={props.goalResumeBusy}
                     connected={props.connected}
                     expanded={context().state.presentation.goalExpandedId === goal().id}
@@ -434,7 +419,7 @@ export function renderChatComposerView(
                       props.canSend &&
                       !props.submitDisabledReason &&
                       Boolean(props.currentSessionId) &&
-                      !props.goalRecovery
+                      !props.goalPending
                     }
                     onGoalAction={props.onGoalAction}
                     onGoalEdit={

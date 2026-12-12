@@ -206,16 +206,28 @@ function CatalogCard(props: {
     const [detail, setDetail] = createSignal<PluginDiscoveryDetailResult>();
     onSettled(() => {
       const controller = new AbortController();
-      void loadPluginDiscoveryDetail(client, id, controller.signal).then(
-        (result) => {
-          if (!controller.signal.aborted && result.plugin.id === id) {
-            setDetail(result);
+      const stop = observeIntersection(
+        [card],
+        ([entry]) => {
+          if (!entry?.isIntersecting) {
+            return;
           }
+          stop();
+          void loadPluginDiscoveryDetail(client, id, controller.signal).then(
+            (result) => {
+              if (!controller.signal.aborted && result.plugin.id === id) {
+                setDetail(result);
+              }
+            },
+            () => undefined,
+          );
         },
-        // The card's detail link remains available to retry a failed read.
-        () => undefined,
+        { root: card.closest(".content"), rootMargin: "400px 0px" },
       );
-      return () => controller.abort();
+      return () => {
+        stop();
+        controller.abort();
+      };
     });
     return detail;
   });

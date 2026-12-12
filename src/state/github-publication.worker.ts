@@ -160,7 +160,6 @@ function personalMutation(database: OpenClawStateDatabase, input: PersonalPublic
       ];
     case "updateHead":
     case "complete":
-    case "recordEffect":
     case "interrupt": {
       const values = githubPublicationEffectFacts(input, "needs_confirmation");
       return [
@@ -204,7 +203,7 @@ function repositoryMutation(database: OpenClawStateDatabase, input: RepositoryPu
       ];
     case "updateHead":
     case "complete":
-    case "recordEffect":
+    case "recordPush":
     case "interrupt": {
       const values = githubPublicationEffectFacts(
         input,

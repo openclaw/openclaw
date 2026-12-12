@@ -38,7 +38,7 @@ export async function prepareGatewayRunShutdown(
   const sources = listRpcSourceEntries().filter(([, entry]) =>
     hasGatewayContextOwner(entry.input, params.resolveGatewayContext),
   );
-  const capture = captureSessionControllerStop({
+  const owners = {
     inputs: [...sessionControllerMailboxes()].flatMap((mailbox) =>
       mailbox.entries.filter((input) =>
         hasGatewayContextOwner(input, params.resolveGatewayContext),
@@ -47,7 +47,7 @@ export async function prepareGatewayRunShutdown(
     operations: [...activeSessionOperations()].filter((operation) =>
       hasGatewayContextOwner(operation, params.resolveGatewayContext),
     ),
-  });
+  };
   const effects = captureGatewaySessionWorkAdmissionInterruption(params.resolveGatewayContext);
   const persistence = new AbortController();
   const notices: RestartResumeNotice[] = [];
@@ -103,6 +103,7 @@ export async function prepareGatewayRunShutdown(
     params.terminateRunningSubagentsForShutdown?.(),
   );
   void subagents.catch(() => {});
+  const capture = captureSessionControllerStop(owners);
   stopSession({
     capture,
     source: "restart",

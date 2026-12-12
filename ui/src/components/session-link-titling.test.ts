@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { formatComposerSessionLink } from "../lib/chat/composer-session-link.ts";
 import { MarkdownDomReconciler } from "../lib/markdown-dom-reconciler.ts";
+import { compileTranscriptSearch } from "../pages/chat/chat-transcript-query.ts";
 import {
   cacheChatSessionSnapshot,
   createChatDisplayFacts,
@@ -20,6 +22,7 @@ import { toSanitizedMarkdownHtml } from "./markdown.ts";
 import "./session-progress-hovercard-registration.ts";
 import { SessionLinkTitler } from "./session-link-titling.ts";
 import { SESSION_TITLE_TARGET_SELECTOR } from "./session-progress-hovercard-target.ts";
+import type { SessionProgressHovercardProvider } from "./session-progress-hovercard.runtime.tsx";
 
 const SESSION_KEY = "agent:main:research";
 const DASHBOARD_KEY = "agent:main:dashboard:d0effac9-3211-4641-b993-10f619f124e6";
@@ -408,7 +411,8 @@ describe("SessionLinkTitler", () => {
     });
     const { host, titler } = createTitler(retired ? [row("Previous Gateway", key)] : [], request);
     const href = "/chat/main/d0effac9?view=details#latest";
-    const link = renderMarkdown(titler, host, `[Plan](${href})`)();
+    const source = `${location.origin}${href}`;
+    const link = renderMarkdown(titler, host, source)();
     if (retired) {
       await decorate(titler, link);
       expect(link.textContent).toBe("Previous Gateway");
@@ -417,7 +421,7 @@ describe("SessionLinkTitler", () => {
     const label = link.firstElementChild;
     await refresh(titler);
     await refresh(titler);
-    expect(link.textContent).toBe(retired ? key : "Plan");
+    expect(link.textContent).toBe(retired ? key : source);
     expect(link.firstElementChild).toBe(label);
     expect(link.classList.contains("markdown-session-link--titled")).toBe(false);
     expectAttributes(link, { title: null, "data-session-key": null, href });
@@ -434,7 +438,7 @@ describe("SessionLinkTitler", () => {
       const displayName = fullKey ? "Peter's plan" : undefined;
       const source = fullKey
         ? "`https://chat.example/chat/main/dashboard/d0effac9-3211-4641-b993-10f619f124e6`"
-        : "[Plan](/chat/main/d0effac9?view=details)";
+        : `${location.origin}/chat/main/d0effac9?view=details`;
       const params = fullKey
         ? {
             reference: { key: DASHBOARD_KEY },
@@ -495,13 +499,46 @@ describe("SessionLinkTitler", () => {
     titler.refresh();
     await Promise.resolve();
     const link = host.querySelector<HTMLAnchorElement>("a.markdown-session-link")!;
-    expect(link).toMatchObject({ dataset: { sessionKey: key }, textContent: "Shared contract" });
+    expect(link).toMatchObject({
+      dataset: { sessionKey: key },
+      textContent: markdown.startsWith("[") ? "Contract" : "Shared contract",
+    });
     expectAttributes(link, { title: null, target: null });
     expect(link.getAttribute("href")).toMatch(
       /^\/chat\/main\/(?:.*d0effac9|shared-contract)\?view=details#latest$/,
     );
     expect(request).not.toHaveBeenCalled();
     titler.disconnect();
+  });
+
+  it("normalizes stored local and public labels without waiting for resolution", async () => {
+    const gate = Promise.withResolvers<{ ok: false }>();
+    const { host, titler } = createTitler(
+      [],
+      vi.fn(() => gate.promise),
+    );
+    titler.context = sessionContext([], "https://chat.example");
+    renderMarkdown(
+      titler,
+      host,
+      "[Local](/chat/main/d0effac9?view=details#latest) " +
+        "[Public](https://chat.example/chat/main/aabbccdd?view=details#latest) " +
+        "[External](https://elsewhere.example/chat/main/d0effac9)",
+    );
+    const links = [...host.querySelectorAll<HTMLAnchorElement>("a")];
+    const pending = links.map((link) => titler.decorate(link));
+    expectTitle(links[0]!, "Local");
+    expectTitle(links[1]!, "Public");
+    expect(links[1]?.getAttribute("href")).toBe("/chat/main/aabbccdd?view=details#latest");
+    expect(links[2]?.matches(".markdown-session-link, .markdown-session-link--titled")).toBe(false);
+    expect(links[2]?.querySelector(".session-label")).toBeNull();
+    expect(links[2]?.target).toBe("_blank");
+    gate.resolve({ ok: false });
+    await Promise.all(pending);
+    titler.client = null;
+    titler.refresh();
+    expectTitle(links[0]!, "Local");
+    expectTitle(links[1]!, "Public");
   });
 
   it("reconciles roster changes without redundant mutations", () => {
@@ -558,6 +595,82 @@ describe("SessionLinkTitler", () => {
 });
 
 describe("producer-owned session titles", () => {
+  it("keeps stored labels searchable without live or saved title substitution", async ({
+    onTestFinished,
+  }) => {
+    const rows = [row("Live name")];
+    const source = formatComposerSessionLink("Stored name", SESSION_KEY, "").replace(
+      "Stored name",
+      "**Stored** name",
+    );
+    const message = { role: "assistant", content: source, __openclaw: { id: "stored" } };
+    const cache: ChatMessageCache = new Map();
+    const target = { sessionKey: SESSION_KEY, assistantAgentId: "main" };
+    cacheChatSessionSnapshot(cache, target, target, {
+      messages: [message],
+      sessionId: "saved",
+      pagination: { hasMore: false },
+      rowDisplay: {
+        stored: {
+          links: {
+            [`session:${location.origin}/chat?session=${encodeURIComponent(SESSION_KEY)}`]: {
+              title: "Cached name",
+            },
+          },
+        },
+      },
+    });
+    const display = createChatDisplayFacts(cache, target, target).forRow("stored")!;
+    const provider = Object.assign(
+      document.createElement(
+        "openclaw-session-progress-hovercard-provider",
+      ) as SessionProgressHovercardProvider,
+      { context: sessionContext(rows) },
+    );
+    document.body.append(provider);
+    onTestFinished(() => provider.remove());
+    const host = provider.appendChild(document.createElement("div"));
+    let child: ChildNode | null = null;
+    const markdown = new MarkdownDomReconciler(host, (anchor, label) => {
+      child = anchor.firstChild;
+      label.textContent = "Stale title";
+      return registerSessionTitleTarget(anchor, label, display);
+    });
+    onTestFinished(() => markdown.dispose());
+    markdown.updateHtml(toSanitizedMarkdownHtml(source, { sessionLinks: true }));
+    const link = host.querySelector<HTMLAnchorElement>("a")!;
+    expectTitle(link, "Stored name");
+    expect(link.classList.contains("markdown-session-link--titled")).toBe(true);
+    expect(link.querySelector(".session-label")?.firstChild).toBe(child);
+    await waitForSolid(() => expect(link.dataset.sessionKey).toBe(SESSION_KEY));
+    const matches = (query: string) =>
+      compileTranscriptSearch(query, (key, href) => provider.readSessionLinkTitle(key, href))
+        .matches!(message);
+    expectTitle(link, "Stored name");
+    expect(link.querySelector(".session-label")?.firstChild).toBe(child);
+    for (const titledLink of [link, link.cloneNode(true) as HTMLAnchorElement]) {
+      const observer = observe(titledLink);
+      const release = provider.registerSessionTitleTarget(
+        titledLink,
+        document.createElement("span"),
+      );
+      await Promise.resolve();
+      expectTitle(titledLink, "Stored name");
+      expect(observer.takeRecords()).toEqual([]);
+      observer.disconnect();
+      release();
+    }
+    expect(matches("Stored name")).toBe(true);
+    expect(matches("Live name")).toBe(false);
+    rows.length = 0;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60_000);
+    onTestFinished(() => clock.mockRestore());
+    markdown.dispose();
+    host.remove();
+    expect(matches("Stored name")).toBe(true);
+    expect(message.content).toBe(source);
+  });
+
   it.for([1, 2])(
     "restores %i chat titles alongside other cached links",
     async (count, { onTestFinished, signal }) => {
@@ -590,7 +703,9 @@ describe("producer-owned session titles", () => {
       });
       const display = createChatDisplayFacts(cache, target, target).forRow("message")!;
       const html = toSanitizedMarkdownHtml(
-        rows.map(({ key }) => `[Chat](/chat?session=${key}&token=private-value)`).join(" "),
+        rows
+          .map(({ key }) => `${location.origin}/chat?session=${key}&token=private-value`)
+          .join(" "),
         { sessionLinks: true },
       );
       for (const host of [
@@ -666,9 +781,12 @@ describe("producer-owned session titles", () => {
       view.unmount();
       provider.remove();
     });
-    const first = toSanitizedMarkdownHtml("[Plan](/chat/main/d0effac9?view=details#latest)", {
-      sessionLinks: true,
-    });
+    const first = toSanitizedMarkdownHtml(
+      `${location.origin}/chat/main/d0effac9?view=details#latest`,
+      {
+        sessionLinks: true,
+      },
+    );
     const second = toSanitizedMarkdownHtml(SESSION_KEY, { sessionLinks: true });
     setContent(first);
     await waitForSolid(() => expect(host.querySelector("a")).not.toBeNull());

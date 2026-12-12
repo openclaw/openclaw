@@ -160,10 +160,6 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
     import("./tool-resolution-completion.js"),
   ]);
   const ownerToken = crypto.randomBytes(32).toString("hex");
-  // A grant lists one tool set, built at its first request. Every bind, capture change, and
-  // transfer replaces a run-bound grant's row, so the set lives exactly as long as its authority.
-  // A config or plugin reload, or a steer that mixes CLI input, rebuilds it. Catalogs built from
-  // session-row or live node facts are never kept.
   const grantTools = new WeakMap<
     object,
     {
@@ -257,7 +253,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
         });
         markMcpLoopbackRequestClassified(cliRequestCaptureHandle);
         const { boundClientGrant } = auth;
-        const grantRow = boundClientGrant?.row ?? auth.boundAttachGrant;
+        const grantRow = boundClientGrant?.row;
         if (boundClientGrant && !boundClientGrant.isCurrent()) {
           writeJsonWithoutCharset(res, 401, { error: "unauthorized" });
           return;
@@ -361,6 +357,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   context: requestContext,
                   admittedRunContext: boundClientGrant?.admittedRunContext,
                   sessionEventSourcePolicy: boundClientGrant?.sessionEventSourcePolicy,
+                  preparedSandbox: boundClientGrant?.preparedSandbox,
                   messageActionTurnCapability: boundClientGrant?.messageActionTurnCapability,
                   // Only a run-bound CLI grant carries a verified turn sender's audience.
                   memoryAudience: boundClientGrant?.memoryAudience,

@@ -40,6 +40,7 @@ import {
 import {
   findInstalledGatewayChildPid,
   findInstalledProcessPid,
+  hasInstalledGatewayLauncher,
   isNodeHostArgv,
   readWindowsProcessSnapshot,
 } from "./schtasks-process-snapshot.js";
@@ -57,6 +58,7 @@ import {
   ScheduledTaskInspectionError,
 } from "./schtasks-state-probe.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
+import { resolveServiceRuntimeArguments } from "./service-layout.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
 import {
   createServiceRuntimeInspectionFailure,
@@ -417,8 +419,15 @@ export async function resolveFallbackRuntime(
       : null;
   const processPid =
     supervisorPid ??
-    (snapshot && installedArguments
-      ? findInstalledGatewayChildPid(snapshot, port, installedArguments)
+    (snapshot && command
+      ? findInstalledGatewayChildPid(
+          snapshot,
+          port,
+          command.programArguments,
+          mode === "terminate"
+            ? command.programArguments
+            : resolveServiceRuntimeArguments(command.programArguments),
+        )
       : null);
   if (processPid) {
     return {
@@ -426,6 +435,9 @@ export async function resolveFallbackRuntime(
       pid: processPid,
       detail: `Startup-folder login item installed; matching gateway process detected for port ${port}.`,
     };
+  }
+  if (snapshot && installedArguments && hasInstalledGatewayLauncher(snapshot, installedArguments)) {
+    return unknownRuntime("OpenClaw may still be starting. Wait a moment and try again.");
   }
   // Control must match persisted argv; a same-port gateway may belong to another checkout.
   const requireCommandOwnership = mode !== "observe" && process.platform === "win32";

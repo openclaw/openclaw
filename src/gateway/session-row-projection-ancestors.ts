@@ -37,6 +37,7 @@ export function createSessionRowRelationReads(owner: {
   rows: ReadonlyMap<string, records.Row>;
   byParent: ReadonlyMap<string, Set<string>>;
   dirty: ReadonlySet<string>;
+  pendingLinks: ReadonlySet<string>;
   referenced: (reference: string) => records.Row | undefined;
   readEntry: (row: records.Row) => records.Row["storedEntry"];
   acquireEntry: (row: records.Row, entry: records.Row["storedEntry"]) => records.Row | undefined;
@@ -51,44 +52,50 @@ export function createSessionRowRelationReads(owner: {
         ready: (storePath: string, key: string) => boolean;
       },
     ) {
-      if (!owner.dirty.size && !membership.needsPreparation) {
+      if (
+        !targets.length ||
+        (!owner.byParent.size && !owner.pendingLinks.size) ||
+        (!owner.dirty.size && !membership.needsPreparation)
+      ) {
         return;
       }
-      const pendingChildren = new Map<records.Row, records.Row[]>();
-      const cfg = owner.config();
-      for (const id of owner.dirty) {
-        const row = owner.rows.get(id);
+      let pendingChildren: Map<records.Row, records.Row[]> | undefined;
+      for (const id of owner.pendingLinks) {
+        const row = owner.dirty.has(id) ? owner.rows.get(id) : undefined;
         const entry = row?.sharingEntry;
-        if (
-          !row ||
-          !entry ||
-          (entry.parentSessionKey === row.storedEntry?.parentSessionKey &&
-            entry.spawnedBy === row.storedEntry?.spawnedBy)
-        ) {
+        if (!row || !entry) {
           continue;
         }
         for (const ref of records.readSessionRowParents(
           row,
           entry,
-          cfg,
+          owner.config(),
           context,
           owner.referenced,
         )) {
           const parent = owner.referenced(ref);
           if (parent) {
+            pendingChildren ??= new Map();
             const children = pendingChildren.get(parent) ?? [];
             children.push(row);
             pendingChildren.set(parent, children);
           }
         }
       }
-      const visited = new Set(targets.flatMap((target) => owner.lookup(target) ?? []));
+      const visited = new Set<records.Row>();
+      for (const target of targets) {
+        const row = owner.lookup(target);
+        if (row) {
+          visited.add(row);
+        }
+      }
       for (const row of visited) {
         const indexed = Array.from(
           records.dependents(row, owner.byParent, owner.referenced),
           (id) => owner.rows.get(id),
         );
-        for (const child of indexed.concat(pendingChildren.get(row) ?? [])) {
+        const pending = pendingChildren?.get(row);
+        for (const child of pending ? indexed.concat(pending) : indexed) {
           if (!child || visited.has(child)) {
             continue;
           }

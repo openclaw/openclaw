@@ -67,8 +67,6 @@ export function buildSandboxCreateArgs(params: {
     backend: params.backend,
     dangerous_network_mode: params.dangerous_network_mode,
     allowedSourceRoots: params.bindSourceRoots,
-    allowSourcesOutsideAllowedRoots: params.cfg.dangerouslyAllowExternalBindSources === true,
-    allowReservedContainerTargets: params.cfg.dangerouslyAllowReservedContainerTargets === true,
   });
 
   const createdAtMs = Date.now();

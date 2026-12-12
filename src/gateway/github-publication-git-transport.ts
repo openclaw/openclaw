@@ -403,7 +403,7 @@ export async function readGitHubPublicationTree(
 export async function captureGitHubPublicationWorkspaceSnapshot(params: {
   cwd: string;
   assertCurrent?: () => void;
-}): Promise<{ sourceHeadCommit: string; sourceIndexTree: string; workspaceTree: string }> {
+}): Promise<{ sourceHeadCommit: string; workspaceTree: string }> {
   const pendingMerge = await runPublicationCommand(
     ["git", "rev-parse", "--verify", "--quiet", "MERGE_HEAD"],
     { cwd: params.cwd, beforeRun: params.assertCurrent },
@@ -471,7 +471,7 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
   },
   policy?: WorktreeGitPolicy,
   admittedPaths?: ReadonlySet<string>,
-): Promise<{ sourceHeadCommit: string; sourceIndexTree: string; workspaceTree: string }> {
+): Promise<{ sourceHeadCommit: string; workspaceTree: string }> {
   const { step, require: command } = createGitHubPublicationCommandRunner(params.assertCurrent);
   const git = (args: string[], env?: NodeJS.ProcessEnv, input?: string | Buffer) =>
     policy
@@ -507,7 +507,10 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
     // A newer copy timestamp hides racy-clean edits. Round down so lost precision only adds reads.
     const indexTimestamp = Number(indexStat.mtimeNs / 1_000_000_000n);
     await step(() => fs.utimes(env.GIT_INDEX_FILE, indexTimestamp, indexTimestamp));
-    const sourceIndexTree = await git(["write-tree"], env);
+    // Staging would resolve conflicts to the working files, markers included.
+    if (await git(["ls-files", "--unmerged"], env)) {
+      throw new Error("Workspace has unresolved Git conflicts; resolve and stage them.");
+    }
     // Ordinary staging preserves unchanged blobs; renormalization would rewrite unrelated CRLF files.
     try {
       params.markPhase?.("operation.snapshotStage");
@@ -577,7 +580,7 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
         TREE_LISTING_MAX_OUTPUT_BYTES,
       ),
     );
-    return { sourceHeadCommit, sourceIndexTree, workspaceTree };
+    return { sourceHeadCommit, workspaceTree };
   } finally {
     params.markPhase?.("operation.snapshotCleanup");
     await fs.rm(tempDir, { recursive: true, force: true });

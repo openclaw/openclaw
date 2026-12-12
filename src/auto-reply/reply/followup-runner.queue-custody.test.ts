@@ -39,12 +39,19 @@ import { createQueueTestRun, installQueueRuntimeErrorSilencer } from "./queue.te
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import type { QueuedFollowupReplyBatch } from "./queue/types.js";
-import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
+import type {
+  AdmittedFollowupTurn,
+  PreparedReplyAgentTurn,
+  PrepareReplyAgentTurnParams,
+} from "./reply-turn-admission.types.js";
 import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 import { createTypingController } from "./typing.js";
 
 const state = vi.hoisted(() => ({
-  admit: vi.fn<(params: { queued: FollowupRun }) => Promise<ReturnType<typeof admitted>>>(),
+  admit:
+    vi.fn<
+      (params: PrepareReplyAgentTurnParams<undefined>) => Promise<PreparedReplyAgentTurn<undefined>>
+    >(),
   execute: vi.fn(),
   config: vi.fn(async (config: unknown) => config),
 }));
@@ -82,7 +89,7 @@ function admitted(queued: FollowupRun, operation: ReplyOperation, runId: string)
     sendPolicy: "allow",
     preflightCompactionApplied: false,
   };
-  return { kind: "admitted" as const, turn };
+  return { kind: "admitted" as const, configured: undefined, turn };
 }
 
 const sourceCases = [
@@ -482,6 +489,53 @@ it.each([
     }
     clearFollowupQueue(key, "reset");
     await Promise.allSettled(sources.map((source) => source.controllerInput!.settlement.promise));
+  }
+});
+
+it("stops admission typing through the real reply-operation clear registry", async () => {
+  const queued = createQueueTestRun({ prompt: "queued typing cleared while held" });
+  queued.run.sessionKey = "agent:main:real-clear-registry";
+  const operation = createReplyOperation({
+    sessionKey: queued.run.sessionKey,
+    sessionId: queued.run.sessionId,
+    resetTriggered: false,
+  });
+  const events: string[] = [];
+  const admissionStarted = createDeferred();
+  const finishAdmission = createDeferred();
+  const turn = admitted(queued, operation, "real-clear-registry").turn;
+  state.admit.mockImplementationOnce(async ({ signalRunStart }) => {
+    await signalRunStart?.(turn);
+    admissionStarted.resolve();
+    await finishAdmission.promise;
+    return { kind: "skipped", reason: "lifecycle-invalidated" };
+  });
+
+  const releaseRunner = operation.retainExecution();
+  operation.registerTerminalProducerFence(async () => true);
+  const running = createFollowupRunner({
+    typingMode: "instant",
+    defaultModel: "gpt-test",
+    opts: {
+      onReplyStart: () => {
+        events.push("tick");
+      },
+      onTypingCleanup: () => {
+        events.push("stopped");
+      },
+    },
+  })(queued);
+  try {
+    await Promise.race([admissionStarted.promise, running]);
+    expect(events).toEqual(["tick"]);
+
+    expect(await operation.retireAdmissionAfterFencing()).toBe(true);
+    expect(events).toEqual(["tick", "stopped"]);
+  } finally {
+    finishAdmission.resolve();
+    await running;
+    releaseRunner();
+    operation.complete();
   }
 });
 

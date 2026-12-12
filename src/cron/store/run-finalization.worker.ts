@@ -3,6 +3,7 @@ import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contra
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { resolveCronDeliveryMode } from "../delivery-defaults.js";
 import {
   cronRunRecordToRunLogEntry,
   cronRunRecordToScriptEvidence,
@@ -20,7 +21,10 @@ import type { CronJobPolicyContext } from "../service/state.js";
 import { applyOutcomeToAuthoritativeJob } from "../service/timer-outcomes.js";
 import { readNewestCronRunRecordsInDatabase } from "./run-history-read.worker.js";
 import { recordCronRunInDatabase } from "./run-history.kernel.js";
-import { hasCronRunDeliveryStartedInDatabase } from "./run-receipt-delivery.js";
+import {
+  hasCronRunDeliveryStartedInDatabase,
+  resolveCompletedCronDeliveryInDatabase,
+} from "./run-receipt-delivery.js";
 import { finishCronRunReceiptInDatabase } from "./run-receipt-store.js";
 import { isCronRunTriggerStateRetiredInDatabase } from "./run-receipt-trigger-state.js";
 import { cronRunResultHistory } from "./run-result.js";
@@ -180,6 +184,18 @@ export function finalizeCronRunsInWorker(
               }
               continue;
             }
+            const quietTrigger =
+              completed.status === "ok" && completed.triggerEval?.fired === false;
+            const announcementRun =
+              !quietTrigger && resolveCronDeliveryMode(completed.job) === "announce";
+            const primaryDelivery = announcementRun
+              ? resolveCompletedCronDeliveryInDatabase(
+                  db,
+                  job,
+                  receipt,
+                  completed.deliveryState?.delivered === true,
+                )
+              : undefined;
             const shouldDelete = applyOutcomeToAuthoritativeJob(
               state,
               job,
@@ -191,6 +207,7 @@ export function finalizeCronRunsInWorker(
                 request: completed.request,
                 deferredNotifications: currentJob && ownsRunningMarker ? outcome.notifications : [],
                 triggerStateRetired,
+                primaryDelivery,
               },
             );
             if (currentJob && ownsRunningMarker) {
