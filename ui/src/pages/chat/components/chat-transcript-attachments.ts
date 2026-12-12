@@ -1,19 +1,43 @@
 import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
+import { labelForMediaPath } from "../../../lib/media-file-extension.ts";
 import type { readChatTranscriptAttachmentSource } from "../chat-history-state.ts";
 import { resolveCappedMessageId } from "../chat-message-recovery.ts";
 import { buildMessageItems, rawMessageTimestamp } from "../chat-thread-items.ts";
-import { imageLabel, imageTitle } from "./chat-image-presentation.ts";
+import { imageTitle } from "./chat-image-presentation.ts";
 import {
   createMessageMediaOptions,
   type MessageMediaOptions,
 } from "./chat-message-bubble-presentation.ts";
 import { projectMessageMedia } from "./chat-message-media-projection.ts";
+import type { ImageBlock } from "./chat-message-media.ts";
 import type {
   TranscriptAttachmentEntry,
   TranscriptAttachments,
   SidebarContent,
 } from "./chat-sidebar-content-types.ts";
+
+function sourceName({ url }: ImageBlock): string | undefined {
+  if (!url || /^(?:data|blob):/i.test(url)) {
+    return undefined;
+  }
+  // Relative media routes carry tickets in the query; the label drops them, the link keeps them.
+  const name = labelForMediaPath(
+    /^\/(?:[^?#]*\/)?media\//.test(url) ? url.replace(/[?#].*$/s, "") : url,
+  );
+  const stem = /^(.+)\.[a-z\d]{1,8}$/i.exec(name)?.[1];
+  return stem && !/^[\da-f-]{16,}$/i.test(stem) && name !== URL.parse(url)?.hostname
+    ? name
+    : undefined;
+}
+
+/**
+ * Session files name an image by its original filename, its description, then a readable
+ * source basename. Inline data, hosts, managed routes and opaque ids have no name.
+ */
+export function transcriptImageName(image: ImageBlock): string | undefined {
+  return image.fileName?.trim() || image.alt?.trim() || sourceName(image);
+}
 
 export function representedArtifactIds(
   entries: readonly TranscriptAttachmentEntry[] | undefined,
@@ -94,7 +118,7 @@ export function projectTranscriptAttachments(
           image.factIndex === undefined ? "slot" : "fact",
           image.factIndex ?? index,
         ]),
-        label: imageLabel(image),
+        label: transcriptImageName(image) ?? imageTitle(image),
         mimeType: image.mimeType,
         timestamp,
       });

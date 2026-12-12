@@ -6,7 +6,6 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
-import { imageName } from "./chat-image-presentation.ts";
 import { MessageAttachmentAction } from "./chat-message-attachments-solid.tsx";
 import { MessageImageAction } from "./chat-message-images-solid.tsx";
 import type { MessageMediaAction } from "./chat-message-media-actions.ts";
@@ -21,7 +20,7 @@ import type {
   TranscriptAttachmentEntry,
   TranscriptAttachments,
 } from "./chat-sidebar-content-types.ts";
-import { transcriptAttachmentMatches } from "./chat-transcript-attachments.ts";
+import { transcriptAttachmentMatches, transcriptImageName } from "./chat-transcript-attachments.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
@@ -171,7 +170,7 @@ export function TranscriptAttachmentRow(props: {
     const parts = createMemo(() => splitWorkspaceFilename(props.entry.label));
     // Untitled transcript images carry only the generic fallback title; the tile speaks for itself.
     const captioned = () =>
-      props.entry.kind !== "image" || imageName(props.entry.image) !== undefined;
+      props.entry.kind !== "image" || transcriptImageName(props.entry.image) !== undefined;
     const position = () => {
       const occurrence = props.entry.occurrence;
       return occurrence
@@ -268,10 +267,17 @@ export function TranscriptAttachmentRow(props: {
                   >
                     {(renderName) => renderName()(props.entry.label)}
                   </Show>
+                  <Show when={!mobile() && position()}>
+                    {(label) => (
+                      <span class="workspace-desktop__location" aria-hidden="true">
+                        {label()}
+                      </span>
+                    )}
+                  </Show>
                 </span>
-                <Show when={position()}>
+                <Show when={mobile() && position()}>
                   {(label) => (
-                    <span class="workspace-occurrence" aria-hidden="true">
+                    <span class="chat-workspace-mobile__meta" aria-hidden="true">
                       {label()}
                     </span>
                   )}
@@ -327,7 +333,11 @@ export function TranscriptAttachmentRow(props: {
           </button>
         </Show>
         <Show when={childProps.action().onRetry}>
-          <button type="button" onClick={() => childProps.action().onRetry?.()}>
+          <button
+            type="button"
+            aria-label={t("chat.attachments.retryFor", { action: t("common.retry"), name: name() })}
+            onClick={() => childProps.action().onRetry?.()}
+          >
             {t("common.retry")}
           </button>
         </Show>

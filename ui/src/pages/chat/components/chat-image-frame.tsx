@@ -3,7 +3,7 @@ import { Show, createMemo } from "solid-js";
 import { isInlineImageSource } from "../../../lib/chat/message-extract.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { ChatImageActions } from "./chat-image-actions.tsx";
-import { imageLabel, imageName, imageTitle } from "./chat-image-presentation.ts";
+import { imageTitle } from "./chat-image-presentation.ts";
 import {
   fitChatImagePreview,
   MIN_CHAT_IMAGE_PREVIEW_WIDTH,
@@ -113,8 +113,8 @@ export function ImageFrame(props: {
         when={!compact()}
         fallback={
           <AssistantAttachmentStatusCard
-            label={imageLabel(image())}
-            retryTarget={imageName(image())}
+            label={image().fileName ?? image().alt ?? t("chat.imageLightbox.untitled")}
+            retryTarget={image().fileName?.trim() || image().alt?.trim()}
             badge={props.model.previewUnavailable ? "" : t("chat.attachments.unavailable")}
             reason={
               props.model.previewUnavailable

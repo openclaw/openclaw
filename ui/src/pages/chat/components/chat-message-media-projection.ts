@@ -14,7 +14,6 @@ import {
   labelForMediaPath,
 } from "../../../lib/media-file-extension.ts";
 import { isCrossOriginHttpSource } from "./chat-attachment-href.ts";
-import { imageLabel } from "./chat-image-presentation.ts";
 import type {
   AttachmentItem,
   AssistantAttachmentItem,
@@ -301,7 +300,9 @@ export function extractMessageMediaText(
 ): string {
   const { images, attachments } = projectMessageMedia(message, content);
   return [
-    ...images.map((image) => imageLabel(image)),
+    ...images.map(
+      (image) => image.fileName?.trim() || image.alt?.trim() || t("chat.imageLightbox.untitled"),
+    ),
     ...content.flatMap((item) =>
       item.type === "omitted_media"
         ? [`${t("chat.attachments.image")} · ${omittedMediaReason(item.media.sizeBytes)}`]

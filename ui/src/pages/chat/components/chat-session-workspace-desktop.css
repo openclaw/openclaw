@@ -234,11 +234,6 @@
   text-overflow: ellipsis;
 }
 
-.workspace-occurrence {
-  flex: none;
-  color: var(--muted);
-}
-
 .workspace-breadcrumb__overflow {
   flex: none;
 }

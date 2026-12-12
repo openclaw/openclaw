@@ -291,8 +291,7 @@
   line-height: 16px;
 }
 
-.chat-workspace-mobile__meta,
-.workspace-occurrence {
+.chat-workspace-mobile__meta {
   flex: none;
   color: var(--muted);
   font-size: 12px;
