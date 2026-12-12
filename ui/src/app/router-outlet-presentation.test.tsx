@@ -228,6 +228,37 @@ it("retries a declined recovery once readiness changes", async () => {
   }
 });
 
+it("revalidates a route when a catalog publish races gateway startup and recovers", async () => {
+  vi.useFakeTimers();
+  const read = vi
+    .fn()
+    .mockImplementationOnce(() => {
+      throw new GatewayProtocolRequestError({
+        code: "UNAVAILABLE",
+        message: "session catalog not published yet: pi",
+        retryable: true,
+        retryAfterMs: 250,
+        details: { reason: "startup-sidecars" },
+      });
+    })
+    .mockReturnValue({ label: "first" });
+  const router = routes.router(routes.page("first", module("first"), read));
+  const retryContext = { label: "test" };
+  const outlet = mountRouterOutlet({ router, retryContext });
+  await router.navigate("first", retryContext).catch(() => undefined);
+  await settleRouterOutlet(outlet);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(outlet.querySelector('[data-route="first"]')?.textContent ?? "").not.toBe("first");
+
+  await vi.advanceTimersByTimeAsync(499);
+  expect(read).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  await settleRouterOutlet(outlet);
+
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(outlet.querySelector('[data-route="first"]')?.textContent).toBe("first");
+});
+
 it.each(["navigation", "disconnect", "offline", "context"] as const)(
   "retires startup retries on %s without reviving the old route",
   async (boundary) => {
