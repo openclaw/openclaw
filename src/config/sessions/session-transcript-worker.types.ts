@@ -63,10 +63,13 @@ import type {
 } from "./session-accessor.sqlite-lifecycle-types.js";
 import type { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import type { listSessionPendingInputReceipts } from "./session-accessor.sqlite-pending-input-receipts.js";
+import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope-helpers.js";
 import type { CustomMessageReport } from "./session-accessor.sqlite-transcript-reports.types.js";
-import type { TranscriptReportWorkerTarget } from "./session-accessor.sqlite-transcript-reports.worker.js";
 import type { SessionTranscriptWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
-import type { SessionTranscriptReadScope } from "./session-accessor.types.js";
+import type {
+  SessionTranscriptReadScope,
+  SessionTranscriptWriteScope,
+} from "./session-accessor.types.js";
 import type { CanonicalSessionReaderContinuation } from "./session-canonical-key.js";
 import type {
   SessionPreparedCompactionInput,
@@ -298,11 +301,13 @@ type TrajectoryEventsWorkerInput = {
   scope: SqliteTrajectoryRuntimeReadScope;
 };
 
-export type SessionTranscriptReportReadInput = Pick<
-  TranscriptReportWorkerTarget,
-  "resolved" | "fence"
-> & {
+export type SessionTranscriptReportReadInput = {
   kind: "transcript-report";
+  resolved: Omit<ResolvedTranscriptScope, "env">;
+  fence: Pick<
+    SessionTranscriptWriteScope,
+    "expectedLifecycleRevision" | "expectedWriterRunId" | "expectedOwner"
+  >;
   database: { agentId: string; path: string };
   env: NodeJS.ProcessEnv;
   customTypes: readonly string[];

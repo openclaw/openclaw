@@ -15,7 +15,7 @@ import type {
   TranscriptEvent,
   LatestTranscriptAssistantText,
 } from "./session-accessor.sqlite-contract.js";
-import { readSessionEntryRow } from "./session-accessor.sqlite-entry-store.js";
+import { readSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
 import type { ResolvedTranscriptReadScope } from "./session-accessor.sqlite-scope.js";
 import {
   hasSessionTranscriptMessageInDatabase,
