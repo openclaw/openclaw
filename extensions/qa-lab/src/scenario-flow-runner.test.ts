@@ -557,9 +557,14 @@ describe("scenario-flow-runner", () => {
   });
 
   it.each(["pending", "denied"] as const)(
-    "rejects a %s native Codex approval before a successful write",
+    "rejects a %s native Codex approval between staging and publishing the file",
     async (nativeApproval) => {
-      const { result } = runGoalFlow({ ...automaticGoalOrder, nativeApproval });
+      const { result } = runGoalFlow({
+        ...automaticGoalOrder,
+        artifactAt: 1001,
+        artifactChangedAt: 1010,
+        nativeApproval,
+      });
       await expect(result).rejects.toThrow("goal requested tool approval");
     },
   );

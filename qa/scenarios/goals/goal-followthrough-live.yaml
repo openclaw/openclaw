@@ -264,8 +264,11 @@ flow:
         - set: artifactStat
           value:
             expr: await fs.stat(artifactPath)
+        - set: publishedAt
+          value:
+            expr: Math.max(artifactStat.mtimeMs, artifactStat.ctimeMs)
         - assert:
-            expr: Math.max(artifactStat.mtimeMs, artifactStat.ctimeMs) <= artifactDeadline
+            expr: publishedAt <= artifactDeadline
             message:
               expr: "`goal artifact postdated its completing reply or goal completion: artifactMtime=${artifactStat.mtimeMs} artifactChangeTime=${artifactStat.ctimeMs} firstDoneAt=${deadlineMarker.firstDoneAt} completionAt=${completionAt ?? 'unrecorded'} receiptAt=${completionReceipt?.timestamp ?? 'unrecorded'} artifactDeadline=${artifactDeadline}`"
         - assert:
@@ -277,7 +280,7 @@ flow:
         - assert:
             expr: >-
               await (async () => {
-                const beforeWrite = (at) => at >= continueInbound.timestamp && at <= artifactStat.mtimeMs;
+                const beforeWrite = (at) => at >= continueInbound.timestamp && at <= publishedAt;
                 if (goalMessages.some((message) => message.role === "toolResult" &&
                     message.details?.status === "approval-pending" && beforeWrite(message.timestamp))) return false;
                 const matches = (source, at) => source?.sessionKey === goalSession.key && beforeWrite(at);
