@@ -20,6 +20,7 @@ import { resolveA2aChannelAccount } from "./accounts.js";
 import { a2aChannelPlugin } from "./channel.js";
 import { createA2aGatewayFixture } from "./gateway.test-support.js";
 import type { dispatchA2aInbound } from "./inbound.js";
+import { getA2aChannelRuntime } from "./runtime.js";
 import type { A2aTaskStore } from "./task-store.js";
 import { createTerminalStoreFixture } from "./task-store.test-support.js";
 import type { A2aChannelConfig } from "./types.js";
@@ -114,6 +115,8 @@ async function startHttpHarness(options?: {
       ...options?.a2aConfig,
     },
   });
+  const runtime = getA2aChannelRuntime();
+  runtime.config.current = () => options?.config ?? {};
   const lifecycle = Promise.resolve(a2aChannelPlugin.gateway!.startAccount!(ctx));
   activeAccounts.push({ controller, lifecycle });
   await vi.waitFor(() =>
@@ -140,6 +143,7 @@ async function startHttpHarness(options?: {
     token?: string | null;
     remoteAddress?: string | null;
     headers?: IncomingHttpHeaders;
+    socket?: { remoteAddress?: string; encrypted?: boolean };
   }) => {
     const request = createMockIncomingRequest(dispatch.body === undefined ? [] : [dispatch.body]);
     request.method = dispatch.method;
@@ -156,8 +160,14 @@ async function startHttpHarness(options?: {
       ...dispatch.headers,
     };
     Object.defineProperty(request.socket, "remoteAddress", {
-      value: dispatch.remoteAddress === null ? undefined : (dispatch.remoteAddress ?? "127.0.0.1"),
+      value:
+        dispatch.remoteAddress === null
+          ? undefined
+          : (dispatch.remoteAddress ?? dispatch.socket?.remoteAddress ?? "127.0.0.1"),
     });
+    if (dispatch.socket?.encrypted) {
+      Object.defineProperty(request.socket, "encrypted", { value: true });
+    }
 
     const response = createMockServerResponse();
     const events = new EventEmitter();
@@ -185,9 +195,13 @@ async function startHttpHarness(options?: {
     },
     taskStore,
     handler,
+    runtime,
     onDispatch,
     request: dispatchRequest,
-    get: (endpoint: string) => dispatchRequest({ method: "GET", endpoint }),
+    get: (
+      endpoint: string,
+      dispatch?: Pick<Parameters<typeof dispatchRequest>[0], "headers" | "socket">,
+    ) => dispatchRequest({ method: "GET", endpoint, ...dispatch }),
     post: (body: unknown, token: string | null = "alpha-secret") =>
       dispatchRequest({
         method: "POST",
@@ -322,6 +336,8 @@ describe("A2A local-only HTTP ingress", () => {
           "X-Forwarded-Host",
           "X-Forwarded-Proto",
           "X-Real-IP",
+          "X-Forwarded-Prefix",
+          "X-Forwarded-Port",
         ]) {
           for (const value of ["127.0.0.1", ""]) {
             for (const endpoint of [
@@ -337,7 +353,10 @@ describe("A2A local-only HTTP ingress", () => {
               });
               await expectReply(
                 response,
-                { error: "A2A ingress is restricted to direct local traffic" },
+                {
+                  error:
+                    "A2A ingress is restricted to direct local traffic; connect directly from the Gateway host without a proxy",
+                },
                 403,
               );
             }
@@ -455,6 +474,68 @@ describe("A2A HTTP agent discovery", () => {
     const card = (await response.json()) as { supportedInterfaces: Array<{ url: string }> };
 
     expect(card.supportedInterfaces[0]?.url).toBe(`${harness.baseUrl}/a2a/v1`);
+  });
+
+  it.each([
+    {
+      name: "trusted proxy accepts forwarded HTTPS via CIDR",
+      socket: { remoteAddress: "172.18.0.5" },
+      forwardedProto: "https",
+      expectedUrl: "https://gateway.example.test/a2a/v1",
+    },
+    {
+      name: "untrusted peer cannot upgrade to HTTPS",
+      socket: { remoteAddress: "203.0.113.10" },
+      forwardedProto: "https",
+      expectedUrl: "http://gateway.example.test/a2a/v1",
+    },
+    {
+      name: "explicit advertised URL takes precedence over forwarded HTTPS",
+      socket: { remoteAddress: "172.18.0.5" },
+      forwardedProto: "https",
+      a2aConfig: { advertisedUrl: "http://agents.example.test/" },
+      expectedUrl: "http://agents.example.test/a2a/v1",
+    },
+    {
+      name: "direct TLS ignores forwarded HTTP downgrade",
+      socket: { remoteAddress: "172.18.0.5", encrypted: true },
+      forwardedProto: "http",
+      expectedUrl: "https://gateway.example.test/a2a/v1",
+    },
+    {
+      name: "list-valued forwarded proto does not upgrade",
+      socket: { remoteAddress: "172.18.0.5" },
+      forwardedProto: "https, http",
+      expectedUrl: "http://gateway.example.test/a2a/v1",
+    },
+  ])("$name", async ({ socket, forwardedProto, a2aConfig, expectedUrl }) => {
+    const harness = await startHttpHarness({
+      config: { gateway: { trustedProxies: ["172.18.0.0/16"] } },
+      a2aConfig,
+    });
+    await expectReply(
+      harness.get("/.well-known/agent-card.json", {
+        headers: { "x-forwarded-proto": forwardedProto },
+        socket,
+      }),
+      { supportedInterfaces: [{ url: expectedUrl }] },
+    );
+  });
+
+  it("applies trusted proxy removal to the next request", async () => {
+    const harness = await startHttpHarness({
+      config: { gateway: { trustedProxies: ["127.0.0.1"] } },
+    });
+    await expectReply(
+      harness.get("/.well-known/agent-card.json", { headers: { "x-forwarded-proto": " HTTPS " } }),
+      { supportedInterfaces: [{ url: "https://gateway.example.test/a2a/v1" }] },
+    );
+
+    harness.runtime.config.current = () => ({});
+    await expectReply(
+      harness.get("/.well-known/agent-card.json", { headers: { "x-forwarded-proto": "https" } }),
+      { supportedInterfaces: [{ url: "http://gateway.example.test/a2a/v1" }] },
+    );
   });
 });
 

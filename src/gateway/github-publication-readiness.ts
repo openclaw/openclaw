@@ -14,7 +14,7 @@ import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 
 /** Receipt text and account/confirmation fields are not readiness facts. */
 function observeReceipt(result: SessionGitHubPublicationResult) {
-  const base = { requestId: result.requestId, ...(result.effect ? { effect: result.effect } : {}) };
+  const base = { requestId: result.requestId };
   switch (result.status) {
     case "requested":
     case "publishing":
@@ -78,7 +78,7 @@ export async function readGitHubPublicationReadiness(
       }
       const receipt = params.requestId
         ? await service.sharedStatus(session, params.requestId)
-        : await service.latestShared(session, undefined, undefined, read.currentSessionRead);
+        : await service.latestShared(session, undefined, read.currentSessionRead);
       assertAuthority();
       return receipt
         ? {
@@ -128,9 +128,7 @@ export async function readGitHubPublicationReadiness(
     observation = unavailable(source.cause);
   }
   const remedies: SessionGitHubReadinessResult["remedies"] = [];
-  if (observation.custody.kind === "unbound_workspace") {
-    remedies.push({ kind: "select_bound_session" });
-  } else if (
+  if (
     observation.custody.kind === "changed" ||
     observation.custody.kind === "archived" ||
     observation.target.kind === "unsupported"

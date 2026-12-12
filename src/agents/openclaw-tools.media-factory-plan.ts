@@ -10,7 +10,9 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { listProfilesForProvider } from "./auth-profiles/profile-list.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { resolveUsableCustomProviderApiKey } from "./model-auth-provider-config.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.js";
+import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
 import { createToolPolicyMatcher, isToolAllowedByPolicyName } from "./tool-policy-match.js";
 import {
   DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
@@ -30,6 +32,16 @@ type OptionalMediaToolFactoryPlan = {
   musicGenerate: boolean;
   pdf: boolean;
 };
+
+type MediaToolSandboxFacts = {
+  sandboxed?: boolean;
+  sandboxRoot?: string;
+  sandboxFsBridge?: SandboxFsBridge;
+};
+
+function lacksSandboxFilesystem(params: MediaToolSandboxFacts): boolean {
+  return params.sandboxed === true && !(params.sandboxRoot && params.sandboxFsBridge);
+}
 
 function hasExplicitToolModelConfig(model: AgentModelConfig | undefined): boolean {
   return Boolean(
@@ -77,15 +89,17 @@ function mergeBuiltInFactoryAllowlist(...lists: Array<string[] | undefined>): st
   return uniqueStrings(["*", ...withoutDefaultPluginMarker]);
 }
 
-export function resolveImageToolFactoryAvailable(params: {
-  config?: OpenClawConfig;
-  agentDir?: string;
-  workspaceDir?: string;
-  modelHasVision?: boolean;
-  authStore?: AuthProfileStore;
-  preparedModelRuntime?: PreparedModelRuntimeSnapshot;
-}): boolean {
-  if (!params.agentDir?.trim()) {
+export function resolveImageToolFactoryAvailable(
+  params: MediaToolSandboxFacts & {
+    config?: OpenClawConfig;
+    agentDir?: string;
+    workspaceDir?: string;
+    modelHasVision?: boolean;
+    authStore?: AuthProfileStore;
+    preparedModelRuntime?: PreparedModelRuntimeSnapshot;
+  },
+): boolean {
+  if (!params.agentDir?.trim() || lacksSandboxFilesystem(params)) {
     return false;
   }
   if (
@@ -174,33 +188,48 @@ function hasConfiguredVisionModelAuthSignal(params: {
     ) {
       continue;
     }
-    if (profileIds.length > 0 || hasEnv) {
+    if (
+      profileIds.length > 0 ||
+      hasEnv ||
+      resolveUsableCustomProviderApiKey({
+        cfg: params.config,
+        provider: providerId,
+        authStore: params.authStore,
+      })
+    ) {
       return true;
     }
   }
   return false;
 }
 
-export function resolveOptionalMediaToolFactoryPlan(params: {
+export function createBuiltInToolFactoryPolicyMatcher(params: {
   config?: OpenClawConfig;
-  workspaceDir?: string;
-  authStore?: AuthProfileStore;
   toolAllowlist?: string[];
   toolDenylist?: string[];
-  preparedModelRuntime?: PreparedModelRuntimeSnapshot;
-}): OptionalMediaToolFactoryPlan {
+}) {
+  const allow = mergeBuiltInFactoryAllowlist(params.config?.tools?.allow, params.toolAllowlist);
+  const deny = mergeFactoryPolicyList(params.config?.tools?.deny, params.toolDenylist);
+  return createToolPolicyMatcher({ allow, deny });
+}
+
+export function resolveOptionalMediaToolFactoryPlan(
+  params: MediaToolSandboxFacts & {
+    config?: OpenClawConfig;
+    workspaceDir?: string;
+    authStore?: AuthProfileStore;
+    toolAllowlist?: string[];
+    toolDenylist?: string[];
+    preparedModelRuntime?: PreparedModelRuntimeSnapshot;
+  },
+): OptionalMediaToolFactoryPlan {
   const defaults = params.config?.agents?.defaults;
-  const toolAllowlist = mergeBuiltInFactoryAllowlist(
-    params.config?.tools?.allow,
-    params.toolAllowlist,
-  );
-  const toolDenylist = mergeFactoryPolicyList(params.config?.tools?.deny, params.toolDenylist);
-  const matches = createToolPolicyMatcher({ allow: toolAllowlist, deny: toolDenylist });
+  const matches = createBuiltInToolFactoryPolicyMatcher(params);
   const allowPdf = matches("pdf");
   const explicitPdf =
     hasExplicitToolModelConfig(defaults?.pdfModel) ||
     hasExplicitToolModelConfig(defaults?.imageModel);
-  if (params.config?.plugins?.enabled === false) {
+  if (params.config?.plugins?.enabled === false || lacksSandboxFilesystem(params)) {
     // Optional media tools are plugin/capability backed. Disabling plugins shuts them off even when
     // stale defaults or env availability would otherwise appear to make a tool available.
     return {

@@ -232,11 +232,15 @@ export function useRepositoryWorkspaceResultFixture() {
     }
     const environments: WorkerDispatchEnvironmentService = {
       ensureRetainedRunning: vi.fn(async () => {}),
+      recoverDisconnectedNode: vi.fn(async () => undefined),
       prepareProjectIntent: async () => {
         throw new Error("unexpected local-project preparation");
       },
       assertPreparedIntentCurrent: vi.fn(),
       getPreparedCandidates: () => [],
+      refreshPreparedEnvironment: async () => {
+        throw new Error("unexpected prepared refresh");
+      },
       schedulePreparedRefill: vi.fn(),
       bindPreparedWorkspace: async () => {
         throw new Error("unexpected prepared binding");

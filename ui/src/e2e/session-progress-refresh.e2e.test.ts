@@ -148,7 +148,9 @@ suite.define(() => {
       });
       await expect.poll(() => f.status.getAttribute("data-state")).toBe("failed");
       expect(await f.button.isEnabled()).toBe(true);
-      expect(await f.status.textContent()).toContain("Could not refresh. Previous update kept.");
+      expect(await f.status.textContent()).toContain(
+        "OpenClaw couldn’t confirm a progress update.",
+      );
       expect(await f.status.isVisible()).toBe(true);
       expect(
         await f.status.evaluate((element) => element.getBoundingClientRect().height),

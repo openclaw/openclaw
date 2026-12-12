@@ -1,5 +1,5 @@
 import type { FeatureClientContract } from "openclaw/plugin-sdk/feature-contract";
-import type { contract } from "./contract.js";
+import type { FullOutputContract } from "./contract.js";
 
 // Keep backend schemas out of the browser while checking every operation's kind.
 export const browserContract = {
@@ -23,6 +23,10 @@ export const browserContract = {
     edit_body: { kind: "action" },
     extract_section: { kind: "action" },
     save_page: { kind: "action" },
+    plan_conversations: { kind: "query" },
+    finish_conversation: { kind: "action" },
+    memory_import_progress: { kind: "action" },
+    scribe_checkpoint: { kind: "action" },
     remember: { kind: "action" },
     relink: { kind: "action" },
     create_claim: { kind: "action" },
@@ -33,7 +37,7 @@ export const browserContract = {
     unmerge: { kind: "action" },
     supersede: { kind: "action" },
     recall: { kind: "action" },
-    connections: { kind: "query" },
+    connections_detail: { kind: "query" },
     resume: { kind: "action" },
     revision: { kind: "query" },
     mutation: { kind: "query" },
@@ -41,10 +45,12 @@ export const browserContract = {
     status: { kind: "query" },
     grep: { kind: "query" },
     lookup: { kind: "query" },
-    records: { kind: "query" },
-    record: { kind: "query" },
+    records_detail: { kind: "query" },
+    notify_record: { kind: "action" },
+    record_detail: { kind: "query" },
     ontology: { kind: "query" },
     diagnostics: { kind: "query" },
+    scribe_preflight: { kind: "query" },
     maintenance_status: { kind: "query" },
     stores_snapshot: { kind: "query" },
     stores_change: { kind: "action" },
@@ -53,4 +59,4 @@ export const browserContract = {
     agent_query: { kind: "query" },
     agent_action: { kind: "action" },
   },
-} satisfies FeatureClientContract<typeof contract>;
+} satisfies FeatureClientContract<FullOutputContract>;

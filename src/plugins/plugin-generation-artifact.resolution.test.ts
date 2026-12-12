@@ -4,16 +4,25 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  captureRetainedNativeWorkerSource,
+  closeDefaultRetainedNativeWorkerSource,
+} from "../infra/worker-native-lifecycle.js";
+import { execNodeEvalSync } from "../test-utils/node-process.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import * as jitiFactory from "./jiti-factory.js";
 import { createPluginCaptureResolver } from "./plugin-capture-resolution.js";
 import { capturePluginGenerationArtifact } from "./plugin-generation-artifact.js";
 import { captureResources } from "./plugin-generation-capture.test-support.js";
 import { withPluginGenerationSourceCustody } from "./plugin-generation-source-lookup.js";
+import { preparePluginGenerationArtifact } from "./plugin-generation-worker.js";
 import { writeArtifacts as writeTree } from "./public-surface.test-support.js";
 
 const temp = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await closeDefaultRetainedNativeWorkerSource();
+});
 
 const silenceWarnings = () => vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
 
@@ -30,8 +39,7 @@ it("initializes the package resolver only when capture needs it", async () => {
   const artifact = resources.keep(capturePluginGenerationArtifact(root, undefined, (run) => run()));
   const entry = artifact.resolve(path.join(root, "index.js"));
   artifact.prepareModule(entry);
-  // Bun needs eager source inspection; Node can wait for the first import.
-  expect(createResolver).toHaveBeenCalledTimes(process.versions.bun ? 1 : 0);
+  expect(createResolver).not.toHaveBeenCalled();
   for (let repeat = 0; repeat < 2; repeat++) {
     const selected = artifact.captureModule(entry, "./peer.js", ["node", "import"]);
     expect(selected && "target" in selected && fs.readFileSync(selected.target, "utf8")).toBe(
@@ -39,6 +47,41 @@ it("initializes the package resolver only when capture needs it", async () => {
     );
   }
   expect(createResolver).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["read-only URL", "", false],
+  [
+    "dynamic URL loop",
+    "export function locate(files) { const urls = []; for (const file of files) urls.push(new URL(file, import.meta.url)); return urls; }",
+    false,
+  ],
+  [
+    "metadata URL input",
+    "export const self = () => new URL(import.meta.url, import.meta.url);",
+    true,
+  ],
+  ["URL assignment", "import.meta.url = 'https://localhost';", true],
+  ["URL destructuring", "({ href: import.meta.url } = new URL('https://localhost'));", true],
+  ["dirname", "export const directory = import.meta.dirname;", true],
+  ["meta object", "export const meta = import.meta;", true],
+] as const)("captures native assets with %s metadata", async (_name, extra, transformed) => {
+  await using resources = captureResources();
+  const root = temp.make("plugin-native-meta-");
+  const entry = path.join(root, "index.mjs");
+  writeTree(root, {
+    "package.json": { name: "fixture", type: "module" },
+    "index.mjs": `${extra}
+      export const read = () => [new URL('./asset.txt', import.meta.url), import.meta.url];`,
+    "asset.txt": "captured",
+    "private.txt": "not selected",
+  });
+  const createResolver = vi.spyOn(jitiFactory, "createJiti");
+  const artifact = resources.keep(capturePluginGenerationArtifact(root, entry, (run) => run()));
+  expect(createResolver.mock.calls.length > 0).toBe(transformed);
+  fs.writeFileSync(path.join(root, "asset.txt"), "changed");
+  expect(fs.readFileSync(artifact.resolve(path.join(root, "asset.txt")), "utf8")).toBe("captured");
+  expect(artifact.hasSource(path.join(root, "private.txt"))).toBe(false);
 });
 
 it.each([false, true])(
@@ -63,16 +106,49 @@ it.each([false, true])(
       resolutionErrors += Error.stackTraceLimit === Infinity ? 1 : 0;
       captureStack(target, constructor);
     });
+    const workerCounts = new Int32Array(new SharedArrayBuffer(8));
+    const nativeSource = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
+    const create = nativeSource.create.bind(nativeSource);
+    if (custody) {
+      vi.spyOn(nativeSource, "create").mockImplementation((filename, options = {}, ...rest) =>
+        create(
+          new URL("./doctor-capture-probe.test-support.ts", import.meta.url),
+          {
+            ...options,
+            workerData: {
+              ...options.workerData,
+              doctorCaptureWorkerUrl: String(filename),
+              doctorResolutionCounts: workerCounts,
+            },
+          },
+          ...rest,
+        ),
+      );
+    }
     const capture = async () => {
       await using resources = captureResources();
-      const artifact = resources.keep(capturePluginGenerationArtifact(root, entry, (run) => run()));
+      const artifact = resources.keep(
+        custody
+          ? (
+              await preparePluginGenerationArtifact({
+                rootDir: root,
+                source: entry,
+                standalone: true,
+              })
+            ).artifact
+          : capturePluginGenerationArtifact(root, entry, (run) => run()),
+      );
       for (let index = 0; index < 25; index++) {
         expect(
           fs.readFileSync(artifact.resolve(path.join(root, `part-${index}/value.ts`)), "utf8"),
         ).toBe(`export const value = ${index};`);
       }
-      expect.soft(createResolver.mock.calls.length).toBeLessThanOrEqual(custody ? 3 : 1);
-      expect(resolutionErrors).toBe(0);
+      const resolverCount = custody
+        ? Atomics.load(workerCounts, 0)
+        : createResolver.mock.calls.length;
+      expect(resolverCount).toBeGreaterThan(0);
+      expect.soft(resolverCount).toBeLessThanOrEqual(custody ? 3 : 1);
+      expect(resolutionErrors + Atomics.load(workerCounts, 1)).toBe(0);
     };
     await (custody ? withPluginGenerationSourceCustody(capture) : capture());
   },
@@ -130,6 +206,33 @@ it("leaves a looping TypeScript sibling unresolved during capture", async () => 
   const artifact = resources.keep(capturePluginGenerationArtifact(root, entry));
   expect(artifact.hasSource(entry)).toBe(true);
   expect(artifact.hasSource(path.join(root, "value.ts"))).toBe(false);
+});
+
+it("keeps hoisted imports and nested versions available to a captured plugin child", async () => {
+  await using resources = captureResources();
+  const root = temp.make("plugin-hoisted-import-");
+  writeTree(root, {
+    "package.json": { dependencies: { "@fixture/consumer": "*", other: "*" } },
+    "node_modules/@fixture/consumer/package.json": {
+      main: "index.mjs",
+      dependencies: { runtime: "*" },
+    },
+    "node_modules/@fixture/consumer/index.mjs": 'export { default } from "shared";',
+    "node_modules/runtime/package.json": { dependencies: { shared: "*" } },
+    "node_modules/shared/package.json": { main: "index.js" },
+    "node_modules/shared/index.js": 'module.exports = "hoisted";',
+    "node_modules/other/package.json": { main: "index.js", dependencies: { runtime: "*" } },
+    "node_modules/other/index.js": 'module.exports = require("shared");',
+    "node_modules/other/node_modules/runtime/package.json": { dependencies: { shared: "*" } },
+    "node_modules/other/node_modules/shared/package.json": { main: "index.js" },
+    "node_modules/other/node_modules/shared/index.js": 'module.exports = "nested";',
+  });
+  const artifact = resources.keep(capturePluginGenerationArtifact(root));
+  const output = execNodeEvalSync(
+    'import a from "@fixture/consumer"; import b from "other"; console.log(a, b);',
+    { cwd: artifact.rootDir },
+  );
+  expect(output.trim()).toBe("hoisted nested");
 });
 
 function fixture(resources: ReturnType<typeof captureResources>) {

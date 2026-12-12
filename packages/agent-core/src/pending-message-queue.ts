@@ -74,6 +74,23 @@ export class PendingMessageQueue {
     return this.messages.some((message) => !isOpenClawSystemUpdateMessage(message));
   }
 
+  hasPending(predicate: (message: AgentMessage) => boolean): boolean {
+    const matches = (message: AgentMessage) =>
+      !this.submitted.has(message) && !this.cancelled.has(message) && predicate(message);
+    return this.messages.some(matches) || this.inFlight.some(matches);
+  }
+
+  hasUndeliveredInput(): boolean {
+    const input = (message: AgentMessage) =>
+      !isOpenClawSystemUpdateMessage(message) && !this.cancelled.has(message);
+    const held = this.inFlight.filter(input);
+    if (held.length > 0) {
+      return held.some((message) => !this.submitted.has(message));
+    }
+    const next = this.messages.find(input);
+    return next !== undefined && !this.submitted.has(next);
+  }
+
   drain(): AgentMessage[] {
     const input = this.messages.filter((message) => !isOpenClawSystemUpdateMessage(message));
     let count = this.mode === "all" ? input.length : 1;

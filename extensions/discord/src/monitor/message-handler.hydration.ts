@@ -101,7 +101,7 @@ async function hydrateDiscordReplyReference(
   }
 }
 
-type DiscordMessageHydrationOutcome =
+export type DiscordMessageHydrationOutcome =
   | { kind: "authoritative"; message: Message }
   | { kind: "unavailable"; message: Message };
 

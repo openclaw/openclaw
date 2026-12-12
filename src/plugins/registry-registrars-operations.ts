@@ -21,13 +21,17 @@ import {
   snapshotPluginCommandRuntimeCapabilities,
 } from "./command-registration.js";
 import { bindPluginGatewayAccessPolicy } from "./gateway-access-policy-registration.js";
-import type { PluginGatewayAccessPolicy } from "./gateway-access-policy.types.js";
+import type {
+  PluginGatewayAccessPolicy,
+  PluginGatewayAccessPolicyV2,
+} from "./gateway-access-policy.types.js";
 import { PluginInstanceUnavailableError } from "./plugin-instance-error.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import type { WidgetPresenter } from "./plugin-registration.types.js";
 import type { LearnContribution } from "./registry-contribution-types.js";
 import type { PluginRegistryState } from "./registry-state.js";
 import type { PluginRecord } from "./registry-types.js";
+import { getGatewayContextResolver } from "./runtime/gateway-request-scope.js";
 import { hasKind } from "./slots.js";
 import type {
   OpenClawGatewayDiscoveryService,
@@ -40,6 +44,7 @@ import type {
   OpenClawPluginSecurityAuditCollector,
   OpenClawPluginService,
   OpenClawPluginServiceV2,
+  OpenClawPluginServiceV3,
 } from "./types.js";
 
 function isOfficialCodexPluginRecord(
@@ -286,14 +291,19 @@ export function createOperationRegistrars(state: PluginRegistryState) {
     );
   };
 
-  const registerGatewayAccessPolicy = (record: PluginRecord, policy: PluginGatewayAccessPolicy) => {
+  const registerGatewayAccessPolicy = (
+    record: PluginRecord,
+    policy: PluginGatewayAccessPolicy | PluginGatewayAccessPolicyV2,
+  ) => {
     if (typeof policy.authorize !== "function") {
       reportRegistrationError(record, "Gateway access policy requires an authorize handler");
       return;
     }
     registry.gatewayAccessPolicies.push(
       createIdentityRegistration(record, {
-        policy: bindPluginGatewayAccessPolicy(policy, getPluginInstance(record)),
+        policy: bindPluginGatewayAccessPolicy(policy, getPluginInstance(record), () =>
+          getGatewayContextResolver(state.registryParams.runtime)?.(),
+        ),
       }),
     );
   };
@@ -371,7 +381,7 @@ export function createOperationRegistrars(state: PluginRegistryState) {
 
   const registerService = (
     record: PluginRecord,
-    service: OpenClawPluginService | OpenClawPluginServiceV2,
+    service: OpenClawPluginService | OpenClawPluginServiceV2 | OpenClawPluginServiceV3,
   ) => {
     const id = resolveServiceRegistrationId(record, service, "service");
     if (!id) {
@@ -492,7 +502,27 @@ export function createOperationRegistrars(state: PluginRegistryState) {
       );
       return;
     }
-    registry.learnContributions.push({ pluginId: record.id, contribution });
+    // The dispatcher calls these callbacks after registration and runs plugin code (skill
+    // writes, state reads), so each one enters the registering instance's call scope. Bind each
+    // callable: values read back out of a wrapped array (e.g. by `find`) are the raw originals.
+    const instance = getPluginInstance(record);
+    const bind = <T>(callback: T): T => (instance ? instance.wrap(callback) : callback);
+    registry.learnContributions.push({
+      pluginId: record.id,
+      contribution: {
+        ...contribution,
+        buildGuidance: bind(contribution.buildGuidance),
+        ...(contribution.subcommands
+          ? {
+              subcommands: contribution.subcommands.map((subcommand) => ({
+                ...subcommand,
+                handle: bind(subcommand.handle),
+                ...(subcommand.matchArgs ? { matchArgs: bind(subcommand.matchArgs) } : {}),
+              })),
+            }
+          : {}),
+      },
+    });
   };
 
   return {

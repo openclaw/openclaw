@@ -1,4 +1,5 @@
 import type { AssistantMessage, StreamFn } from "@openclaw/llm-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   OpenAIResponsesWebSocketSafeRetryError,
   OpenAIResponsesWebSocketPreDispatchError,
@@ -8,8 +9,10 @@ import {
 import { safeDebugValue } from "./openai-responses-debug.js";
 import {
   createResponsesStreamWithRecovery,
+  hasRecoveryOutput,
   isInvalidEncryptedContentError,
-  readResponsesRecoveryEvent,
+  isResponsesItemConflict,
+  readResponsesRecoveryFailure,
   resolveNextResponsesEncryptedContentAttempt,
 } from "./openai-responses-replay-internal.js";
 import {
@@ -24,6 +27,7 @@ type RecoveryParams = Parameters<typeof createResponsesStreamWithRecovery>[0];
 export function createRecoverableResponsesWebSocketStream<
   TRequest extends OpenAIResponsesRequestParams,
 >(params: {
+  model: RecoveryParams["model"];
   trackedWebSocketStream: AsyncIterable<unknown>;
   websocket: {
     request: Record<string, unknown>;
@@ -33,11 +37,11 @@ export function createRecoverableResponsesWebSocketStream<
   websocketSignal: AbortSignal;
   options: Parameters<StreamFn>[2];
   output: AssistantMessage;
-  buildRequest: (mode: "full-history") => Promise<TRequest>;
+  buildRequest: () => Promise<TRequest>;
+  buildItemConflictRequest: () => Promise<TRequest>;
   createSseStream: (
     request?: TRequest,
     kind?: RecoveryParams["initialAttemptKind"],
-    rejected?: RecoveryParams["initialRejectedCompaction"],
   ) => Promise<AsyncIterable<unknown>>;
   closeWebSocketForFallback: (reason: string) => void;
   logWebSocketFallback: (reason: string) => void;
@@ -62,8 +66,18 @@ export function createRecoverableResponsesWebSocketStream<
       let outputObserved = false;
       try {
         for await (const event of trackedWebSocketStream) {
-          const { failure, hasResponseOutput, isPrelude } = readResponsesRecoveryEvent(event);
-          outputObserved ||= hasResponseOutput;
+          const record = isRecord(event) ? event : undefined;
+          outputObserved ||= hasRecoveryOutput(record);
+          const failure = readResponsesRecoveryFailure(record);
+          if (isResponsesItemConflict(failure) && !outputObserved && output.content.length === 0) {
+            throw new OpenAIResponsesWebSocketSafeRetryError(
+              "item_conflict",
+              undefined,
+              null,
+              "Stored Responses item conflicts",
+              failure,
+            );
+          }
           if (isResponsesServiceTierRejection(failure) && !websocket.hasActiveResponse) {
             throw new OpenAIResponsesWebSocketSafeRetryError(
               "invalid_request_error",
@@ -73,7 +87,6 @@ export function createRecoverableResponsesWebSocketStream<
               failure,
             );
           }
-          outputObserved ||= !isPrelude;
           if (acceptance === "pending") {
             acceptance = "observing";
             await notifyProviderStreamOpened({
@@ -88,7 +101,11 @@ export function createRecoverableResponsesWebSocketStream<
       } catch (error) {
         if (error instanceof OpenAIResponsesWebSocketSafeRetryError) {
           if (isResponsesServiceTierRejection(error)) {
-            const nextTier = nextResponsesServiceTier(websocket.request.service_tier, error);
+            const nextTier = nextResponsesServiceTier(
+              websocket.request.service_tier,
+              error,
+              params.model,
+            );
             if (
               !nextTier ||
               outputObserved ||
@@ -105,15 +122,22 @@ export function createRecoverableResponsesWebSocketStream<
               responsesServiceTierObserver.reject(options, rejectedTier);
             }
             yield* await createSseStream({
-              ...(await buildRequest("full-history")),
+              ...(await buildRequest()),
               service_tier: nextTier,
             });
             return;
           }
           // Explicit server rejection proves no output was accepted. Resume at the next
           // semantic attempt instead of treating this like an ambiguous disconnect.
-          const encryptedContentRejected = isInvalidEncryptedContentError(error);
-          const recovery = encryptedContentRejected
+          const replayRejected =
+            isInvalidEncryptedContentError(error) || isResponsesItemConflict(error);
+          if (
+            isResponsesItemConflict(error) &&
+            (outputObserved || output.content.length || websocketSignal.aborted)
+          ) {
+            throw error;
+          }
+          const recovery = replayRejected
             ? await resolveNextResponsesEncryptedContentAttempt(
                 {
                   kind: "initial",
@@ -121,19 +145,18 @@ export function createRecoverableResponsesWebSocketStream<
                   request: { ...websocket.request, stream: true } as TRequest,
                 },
                 error,
-                { buildFullHistoryRequest: () => buildRequest("full-history") },
+                { buildItemConflictRequest: params.buildItemConflictRequest },
               )
             : undefined;
-          if (encryptedContentRejected && !recovery) {
+          if (replayRejected && !recovery) {
             throw error;
           }
           closeWebSocketForFallback(
             `safe_server_error code=${error.code} status=${safeDebugValue(error.status)} param=${safeDebugValue(error.param)}`,
           );
           yield* await createSseStream(
-            recovery?.request ?? (await buildRequest("full-history")),
+            recovery?.request ?? (await buildRequest()),
             recovery?.kind ?? "continuation-rejected",
-            recovery?.rejectedCompaction,
           );
           return;
         }

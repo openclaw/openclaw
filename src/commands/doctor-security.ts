@@ -1,7 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentEntriesWithSource } from "../agents/agent-scope-config.js";
-import { listReadOnlyChannelPluginsForConfig } from "../channels/plugins/read-only.js";
+import { listReadOnlyChannelPluginsForConfigAsync } from "../channels/plugins/read-only.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig, GatewayBindMode } from "../config/config.js";
 import { hasConfiguredSecretInput, resolveSecretInputRef } from "../config/types.secrets.js";
@@ -289,25 +289,42 @@ export async function collectSecurityWarnings(
     (resolvedAuth.mode === "password" && hasPassword);
   const bindDescriptor = `"${gatewayBind}" (${resolvedBindHost})`;
   const saferRemoteAccessLines = [
-    "Safer remote access: keep bind loopback and use Tailscale Serve/Funnel or an SSH tunnel.",
+    "Safer remote access: keep bind loopback and use Tailscale Serve or an SSH tunnel.",
     "Example tunnel: ssh -N -L 18789:127.0.0.1:18789 user@gateway-host",
     "Docs: https://docs.openclaw.ai/gateway/remote",
   ];
 
+  const funnelAuthFix =
+    'Tailscale Funnel requires gateway.auth.mode="password"; set gateway.auth.password or OPENCLAW_GATEWAY_PASSWORD.';
+  if (tailscaleMode === "funnel") {
+    findings.push({
+      checkId: "gateway.tailscale_funnel",
+      severity: "critical",
+      title: "CRITICAL",
+      detail: "Tailscale Funnel exposes the Gateway publicly, even with a loopback bind.",
+      remediation: [
+        'Prefer gateway.tailscale.mode="serve" (tailnet-only) or set gateway.tailscale.mode="off".',
+        ...(resolvedAuth.mode !== "password" || !hasPassword ? [funnelAuthFix] : []),
+      ].join("\n"),
+    });
+  }
+
   if (isExposed) {
     if (!hasSharedSecret && resolvedAuth.mode !== "trusted-proxy") {
       const authFixLines =
-        resolvedAuth.mode === "password"
-          ? [
-              `Fix: ${formatCliCommand("openclaw configure")} to set a password`,
-              `Or switch to token: ${formatCliCommand("openclaw config set gateway.auth.mode token")}`,
-            ]
-          : [
-              `Fix: ${formatCliCommand("openclaw doctor --fix")} to generate a token`,
-              `Or set token directly: ${formatCliCommand(
-                "openclaw config set gateway.auth.mode token",
-              )}`,
-            ];
+        tailscaleMode === "funnel"
+          ? [funnelAuthFix]
+          : resolvedAuth.mode === "password"
+            ? [
+                `Fix: ${formatCliCommand("openclaw configure")} to set a password`,
+                `Or switch to token: ${formatCliCommand("openclaw config set gateway.auth.mode token")}`,
+              ]
+            : [
+                `Fix: ${formatCliCommand("openclaw doctor --fix")} to generate a token`,
+                `Or set token directly: ${formatCliCommand(
+                  "openclaw config set gateway.auth.mode token",
+                )}`,
+              ];
       findings.push({
         checkId: "gateway.bind_no_auth",
         severity: "critical",
@@ -350,7 +367,7 @@ export async function collectSecurityWarnings(
   const channelFindings = await collectChannelSecurityFindingsCore({
     cfg,
     mode: "doctor",
-    plugins: listReadOnlyChannelPluginsForConfig(cfg, {
+    plugins: await listReadOnlyChannelPluginsForConfigAsync(cfg, {
       includePersistedAuthState: true,
       includeSetupFallbackPlugins: true,
     }),

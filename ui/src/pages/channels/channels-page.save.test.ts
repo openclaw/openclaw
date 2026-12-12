@@ -270,7 +270,7 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
 
   it.each([
     ["landed", "Saved", null],
-    ["not landed", "Unsaved changes", "Connection lost during Save. Your changes weren't saved."],
+    ["not landed", "Unsaved changes", "Couldn’t save your changes. Save again."],
   ] as const)(
     "reports a Save cut short by a dropped connection once a re-read shows it %s",
     async (outcome, status, alert) => {
@@ -284,7 +284,9 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
 
       gateway.emit({ phase: "reconnecting" });
       held.reject(new Error("gateway closed"));
-      await waitForSolid(() => expect(alertText(page)).toBe("Connection lost during Save."));
+      await waitForSolid(() =>
+        expect(alertText(page)).toBe("Disconnected while saving. Reconnect to check your changes."),
+      );
 
       if (outcome === "landed") {
         await setFile(telegram({ ...before.channels.telegram, dmPolicy: "pairing" }), "h1");
@@ -297,4 +299,38 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
       expect(patches()).toHaveLength(1);
     },
   );
+});
+
+describe("ChannelsPage channel links", () => {
+  it("opens the detail a ?channel= link names, on arrival and while the page is open", async () => {
+    const source = createContext(createGateway(["operator.admin", "operator.read"]));
+    source.channels.state.channelsSnapshot = channelSnapshot({
+      channelOrder: ["telegram", "discord"],
+      channelLabels: { telegram: "Telegram", discord: "Discord" },
+    });
+    const { router } = source;
+    await router.navigateLocation(
+      { pathname: "/channels", search: "?channel=telegram", hash: "" },
+      source.context,
+    );
+    const page = mountPage(source.context);
+    await settle();
+    expect(text(page, ".channels-detail .oc-dialog__title, .channels-detail h2")).toContain(
+      "Telegram",
+    );
+    findButton(page, ".channels-detail .oc-dialog__close").click();
+    await settle();
+    expect(page.querySelector(".channels-detail")).toBeNull();
+    await router.navigateLocation(
+      { pathname: "/channels", search: "?channel=telegram", hash: "#channels.telegram.token" },
+      source.context,
+    );
+    await settle();
+    expect(text(page, ".channels-detail .oc-dialog__title, .channels-detail h2")).toContain(
+      "Telegram",
+    );
+    await router.navigateLocation({ pathname: "/channels", search: "", hash: "" }, source.context);
+    await settle();
+    expect(page.querySelector(".channels-detail")).toBeNull();
+  });
 });

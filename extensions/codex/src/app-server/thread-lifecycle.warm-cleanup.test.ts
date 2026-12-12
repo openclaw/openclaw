@@ -4,6 +4,7 @@ import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-ru
 import { describe, expect, it, vi } from "vitest";
 import { protectCodexAppServerLiveThread } from "./client-runtime.js";
 import {
+  createAgentLifecycleHarness,
   createParams as createRunAttemptParams,
   setupRunAttemptTestHooks,
   tempDir,
@@ -13,7 +14,6 @@ import { readCodexAppServerBinding } from "./session-binding.test-helpers.js";
 import {
   createAppServerOptions,
   createLifecycleRequest,
-  createLeasedCodexLifecycleHarness,
   startOrResumeAttemptThreadWithoutSkills as startOrResumeAttemptThread,
   type CodexAttemptThreadInput as LifecycleInput,
 } from "./thread-lifecycle.test-fixtures.js";
@@ -40,8 +40,7 @@ const fixtureParams = (name: string) => ({
   config: undefined,
 });
 const createFixture = (respond: Parameters<typeof createLifecycleRequest>[0]) =>
-  createLeasedCodexLifecycleHarness({
-    agentDir: path.join(tempDir, "agent"),
+  createAgentLifecycleHarness({
     respond: createLifecycleRequest(respond),
   });
 function expectNoLifecycleRequests(fixture: Awaited<ReturnType<typeof createFixture>>) {
@@ -92,6 +91,7 @@ describe("Codex warm subscription cleanup", () => {
           expectNoLifecycleRequests(fixture);
         } else if (scenario === "deadline") {
           expect(await outcome).toMatchObject({
+            code: "NATIVE_THREAD_BUSY",
             message: expect.stringContaining("still has background work"),
           });
           expectNoLifecycleRequests(fixture);
@@ -141,6 +141,7 @@ describe("Codex warm subscription cleanup", () => {
       expect(failure).toBeInstanceOf(AgentHarnessPreflightError);
       expect(failure).toMatchObject({
         scope: undefined,
+        code: "NATIVE_THREAD_BUSY",
         message: `Codex thread ${threadId} is claimed by active work; stop it first.`,
       });
       await expect(readCodexAppServerBinding(sessionFile)).resolves.toEqual(bindingBefore);

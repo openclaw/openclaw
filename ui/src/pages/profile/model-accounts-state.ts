@@ -40,11 +40,16 @@ type AccountTarget = {
 };
 type AccountAction = "request" | "answer" | "cancel";
 
+function onlyOption<T>(options: readonly T[] | undefined) {
+  return options?.length === 1 ? options[0] : undefined;
+}
+
 /** Model-account actions belong to the connection, not the profile editor's refresh cycle. */
 export class ModelAccountsState {
   links: UserProfileAuthLink[] = [];
   accounts: UserModelAccount[] = [];
   nextCursor: string | undefined;
+  inventoryLoaded = false;
   inventoryLoading = false;
   inventoryError: string | null = null;
   inventoryReceipt = { result: Promise.resolve<string | null>(null) };
@@ -142,6 +147,7 @@ export class ModelAccountsState {
         client && identityId && profileId ? { client, identityId, profileId, canAdmin } : null;
       this.links = [];
       this.accounts = [];
+      this.inventoryLoaded = false;
       this.nextCursor = undefined;
       this.linkDraft = "";
       this.signIn = null;
@@ -188,6 +194,7 @@ export class ModelAccountsState {
       );
       if (isCurrent()) {
         this.accounts = cursor ? [...this.accounts, ...result.accounts] : result.accounts;
+        this.inventoryLoaded = true;
         this.nextCursor = result.nextCursor;
         this.applyLinks(result.links);
       }
@@ -238,7 +245,9 @@ export class ModelAccountsState {
       }
     } catch (error) {
       if (this.isCurrent(target, generation)) {
-        this.error = formatUiError(error, t("profilePage.modelAccounts.actionFailed"));
+        this.error = [t("profilePage.modelAccounts.actionFailed"), formatUiError(error)]
+          .filter(Boolean)
+          .join(" ");
       }
     } finally {
       if (this.isCurrent(target, generation)) {
@@ -284,8 +293,13 @@ export class ModelAccountsState {
         target.client.request<UsersAuthConnectCatalogResult>("users.authConnect.catalog", {
           profileId: target.profileId,
         }),
-      (result) => {
-        this.signIn = { providers: result.providers, provider: "", method: "" };
+      ({ providers }) => {
+        const provider = onlyOption(providers);
+        this.signIn = {
+          providers,
+          provider: provider?.methods.length ? provider.id : "",
+          method: onlyOption(provider?.methods)?.id ?? "",
+        };
       },
     );
     const generation = this.generation;
@@ -302,7 +316,7 @@ export class ModelAccountsState {
       this.signIn = {
         ...choice,
         provider,
-        method: entry.methods.length === 1 ? (entry.methods[0]?.id ?? "") : "",
+        method: onlyOption(entry.methods)?.id ?? "",
       };
       this.publish();
     }
@@ -337,7 +351,9 @@ export class ModelAccountsState {
   applyConnectStatus(result: UsersAuthConnectStatusResult) {
     if (result.status === "pending") {
       if (result.error) {
-        this.error = formatUiError(result.error);
+        this.error = [t("profilePage.modelAccounts.signInFailed"), formatUiError(result.error)]
+          .filter(Boolean)
+          .join(" ");
       }
       if (this.connectFlow) {
         if (this.connectFlow.step?.id !== result.step?.id) {
@@ -474,7 +490,9 @@ export class ModelAccountsState {
     } catch (error) {
       if (this.isCurrent(target, generation)) {
         this.statusUnavailable = true;
-        this.error = formatUiError(error, t("profilePage.modelAccounts.statusFailed"));
+        this.error = [t("profilePage.modelAccounts.statusFailed"), formatUiError(error)]
+          .filter(Boolean)
+          .join(" ");
         this.publish();
       }
     }

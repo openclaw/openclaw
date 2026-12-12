@@ -6,8 +6,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import { createTestPluginServiceScheduler } from "../../plugin-sdk/plugin-test-api.js";
 import { importFreshModule } from "../../plugin-sdk/test-helpers/import-fresh.js";
+import { runPluginHostLifecycleCleanup } from "../../plugins/host-hook-cleanup.js";
 import { createPluginRecord } from "../../plugins/loader-records.js";
 import { resolvePluginModuleExport } from "../../plugins/module-export.js";
 import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-helpers.js";
@@ -239,19 +239,11 @@ it.each([
       gate.release.resolve();
       await Promise.allSettled(f.operations);
       await current?.stop();
-      const scheduler = createTestPluginServiceScheduler();
-      scheduler.beginClose();
-      for (const entry of builder.registry.services) {
-        if (entry.service.stop) {
-          await entry.service.stop({
-            config: f.config,
-            stateDir: f.root,
-            logger: console,
-            scheduler,
-          });
-        }
-      }
-      await scheduler.stop();
+      const retired = await runPluginHostLifecycleCleanup({
+        registry: builder.registry,
+        reason: "restart",
+      });
+      expect(retired.failures).toEqual([]);
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));

@@ -50,6 +50,23 @@ export type GatewayProtocolCloseContext = {
   connectRequestSent: boolean;
   connectFailure?: { error: Error; reconnectDelayMs?: number };
 };
+
+export function describeGatewayClientClose(
+  context: GatewayProtocolCloseContext,
+  transportValidated: boolean,
+  error = context.connectFailure?.error,
+): GatewayClientCloseInfo {
+  return {
+    phase: context.helloReceived ? "post-hello" : "pre-hello",
+    socketOpened: context.socketOpened,
+    transportValidated,
+    connectRequestSent: context.connectRequestSent,
+    transientPreHelloCleanClose:
+      !context.helloReceived && context.code === 1000 && context.reason === "",
+    ...(error ? { connectError: error } : {}),
+  };
+}
+
 type GatewayProtocolConnectDecision = {
   closeCode: number;
   closeReason: string;
@@ -114,7 +131,7 @@ export type GatewayProtocolClientOptions<TPlan> = {
   onParseError?: (error: unknown) => void;
   onEvent?: (event: EventFrame) => void;
   onGap?: (info: { expected: number; received: number }) => void;
-  onActivity?: () => void;
+  onActivity?: (responseId?: string) => void;
   onTiming?: (timing: GatewayProtocolTiming<TPlan>) => void;
   onRequestTiming?: (timing: GatewayProtocolRequestTiming) => void;
   onCallbackError?: (label: string, error: unknown) => void;
@@ -126,6 +143,8 @@ export type GatewayProtocolClientOptions<TPlan> = {
         timeoutMessage?: (elapsedMs: number) => string;
       };
   reconnect: { initialMs: number; multiplier: number; maxMs: number };
+  /** Fixed budget for connect preparation and hello, independent of the challenge wait. */
+  connectTimeoutMs?: number;
   requestTimeoutMs?: number;
   nowMs?: () => number;
   shouldRetrySocketFactoryError?: (error: Error) => boolean;

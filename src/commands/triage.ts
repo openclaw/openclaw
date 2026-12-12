@@ -8,12 +8,12 @@ import { createAgentCleanupScope } from "../agents/run-cleanup-timeout.js";
 import { callGatewayFromCliWithTransport } from "../cli/gateway-rpc.js";
 import { formatInstallationTargetCommand } from "../cli/installation-target-format.js";
 import { exitCliAfterOutput } from "../cli/one-shot-exit.js";
+import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
 import { resolveSubprocessExitCode } from "../cli/subprocess-exit-code.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import type { HealthFinding, HealthFindingSeverity } from "../flows/health-checks.js";
-import { createEmbeddedStateSignalBridge } from "../infra/embedded-state-lock.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import {
   installationTargetEnv,
@@ -21,8 +21,8 @@ import {
   type InstallationTarget,
 } from "../infra/installation-target-context.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { createProcessSignalBridge } from "../infra/process-signal-bridge.js";
 import { acceptTriageContinuation } from "../infra/triage-continuation.js";
-import { writeTriageUpdateFailure } from "../infra/update-failure-report-artifact.js";
 import type { UpdateRepairValidation } from "../infra/update-repair-protocol.js";
 import {
   redactSupportString,
@@ -37,9 +37,10 @@ import {
   type TriageFailureContext,
 } from "./triage-prompt.js";
 import {
-  readTriageUpdateFailure,
+  readTriageUpdateArtifact,
   readPendingTriageUpdateFailure,
   sanitizeTriageUpdateFailure,
+  writeTriageUpdateFailure,
   type TriageUpdateFailure,
 } from "./triage-update.js";
 
@@ -128,13 +129,37 @@ async function collectTriageBundle(
   }
 }
 
+type AutomaticTriage = { failure: TriageFailureContext; signal: AbortSignal } & (
+  | { diagnosticOnly: true }
+  | { diagnosticOnly?: false; assertCurrent: () => void }
+);
+
 export async function triageCommand(
   runtime: RuntimeEnv,
   options: TriageOptions = {},
-  automatic?: { failure: TriageFailureContext; signal: AbortSignal } & (
-    | { diagnosticOnly: true }
-    | { diagnosticOnly?: false; assertCurrent: () => void }
-  ),
+  automatic?: AutomaticTriage,
+): Promise<void> {
+  if (automatic) {
+    return runTriage(runtime, options, automatic);
+  }
+  // An accepted SIGINT, SIGTERM or hangup stops standalone triage at its next step,
+  // before it can start a repair agent; the signal drain waits for this unwind.
+  const stopped = new AbortController();
+  const finished = Promise.withResolvers<void>();
+  const releaseGate = registerSignalExitGate(finished.promise, () => stopped.abort());
+  try {
+    return await runTriage(runtime, options, undefined, stopped.signal);
+  } finally {
+    releaseGate();
+    finished.resolve();
+  }
+}
+
+async function runTriage(
+  runtime: RuntimeEnv,
+  options: TriageOptions,
+  automatic?: AutomaticTriage,
+  stopped?: AbortSignal,
 ): Promise<void> {
   if (
     !automatic &&
@@ -146,7 +171,7 @@ export async function triageCommand(
   ) {
     const continuation = await acceptTriageContinuation();
     if (continuation) {
-      const bridge = createEmbeddedStateSignalBridge();
+      const bridge = createProcessSignalBridge();
       try {
         const automaticRuntime: RuntimeEnv = {
           ...runtime,
@@ -172,6 +197,9 @@ export async function triageCommand(
     }
   }
   const isCurrent = () => {
+    if (stopped?.aborted) {
+      return false;
+    }
     automatic?.signal.throwIfAborted();
     if (automatic && !automatic.diagnosticOnly) {
       automatic.assertCurrent();
@@ -216,17 +244,20 @@ export async function triageCommand(
     !options.recovery && !options.updateResult
       ? await readPendingTriageUpdateFailure(targetEnv, redaction)
       : undefined;
+  const artifact =
+    !options.recovery && options.updateResult
+      ? await readTriageUpdateArtifact(options.updateResult, redaction)
+      : undefined;
   const updateFailure = options.recovery
     ? sanitizeTriageUpdateFailure(options.recovery.updateFailure, redaction)
-    : options.updateResult
-      ? await readTriageUpdateFailure(options.updateResult, redaction)
-      : (pendingUpdate ??
-        (automatic
-          ? sanitizeTriageUpdateFailure(
-              { error: `${automatic.failure.phase}: ${automatic.failure.error}` },
-              redaction,
-            )
-          : undefined));
+    : (artifact?.failure ??
+      pendingUpdate ??
+      (automatic
+        ? sanitizeTriageUpdateFailure(
+            { error: `${automatic.failure.phase}: ${automatic.failure.error}` },
+            redaction,
+          )
+        : undefined));
   // Captured interactive recovery must reach the repair agent before fresh checks
   // or exports can block on the broken installation. Unattended runs still collect.
   const bundle: TriageBundle = deferDiagnostics
@@ -276,9 +307,11 @@ export async function triageCommand(
   try {
     // Private handoff inputs can be deleted by their caller. Saved commands use a
     // sanitized support export that remains readable after the updater completes.
-    updateResultPath = updateFailure
-      ? await writeTriageUpdateFailure(updateFailure, { env: targetEnv })
-      : undefined;
+    updateResultPath = artifact
+      ? await artifact.save()
+      : updateFailure
+        ? await writeTriageUpdateFailure(updateFailure, { env: targetEnv })
+        : undefined;
     if (!isCurrent()) {
       return;
     }

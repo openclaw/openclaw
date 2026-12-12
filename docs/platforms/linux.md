@@ -27,13 +27,16 @@ Windows Gateway. On Linux, it:
   OpenClaw Bun fork, without requiring a global CLI install; release builds
   install their matching stable version, while development builds use
   Development for automatic setup
+- exposes a qualified app-managed local CLI in new terminals before baseline or
+  Gateway service setup, preserving existing terminal selections and profiles;
+  a terminal PATH error leaves the CLI installed and reports the incomplete step
 - attaches to a healthy Gateway before attempting service changes
 - delegates install, start, stop, and restart operations to the CLI-managed systemd user service
 - discovers nearby Bonjour Gateways and opens each Control UI in a route-scoped window, so several
   Gateway dashboards can stay connected and be used simultaneously
 - opens the Gateway-served Control UI with its resolved authentication URL
 - opens custodian onboarding after automatic local setup to prepare AI access
-  and explain the selection; manual setup retains the explicit Model Setup picker
+  and explain the selection; manual setup retains the explicit Models picker
 - continues into guided onboarding after connecting a new model; onboarding can
   import detected Claude Code, Codex, or Hermes memories into the agent workspace
   (the same import stays available later under Settings → Import Memory)
@@ -120,7 +123,9 @@ this requirement.
 `.deb` installs stay owned by the system package manager; installing the download
 does not add an APT repository. AppImages use the signed in-app updater.
 After replacing an existing app with a different runtime build, choose
-**Use bundled runtime…** in the tray to activate it for the local Gateway.
+**Use bundled runtime…** in the tray or in **Gateways → Manage Gateways…** to
+activate it for the local Gateway. GNOME shows the tray only with an
+AppIndicator extension.
 Updating the app alone does not replace an existing Gateway service. A successful
 activation retains the previous runtime for recovery and keeps any runtime
 still used by a running process.
@@ -129,9 +134,20 @@ Global shortcuts are available on X11. On Wayland, use the tray's **Quick Chat**
 entry when your desktop provides a tray host; global shortcuts are unavailable.
 Tray access is a shortcut fallback, not a native Wayland compatibility guarantee.
 
-The shell does not grant microphone capture to its embedded WebKitGTK WebView,
-so `getUserMedia` is expected to fail there. Open the Gateway's Control UI in a
-regular browser for [Talk mode](/nodes/talk).
+The Linux companion asks before allowing microphone capture in a Gateway
+dashboard. Choose **Allow** in the native **Microphone access** dialog to use
+voice input, or **Deny** to keep capture blocked.
+The dialog identifies the requesting Gateway origin. Pending requests are
+cancelled when the dashboard navigates or closes. Camera and screen capture
+are not granted by this microphone prompt; embedded reading tabs and widgets
+do not receive it. Browser secure-context requirements still apply: use HTTPS
+or a loopback Gateway address.
+
+[Talk mode](/nodes/talk) over the WebRTC transport requires WebRTC support in the
+system WebKitGTK runtime. Gateway relay and provider WebSocket use Web Audio
+for microphone input and require a compatible provider. To use the WebRTC
+transport on a runtime without `RTCPeerConnection`, open the Gateway dashboard
+in a WebRTC-capable browser.
 
 The desktop connects as a Gateway operator and uses the local CLI to share this
 computer's desktop with its Primary Gateway. Its app-owned node exposes desktop
@@ -191,7 +207,7 @@ be absent. A service that appears during setup blocks that installation. The app
 runtime marker is informational and never authorizes automatic service changes.
 
 For any existing Gateway that uses another runtime, choose **Use bundled
-runtime…** in the tray menu. This includes Node, an older bundled Bun after an
+runtime…** in the tray menu or in **Manage Gateways**. This includes Node, an older bundled Bun after an
 app update, and an operator-selected runtime. The confirmation shows the current
 runtime. The CLI install checks that the service definition and runtime pin still
 match what you confirmed before switching to the app's bundled runtime. If either
@@ -248,7 +264,7 @@ With no saved OpenClaw configuration or Gateway profiles, the app starts local
 setup automatically and opens custodian onboarding in the Control UI. The
 custodian prepares available AI access and explains the selection and alternatives.
 **Use a different Gateway** opens Manage Gateways, **Review permissions** opens
-this computer's permissions, and **Open AI setup** opens Model Setup.
+this computer's permissions, and **Open AI setup** opens Models.
 The card labels the local Gateway **This computer** and saved remote Gateways
 by name; its native actions retain the selected Gateway's base path.
 
@@ -283,7 +299,7 @@ shared-store references must be resolved on their owning Gateway host.
 SSH uses your existing OpenSSH authentication and host-key verification. See
 [Remote access](/gateway/remote) for secure Gateway configuration.
 
-After a manual connection succeeds, Model Setup discovers AI access available to the
+After a manual connection succeeds, Models discovers AI access available to the
 selected Gateway and shows it as a choice. Discovery does not import or copy an
 account. On a fresh visit, the companion does not select, test, install, or save
 a provider until you choose its action. Provider sign-in or API-key entry is
@@ -297,7 +313,7 @@ An uncertain error keeps replacement setup blocked because settings may already
 have been saved. Confirmed cancellation and requests rejected before setup
 started can be retried immediately.
 
-Model Setup can resume an activation across a Gateway restart or app reopen
+Models can resume an activation across a Gateway restart or app reopen
 while its temporary recovery record is valid. Recovery stays bound to the same
 Gateway, agent, and authentication. When the known activation target still
 matches the selected model, OpenClaw verifies that exact model before continuing
@@ -455,6 +471,10 @@ shortcut behavior.
 
 Open Quick Chat with `Ctrl+Shift+Space` or the **Quick Chat** tray item. The agent
 chip shows the configured avatar, emoji, or monogram; select it to switch agents.
+If the Gateway requires an explicit choice, pressing Return opens the picker and
+keeps your draft. Choose an agent, then press Return to send. If the selected
+agent changes before Quick Chat sends, it keeps your draft instead of sending
+to a different agent. Check the updated chip, then press Return to send.
 Messages use the selected agent's main session and honor global session scope.
 The native Rust client owns a persistent Ed25519 device identity. It uses the
 CLI handoff's shared token or password only to bootstrap pairing, then stores and
@@ -493,12 +513,50 @@ adds a newline, and `Ctrl+Enter` sends and opens the dashboard. **Open dashboard
 is also available beside the composer controls. Press `Esc` to dismiss the bar
 and its reply.
 
+If the connection drops before Quick Chat confirms your send, it keeps your
+draft. If the queued message was canceled in another window, press Send after
+reconnecting to send it again without editing it. Reconnecting alone does not resend it.
+If the message had already started and was then stopped, pressing Send recovers
+the stopped reply and clears the draft without starting another turn.
+
+To stop a streaming reply, type `/stop` and press Return. Quick Chat clears the
+composer once the Gateway acknowledges the command, including when there was
+nothing to stop. It does not start a new reply. If the acknowledgment is lost
+while stopping a reply started in Quick Chat, retrying the unchanged `/stop`
+targets only that reply, not a newer turn. This also applies if the reply already
+shows **Interrupted** when you first type `/stop` after reconnecting.
+In a fresh Quick Chat window with no known reply, an unchanged stop retry reuses
+the original receipt while the same Gateway retains it, rather than stopping a
+newer dashboard reply. This recovery does not survive a Gateway restart or
+receipt-cache expiry.
+If Quick Chat says the conversation changed, open the original conversation in
+OpenClaw to stop its reply.
+
+If the connection drops mid-reply, Quick Chat shows **Interrupted** and keeps the
+partial text. When Quick Chat reconnects to the same Gateway, it checks the completed
+run result and the saved conversation for the complete reply. Side answers are
+recovered while the Gateway still retains their result, without saving the side
+exchange in conversation history. A recovered or newly delivered answer replaces
+the partial text without resending your message or changing your next draft. If
+Quick Chat cannot confirm the complete reply, the interruption notice stays visible.
+If the reply is still streaming, a complete snapshot clears the interruption and
+resumes the live reply. Your next draft stays editable and can be sent when that
+reply finishes.
+If the Gateway confirms that the turn finished silently, Quick Chat clears the
+warning without adding a reply.
+If the Gateway confirms that the reply was stopped, Quick Chat shows **Stopped**
+instead of the connection warning. If another window stopped the reply while
+you were offline, the saved partial replaces the text you last saw. If the Gateway
+reports that the reply failed, Quick Chat shows the error and keeps your next draft.
+
 ## CLI and SSH alternative
 
 The CLI remains the simplest option for a headless server or VPS. Use a manual
 SSH tunnel when connecting without the Linux desktop companion:
 
-1. Install Node 26 (recommended), or another supported release: Node 24.22.1+ or Node 26.12.1+.
+1. Install [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a
+   WAL-reset-safe linked SQLite library. Node 26 is recommended. For security,
+   Node 24.22.1+ on 24.x or Node 26.12.1+ is strongly recommended.
 2. On npm 12 or npm 11.16+, run `npm i -g openclaw@latest --allow-scripts=openclaw`. On npm 11.15 and earlier, omit `--allow-scripts=openclaw`.
 3. `openclaw onboard --install-daemon`
 4. From your laptop: `ssh -N -L 18789:127.0.0.1:18789 <user>@<host>`
@@ -691,12 +749,38 @@ and queues. This changes the launch process, not execution intent: durable
 `systemctl` helpers remain Gateway work, while durable commands themselves remain
 independent systemd user services.
 
-The `agent-exec` CPU weight is `10`, compared with the Gateway leaf's default `100`; these are
-relative shares during contention, not a fixed CPU cap. Aggregate `memory.high`
-reuses the host exec memory allowance: the smaller of one quarter of available
-host/container memory and half that memory remaining after Gateway RSS.
-Existing per-exec memory limits and child-first OOM policy still apply.
-`memory.high` applies reclaim pressure; it is not a hard memory limit.
+The `agent-exec` CPU weight is `10`, compared with the Gateway leaf's default `100`;
+these are relative shares during contention, not a fixed CPU cap. Memory uses the
+[shared host-exec budget](/tools/exec#host-memory-protection). Existing delegated
+I/O installations retain their hierarchy and use sampled memory enforcement.
+Before ordinary exec starts, the Gateway applies the full shared RAM allowance
+as the aggregate `memory.high` soft limit, replacing the former quarter-capacity
+throttle. This also reclaims file cache; the sampler owns command cancellation.
+Operator-supplied service resource limits remain in effect.
+
+When host exec finishes, OpenClaw reclaims cache from its empty session cgroup
+before removing the directory. Cleanup checks both `cgroup.events` and
+`cgroup.procs`; active sessions are left alone. Reclaim runs asynchronously, one
+session at a time, with a 250 ms retry budget and 50 ms pauses between requests.
+An individual kernel reclaim write can exceed that retry budget. If
+`memory.reclaim` is unavailable, OpenClaw logs a warning and removes the empty
+directory; its remaining cache stays charged to the parent. The shared
+`unscoped` fallback and aggregate resource policy remain in place.
+
+If a command finishes while a sibling, descendant, or its anchor still occupies
+the leaf, OpenClaw watches `cgroup.events` and retries when it becomes empty.
+There is one watch per leaf, capped at 256; watches close on removal or Gateway
+shutdown. A shallow sweep after startup admission settles and on the existing
+15-minute idle maintenance cadence catches old leaves, missed notifications,
+and watch overflow. Each pass considers at most 256 leaves and rotates through
+larger inventories. Active Gateway work can defer an idle pass. No process is
+killed or moved to make a leaf empty.
+
+The `agent exec cgroup cleanup: source=...` log reports `reclaimed`, `removed`,
+`skippedPopulated`, `errors`, and current `watching` counts. `reclaimed` counts
+leaves with a successful reclaim request, not bytes reclaimed; `removed` confirms
+directory removal. A helper or daemon that remains alive keeps its leaf populated
+and is intentionally skipped.
 
 An aggregate `io.max` ceiling covers agent-exec IO on each device backing the
 Gateway state directory. Non-rotational devices receive **250 MiB/s in each
@@ -704,12 +788,14 @@ direction and 40,960 read/write operations per second**, independent of RAM or
 device count. Classification uses the logical device's `queue/rotational` value,
 including md/dm devices, rather than separately throttling their members.
 Rotational devices, or devices without that attribute, retain the conservative
-pressure budget: `memory.high / 600 / deviceCount` bytes per second in each
-direction, with that rate divided by `4096` operations per second. These are
+I/O sizing basis divided by `600 * deviceCount` bytes per second in each
+direction, with that rate divided by `4096` operations per second. The I/O sizing
+basis remains the smaller of one quarter of effective host RAM and half the RAM
+remaining after Gateway RSS; it does not limit command memory. These are
 policy ceilings, not measured disk bandwidth. The non-rotational ceiling balances
 agent IO throughput against Gateway WAL commit latency on btrfs, rather than
 device utilization; the IOPS ceiling remains fixed at the measured 40,960.
-For example, a 4 GiB memory allowance on one SSD gives 250 MiB/s per direction; on a rotational device it
+For example, a 4 GiB I/O sizing basis on one SSD gives 250 MiB/s per direction; on a rotational device it
 gives about 6.8 MiB/s. Half of any finite ancestor IO limit further caps each
 corresponding rate. Gateway IO remains outside the exec ceiling. The policy is
 applied at Gateway startup.
@@ -719,7 +805,10 @@ Enable this policy for an older managed unit with an explicit
 preserve the existing delegation policy, including units without delegation;
 shutdown-policy refreshes do not opt the unit in. For a custom unit,
 add the two directives above and reload/restart it through its service owner.
-Doctor and Gateway status report missing delegation or leaf placement. If
+Doctor and Gateway status name the controllers missing from a running Gateway.
+If the user manager itself lacks a required controller (`cpu`, `io`, or `memory`),
+a Gateway service drop-in cannot supply it. Without isolation, disk-heavy agent
+commands can still compete with the Gateway; shared sampled memory protection remains. If
 systemd is older than 254, cgroup v2 controllers are unavailable, or delegation
 is not writable, the Gateway continues without this isolation and logs the
 reason. Upgrade the host or adjust its delegation policy to enable it.
@@ -752,6 +841,14 @@ Covered child process surfaces:
 - MCP stdio server children
 - Managed local model and embedding service children
 - OpenClaw-launched browser/Chrome processes (via the plugin SDK process runtime)
+- The directory watch helper, and SQLite read-only helpers that the Gateway
+  spawns directly. These helpers recover on their own: lost watches fall back
+  to scans, and a reader that is killed fails only the reads it is serving.
+
+The spawn brokers keep the Gateway's own score. A killed native-resource broker
+leaves plugin native resources unusable until the Gateway restarts, and repeated
+kills of the command broker use up its restarts. In both cases, a clean Gateway
+restart is the better outcome.
 
 Sandbox backend transports keep their prepared environment and inherited OOM
 score instead of receiving this wrapper. Workload resource policy belongs to

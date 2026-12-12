@@ -10,6 +10,7 @@ import {
 import { describeCodexSpawnError } from "./app-server/spawn-error.js";
 import { createClientHarness as createHarness } from "./app-server/test-support.js";
 import { observeCodexCatalogClient } from "./session-catalog-events.js";
+import { memoryCatalogState } from "./session-catalog-index.test-support.js";
 import {
   catalogFactory,
   catalogProvider,
@@ -80,13 +81,23 @@ it("shrinks oversized wire pages and retains the working limit for later refresh
     idleThread({ id: `large-${i}`, source: "cli", preview: "x".repeat(600_000) }),
   );
   const limits = wirePages((offset, limit) => nativePage(native, offset, limit));
-  const factory = catalogFactory();
+  const { state } = memoryCatalogState();
+  const factory = catalogFactory({ openResidentState: () => state });
   const control = factory.forRequest("main");
   await control.initialize();
   expect((await control.listPage({ limit: 64 })).sessions).toHaveLength(20);
   expect(limits).toEqual([16, 8, 8, 8]);
   limits.length = 0;
   native[19]!.name = "Refreshed";
+  // The next completed snapshot belongs to the refresh, not the initial walk.
+  const refreshed = createDeferred<void>();
+  const register = state.register;
+  state.register = async (key, value) => {
+    await register(key, value);
+    if (value.kind === "complete") {
+      refreshed.resolve();
+    }
+  };
   // Unrelated shared startup must not gate this catalog's refresh assertions.
   const unrelatedStartup = createDeferred<void>();
   const startup = ownCodexStartup(
@@ -96,12 +107,11 @@ it("shrinks oversized wire pages and retains the working limit for later refresh
   try {
     await vi.advanceTimersByTimeAsync(15 * 60_000);
     await control.listPage({});
-    await vi.waitFor(async () => {
-      const { sessions } = await control.listPage({ limit: 64 });
-      expect(sessions.find((session) => session.threadId === "large-19")?.name).toBe("Refreshed");
-    });
+    await refreshed.promise;
+    const { sessions } = await control.listPage({ limit: 64 });
+    expect(sessions.find((session) => session.threadId === "large-19")?.name).toBe("Refreshed");
     expect(limits).toEqual([8, 8, 8]);
-    expect((await control.listPage({ limit: 64 })).sessions).toHaveLength(20);
+    expect(sessions).toHaveLength(20);
   } finally {
     unrelatedStartup.resolve();
     await startup;
@@ -288,9 +298,7 @@ it.each(["cold", "refresh"])(
     await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
     await expect(control.initialize()).rejects.toBe(failure);
     expectCalls(phase === "cold" ? 1 : 2);
-    expect(warn).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("Codex catalog updater cannot run"),
-    );
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Codex cannot run"));
   },
 );
 

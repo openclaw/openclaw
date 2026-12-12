@@ -86,12 +86,36 @@ it.each([false, true])(
       }
     });
 
-    await expect(stageSystemdService(installArgs)).rejects.toThrow("changed during publication");
+    await expect(stageSystemdService(installArgs)).rejects.toThrow(
+      "Service files changed during installation",
+    );
     expect(await fs.readFile(unit, "utf8")).toContain("# concurrent edit");
     expect(await fs.readFile(unit, "utf8")).toContain(environment);
     expect(await fs.readFile(environment, "utf8")).toContain("SERVICE_VALUE=candidate");
   },
 );
+
+it("activates a repaired unit once when its previous executable exhausted the start limit", async () => {
+  const { installArgs, unit } = await createInstallFixture();
+  let limited = true;
+  let starts = 0;
+  native.active.mockResolvedValue({ ok: true, value: false });
+  native.exec.mockImplementation(async (_env, args) => {
+    if (args[0] === "reset-failed" && args[1] === path.basename(unit)) {
+      limited = false;
+    }
+    if (args[0] === "restart") {
+      starts++;
+      if (limited) {
+        return nativeExit("", "Start request repeated too quickly.", 1);
+      }
+    }
+    return nativeExit(args[0] === "is-enabled" ? "enabled" : "");
+  });
+  await installSystemdService(installArgs);
+  expect(starts).toBe(1);
+  expect(await fs.readFile(unit, "utf8")).toContain("/prefix-b/");
+});
 
 it.each(["success", "failure", "interruption"] as const)(
   "keeps cached candidate inputs until rollback reload confirms restoration (%s)",
@@ -316,7 +340,41 @@ it.each(["publication", "activation"])(
     expect(await fs.readFile(environment, "utf8")).toContain("SERVICE_VALUE=candidate");
     expect(await fs.readFile(`${unit}.bak`, "utf8")).toBe(originals.get(unit));
     expect(native.exec.mock.calls.map(([, args]) => args[0])).toEqual(
-      failure === "publication" ? [] : ["daemon-reload", "enable", "restart"],
+      failure === "publication" ? [] : ["daemon-reload", "enable", "reset-failed", "restart"],
     );
+  },
+);
+
+it.each([
+  ["stops the replacement", "exit", ["stop", "recovery hook", "start"]],
+  ["cannot stop the replacement", "stop-fails", ["stop"]],
+] as const)(
+  "runs the caller's recovery hook only when rollback %s, before the previous unit starts",
+  async (_name, rollback, expected) => {
+    const { installArgs } = await createInstallFixture();
+    const events: string[] = [];
+    native.active.mockResolvedValue({ ok: true, value: true });
+    native.exec.mockImplementation(async (_env, args) => {
+      if (args[0] === "restart") {
+        return { code: 1, termination: "exit", stdout: "", stderr: "candidate failed" };
+      }
+      if (args[0] === "stop" || args[0] === "start") {
+        events.push(args[0]);
+        if (args[0] === "stop" && rollback === "stop-fails") {
+          return { code: 1, termination: "exit", stdout: "", stderr: "stop timed out" };
+        }
+      }
+      return nativeExit(args[0] === "is-enabled" ? "enabled" : "");
+    });
+
+    await expect(
+      installSystemdService({
+        ...installArgs,
+        beforeRecovery: async () => {
+          events.push("recovery hook");
+        },
+      }),
+    ).rejects.toThrow("candidate failed");
+    expect(events).toEqual(expected);
   },
 );

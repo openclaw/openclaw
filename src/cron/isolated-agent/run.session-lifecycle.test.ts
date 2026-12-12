@@ -45,7 +45,6 @@ import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import {
   dispatchCronDeliveryMock,
-  getCliSessionBindingMock,
   isCliProviderMock,
   loadRunCronIsolatedAgentTurn,
   loadSessionEntryMock,
@@ -239,9 +238,6 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
       resolveAllowedModelRefMock.mockReturnValue({
         ref: { provider: "claude-cli", model: "claude-sonnet-4-6" },
       });
-      getCliSessionBindingMock.mockReturnValue(
-        failurePoint === "base" ? { sessionId: previousBinding.sessionId } : previousBinding,
-      );
       const controller = new AbortController();
       let interrupted = false;
       let cliReturned = false;
@@ -428,7 +424,10 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
     expect(result).toEqual(
       expect.objectContaining({
         status: "error",
-        error: "agent run aborted for restart | OPENCLAW_RESTART_ABORT",
+        // A session mutation is a cancellation that names its cause, not a restart.
+        error: "Session effect interrupted",
+        errorClassification: { kind: "aborted" },
+        interruptedByRestart: false,
       }),
     );
     expect(mutationCommitted).toBe(true);
@@ -442,7 +441,7 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
     const logSessionStateChangeSpy = vi
       .spyOn(diagnostic, "logSessionStateChange")
       .mockImplementation((params) => {
-        if (params.state === "idle") {
+        if (params.consumeQueuedTurn === true) {
           throw new Error("simulated final lifecycle failure");
         }
         return originalLogSessionStateChange(params);

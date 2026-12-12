@@ -266,6 +266,25 @@ function streamFragments(
 }
 
 describe("Discord streaming PCM conversion", () => {
+  it("downmixes a second of 20 ms input frames without per-sample Buffer writes", () => {
+    const stereo = Buffer.alloc(3_840, 0x80);
+    const converter = createDiscordPcmToRealtimeConverter();
+    const write = vi.spyOn(Buffer.prototype, "writeInt16LE");
+    let outputBytes = 0;
+    let writes = 0;
+    try {
+      for (let frame = 0; frame < 50; frame++) {
+        outputBytes += converter.process(stereo).length;
+      }
+      outputBytes += converter.flush().length;
+      writes = write.mock.calls.length;
+    } finally {
+      write.mockRestore();
+    }
+    expect(outputBytes).toBe(48_000);
+    expect(writes).toBe(0);
+  });
+
   it("preserves the waveform and stereo frame fragments across incoming packet boundaries", () => {
     const mono = createMono(48_000);
     const stereo = Buffer.alloc(mono.length * 2);

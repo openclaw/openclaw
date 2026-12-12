@@ -4,6 +4,7 @@ import { buildControlUiUserAvatarPath } from "./control-ui-contract.js";
 export function buildAuthenticatedPresenceUser(params: {
   authenticatedUserId?: string;
   authenticatedUserIsTailscaleProvider?: boolean;
+  authenticatedUserIsGuest?: boolean;
   authenticatedUserProfile?: {
     profileId: string;
     displayName: string | null;
@@ -21,11 +22,14 @@ export function buildAuthenticatedPresenceUser(params: {
   return {
     id: params.authenticatedUserProfile.profileId,
     identity: { type: "profile", id: params.authenticatedUserProfile.profileId },
+    ...(params.authenticatedUserIsGuest !== undefined
+      ? { isGuest: params.authenticatedUserIsGuest }
+      : {}),
     ...(params.authenticatedUserProfile.displayName
       ? { name: params.authenticatedUserProfile.displayName }
       : {}),
-    // This authenticated route resolves uploaded avatars first and then the
-    // gateway-side Gravatar proxy, so it remains present without an upload.
+    // The authenticated profile route owns upload, verified GitHub and Gravatar
+    // precedence, so every self/presence surface uses the same photo.
     avatarUrl: buildControlUiUserAvatarPath(
       params.authenticatedUserProfile.profileId,
       params.authenticatedUserProfile.avatarRevision,

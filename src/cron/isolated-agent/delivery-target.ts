@@ -1,16 +1,21 @@
 /** Resolves isolated cron delivery requests into concrete outbound targets. */
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveChannelAllowFrom } from "../../channels/account-resolution.js";
+import { resolveSessionConversationRef } from "../../channels/plugins/session-conversation.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { stripTargetProviderPrefix } from "../../infra/outbound/channel-target-prefix.js";
+import {
+  stripOutboundTargetKindPrefix,
+  stripTargetProviderPrefix,
+} from "../../infra/outbound/channel-target-prefix.js";
 import type { OutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
 import { isReservedTargetLiteralError } from "../../infra/outbound/target-errors.js";
 import type { ResolvedMessagingTarget } from "../../infra/outbound/target-resolver.js";
 import { tryResolveLoadedOutboundTarget } from "../../infra/outbound/targets-loaded.js";
 import { resolveSessionDeliveryTarget } from "../../infra/outbound/targets-session.js";
-import { normalizeAccountId } from "../../routing/session-key.js";
+import { buildAgentMainSessionKey, normalizeAccountId } from "../../routing/session-key.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import type { CronDeliveryPlan } from "../delivery-plan.js";
@@ -92,7 +97,7 @@ const sessionGenerationRuntimeLoader = createLazyImportLoader(
 
 export type CronDeliverySourceGeneration = Awaited<
   ReturnType<
-    typeof import("../../config/sessions/session-delivery-generation.js").prepareSessionGenerationFactsBatch
+    typeof import("../../config/sessions/session-delivery-generation.js").prepareChatLeaseBatch
   >
 >[number];
 
@@ -107,14 +112,16 @@ export async function prepareCronDeliverySourceGenerations(
   if (requests.length === 0) {
     return [];
   }
-  const { prepareSessionGenerationFactsBatch } = await sessionGenerationRuntimeLoader.load();
-  return prepareSessionGenerationFactsBatch(
-    requests.map(({ agentId, sourceConversation }) => ({
-      agentId,
-      storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
-      ...sourceConversation,
-      lifecycleRevision: sourceConversation.lifecycleRevision ?? null,
-    })),
+  const { prepareChatLeaseBatch } = await sessionGenerationRuntimeLoader.load();
+  // The creating conversation is linked by key; edits, resets and compaction keep it.
+  return prepareChatLeaseBatch(
+    requests.map(({ agentId, sourceConversation }) =>
+      chatRef({
+        agentId,
+        storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+        sessionKey: sourceConversation.sessionKey,
+      }),
+    ),
   );
 }
 
@@ -164,6 +171,8 @@ export async function resolveDeliveryTarget(
     Partial<Pick<CronStoredJob, "sessionKey" | "sessionTarget" | "sourceConversation">>,
   options?: {
     dryRun?: boolean;
+    /** Keep an implicit notice in its bound conversation when it has no native route. */
+    boundConversationKey?: string;
     inheritSessionThread?: boolean;
     sessionContext?: CronDeliveryTargetContext;
     sourceGeneration?: CronDeliverySourceGeneration;
@@ -184,12 +193,13 @@ export async function resolveDeliveryTarget(
         preparedGeneration?.value ??
         (await (
           await sessionGenerationRuntimeLoader.load()
-        ).prepareSessionGenerationFacts({
-          agentId,
-          storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
-          ...source,
-          lifecycleRevision: source.lifecycleRevision ?? null,
-        }));
+        ).prepareChatLease(
+          chatRef({
+            agentId,
+            storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+            sessionKey: source.sessionKey,
+          }),
+        ));
       try {
         generation.assertCurrent();
       } finally {
@@ -211,7 +221,13 @@ export async function resolveDeliveryTarget(
     options?.sessionContext ??
     (await (async () => {
       const result = (
-        await readCronDeliveryTargetContexts(cfg, [{ agentId, sessionKey: jobPayload.sessionKey }])
+        await readCronDeliveryTargetContexts(cfg, [
+          {
+            agentId,
+            sessionKey: jobPayload.sessionKey,
+            boundConversationKey: options?.boundConversationKey,
+          },
+        ])
       )[0]!;
       if (!result.ok) {
         throw result.error;
@@ -220,7 +236,9 @@ export async function resolveDeliveryTarget(
     })());
   const { rawSessionKey, threadSessionKey, usedSharedMainFallback } = sessionContext;
   const hasConversationCompletion =
-    jobPayload.sessionTarget === "current" || jobPayload.sourceConversation !== undefined;
+    options?.boundConversationKey ||
+    jobPayload.sessionTarget === "current" ||
+    jobPayload.sourceConversation !== undefined;
   // A missing creating conversation cannot inherit another conversation's shared route.
   const main =
     hasConversationCompletion && usedSharedMainFallback ? undefined : sessionContext.main;
@@ -238,11 +256,12 @@ export async function resolveDeliveryTarget(
         directPolicy: jobPayload.directPolicy,
       },
     });
-    return resolved.channel !== "none" && resolved.to
+    const to = stripSelectedProviderPrefix({ channel: resolved.channel, to: resolved.to });
+    return resolved.channel !== "none" && to
       ? {
           ok: true,
           channel: resolved.channel,
-          to: resolved.to,
+          to,
           accountId: resolved.accountId,
           threadId: resolved.threadId,
           mode: "explicit",
@@ -308,16 +327,14 @@ export async function resolveDeliveryTarget(
 
   // Prefer an explicit accountId from the job's delivery config (set via
   // --account on cron add/edit). Fall back to the session's lastAccountId,
-  // then to the agent's bound account from bindings config.
+  // then to the agent's bound account and the channel's default account.
   const explicitAccountId =
     typeof jobPayload.accountId === "string" ? jobPayload.accountId.trim() || undefined : undefined;
   let accountId = explicitAccountId ?? resolved.accountId;
   if (!accountId && channel) {
-    accountId = deliveryTargetRuntime.resolveFirstBoundAccountId({
-      cfg,
-      channelId: channel,
-      agentId,
-    });
+    accountId =
+      deliveryTargetRuntime.resolveFirstBoundAccountId({ cfg, channelId: channel, agentId }) ??
+      deliveryTargetRuntime.resolveChannelDefaultAccountIdForDelivery({ cfg, channel, agentId });
   }
 
   if (!channel) {
@@ -361,7 +378,7 @@ export async function resolveDeliveryTarget(
     const allowFromOverride = uniqueStrings(configuredAllowFrom);
     effectiveAllowFrom = allowFromOverride;
 
-    if (toCandidate && allowFromOverride.length > 0) {
+    if (!options?.boundConversationKey && toCandidate && allowFromOverride.length > 0) {
       // Implicit delivery must stay within channel allow-from policy; if the
       // remembered target is outside that set, fall back to the first allowed peer.
       const currentTargetResolution = await resolveOutboundTargetWithRuntime({
@@ -378,14 +395,19 @@ export async function resolveDeliveryTarget(
     }
   }
 
-  // The shared main bucket is last-writer-wins across conversations (#91613).
-  // Refuse keyless inheritance before durable enqueue, but allow a target
-  // rerouted by allowFrom above or owned by the cron's explicit session.
+  // An isolated job's shared main owner identifies a transcript, not the peer
+  // who created it. The last native recipient in that row can belong to anyone.
+  const boundKey = options?.boundConversationKey;
+  const isolatedSharedMain =
+    jobPayload.sessionTarget === "isolated" &&
+    boundKey &&
+    (boundKey === sessionContext.mainSessionKey ||
+      boundKey === buildAgentMainSessionKey({ agentId }) ||
+      boundKey === "global");
   if (
-    !rawSessionKey &&
+    ((!rawSessionKey && usedSharedMainFallback) || isolatedSharedMain) &&
     mode === "implicit" &&
     !explicitTo &&
-    usedSharedMainFallback &&
     toCandidate != null &&
     toCandidate === resolved.lastTo
   ) {
@@ -409,6 +431,29 @@ export async function resolveDeliveryTarget(
     mode,
     allowFrom: effectiveAllowFrom,
   });
+  if (options?.boundConversationKey && mode === "implicit") {
+    // An allowed alternate peer cannot acknowledge delivery to this conversation.
+    if (!docked.ok) {
+      return failTarget(docked.error);
+    }
+    if (!toCandidate) {
+      return failTarget(new Error("The alert conversation has no remembered recipient."));
+    }
+    if (effectiveAllowFrom?.length) {
+      const expected = await resolveOutboundTargetWithRuntime({
+        channel,
+        to: toCandidate,
+        cfg,
+        accountId,
+        mode: "explicit",
+      });
+      if (!expected.ok || expected.to !== docked.to) {
+        return failTarget(
+          new Error("The alert conversation's remembered recipient is unavailable."),
+        );
+      }
+    }
+  }
   if (!docked.ok) {
     if (!toCandidate || !isReservedTargetLiteralError(docked.error)) {
       return failTarget(docked.error);
@@ -466,12 +511,33 @@ export async function resolveDeliveryTarget(
       return null;
     }
   };
+  const boundThread = sessionContext.boundThreadRoute;
+  const conversation = boundThread ? resolveSessionConversationRef(threadSessionKey) : null;
+  // Some channels encode the topic family in the address. Let its owner encode
+  // the child only when its base id is the already qualified recipient.
+  const boundTarget =
+    conversation?.channel === channel &&
+    conversation.id === stripOutboundTargetKindPrefix(toCandidate)
+      ? deliveryTargetRuntime
+          .getLoadedChannelPluginForRead(channel)
+          ?.messaging?.resolveSessionTarget?.(conversation)
+      : undefined;
   const route = await resolveRoute({
     accountId,
-    target: routeTargetCandidate,
+    target: boundTarget ?? routeTargetCandidate,
     resolvedTarget,
-    threadId: explicitThreadId,
+    threadId: explicitThreadId ?? boundThread?.id,
   });
+  // A shared parent can remember a different peer. Only the channel can prove
+  // that this recipient and topic resolve back to the recorded child.
+  if (
+    (boundThread?.fromParent || (boundTarget && boundTarget !== routeTargetCandidate)) &&
+    (route?.recipientSessionExact !== true ||
+      route.sessionKey !== threadSessionKey ||
+      !isNonEmptyThreadId(route.threadId))
+  ) {
+    return failTarget(new Error("The delivery route does not identify the alert conversation."));
+  }
   const routeCanCanonicalizeTarget = deliveryTargetRuntime.channelCanResolveOutboundSessionRoute({
     cfg,
     channel,
@@ -512,7 +578,10 @@ export async function resolveDeliveryTarget(
   }
   // Thread precedence is explicit config, route canonicalization, then same-peer session history.
   const threadId =
-    explicitThreadId ?? route?.threadId ?? (canUseSessionThread ? resolved.threadId : undefined);
+    explicitThreadId ??
+    route?.threadId ??
+    boundThread?.id ??
+    (canUseSessionThread ? resolved.threadId : undefined);
   const sessionRoute =
     route && route.threadId === threadId
       ? route

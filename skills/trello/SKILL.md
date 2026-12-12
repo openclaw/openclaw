@@ -61,31 +61,31 @@ curl -s "https://api.trello.com/1/lists/{listId}/cards?key=$TRELLO_API_KEY&token
 ### Create a card
 
 ```bash
-curl -s -X POST "https://api.trello.com/1/cards?key=$TRELLO_API_KEY&token=$TRELLO_TOKEN" \
-  -d "idList={listId}" \
-  -d "name=Card Title" \
-  -d "desc=Card description"
+curl -fsS -X POST "https://api.trello.com/1/cards?key=$TRELLO_API_KEY&token=$TRELLO_TOKEN" \
+  --data-urlencode "idList={listId}" \
+  --data-urlencode "name=Card Title" \
+  --data-urlencode "desc=Card description"
 ```
 
 ### Move a card to another list
 
 ```bash
-curl -s -X PUT "https://api.trello.com/1/cards/{cardId}?key=$TRELLO_API_KEY&token=$TRELLO_TOKEN" \
-  -d "idList={newListId}"
+curl -fsS -X PUT "https://api.trello.com/1/cards/{cardId}?key=$TRELLO_API_KEY&token=$TRELLO_TOKEN" \
+  --data-urlencode "idList={newListId}"
 ```
 
 ### Add a comment to a card
 
 ```bash
-curl -s -X POST "https://api.trello.com/1/cards/{cardId}/actions/comments?key=$TRELLO_API_KEY&token=$TRELLO_TOKEN" \
-  -d "text=Your comment here"
+curl -fsS -X POST "https://api.trello.com/1/cards/{cardId}/actions/comments?key=$TRELLO_API_KEY&token=$TRELLO_TOKEN" \
+  --data-urlencode "text=Your comment here"
 ```
 
 ### Archive a card
 
 ```bash
-curl -s -X PUT "https://api.trello.com/1/cards/{cardId}?key=$TRELLO_API_KEY&token=$TRELLO_TOKEN" \
-  -d "closed=true"
+curl -fsS -X PUT "https://api.trello.com/1/cards/{cardId}?key=$TRELLO_API_KEY&token=$TRELLO_TOKEN" \
+  --data-urlencode "closed=true"
 ```
 
 ## Notes

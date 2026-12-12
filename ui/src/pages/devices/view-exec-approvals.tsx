@@ -1,13 +1,15 @@
 import { createMemo, For } from "solid-js";
-import { Icon } from "../../components/solid/icon.tsx";
+import { IconButton } from "../../components/solid/icon-button.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import {
+  SettingsLoadingSkeleton,
   SettingsSection,
   SettingsRow,
   SettingsStatus,
-  SettingsToggle,
   SettingsValue,
+  type SettingIdentifier,
 } from "../../components/solid/settings-ui.tsx";
+import { Switch } from "../../components/solid/switch.tsx";
 import { registerDevicesEnglish } from "../../i18n/locales/en-devices.ts";
 import { clampText, formatRelativeTimestamp } from "../../lib/format.ts";
 import {
@@ -19,6 +21,12 @@ import {
   type NativeExecApprovalsSnapshot,
 } from "../../lib/nodes/page-operations.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import {
+  createSettingsTargetId,
+  createSettingsTargetReveal,
+} from "../../lib/reactive/settings-target-arrival.ts";
+import { gatewayCommandDefaults } from "../config/gateway-command-defaults.ts";
+import { resolveGatewayExecPolicy } from "../config/security-model.ts";
 import {
   agentDisplayName,
   DeviceDisclosure,
@@ -142,10 +150,18 @@ export function resolveExecApprovalsState(input: DevicesProps) {
     error: input.execApprovalsError,
     savedNotice: input.execApprovalsSavedNotice,
     loading: input.execApprovalsLoading,
+    // DevicesProps.loading is the node inventory read; until it lands, "no devices" is unknown.
+    nodesPending: input.loading && input.nodes.length === 0,
     saving: input.execApprovalsSaving,
     nativePolicy,
     form,
     reported: fileSnapshot?.resolvedDefaults,
+    gatewayDefaults:
+      target === "gateway"
+        ? gatewayCommandDefaults(
+            resolveGatewayExecPolicy(input.savedConfig, input.gatewayHostDefaults),
+          )
+        : null,
     agents: resolveExecApprovalsAgents(input.configForm, form),
     target,
     targetNodeId,
@@ -172,6 +188,14 @@ export function ExecApprovals(props: ExecApprovalsState) {
           description={t("devices.execApprovals.subtitlePrefix")}
         >
           <HostRow {...props} />
+          {props.gatewayDefaults ? (
+            <SettingsRow
+              info
+              title={props.gatewayDefaults.title}
+              description={props.gatewayDefaults.description}
+              control={<SettingsValue value={props.gatewayDefaults.value} />}
+            />
+          ) : undefined}
           {props.nativePolicy ? (
             <NativeExecApprovals snapshot={props.nativePolicy} />
           ) : props.ready ? (
@@ -179,7 +203,7 @@ export function ExecApprovals(props: ExecApprovalsState) {
           ) : props.error ? (
             <LoadFailure {...props} />
           ) : props.loading ? (
-            <PolicyActionRow description={t("common.loading")} />
+            <SettingsLoadingSkeleton rows={1} />
           ) : targetReady() ? (
             <PolicyActionRow description={t("devices.execApprovals.loadHint")}>
               <button class="btn" disabled={!props.connected} onClick={() => props.onLoad()}>
@@ -211,10 +235,12 @@ function NativeExecApprovals(props: { snapshot: NativeExecApprovalsSnapshot }) {
   return (
     <>
       <SettingsRow
+        info
         title={t("devices.execApprovals.hostNativePolicy")}
         description={t("devices.execApprovals.hostNativeHint")}
       />
       <SettingsRow
+        info
         title={t("devices.execApprovals.defaultAction")}
         description={props.snapshot.enabled ? undefined : (props.snapshot.message ?? "unavailable")}
         control={
@@ -226,6 +252,7 @@ function NativeExecApprovals(props: { snapshot: NativeExecApprovalsSnapshot }) {
       <For each={rules()}>
         {(rule) => (
           <SettingsRow
+            info
             title={<span class="mono">{rule.pattern}</span>}
             description={
               <>
@@ -259,8 +286,13 @@ function HostRow(props: ExecApprovalsState) {
   const canChoose = () => props.targetNodes.length > 0 || props.target === "node";
   return (
     <SettingsRow
+      setting="devices.execApprovals.host"
       title={t("devices.execApprovals.host")}
-      description={props.targetNodes.length > 0 ? undefined : t("devices.execApprovals.noNodes")}
+      description={
+        props.targetNodes.length > 0 || props.nodesPending
+          ? undefined
+          : t("devices.execApprovals.noNodes")
+      }
       control={
         canChoose() ? (
           <SettingsSelect
@@ -318,9 +350,13 @@ function PolicyScopes(props: ExecApprovalsState) {
   const inherited = createMemo(() =>
     resolveExecApprovalsDefaults(props.form, props.reported, true),
   );
+  const targetId = createSettingsTargetId();
+  const revealDefaults = createSettingsTargetReveal("devices.execApprovals.defaults");
   return (
     <>
       <DeviceDisclosure
+        setting="devices.execApprovals.defaults"
+        revealed={revealDefaults()}
         name={t("devices.execApprovals.defaults")}
         meta={POLICY_FIELDS.slice(0, 2).map((field) =>
           fieldSummary(fieldTitle(field), optionLabel(field, fileDefaults()[field.key])),
@@ -330,11 +366,26 @@ function PolicyScopes(props: ExecApprovalsState) {
           <For each={POLICY_FIELDS}>
             {(field) => <DefaultsField state={props} field={field} values={fileDefaults()} />}
           </For>
-          <AutoAllowField state={props} basePath={["defaults"]} effective={fileDefaults()} />
+          <AutoAllowField
+            setting="devices.execApprovals.defaults.autoAllowSkills"
+            state={props}
+            basePath={["defaults"]}
+            effective={fileDefaults()}
+          />
         </div>
       </DeviceDisclosure>
       <For each={props.agents} keyed={(agent) => agent.id}>
-        {(agent) => <AgentPolicy state={props} agent={agent()} inherited={inherited()} />}
+        {(agent) => (
+          <AgentPolicy
+            state={props}
+            agent={agent()}
+            inherited={inherited()}
+            revealed={
+              targetId() === `devices.execApprovals.allowlist.${agent().id}` ||
+              targetId()?.startsWith(`devices.execApprovals.agents.${agent().id}.`) === true
+            }
+          />
+        )}
       </For>
     </>
   );
@@ -347,6 +398,7 @@ function DefaultsField(props: {
 }) {
   return (
     <SettingsRow
+      setting={`devices.execApprovals.defaults.${props.field.key}`}
       title={fieldTitle(props.field)}
       description={"hintKey" in props.field ? t(props.field.hintKey) : undefined}
       control={
@@ -401,11 +453,16 @@ function AgentPolicy(props: {
   state: ExecApprovalsState;
   agent: ExecApprovalsAgentOption;
   inherited: ExecApprovalsResolvedDefaults;
+  revealed: boolean;
 }) {
   const stored = createMemo(() => props.state.form?.agents?.[props.agent.id]);
   const basePath = () => ["agents", props.agent.id];
+  // Each field of this agent's policy is named under the agent's own row.
+  const setting = () => `devices.execApprovals.agents.${props.agent.id}` as const;
   return (
     <DeviceDisclosure
+      setting={`devices.execApprovals.agents.${props.agent.id}`}
+      revealed={props.revealed}
       name={agentDisplayName(props.agent)}
       meta={agentSummary(props.agent, stored())}
     >
@@ -419,6 +476,7 @@ function AgentPolicy(props: {
             const defaultLabel = () => optionLabel(field, props.inherited[field.key]);
             return (
               <SettingsRow
+                setting={`${setting()}.${field.key}`}
                 title={fieldTitle(field)}
                 description={"hintKey" in field ? t(field.hintKey) : undefined}
                 control={
@@ -453,6 +511,7 @@ function AgentPolicy(props: {
           }}
         </For>
         <AutoAllowField
+          setting={`${setting()}.autoAllowSkills`}
           state={props.state}
           basePath={basePath()}
           override={stored()?.autoAllowSkills}
@@ -470,6 +529,7 @@ function AgentPolicy(props: {
 }
 
 function AutoAllowField(props: {
+  setting: SettingIdentifier;
   state: ExecApprovalsState;
   basePath: string[];
   override?: boolean;
@@ -478,6 +538,7 @@ function AutoAllowField(props: {
   const overridden = () => typeof props.override === "boolean";
   return (
     <SettingsRow
+      setting={props.setting}
       title={t("devices.execApprovals.autoAllowSkills")}
       description={t("devices.execApprovals.autoAllowSkillsHint")}
       control={
@@ -493,7 +554,7 @@ function AutoAllowField(props: {
               })}
             </button>
           ) : undefined}
-          <SettingsToggle
+          <Switch
             checked={props.override ?? props.effective.autoAllowSkills}
             disabled={props.state.disabled}
             ariaLabel={t("devices.execApprovals.autoAllowSkills")}
@@ -533,9 +594,17 @@ function Allowlist(props: {
   let newestField: HTMLTextAreaElement | undefined;
   const path = () => ["agents", props.agentId, "allowlist"];
   return (
-    <div class={["device-allowlist", { "device-allowlist--inactive": props.inactive }]}>
+    <div
+      id={`devices.execApprovals.allowlist.${props.agentId}`}
+      class={["device-allowlist", { "device-allowlist--inactive": props.inactive }]}
+    >
       <div class="settings-row__text">
-        <span class="settings-row__title">{t("devices.execApprovals.allowlist")}</span>
+        <span
+          id={`devices.execApprovals.allowlist.${props.agentId}-title`}
+          class="settings-row__title"
+        >
+          {t("devices.execApprovals.allowlist")}
+        </span>
         <span class="settings-row__desc">{t("devices.execApprovals.allowlistHint")}</span>
       </div>
       <For each={props.entries} keyed={false}>
@@ -565,18 +634,15 @@ function Allowlist(props: {
                   )
                 }
               />
-              <button
-                class="btn btn--icon btn--ghost"
-                type="button"
-                aria-label={t("devices.execApprovals.remove")}
-                title={t("devices.execApprovals.remove")}
+              <IconButton
+                icon="x"
+                label={t("devices.execApprovals.remove")}
+                tooltip={false}
                 disabled={props.state.disabled}
                 onClick={() =>
                   props.state.onRemove(props.entries.length <= 1 ? path() : [...path(), index])
                 }
-              >
-                <Icon name="x" />
-              </button>
+              />
             </div>
             <MetaLine parts={allowlistEntryMeta(entry())} />
           </div>
@@ -609,7 +675,16 @@ function SaveRow(props: ExecApprovalsState & { targetReady: boolean }) {
           class="device-policy__save"
           description={
             saved() ? (
-              <SettingsStatus kind="ok" label={t("devices.execApprovals.saved")} />
+              <SettingsStatus
+                kind="ok"
+                label={
+                  props.gatewayDefaults
+                    ? t("devices.execApprovals.savedWithDefault", {
+                        value: props.gatewayDefaults.value,
+                      })
+                    : t("devices.execApprovals.saved")
+                }
+              />
             ) : (
               <>
                 {t("common.unsavedChanges")}

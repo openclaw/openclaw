@@ -36,6 +36,7 @@ import {
   HOST_READ_DECLARED_TEXT_ERROR,
   type HostReadHtmlTrust,
 } from "./host-read-media-policy.js";
+import { readImageMetadataFromHeader } from "./image-header-metadata.js";
 import { ImageOptimizationLimitError } from "./image-optimization-error.js";
 import { MAX_IMAGE_INPUT_PIXELS } from "./image-processor-config.js";
 import { createImageProcessorWithPixelLimits } from "./image-processor.js";
@@ -45,6 +46,7 @@ import {
   getDefaultLocalRootsCore,
   HostReadMediaTypeError,
   LocalMediaAccessError,
+  localMediaNotFoundError,
   readLocalMediaFile,
   type LocalMediaAccessErrorCode,
 } from "./local-media-access.js";
@@ -52,7 +54,6 @@ import { MediaReferenceError, resolveInboundMediaReference } from "./media-refer
 import {
   createImageProcessor,
   isAnimatedWebpBuffer,
-  readImageMetadataFromHeader,
   readImageProbeFromHeader,
   type ImageMetadata,
 } from "./media-services.js";
@@ -87,6 +88,8 @@ type WebMediaOptions = {
   localRoots?: readonly string[] | "any";
   /** Channel inbound attachment root patterns checked with inbound path policy semantics. */
   inboundRoots?: readonly string[];
+  /** Additional native-read confinement selected by the source owner. */
+  sourceRoot?: string;
   /** Caller already validated the local path (sandbox/other guards); requires readFile override. */
   sandboxValidated?: boolean;
   readFile?: OutboundMediaReadFile;
@@ -544,6 +547,7 @@ async function loadWebMediaInternal(
     workspaceDir,
     localRoots,
     inboundRoots,
+    sourceRoot,
     sandboxValidated = false,
     readFile: readFileOverride,
     hostReadCapability = false,
@@ -682,6 +686,7 @@ async function loadWebMediaInternal(
     try {
       data = await readLocalMediaFile(mediaUrl, localRoots, {
         ...(inboundRoots ? { inboundRoots } : {}),
+        ...(sourceRoot ? { sourceRoot } : {}),
         maxBytes: sourceReadCap,
       });
     } catch (err) {
@@ -692,9 +697,7 @@ async function loadWebMediaInternal(
           });
         }
         if (err.code === "not-found") {
-          throw new LocalMediaAccessError("not-found", `Local media file not found: ${mediaUrl}`, {
-            cause: err,
-          });
+          throw localMediaNotFoundError(mediaUrl, err);
         }
         if (err.code === "not-file") {
           throw new LocalMediaAccessError(
@@ -813,4 +816,3 @@ export async function optimizeImageToJpeg(
 }
 
 export { optimizeImageToPng } from "./media-services.js";
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

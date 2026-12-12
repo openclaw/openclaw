@@ -1,12 +1,15 @@
 import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import type { JSX } from "@solidjs/web";
 import { createMemo, createUniqueId, For, Show } from "solid-js";
+import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { Menu, type MenuEntry } from "../../../components/solid/menu.tsx";
 import { RefreshButton } from "../../../components/solid/refresh-button.tsx";
 import { SettingsSelect } from "../../../components/solid/settings-select.tsx";
 import {
+  type SettingIdentifier,
   SettingsEmpty,
   SettingsGroup,
   SettingsLoadingSkeleton,
@@ -18,8 +21,8 @@ import {
 } from "../../../components/solid/settings-ui.tsx";
 import { registerDreamingEnglish } from "../../../i18n/locales/en-dreaming.ts";
 import { registerSettingsEnglish } from "../../../i18n/locales/en-settings.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
 import "../../../styles/dreams.css";
+import { t } from "../../../lib/reactive/i18n.ts";
 import type { DreamingEntry, DreamingReviewPanel, DreamingViewState } from "./dreaming.ts";
 import { DreamingScene } from "./view-scene.tsx";
 import { DiaryEmpty, DreamingRead, formatCompactDateTime } from "./view-shared.tsx";
@@ -94,6 +97,7 @@ function DreamingControls(props: DreamingProps) {
   return (
     <SettingsGroup>
       <SettingsToggleRow
+        setting="agentsPage.dreaming"
         title={t("dreaming.header.toggle")}
         description={
           <span class="dreams-controls__status">
@@ -117,7 +121,7 @@ function DreamingControls(props: DreamingProps) {
           />
         }
       />
-      <div class="settings-row dreams-controls__phases-row">
+      <div data-settings-info class="settings-row dreams-controls__phases-row">
         <div class="settings-row__text">
           <span class="settings-row__title">{t("dreaming.phase.title")}</span>
         </div>
@@ -251,50 +255,29 @@ function DiaryPager(props: {
           value={String(props.selectedPage)}
           options={props.entries.map((entry, index) => ({
             value: String(index),
-            label: entry.date ? formatDiaryDate(entry.date) : String(props.entries.length - index),
+            label: entry.date
+              ? formatCompactDateTime(entry.date, "if-different")
+              : String(props.entries.length - index),
           }))}
           onChange={(event) => props.onSelect(Number(event.currentTarget.value))}
         />
         <span class="dreams-diary__steps">
-          <button
-            type="button"
-            class="btn btn--icon btn--ghost"
-            aria-label={t("dreaming.diary.older")}
+          <IconButton
+            icon="chevronLeft"
+            label={t("dreaming.diary.older")}
             disabled={props.selectedPage >= props.entries.length - 1}
             onClick={() => props.onSelect(props.selectedPage + 1)}
-          >
-            <Icon name="chevronLeft" />
-          </button>
-          <button
-            type="button"
-            class="btn btn--icon btn--ghost"
-            aria-label={t("dreaming.diary.newer")}
+          />
+          <IconButton
+            icon="chevronRight"
+            label={t("dreaming.diary.newer")}
             disabled={props.selectedPage <= 0}
             onClick={() => props.onSelect(props.selectedPage - 1)}
-          >
-            <Icon name="chevronRight" />
-          </button>
+          />
         </span>
       </Show>
     </div>
   );
-}
-
-/** The select's room is small on a phone, and a diary date reads fine shortened. */
-function formatDiaryDate(date: string): string {
-  const parsed = parseDateStringTimestampMs(date);
-  if (parsed === undefined) {
-    return date;
-  }
-  const entry = new Date(parsed);
-  return entry.toLocaleString([], {
-    month: "short",
-    day: "numeric",
-    // Most entries are recent; the year only earns its width when it differs.
-    ...(entry.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" as const }),
-    hour: "numeric",
-    minute: "2-digit",
-  });
 }
 
 function DreamDiaryContent(props: {
@@ -379,6 +362,7 @@ function DreamingDiarySection(props: DreamingProps) {
 }
 
 function ReviewRow(props: {
+  setting: SettingIdentifier;
   owner: DreamingProps;
   panel: DreamingReviewPanel;
   title: string;
@@ -392,6 +376,7 @@ function ReviewRow(props: {
     <>
       <button
         type="button"
+        id={props.setting}
         class="settings-row settings-row--nav dreams-review__row"
         aria-expanded={open() ? "true" : "false"}
         aria-controls={panelId()}
@@ -465,7 +450,7 @@ function MaintenanceMenu(props: DreamingProps) {
       label={t("browser.moreActions")}
       placement="bottom-end"
       pointerFocus="trigger"
-      triggerClass="btn btn--icon btn--ghost"
+      triggerClass="oc-icon-button"
       trigger={<Icon name="moreHorizontal" />}
       items={items()}
       onSelect={(item) => {
@@ -505,10 +490,7 @@ function DreamingReview(props: DreamingProps) {
       notice={
         <Show when={props.dreamDiaryActionMessage}>
           {(message) => (
-            <div
-              class={["callout", message().kind === "success" ? "success" : "danger"]}
-              role="status"
-            >
+            <InlineAlert tone={message().kind === "success" ? "success" : "danger"} role="status">
               <div class="row wrap items-center gap-2">
                 <span>{message().text}</span>
                 {props.dreamDiaryActionArchivePath ? (
@@ -521,13 +503,14 @@ function DreamingReview(props: DreamingProps) {
                   </button>
                 ) : undefined}
               </div>
-            </div>
+            </InlineAlert>
           )}
         </Show>
       }
     >
       <DreamingRead on={props.selectedAgentId} fallback={<SettingsLoadingSkeleton rows={3} />}>
         <ReviewRow
+          setting="agentsPage.dreamingWaiting"
           owner={props}
           panel="waiting"
           title={t("dreaming.advanced.shortTermTitle")}
@@ -567,6 +550,7 @@ function DreamingReview(props: DreamingProps) {
           />
         </ReviewRow>
         <ReviewRow
+          setting="agentsPage.dreamingPromotions"
           owner={props}
           panel="promotions"
           title={t("dreaming.advanced.promotedTitle")}
@@ -591,6 +575,7 @@ function DreamingReview(props: DreamingProps) {
           />
         </ReviewRow>
         <ReviewRow
+          setting="agentsPage.dreamingDailyLog"
           owner={props}
           panel="dailyLog"
           title={t("dreaming.advanced.stagedTitle")}
@@ -630,6 +615,7 @@ function DreamingReview(props: DreamingProps) {
         when={props.memoryWikiEnabled}
         fallback={
           <SettingsRow
+            info
             title={t("dreaming.wiki.unavailable")}
             description={
               <>
@@ -653,6 +639,7 @@ function DreamingReview(props: DreamingProps) {
         }
       >
         <ReviewRow
+          setting="agentsPage.dreamingInsights"
           owner={props}
           panel="insights"
           title={t("dreaming.wiki.insightsTab")}
@@ -670,11 +657,48 @@ function DreamingReview(props: DreamingProps) {
           </DreamingRead>
         </ReviewRow>
         <ReviewRow
+          setting="agentsPage.dreamingWiki"
           owner={props}
           panel="wiki"
           title={t("dreaming.wiki.wikiTab")}
-          description={t("dreaming.wiki.wikiExplainer")}
+          description={t(
+            props.onOpenKnowledge
+              ? "dreaming.wiki.knowledgeExplainer"
+              : "dreaming.wiki.wikiExplainer",
+          )}
         >
+          <Show when={props.onOpenKnowledge}>
+            {(open) => (
+              <form
+                class="row dreams-review__search"
+                role="search"
+                aria-label={t("dreaming.wiki.searchKnowledge")}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const query = new FormData(event.currentTarget).get("query");
+                  if (typeof query === "string" && query.trim()) {
+                    open()(query.trim());
+                  }
+                }}
+              >
+                <input
+                  class="settings-input"
+                  type="search"
+                  name="query"
+                  required
+                  maxlength={200}
+                  aria-label={t("dreaming.wiki.searchKnowledge")}
+                  placeholder={t("dreaming.wiki.searchKnowledge")}
+                />
+                <button class="btn btn--sm" type="submit">
+                  {t("common.search")}
+                </button>
+                <button class="btn btn--subtle btn--sm" type="button" onClick={() => open()()}>
+                  {t("dreaming.wiki.browseKnowledge")}
+                </button>
+              </form>
+            )}
+          </Show>
           <DreamingRead
             on={[props.selectedAgentId, props.wikiOverview === null && props.wikiOverviewLoading]}
             errorClass="dreams-diary__error"

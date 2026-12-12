@@ -151,6 +151,13 @@ When enabled, Bonjour uses `discovery.mdns.mode` to control LAN mDNS advertising
 | `full`              | Adds `sshPort` and available `cliPath` and `tailnetDns` hints. |
 | `off`               | Suppresses LAN multicast without changing plugin enablement.   |
 
+In `minimal` mode, a Gateway bound to loopback (the default) advertises on the
+LAN only when the host accepts SSH on port 22, such as macOS **Remote Login**.
+Other devices can reach a loopback Gateway only over SSH. Without SSH, Bonjour
+skips the beacon, so macOS does not ask for Local Network access when the
+Gateway starts. If you turn on SSH later, it takes effect the next time the
+Gateway starts.
+
 Configured wide-area DNS-SD publishes independently of LAN advertising. The mode
 gates only its `sshPort` and `cliPath` hints: both require `full`. A resolved
 `tailnetDns` hint remains in wide-area records in `minimal`, `full`, and `off` modes.

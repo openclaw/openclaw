@@ -114,14 +114,21 @@ async function drain(...runs: Promise<unknown>[]) {
 }
 
 it.each([false, true])(
-  "bounds session adoption even without runner start (lane wait: %s)",
+  "bounds session adoption without charging lane wait to the payload (lane wait: %s)",
   async (waiting) => {
     const runner = pendingRunner();
+    let admitLane: (() => void) | undefined;
+    let waitAgain: (() => void) | undefined;
     const job = agentJob(`unstarted-session-${waiting}`, 1);
     job.sessionTarget = "main";
     const { state, advance, jobState } = await fixture(job, {
-      runSessionEvent: async ({ onLaneWait, abortSignal }) => {
+      runSessionEvent: async ({ onLaneWait, onExecutionStarted, abortSignal }) => {
         onLaneWait?.({ waiting });
+        admitLane = () => onLaneWait?.({ waiting: false });
+        waitAgain = () => {
+          onExecutionStarted?.();
+          onLaneWait?.({ waiting: true });
+        };
         runner.started.resolve(abortSignal);
         return await runner.result.promise;
       },
@@ -129,7 +136,20 @@ it.each([false, true])(
     const timer = onTimer(state);
     try {
       const signal = await runner.started.promise;
-      await advance(1_000);
+      if (waiting) {
+        await advance(20 * 60_000);
+        expect(signal?.aborted).toBe(false);
+        expect(jobState().runningAtMs).toBeDefined();
+        admitLane?.();
+        await advance(250);
+        waitAgain?.();
+        await advance(20 * 60_000);
+        expect(signal?.aborted).toBe(false);
+        admitLane?.();
+        await advance(749);
+        expect(signal?.aborted).toBe(false);
+      }
+      await advance(waiting ? 1 : 1_000);
       expect(signal?.reason).toMatchObject({ name: "TimeoutError" });
       await timer;
       expect(jobState().runningAtMs).toBeUndefined();
@@ -143,6 +163,33 @@ it.each([false, true])(
     }
   },
 );
+
+it("keeps a saved one-shot reminder when its outbound delivery times out", async () => {
+  const job = sessionEventJob("saved-reminder", {
+    schedule: { kind: "at", at: new Date(SCHEDULED_AT).toISOString() },
+  });
+  const runner = pendingRunner();
+  const { state, advance, jobState } = await fixture(job, {
+    runSessionEvent: async ({ onExecutionStarted, onReplyCommitted, abortSignal }) => {
+      onExecutionStarted?.(attribution(job.id));
+      onReplyCommitted?.(done);
+      runner.started.resolve(abortSignal);
+      return runner.result.promise;
+    },
+  });
+  const timer = onTimer(state);
+  try {
+    await runner.started.promise;
+    await advance(600_001);
+    await timer;
+    expect(jobState()).toMatchObject({ lastRunStatus: "ok", lastDeliveryStatus: "unknown" });
+    expect(jobState().nextRunAtMs).toBeUndefined();
+  } finally {
+    stop(state);
+    runner.result.resolve(done);
+    await drain(timer, runner.result.promise);
+  }
+});
 
 it("keeps timed-out cron runs from being overwritten by late cancellation", async () => {
   resetActiveCronTaskRunsForTests();
@@ -323,6 +370,29 @@ it("returns cancellation attribution before the core finishes its owned cleanup 
     await work.drain();
     clearCronJobActive(job.id, activeJobMarker);
     resetActiveCronTaskRunsForTests();
+  }
+});
+
+it("gives CPU-starved isolated setup time to run but still bounds a hung runner", async () => {
+  const job = agentJob("busy-setup", 600);
+  const runner = pendingRunner();
+  const { state, advance } = await fixture(job, { runIsolatedAgentJob: runner.run });
+  const cpu = vi.spyOn(process, "threadCpuUsage").mockImplementation(() => ({
+    user: performance.now() * 1_000,
+    system: 0,
+  }));
+  const run = executeJobCoreWithTimeout(state, job);
+  try {
+    const signal = await runner.started.promise;
+    await advance(175_000);
+    expect(signal?.aborted).toBe(false);
+    await advance(65_000);
+    expect(signal?.aborted).toBe(true);
+    expect((await run).isolatedAgentSetupTimeout?.timeoutMs).toBe(240_000);
+  } finally {
+    cpu.mockRestore();
+    runner.result.resolve(done);
+    await drain(run, runner.result.promise);
   }
 });
 

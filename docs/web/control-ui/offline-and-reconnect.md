@@ -13,9 +13,13 @@ What survives a dropped connection, and how the Control UI recovers when it retu
 An initial connection has a two-second grace period before connection feedback
 appears. A failed or closed connection shows feedback immediately, and retries
 keep it visible until the Gateway connects. Cached conversations retain their
-header controls; the connection indicator fills the header's existing gap without
-moving controls or covering conversation rows. Resolving a session link or loading
+header controls; on desktop the connection indicator floats centered below the
+pane header, for example **Reconnecting… · Saved conversation**, without moving
+header controls or the transcript. Resolving a session link or loading
 history does not imply a lost connection.
+
+In an already connected tab, the sidebar's agent switcher can still open the
+selected agent's conversation while the Gateway reconnects.
 
 Returning to a suspended tab or regaining network connectivity can recover a
 stale connection. These signals do not retry a connection that requires a page
@@ -37,10 +41,10 @@ Requests load their data on the next successful retry; their original timeout
 and cancellation still apply. Other requests can proceed independently while an
 agent or method is starting.
 
-An unanswered send starts a liveness check after about five seconds. Any inbound
-frame proves the connection is alive; otherwise, ten more seconds without a
-response moves the UI into reconnecting so queued input can recover. Idle
-connections keep their longer heartbeat window.
+If the browser sends a request and sees no response for about five seconds, it
+checks whether the Gateway can still answer. A background event does not answer
+that check. One missed check gets a second attempt before the tab reconnects.
+Idle connections keep their longer heartbeat window.
 
 If an update or rollback leaves a tab using an incompatible connection protocol,
 the Control UI stops reconnecting and reloads the document served by the same
@@ -159,6 +163,11 @@ cached transcript opens at its latest messages without an initial scroll animati
 It retains participant and completed-work timing information and the last task
 progress card for display while connecting; live Gateway results replace those
 cached facts in place. Cached progress does not authorize offline actions. The
+Details panel also retains its last child-activity preview while reconnecting.
+The default desktop preview shows up to three ordinary child sessions in both
+the saved and live presentation. **Show more** reveals the remaining live rows.
+Child navigation becomes available only after the complete live child query returns;
+an empty or unavailable result removes the saved preview. The
 header also retains its last three viewer avatars and overflow count for that
 conversation while connecting. The reconnect indicator describes connection
 state; the full live presence roster replaces these last-known viewers when it
@@ -198,9 +207,11 @@ Unique display-name links use the same cached route resolution, including the
 
 Exact conversation links can restore their scoped transcript without waiting for
 the sidebar roster or the socket to open. A prepared snapshot supplies the header,
-transcript, and composer in the first pane frame. Cached content stays visible
-while live history and route confirmation finish; those checks do not show the
-header connection indicator. Dashboard layouts restore before the pane renders, and embedded
+transcript, and composer in the first pane frame, including the selected context-window
+badge and last run action. Stop stays disabled until the live connection confirms
+permission to stop the run. Cached content stays visible while live history and route
+confirmation finish; those checks do not show the header connection indicator.
+Dashboard layouts restore before the pane renders, and embedded
 HTML widgets restore their last board metadata from the same scoped conversation
 cache and start loading the isolated sandbox while connecting. Document requests
 still require the current Gateway connection and overlap the live board refresh.
@@ -221,11 +232,14 @@ plugin, and skill changes refresh it through the existing metadata owner.
 Saved dashboards restore independently of transcript validation, so a slow
 transcript download does not delay their layout. The Gateway still revalidates
 the board, its grants, and document tickets on connection.
-Older history loads from the Gateway as you scroll up. Cache upgrades discard
-older, unbounded transcript records; a connected visit fills the new cache.
-The first upward scroll or **Show earlier** refills the Gateway's current history
-window before continuing to older pages. Automatic viewport filling does not
-trigger this refill. Overlapping cached rows are deduplicated.
+Older history loads from the Gateway as you scroll up or choose **Show earlier**.
+If the browser saved only the most recent messages, the Control UI may first
+check where those messages end before asking for an older page. A visible,
+short chat can also make that check before its single automatic fill page. The
+check doesn't add a duplicate message or load an older page by itself.
+
+Cache upgrades discard older, unbounded transcript records. A connected visit
+fills the new cache. Overlapping cached rows are deduplicated.
 Deleting a session removes its transcript and prunes its rows from the saved sidebar without clearing unrelated conversations or sidebar content. An unchanged live handoff reuses the saved sidebar; roster read receipts alone do not trigger another write. Tabs sharing the same saved sidebar write each changed presentation once. A malformed individual transcript snapshot discards only that conversation.
 Clearing site data removes local recovery data.
 If browser storage is unavailable or no usable record exists, the connection
@@ -252,6 +266,9 @@ convert that retained input back into an unowned queue.
 
 Production builds prepare a generic offline shell and the critical Chat and New
 Session interface files, plus the signed-out fallback, through the service worker.
+The prepared Chat files include the code that validates saved conversations. Once
+the document opens, a matching conversation can appear without downloading that
+code or waiting for live history, even with Save-Data enabled.
 Static asset preparation can use the browser’s existing same-origin proxy sign-in;
 only integrity-matched build bytes with cacheable responses are admitted. After preparation
 completes, a failed navigation to a built-in app route can use the cached shell,
@@ -283,8 +300,10 @@ recheck the background download policy. English interface code is included; othe
 catalogs, the isolated Mermaid diagram renderer, and plugin-hosted assets are
 excluded from the background inventory and keep their existing loading behavior.
 
-Reloads reuse cached build-versioned fonts, themes, and the web manifest without
-contacting the Gateway. The service worker keeps the current complete build and
+Reloads reuse cached fonts, themes, and the web manifest without contacting the
+Gateway. Their URLs follow the combined public asset content rather than the release ID,
+so updates that leave the public asset set unchanged keep the same cache entries. An
+update from an older release switches to these URLs once. The service worker keeps the current complete build and
 one complete previous generation, so older open documents can still load their
 cached chunks. An incomplete replacement does not discard the last complete shell.
 Unchanged files referenced by the new inventory are retained before older caches
@@ -306,6 +325,105 @@ most reliable way to keep working through intermittent service.
 Until the background download finishes, unvisited views may still need a
 connection. Excluded optional assets and uncached external resources may also
 need a connection.
+
+## Fresh visits during Gateway downtime
+
+A stopped Gateway cannot serve a page or answer health requests. A prepared
+browser can still use the [cached shell](#offline-page-reload), including after
+an HTTP `503`. A first visit, cleared cache, or unavailable browser storage needs
+a response from a server that remains running.
+
+If your deployment already uses a reverse proxy, it can serve a small holding
+page while the Gateway is unavailable. A proxy on the same host covers Gateway
+process restarts, but not a host reboot. Covering a host reboot requires ingress
+on another host. Direct Gateway connections still fail while its listener is down.
+
+### Example: an existing Caddy proxy
+
+Merge this example into your existing Caddy site. Keep authentication before
+`vars` in the same `route`, and retain your upstream address, identity headers,
+and other `reverse_proxy` options. Do not replace your authentication configuration.
+See [trusted proxy auth](/gateway/trusted-proxy-auth) for that boundary.
+
+```caddy
+route {
+    # Keep your existing authentication directives here.
+    vars openclaw_gateway_proxy true
+    reverse_proxy 127.0.0.1:18789 {
+        # Keep your existing proxy options and identity headers here.
+    }
+}
+
+handle_errors 502 503 504 {
+    @gatewayProxy vars openclaw_gateway_proxy true
+    handle @gatewayProxy {
+        header {
+            Cache-Control "no-store"
+            Retry-After "5"
+        }
+        @uiNavigation {
+            method GET HEAD
+            path / /dashboard /dashboard/* /chat /chat/*
+            header Sec-Fetch-Mode navigate
+            header Sec-Fetch-Dest document
+        }
+        handle @uiNavigation {
+            header Content-Type "text/html; charset=utf-8"
+            respond `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenClaw temporarily unavailable</title>
+<h1>OpenClaw is temporarily unavailable</h1>
+<p>The Gateway is not responding. It may be restarting or offline.</p>
+<p><a href="">Try again</a> in a few seconds.</p>
+</html>` 503
+        }
+        handle {
+            header Content-Type "application/json"
+            respond `{"error":{"type":"service_unavailable","message":"Gateway temporarily unavailable"}}` 503
+        }
+    }
+    respond "{err.status_text}" {err.status_code}
+}
+```
+
+The request marker limits this response to failures after authentication.
+Authentication failures keep their status. Caddy's
+[`handle_errors`](https://caddyserver.com/docs/caddyfile/directives/handle_errors)
+handles proxy transport failures, not responses received from the Gateway.
+Gateway `401`, `403`, and `503` responses therefore retain their bodies and headers.
+The proxy reports unavailability, not an inferred upgrade or successful operation.
+
+The HTML matcher covers only the listed Control UI routes and browser document
+requests. Other requests receive JSON with HTTP `503`, `Retry-After: 5`, and
+`Cache-Control: no-store`. If you use `gateway.controlUi.basePath`, prefix each
+listed UI path with that value. For `/openclaw`, include both `/openclaw` and
+`/openclaw/` for the root page. Add other UI paths explicitly, without matching
+API, health, download, or plugin endpoints. Keep existing proxy path rewrites.
+
+Validate the merged configuration before reloading your existing proxy:
+
+```bash
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+```
+
+Test with a disposable Gateway and your existing proxy authentication. With its
+Gateway stopped, an authenticated request can exercise the document matcher:
+
+```bash
+curl -i https://openclaw.example.com/ \
+  -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document'
+curl -i https://openclaw.example.com/healthz
+curl -I https://openclaw.example.com/ \
+  -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document'
+```
+
+Expect HTML `503`, JSON `503`, and a bodyless `503`, respectively. Check the retry
+and cache headers on each response. Unauthenticated requests must still follow
+your proxy's sign-in policy. After starting the test Gateway, check that its
+normal responses pass through. A retry hint does not authorize replaying writes
+whose outcome is unknown.
 
 ## Gateway updates and suspended tabs
 
@@ -432,7 +550,8 @@ or suspension, and red when disconnected or a refresh is required. The sidebar f
 explains the interruption without moving the page and briefly shows **Connected** after recovery.
 With the sidebar collapsed, a flag beside the avatar appears for four seconds on status changes.
 Hover or focus the avatar to reopen it. If the flag would cover a composer or other writing
-controls, the avatar tooltip carries the status instead. The tooltip is hidden while the flag is visible.
+controls, the avatar tooltip shows only the connection status. Hovering or focusing the avatar
+shows no tooltip during normal operation or while the flag is visible.
 On mobile, status replaces the header breadcrumb and badges the menu button; opening the drawer
 shows the full footer row. Initial connection attempts use the two-second grace;
 an observed connection close shows status immediately.
@@ -449,19 +568,22 @@ retry waits 800–960 ms, and sustained failures spread retries across 12.5–15
 Server retry hints remain minimum waits and can extend beyond that normal cap, with up to
 20% additional spread. The Gateway's WebSocket ping/pong keepalive detects dead
 peers on the server, but browsers cannot observe those frames or receive a close
-over a silently dead link. A connected, visible tab checks inbound silence every
-five seconds. After two advertised heartbeat intervals (60 seconds by default),
-or 15 seconds after the first request sent since the last inbound frame, it sends
-one read-only `health` request without active integration probing. Sent requests
-still count after they time out; any inbound event or response resets that clock.
-It reconnects only if no event or response
-arrives during the next 10 seconds. A locally closed socket is retired immediately;
-recovery does not wait for an unreachable peer to finish the WebSocket closing handshake.
-Any inbound traffic proves the link is alive;
-a responsive but busy Gateway is not reconnected just because application ticks
-are delayed. Hidden tabs do not probe; returning to a suspended tab uses the
-existing wake recovery after two advertised heartbeat intervals of silence.
-An individual request timeout does not reset a socket that is receiving traffic.
+over a silently dead link. A connected, visible tab checks once a second. After
+two advertised heartbeat intervals of inbound silence (60 seconds by default),
+or about five seconds with an outbound request and no response, it sends a
+read-only `health` request without active integration probing. A local request
+timeout does not cancel this check. Only a reply to that probe, including a
+Gateway error, confirms the round trip. Ticks and replies to other requests
+do not retire an outstanding probe.
+
+The browser uses a 10-second probe window, or three times the last measured
+probe round trip on a slower connection (up to the idle heartbeat window when
+that window is longer than 10 seconds). If the first probe hasn't answered
+halfway through, the browser sends one confirmation. Either probe can answer.
+After one more window without either reply, the browser replaces the socket
+without waiting for the WebSocket closing handshake.
+Hidden tabs do not probe; a suspended tab can still reconnect on wake after
+two advertised heartbeat intervals of silence.
 Reconnecting does not replay
 arbitrary requests; read owners retry their reads, and write owners reconcile
 uncertain outcomes. Gateway startup hints keep their separate bounded timing
@@ -476,28 +598,33 @@ Sign-in failures use the sign-in flow, and a required dashboard refresh uses its
 retrying the connection does not replace either action. Live updates and realtime/session actions pause until the connection
 returns. Chat remains editable without a pre-queue helper. The conversation-specific outbox
 summary appears only after a message is queued, alongside the actual queued message.
+Once a connected chat is ready and idle, it preloads the queue controls. If the
+Gateway then goes offline, you can read and remove the first queued message
+without reloading. This warmup skips hidden tabs and browsers using Save-Data.
 
 Ordinary text and attachment sends require successful admission to the current tab's
 Gateway/session-scoped browser outbox. Eligible messages resume automatically after connection
 and account recovery, but an active run or an open queued-message edit can keep
-new sends waiting. **Inbox → System** shows local submissions that failed or
+new sends waiting. **Notifications → System** shows local submissions that failed or
 need recovery, with **Review** opening their conversation and its existing recovery
-controls. Ordinary queued messages stay in the chat queue; they do not raise Inbox attention.
+controls. Ordinary queued messages stay in the chat queue; they do not appear in **Notifications**.
 The account and connection indicators describe identity and connectivity, not message delivery.
 The composer count covers only its conversation and does not promise automatic sending.
 Draft text and saved messages awaiting destination recovery are separate.
 
-While a connected chat finishes account recovery, Send stays unavailable and
-explains that recovery is pending. Your draft stays in the composer. Once recovery
-finishes, ordinary messages can enter the queue even if chat history is still loading.
-Stop and approval controls keep their existing availability.
+Send stays unavailable while the browser is making its first Gateway connection
+or the connected chat is finishing account recovery. Your draft stays in the
+composer. Once recovery finishes, ordinary messages can enter the queue even if
+chat history is still loading. If the browser already knows the account for this
+Gateway, you can still queue messages during a disconnect. Stop and approval
+controls keep their existing availability.
 
-These Inbox entries are a read-only view of the current account’s browser-tab/Gateway outbox,
+These entries are a read-only view of the current account’s browser-tab/Gateway outbox,
 not a new server-side or cross-device inbox. They show available conversation labels, not message text,
 attachment names, or private error details. Review does not retry or discard anything, and
 entries cannot be dismissed independently of their pending copy. Local review remains available
-while disconnected; server-dependent Inbox actions remain unavailable. Return from Settings
-to the workspace to open Inbox.
+while disconnected; notification actions that need the Gateway remain unavailable. Return from Settings
+to the workspace to open **Notifications**.
 If storage fails, the composer keeps the unsent input and shows recovery guidance.
 
 Controls that need a live connection stay unavailable while offline. **Stop** can queue an exact
@@ -577,7 +704,11 @@ it does not by itself mean a new version was installed. If unsaved work blocks t
 reload, follow the displayed save or cancel guidance, then try again.
 
 A delayed history refresh preserves any newer run and its live output. A fresh idle
-response can clear a stale busy indicator after the run finishes.
+response can clear a stale busy indicator after the run finishes. If a visible
+chat stops receiving updates during a run, it checks the run status on the
+same connection. While the Gateway confirms that run is still active, the chat
+does not download the transcript again. Otherwise, it checks for a saved reply
+without resending your message or requiring a page reload.
 
 Transient history and live-subscription reads retry with backoff while their
 conversation and connection remain current. The bottom-left connection indicator

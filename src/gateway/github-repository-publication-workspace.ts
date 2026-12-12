@@ -18,7 +18,7 @@ import {
   type GitHubRepositoryPublicationSnapshot,
 } from "./github-repository-publication-snapshot.js";
 import { captureRepositoryDiskCheckpoint } from "./worker-environments/repository-workspace-snapshot.js";
-import { withSessionRepositoryCheckpoint } from "./worker-environments/session-repository-checkpoints.js";
+import { withSessionRepositoryPublicationCheckpoint } from "./worker-environments/session-repository-checkpoints.js";
 import { workerWorkspaceResultRef } from "./worker-environments/workspace-result-staging.js";
 
 export type RepositoryDiskPublicationSource = Pick<
@@ -105,11 +105,7 @@ export async function captureCheckpoint<T>(
   use: (
     facts: Pick<
       RepositoryGitHubPublicationRow,
-      | "checkpoint_ref"
-      | "checkpoint_digest"
-      | "source_head_commit"
-      | "source_index_tree"
-      | "workspace_tree"
+      "checkpoint_ref" | "checkpoint_digest" | "source_head_commit" | "workspace_tree"
     >,
     prepared: {
       snapshot: GitHubRepositoryPublicationSnapshot;
@@ -186,7 +182,7 @@ export async function captureCheckpoint<T>(
     ...authority,
     assertAction: assertSelected,
   };
-  return await withSessionRepositoryCheckpoint(
+  return await withSessionRepositoryPublicationCheckpoint(
     {
       workspaceId: row.workspace_id,
       checkpointRef: checkpointRef ?? undefined,
@@ -220,10 +216,13 @@ export async function captureCheckpoint<T>(
           checkpoint_ref: checkpointRef,
           checkpoint_digest: payload.publicationDigest,
           source_head_commit: snapshot.baseCommit,
-          source_index_tree: snapshot.baseTree,
           workspace_tree: snapshot.workspaceTree,
         },
-        { snapshot, snapshotRoot: payload.publicationStagingRoot, authority: selectedAuthority },
+        {
+          snapshot,
+          snapshotRoot: payload.publicationStagingRoot,
+          authority: selectedAuthority,
+        },
       );
     },
   );

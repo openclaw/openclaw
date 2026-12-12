@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import {
   hasSessionPresenceViewers,
   presenceUserLabel,
+  profilePresenceViewer,
   presenceViewerActivity,
   projectOnlinePresenceViewers,
   projectPresencePayload,
@@ -33,7 +34,7 @@ it("isolates namespaces while merging renamed tabs and excluding disconnected fa
     { instanceId: "raw-tab", user: raw, watchedSessions: ["raw-session"] },
     {
       instanceId: "profile-tab-2",
-      user: { ...profile, name: "Renamed profile" },
+      user: { ...profile, name: "Renamed profile", isGuest: true },
       watchedSessions: ["profile-extra"],
     },
     {
@@ -48,6 +49,7 @@ it("isolates namespaces while merging renamed tabs and excluding disconnected fa
   expect(forward.users).toEqual([
     expect.objectContaining({
       ...profile,
+      isGuest: true,
       watchedSessions: ["profile-extra", "profile-session"],
       entries,
     }),
@@ -136,4 +138,29 @@ it("ages person interaction independently of connection beacons and native input
   expect(activity(at(119_999))).toBe("active");
   expect(activity(at(600_000), at(5_000), { ts: now })).toBe("active");
   expect(activity(at(600_000), { ...at(0), reason: "disconnect" })).toBe("idle");
+});
+
+it.each([
+  { id: "person", login: "octocat", name: "octocat" },
+  { id: "person", login: null, name: "Person person" },
+  { id: "gateway-owner", login: null, name: undefined },
+])("uses one person identity for offline People ($id, $login)", ({ id, login, name }) => {
+  const person = profilePresenceViewer({
+    id,
+    displayName: null,
+    avatarMime: null,
+    hasAvatar: false,
+    githubIdentity: login
+      ? {
+          login,
+          profileUrl: "https://github.com/octocat",
+          avatarUrl: "https://avatars.githubusercontent.com/u/42?v=4",
+        }
+      : null,
+    emails: [],
+    mergedInto: null,
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  expect(person).toMatchObject({ name, avatarUrl: "/api/users/" + id + "/avatar?v=1" });
 });

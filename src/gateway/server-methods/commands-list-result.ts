@@ -56,7 +56,7 @@ export async function buildCommandsListResult(params: {
     ...params.projectSkillRoot,
   });
   const chatCommands = listChatCommandsForConfig(params.cfg, { skillCommands });
-  const skillsByKey = new Map(skillCommands.map((skill) => [`skill:${skill.skillName}`, skill]));
+  const skillsByName = new Map(skillCommands.map((skill) => [skill.name, skill]));
 
   const commands: CommandEntry[] = [];
 
@@ -72,7 +72,8 @@ export async function buildCommandsListResult(params: {
     ) {
       continue;
     }
-    const skill = skillsByKey.get(cmd.key);
+    const skill =
+      cmd.nativeName && cmd.key.startsWith("skill:") ? skillsByName.get(cmd.nativeName) : undefined;
     const baseName = cmd.nativeName ?? cmd.key;
     const nativeName =
       cmd.scope === "text"
@@ -150,10 +151,11 @@ export async function buildCommandsListResult(params: {
       ...(skill
         ? {
             skillDisplayName: truncateUtf16Safe(
-              skill.displayName ?? skill.skillName,
+              skill.displayName ?? textAliases?.[0] ?? skill.name,
               COMMAND_NAME_MAX_LENGTH,
             ),
             skillModelVisible: skill.modelVisible !== false,
+            skillReferenceable: !skill.promptTemplate,
           }
         : {}),
     });

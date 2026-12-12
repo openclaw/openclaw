@@ -35,7 +35,12 @@ import { withSessionTranscriptDeltaReader } from "../config/sessions/session-tra
 import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
 import { assertLegacyTranscriptPreparation } from "../config/sessions/session-transcript-preparation.js";
 import { normalizeRawDeltaLimits } from "../config/sessions/session-transcript-raw-cursor.js";
-import { targetDiscoveryLane } from "../config/sessions/session-transcript-worker-resources.js";
+import {
+  validateSessionTranscriptReplaySelection,
+  type SessionTranscriptReplayGroup,
+  type SessionTranscriptReplaySelection,
+} from "../config/sessions/session-transcript-replay.types.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { recordAssistantManagedMediaUrls } from "../config/sessions/transcript-assistant-delivery.js";
 import {
   resolveMirroredTranscriptText,
@@ -59,7 +64,11 @@ import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../routing/sessi
 import type { PluginNotice } from "../shared/plugin-notice.js";
 import { PLUGIN_NOTICE_KIND } from "../shared/transcript-only-openclaw-assistant.js";
 import type { AgentMessage } from "./agent-core.js";
-import { withProjectedSessionTranscriptWriteLock } from "./session-transcript-lock-runtime.js";
+import { projectSessionTranscriptAppendOptions } from "./session-transcript-append-options.js";
+import {
+  withProjectedSessionTranscriptWriteLock,
+  type SessionTranscriptWriteLockParams,
+} from "./session-transcript-lock-runtime.js";
 import {
   formatSessionTranscriptMemoryHitKey,
   parseSessionTranscriptMemoryHitKey,
@@ -78,12 +87,27 @@ import {
   isDeliveryMirrorAssistantMessage,
 } from "./session-transcript-mirror-correlation.js";
 
+export async function filterAnsweredChannelHistory(
+  params: Parameters<
+    typeof import("../channels/inbound-event/session-transcript-context.runtime.js").filterAnsweredChannelHistory
+  >[0],
+) {
+  const runtime = await import("../channels/inbound-event/session-transcript-context.runtime.js");
+  return runtime.filterAnsweredChannelHistory(params);
+}
+
 export type {
   TranscriptEntryAnchor,
   TranscriptTurnAdmission,
 } from "../config/sessions/session-accessor.js";
+export { markDirectChannelUserMessage } from "../sessions/channel-input-origin.js";
 export { scopeCommandTranscriptId } from "../config/sessions/command-transcript.js";
 export { hasPromptImageInput } from "../media/prompt-image-input.js";
+export {
+  withSessionTranscriptWrite,
+  type SessionTranscriptWriteContext,
+  type SessionTranscriptWriteLockParams,
+} from "./session-transcript-lock-runtime.js";
 export {
   readSessionTranscriptCatalogPage,
   readSessionTranscriptCatalogTitleAsync,
@@ -137,6 +161,25 @@ export function composeSessionTranscriptWriteAssertion(
 export type SessionTranscriptEvent = unknown;
 
 export type SessionTranscriptTargetParams = SessionTranscriptReadParams;
+
+export type { SessionTranscriptReplayGroup };
+export type SessionTranscriptReplayGroupsParams = SessionTranscriptTargetParams &
+  SessionTranscriptReplaySelection;
+
+/**
+ * Read canonical active-branch users and their adjacent runtime/system-update carriers.
+ * Results follow requested ID order (duplicates once); absent, non-user, and fenced IDs are omitted.
+ * The uncompressed source-byte budget includes carriers and rejects the entire read on overflow.
+ */
+export async function readSessionTranscriptReplayGroups(
+  params: SessionTranscriptReplayGroupsParams,
+): Promise<SessionTranscriptReplayGroup[]> {
+  const { entryIds, maxBytes, ...target } = params;
+  validateSessionTranscriptReplaySelection({ entryIds, maxBytes });
+  const selection = { entryIds: [...entryIds], maxBytes };
+  const scope = bindSessionTranscriptStoreScope(target);
+  return withSessionTranscriptDeltaReader(scope, (reader) => reader.replayGroups(selection));
+}
 
 /** Persists a successful yield's private context through the admitted session writer. */
 export async function appendSessionYieldContext(
@@ -276,10 +319,6 @@ export type SessionTranscriptAssistantMirrorAppendParams = SessionTranscriptRead
   updateMode?: SessionTranscriptUpdateMode;
 };
 
-export type SessionTranscriptWriteLockParams = SessionTranscriptTargetParams & {
-  config?: TranscriptMessageAppendOptions<unknown>["config"];
-};
-
 export type SessionTranscriptWriteLockContext = {
   appendMessage: <TMessage>(
     options: Omit<LockedTranscriptMessageAppendOptions<TMessage>, "config">,
@@ -289,22 +328,6 @@ export type SessionTranscriptWriteLockContext = {
   /** Exact-key facts from this captured transcript; never another session or store. */
   readMessageFacts: SessionTranscriptWriteLockAccessorContext["readMessageFacts"];
   target: SessionTranscriptTarget;
-};
-
-/** Optimistic transcript operations; each accepted append commits independently. */
-export type SessionTranscriptWriteContext = Omit<
-  SessionTranscriptWriteLockContext,
-  "appendMessage"
-> & {
-  appendMessage: <TMessage>(
-    options: Omit<
-      LockedTranscriptMessageAppendOptions<TMessage>,
-      | "config"
-      | "prepareMessageAfterIdempotencyCheck"
-      | "prepareMessageAfterIdempotencyCheckAsync"
-      | "beforeFreshMessageCommit"
-    >,
-  ) => Promise<TranscriptMessageAppendResult<TMessage> | undefined>;
 };
 
 type SessionTranscriptMirrorAppendResult =
@@ -458,7 +481,7 @@ export async function appendAssistantMirrorMessageByIdentity(
             params.signal?.throwIfAborted();
           },
           undefined,
-          targetDiscoveryLane,
+          sessionStoreLane,
         );
     if (!currentEntry?.sessionId) {
       return { ok: false, reason: "missing active session", code: "blocked" };
@@ -514,7 +537,7 @@ export async function appendAssistantMirrorMessageByIdentity(
               },
               undefined,
               params.signal,
-              targetDiscoveryLane,
+              sessionStoreLane,
             ).readLatestActiveMessage();
             events = latest ? [latest.event] : [];
           } catch (error) {
@@ -571,7 +594,7 @@ export async function appendSessionTranscriptMessageByIdentity<TMessage>(
 ): Promise<TranscriptMessageAppendResult<TMessage> | undefined> {
   return await appendTranscriptMessage(
     bindSessionTranscriptStoreScope(params, params.config),
-    params,
+    projectSessionTranscriptAppendOptions(params),
   );
 }
 
@@ -669,7 +692,11 @@ export async function appendSessionTranscriptMessageByIdentityStrict<TMessage>(
 export async function appendSessionTranscriptMessagesByIdentity<TMessage>(
   params: SessionTranscriptAppendMessagesParams<TMessage>,
 ): Promise<TranscriptMessageAppendResult<TMessage>[]> {
-  return await appendTranscriptMessages(params, params);
+  return await appendTranscriptMessages(params, {
+    config: params.config,
+    cwd: params.cwd,
+    messages: params.messages.map(projectSessionTranscriptAppendOptions),
+  });
 }
 
 /**
@@ -694,19 +721,6 @@ export async function withSessionTranscriptWriteLock<T>(
   run: (context: SessionTranscriptWriteLockContext) => Promise<T> | T,
 ): Promise<T> {
   return await withProjectedSessionTranscriptWriteLock(params, run, (context) => context);
-}
-
-/** Runs ordered optimistic writes; captured transcript versions fence later mutations. */
-export async function withSessionTranscriptWrite<T>(
-  params: SessionTranscriptWriteLockParams,
-  run: (context: SessionTranscriptWriteContext) => Promise<T> | T,
-): Promise<T> {
-  return await withProjectedSessionTranscriptWriteLock(
-    params,
-    run,
-    (context) => context,
-    "sequence",
-  );
 }
 
 /** Copies only the marker's known fields; caller objects may carry more. */

@@ -13,7 +13,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
 import { sessionFilesError } from "./session-files-errors.js";
-import type { GatewayRequestHandlers, RespondFn } from "./types.js";
+import type { GatewayClient, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 import {
   decodeUtf8Strict,
@@ -59,8 +59,9 @@ function resolveWorkspaceScopeOrRespond(
   params: { agentId: string; path?: string },
   cfg: OpenClawConfig,
   respond: RespondFn,
+  client: GatewayClient | null,
 ): { agentId: string; workspaceDir: string; browserPath: string } | null {
-  const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond);
+  const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond, client);
   if (!agentId) {
     return null;
   }
@@ -95,8 +96,13 @@ export const agentsWorkspaceHandlers: GatewayRequestHandlers = {
   "agents.workspace.list": defineValidatedGatewayHandler(
     "agents.workspace.list",
     validateAgentsWorkspaceListParams,
-    async ({ params, respond, context }) => {
-      const scope = resolveWorkspaceScopeOrRespond(params, context.getRuntimeConfig(), respond);
+    async ({ params, respond, context, client }) => {
+      const scope = resolveWorkspaceScopeOrRespond(
+        params,
+        context.getRuntimeConfig(),
+        respond,
+        client,
+      );
       if (!scope) {
         return;
       }
@@ -141,8 +147,13 @@ export const agentsWorkspaceHandlers: GatewayRequestHandlers = {
   "agents.workspace.get": defineValidatedGatewayHandler(
     "agents.workspace.get",
     validateAgentsWorkspaceGetParams,
-    async ({ params, respond, context }) => {
-      const scope = resolveWorkspaceScopeOrRespond(params, context.getRuntimeConfig(), respond);
+    async ({ params, respond, context, client }) => {
+      const scope = resolveWorkspaceScopeOrRespond(
+        params,
+        context.getRuntimeConfig(),
+        respond,
+        client,
+      );
       if (!scope) {
         return;
       }

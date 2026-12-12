@@ -12,7 +12,7 @@ import {
   PLUGIN_MANIFEST_FILENAME,
   resolvePackageExtensionEntries,
 } from "../plugins/manifest.js";
-import { unwrapDefaultModuleExport } from "../plugins/module-export.js";
+import { resolvePluginModuleExport, unwrapDefaultModuleExport } from "../plugins/module-export.js";
 import { controlUiSource } from "../plugins/package-manifest.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { getCachedPluginModuleLoader } from "../plugins/plugin-module-loader-cache.js";
@@ -21,12 +21,14 @@ import { defaultRuntime } from "../runtime.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
 import { shortenHomeInString } from "../utils.js";
 import { VERSION } from "../version.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatCliOperatorError } from "./failure-output.js";
 import { readPluginAuthoringJson as readJsonFile } from "./plugins-authoring-json.js";
 import {
   buildToolPluginManifest,
   buildToolPluginPackageManifest,
   createConfigSchema,
+  validatePackageEntry,
   validateToolPluginProject,
 } from "./plugins-authoring-metadata.js";
 import { buildPluginControlUi, writePluginBuildManifest } from "./plugins-control-ui-build.js";
@@ -70,7 +72,7 @@ function normalizeRelativePath(rootDir: string, targetPath: string): string {
     .relative(rootDir, path.resolve(rootDir, targetPath))
     .replaceAll(path.sep, "/");
   if (relative === ".." || relative.startsWith("../")) {
-    throw new Error(`entry must stay inside plugin root: ${targetPath}`);
+    throwExpectedCliError(`entry must stay inside plugin root: ${targetPath}`);
   }
   return relative.startsWith(".") ? relative : `./${relative}`;
 }
@@ -92,15 +94,14 @@ function resolveEntryPath(rootDir: string, entry: string | undefined): string {
 function readPackageManifest(rootDir: string): JsonObject {
   const packagePath = path.join(rootDir, "package.json");
   if (!fs.existsSync(packagePath)) {
-    throw new Error(`package.json not found: ${packagePath}`);
+    throwExpectedCliError(`package.json not found: ${packagePath}`);
   }
   return readJsonFile(packagePath);
 }
 
-export async function loadToolPlugin(params: { rootDir: string; entryPath: string }) {
-  // Tool and feature helpers publish the same static authoring metadata.
+function loadPluginEntryModule(params: { rootDir: string; entryPath: string }): unknown {
   if (!fs.existsSync(params.entryPath)) {
-    throw new Error(
+    throwExpectedCliError(
       `plugin entry not found: ${normalizeRelativePath(params.rootDir, params.entryPath)}`,
     );
   }
@@ -110,7 +111,12 @@ export async function loadToolPlugin(params: { rootDir: string; entryPath: strin
     loaderFilename: params.entryPath,
     aliasMap: buildPluginLoaderAliasMap(params.entryPath, process.argv[1], import.meta.url),
   });
-  const loaded = loader(toSafeImportPath(params.entryPath));
+  return loader(toSafeImportPath(params.entryPath));
+}
+
+export async function loadToolPlugin(params: { rootDir: string; entryPath: string }) {
+  // Tool and feature helpers publish the same static authoring metadata.
+  const loaded = loadPluginEntryModule(params);
   const mod =
     loaded && typeof loaded === "object"
       ? (loaded as { default?: unknown; createEntry?: unknown; entry?: unknown })
@@ -123,7 +129,7 @@ export async function loadToolPlugin(params: { rootDir: string; entryPath: strin
     : candidate);
   const metadata = getToolPluginMetadata(entry);
   if (!metadata) {
-    throw new Error(
+    throwExpectedCliError(
       `plugin entry does not expose tool or feature authoring metadata: ${normalizeRelativePath(
         params.rootDir,
         params.entryPath,
@@ -166,6 +172,7 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
         rootDir,
         controlUi: authored?.controlUi,
         channels: authored?.channels,
+        pluginId: authored?.id,
         rejectHardlinks: false,
       }),
     );
@@ -220,13 +227,19 @@ export async function collectPluginsValidationResult(
     return { valid: false, errors: [manifestResult.error] };
   }
   const manifest = readJsonFile(path.join(rootDir, PLUGIN_MANIFEST_FILENAME), true);
-  const { metadata } = await loadToolPlugin({ rootDir, entryPath });
-  const errors = validateToolPluginProject({
-    metadata,
-    manifest,
-    packageManifest,
-    entry: entryRelative,
-  });
+  const { definition, register } = resolvePluginModuleExport(
+    loadPluginEntryModule({ rootDir, entryPath }),
+  );
+  const metadata =
+    getToolPluginMetadata(definition) ??
+    (register ? undefined : (await loadToolPlugin({ rootDir, entryPath })).metadata);
+  const pluginId = metadata?.id ?? manifestResult.manifest.id;
+  const errors = metadata
+    ? validateToolPluginProject({ metadata, manifest, packageManifest, entry: entryRelative })
+    : validatePackageEntry(packageManifest, entryRelative);
+  if (!metadata && definition?.id && definition.id !== pluginId) {
+    errors.push(`openclaw.plugin.json id (${pluginId}) must match entry id (${definition.id})`);
+  }
   const browserSource = controlUiSource(packageManifest);
   if (browserSource) {
     const declaration = await buildPluginControlUi({ rootDir, source: browserSource, check: true });
@@ -238,10 +251,10 @@ export async function collectPluginsValidationResult(
     }
   }
   if (errors.length > 0) {
-    return { valid: false, pluginId: metadata.id, errors };
+    return { valid: false, pluginId, errors };
   }
 
-  return { valid: true, pluginId: metadata.id, errors: [] };
+  return { valid: true, pluginId, errors: [] };
 }
 
 export async function runPluginsValidateCommand(opts: PluginsValidateOptions): Promise<void> {
@@ -278,7 +291,7 @@ export async function runPluginsValidateCommand(opts: PluginsValidateOptions): P
 function normalizeRequiredPluginText(input: string, label: string): string {
   const value = input.trim();
   if (!value) {
-    throw new Error(`Plugin ${label} is required.`);
+    throwExpectedCliError(`Plugin ${label} is required.`);
   }
   return value;
 }
@@ -304,7 +317,7 @@ export async function runPluginsInitCommand(
   const requestedType = opts.type ?? "tool";
   const type = SUPPORTED_PLUGIN_SCAFFOLD_TYPES.find((candidate) => candidate === requestedType);
   if (!type) {
-    throw new Error(
+    throwExpectedCliError(
       `Unsupported plugin scaffold type "${requestedType}". Supported types: ${SUPPORTED_PLUGIN_SCAFFOLD_TYPES.join(
         ", ",
       )}.`,
@@ -315,26 +328,30 @@ export async function runPluginsInitCommand(
     : `openclaw-plugin-${id}`;
   const rootDir = path.resolve(opts.directory ?? id);
   if (opts.force !== true && fs.existsSync(rootDir)) {
-    throw new Error(`Refusing to overwrite existing path: ${rootDir}`);
+    throwExpectedCliError(`Refusing to overwrite existing path: ${rootDir}`);
   }
-  fs.mkdirSync(path.join(rootDir, "src"), { recursive: true });
+  if (type !== "feature") {
+    fs.mkdirSync(path.join(rootDir, "src"), { recursive: true });
+  }
 
   if (type === "feature") {
     writeFeaturePluginScaffold({ rootDir, id, name });
   } else if (type === "provider") {
-    const envVar = `${id
+    // Model references reserve `/` as the provider/model separator.
+    const providerId = id.startsWith("@") ? id.slice(1).replace("/", "-") : id;
+    const envVar = `${providerId
       .replace(/[^a-z0-9]+/giu, "_")
       .replace(/^_+|_+$/gu, "")
       .toUpperCase()}_API_KEY`;
-    const parts = id.split(/-+/u).filter(Boolean);
+    const parts = providerId.split(/-+/u).filter(Boolean);
     const optionKey = `${parts
       .map((part, index) =>
         index === 0 ? part : `${part.charAt(0).toUpperCase()}${part.slice(1)}`,
       )
       .join("")}ApiKey`;
-    const flagName = `--${id}-api-key`;
+    const flagName = `--${providerId}-api-key`;
     const defaultModelId = "example-chat";
-    const defaultModelRef = `${id}/${defaultModelId}`;
+    const defaultModelRef = `${providerId}/${defaultModelId}`;
     const description = `Add ${name} models to OpenClaw.`;
     const packageManifest = {
       name: packageName,
@@ -386,6 +403,7 @@ export async function runPluginsInitCommand(
       },
     };
     const idLiteral = JSON.stringify(id);
+    const providerIdLiteral = JSON.stringify(providerId);
     const nameLiteral = JSON.stringify(name);
     const envVarLiteral = JSON.stringify(envVar);
     const defaultModelIdLiteral = JSON.stringify(defaultModelId);
@@ -394,7 +412,7 @@ export async function runPluginsInitCommand(
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-auth";
 
 const PLUGIN_ID = ${idLiteral};
-const PROVIDER_ID = PLUGIN_ID;
+const PROVIDER_ID = ${providerIdLiteral};
 const DEFAULT_MODEL_ID = ${defaultModelIdLiteral};
 const DEFAULT_MODEL_REF = ${defaultModelRefLiteral};
 
@@ -406,7 +424,7 @@ export default definePluginEntry({
     api.registerProvider({
       id: PROVIDER_ID,
       label: ${nameLiteral},
-      docsPath: "/providers/${id}",
+      docsPath: "/providers/${providerId}",
       envVars: [${envVarLiteral}],
       auth: [
         createProviderApiKeyAuthMethod({
@@ -478,7 +496,7 @@ describe(${idLiteral}, () => {
 
     entry.register(api as OpenClawPluginApi);
 
-    expect(providers.map((provider) => provider.id)).toEqual([${idLiteral}]);
+    expect(providers.map((provider) => provider.id)).toEqual([${providerIdLiteral}]);
     expect(providers[0]?.label).toBe(${nameLiteral});
     expect(providers[0]?.envVars).toEqual([${envVarLiteral}]);
 
@@ -490,10 +508,10 @@ describe(${idLiteral}, () => {
       { id: "api-key", kind: "api_key", starterModel: ${defaultModelRefLiteral} },
     ]);
     for (const [apiKey, configuredId, baseUrl, expectedBaseUrl] of [
-      [undefined, ${idLiteral}, "https://configured.example/v1", null],
-      ["fixture-api-key", ${JSON.stringify(`${id}-unrelated`)}, "https://unrelated.example/v1", "https://api.example.com/v1"],
-      ["fixture-api-key", ${JSON.stringify(` ${id.toUpperCase()} `)}, " https://configured.example/v1 ", "https://configured.example/v1"],
-      ["fixture-api-key", ${idLiteral}, " ", "https://api.example.com/v1"],
+      [undefined, ${providerIdLiteral}, "https://configured.example/v1", null],
+      ["fixture-api-key", ${JSON.stringify(`${providerId}-unrelated`)}, "https://unrelated.example/v1", "https://api.example.com/v1"],
+      ["fixture-api-key", ${JSON.stringify(` ${providerId.toUpperCase()} `)}, " https://configured.example/v1 ", "https://configured.example/v1"],
+      ["fixture-api-key", ${providerIdLiteral}, " ", "https://api.example.com/v1"],
     ] as const) {
       const result = await provider.catalog.run({
         config: { models: { providers: { [configuredId]: { baseUrl, models: [] } } } },
@@ -602,17 +620,17 @@ jobs:
       name,
       description,
       version: packageManifest.version,
-      providers: [id],
+      providers: [providerId],
       setup: {
         providers: [
           {
-            id,
+            id: providerId,
             envVars: [envVar],
           },
         ],
       },
       configSchema: createConfigSchema(),
-      activation: { onStartup: true, providers: [id], capabilities: ["provider"] },
+      activation: { onStartup: true, providers: [providerId], capabilities: ["provider"] },
     });
   } else {
     const packageManifest = {

@@ -16,12 +16,17 @@ import type { AgentFileEntry } from "../../api/types.ts";
 import type { OpenClawModalDialog } from "../../components/modal-dialog.tsx";
 import { HubTabs } from "../../components/solid/hub-tabs.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { MarkdownHtml } from "../../components/solid/markdown-html.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
-import { SettingsEmpty, SettingsSection } from "../../components/solid/settings-ui.tsx";
 import "../../components/modal-dialog.tsx";
-import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
+import {
+  SettingsEmpty,
+  SettingsLoadingSkeleton,
+  SettingsSection,
+} from "../../components/solid/settings-ui.tsx";
 import "../../components/tooltip.ts";
+import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatBytes } from "../../lib/agents/display.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
@@ -31,7 +36,7 @@ import { AgentFilePreview } from "./agent-file-preview.tsx";
 import type { AgentsPageView } from "./agents-page-state.ts";
 import { hasAgentFileContent, isAgentFileDirty, type AgentFileOutcome } from "./files.ts";
 import { AgentPanelAction } from "./panel-ui.tsx";
-import { AgentReadNotice, createAgentReadPending } from "./read-status.tsx";
+import { AgentReadNotice } from "./read-status.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -104,7 +109,6 @@ export function AgentFiles(
       canWrite: boolean;
     },
 ) {
-  const inventoryPending = createAgentReadPending(() => params.listRead);
   const contentRequest = createMemo(() => ({ request: params.readData().agentFileRead }), {
     equals: (previous, next) => previous.request === next.request,
   });
@@ -113,7 +117,7 @@ export function AgentFiles(
   });
   const loading = () =>
     params.readData().agentFilesLoading ||
-    inventoryPending() ||
+    params.listLoading ||
     (params.readData().agentFileRead !== null &&
       (isPending(contentRead) || latest(contentRead) === undefined));
   // The owner admits writes synchronously, including overwrite's preceding hash read.
@@ -123,9 +127,25 @@ export function AgentFiles(
     setSaving(true);
     yield Promise.race([completion, retired]);
   });
-  const save = (name: string, overwrite = false) => {
+  let saveButton: HTMLButtonElement | undefined;
+  let editorElement: HTMLTextAreaElement | undefined;
+  const recoveryBusy = () => loading() || saving();
+  const focusOnResolution = (source: HTMLButtonElement, target: HTMLElement | undefined) => {
+    const presentation = params.presentationRetired();
+    return () => {
+      if (
+        presentation === params.presentationRetired() &&
+        source.ownerDocument.activeElement === source
+      ) {
+        target?.focus();
+      }
+    };
+  };
+  const save = (name: string, onOverwrite?: () => void) => {
     const retired = params.presentationRetired();
-    const completion = overwrite ? params.onFileOverwrite(name) : params.onFileSave(name);
+    const completion = onOverwrite
+      ? params.onFileOverwrite(name, onOverwrite)
+      : params.onFileSave(name);
     if (completion) {
       // Publish the admitted owner state before opening the optimistic transaction.
       onSettled(() => {
@@ -177,9 +197,9 @@ export function AgentFiles(
           <AgentFileStatus
             request={params.readData().agentFileOutcome}
             fallback={(message) => (
-              <div class="callout danger" role="alert">
+              <InlineAlert tone="danger" role="alert">
                 {message}
-              </div>
+              </InlineAlert>
             )}
           >
             <AgentReadNotice request={params.listRead} />
@@ -187,7 +207,7 @@ export function AgentFiles(
         }
       >
         {(name) => (
-          <div class="callout danger" role="alert">
+          <InlineAlert tone="danger" role="alert">
             <AgentFileStatus
               request={params.readData().agentFileOutcome}
               fallback={(message) => <span>{message}</span>}
@@ -198,21 +218,35 @@ export function AgentFiles(
               <button
                 class="btn btn--sm"
                 type="button"
-                disabled={loading() || saving()}
-                onClick={() => void params.onFileReload(name())}
+                aria-disabled={recoveryBusy() ? "true" : undefined}
+                tabindex={recoveryBusy() ? -1 : undefined}
+                onClick={(event) => {
+                  if (!recoveryBusy()) {
+                    void params.onFileReload(
+                      name(),
+                      focusOnResolution(event.currentTarget, editorElement),
+                    );
+                  }
+                }}
               >
                 {t("common.reload")}
               </button>
               <button
                 class="btn btn--sm"
                 type="button"
-                disabled={loading() || saving() || !params.canWrite}
-                onClick={() => save(name(), true)}
+                disabled={!params.canWrite}
+                aria-disabled={recoveryBusy() ? "true" : undefined}
+                tabindex={recoveryBusy() ? -1 : undefined}
+                onClick={(event) => {
+                  if (!recoveryBusy()) {
+                    save(name(), focusOnResolution(event.currentTarget, saveButton));
+                  }
+                }}
               >
                 {t("agents.files.overwrite")}
               </button>
             </div>
-          </div>
+          </InlineAlert>
         )}
       </Show>
       <SettingsSection
@@ -221,7 +255,7 @@ export function AgentFiles(
           list() ? (
             <>
               {t("agents.files.coreFilesSubtitle")} {t("agents.files.workspace")}:
-              <code>{list()?.workspace}</code>
+              <code class="agent-files-workspace">{list()?.workspace}</code>
             </>
           ) : (
             t("agents.files.coreFilesSubtitle")
@@ -236,7 +270,12 @@ export function AgentFiles(
         }
       >
         {!list() ? (
-          <SettingsEmpty message={t("agents.files.loadHint")} />
+          <Show
+            when={params.listLoading}
+            fallback={<SettingsEmpty message={t("agents.files.loadHint")} />}
+          >
+            <SettingsLoadingSkeleton rows={1} />
+          </Show>
         ) : files().length === 0 ? (
           <SettingsEmpty message={t("agents.files.empty")} />
         ) : (
@@ -298,7 +337,6 @@ export function AgentFiles(
               >
                 {(entry) => {
                   let previewModal: OpenClawModalDialog | undefined;
-                  let editorElement: HTMLTextAreaElement | undefined;
                   const [fullscreen, setFullscreen] = createSignal(false);
                   const fullscreenLabel = () =>
                     t(fullscreen() ? "agents.files.collapsePreview" : "agents.files.expandPreview");
@@ -326,24 +364,35 @@ export function AgentFiles(
                           </button>
                           <AgentPanelAction
                             label={t("common.reset")}
-                            disabled={!params.canWrite || !hasBase() || !isDirty()}
+                            disabled={!params.canWrite || loading() || !hasBase() || !isDirty()}
                             onClick={() => params.onFileReset(entry().name)}
                           />
                           <button
                             class="btn btn--sm primary"
-                            disabled={!params.canWrite || !hasContent() || saving() || !isDirty()}
-                            onClick={() => save(entry().name)}
+                            ref={(element) => (saveButton = element)}
+                            disabled={
+                              !params.canWrite ||
+                              !hasContent() ||
+                              (!saving() && (loading() || !isDirty()))
+                            }
+                            aria-disabled={saving() ? "true" : undefined}
+                            tabindex={saving() ? -1 : undefined}
+                            onClick={() => {
+                              if (!saving()) {
+                                save(entry().name);
+                              }
+                            }}
                           >
                             {saving() ? t("common.saving") : t("common.save")}
                           </button>
                         </div>
                       </div>
                       {showMissing() ? (
-                        <div class="callout info">
+                        <InlineAlert tone="info">
                           {entry().expectedAbsent === true
                             ? t("agents.files.createHint")
                             : t("agents.files.missingHint")}
-                        </div>
+                        </InlineAlert>
                       ) : undefined}
                       <label class="field agent-file-field">
                         <span>{t("agents.files.content")}</span>
@@ -442,7 +491,7 @@ export function AgentFiles(
                                     <button
                                       type="button"
                                       class={[
-                                        "oc-dialog__close md-preview-expand-btn",
+                                        "oc-icon-button oc-icon-button--28 oc-dialog__close md-preview-expand-btn",
                                         { "is-fullscreen": fullscreen() },
                                       ]}
                                       aria-label={fullscreenLabel()}
@@ -457,18 +506,16 @@ export function AgentFiles(
                                       </span>
                                     </button>
                                   </openclaw-tooltip>
-                                  <openclaw-tooltip prop:content={t("agents.files.closePreview")}>
-                                    <button
-                                      type="button"
-                                      class="oc-dialog__close"
-                                      aria-label={t("agents.files.closePreview")}
-                                      onClick={() => closePreview()}
-                                    >
-                                      <span aria-hidden="true">
-                                        <Icon name="x" />
-                                      </span>
-                                    </button>
-                                  </openclaw-tooltip>
+                                  <button
+                                    type="button"
+                                    class="oc-icon-button oc-icon-button--28 oc-dialog__close"
+                                    aria-label={t("agents.files.closePreview")}
+                                    onClick={() => closePreview()}
+                                  >
+                                    <span aria-hidden="true">
+                                      <Icon name="x" />
+                                    </span>
+                                  </button>
                                 </div>
                                 {preview().activePathLabel !== preview().activeName ? (
                                   <div

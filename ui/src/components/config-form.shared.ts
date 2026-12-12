@@ -29,6 +29,8 @@ export type ConfigFormProps = {
   onHideAdvanced?: () => void;
   sectionActions?: JSX.Element;
   showSectionDocs?: boolean;
+  /** Replaces the section's own heading and description. */
+  sectionTitle?: string;
   sectionPrelude?: JSX.Element;
   /**
    * Sections a curated page has already explained: its own title, no tier split, and
@@ -58,6 +60,7 @@ export type ConfigTierGroupsProps = {
   schema: JsonSchema;
   path: Array<string | number>;
   hints: ConfigUiHints;
+  linkedSetting?: string | null;
   revealAdvanced: boolean;
   onShowAdvanced: () => void;
   onHideAdvanced?: () => void;

@@ -60,32 +60,18 @@
   color: var(--muted);
   white-space: nowrap;
 }
-.chat-context__note {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--muted);
-  margin: 8px 0;
-}
 .chat-context--popover {
-  margin-top: 10px;
+  margin-top: 9px;
   .chat-context__bar {
     height: 5px;
-    margin: 0 0 6px;
+    margin: 0 0 4px;
     border-radius: var(--radius-full);
     background: color-mix(in srgb, var(--muted) 20%, transparent);
   }
   .chat-context__row {
-    grid-template-columns: 16px minmax(0, 1fr) auto;
-    min-height: 26px;
-    height: 26px;
-    padding: 0;
-    border-radius: 0;
-  }
-  .chat-context__swatch {
-    justify-self: center;
-  }
-  .chat-context__note {
-    margin: 0;
+    grid-template-columns: 8px minmax(0, 1fr) auto;
+    gap: 8px;
+    height: 24px;
   }
   .context-usage__report-skeleton {
     margin-top: 0;

@@ -11,6 +11,7 @@ import { CONTROL_UI_LOCALE_ENTRIES } from "../../scripts/lib/control-ui-i18n-con
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   acceptsWorkflowPaths,
+  evaluateWorkflow,
   readWorkflow,
   runGit,
   type WorkflowStep,
@@ -105,7 +106,6 @@ async function createFixture() {
   put(root, "scripts/control-ui-i18n.ts", "generator policy\n");
   put(root, "source/input.txt", [...original]);
   for (const locale of locales) {
-    put(root, "ui/src/i18n/.i18n/glossary." + locale + ".json", "[]\n");
     for (const assets of assetRoots) {
       put(root, assets + "/" + locale + ".tm.jsonl", "");
       put(root, assets + "/" + locale + ".meta.json", metadata(locale));
@@ -183,7 +183,7 @@ it("rejects a replacement history before importing matching artifact envelopes",
   expect(runGit(f.root, ["status", "--porcelain"])).toBe("");
 });
 
-it.each(["canonical", "metadata", "glossary", "policy", "ownership"])(
+it.each(["canonical", "metadata", "policy", "ownership"])(
   "discards worker memory when %s changes without overwriting canonical inputs",
   async (change) => {
     const f = await createFixture();
@@ -191,8 +191,6 @@ it.each(["canonical", "metadata", "glossary", "policy", "ownership"])(
       put(f.root, svMemory, workerMemory("sv").replace("Behåll", "Korrigerad"));
     } else if (change === "metadata") {
       put(f.root, svMetadata, metadata("sv", { fallbackKeys: ["keep"] }));
-    } else if (change === "glossary") {
-      put(f.root, "ui/src/i18n/.i18n/glossary.sv.json", [{ source: "Keep", target: "Korrigerad" }]);
     } else if (change === "policy") {
       put(f.root, "scripts/control-ui-i18n.ts", "new generator policy");
     } else {
@@ -241,6 +239,14 @@ it("refuses producer fallbacks and a checkout outside the bound source", async (
       identity: { ...f.identity, sourceCommit: "b".repeat(40) },
     }),
   ).rejects.toThrow("checkout differs");
+});
+
+it("serializes push reconciliation with scheduled publication", () => {
+  const group = workflow.concurrency.group;
+  expect(evaluateWorkflow(group, { eventName: "push" })).toBe(
+    evaluateWorkflow(group, { eventName: "schedule" }),
+  );
+  expect(workflow.concurrency).toMatchObject({ queue: "max", "cancel-in-progress": false });
 });
 
 it("uses only same-run transport and the unchanged terminal publisher", () => {

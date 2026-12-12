@@ -20,8 +20,13 @@ export function validateWorkerProviderContract(
     "renew",
     "maintain",
     "prepareProvision",
+    "resolveNodeRuntimeTarget",
     "listMachineOptions",
     "runSetupCommand",
+    "refreshPreparedProject",
+    "resolvePreparedRepositorySnapshot",
+    "listPreparedRepositorySnapshots",
+    "resumeNode",
     "setRetainedState",
   ] as const) {
     if (provider[method] !== undefined && typeof provider[method] !== "function") {

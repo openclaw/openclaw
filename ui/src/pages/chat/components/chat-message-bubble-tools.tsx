@@ -1,40 +1,44 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
-import { For, lazy, Show } from "solid-js";
+import { createMemo, For, lazy, merge, Show } from "solid-js";
 import { readNodePermissionRequest } from "../../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { registerChatToolContentEnglish } from "../../../i18n/locales/en-chat-tool-content.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
+import { isRoutineWidgetReceipt } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
 import { ChatImportBoundary } from "./chat-import-boundary.tsx";
 import { ActivityOperation } from "./chat-message-activity-operation.tsx";
 import { OmittedMedia } from "./chat-message-attachment-status-solid.tsx";
 import type { ActivityOperationProps } from "./chat-message-bubble-options.ts";
 import type { MessageContentProps as ContentProps } from "./chat-message-bubble-presentation.ts";
-import { ToolPreview } from "./chat-message-deferred.tsx";
-import { ChatPermissionCard } from "./chat-permission-card.tsx";
-import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
+import {
+  ChatPermissionCard,
+  ExpandedToolCardContent,
+  ToolPreview,
+} from "./chat-message-deferred.tsx";
+import { ChatToolIcon, LoadingToolRow } from "./chat-tool-card-chrome.tsx";
 import type { ToolCardOptions } from "./chat-tool-card-types.ts";
 import { ChatToolCard, ToolApprovalReviews } from "./chat-tool-cards.solid.tsx";
-import {
-  ExpandedToolCardContent,
-  RawOutputToggle,
-  ToolOutcome,
-} from "./chat-tool-content.solid.tsx";
 import { toolResultSurfaceProps } from "./chat-tool-render-model.ts";
 
-const ToolMessageSummary = lazy(() => import("./chat-tool-card-row.solid.tsx"), {
-  export: "ToolMessageSummary",
+registerEnglishCatalog(registerChatToolContentEnglish);
+
+const StandaloneToolRow = lazy(() => import("./chat-tool-card-row.solid.tsx"), {
+  export: "StandaloneToolRow",
 });
 
-type ToolMessageProps = ContentProps & { renderContents: () => JSX.Element };
+type ToolMessageProps = ContentProps & {
+  renderContents: () => JSX.Element;
+};
 
 export function InlineToolCards(props: {
   cards: ToolCard[];
   options: Omit<ToolCardOptions, "expanded" | "onToggleExpanded"> & {
-    isToolExpanded?: (id: string) => boolean;
+    isToolExpanded?: (id: string, card?: ToolCard) => boolean;
     onToggleToolExpanded?: (id: string, expanded?: boolean) => void;
     toolCardOverrides?: ReadonlyMap<ToolCard, ActivityOperationProps | null>;
   };
@@ -44,21 +48,20 @@ export function InlineToolCards(props: {
       <For each={props.cards} keyed={(card) => card.callId ?? card}>
         {(card, index) => {
           const disclosureId = () => `${props.options.messageKey}:toolcard:${index()}`;
-          const expanded = () => props.options.isToolExpanded?.(disclosureId()) ?? false;
+          const expanded = createMemo(
+            () => props.options.isToolExpanded?.(disclosureId(), card()) ?? false,
+          );
+          const options = merge(() => props.options, {
+            get expanded() {
+              return expanded();
+            },
+            onToggleExpanded: () =>
+              props.options.onToggleToolExpanded?.(disclosureId(), expanded()),
+          });
           return (
             <Show
               when={props.options.toolCardOverrides?.has(card())}
-              fallback={
-                <ChatToolCard
-                  card={card()}
-                  options={{
-                    ...props.options,
-                    expanded: expanded(),
-                    onToggleExpanded: () =>
-                      props.options.onToggleToolExpanded?.(disclosureId(), expanded()),
-                  }}
-                />
-              }
+              fallback={<ChatToolCard card={card()} options={options} />}
             >
               <Show when={props.options.toolCardOverrides?.get(card())}>
                 {(operation) => <ActivityOperation {...operation()} />}
@@ -80,7 +83,6 @@ export function AssistantViews(props: ContentProps) {
     <Show when={props.state().sourceRole === "assistant"}>
       <For each={props.state().assistantViewBlocks} keyed={false}>
         {(block) => {
-          let rawToggle: HTMLButtonElement | undefined;
           return (
             <div class="chat-tool-card__widget-host">
               <ToolPreview
@@ -88,11 +90,6 @@ export function AssistantViews(props: ContentProps) {
                 surface="chat_message"
                 options={{
                   rawText: block().rawText ?? null,
-                  toggleRawDetails: () => {
-                    const open = rawToggle?.getAttribute("aria-expanded") !== "true";
-                    rawToggle?.click();
-                    return Boolean(rawToggle && open);
-                  },
                   canvasPluginSurfaceUrl: props.options.canvasPluginSurfaceUrl,
                   mediaReadAllowed: props.options.mediaReadAllowed,
                   boardProvider: props.options.boardProvider,
@@ -103,16 +100,6 @@ export function AssistantViews(props: ContentProps) {
                   messageTimestamp: messageTimestamp(),
                 }}
               />
-              <Show when={block().rawText}>
-                <div class="chat-tool-card__widget-raw">
-                  <openclaw-chat-tool-raw style={{ display: "contents" }}>
-                    <RawOutputToggle
-                      text={block().rawText!}
-                      toggleRef={(element) => (rawToggle = element)}
-                    />
-                  </openclaw-chat-tool-raw>
-                </div>
-              </Show>
             </div>
           );
         }}
@@ -122,6 +109,11 @@ export function AssistantViews(props: ContentProps) {
 }
 
 export function BubbleToolCards(props: ContentProps) {
+  const options = merge(() => props.state().toolRenderOptions, {
+    get showApprovalReviews() {
+      return props.state().isStandaloneToolMessage ? false : undefined;
+    },
+  });
   return (
     <>
       <Show when={props.state().hasToolCards}>
@@ -131,15 +123,7 @@ export function BubbleToolCards(props: ContentProps) {
             props.state().expandsSingleToolCard &&
             props.state().singleToolCard
           }
-          fallback={
-            <InlineToolCards
-              cards={props.state().toolCards}
-              options={{
-                ...props.state().toolRenderOptions,
-                showApprovalReviews: props.state().isStandaloneToolMessage ? false : undefined,
-              }}
-            />
-          }
+          fallback={<InlineToolCards cards={props.state().toolCards} options={options} />}
         >
           <openclaw-chat-tool-content style={{ display: "contents" }}>
             <ExpandedToolCardContent
@@ -151,7 +135,14 @@ export function BubbleToolCards(props: ContentProps) {
       </Show>
       <Show when={props.state().isStandaloneToolMessage && props.state().failedToolCard}>
         <openclaw-chat-tool-outcome style={{ display: "contents" }}>
-          <ToolOutcome outcome="failed" exitCode={props.state().failedToolCard!.exitCode} />
+          <div class="chat-tool-card__outcome">
+            {props.state().failedToolCard!.exitCode !== undefined &&
+            props.state().failedToolCard!.exitCode !== 0
+              ? t("chat.toolCards.exitCode", {
+                  code: String(props.state().failedToolCard!.exitCode),
+                })
+              : t("chat.toolCards.failed")}
+          </div>
         </openclaw-chat-tool-outcome>
       </Show>
     </>
@@ -167,6 +158,12 @@ function ToolMessageFallback(props: ToolMessageProps) {
   return (
     <div
       ref={(element) => (host = element)}
+      style={{
+        display:
+          props.state().singleToolCard && isRoutineWidgetReceipt(props.state().singleToolCard!)
+            ? "none"
+            : undefined,
+      }}
       class={[
         "chat-tool-msg-collapse chat-tool-msg-collapse--manual",
         { "is-open": props.state().toolMessageExpanded },
@@ -176,13 +173,8 @@ function ToolMessageFallback(props: ToolMessageProps) {
         identity={[props.options.sessionKey, props.messageKey]}
         connected={() => Boolean(host?.isConnected)}
         fallback={() => (
-          <button
-            class="chat-inline-disclosure chat-tool-msg-summary"
-            type="button"
-            disabled
-            aria-busy="true"
-          >
-            <span class="chat-tool-msg-summary__icon">
+          <LoadingToolRow
+            icon={
               <Show when={identity()} fallback={<Icon name="zap" />}>
                 {(display) => (
                   <ChatToolIcon
@@ -195,27 +187,25 @@ function ToolMessageFallback(props: ToolMessageProps) {
                   />
                 )}
               </Show>
+            }
+          >
+            <span class="chat-tool-msg-summary__label">
+              {identity() && !props.state().markdown && props.state().images.length === 0
+                ? identity()!.label
+                : t("chat.toolCards.toolOutput")}
             </span>
-            <span class="chat-tool-disclosure__content">
-              <span class="chat-tool-msg-summary__label">
-                {identity() && !props.state().markdown && props.state().images.length === 0
-                  ? identity()!.label
-                  : t("chat.toolCards.toolOutput")}
-              </span>
-            </span>
-            <span class="chat-tool-row__chevron" aria-hidden="true">
-              <Icon name="chevronRight" />
-            </span>
-          </button>
+          </LoadingToolRow>
         )}
       >
-        <ToolMessageSummary state={props.state()} options={props.options} />
+        <StandaloneToolRow state={props.state()} options={props.options} />
       </ChatImportBoundary>
       <Show
         when={props.state().toolMessageExpanded}
         fallback={<OmittedMedia items={props.state().omittedMedia} />}
       >
-        <div class="chat-tool-msg-body">{props.renderContents()}</div>
+        <Show when={!props.state().inspectedImage}>
+          <div class="chat-tool-msg-body">{props.renderContents()}</div>
+        </Show>
       </Show>
       <For each={props.state().toolCards} keyed={(card) => card.callId ?? card}>
         {(card) => (

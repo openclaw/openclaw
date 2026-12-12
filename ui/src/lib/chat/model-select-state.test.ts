@@ -1,6 +1,7 @@
 // @vitest-environment node
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ModelCatalogEntry, SessionsListResult } from "../../api/types.ts";
+import { i18n } from "../../i18n/index.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import {
   normalizeChatFastModeInput,
@@ -281,6 +282,7 @@ it.each<[string, string[], boolean]>([
   ["codex", [], true],
   ["xai", ["xai", "proxy"], true],
   ["openrouter", ["proxy-a", "proxy-b"], false],
+  ["minimax", ["minimax", "proxy"], false],
 ])(
   "resolves Fast applicability for %s from the selected catalog",
   (provider, providers, supported) => {
@@ -310,7 +312,7 @@ it.each([
     );
   },
 );
-it("keeps a saved off preference clearable on a no-op route", () => {
+it("hides speed controls while preserving a saved off preference on a no-op route", () => {
   const sessionsResult = session("claude-sonnet-5", "anthropic");
   expectFast(
     {
@@ -322,7 +324,7 @@ it("keeps a saved off preference clearable on a no-op route", () => {
         model("claude-opus-5", "Opus 5", "anthropic", { supportsFastMode: true }),
       ],
     },
-    { supported: true, disabled: false, nextValue: "" },
+    { supported: false, disabled: true, nextValue: "", persistedOverride: "off" },
   );
 });
 
@@ -450,31 +452,64 @@ it("uses Standard for a model's authoritative Standard-only capability without c
       currentOverride: "off",
       label: "Standard",
       disabled: true,
-      supported: true,
+      supported: false,
       ultrafastSupported: false,
     });
     expectFast(
       fastRoute({ supportsFastMode: false, serviceTiers: ["priority", "ultrafast"] }, { fastMode }),
-      { disabled: !fastMode },
+      { disabled: true, supported: false },
     );
   }
 });
 
-it.each<[string[], Partial<FastState>]>([
-  [
-    ["default", "priority"],
-    { active: true, currentOverride: "on", label: "Fast", disabled: false },
-  ],
-  [
-    ["default"],
-    { active: false, currentOverride: "off", label: "Standard", disabled: true, supported: true },
-  ],
-])("recovers saved Ultrafast with tiers %j", (serviceTiers, expected) => {
-  expectFast(fastRoute({ supportsServiceTierRecovery: true, serviceTiers }), {
-    ...expected,
-    ultrafastSupported: false,
-  });
-});
+it.each([
+  { serviceTiers: ["default", "priority"] },
+  { serviceTiers: ["default"] },
+  { serviceTiers: [] },
+])(
+  "keeps blocked Ultrafast saved without claiming another speed is selected (%j)",
+  ({ serviceTiers }) => {
+    expectFast(fastRoute({ supportsServiceTierRecovery: true, serviceTiers }), {
+      active: false,
+      currentOverride: "",
+      persistedOverride: "ultrafast",
+      disabled: false,
+      supported: true,
+      ultrafastSupported: false,
+    });
+  },
+);
+
+it.each([true, "auto"] as const)(
+  "runs saved %s at Standard without losing it when Fast returns",
+  (fastMode) => {
+    const selected = (serviceTiers: string[]) =>
+      fastRoute({ supportsServiceTierRecovery: true, serviceTiers }, { fastMode });
+    const saved = fastMode === true ? "on" : "auto";
+    expectFast(selected(["default"]), {
+      active: false,
+      currentOverride: "off",
+      label: "Standard",
+      persistedOverride: saved,
+      supported: false,
+    });
+    expectFast(selected(["default", "ultrafast"]), {
+      active: false,
+      currentOverride: "off",
+      label: "Standard",
+      persistedOverride: saved,
+      supported: true,
+      ultrafastSupported: true,
+      fastUnavailable: true,
+      nextValue: "off",
+    });
+    expectFast(selected(["default", "priority"]), {
+      active: true,
+      currentOverride: saved,
+      persistedOverride: saved,
+    });
+  },
+);
 
 it("preserves the wire preference without route recovery capability", () => {
   expectFast(
@@ -485,4 +520,19 @@ it("preserves the wire preference without route recovery capability", () => {
     }),
     { currentOverride: "ultrafast", label: "Ultrafast", ultrafastSupported: false },
   );
+});
+
+it("routes the default model fallback through the catalog", () => {
+  const translate = vi.spyOn(i18n, "t");
+  try {
+    const state = resolveChatModelSelectState(
+      modelState({
+        sessionsResult: createSessionsListResult({ defaultsModel: "", defaultsProvider: "" }),
+      }),
+    );
+    expect(translate).toHaveBeenCalledWith("chat.modelControls.defaultModel", undefined);
+    expect(state.defaultLabel).toBe(i18n.t("chat.modelControls.defaultModel"));
+  } finally {
+    translate.mockRestore();
+  }
 });

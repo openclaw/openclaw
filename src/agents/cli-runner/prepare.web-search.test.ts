@@ -7,7 +7,8 @@ import {
 } from "../../gateway/mcp-http.runtime.js";
 import type { CliBackendPlugin } from "../../plugins/cli-backend.types.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
-import { execSchema } from "../bash-tools.schemas.js";
+import type { ExecToolDefaults } from "../bash-tools.exec-types.js";
+import { createExecSchema } from "../bash-tools.schemas.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
 import { createCliRunnerPrepareFixture } from "../cli-runner.test-helpers.js";
 import { mockCliMcpPreparation } from "./prepare-mcp.test-support.js";
@@ -27,12 +28,12 @@ const searchTool = {
 };
 const messageTool = { ...searchTool, name: "message", label: "Message" };
 const nodeExecution = vi.fn();
-type ExecTarget = { host?: string; node?: string };
+type ExecTarget = Pick<ExecToolDefaults, "host" | "node">;
 function execTool(defaults: ExecTarget = {}) {
   return {
     ...searchTool,
     name: "exec",
-    parameters: execSchema,
+    parameters: createExecSchema(defaults),
     execute: async (_id: string, params: unknown) => {
       if (defaults.host !== "node") {
         throw new Error("Gateway-local execution is forbidden in this node-only proof");
@@ -48,7 +49,7 @@ vi.mock("../openclaw-tools.js", () => ({
     config.tools?.web?.search?.enabled === false ? [messageTool] : [searchTool, messageTool],
 }));
 // mock-isolation: Observe node-only execution without assembling unrelated coding tools.
-vi.mock("../agent-tools.js", () => ({
+vi.mock("../agent-tools.async.js", () => ({
   createOpenClawCodingToolsInternalAsync: async ({ exec }: { exec?: ExecTarget }) => [
     execTool(exec),
   ],
@@ -93,7 +94,8 @@ afterEach(async () => {
 
 // Columns: mode, config, native search, session search, managed search, explicit tools.
 it.each<[string, OpenClawConfig, boolean, boolean, boolean, string[]?]>([
-  ["automatic", {}, true, true, true],
+  ["automatic", {}, false, true, true],
+  ["local automatic", {}, true, true, true, ["exec", "web_search", "message"]],
   ["pinned provider", { tools: { web: { search: { provider: "brave" } } } }, false, true, true],
   ["global off", { tools: { web: { search: { enabled: false } } } }, false, true, false],
   ["session off", {}, false, false, false, ["exec", "web_search", "message"]],
@@ -109,7 +111,7 @@ it.each<[string, OpenClawConfig, boolean, boolean, boolean, string[]?]>([
         exec: { host: openClaw ? "auto" : "node", mode: "full" },
       },
     };
-    const { preparedBackend, systemPromptReport } = await fixture.prepare({
+    const context = await fixture.prepare({
       provider: "claude-cli",
       config: cfg,
       senderIsOwner: true,
@@ -117,19 +119,45 @@ it.each<[string, OpenClawConfig, boolean, boolean, boolean, string[]?]>([
       model: "fixture-model",
       ...(openClaw ? { cliToolAvailability: { native: ["Read", "WebSearch"], openClaw } } : {}),
     });
+    const { preparedBackend, systemPromptReport } = context;
     try {
       const capture = expectDefined(preparedBackend.mcpClientGrantCapture, "capture");
       capture.activate("fixture-capture", () => {});
       capture.captureNativeTools?.(["Read", "WebSearch"]);
-      expect(nativeAuthority).toHaveBeenLastCalledWith(native ? ["read", "web_search"] : ["read"]);
-      const argv = preparedBackend.backend.args ?? [];
+      expect(nativeAuthority).toHaveBeenLastCalledWith(
+        openClaw ? (native ? ["read", "web_search"] : ["read"]) : [],
+      );
+      const argv = expectDefined(
+        context.backendResolved.resolveExecutionArgs?.({
+          config: cfg,
+          workspaceDir: context.workspaceDir,
+          provider: context.params.provider,
+          modelId: context.modelId,
+          executionMode: "agent",
+          toolAvailability: context.params.cliToolAvailability,
+          hostOwnedTools: context.hostOwnedTools,
+          useResume: false,
+          baseArgs: preparedBackend.backend.args ?? [],
+        }),
+        "execution arguments",
+      );
       const denied = argv[argv.indexOf("--disallowedTools") + 1] ?? "";
-      expect(denied.split(",").includes("WebSearch")).toBe(!native);
+      if (openClaw) {
+        expect(denied.split(",").includes("WebSearch")).toBe(!native);
+      } else {
+        expect(argv[argv.indexOf("--tools") + 1]).toBe("ToolSearch");
+      }
       const promptTools = systemPromptReport.tools.entries.map((tool) => tool.name);
       expect.soft(promptTools.includes("web_search")).toBe(managed);
       expect(promptTools).toContain("message");
       const grant = expectDefined(mintGrant.mock.calls[0]?.[0]?.context, "grant");
-      expect.soft(grant.toolsAllow).toEqual(openClaw);
+      if (openClaw) {
+        expect.soft(grant.toolsAllow).toEqual(openClaw);
+      } else {
+        expect(grant.toolsAllow).toEqual(expect.arrayContaining(["exec", "message"]));
+        expect(grant.toolsAllow).not.toContain("*");
+        expect(grant.toolsAllow?.includes("web_search")).toBe(managed);
+      }
       const { tools } = await resolveScopedTools({
         cfg,
         context: grant,
@@ -143,7 +171,9 @@ it.each<[string, OpenClawConfig, boolean, boolean, boolean, string[]?]>([
           properties: { host: { enum: expect.arrayContaining(["gateway"]) } },
         });
       } else {
-        expect.soft(exec.parameters).toMatchObject({ properties: { host: { enum: ["node"] } } });
+        expect.soft(exec.parameters).toMatchObject({
+          properties: { host: { enum: ["auto", "node"] } },
+        });
         await exec.execute("node-proof", { command: "node-proof" }, new AbortController().signal);
         expect(nodeExecution).toHaveBeenCalledWith(expect.objectContaining({ host: "node" }), {
           command: "node-proof",

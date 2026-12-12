@@ -133,7 +133,7 @@ export function createTerminalPanel(
     terminalSessions.scheduleLifecycleSync();
     sessionPicker?.syncPresentation();
     if (changed.has("gatewayConnected") && element.gatewayConnected && sessionPicker?.open()) {
-      sessionPicker.onRefresh();
+      void sessionPicker.refresh();
     }
     for (const tab of terminalSessions.state.tabs) {
       updateTerminalFont(tab.controller, owner.terminalFontFamily);
@@ -250,6 +250,19 @@ export function createTerminalPanel(
       hosted: () => element.embedded,
       initialOpen: () =>
         element.embedded && !element.mobile && !(element.page && element.routeTarget),
+      soleChatShellId: () => {
+        const { tabs, activeId } = terminalSessions.state;
+        const [tab] = tabs;
+        return element.embedded &&
+          !element.mobile &&
+          !element.page &&
+          element.sessionKey &&
+          tabs.length === 1 &&
+          tab?.id === activeId &&
+          tab?.status === "live"
+          ? tab.gatewaySessionId
+          : undefined;
+      },
       connected: () => element.gatewayConnected,
       standalone: () => !element.embedded && !element.mobile && !element.fullscreen,
       presented: () => owner.terminalPanelOpen,
@@ -348,11 +361,7 @@ export function createTerminalPanel(
         context?.theme.subscribe(publish),
       ];
       if (element.embedded || dockLayout.open) {
-        void terminalSessions.restoreSessions().then(() => {
-          if (owner.isConnected && sessionPicker?.open()) {
-            sessionPicker.onRefresh({ preserveError: true });
-          }
-        });
+        void terminalSessions.restoreSessions();
       }
       publish();
       return () =>
@@ -371,15 +380,26 @@ export function createTerminalPanel(
     },
     get hostedTabs() {
       return terminalPanelHostedTabs(terminalSessions.state.tabs, element.gatewayConnected).map(
-        (tab) => Object.assign(tab, { icon: hostedTabIcon.cloneNode(true) }),
+        (tab) =>
+          Object.assign(tab, {
+            icon: hostedTabIcon.cloneNode(true),
+            onActivate: () => owner.selectHostedTab(tab.id),
+          }),
       );
     },
     get activeHostedTabId() {
       return terminalSessions.state.activeId;
     },
-    selectHostedTab(id: string): void {
+    selectHostedTab(id: string, event?: MouseEvent | KeyboardEvent): void {
       sessionPicker?.onDismiss(false);
-      terminalSessions.switchTo(id);
+      // Automatic tab navigation keeps focus in the tablist for the next key.
+      const navigating =
+        event instanceof KeyboardEvent &&
+        (event.key === "ArrowLeft" ||
+          event.key === "ArrowRight" ||
+          event.key === "Home" ||
+          event.key === "End");
+      terminalSessions.switchTo(id, !navigating);
     },
     async closeHostedTab(id: string): Promise<void> {
       const tab = terminalSessions.state.tabs.find((entry) => entry.id === id);
@@ -388,7 +408,7 @@ export function createTerminalPanel(
         let confirmed: boolean;
         try {
           confirmed = await showConfirmDialog({
-            title: i18n.t("terminal.closeSession"),
+            title: i18n.t("terminal.closeSessionTitle"),
             message: i18n.t("terminal.closeSessionMessage"),
             confirmLabel: i18n.t("common.close"),
             danger: true,
@@ -555,7 +575,8 @@ export function createTerminalPanel(
         viewportRef: (nextViewport: HTMLDivElement) => {
           viewport = nextViewport;
         },
-        onSelect: (id: string): void => owner.selectHostedTab(id),
+        onSelect: (id: string, event?: MouseEvent | KeyboardEvent): void =>
+          owner.selectHostedTab(id, event),
         onClose: (id: string): Promise<void> => owner.closeHostedTab(id),
         onNew: (): void => {
           sessionPicker?.onDismiss(false);

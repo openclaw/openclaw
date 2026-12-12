@@ -2,7 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { TriageUpdateFailure } from "../commands/triage-update.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
-import { buildRestartSentinelRow } from "./restart-sentinel-store.js";
+import { buildRestartSentinelRow } from "./restart-sentinel-codec.js";
+import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
+import { triageTestRuntimeEntrypoints } from "./triage-runtime.test-support.js";
 import { managedServiceStateUpdateScript } from "./update-managed-service-handoff-state.test-support.js";
 import type { UpdateRequester } from "./update-requester-authority.js";
 import { buildUpdateRestartSentinelPayload } from "./update-restart-sentinel-payload.js";
@@ -26,6 +28,7 @@ type ManagedSystemdPostExitState = {
 
 export type ManagedServiceManagerBoundaryOptions = {
   ledger?: boolean;
+  operatorRestart?: "before-recovery" | "service-inspection";
   rollbackRestoration?: boolean;
   cancelAfterPark?: boolean;
   parentExitTimeoutMs?: number;
@@ -74,7 +77,15 @@ export type ManagedServiceManagerBoundaryOptions = {
   updaterOutput?: "malformed" | "overflow" | "missing" | "split-utf8";
   updaterSignal?: boolean;
   updaterNotification?: "published" | "consumed" | "consumed-before-exit";
-  gatewayHealth?: "ready" | "unready" | "wrong-version" | "wrong-build" | "exited" | "throw";
+  gatewayHealth?:
+    | "ready"
+    | "http-only"
+    | "missing-read-scope"
+    | "unready"
+    | "wrong-version"
+    | "wrong-build"
+    | "exited"
+    | "throw";
   diagnosticReadFailure?: "before-recovery" | "after-recovery";
 };
 
@@ -253,6 +264,26 @@ void (async () => {
   const { isPidDefinitelyDead } = action === ${JSON.stringify(kind === "systemd" ? "stop" : "print")}
     ? await import(${JSON.stringify(new URL("../shared/pid-alive.ts", import.meta.url).href)})
     : {};
+  ${
+    options?.operatorRestart === "service-inspection"
+      ? `
+  if (action === "show") {
+    const state = fs.existsSync(${JSON.stringify(statePath)})
+      ? JSON.parse(fs.readFileSync(${JSON.stringify(statePath)}, "utf8")) : {};
+    if (state.interruptedRunId && !state.operatorRestarted) {
+      try {
+        const ledger = await import(${JSON.stringify(resolveRuntimeWorkerUrl(triageTestRuntimeEntrypoints.updateRunLedger).href)});
+        ledger.recordUpdateRunStep(state.interruptedRunId, { step: "service-start", status: "completed", endedAtMs: Date.now() },
+          { env: { ...process.env, OPENCLAW_STATE_DIR: ${JSON.stringify(path.dirname(params.configPath))} } });
+        ${update("state.operatorRestarted = true")};
+      } catch (error) {
+        ${update("state.operatorRestartError = String(error)")};
+      }
+    }
+  }
+  `
+      : ""
+  }
   if (${JSON.stringify(kind)} === "systemd" && action === "stop") {
     ${update("state.parked = true")};
     while (!isPidDefinitelyDead(${parentPid})) sleep(10);
@@ -396,9 +427,9 @@ export function createManagedServiceUpdaterFixtureScript(params: {
           },
         })
       : null;
-  // Use the canonical row shape without moving publication ahead of the child.
+  // The child publishes this row; the Gateway decodes it from the typed columns.
   const notificationRow = notification
-    ? buildRestartSentinelRow(notification, notification.ts)
+    ? buildRestartSentinelRow(notification, notification.ts, "current")
     : null;
   const consume =
     options?.updaterNotification === "consumed-before-exit" ||
@@ -567,8 +598,13 @@ export function createManagedServiceLaunchdClockPreload(params: {
     "const actualSpawn = children.spawn;",
     "const actualSetTimeout = global.setTimeout;",
     "const startedAt = Date.now();",
+    // The recovery budget is elapsed (monotonic) time, so simulated command work
+    // must also advance performance.now(); a wall-clock-only step would leave the
+    // recovery budget unconsumed. Wall-clock steps stay separately injectable.
+    "const performanceStartedAt = performance.now();",
     "let elapsed = 0;",
     "Date.now = () => startedAt + elapsed;",
+    "performance.now = () => performanceStartedAt + elapsed;",
     "global.setTimeout = (callback, delay, ...args) => {",
     "  if (delay === 500) {",
     "    elapsed += delay;",

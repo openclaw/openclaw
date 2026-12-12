@@ -8,7 +8,6 @@ import { makeChatHost } from "./chat-host.test-support.ts";
 import { createTestTranscript } from "./chat-view.test-helpers.ts";
 import { mountChatThread } from "./components/chat-thread.test-support.ts";
 import {
-  flushDeferredRowPrune,
   installTranscriptDomMocks,
   resetTranscriptTestDom,
   threadProps,
@@ -33,8 +32,8 @@ it.each(["append", "reorder", "identity invalidation"])(
       __openclaw: { id: `report-${agentId}` },
     }));
     const host = projectChatFields(
-      {
-        ...makeChatHost({
+      Object.assign(
+        makeChatHost({
           sessionKey: "agent:main:main",
           chatMessages: messages,
           requestHandlers: {
@@ -44,9 +43,11 @@ it.each(["append", "reorder", "identity invalidation"])(
             }),
           },
         }),
-        agentsList: { agents: [{ id: "main" }, { id: "research" }, { id: "planner" }] },
-        senderAgentAvatars: undefined as ReadonlyMap<string, string | null> | undefined,
-      },
+        {
+          agentsList: { agents: [{ id: "main" }, { id: "research" }, { id: "planner" }] },
+          senderAgentAvatars: undefined as ReadonlyMap<string, string | null> | undefined,
+        },
+      ),
       ["senderAgentAvatars"],
     );
     const identities = createAgentIdentityCapability({
@@ -74,7 +75,7 @@ it.each(["append", "reorder", "identity invalidation"])(
     };
     try {
       rerender();
-      await flushDeferredRowPrune();
+      await waitForSolid(() => expect(transcript.isPositionSettled).toBe(true));
       const research = () => container.querySelector('[data-entry-id="report-research"]');
       const researchRow = expectDefined(research(), "forwarded report");
       const face = () => researchRow.closest(".chat-group")?.querySelector("img");

@@ -1,5 +1,6 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { serializeSidebarEntry } from "../../app-navigation.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { resolveSidebarSessionParentKey } from "../../components/app-sidebar-session-parent.ts";
 import type {
   SidebarSessionMutationResult,
@@ -108,7 +109,7 @@ export async function runHeaderSessionOperation(
     );
     const resolvedRow = currentRow ?? (session.sessionId ? row : null);
     if (!resolvedRow && notify) {
-      showToast({ message: t("common.refresh") });
+      showToast({ severity: undefined, message: t("common.refresh") });
     }
     return resolvedRow ? toActionSession(resolvedRow) : null;
   };
@@ -117,13 +118,15 @@ export async function runHeaderSessionOperation(
     assignSessionCategory,
     assignSessionOwner,
     deleteSession,
-    forkSession,
+    createChildSession,
     patchSession,
     promoteSession,
     renameSession,
     setSessionInvolvement,
     snoozeSessionWithUndo,
-  } = await import("../../components/session-organizer-operations.runtime.ts");
+  } = await retryControlUiImport(
+    () => import("../../components/session-organizer-operations.runtime.ts"),
+  );
   if (!callbacks.isCurrent(scope)) {
     return;
   }
@@ -248,7 +251,7 @@ export async function runHeaderSessionOperation(
       if (currentSession) {
         const patch = headerSessionMetadataPatch(action, currentSession);
         await patchSession(host, currentSession, patch, scope, {
-          sessionScope: action.kind === "toggle-unread",
+          sessionScope: action.kind !== "set-communication",
         });
       }
       break;
@@ -257,7 +260,7 @@ export async function runHeaderSessionOperation(
       await assignSessionOwner(host, session, action.owner, scope);
       break;
     case "fork":
-      return forkSession(host, session, scope, { title: action.title });
+      return createChildSession(host, session, scope, { fork: true, title: action.title });
     case "move-to-top-level":
       await promoteSession(host, session, scope);
       break;
