@@ -113,6 +113,7 @@ struct ChatTranscriptPresentation {
     let metadata: [UUID: ChatMessageMetadata]
     var repeats: ChatToolRepeats = .none
     var inspectionRows: [ChatTranscriptRow] = []
+    var actionSources: [OpenClawChatMessage] = []
     var narratedStretch: (run: String, messages: Set<UUID>)?
     /// "↩ name" lines, from the whole history so a turn knows whether several people write here.
     var replyLines: [UUID: ChatReplyLine] = [:]
@@ -263,6 +264,7 @@ struct ChatTranscriptPresentation {
                 metadata: prefix.metadata.merging(projected.metadata) { _, latest in latest },
                 repeats: prepared.repeats,
                 inspectionRows: prepared.rows,
+                actionSources: inputs.history.messages,
                 narratedStretch: projected.narratedStretch)
         }
     }
@@ -498,6 +500,7 @@ extension ChatTranscriptPresentation.Inputs {
             metadata: metadata,
             repeats: prepared.repeats,
             inspectionRows: inspectionRows,
+            actionSources: self.history.messages,
             narratedStretch: narratedStretch)
     }
 }

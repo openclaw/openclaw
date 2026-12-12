@@ -609,6 +609,37 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(corrected.toolItems(for: "route", live: []).map(\.resultText), ["Hill trail"])
     }
 
+    func testSplitActionsUseTheFullMessageWhileReadingTrimmedHistory() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let rows = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"user","content":"Which trail?","__openclaw":{"runId":"route"}},
+          {"role":"assistant","provider":"openai","model":"map","__openclaw":{"runId":"route"},
+           "phase":"final_answer","content":[{"type":"text","text":"First finding."},
+             {"type":"toolCall","id":"check","name":"read"},{"type":"text","text":"Last finding."}]},
+          {"role":"toolResult","toolCallId":"check","toolName":"read",
+           "content":"Receipt","__openclaw":{"runId":"route"}},
+          {"role":"user","content":"Next?"}
+        ]
+        """#.utf8))
+        let source = rows[1]
+        let snapshot = ChatReaderHistorySnapshot(messages: rows, deletionRevision: 0)
+        model.replaceMessages([rows[3]])
+        let shown = snapshot.presentation(current: model.transcriptMessages, deletionRevision: 0)
+        let history = self.checked(Projection.Inputs(
+            shown,
+            model: model,
+            displayOptions: .assistantTrace,
+            searchActive: false,
+            collapsesWork: true,
+            streamingTextRunID: nil))
+        let part = try XCTUnwrap(history.rows.compactMap(\.workMessage).first { $0.presentationBlockIndex == 0 })
+        let inputs = ChatRowPassInputs(
+            contextWindowTokens: nil, liveToolCalls: [:], actionSources: history.actionSources)
+        XCTAssertEqual(inputs.actionMessage(for: part), source)
+    }
+
     func testSameIDHistoryEditsAndCancellationReplaceMiddleRowAndFooter() throws {
         let model = self.model()
         defer { model.detachTransport() }

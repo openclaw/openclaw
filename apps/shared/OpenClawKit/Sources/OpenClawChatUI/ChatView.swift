@@ -1029,7 +1029,8 @@ extension OpenClawChatView {
             contextWindowTokens: self.viewModel.contextUsage?.contextWindowTokens,
             liveToolCalls: ChatRowPassInputs.liveToolCallsByRun(calls),
             peers: ChatPeerAuthorship.placements(in: transcript.rows, model: self.viewModel),
-            replyLines: transcript.replyLines)
+            replyLines: transcript.replyLines,
+            actionSources: transcript.actionSources)
     }
 
     @ViewBuilder
@@ -1059,7 +1060,7 @@ extension OpenClawChatView {
                 showsActions: showsActions,
                 showsComposer: self.showsComposer,
                 assistantName: self.assistantName)
-            ChatHistoricalTextRow(inputs: key) {
+            ChatHistoricalTextRow(inputs: key) { [inputs = inputs.forHistoricalText] in
                 self.messageRowContent(for: msg, metadata: metadata, inputs: inputs, showsActions: showsActions)
             }.equatable()
         } else {
@@ -1077,8 +1078,7 @@ extension OpenClawChatView {
         inputs: ChatRowPassInputs,
         showsActions: Bool) -> some View
     {
-        let actionMessage = msg.presentationBlockIndex == nil ? msg :
-            self.viewModel.transcriptMessages.first(where: { $0.id == msg.id }) ?? msg
+        let actionMessage = inputs.actionMessage(for: msg)
         let isUser = msg.role.lowercased() == "user"
         let isOwn = isUser && inputs.peers[msg.presentationID] == nil
         #if os(iOS)
