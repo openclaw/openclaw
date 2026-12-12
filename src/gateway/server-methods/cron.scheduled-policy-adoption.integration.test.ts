@@ -185,12 +185,13 @@ function createFixture() {
   return { storePath, service, context, makeJob };
 }
 
-it("keeps the saved sign-in for resume but denies a channel owner’s new prompt", async () => {
-  const { service, context, makeJob } = createFixture();
+it("lets a channel owner resume and reschedule only a currently authorized job", async () => {
+  const { storePath, service, context, makeJob } = createFixture();
   const { snapshot } = createTestCronOperatorSource(sessionKey).source;
   const job = await service.add(makeJob({ enabled: false, owner: undefined }), {
     operatorSource: { version: 1, kind: "gateway", agentId: "main", sourceRunId: "run", snapshot },
   });
+  const paused = await loadCronStore(storePath);
   await withAgentManagement(async (identity, management) => {
     const client = createSyntheticPluginRuntimeClient({
       operatorRunAuthority: createTestOperatorAuthority({
@@ -209,12 +210,20 @@ it("keeps the saved sign-in for resume but denies a channel owner’s new prompt
     };
     const edit = await update({ payload: { kind: "agentTurn", message: "Changed" } });
     expect.soft(edit[2]?.message).toMatch(/sign-in.*Automations/);
+    const schedule = { kind: "every", everyMs: 7_200_000 } as const;
+    expect((await update({ schedule }))[0]).toBe(true);
     expect((await update({ enabled: true }))[0]).toBe(true);
+    const saved = expectDefined(await service.readJob(job.id), "resumed job");
+    expect(saved).toMatchObject({ enabled: true, schedule, payload: job.payload });
+    expect(saved.operatorSource?.source).toEqual(job.operatorSource?.source);
+
+    const source = expectDefined(paused.jobs[0]?.operatorSource, "saved sign-in");
+    source.executionRevision = "retained-stale-execution";
+    await saveCronStore(storePath, paused);
+    expect.soft((await update({ enabled: true }))[0]).toBe(false);
+    expect.soft((await update({ schedule }))[0]).toBe(false);
+    expect((await loadCronStore(storePath)).jobs).toEqual(paused.jobs);
   });
-  const saved = expectDefined(await service.readJob(job.id), "resumed job");
-  expect(saved.enabled).toBe(true);
-  expect(saved.payload).toEqual(job.payload);
-  expect(saved.operatorSource).toEqual(job.operatorSource);
 });
 
 it.each([
