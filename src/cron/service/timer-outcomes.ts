@@ -346,13 +346,15 @@ export function applyJobResult(
     job.state.pacedNextRunAtMs = previousScheduleState.pacedNextRunAtMs;
     job.state.forcePreservedNextRunAtMs = previousScheduleState.forcePreservedNextRunAtMs;
   } else if (!shouldDelete) {
-    if (
-      result.status === "error" &&
-      result.errorClassification?.kind === "permanent" &&
-      (isPluginCommandCronJob(job) ||
-        (job.operatorSource &&
-          !(job.schedule.kind === "at" && result.errorClassification.retryOnEnable)))
-    ) {
+    const permanentFailure =
+      result.status === "error" && result.errorClassification?.kind === "permanent"
+        ? result.errorClassification
+        : undefined;
+    const canRecover =
+      job.schedule.kind === "at"
+        ? permanentFailure?.recovery !== undefined
+        : isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule";
+    if (permanentFailure && (isPluginCommandCronJob(job) || (job.operatorSource && !canRecover))) {
       // Keep permanent failures such as source refusal or uncertain cleanup stopped.
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
