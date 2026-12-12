@@ -140,7 +140,6 @@ describe("chat pane typing presence", () => {
       return true;
     };
     state.chatHasAutoScrolled = true;
-    state.chatUserNearBottom = true;
     scheduleCommittedChatScroll(state, false, true, { source: "manual" });
     const typing = typingEvent(state.sessionKey, {
       sessionId: "typing-scroll",

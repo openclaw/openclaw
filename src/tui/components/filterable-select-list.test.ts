@@ -12,8 +12,11 @@ const testItems: FilterableSelectItem[] = [
 ];
 
 describe("FilterableSelectList", () => {
-  const createList = (items = testItems, maxVisible = 5) =>
-    new FilterableSelectList(items, maxVisible, theme);
+  const createList = (items = testItems, maxVisible = 5) => {
+    const list = new FilterableSelectList(maxVisible, theme);
+    list.setItems(items);
+    return list;
+  };
   function expectFilter(list: FilterableSelectList, text = "") {
     expect(stripAnsi(list.render(80)[0] ?? "").trimEnd()).toBe(`>Filter: <> ${text}${cursorCell}`);
   }

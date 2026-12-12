@@ -311,7 +311,7 @@ export function registerAbortAcpCases({
       commandSource: "text",
       body: "stop",
     });
-    expect(result).toMatchObject({ handled: true, aborted: false });
+    expect(result).toMatchObject({ handled: false, aborted: false });
     expect(acpManagerMocks.cancelSession).not.toHaveBeenCalled();
   });
 

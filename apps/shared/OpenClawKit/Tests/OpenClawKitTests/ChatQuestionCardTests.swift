@@ -43,6 +43,14 @@ private func questionRecord(
 
 @MainActor
 struct ChatQuestionCardTests {
+    @Test func `option accessibility label includes its description`() {
+        #expect(OpenClawQuestionCard.optionAccessibilityLabel(
+            QuestionOption(label: "Pizza", description: "  Fast\n")) == "Pizza, Fast")
+        #expect(OpenClawQuestionCard.optionAccessibilityLabel(QuestionOption(label: "Tacos")) == "Tacos")
+        #expect(OpenClawQuestionCard.optionAccessibilityLabel(
+            QuestionOption(label: "Soup", description: "  ")) == "Soup")
+    }
+
     @Test func `question card single select and other are exclusive`() {
         let model = OpenClawQuestionCardModel(record: questionRecord())
         model.toggleOption(questionID: "meal", value: "Pizza")
@@ -246,6 +254,39 @@ struct ChatQuestionCardTests {
         #expect(unavailable.status() == .unavailable)
     }
 
+    @Test func `question card title is the question it asks`() {
+        #expect(OpenClawQuestionCardModel(record: questionRecord()).cardTitle == "Choose dinner")
+
+        let questions = [
+            Question(
+                questionid: "meal",
+                header: "Meal",
+                question: "Choose dinner",
+                options: [QuestionOption(label: "Pizza")]),
+            Question(
+                questionid: "drink",
+                header: "Drink",
+                question: "Pick a drink",
+                options: [QuestionOption(label: "Water")]),
+        ]
+        #expect(OpenClawQuestionCardModel(record: questionRecord(questions: questions)).cardTitle == "Choose dinner")
+        let introduced = QuestionRecord(
+            id: "ask_456",
+            message: "Plan the evening",
+            questions: questions,
+            createdatms: 1_000_000,
+            expiresatms: 4_000_000_000_000,
+            status: .pending)
+        #expect(OpenClawQuestionCardModel(record: introduced).cardTitle == "Plan the evening")
+
+        let answered = OpenClawQuestionCardModel(record: questionRecord(
+            status: .answered,
+            answers: QuestionAnswers(answers: ["meal": AnyCodable(["Pizza"])])))
+        #expect(answered.terminalAnswer(for: answered.record.questions[0]) == "Pizza")
+        let skipped = OpenClawQuestionCardModel(record: questionRecord(status: .cancelled))
+        #expect(skipped.terminalAnswer(for: skipped.record.questions[0]) == nil)
+    }
+
     @Test func `question card skip transitions to persistent skipped summary`() {
         let model = OpenClawQuestionCardModel(record: questionRecord())
 
@@ -307,13 +348,5 @@ struct ChatQuestionCardTests {
         #expect(model.beginSubmission() != nil)
         model.failSubmission("Disconnected")
         #expect(model.otherText.isEmpty)
-    }
-
-    @Test func `option accessibility label includes its description`() {
-        #expect(OpenClawQuestionCard.optionAccessibilityLabel(
-            QuestionOption(label: "Pizza", description: "Fast")) == "Pizza, Fast")
-        #expect(OpenClawQuestionCard.optionAccessibilityLabel(QuestionOption(label: "Tacos")) == "Tacos")
-        #expect(OpenClawQuestionCard.optionAccessibilityLabel(
-            QuestionOption(label: "Soup", description: "  ")) == "Soup")
     }
 }

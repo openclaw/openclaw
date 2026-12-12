@@ -72,6 +72,8 @@ file, Doctor preserves the scratch and original file, prints a notice, and
 completes the conversion. Explicitly unset scratch stays unset. The automation
 uses its existing scratch; review the retained file before copying any wanted
 instructions into the job. Repeating Doctor keeps both originals and succeeds.
+`--set` and `--file` replace the whole scratch, so include any existing text you
+want to keep. See [Monitor scratch](/gateway/heartbeat#monitor-scratch).
 
 Doctor prints this one-time note when migration completes:
 
@@ -130,8 +132,15 @@ Doctor leaves an incomplete `HEARTBEAT.md` in place before importing it.
 
 ## First setup
 
-Explicit setup provisions one enabled **Proactive check** job for the ambient
-owner agent. It runs every 30 minutes unless the provider supplies a different
+Fresh setup creates one **Proactive check** job for the ambient owner agent and
+leaves it disabled. To turn it on, find its ID and enable it:
+
+```bash
+openclaw automations list --all
+openclaw automations enable <job-id>
+```
+
+Once enabled, it runs every 30 minutes unless the provider supplies a different
 initial cadence, uses the agent's main conversation, waits for idle execution,
 and delivers to a resolved owner DM. The job skips an explicitly empty scratch
 checklist; missing scratch still runs. Edit its schedule, prompt, model, or
@@ -151,7 +160,7 @@ openclaw automations show <job-id>
 ```
 
 ```bash
-openclaw automations edit <job-id> --message "Check the monitor scratch. Report only changes that need attention; otherwise reply NO_REPLY."
+openclaw automations edit <job-id> --message "Check for newly blocked work. Report only changes that need attention; otherwise reply NO_REPLY."
 ```
 
 ```bash
@@ -193,6 +202,10 @@ Scratch is private context attached to any automation job, stored in the shared
 state database. Keep it short and task-specific; a job's present scratch is
 included in its bounded run context.
 
+When the model saves notes with `scratch_set`, it replaces all the text in
+scratch. This can overwrite your checklist edits. Keep standing instructions in
+the automation's prompt (`--message`) so they survive scratch updates.
+
 Do not put secrets in scratch: private storage does not keep it out of the model
 prompt. See [Job scratch and quiet results](/automation/cron-jobs#job-scratch-and-quiet-results)
 for empty-checklist behavior and revision conflicts.
@@ -202,7 +215,7 @@ openclaw automations scratch <job-id>
 ```
 
 ```bash
-openclaw automations scratch <job-id> --set "Check for newly blocked work. Report only actionable changes."
+openclaw automations scratch <job-id> --set "Last check found no blocked work."
 ```
 
 ```bash

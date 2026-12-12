@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
+  GatewayDrainingError,
   getActiveGatewayRootWorkCount,
+  markGatewayRestartDraining,
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
@@ -50,6 +52,24 @@ beforeEach(() => {
 afterEach(resetGatewayWorkAdmission);
 
 describe("plugin-sdk delivery queue drainPendingDeliveries", () => {
+  it.each(["restart", "stop (SIGTERM)"] as const)(
+    "leaves queued deliveries for startup recovery after %s",
+    async (reason) => {
+      markGatewayRestartDraining(reason);
+      await expect(drain()).resolves.toBeUndefined();
+      expect(mocks.coreDrainPendingDeliveries).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not hide an error from a drain that already started", async () => {
+    const error = new GatewayDrainingError();
+    mocks.coreDrainPendingDeliveries.mockImplementationOnce(async () => {
+      markGatewayRestartDraining();
+      throw error;
+    });
+    await expect(drain(vi.fn(async () => []))).rejects.toBe(error);
+  });
+
   it("defers lazy runtime resolution and core draining while suspension is prepared", async () => {
     const suspension = tryBeginGatewaySuspendAdmission(() => {});
     expect(suspension?.commit()).toBe(true);

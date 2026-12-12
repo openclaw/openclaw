@@ -1,4 +1,6 @@
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createPluginManifestRecordFixture as plugin } from "../plugins/plugin-metadata.test-support.js";
@@ -64,12 +66,20 @@ vi.mock("../plugins/plugin-metadata-snapshot.js", async (importOriginal) => ({
   loadPluginMetadataSnapshot: () => ({ manifestRegistry: mockLoadPluginManifestRegistry() }),
   resolvePluginMetadataSnapshot: () => ({ manifestRegistry: mockLoadPluginManifestRegistry() }),
 }));
-vi.mock("../plugins/doctor-contract-registry.js", () => ({
-  collectDoctorConfigRepairPluginIds: () => [],
-  collectRelevantDoctorPluginIds: () => [],
-  listPluginDoctorLegacyConfigRules: () => [],
-  applyPluginDoctorCompatibilityMigrations: () => ({ next: null, changes: [] }),
-}));
+vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  return {
+    ...actual,
+    collectDoctorConfigRepairPluginIds: () => [],
+    collectRelevantDoctorPluginIds: () => [],
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "configRepair"
+        ? createPluginDoctorConfigContractsFixture()
+        : actual.readPluginDoctorContracts(params),
+  };
+});
 vi.mock("../secrets/target-registry-data.js", () => ({
   buildSecretTargetRegistryFromPlugins: () => [],
   getCoreSecretTargetRegistry: () => [],

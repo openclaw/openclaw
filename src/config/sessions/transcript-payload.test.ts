@@ -5,7 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { jsonValid } from "../../infra/database-engine/json-values.js";
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import * as nodeSqlite from "../../infra/node-sqlite.js";
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
@@ -31,6 +35,7 @@ import {
   transcriptEventModelBytesSql,
   transcriptEventModelNavigationSql,
   transcriptEventNavigationSql,
+  transcriptEventRetainedModelBytesSql,
   transcriptPredicateSql,
   transcriptEventResetNavigationSql,
   transcriptEventWithoutCustomDataBytesSql,
@@ -370,6 +375,12 @@ describe("transcript payload storage boundary", () => {
           1,
         ],
         ['{"type":"custom","id":"\\ud800","data":"a\\u0000b"}', "custom", null, 1],
+        [
+          JSON.stringify({ type: "session", id: "header", version: 3, padding: "x".repeat(4096) }),
+          "session",
+          null,
+          1,
+        ],
         ['{"type":"custom","data":"literal\0nul"}', null, null, 0],
         ["null", null, null, 1],
       ] as const;
@@ -397,44 +408,56 @@ describe("transcript payload storage boundary", () => {
     }
   });
 
-  it.each([[3]])("keeps a genuine large header in identity storage with version %j", (version) => {
+  it("measures raw model bytes once unless the row has replay state to remove", () => {
     const database = openNodeSqliteDatabase(":memory:");
     try {
-      admitSqliteSchema(database);
-      const original = JSON.stringify({
-        type: "session",
-        id: "header",
-        version,
-        padding: "x".repeat(4096),
+      createTable(database);
+      const message = { role: "assistant", content: "recorded text" };
+      const serialize = (value: typeof message & { providerReplay?: unknown }) =>
+        JSON.stringify({ type: "message", message: value });
+      const plain = serialize(message);
+      const inputs = [
+        plain,
+        serialize({ ...message, providerReplay: null }),
+        serialize({ ...message, providerReplay: { type: "openai-responses-compaction" } }),
+      ];
+      for (const [seq, input] of inputs.entries()) {
+        insert(database, seq, prepareTranscriptPayload(database, input));
+      }
+      let measured = 0;
+      database.function("octet_length", (value) => {
+        if (typeof value !== "string") {
+          throw new TypeError("Expected a model projection");
+        }
+        measured++;
+        return Buffer.byteLength(value);
       });
-      const payload = prepareTranscriptPayload(database, original);
-      expect(payload).toEqual({
-        event_json: original,
-        event_zstd: null,
-        event_utf8_bytes: Buffer.byteLength(original),
-        navigation_json: null,
-        navigation_type: "session",
-        navigation_custom_type: null,
-        navigation_display: 0,
-        message_role: null,
-        navigation_last_type: "session",
-        navigation_last_custom_type: null,
-        navigation_valid: 1,
-      });
+      const db = getNodeSqliteKysely<PayloadDatabase>(database);
+      const costs = executeSqliteQuerySync(
+        database,
+        db
+          .selectFrom("transcript_events")
+          .select([
+            transcriptEventModelBytesSql(database).as("full"),
+            transcriptEventRetainedModelBytesSql(database).as("retained"),
+          ])
+          .orderBy("seq"),
+      );
+      expect(costs.rows.map(({ full, retained }) => [full, retained ?? full])).toEqual(
+        inputs.map((input) => [Buffer.byteLength(input), Buffer.byteLength(plain)]),
+      );
+      expect(measured).toBe(5);
     } finally {
       database.close();
     }
   });
 
-  it.each(["text fallback"])("preserves owner projections with %s JSON", (mode) => {
-    const jsonb =
-      mode === "text fallback"
-        ? vi.spyOn(nodeSqlite, "supportsNodeSqliteJsonb").mockReturnValue(false)
-        : undefined;
+  it("preserves owner projections with text fallback JSON", () => {
+    const jsonb = vi.spyOn(nodeSqlite, "supportsNodeSqliteJsonb").mockReturnValue(false);
     const database = openNodeSqliteDatabase(":memory:");
     try {
       createTable(database);
-      const original = `{"type":"message","type":"reset","id":"first","id":"last","parentId":"parent","targetId":"target","appendParentId":"append","appendMode":"preserve","firstKeptEntryId":"kept","timestamp":"2026-01-01","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"read","arguments":{"large":"${"argument ".repeat(mode === "large" ? 256 * 1024 : 512)}"}}],"providerReplay":{"type":"checkpoint","data":"opaque"}},"message":{"role":"user","role":"toolResult","toolCallId":"call"}}`;
+      const original = `{"type":"message","type":"reset","id":"first","id":"last","parentId":"parent","targetId":"target","appendParentId":"append","appendMode":"preserve","firstKeptEntryId":"kept","timestamp":"2026-01-01","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"read","arguments":{"large":"${"argument ".repeat(512)}"}}],"providerReplay":{"type":"checkpoint","data":"opaque"}},"message":{"role":"user","role":"toolResult","toolCallId":"call"}}`;
       const prepared = prepareTranscriptPayload(database, original);
       expect(prepared.event_zstd).not.toBeNull();
       insert(database, 0, {
@@ -453,8 +476,8 @@ describe("transcript payload storage boundary", () => {
             transcriptEventNavigationSql(database).as("navigation"),
             transcriptEventResetNavigationSql(database).as("reset"),
             transcriptEventModelNavigationSql(database).as("model"),
-            transcriptEventModelBytesSql(database, sql.lit(0)).as("modelBytes"),
-            transcriptEventModelBytesSql(database, sql.lit(1)).as("modelWithoutCheckpointBytes"),
+            transcriptEventModelBytesSql(database).as("modelBytes"),
+            transcriptEventRetainedModelBytesSql(database).as("modelWithoutCheckpointBytes"),
             transcriptEventWithoutCustomDataBytesSql(database).as("withoutCustomDataBytes"),
             eb
               .fn<string>("json_extract", [
@@ -515,7 +538,7 @@ describe("transcript payload storage boundary", () => {
       expect(JSON.parse(stored!.model).message.providerReplay).toEqual({ type: "checkpoint" });
     } finally {
       database.close();
-      jsonb?.mockRestore();
+      jsonb.mockRestore();
     }
   });
 
@@ -607,6 +630,32 @@ describe("transcript payload storage boundary", () => {
       2 * original.byteLength * decoded.length + 2 * Buffer.poolSize,
     );
   });
+
+  it.each(["sql", "row"] as const)(
+    "classifies missing and malformed bodies through %s reads",
+    (mode) => {
+      using database = openNodeSqliteDatabase(":memory:");
+      createTable(database);
+      insert(database, 7, {
+        event_json: null,
+        event_zstd: null,
+        event_utf8_bytes: 128,
+        navigation_json: '{"type":"message"}',
+      });
+      const read = () => readBody(database, 7, mode);
+      expect(read).toThrow(
+        expect.objectContaining({ name: "SessionTranscriptColdError", code: "TRANSCRIPT_COLD" }),
+      );
+      database.prepare("UPDATE transcript_events SET event_zstd = ?").run(Buffer.alloc(0));
+      expect(read).toThrow(
+        expect.objectContaining({
+          name: "SessionTranscriptCorruptionError",
+          code: "TRANSCRIPT_CORRUPT",
+          message: expect.stringContaining("Restore a verified backup"),
+        }),
+      );
+    },
+  );
 
   it("bounds malformed frames and rejects size, checksum and UTF-8 corruption", () => {
     const database = openNodeSqliteDatabase(":memory:");

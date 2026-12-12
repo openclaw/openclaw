@@ -16,11 +16,15 @@ import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 
 const UPDATE_RUN_POLL_MS = 2_000;
 const TERMINAL_SENTINEL_WAIT_MS = 30 * 60_000;
-let wakeCurrentWatcher: (() => void) | undefined;
+let wakeCurrentWatcher: ((runId?: string, advisoryWork?: () => Promise<void>) => void) | undefined;
 
-/** Wake the Gateway-owned watcher when this process admits an update. */
-export function wakeUpdateRunWatcher(): void {
-  wakeCurrentWatcher?.();
+/**
+ * Wake the Gateway-lifetime watcher. It also owns advisory jobs: it runs them, logs their
+ * failures, then refreshes the run. Returns false when no watcher can take the work.
+ */
+export function wakeUpdateRunWatcher(runId?: string, advisoryWork?: () => Promise<void>): boolean {
+  wakeCurrentWatcher?.(runId, advisoryWork);
+  return wakeCurrentWatcher !== undefined;
 }
 
 /** The update-check lifecycle joins notices and their transport tails before Gateway teardown. */
@@ -96,14 +100,12 @@ export function startUpdateRunWatcher(params: {
       if (work.isClosing) {
         return;
       }
-      const nextActive = watched?.sentinelDeadline
-        ? (await listUpdateRunsAsync({ active: true, limit: 1 }))[0]
-        : undefined;
+      const nextActive =
+        watched?.sentinelDeadline || (!watched && reconciled.length === 0)
+          ? (await listUpdateRunsAsync({ active: true, limit: 1 }))[0]
+          : undefined;
       const run =
-        nextActive ??
-        (watched
-          ? await getUpdateRunAsync(watched.runId)
-          : (reconciled.shift() ?? (await listUpdateRunsAsync({ active: true, limit: 1 }))[0]));
+        nextActive ?? (watched ? await getUpdateRunAsync(watched.runId) : reconciled.shift());
       if (work.isClosing) {
         return;
       }
@@ -163,8 +165,9 @@ export function startUpdateRunWatcher(params: {
           (step) => step.step === "notice:ack" && step.status === "completed",
         );
         if (run.phase === "activating" || (terminal && acknowledged)) {
+          const previousNotices = notices;
           notices = work.track(() =>
-            notices
+            previousNotices
               .then(async () => {
                 if (work.isClosing) {
                   return;
@@ -261,8 +264,31 @@ export function startUpdateRunWatcher(params: {
         }
       });
   };
-  const wake = () => {
-    if (!timer && !watched) {
+  const wake = (runId?: string, advisoryWork?: () => Promise<void>): void => {
+    if (advisoryWork) {
+      void work
+        .track(advisoryWork)
+        .catch((error: unknown) =>
+          params.log.warn(
+            `update run ${runId ?? "unknown"} advisory work failed: ${formatErrorMessage(error)}`,
+          ),
+        )
+        .finally(() => wake(runId));
+      return;
+    }
+    if (runId) {
+      void work
+        .track(async () => {
+          const run = await getUpdateRunAsync(runId);
+          if (run && !work.isClosing) {
+            reconciled.push(run);
+            await scan(false);
+          }
+        })
+        .catch((error: unknown) =>
+          params.log.warn(`update run refresh failed: ${formatErrorMessage(error)}`),
+        );
+    } else if (!timer && !watched) {
       poll();
     }
   };

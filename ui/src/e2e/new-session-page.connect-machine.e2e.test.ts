@@ -72,6 +72,29 @@ suite.define(() => {
     expect(await dialog.getByText(first.command, { exact: true }).count()).toBe(0);
   });
 
+  it("offers a new code when the setup reply has no connection link", async () => {
+    const retry = setupCode("fictional-retry");
+    const { dialog, gateway } = await openConnection({
+      methodResponses: {
+        "device.pair.setupCode": { sequence: [{ setupCode: "SYNTHETIC" }, retry] },
+      },
+    });
+    const alert = dialog.getByRole("alert");
+    await alert.waitFor();
+    expect(await alert.textContent()).toContain(
+      "The Gateway didn’t return a connection link. Select Create new code to try again.",
+    );
+    expect(await dialog.locator(".login-gate__command").count()).toBe(0);
+    await dialog.getByRole("button", { name: "Create new code" }).click();
+    await dialog.getByText(retry.command, { exact: true }).waitFor();
+    const requests = await gateway.getRequests("device.pair.setupCode");
+    expect(requests.map(({ params }) => params)).toEqual([
+      { includeQr: false, joinUrl: true },
+      { includeQr: false, joinUrl: true },
+    ]);
+    expect(await gateway.getRequests("device.pair.setupStatus")).toEqual([]);
+  });
+
   it("redacts sensitive connection-link failures before rendering them", async () => {
     const { gateway, dialog } = await openConnection({
       deferredMethods: ["device.pair.setupCode"],

@@ -12,6 +12,7 @@ import {
 } from "./package-entrypoints.js";
 import { checkPluginCacheEntry, pluginCacheExistsSync } from "./plugin-cache-files.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
+import { groupPluginRecords } from "./record-groups.js";
 
 type ExtensionEntryValidation = { ok: true; exists: boolean } | { ok: false; error: string };
 
@@ -450,4 +451,29 @@ export function resolvePackageRuntimeExtensions(params: {
     });
     return source ? [{ entryPath, source }] : [];
   });
+}
+
+/** Only package discovery supplies a runtime spelling; index and manual candidates keep their ID. */
+export type PackEntryIdHints = { idHint: string; runtimeIdHint?: string };
+
+export function preparePackEntryIds(
+  packageId: string,
+  extensions: readonly string[],
+  runtimeIds: Iterable<string>,
+) {
+  const declared = groupPluginRecords(extensions, (file) =>
+    path.win32.parse(file).name.toLowerCase(),
+  );
+  const released = groupPluginRecords(runtimeIds, (id) => id.toLowerCase());
+  return (entry: string, runtimeId: string): PackEntryIdHints => {
+    const name = path.win32.parse(entry).name;
+    const idHint = packageId + "/" + name;
+    // Keep the released ids when a declaration would take a sibling's name.
+    return extensions.length > 1 &&
+      declared.get(name.toLowerCase())?.length === 1 &&
+      released.get(runtimeId.toLowerCase())?.length === 1 &&
+      !released.has(idHint.toLowerCase())
+      ? { idHint, runtimeIdHint: runtimeId }
+      : { idHint: runtimeId };
+  };
 }

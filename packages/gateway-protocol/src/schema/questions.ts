@@ -13,6 +13,9 @@ const QuestionResolutionIdSchema = withSince(
 );
 // UI chip/tag display cap shared by every question input and output shape.
 const QuestionHeaderSchema = Type.String({ maxLength: 12 });
+const QuestionMessageSchema = Type.Optional(
+  withSince("2026.11", Type.String({ minLength: 1, maxLength: 65536 })),
+);
 const QuestionSecretStoreAllowedHostsSchema = Type.Array(
   Type.String({ minLength: 1, maxLength: 253 }),
   { maxItems: 128, uniqueItems: true },
@@ -114,9 +117,14 @@ export const QuestionStatusSchema = stringLiteralUnion([
  */
 export const QuestionRecordSchema = closedObject({
   id: NonEmptyString,
+  message: QuestionMessageSchema,
   questions: Type.Array(QuestionSchema, { minItems: 1, maxItems: 3 }),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
+  /** Null hides an assignment from this viewer without treating it as a child question. */
+  requesterSessionKey: Type.Optional(
+    withSince("2026.12", Type.Union([NonEmptyString, Type.Null()])),
+  ),
   runId: Type.Optional(NonEmptyString),
   createdAtMs: Type.Integer({ minimum: 0 }),
   expiresAtMs: Type.Integer({ minimum: 0 }),
@@ -127,6 +135,7 @@ export const QuestionRecordSchema = closedObject({
 
 export const QuestionRequestParamsSchema = closedObject({
   id: Type.Optional(NonEmptyString),
+  message: QuestionMessageSchema,
   questions: Type.Array(QuestionRequestQuestionSchema, { minItems: 1, maxItems: 3 }),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
@@ -195,9 +204,18 @@ export const QuestionResolvedEventSchema = withSince(
       id: NonEmptyString,
       status: Type.Literal("answered"),
       answers: QuestionAnswersSchema,
+      resolvedBy: Type.Optional(NonEmptyString),
     }),
-    closedObject({ id: NonEmptyString, status: Type.Literal("cancelled") }),
-    closedObject({ id: NonEmptyString, status: Type.Literal("expired") }),
+    closedObject({
+      id: NonEmptyString,
+      status: Type.Literal("cancelled"),
+      resolvedBy: Type.Optional(NonEmptyString),
+    }),
+    closedObject({
+      id: NonEmptyString,
+      status: Type.Literal("expired"),
+      resolvedBy: Type.Optional(NonEmptyString),
+    }),
   ]),
 );
 

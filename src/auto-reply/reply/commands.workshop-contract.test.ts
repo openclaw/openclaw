@@ -106,6 +106,7 @@ function paramsFor(body: string): CommandDispatchParams {
     agentId: "main",
     agentDir: state.agentDir(),
     sessionKey: "agent:main:webchat:workshop-contract",
+    runtimePolicySessionKey: "agent:main:webchat:workshop-contract",
     workspaceDir: state.workspaceDir,
     provider: "openai",
     model: "gpt-5.5",
@@ -221,7 +222,7 @@ async function readChanges() {
 
 describe("/learn through the command registry", () => {
   it.each([
-    ["/learn", "Save the reusable workflow from what we just did as a skill."],
+    ["/learn", "From what we just did, learn what would help you handle similar work next time."],
     [
       '/learn Read notes/incident.md and save the "deploy" workflow.',
       'Read notes/incident.md and save the "deploy" workflow.',
@@ -528,7 +529,7 @@ describe("/learn undo through the command registry and persisted state", () => {
       owner: false,
       authorized: false,
       scopes: ["operator.admin"],
-      text: undefined,
+      text: 'You are not authorized to use this command: `commands.allowFrom` does not include this Gateway client. Add your Gateway user profile ID to `commands.allowFrom`, or move its `"*"` entries to per-channel keys so Control UI commands follow operator access.',
     },
     {
       name: "owner with write but not admin",

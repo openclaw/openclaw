@@ -7,6 +7,16 @@ describe("pickFallbackThinkingLevel", () => {
     expect(pickFallbackThinkingLevel({ message: undefined, attempted: new Set() })).toBeUndefined();
   });
 
+  it("never opts into a turn mode from a provider's suggested alternatives", () => {
+    expect(
+      pickFallbackThinkingLevel({
+        message:
+          'Unsupported reasoning_effort. Supported values are: "persistent", "ultra", "medium"',
+        attempted: new Set(),
+      }),
+    ).toBe("medium");
+  });
+
   it("skips already attempted values", () => {
     const result = pickFallbackThinkingLevel({
       message: 'Unsupported reasoning_effort. Supported values are: "high", "medium"',

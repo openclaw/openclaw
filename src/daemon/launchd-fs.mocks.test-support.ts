@@ -24,3 +24,15 @@ vi.mock("@openclaw/fs-safe/advanced", async (importOriginal) => {
       }),
   };
 });
+
+vi.mock("./runtime-pin-store.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./runtime-pin-store.js")>();
+  return {
+    ...actual,
+    resolveDaemonRuntimePinStorePath: (env: NodeJS.ProcessEnv) =>
+      expectDefined(
+        launchdTestState.resolveFsPath,
+        "launchd fixture path resolver",
+      )(actual.resolveDaemonRuntimePinStorePath(env)),
+  };
+});

@@ -13,9 +13,13 @@ export async function readLocalWorkspacePath(params: {
   assertCurrent?: () => void;
 }) {
   const context = captureWorktreeRunEndContext(process.env);
-  const accept = captureWorktreeRegistryReadGuard(context, "lifecycle");
+  const accept = captureWorktreeRegistryReadGuard(context, "lifecycle", {
+    id: params.worktreeId,
+    ownerKind: "session",
+  });
+  const acceptMissing = captureWorktreeRegistryReadGuard(context, "lifecycle");
   const worktree = await readLiveRegistryWorktreeByPath(context, params.cwd);
-  const assertWorktreeCurrent = accept(worktree);
+  const assertWorktreeCurrent = (worktree ? accept : acceptMissing)(worktree);
   const assertCurrent = () => {
     assertWorktreeCurrent();
     params.assertCurrent?.();
@@ -38,10 +42,12 @@ export async function readLocalWorkspacePath(params: {
     row &&
     (worktree.ownerKind !== "session" ||
       row.session_key !== worktree.ownerId ||
-      row.projection_path !== localWorkspaceProjectionPath({ worktree, env: context.environment }))
+      row.projection_path !==
+        (await localWorkspaceProjectionPath({ worktree, env: context.environment })))
   ) {
     throw new Error("Local sandbox workspace owner changed");
   }
+  assertCurrent();
   return {
     root: row?.baseline_ref ? row.projection_path : params.cwd,
     worktreeId: worktree.id,

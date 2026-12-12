@@ -38,10 +38,10 @@ export function createDraftStreamLoop<T = string>(params: {
     timer = undefined;
   };
 
-  const retainUnsentValue = (value: T, background: boolean) => {
+  const retainUnsentValue = (value: T) => {
     if (!hasPendingValue(pendingValue)) {
       pendingValue = value;
-    } else if (background && params.coalesceInFlight) {
+    } else if (params.coalesceInFlight && !params.isStopped()) {
       // Only newer work owns another attempt; never retry the failed/rejected value.
       schedule();
     }
@@ -70,11 +70,11 @@ export function createDraftStreamLoop<T = string>(params: {
         });
         sent = await inFlightPromise;
       } catch (err) {
-        retainUnsentValue(value, background);
+        retainUnsentValue(value);
         throw err;
       }
       if (sent === false) {
-        retainUnsentValue(value, background);
+        retainUnsentValue(value);
         return;
       }
       lastSentAt = Date.now();
