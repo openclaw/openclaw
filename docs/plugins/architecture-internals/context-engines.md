@@ -95,12 +95,17 @@ import {
   delegateCompactionToRuntime,
 } from "openclaw/plugin-sdk/core";
 
+// `commitAcceptedTurn` is your own helper, not part of the plugin SDK.
 export default function (api) {
   api.registerContextEngine("my-memory-engine", (ctx) => ({
     info: {
       id: "my-memory-engine",
       name: "My Memory Engine",
       ownsCompaction: false,
+      transcriptSemantics: {
+        currentTurnFence: "before-current-turn-entry-v1",
+        turnAdvancementIdempotency: "atomic-idempotent-v1",
+      },
     },
     async ingest() {
       return { ingested: true };
@@ -119,9 +124,17 @@ export default function (api) {
     async compact(params) {
       return await delegateCompactionToRuntime(params);
     },
+    async commitTurn({ advancementKey, messages }) {
+      // Store the turn and key atomically; return "duplicate" for a repeated key.
+      return await commitAcceptedTurn({ advancementKey, messages });
+    },
   }));
 }
 ```
+
+Without the `transcriptSemantics` declarations and `commitTurn`, the engine uses
+the legacy path on every turn. See
+[Context engine](/concepts/context-engine#plugin-engines) for the full contract.
 
 ### Compaction progress
 
