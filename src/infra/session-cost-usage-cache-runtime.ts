@@ -854,6 +854,9 @@ async function runQueuedUsageCostRefresh(
             if (!(error instanceof MissingUsageTranscriptsError)) {
               throw error;
             }
+            if (partialBatch) {
+              state.fullRefreshRequested = true;
+            }
             for (const file of error.sessionFiles) {
               state.pendingSessionFiles.delete(file);
               state.readingSessionFiles.get(file)?.reject(error);
