@@ -1,15 +1,13 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonExtractText } from "../../infra/database-engine/json-values.js";
-import {
-  executeSqliteQueryTakeFirstSync,
-  iterateSqliteQuerySync,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import {
   assertCurrentSessionTranscriptHeader,
   findSessionTranscriptHeader,
 } from "./session-entry-codec.js";
+import { iterateTranscriptPayloadRows } from "./session-transcript-read-bytes.js";
 import {
   decodeSessionTranscriptReportFacts,
   projectSessionTranscriptReportFacts,
@@ -23,18 +21,15 @@ export function readTranscriptReportNavigation(
   sessionId: string,
   beforeEventSeq?: number,
 ) {
-  const rows = iterateSqliteQuerySync(
+  const rows = iterateTranscriptPayloadRows(
     database.db,
-    getSessionKysely(database.db)
-      .selectFrom("transcript_events")
-      .select((eb) => [
-        "seq",
+    sessionId,
+    (page) =>
+      page.select((eb) => [
         "event_json",
         jsonExtractText(database.db, eb.ref("navigation_json"), "report").as("report_json"),
-      ])
-      .where("session_id", "=", sessionId)
-      .$if(beforeEventSeq !== undefined, (query) => query.where("seq", "<", beforeEventSeq!))
-      .orderBy("seq", "asc"),
+      ]),
+    { throughSeq: beforeEventSeq === undefined ? undefined : beforeEventSeq - 1 },
   );
   function compressedFacts(reportJson: string | null): SessionTranscriptReportFacts {
     const facts =
