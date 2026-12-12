@@ -129,7 +129,9 @@ export function projectTranscriptAttachments(
   }
   for (const group of groups.values()) {
     for (const [index, entry] of group.entries()) {
-      if (group.length > 1) entry.occurrence = { index: index + 1, count: group.length };
+      if (group.length > 1) {
+        entry.occurrence = { index: index + 1, count: group.length };
+      }
     }
   }
   return {
