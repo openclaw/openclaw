@@ -273,6 +273,7 @@ async function withMessageSendContext<T>(
           ...deliveryParams,
           // Public SDK callers cannot select a private conversation storage target.
           conversationDeliveryTarget,
+          onDeliveryBatch: undefined,
           sessionGeneration: undefined,
           payloads: rendered.payloads,
           renderedBatchPlan: rendered.plan,
@@ -369,12 +370,13 @@ export async function sendDurableMessageBatchCore(
   queueContext?: DeliveryQueueStateContext,
   sessionGeneration?: ChatRef,
   admittedReasoning?: true,
+  onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void,
 ): Promise<DurableMessageBatchSendResult> {
   return await sendMessageBatch(
     params,
     (delivery) =>
       deliverOutboundPayloadsInternal(
-        { ...delivery, sessionGeneration },
+        { ...delivery, sessionGeneration, onDeliveryBatch },
         queueContext,
         admittedReasoning,
       ),

@@ -2,6 +2,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   deleteSessionEntryLifecycle,
   loadSessionEntryReadOnly,
@@ -220,6 +221,8 @@ async function createCompletionFixture(
     });
   return {
     cfg,
+    cronStorePath,
+    pluginRegistry,
     source,
     destination,
     job,
@@ -340,6 +343,120 @@ async function withCompletionFixture(
 // Command execution and script evaluation belong to their respective runner suites.
 describe("completion announcement", () => {
   const confirmed = { deliveryAttempted: true, delivered: true };
+
+  it.each(["script", "command", "rejected"] as const)(
+    "keeps the real %s runner's provider outcome after queue bookkeeping fails",
+    async (kind) => {
+      await withCompletionFixture(kind === "script" ? "script" : "command", async (fixture) => {
+        setRuntimeConfigSnapshot(fixture.cfg);
+        const { buildGatewayCronService } = await import("./server-cron.js");
+        const { cron } = buildGatewayCronService({
+          cfg: fixture.cfg,
+          storePath: fixture.cronStorePath,
+          scheduler: createTestGatewayScheduler(),
+          deps: {},
+          broadcast: () => {},
+          resolvePluginRegistry: () => fixture.pluginRegistry,
+        });
+        fixture.sendText.mockImplementation(async ({ onPlatformSendDispatch }) => {
+          await onPlatformSendDispatch?.();
+          if (kind === "rejected") {
+            throw new PlatformMessageNotDispatchedError("provider rejected the report", {
+              cause: undefined,
+              retryable: false,
+            });
+          }
+          return {
+            channel: "telegram",
+            messageId: "confirmed-report",
+            target: { kind: "chat", id: "123" },
+          };
+        });
+        try {
+          const job = await cron.add({
+            name: "ACK report",
+            agentId: "main",
+            enabled: true,
+            schedule: { kind: "at", at: new Date(Date.now() - 1000).toISOString() },
+            deleteAfterRun: false,
+            sessionTarget: "isolated",
+            wakeMode: "next-heartbeat",
+            payload:
+              kind === "script"
+                ? {
+                    kind: "script",
+                    toolsAllow: [],
+                    script: 'return { notify: "ACK report" };',
+                  }
+                : {
+                    kind: "command",
+                    argv: [process.execPath, "-e", 'process.stdout.write("ACK report")'],
+                  },
+            delivery: { mode: "announce", channel: "telegram", to: "123" },
+          });
+          if (kind !== "rejected") {
+            // Fail the real worker's retained completion receipt, not an export alias.
+            runOpenClawStateWriteTransaction(({ db }) => {
+              db.exec(
+                "CREATE TRIGGER fixture_reject_delivery_ack BEFORE UPDATE OF status " +
+                  "ON delivery_queue_entries WHEN NEW.status = 'completed' " +
+                  "BEGIN SELECT RAISE(ABORT, 'queue acknowledgment unavailable'); END;",
+              );
+            });
+          }
+          await cron.run(job.id, "due");
+          const current = await cron.readJob(job.id);
+          const history = readCronRunHistoryPageForTests({
+            storeKey: cronStoreKey(fixture.cronStorePath),
+            jobId: job.id,
+            limit: 1,
+          }).entries[0];
+          expect(fixture.sendText).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              text: expect.stringContaining("ACK report"),
+            }),
+          );
+          expect(current?.state.lastRunStatus).toBe("ok");
+          if (kind === "rejected") {
+            expect(current?.state).toMatchObject({
+              lastDelivered: false,
+              lastDeliveryStatus: "not-delivered",
+              lastDeliveryError: expect.stringContaining("provider rejected"),
+            });
+          } else {
+            expect(cron.getJob(job.id)?.state.lastDeliveryStatus).toBe("delivered");
+            expect(current?.state).toMatchObject({
+              lastDelivered: true,
+              lastDeliveryStatus: "delivered",
+            });
+            expect(current?.state.lastDeliveryError).toBeUndefined();
+            expect(history).toMatchObject({
+              ...deliveryDiagnostics("queue acknowledgment unavailable", true, true),
+              delivered: true,
+              delivery: {
+                delivered: true,
+                receipts: expect.arrayContaining([
+                  expect.objectContaining({
+                    channel: "telegram",
+                    to: "123",
+                    messageId: "confirmed-report",
+                  }),
+                ]),
+              },
+            });
+            expect(history?.delivery?.resolved).toBeUndefined();
+          }
+        } finally {
+          await cron.stopAndDrain!();
+          if (kind !== "rejected") {
+            runOpenClawStateWriteTransaction(({ db }) => {
+              db.exec("DROP TRIGGER IF EXISTS fixture_reject_delivery_ack");
+            });
+          }
+        }
+      });
+    },
+  );
 
   it.each(["explicit", "session"])(
     "records a failure alert once for its %s owner, not the creating conversation",

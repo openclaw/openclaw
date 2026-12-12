@@ -273,6 +273,7 @@ export type DeliverOutboundPayloadsParams = DeliverOutboundPayloadsCoreParams & 
 
 /** Private owner facts excluded from SDK delivery parameters and stored payloads. */
 export type InternalDeliverOutboundPayloadsParams = DeliverOutboundPayloadsParams & {
+  onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void;
   /** Host-captured session generation retained independently by this delivery intent. */
   sessionGeneration?: ChatRef;
   conversationDeliveryTarget?: ConversationDeliveryTarget;

@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChannelMessageAdapterFromOutbound } from "../channels/message/outbound-bridge.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
-import { PlatformMessageNotDispatchedError } from "../infra/outbound/deliver-types.js";
+import {
+  PlatformMessageNotDispatchedError,
+  type OutboundDeliveryResult,
+} from "../infra/outbound/deliver-types.js";
 import {
   installDeliveryQueueTmpDirHooks,
   loadPendingDeliveries,
@@ -34,18 +37,30 @@ describe("automation results after an ambiguous transport failure", () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
   });
 
-  function register(cutOffSends = 1, sendError: () => Error = connectionResetAfterWrite) {
+  function register(
+    cutOffSends = 1,
+    sendError: () => Error = connectionResetAfterWrite,
+    incomplete = false,
+  ) {
     const visible: string[] = [];
     let attempts = 0;
     const outbound: ChannelOutboundAdapter = {
       deliveryMode: "direct",
-      sendText: async ({ text, onPlatformSendDispatch }) => {
+      sendText: async ({ text, onPlatformSendDispatch, onDeliveryResult }) => {
         await onPlatformSendDispatch?.();
         if (attempts++ < cutOffSends) {
           throw sendError();
         }
         visible.push(text);
-        return { channel: "matrix", messageId: `sent-${attempts}` };
+        const result: OutboundDeliveryResult = {
+          channel: "matrix",
+          messageId: `sent-${attempts}`,
+        };
+        if (incomplete) {
+          await onDeliveryResult?.(result);
+          return { channel: "matrix", messageId: "" };
+        }
+        return result;
       },
     };
     const message = createChannelMessageAdapterFromOutbound({ id: "matrix", outbound });
@@ -98,6 +113,18 @@ describe("automation results after an ambiguous transport failure", () => {
     expect(onDeliveryReceipt).not.toHaveBeenCalled();
   });
 
+  it("never upgrades an incomplete send from its retained receipt on a repeat", async () => {
+    const channel = register(0, connectionResetAfterWrite, true);
+    await expect(withoutWaiting(send(true))).rejects.toThrow();
+    const repeated = await withoutWaiting(send(true)).catch(() => undefined);
+    expect(repeated?.status).not.toBe("sent");
+    expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
+    expect(channel.attempts()).toBe(1);
+    expect(await loadPendingDeliveries(fixtures.tmpDir())).toMatchObject([
+      { recoveryState: "unknown_after_send" },
+    ]);
+  });
+
   it("keeps every retry of a send that provably never left", async () => {
     const channel = register(
       3,
@@ -112,4 +139,54 @@ describe("automation results after an ambiguous transport failure", () => {
     );
     expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
   });
+  it.each([1, 2])(
+    "confirms the queued source count, not regenerated input: %s",
+    async (sourceCount) => {
+      let retry = false;
+      const accepted: string[] = [];
+      const states: string[] = [];
+      const outbound: ChannelOutboundAdapter = {
+        deliveryMode: "direct",
+        sendText: async ({ text, onPlatformSendDispatch }) => {
+          await onPlatformSendDispatch?.();
+          if (!retry || (sourceCount === 2 && text === "Original 2")) {
+            throw new PlatformMessageNotDispatchedError("controlled recipient refusal", {
+              cause: undefined,
+              retryable: !retry,
+            });
+          }
+          accepted.push(text);
+          return { channel: "matrix", messageId: `accepted-${accepted.length}` };
+        },
+      };
+      const plugin = createOutboundTestPlugin({ id: "matrix", outbound });
+      setActivePluginRegistry(createTestRegistry([{ pluginId: "matrix", source: "test", plugin }]));
+      const attempt = (texts: string[]) =>
+        sendCronAnnouncePayloadStrict({
+          deps: {},
+          cfg: {},
+          agentId: "main",
+          jobId: job.id,
+          target: { channel: "matrix", to: "!room:example" },
+          payload: texts.map((text) => ({ text })),
+          abortSignal: new AbortController().signal,
+          completion: { job, runStartedAt: 1000, deliveryAttemptFence: null },
+          onDeliveryState: (status) => states.push(status),
+        });
+      await expect(
+        withoutWaiting(attempt(Array.from({ length: sourceCount }, (_, i) => `Original ${i + 1}`))),
+      ).rejects.toThrow("controlled recipient refusal");
+      retry = true;
+      states.length = 0;
+      const result = withoutWaiting(attempt(sourceCount === 1 ? ["New 1", "New 2"] : ["New 1"]));
+      if (sourceCount === 1) {
+        await expect(result).resolves.toMatchObject({ status: "sent" });
+        expect(states.at(-1)).toBe("delivered");
+      } else {
+        await expect(result).rejects.toThrow("controlled recipient refusal");
+        expect(states).not.toContain("delivered");
+      }
+      expect(accepted).toEqual(["Original 1"]);
+    },
+  );
 });

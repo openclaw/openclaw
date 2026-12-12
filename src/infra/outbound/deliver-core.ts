@@ -34,7 +34,10 @@ import {
   type OutboundPayloadDeliveryOutcome,
   type OutboundPayloadDeliverySuppressionReason,
 } from "./deliver-types.js";
-import { createDeliveryPlacementEvidenceRecorder } from "./delivery-placement-evidence.js";
+import {
+  createDeliveryPlacementEvidenceRecorder,
+  isConcreteDeliveryMessageId,
+} from "./delivery-placement-evidence.js";
 import {
   assertStableMediaFanout,
   planOutboundMediaMessageUnits,
@@ -51,9 +54,7 @@ import { createReplyToDeliveryPolicy } from "./reply-policy.js";
 const log = createSubsystemLogger("outbound/deliver");
 
 function normalizePlatformIds(values: Array<string | undefined>): string[] {
-  return values
-    .map((value) => value?.trim())
-    .filter((id): id is string => Boolean(id && id !== "unknown" && id !== "suppressed"));
+  return values.map((value) => value?.trim()).filter(isConcreteDeliveryMessageId);
 }
 
 export async function deliverOutboundPayloadsCore(
@@ -73,7 +74,7 @@ export async function deliverOutboundPayloadsCore(
   let payloadEvidence: {
     placement: ReturnType<typeof createDeliveryPlacementEvidenceRecorder>;
     suppressionReason?: "adapter_returned_no_send" | "adapter_returned_no_identity";
-  } = { placement: createDeliveryPlacementEvidenceRecorder() };
+  } = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
   const observeDeliveryResult = (delivery: OutboundDeliveryResult): boolean => {
     payloadEvidence.placement.observe(delivery);
     if (resolveReceiptSourceId(delivery) !== undefined) {
@@ -350,7 +351,7 @@ export async function deliverOutboundPayloadsCore(
     // A rejected adapter has no final return; never match its progress or
     // suppression disposition to a later logical payload.
     reportedResults.clear();
-    payloadEvidence = { placement: createDeliveryPlacementEvidenceRecorder() };
+    payloadEvidence = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
     const payloadIndex = preparedEntry.sourceIndex;
     activeSourceIndex = payloadIndex;
     payloadSendStarted = false;
@@ -561,7 +562,7 @@ export async function deliverOutboundPayloadsCore(
           status: "sent",
           results: deliveredResults,
           ...(incompleteReason ? { incompleteReason } : {}),
-          reportedPlacement: payloadEvidence.placement.snapshot(),
+          reportedPlacement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
         });
         // A partially delivered payload cannot prove what the destination showed.
         if (!incompleteReason) {
