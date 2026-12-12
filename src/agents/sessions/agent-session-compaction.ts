@@ -495,6 +495,14 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       if (model.reasoning && compactionThinkingLevel) {
         coldOptions.reasoning = resolveAgentReasoningOption(model, compactionThinkingLevel);
       }
+      const outputReserveTokens = Math.max(
+        options.settings.reserveTokens,
+        resolveCompletionTokenReservation(
+          model,
+          coldOptions.maxTokens ?? model.maxTokens,
+          coldOptions.reasoning,
+        ),
+      );
       compactionResult = await runCheckpointCompaction({
         preparation,
         source: {
@@ -524,20 +532,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             options: coldOptions,
             promptTokens: servingWindow
               ? Math.floor(
-                  ((servingWindow -
-                    Math.max(
-                      options.settings.reserveTokens,
-                      resolveCompletionTokenReservation(
-                        model,
-                        coldOptions.maxTokens ?? model.maxTokens,
-                        coldOptions.reasoning,
-                      ),
-                    )) /
-                    Math.max(1, measuredScale) -
+                  ((servingWindow - outputReserveTokens) / Math.max(1, measuredScale) -
                     fixedTokens) /
                     SAFETY_MARGIN,
                 )
               : Number.POSITIVE_INFINITY,
+            overflowBudget: { fixedTokens, outputReserveTokens, safetyMargin: SAFETY_MARGIN },
             onResponse: (response) => recordSessionModelUsage(this.sessionManager, response.usage),
           }),
         ),

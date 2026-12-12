@@ -322,4 +322,51 @@ describe("AgentSession small-context compaction", () => {
     expect(result.summary).toContain("Ask 19.");
     expect(result.summary.length / 4).toBeLessThan(model.contextWindow - 1_024);
   });
+
+  it("commits a manual checkpoint after refitting a measured cold overflow", async () => {
+    const model = { ...testModel, contextWindow: 8_192, maxTokens: 1_024 };
+    const providerInputLimit = 6_000;
+    const latest = "Keep the latest request in the checkpoint input.";
+    const sessionManager = SessionManager.inMemory();
+    for (let turn = 0; turn < 20; turn += 1) {
+      await sessionManager.appendMessageAsync(
+        makeUserMessage(`Ask ${turn}. ${"requirement ".repeat(400)}`, turn + 1),
+      );
+      await sessionManager.appendMessageAsync(createAssistant(model, `Answer ${turn}.`));
+    }
+    await sessionManager.appendMessageAsync(makeUserMessage(latest, 21));
+    const { session } = await createTestSession({
+      model,
+      settingsManager: smallSettings(),
+      sessionManager,
+    });
+    const requests: { inputTokens: number; payload: string }[] = [];
+    streamMocks.streamSimple.mockImplementation(
+      (activeModel: Model, context: { messages: unknown[] }) => {
+        const payload = JSON.stringify(context);
+        // The fixture charges two bytes per token independently of OpenClaw's history estimate.
+        const inputTokens = Math.ceil(Buffer.byteLength(payload) / 2);
+        requests.push({ inputTokens, payload });
+        if (inputTokens > providerInputLimit) {
+          return createAssistantResultStream({
+            ...createAssistant(activeModel, [], "error"),
+            errorMessage: `prompt is too long: ${inputTokens} tokens > ${providerInputLimit} maximum`,
+          });
+        }
+        return createAssistantResultStream(
+          createAssistant(activeModel, [{ type: "text", text: checkpointText() }]),
+        );
+      },
+    );
+
+    await session.compact();
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.inputTokens).toBeGreaterThan(providerInputLimit);
+    expect(requests[1]?.inputTokens).toBeLessThanOrEqual(providerInputLimit - 1_024);
+    expect(requests[1]?.payload).toContain(latest);
+    expect(sessionManager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(
+      1,
+    );
+  });
 });
