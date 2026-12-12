@@ -132,5 +132,5 @@ export function labelForMediaPath(mediaPath: string): string {
   if (parsed) {
     return getMediaFileName(trimmed)?.trim() || parsed.hostname || trimmed;
   }
-  return trimmed.split(/[\\/]/).pop()?.trim() || trimmed;
+  return getMediaFileName(trimmed)?.trim() || trimmed;
 }

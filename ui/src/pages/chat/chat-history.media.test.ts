@@ -85,6 +85,8 @@ it.each([
 it.each([
   ["https://example.invalid/charts/latency-p95.png?token=synthetic", "latency-p95.png"],
   ["/Users/synthetic/project/docs/mobile.png", "mobile.png"],
+  ["/media/inbound/photo.png?preview=.jpg", "photo.png"],
+  ["/__openclaw__/media/photo.png?mediaTicket=signed#preview", "photo.png"],
   ["https://cdn.example.invalid", undefined],
   ["data:image/png;base64,AA==", undefined],
   ["/api/chat/media/outgoing/main/attachment-1/full", undefined],
