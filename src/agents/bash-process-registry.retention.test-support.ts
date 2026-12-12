@@ -195,8 +195,11 @@ if (process.platform === "linux") {
       .map(({ name }) => name);
     assert.deepEqual(retained, [], "retained cleanup must release completed state");
     assert.equal(listExecSessionsForCancellation().length, 1);
+    const [owner] = listExecSessionsForCancellation();
+    assert.ok(owner?.requestCleanup?.active);
     assert.equal(existsSync(`/proc/${cleanup.pid}`), true);
     await stopSessionExecProcesses(["cleanup-only"], () => {});
+    await owner.requestCleanup.extinction;
     assert.equal(listExecSessionsForCancellation().length, 0);
     assert.equal(existsSync(`/proc/${cleanup.pid}`), false);
   } finally {
