@@ -712,9 +712,7 @@ describe("refresh", () => {
     const foreign = jwtAccessToken({ sub: "account-123", org: "org-999" });
     const payload = issuedTokens({ refresh_token: REFRESH_2 });
     payload.issued_tokens = payload.issued_tokens.map((entry) =>
-      entry.scope === "kilo-gateway:inference"
-        ? { ...entry, access_token: foreign }
-        : entry,
+      entry.scope === "kilo-gateway:inference" ? { ...entry, access_token: foreign } : entry,
     );
     reply(payload);
     const error = await refreshKilocodeOAuthCredential(storedCredential()).catch(
@@ -1009,24 +1007,13 @@ describe("org-scoped accountId persistence", () => {
 
     const provider = await registerSingleProviderPlugin(plugin);
     const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    expect(method.matchesPersonalAccount!(personal, reloadedOrganization as never)).toBe(false);
     expect(
-      method.matchesPersonalAccount!(
-        personal,
-        reloadedOrganization as never,
-      ),
+      method.matchesPersonalAccount!(reloadedPersonal as never, reloadedOrganization as never),
     ).toBe(false);
-    expect(
-      method.matchesPersonalAccount!(
-        reloadedPersonal as never,
-        reloadedOrganization as never,
-      ),
-    ).toBe(false);
-    expect(
-      method.matchesPersonalAccount!(
-        reloadedOrganization as never,
-        storedCredential(),
-      ),
-    ).toBe(true);
+    expect(method.matchesPersonalAccount!(reloadedOrganization as never, storedCredential())).toBe(
+      true,
+    );
   });
 
   it("persists distinct Personal and Organization logins that survive reload without overwriting", async () => {
@@ -1050,11 +1037,11 @@ describe("org-scoped accountId persistence", () => {
     expect(reloadedPersonal).toMatchObject({
       accountId: formatKilocodeAccountId("account-123", ""),
     });
-    expect(
-      method.matchesPersonalAccount!(personalCredential, reloadedOrganization as never),
-    ).toBe(false);
-    expect(
-      method.matchesPersonalAccount!(personalCredential, reloadedPersonal as never),
-    ).toBe(true);
+    expect(method.matchesPersonalAccount!(personalCredential, reloadedOrganization as never)).toBe(
+      false,
+    );
+    expect(method.matchesPersonalAccount!(personalCredential, reloadedPersonal as never)).toBe(
+      true,
+    );
   });
 });

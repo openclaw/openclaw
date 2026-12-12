@@ -851,8 +851,7 @@ export async function refreshKilocodeOAuthCredential(
           stored?.encoded === true
             ? stored.subject === jwtIdentity.subject &&
               stored.organizationId === jwtIdentity.organizationId
-            : credential.accountId === undefined ||
-              credential.accountId === jwtIdentity.subject;
+            : credential.accountId === undefined || credential.accountId === jwtIdentity.subject;
         if (!matchesStored) {
           throw new Error(
             "Kilo Gateway token refresh returned a different account. Sign in again.",
@@ -860,8 +859,9 @@ export async function refreshKilocodeOAuthCredential(
         }
         accountId = formatKilocodeAccountId(jwtIdentity.subject, jwtIdentity.organizationId);
       }
-      const { organizationId: _organizationId, ...stored } =
-        credential as OAuthCredential & { organizationId?: string };
+      const { organizationId: _organizationId, ...stored } = credential as OAuthCredential & {
+        organizationId?: string;
+      };
       return {
         ...stored,
         ...(accountId !== undefined ? { accountId } : {}),
