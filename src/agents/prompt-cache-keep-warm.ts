@@ -456,13 +456,23 @@ function readPersonInputAt(item: ReturnType<SessionManager["getBranch"]>[number]
 /**
  * When a person started the delegation a handoff waits on. A turn a child's report started
  * continues the turn that spawned the children still awaited, which the registry records; a
- * scheduled, peer-session, mixed or no longer recorded origin gets none.
+ * scheduled, peer-session, mixed or no longer recorded origin gets none, and so does a handoff
+ * still awaiting a child that can no longer complete.
  */
 async function readHandoffOrigin(
   branch: ReturnType<SessionManager["getBranch"]>,
   end: number,
   candidate: Candidate,
 ): Promise<{ inputAt: number; continued: boolean } | undefined> {
+  const { listAwaitedSubagentSpawningRunIds } =
+    await import("./subagents/registry/subagent-registry-requester-yield.js");
+  const runIds = listAwaitedSubagentSpawningRunIds({
+    requesterSessionKey: candidate.sessionKey,
+    requesterAgentId: candidate.agentId,
+  });
+  if (!runIds) {
+    return undefined;
+  }
   const inputIndex = findTurnInputIndex(branch, end);
   const input = branch[inputIndex];
   if (
@@ -472,13 +482,7 @@ async function readHandoffOrigin(
     const inputAt = readPersonInputAt(input);
     return inputAt === undefined ? undefined : { inputAt, continued: false };
   }
-  const { listAwaitedSubagentSpawningRunIds } =
-    await import("./subagents/registry/subagent-registry-requester-yield.js");
-  const runIds = listAwaitedSubagentSpawningRunIds({
-    requesterSessionKey: candidate.sessionKey,
-    requesterAgentId: candidate.agentId,
-  });
-  if (runIds?.size !== 1) {
+  if (runIds.size !== 1) {
     return undefined;
   }
   // The spawning run's first row it owns; its input is the turn input right before it. Another

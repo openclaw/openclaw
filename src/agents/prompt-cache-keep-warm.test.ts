@@ -616,6 +616,20 @@ describe("keep-warm eligibility", () => {
       promptTokens: 160_000,
       slot: "ping",
     },
+    {
+      name: "a person's turn waiting on a child that is still running",
+      tail: "handoff",
+      delegations: [person],
+      children: [{ delegation: 0 }],
+      slot: "ping",
+    },
+    // A restart retires a child without a live owner; it can no longer complete the wait.
+    {
+      name: "a person's turn waiting on a child retired on restart",
+      tail: "handoff",
+      delegations: [person],
+      children: [{ delegation: 0, retired: true }],
+    },
     { name: "a turn with a tool call still running", tail: "running", slot: "none" },
     { name: "a turn whose yield found nothing to wait on", tail: "declined", slot: "none" },
     { name: "an automation turn waiting on its children", tail: "handoff", automation: true },
