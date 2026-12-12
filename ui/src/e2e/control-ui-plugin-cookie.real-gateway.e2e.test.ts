@@ -112,7 +112,6 @@ const suite = createControlUiE2eSuite({
       state.applyEnv();
       const { startGatewayServer } = await import("../../../src/gateway/server.js");
       gateway = await startGatewayServer(port, { bind: "loopback", sidecarStartup: "defer" });
-      await gateway.startupSettled;
       const profile = await ensureCanonicalUserProfileForEmail(users[0]!);
       const scopes = ["operator.read"];
       const requested = await requestDevicePairing({

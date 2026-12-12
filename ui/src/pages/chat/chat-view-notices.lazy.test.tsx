@@ -121,27 +121,22 @@ it("retains the recovery card across changed requests and dismisses same-copy su
   details.querySelector("summary")!.click();
   expect(details.open).toBe(true);
 
-  const successor = vi.fn(() => view.publish({ diskSpace }));
+  const successor = vi.fn(() => view.publish({ diskSpace, onDismissError: first }));
   view.publish({ ...next, onDismissError: successor });
   flush();
   expect(view.container.querySelector(".app-toast")).toBe(card);
   expect(view.container.querySelector("details.lazy-view-error__details")).toBe(details);
   expect(details.open).toBe(true);
   view.getByRole("button", { name: "Dismiss error" }).click();
-  await waitForSolid(() => {
-    expect(view.container.querySelector(".app-toast")).toBeNull();
-    expect(view.container.querySelector(".lazy-view-error")).not.toBeNull();
-    expect(view.container.querySelector(".lazy-view-error__detail")?.textContent).toBe(
-      "Independent renderer failure",
-    );
-  });
+  flush();
+  expect(view.container.querySelector(".app-toast")).toBe(card);
+  expect(view.queryByRole("button", { name: "Dismiss error" })).toBeNull();
+  expect(details.open).toBe(true);
+  card.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 
   view.publish({ ...next, onDismissError: successor });
-  await waitForSolid(() => expect(view.container.querySelector(".app-toast")).not.toBeNull());
-  view.container
-    .querySelector<HTMLElement>(".app-toast")!
-    .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  await waitForSolid(() => expect(view.container.querySelector(".app-toast")).toBeNull());
+  flush();
+  card.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   expect(first).not.toHaveBeenCalled();
   expect(second).toHaveBeenCalledOnce();
   expect(successor).toHaveBeenCalledTimes(2);

@@ -69,12 +69,13 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
 
 export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
   function renderNoticeLoadError(error: () => unknown, stale: () => boolean, retry: () => void) {
+    const dismiss = () => (props.error ? props.onDismissError : undefined);
     const details = createMemo(() => formatUiErrorDetails(error()));
     return (
       <ToastErrorFallback
         message={stale() ? t("lazyView.staleSubtitle") : t("lazyView.errorTitle")}
-        onDismiss={props.onDismissError}
-        onGestureDismiss={props.onDismissError}
+        onDismiss={dismiss()}
+        onGestureDismiss={dismiss()}
         dismissLabel={t("chat.actions.dismissError")}
         action={
           <button class="app-toast__action" type="button" onClick={retry}>
@@ -100,10 +101,7 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
           props.error
         }
       >
-        <ChatLazyBoundary
-          renderError={props.error ? renderNoticeLoadError : undefined}
-          onClose={props.error ? props.onDismissError : undefined}
-        >
+        <ChatLazyBoundary renderError={renderNoticeLoadError}>
           <ChatTopbarNoticesContent {...props} />
         </ChatLazyBoundary>
       </Show>
