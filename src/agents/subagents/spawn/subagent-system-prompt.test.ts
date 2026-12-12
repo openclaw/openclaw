@@ -120,7 +120,11 @@ it("teaches continuation after the standing policy the runner rebuilds on later 
   });
   // attempt-system-prompt-prepare strips exactly this prefix before re-adding standing policy.
   expect(systemPrompt.startsWith(`${standing}\n\n`)).toBe(true);
-  expect(systemPrompt).toContain("Use the `continue_delegate` tool");
-  expect(systemPrompt).toContain("Use `continue_work` to take another turn in this same session.");
+  expect(systemPrompt).toContain(
+    "You can hand a separate check to another delegate with `continue_delegate`",
+  );
+  expect(systemPrompt).toContain(
+    "If your task may need another turn, `continue_work` lets you ask for it in this session.",
+  );
   expect(buildEnvelope(options).systemPrompt).toBe(standing);
 });

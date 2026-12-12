@@ -895,7 +895,7 @@ describe("continue_work end-of-turn finalization park + cross-turn coalesce", ()
     expect(note).toContain("Origin run: run-origin-A");
     expect(note).toContain("Origin turn: turn-origin-A");
     expect(note).toContain("Disposition: folded-active");
-    expect(note).toContain("Re-evaluate before acting");
+    expect(note).toContain("Pick up any that still matter");
     const flow = (await custodyRecords())[0];
     expect(flow?.status).toBe("succeeded");
     expect(flow?.stateJson).toMatchObject({

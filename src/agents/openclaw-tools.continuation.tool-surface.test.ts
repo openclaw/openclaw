@@ -1,4 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface-bridge.js";
@@ -13,7 +17,7 @@ import { createSessionsYieldTool } from "./tools/sessions-yield-tool.js";
 const runtimes: ReturnType<typeof createAgentHarnessToolSurfaceRuntimeCore>[] = [];
 afterEach(() => runtimes.splice(0).forEach((runtime) => runtime.cleanup()));
 
-function buildSurface(tools: OpenClawConfig["tools"], continuation = true) {
+function buildSurface(tools: OpenClawConfig["tools"], continuation = true, deferredWork = false) {
   const { config } = createCanonicalAgentConfigFixture({
     agents: { defaults: { continuation: { enabled: continuation } } },
     ...(tools ? { tools } : {}),
@@ -22,15 +26,20 @@ function buildSurface(tools: OpenClawConfig["tools"], continuation = true) {
   const runtime = createAgentHarnessToolSurfaceRuntimeCore({
     config,
     modelToolsEnabled: true,
-    executeTool: async () => ({ content: [], details: {} }),
   });
   runtimes.push(runtime);
+  const continuationTools = createOpenClawContinuationTools({
+    config,
+    agentSessionKey: "agent:main:main",
+    continueWorkOpts: { requestContinuation },
+  });
+  if (deferredWork) {
+    const work = continuationTools.find((tool) => tool.name === "continue_work");
+    assert.isDefined(work);
+    delete work.catalogMode;
+  }
   const surface = runtime.compactTools([
-    ...createOpenClawContinuationTools({
-      config,
-      agentSessionKey: "agent:main:main",
-      continueWorkOpts: { requestContinuation },
-    }),
+    ...continuationTools,
     createSessionsYieldTool({ sessionId: "session-1" }),
     createStubTool("fixture_lookup"),
   ]);
@@ -39,23 +48,55 @@ function buildSurface(tools: OpenClawConfig["tools"], continuation = true) {
   const tooling = (directory?: string) =>
     buildAgentSystemPrompt({
       workspaceDir: "/tmp/openclaw",
-      continuationEnabled: true,
+      continuationEnabled: continuation,
       toolNames: names,
+      capabilityToolNames: surface.promptToolPolicy.apply().callableToolNames,
       toolSchemaDirectoryPrompt: directory,
     })
       .split("Tools policy-filtered. Names case-sensitive; call exact.\n")[1]
       ?.split("The AGENTS.md Tools section guides usage")[0]
       ?.split("### Deferred Tool Schemas");
-  return { surface, names, catalog, tooling, requestContinuation };
+  return { config, surface, names, catalog, tooling, requestContinuation };
 }
 
 const search = ["tool_search", "tool_describe", "dispatch_action"];
 const direct = ["continue_work", "continue_delegate", "sessions_yield"];
-const workLine = "- continue_work: Arm your next turn for unfinished work, now or after a delay.";
+const workLine =
+  "- continue_work: Ask for a later turn here, even if this reply is quiet. Asking doesn't end this turn.";
 const delegateLine =
-  "- continue_delegate: Queue a bounded branch after this turn or later; `silent-wake` wakes you on return.";
+  "- continue_delegate: Hand off a task; read the result later or ask for a turn when it returns.";
 
 describe("continuation tools beside sessions_yield on cataloged tool surfaces", () => {
+  it("can describe and call the real work schema from a deferred listing, as on builds without the direct-only flag", async () => {
+    const { config, surface, tooling, requestContinuation } = buildSurface(
+      { toolSearch: { mode: "directory" } },
+      true,
+      true,
+    );
+    setRuntimeConfigSnapshot(config);
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const turn = surface.promptToolPolicy.apply();
+    const [listed, deferred] = tooling(turn.toolSchemaDirectoryPrompt) ?? [];
+    expect(listed).not.toContain("- continue_work:");
+    expect(deferred).toContain("continue_work");
+    expect(deferred).toContain("tool_describe gives full schemas");
+    expect(deferred).not.toContain("a separate future turn for a distinct check");
+    const control = (name: string) => turn.tools.find((tool) => tool.name === name);
+    const described = await control("tool_describe")?.execute("schema", { id: "continue_work" });
+    const text = described?.content.find((block) => block.type === "text");
+    expect(JSON.parse(text?.text ?? "null")).toMatchObject({
+      name: "continue_work",
+      parameters: {
+        required: ["reason"],
+        properties: { reason: { type: "string" }, delaySeconds: { type: "number" } },
+      },
+    });
+    expect(requestContinuation).not.toHaveBeenCalled();
+    const reason = "Try the empty-input counterexample";
+    await control("dispatch_action")?.execute("elect", { id: "continue_work", args: { reason } });
+    expect(requestContinuation).toHaveBeenCalledWith({ reason, delaySeconds: 0 });
+  });
+
   it.each([
     ["Tool Search default (unset)", undefined, search],
     ["Tool Search directory", { codeMode: false, toolSearch: { mode: "directory" } }, search],

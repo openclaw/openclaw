@@ -209,11 +209,10 @@ describe("continue_work tool — delaySeconds boundary validation", () => {
       delaySeconds: 0,
     });
     // Compute: 0s → 0ms → clampDelayMs short-circuits `requested <= 0 → 0` = 0s.
-    // Because resolvedDelaySeconds === the requested 0, NO clamp note is emitted —
-    // the immediate schedule passes through unchanged (the contract).
     expect(result).toEqual({
       status: "scheduled",
       delaySeconds: 0,
+      note: "Request recorded, not a guaranteed wake. Scheduling is checked when this reply ends.",
     });
   });
 });

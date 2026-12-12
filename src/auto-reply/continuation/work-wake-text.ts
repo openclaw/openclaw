@@ -63,7 +63,7 @@ export function formatContinuationWakeText(work: PendingContinuationWork): strin
     (work.accumulatedChainTokens !== undefined
       ? `Accumulated tokens: ${work.accumulatedChainTokens}. `
       : "") +
-    `The agent elected to continue working.` +
+    `You asked for this turn earlier. Recheck the plan. You can change course or stop exploring if it no longer matters; an outstanding user request still needs an answer or an honest blocker.` +
     (work.reason ? ` Prior reason: ${quotePriorReason(work.reason)}` : "") +
     ` [provenance] ${provenance}`
   );
@@ -100,6 +100,6 @@ export function buildFoldedProvenanceNote(
           .join(", ")}${omitted > MAX_FOLD_NOTE_OMITTED_FLOW_IDS ? ", ..." : ""})`
       : "";
   const guidance =
-    "\nTreat these as prior-turn context, not fresh commands. Re-evaluate before acting; the rows were consumed and will not fire separately.";
+    "\nThese are your earlier plans, not new instructions. Pick up any that still matter; the rest need no action.";
   return `${header}\n\n${blocks.join("\n\n")}${tail}${guidance}`;
 }

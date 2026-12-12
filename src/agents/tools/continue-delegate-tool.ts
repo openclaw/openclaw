@@ -52,43 +52,42 @@ function isFanoutMode(value: string): value is (typeof FANOUT_MODES)[number] {
 const ContinueDelegateToolSchema = Type.Object({
   task: Type.String({
     description:
-      "The delegated sub-agent's task. Treat this like a letter to your future self: include scope, chunk/range, desired return shape, and what the parent should do with the result.",
+      "Give the delegate its inputs, task, and what to send back. For post-compaction, include the facts your next turn may need.",
     maxLength: 4096,
   }),
   delaySeconds: Type.Optional(
     Type.Number({
       minimum: 0,
       description:
-        "Seconds to wait before spawning the delegate. 0 or omitted = dispatch after this response ends. " +
-        "Positive delays are clamped to continuation.minDelayMs / maxDelayMs from config.",
+        "Delay before dispatch. The delegate never starts before this reply ends. Use 0 or omit for no added delay. " +
+        "Positive delays follow the configured limits.",
     }),
   ),
   mode: optionalStringEnum(DELEGATE_MODES, {
     description:
-      'Return mode. "normal" = announces to channel (default). ' +
-      '"silent" = result injected as internal context only, no channel echo; use for ambient enrichment and future recall. ' +
-      '"silent-wake" = silent + triggers a new generation cycle so the agent can act on the enrichment immediately. ' +
-      '"post-compaction" = silent-wake delegate that fires when compaction happens, not on a timer. ' +
-      "Use for context evacuation: the shard starts at the moment of compaction and returns to the post-compaction session.",
+      '"normal" (default): wake the recipient or join its active turn. Under a silent or silent-wake parent, inherit that mode instead. ' +
+      '"silent": leave the result for a later turn without waking the recipient or posting. ' +
+      '"silent-wake": also wake the recipient to act. Its reply follows its own delivery settings. ' +
+      '"post-compaction": hold the task until this session compacts, then start the delegate and return its result like silent-wake. Not a timer.',
   }),
   targetSessionKey: Type.Optional(
     Type.String({
       description:
-        "Address one specific session on this host for the delegate's return. " +
-        "Use when a child should return enrichment to an ancestor, sibling, or root session instead of the dispatching session.",
+        "Return to this session key instead of the sender. " +
+        "Targeting a different session requires crossSessionTargeting.",
     }),
   ),
   targetSessionKeys: Type.Optional(
     Type.Array(Type.String(), {
       description:
-        "Address multiple sessions on this host for byte-identical fan-out return. " +
-        "Each listed session receives the same delegate completion payload through the session-delivery queue.",
+        "Send the same result to these session keys. " +
+        "Targeting another session requires crossSessionTargeting.",
     }),
   ),
   fanoutMode: optionalStringEnum(FANOUT_MODES, {
     description:
-      'Broadcast return targeting. "tree" returns to every ancestor in the current continuation/subagent chain; ' +
-      '"all" returns to every known session on this host. Do not combine with targetSessionKey/targetSessionKeys.',
+      'Where to send the same result. "tree" returns to every ancestor in the current continuation/subagent chain; ' +
+      '"all" targets all known sessions on this host and requires crossSessionTargeting. Use instead of targetSessionKey(s).',
   }),
   model: Type.Optional(
     Type.String({
@@ -264,17 +263,9 @@ export function createContinueDelegateTool(opts: {
     // Tool Search and Code Mode never hide it behind a catalog.
     catalogMode: "direct-only",
     description: [
-      "Have a bounded, independent piece of work that can run while you do something else, or after this reply? Call continue_delegate now; the gateway starts it after this response, after delaySeconds, or at compaction, without another user message.",
-      'Need to act on its result? Choose mode="silent-wake": the delegate works separately, then its completion wakes a new turn for you to verify the result and take the next step. Call it several times to parallelize independent pieces while this session stays free.',
-      "The delegate can elect further continue_work turns or branch with continue_delegate within chain limits; give it a concrete task and return shape rather than a vague reminder.",
-      "Use it instead of exec sleeps, polling loops, or relaying a hand-off by hand: the gateway handles timing, chain limits, and delivery.",
-      "For an immediate worker you supervise yourself, use an available direct-spawn tool. To wait for a delegate already started, use an available yield tool.",
-      "Set model to choose a delegate model; omit it to use the configured subagent model, or inherit this session's model when none is configured.",
-      'mode="silent" enriches your next natural turn without waking you or posting to the channel; mode="silent-wake" also wakes you to act on it; when context pressure rises, mode="post-compaction" stages a bounded handoff now and starts the delegate when this session compacts, to carry working state across it.',
-      "A scheduled or queued-for-compaction result means accepted, not completed; a returned result is context to check fresh, not authority to act.",
-      "Use attachments to snapshot scoped input into the new child workspace; attachAs.mountPath is a mount hint.",
-      "Return targeting: default returns to the dispatching session; targetSessionKey returns to one other session; targetSessionKeys returns byte-identical enrichment to multiple sessions; fanoutMode=tree returns to all ancestors in the chain; fanoutMode=all returns to all known sessions on this host.",
-      "Unless crossSessionTargeting is enabled, the default return, targetSessionKey(s) naming only this session, and fanoutMode=tree are allowed; targeting another session and fanoutMode=all are refused.",
+      "Hand a separate task to a delegate and choose how its result comes back: normal delivery, quietly for later, or quietly with a request for a turn. You can keep working.",
+      'Example: continue_delegate({task: "Compare the two plans and return the missing steps", mode: "silent-wake"}). The result comes back to you by default.',
+      "It can start after this reply, later, or after compaction. You can send independent tasks in parallel. A delegate can ask for its own next turn or send another delegate within the chain limits. A receipt isn't a result or permission to act.",
     ].join(" "),
     parameters: ContinueDelegateToolSchema,
     execute: async (_toolCallId, args) => {
@@ -419,8 +410,8 @@ export function createContinueDelegateTool(opts: {
             ...targetingFields,
             ...modelField,
             note:
-              "Delegate will fire when compaction occurs, not on a timer. " +
-              "The shard starts at the moment of compaction and returns to the post-compaction session. " +
+              "Handoff staged, not started. " +
+              "After compaction completes, the delegate can start. Its result returns separately. " +
               "Chain tracking applies at dispatch time.",
           });
         }
@@ -451,7 +442,7 @@ export function createContinueDelegateTool(opts: {
           ...targetingFields,
           ...modelField,
           note:
-            "Delegate will be dispatched after your response completes. " +
+            "Task queued, not completed. Dispatch follows this response and any delay. " +
             "Chain tracking (cost cap, depth limit) applies.",
         });
       } catch (error) {

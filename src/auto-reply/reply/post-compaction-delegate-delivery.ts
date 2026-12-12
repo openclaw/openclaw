@@ -534,7 +534,7 @@ export async function deliverQueuedPostCompactionDelegate(
           task:
             `[continuation:post-compaction] ` +
             `[continuation:chain-hop:${nextCompactionChainCount}] ` +
-            `Compaction just completed. Carry this working state to the post-compaction session: ${params.entry.task}`,
+            `Compaction finished. Here is the handoff the sender staged. Return the requested result: ${params.entry.task}`,
           ...(delegateSilentAnnounce ? { silentAnnounce: true } : {}),
           ...(delegateWakeOnReturn ? { silentAnnounce: true, wakeOnReturn: true } : {}),
           ...(params.entry.targetSessionKey
@@ -659,7 +659,7 @@ export async function deliverQueuedPostCompactionDelegate(
       deps.loadSessionEntry({ storePath, sessionKey: params.entry.sessionKey }),
     );
     deps.enqueueSystemEvent(
-      `[continuation:compaction-delegate-spawned] Post-compaction shard dispatched: ${params.entry.task}`,
+      `[continuation:compaction-delegate-spawned] Delegate started after compaction. Task: ${params.entry.task}`,
       ownerEventOptions({
         sessionKey: params.entry.sessionKey,
         ...(entryTraceparent ? { traceparent: entryTraceparent } : {}),

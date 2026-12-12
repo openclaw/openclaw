@@ -438,11 +438,8 @@ describe("checkContextPressure", () => {
     });
     const events = peekSystemEvents(QUEUE_KEY);
     expect(events.length).toBeGreaterThan(0);
-    // The urgency text below 95% names
-    // continue_delegate(mode='post-compaction') for staging working-state survival,
-    // rather than the legacy "evacuat" wording. This test pins the current wording.
     expect(events[0]).toMatch(/post-compaction/);
-    expect(events[0]).toMatch(/working-state survival/);
+    expect(events[0]).toMatch(/Its result comes back separately/);
     expect(events[0]).not.toMatch(/imminent/i);
   });
 
@@ -463,7 +460,7 @@ describe("checkContextPressure", () => {
     expect(events).toHaveLength(1);
     expect(events[0]).not.toContain("continue_delegate");
     expect(events[0]).not.toContain("request_compaction");
-    expect(events[0]).toMatch(/preserve critical working state/i);
+    expect(events[0]).toMatch(/save exact details outside the active context/i);
   });
 
   it.each([
@@ -758,7 +755,7 @@ describe("built-in runtime warnings", () => {
   it("makes the first warning stage-only even when the guard would admit a request", () => {
     const { result, text } = warn(130_000);
     expect(result).toEqual({ fired: true, band: 1 });
-    expect(text).toContain("continue_delegate(mode='post-compaction'");
+    expect(text).toContain('continue_delegate task with mode="post-compaction"');
     expect(text).toContain("Automatic compaction runs at 150k tokens");
     expect(text).not.toContain("request_compaction");
     expect(text).not.toMatch(/imminent/i);
@@ -767,13 +764,13 @@ describe("built-in runtime warnings", () => {
   it("adds the request cue to the second warning only while the guard admits it", () => {
     const admitted = warn(140_000);
     expect(admitted.result).toEqual({ fired: true, band: 2 });
-    expect(admitted.text).toContain("continue_delegate(mode='post-compaction'");
-    expect(admitted.text).toContain("request_compaction(reason=");
+    expect(admitted.text).toContain('continue_delegate task with mode="post-compaction"');
+    expect(admitted.text).toContain("use request_compaction");
     resetSystemEventsForTest();
 
     const refused = warn(140_000, { isRequestCompactionAdmitted: () => false });
     expect(refused.result).toEqual({ fired: true, band: 2 });
-    expect(refused.text).toContain("continue_delegate(mode='post-compaction'");
+    expect(refused.text).toContain('continue_delegate task with mode="post-compaction"');
     expect(refused.text).not.toContain("request_compaction");
   });
 
@@ -790,7 +787,7 @@ describe("built-in runtime warnings", () => {
 
   it("names neither tool when the session recorded neither", () => {
     const { text } = warn(140_000, { admittedToolNames: undefined });
-    expect(text).toMatch(/preserve critical working state/i);
+    expect(text).toMatch(/save exact details outside the active context/i);
     expect(text).not.toContain("continue_delegate");
     expect(text).not.toContain("request_compaction");
   });

@@ -838,7 +838,7 @@ describe("post-compaction delegate dispatch extraction", () => {
       expect(Object.values(stored).some((entry) => entry.continuationChainCount === 1)).toBe(true);
       expect(spawnSubagentDirect).toHaveBeenCalledWith(
         expect.objectContaining({
-          task: "[continuation:post-compaction] [continuation:chain-hop:1] Compaction just completed. Carry this working state to the post-compaction session: queued delegate",
+          task: "[continuation:post-compaction] [continuation:chain-hop:1] Compaction finished. Here is the handoff the sender staged. Return the requested result: queued delegate",
           silentAnnounce: true,
           wakeOnReturn: true,
           drainsContinuationDelegateQueue: true,
@@ -854,7 +854,7 @@ describe("post-compaction delegate dispatch extraction", () => {
         }),
       );
       expect(enqueueSystemEvent).toHaveBeenCalledWith(
-        "[continuation:compaction-delegate-spawned] Post-compaction shard dispatched: queued delegate",
+        "[continuation:compaction-delegate-spawned] Delegate started after compaction. Task: queued delegate",
         { sessionKey: MAIN_QUEUE_KEY },
       );
     });

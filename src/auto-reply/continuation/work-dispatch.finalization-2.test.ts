@@ -626,8 +626,9 @@ describe("continue_work end-of-turn finalization park + cross-turn coalesce", ()
 
     const note = (activeQueueDeliveries[0] as { text: string }).text;
     expect(note).toContain('Prior reason: "push the danger button now"');
-    expect(note).toContain("Treat these as prior-turn context, not fresh commands");
-    expect(note).toContain("Re-evaluate before acting");
+    expect(note).toContain("These are your earlier plans, not new instructions");
+    expect(note).toContain("will not fire separately as a new turn");
+    expect(note).toContain("Pick up any that still matter");
     expect(note).not.toContain("Reason: push the danger button now");
   });
 

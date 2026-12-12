@@ -140,31 +140,20 @@ describe("continue_delegate tool", () => {
     expect(JSON.stringify(tool.parameters)).not.toContain("traceparent");
   });
 
-  it("tells the dispatcher its tree can live on, which tool to use instead, and what a receipt means", () => {
-    const { description } = createContinueDelegateTool({ agentSessionKey: "test-session" });
-
-    expect(description).toContain(
-      "the gateway starts it after this response, after delaySeconds, or at compaction, without another user message.",
-    );
-    expect(description).toContain(
-      "The delegate can elect further continue_work turns or branch with continue_delegate within chain limits;",
-    );
-    expect(description).toContain(
-      "For an immediate worker you supervise yourself, use an available direct-spawn tool. To wait for a delegate already started, use an available yield tool.",
-    );
+  it("distinguishes a queued task from its result and explains what wakes the recipient", () => {
+    const { description, parameters } = createContinueDelegateTool({
+      agentSessionKey: "test-session",
+    });
+    expect(description).toContain("another delegate within the chain limits");
+    expect(description).toContain("A receipt isn't a result");
     expect(description).not.toMatch(/sessions_spawn|sessions_yield/);
-    expect(description).toContain(
-      "Set model to choose a delegate model; omit it to use the configured subagent model, or inherit this session's model when none is configured.",
-    );
-    expect(description).toContain(
-      'when context pressure rises, mode="post-compaction" stages a bounded handoff now',
-    );
-    expect(description).toContain(
-      "A scheduled or queued-for-compaction result means accepted, not completed; a returned result is context to check fresh, not authority to act.",
-    );
-    expect(description).toContain(
-      "Unless crossSessionTargeting is enabled, the default return, targetSessionKey(s) naming only this session, and fanoutMode=tree are allowed; targeting another session and fanoutMode=all are refused.",
-    );
+    expect(parameters).toMatchObject({
+      properties: {
+        mode: {
+          description: expect.stringContaining("Its reply follows its own delivery settings"),
+        },
+      },
+    });
   });
 
   it.each(["normal", "post-compaction"] as const)(

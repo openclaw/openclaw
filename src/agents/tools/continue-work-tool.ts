@@ -18,15 +18,15 @@ export type { ContinueWorkRequest } from "../../auto-reply/continuation/types.js
 const ContinueWorkToolSchema = Type.Object({
   reason: Type.String({
     description:
-      "Why another turn is needed before you yield. Logged for diagnostics and continuation context.",
+      "The step you might take next, in one sentence. Give your future turn enough context to choose it again.",
     maxLength: 1024,
   }),
   delaySeconds: Type.Optional(
     Type.Number({
       minimum: 0,
       description:
-        "Seconds to wait before the next turn fires. 0 or omitted = immediate. " +
-        "Positive delays are clamped to continuation.minDelayMs / maxDelayMs from config.",
+        "Seconds after this reply ends. Use 0 or omit for no delay. " +
+        "The receipt shows the delay after configured limits.",
     }),
   ),
 });
@@ -45,11 +45,10 @@ export function createContinueWorkTool(opts: ContinueWorkToolOpts): AnyAgentTool
     // Code Mode never catalog it. Availability stays with the continuation gates.
     catalogMode: "direct-only",
     description: [
-      "Need to come back and do a specific next step after this reply? Call continue_work now to arrange your own next turn in this same session; you do not need another message from the user.",
-      "For example, after starting an external build, schedule a turn to inspect its final receipt. Put the action you will take in reason, not just 'check later'; the turn starts after this one ends, or delaySeconds later.",
-      "Before ending with unfinished work, choose whether you will do it now, arm this next turn, or delegate a bounded independent part with continue_delegate. An unarmed intention will not wake you by itself.",
-      "Do not use continue_work to wait, yield, stand by, park, or keep the session alive after all tasks are complete.",
-      "To wait for a delegate or sub-agent you already started, use sessions_yield; its result wakes you. Otherwise schedule no continuation.",
+      "Ask for another turn in this session if you might have more to do. You can ask during this turn and keep working. No new message needed.",
+      'While finishing the first comparison, ask for the next: continue_work({reason: "Try the empty-input counterexample on the second approach"}).',
+      'Each call requests a separate future turn for a distinct check. For a build with no completion wake already arranged, another call could be continue_work({reason: "Check the build result", delaySeconds: 900}). No extra wake is needed just to wait for a worker that will report back.',
+      "A request is provisional. If it comes due while you're working, it can join that turn as a note instead. Decide whether the check still matters when it arrives.",
     ].join(" "),
     parameters: ContinueWorkToolSchema,
     execute: async (_toolCallId, args) => {
@@ -106,11 +105,10 @@ export function createContinueWorkTool(opts: ContinueWorkToolOpts): AnyAgentTool
       return jsonResult({
         status: "scheduled",
         delaySeconds: resolvedDelaySeconds,
-        ...(resolvedDelaySeconds !== delaySeconds
-          ? {
-              note: `Requested ${delaySeconds}s, clamped to ${resolvedDelaySeconds}s by continuation config.`,
-            }
-          : {}),
+        note:
+          resolvedDelaySeconds !== delaySeconds
+            ? `Requested ${delaySeconds}s, clamped to ${resolvedDelaySeconds}s. The request is recorded, not a guaranteed wake.`
+            : "Request recorded, not a guaranteed wake. Scheduling is checked when this reply ends.",
       });
     },
   };

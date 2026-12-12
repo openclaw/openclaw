@@ -338,7 +338,7 @@ test("sessions.compact maxLines releases queued post-compaction delegates after 
   expect(compacted.payload?.compacted).toBe(true);
   expect(compacted.payload?.kept).toBe(50);
   expect(peekSystemEvents("agent:main:main").slice(beforeEvents)).toContainEqual(
-    expect.stringContaining("Queued 1 post-compaction delegate(s)"),
+    expect.stringContaining("Handoffs queued to start: 1."),
   );
   expect(stagedPostCompactionDelegateCount("agent:main:main")).toBe(0);
   await rehydrateContinuationCustodyAfterStateSettles();

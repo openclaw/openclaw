@@ -490,7 +490,7 @@ describe("runReplyAgent :: request-compaction handoff", () => {
       },
     ]);
     expect(
-      peekSystemEvents(queueKey).filter((event) => event.includes("Queued 1 post-compaction")),
+      peekSystemEvents(queueKey).filter((event) => event.includes("Handoffs queued to start: 1.")),
     ).toHaveLength(1);
   });
 
@@ -510,7 +510,7 @@ describe("runReplyAgent :: request-compaction handoff", () => {
     expect(retried.requested).toMatchObject({ ok: true, compacted: true });
     expect(stagedPostCompactionDelegateCount(sessionKey)).toBe(0);
     expect(
-      peekSystemEvents(queueKey).filter((event) => event.includes("Queued 1 post-compaction")),
+      peekSystemEvents(queueKey).filter((event) => event.includes("Handoffs queued to start: 1.")),
     ).toHaveLength(1);
   });
 
@@ -525,7 +525,7 @@ describe("runReplyAgent :: request-compaction handoff", () => {
     await turnWithCompaction(armed, compacted);
     expect(stagedPostCompactionDelegateCount(sessionKey)).toBe(0);
     expect(
-      peekSystemEvents(queueKey).filter((event) => event.includes("Queued 1 post-compaction")),
+      peekSystemEvents(queueKey).filter((event) => event.includes("Handoffs queued to start: 1.")),
     ).toHaveLength(1);
   });
 });

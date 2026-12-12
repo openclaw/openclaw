@@ -534,7 +534,7 @@ describe("post-compaction delegate dispatch extraction", () => {
         expect.stringMatching(/^agent:main:subagent:continuation-/),
       );
       expect(enqueueSystemEvent).not.toHaveBeenCalledWith(
-        "[continuation:compaction-delegate-spawned] Post-compaction shard dispatched: queued delegate",
+        "[continuation:compaction-delegate-spawned] Delegate started after compaction. Task: queued delegate",
         expect.anything(),
       );
     });
@@ -585,7 +585,7 @@ describe("post-compaction delegate dispatch extraction", () => {
         childSessionKey,
       );
       expect(enqueueSystemEvent).toHaveBeenCalledWith(
-        "[continuation:compaction-delegate-spawned] Post-compaction shard dispatched: queued delegate",
+        "[continuation:compaction-delegate-spawned] Delegate started after compaction. Task: queued delegate",
         { sessionKey: OWNED_MAIN_QUEUE_KEY },
       );
       expect(log).toHaveBeenCalledWith(
@@ -711,7 +711,7 @@ describe("post-compaction delegate dispatch extraction", () => {
         expect.any(Object),
       );
       expect(enqueueSystemEvent).toHaveBeenCalledWith(
-        "[continuation:compaction-delegate-spawned] Post-compaction shard dispatched: queued delegate",
+        "[continuation:compaction-delegate-spawned] Delegate started after compaction. Task: queued delegate",
         { sessionKey: OWNED_MAIN_QUEUE_KEY, traceparent },
       );
     });
@@ -733,7 +733,7 @@ describe("post-compaction delegate dispatch extraction", () => {
         expect.any(Object),
       );
       expect(enqueueSystemEvent).toHaveBeenCalledWith(
-        "[continuation:compaction-delegate-spawned] Post-compaction shard dispatched: queued delegate",
+        "[continuation:compaction-delegate-spawned] Delegate started after compaction. Task: queued delegate",
         { sessionKey: OWNED_MAIN_QUEUE_KEY },
       );
     });

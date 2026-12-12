@@ -72,16 +72,14 @@ const pendingCompactionSessions = new Set<string>();
 
 const RequestCompactionToolSchema = Type.Object({
   reason: Type.String({
-    description:
-      "Why the agent is requesting compaction now. Logged for diagnostics. " +
-      "Example: 'context pressure at 72%, working state evacuated to memory files and 2 post-compaction delegates staged.'",
+    description: "Why this is a good point to summarize. Example: 'Finished comparing the traces.'",
     maxLength: 1024,
   }),
   focus: Type.Optional(
     Type.String({
       description:
-        "Optional instructions that steer what the compaction summary should preserve. " +
-        "Use this to name load-bearing facts, decisions, files, or open questions the summarizer must keep.",
+        "What the summary should keep. " +
+        "Name decisions, file paths, or open questions. A summary is not an exact backup.",
       maxLength: 4096,
     }),
   ),
@@ -152,7 +150,7 @@ function notifyCompactionFailure(params: {
 }): void {
   try {
     params.enqueue(
-      `[system:compaction-failed] Volitional compaction request ${params.diagId} failed (code=${params.code}, reason=${params.reason}). Your evacuated state was NOT compacted. Staged post-compaction delegates remain pending. Either re-call request_compaction (rate limit allowing) or yield with the evacuation as-is.`,
+      `[system:compaction-failed] Compaction ${params.diagId} failed (code=${params.code}, reason=${params.reason}). Staged handoffs are still pending. You can retry when the rate limit allows.`,
       withContinuationOwner({ sessionKey: params.sessionKey }, params.ownerAgentId),
     );
   } catch (err) {
@@ -173,7 +171,7 @@ function notifyCompactionDegraded(params: {
 }): void {
   try {
     params.enqueue(
-      `[system:compaction-degraded] Volitional compaction request ${params.diagId} committed a degraded summary: it failed its quality audit and was kept so the session can shrink. Older details, exact identifiers, or pending requests may be missing. Re-establish anything important from your evacuated state before relying on it.`,
+      `[system:compaction-degraded] Compaction ${params.diagId} kept a summary that failed its quality check. Check exact names and open work against your saved notes or handoff.`,
       withContinuationOwner({ sessionKey: params.sessionKey }, params.ownerAgentId),
     );
   } catch (err) {
@@ -295,12 +293,9 @@ export function createRequestCompactionTool(opts: RequestCompactionToolOpts): An
     label: "Compaction",
     name: "request_compaction",
     description: [
-      "Trigger compaction volitionally — but FIRST stage working-state survival via continue_delegate(mode='post-compaction', task='<state-summary>'), THEN call this — vs becoming subject to forced compaction at context exhaustion with no warning.",
-      "Working state is NOT preserved automatically — the paired post-compaction delegate is what carries state across the seam, and you must stage it before requesting compaction.",
-      "Typically called after receiving a [system:context-pressure] event, which fires as your context approaches compaction.",
-      "Reach for this when you've felt context pressure and want to land compaction at a chosen moment rather than obligatorily at context exhaustion, which may occur mid-thought or otherwise be inopportune.",
-      "Async: enqueues compaction; runs after this turn completes — safe to call mid-turn.",
-      "Guards return as structured rejections (not errors): requires >=70% context usage and at most one request per 5 minutes per session.",
+      "Make room in this session by asking to summarize older context after this turn. Choose a useful boundary before the window fills.",
+      'Example: request_compaction({reason: "Finished comparing the traces", focus: "Keep the failing case and the next check"}). Save exact details separately if you\'ll need them.',
+      "The request can be declined if usage isn't measured, is below 70%, or a recent or pending request already covers this session.",
     ].join(" "),
     parameters: RequestCompactionToolSchema,
     execute: async (_toolCallId, args) => {
@@ -447,9 +442,8 @@ export function createRequestCompactionTool(opts: RequestCompactionToolOpts): An
         contextUsage: Math.round(contextUsage * 100),
         reason: reasonText,
         note:
-          "Compaction has been enqueued and will run after your turn completes. " +
-          "Post-compaction context (AGENTS.md, SOUL.md) will be injected on the next turn. " +
-          "Any staged post-compaction delegates will be dispatched.",
+          "Compaction requested for after this turn. " +
+          "If it completes, staged handoffs become eligible to run.",
       });
     },
   };
