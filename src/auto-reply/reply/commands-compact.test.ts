@@ -158,6 +158,23 @@ describe("handleCompactCommand", () => {
     expect(vi.mocked(incrementCompactionCount)).not.toHaveBeenCalled();
   });
 
+  it("reports an agent compaction that is not confirmed as sent, without counting it", async () => {
+    vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({
+      ok: true,
+      compacted: false,
+      compactionKind: "native-harness",
+      reason: "Antigravity does not confirm compaction; the new size shows after your next message",
+      result: { tokensBefore: 154_000, details: { backend: "acpx", pending: true } },
+    });
+    const result = await handleCompactCommand(compactParams(), true);
+    expect(result?.reply?.text).toBe(
+      "⚙️ Compaction sent: Antigravity does not confirm compaction; the new size shows after your next message • Context 12.1k",
+    );
+    expect(formatContextUsageShort).toHaveBeenLastCalledWith(154_000, null);
+    expect(result?.sessionCompaction).toMatchObject({ compacted: false });
+    expect(vi.mocked(incrementCompactionCount)).not.toHaveBeenCalled();
+  });
+
   it("targets the persisted native CLI session for manual compaction", async () => {
     const cwd = path.resolve("task-repo");
     const workspaceDir = path.resolve("agent-workspace");

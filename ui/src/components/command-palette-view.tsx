@@ -26,6 +26,7 @@ import {
   sessionNavigationTarget,
 } from "../lib/sessions/route-navigation.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
+import { nativeListener } from "../lib/solid-native-listener.ts";
 import { paneDomId } from "../pages/chat/components/chat-composer-dom.ts";
 import { HumanMentionMenuView } from "../pages/chat/components/chat-composer-mention-menu.tsx";
 import { SelectedHumanMentions } from "../pages/chat/components/chat-composer-selected-mentions.tsx";
@@ -319,7 +320,15 @@ function PaletteSearch(props: {
                     <a
                       href={disabled() ? undefined : href() || undefined}
                       tabindex={href() ? -1 : undefined}
-                      ref={[optionRef(`${item().category}:${item().id}`)]}
+                      ref={[
+                        optionRef(`${item().category}:${item().id}`),
+                        nativeListener("pointermove", (event) => {
+                          const snapshot = props.readCurrentProps();
+                          if (event.pointerType !== "touch" && snapshot.activeId !== item().id) {
+                            snapshot.onActiveIdChange(item().id);
+                          }
+                        }),
+                      ]}
                       id={getOptionId(index())}
                       class={[
                         "cmd-palette__item",
@@ -346,7 +355,6 @@ function PaletteSearch(props: {
                         event.preventDefault();
                         selectItem(item(), props.readCurrentProps());
                       }}
-                      onMouseEnter={() => props.readCurrentProps().onActiveIdChange(item().id)}
                     >
                       <CommandPaletteResult
                         item={item()}
@@ -615,7 +623,10 @@ export function CommandPaletteView(props: { readProps: () => CommandPaletteProps
                           }
                         }}
                       >
-                        <Icon name={current().draft.submitting ? "loader" : "arrowUp"} />
+                        {/* Separate elements so the busy spin ends with its svg; see StartControl. */}
+                        <Show when={current().draft.submitting} fallback={<Icon name="arrowUp" />}>
+                          <Icon name="loader" />
+                        </Show>
                       </button>
                     </openclaw-tooltip>
                   </div>

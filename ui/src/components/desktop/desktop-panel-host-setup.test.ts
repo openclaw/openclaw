@@ -138,8 +138,9 @@ describe("Desktop host setup guidance", () => {
       true,
     );
     await waitForSolid(() => expect(panel.textContent).toContain("Screen Sharing is available"));
-    expect(panel.textContent).toContain("Desktop access is off.");
-    expect(panel.textContent).toContain("This will share the Gateway host's screen.");
+    expect(panel.textContent).toContain(
+      "Desktop access is off on the computer running OpenClaw. This panel connects to that computer, not the device running your browser.",
+    );
     expect(panel.textContent).toContain(
       "Enable it to view and control the screen of the machine running your Gateway.",
     );

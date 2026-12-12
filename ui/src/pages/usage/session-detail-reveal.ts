@@ -60,7 +60,7 @@ export function createSessionDetailReveal() {
       pendingKey = isPhoneWidth() ? key : undefined;
     },
     closing: () => {
-      returning = isPhoneWidth();
+      returning = true;
     },
     /** Runs once the rendered panel reflects `key`, or its absence after closing. */
     settle: (key: string | undefined) => {
@@ -73,9 +73,11 @@ export function createSessionDetailReveal() {
         return;
       }
       if (returning && row?.isConnected) {
-        // Closing removes the focused control, so focus follows the person back to the row.
-        rowButton?.focus({ preventScroll: true });
-        bringIntoView(row, "center");
+        const phoneWidth = isPhoneWidth();
+        rowButton?.focus({ preventScroll: phoneWidth });
+        if (phoneWidth) {
+          bringIntoView(row, "center");
+        }
       }
       returning = false;
     },

@@ -24,7 +24,10 @@ import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-
 type Scope = SessionAccessScope & { agentId: string; sessionId: string };
 
 /** Capture live queue custody now; preserve it only after the session marker commits. */
-export async function captureSessionQueuedInputsForRestart(scope: Scope) {
+export async function captureSessionQueuedInputsForRestart(
+  scope: SessionAccessScope & { agentId: string },
+  sessions: readonly Pick<Scope, "sessionKey" | "sessionId">[],
+) {
   const captured = await captureSessionStoreReadTarget(
     scope,
     "Queued shutdown inputs changed their database owner",
@@ -32,13 +35,11 @@ export async function captureSessionQueuedInputsForRestart(scope: Scope) {
   const resolved = await prepareSqliteScope(scope);
   const physical = await captured.resolve(resolved);
   physical.assertCurrent();
-  const queuedInputs = listLiveSessionPendingInputs(
-    physical.identity.canonicalPath,
-    resolved.sessionKey,
-    scope.sessionId,
-    true,
+  const queuedInputIds = sessions.flatMap(({ sessionKey, sessionId }) =>
+    listLiveSessionPendingInputs(physical.identity.canonicalPath, sessionKey, sessionId, true).map(
+      (input) => input.inputId,
+    ),
   );
-  const queuedInputIds = queuedInputs.map((input) => input.inputId);
   return {
     queuedInputIds,
     preserve: () => {

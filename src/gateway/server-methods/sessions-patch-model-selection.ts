@@ -11,8 +11,12 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { resolveSessionRuntimeExecutionMetadata } from "../../agents/cli-runtime-execution.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
-import { resolveAgentHarnessSessionExecutionRestriction } from "../../agents/harness/execution-environment.js";
+import {
+  resolveAgentHarnessSessionExecutionRestriction,
+  type AgentHarnessExecutionMetadata,
+} from "../../agents/harness/execution-environment.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import type { AgentHarnessImplementation } from "../../agents/harness/types.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
@@ -279,7 +283,7 @@ export function resolveSessionNativeRuntimeRestriction(params: {
     typeof resolveAgentHarnessSessionExecutionRestriction
   >[0]["preparedSessionCapabilityEntry"];
   persistedEntry: SessionEntry | undefined;
-  harness: AgentHarnessImplementation;
+  harness: AgentHarnessExecutionMetadata;
   provider?: string;
   modelId?: string;
   callerCanConsent: boolean;
@@ -431,7 +435,6 @@ export async function prepareSessionPatchRuntimeSelection(params: {
       }
       applyModelRuntimeDirective(params.entry, choice.runtime);
       validateRuntime = choice.validateRuntimeSelection;
-      const harness = choice.harness;
       if (
         choice.runtime.kind === "set" &&
         choice.runtime.runtime !== "openclaw" &&
@@ -442,6 +445,16 @@ export async function prepareSessionPatchRuntimeSelection(params: {
         params.entry.sandboxMode = "off";
       }
       if (grantingConsent) {
+        const harness =
+          choice.harness ??
+          resolveSessionRuntimeExecutionMetadata({
+            cfg: params.cfg,
+            agentId: params.agentId,
+            sessionKey: params.placement?.sessionKey ?? params.patch.key,
+            provider: model.provider,
+            modelId: model.model,
+            sessionEntry: params.entry,
+          });
         if (
           !harness ||
           harness.executionEnvironment !== "host-only" ||
@@ -451,24 +464,34 @@ export async function prepareSessionPatchRuntimeSelection(params: {
         }
         params.entry.nativeRuntimeConsent = harness.id;
       }
-      if (harness) {
-        const environment = await prepareSessionCapabilityRead(() =>
-          resolveSessionNativeRuntimeRestriction({
-            operation: "selection",
-            cfg: params.cfg,
-            agentId: params.agentId,
-            sessionKey: params.placement?.sessionKey ?? params.patch.key,
-            entry: params.entry,
-            persistedEntry: params.expectedEntry,
-            harness,
-            provider: model.provider,
-            modelId: model.model,
-            callerCanConsent: params.callerCanConsent === true,
-          }),
-        );
-        validateEnvironment = environment.read;
-        releaseEnvironment = environment.release;
-      }
+    }
+    const harness =
+      selectedHarness ??
+      resolveSessionRuntimeExecutionMetadata({
+        cfg: params.cfg,
+        agentId: params.agentId,
+        sessionKey: params.placement?.sessionKey ?? params.patch.key,
+        provider: model.provider,
+        modelId: model.model,
+        sessionEntry: params.entry,
+      });
+    if (harness) {
+      const environment = await prepareSessionCapabilityRead(() =>
+        resolveSessionNativeRuntimeRestriction({
+          operation: "selection",
+          cfg: params.cfg,
+          agentId: params.agentId,
+          sessionKey: params.placement?.sessionKey ?? params.patch.key,
+          entry: params.entry,
+          persistedEntry: params.expectedEntry,
+          harness,
+          provider: model.provider,
+          modelId: model.model,
+          callerCanConsent: params.callerCanConsent === true,
+        }),
+      );
+      validateEnvironment = environment.read;
+      releaseEnvironment = environment.release;
     }
   }
   const placementParams = params.placement && {

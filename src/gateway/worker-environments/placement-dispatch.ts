@@ -299,39 +299,42 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
       await startup.validateDevicePlacement(request);
       assertCurrent();
       const preparedProjectIntent = diagnostics?.observeSpan("projectIntentPreparation");
-      const preparedIntent = !request.deviceId
-        ? await environments.prepareProjectIntent(request.profileId, {
-            machineClass: request.machineClass,
-            executionMode: request.executionMode,
-            assertCurrent,
-            inherited: request.inheritedProfile,
-            signal,
-            os: request.os,
-            ...(imageReserve
-              ? { imageReserve: true }
-              : {
-                  projectPath,
-                  readNativeCredential,
-                  retainCredentialCleanup,
-                  ...(workspace.kind === "repository"
-                    ? {
-                        repository: {
-                          agentId: request.agentId,
-                          workspaceId: workspace.repository.workspaceId,
-                          url: workspace.repository.url,
-                          ref: workspace.repository.requestedRef ?? undefined,
-                          baseCommit: workspace.repository.baseCommit ?? undefined,
-                        },
-                      }
-                    : {}),
-                  runSetupScript:
-                    workspace.kind === "repository"
-                      ? workspace.repository.runSetupScript && request.runSetupScript !== false
-                      : request.runSetupScript,
-                  setupAuthorized: request.runSetupScript !== undefined,
-                }),
-          })
-        : undefined;
+      const prepareProjectIntent = async (reusePreparedSetup?: true) =>
+        !request.deviceId
+          ? await environments.prepareProjectIntent(request.profileId, {
+              machineClass: request.machineClass,
+              executionMode: request.executionMode,
+              assertCurrent,
+              inherited: request.inheritedProfile,
+              signal,
+              os: request.os,
+              ...(imageReserve
+                ? { imageReserve: true }
+                : {
+                    projectPath,
+                    readNativeCredential,
+                    retainCredentialCleanup,
+                    ...(workspace.kind === "repository"
+                      ? {
+                          repository: {
+                            agentId: request.agentId,
+                            workspaceId: workspace.repository.workspaceId,
+                            url: workspace.repository.url,
+                            ref: workspace.repository.requestedRef ?? undefined,
+                            baseCommit: workspace.repository.baseCommit ?? undefined,
+                          },
+                        }
+                      : {}),
+                    runSetupScript:
+                      workspace.kind === "repository"
+                        ? workspace.repository.runSetupScript && request.runSetupScript !== false
+                        : request.runSetupScript,
+                    setupAuthorized: request.runSetupScript !== undefined,
+                    reusePreparedSetup,
+                  }),
+            })
+          : undefined;
+      let preparedIntent = await prepareProjectIntent(request.reusePreparedSetup);
       preparedProjectIntent?.();
       assertCurrent();
       diagnostics?.mark("reserveClaim");
@@ -351,6 +354,14 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
             })
           : undefined;
       assertCurrent();
+      if (
+        !prepared &&
+        request.reusePreparedSetup &&
+        preparedIntent?.profileSnapshot.project?.preparation?.setupRecipe
+      ) {
+        preparedIntent = await prepareProjectIntent();
+        assertCurrent();
+      }
       const idempotencyKey =
         request.idempotencyKey ?? `session-dispatch:${request.sessionId}:${placement.generation}`;
       // Select the reserve before assigning a cold environment identity.

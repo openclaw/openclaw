@@ -7,6 +7,7 @@ import { decodeNativeWorkerFailure } from "../../infra/worker-native-error.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import {
   BrokerNativeResourceCloseError,
+  SPAWN_BROKER_STARTUP_TIMEOUT_MS,
   spawnBrokerStartupNowMs,
   type BrokerResourceAttachment,
   type BrokerResourceRequest,
@@ -21,6 +22,7 @@ export function attachBrokerNativeResource(
   observe: (response: BrokerResourceResponse) => void,
   fail: (error: Error) => void,
 ) {
+  let disposed = false;
   const initialized = createDeferredCore();
   void initialized.promise.catch(() => {});
   let transport: ReturnType<typeof createBrokerResourceSocket> | undefined;
@@ -112,10 +114,12 @@ export function attachBrokerNativeResource(
       );
     }
   };
-  const start = () => {
-    if (failure || closed) {
+  const start = (replaced = false) => {
+    if (disposed || failure || closed) {
       return;
     }
+    const opened = spawnBrokerStartupNowMs();
+    let replaceOnClose = false;
     let candidate: Socket;
     try {
       candidate = connect(attachment.endpoint);
@@ -135,7 +139,11 @@ export function attachBrokerNativeResource(
     transport = createBrokerResourceSocket(candidate, {
       message: receive,
       close(error) {
-        if (closed || transportLost) {
+        if (disposed || closed || transportLost) {
+          return;
+        }
+        if (replaceOnClose) {
+          start(true);
           return;
         }
         if (
@@ -145,13 +153,30 @@ export function attachBrokerNativeResource(
           spawnBrokerStartupNowMs() < attachment.startupDeadline
         ) {
           // The same spawn owner's startup deadline bounds a not-yet-listening endpoint.
-          retryTimer = setTimeout(start, 10);
+          retryTimer = setTimeout(() => start(replaced), 10);
           return;
         }
         lose(error ?? connectionError ?? new Error("Native resource attachment lost"));
       },
     });
     candidate.once("connect", () => {
+      if (disposed || failure || closed) {
+        return;
+      }
+      const now = spawnBrokerStartupNowMs();
+      if (attachment.startupDeadline !== undefined && now >= attachment.startupDeadline) {
+        lose(new Error("Spawn broker readiness deadline exceeded"));
+        return;
+      }
+      if (now - opened >= SPAWN_BROKER_STARTUP_TIMEOUT_MS) {
+        if (replaced) {
+          lose(new Error("Native resource attach window expired before dispatch"));
+        } else {
+          replaceOnClose = true;
+          candidate.destroy();
+        }
+        return;
+      }
       connected = true;
       dispatched = true;
       void transmit({ type: "resource-attach", attachment }).catch((error: unknown) =>
@@ -236,6 +261,7 @@ export function attachBrokerNativeResource(
       await pending.completion.promise;
     },
     dispose() {
+      disposed = true;
       clearTimeout(retryTimer);
       clearTimeout(startupTimer);
       transport?.close();

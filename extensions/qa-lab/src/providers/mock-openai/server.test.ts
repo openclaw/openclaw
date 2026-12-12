@@ -90,18 +90,7 @@ const reasoningRetry =
   "Your turn ended without a final reply. Continue from the current conversation and answer the user's request now. Do not repeat completed actions or restart the task. Do not restate your reasoning.";
 const compactionWriteResult = {
   status: "completed",
-  value: {
-    changed: true,
-    created: true,
-    patch: [
-      "--- compaction-retry-summary.txt",
-      "+++ compaction-retry-summary.txt",
-      "@@ -0,0 +1,1 @@",
-      "+Replay safety: unsafe after write.",
-      "",
-    ].join("\n"),
-    firstChangedLine: 1,
-  },
+  value: { changed: true, created: true },
   replaySafe: false,
 } as const;
 const compactionPrompt =
@@ -230,6 +219,7 @@ function makeWhatsAppStructuredInput(
   text: string,
   mediaKind?: "sticker" | "image",
   sessionVersion: 3 | 4 = 4,
+  contextFirst = false,
 ) {
   const input = userInputs(text);
   if (mediaKind) {
@@ -256,7 +246,7 @@ function makeWhatsAppStructuredInput(
       ),
     );
   }
-  return input;
+  return contextFirst ? input.toReversed() : input;
 }
 
 const WHATSAPP_STRUCTURED_SETUP_INPUT = makeUserInput(
@@ -699,7 +689,7 @@ describe("qa mock openai server", () => {
       userInputs(
         {
           role: "system",
-          content: [textBlock("Nothing to say: entire reply exactly NO_REPLY")],
+          content: [textBlock("With nothing to say, reply with exactly NO_REPLY")],
         },
         "QA routing marker: tool search qa check target=ask_user. Ask structured questions, then summarize their actual answers.",
         toolResult(
@@ -1200,42 +1190,27 @@ describe("qa mock openai server", () => {
     expect(unrelated).not.toContain("QA-COMPACTION-DURABLE-MARKER");
   });
 
-  it("rejects Anthropic Code Mode compaction retry result with content added under another target", async () => {
-    const result = {
-      ...compactionWriteResult,
-      value: {
-        ...compactionWriteResult.value,
-        patch: [
-          "--- compaction-retry-summary.txt",
-          "+++ compaction-retry-summary.txt",
-          "@@ -0,0 +1 @@",
-          "+Unrelated content.",
-          "--- other.txt",
-          "+++ other.txt",
-          "@@ -0,0 +1 @@",
-          "+Replay safety: unsafe after write.",
-        ].join("\n"),
-      },
-    };
-
+  it("finishes the compaction scenario only for the canonical write target", async () => {
     const server = await startMockServer();
-    const callId = "toolu_compaction_retry_invalid";
-    const body = requireRecord(
-      await anthropicJson(server, {
-        messages: [
-          makeAnthropicUserText(
-            "Compaction retry mutating tool check: read COMPACTION_RETRY_CONTEXT.md, then create compaction-retry-summary.txt and keep replay safety explicit.",
-          ),
-          anthropicCall("exec", {}, callId),
-          anthropicResult(callId, JSON.stringify(result)),
-        ],
+    const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    const replyFor = (call: Record<string, unknown>) =>
+      openAiReply(
+        server,
+        userInputs(
+          compactionPrompt,
+          call,
+          toolResult(callIdOf(call, "write"), JSON.stringify(compactionWriteResult)),
+        ),
+      );
+    expect(await replyFor(write)).toBe("Protocol note: replay unsafe after write.");
+    const otherTarget = {
+      ...write,
+      arguments: JSON.stringify({
+        path: "other.txt",
+        content: "Replay safety: unsafe after write.\n",
       }),
-      "Anthropic compaction retry response",
-    );
-    expect(requireArray(body.content, "Anthropic response content")).not.toContainEqual({
-      type: "text",
-      text: "Protocol note: replay unsafe after write.",
-    });
+    };
+    expect(await replyFor(otherTarget)).not.toBe("Protocol note: replay unsafe after write.");
   });
 
   it("finishes the compaction write across a continuation and releases it for the next task", async () => {
@@ -1747,45 +1722,55 @@ describe("qa mock openai server", () => {
     ).toBe("ALPHA-OK");
   });
 
-  it("reads only current WhatsApp sticker context", async () => {
-    const server = await startMockServer();
-    const history = userInputs(
-      WHATSAPP_STRUCTURED_SETUP_INPUT,
-      "Reply with only this exact marker: QA_DOCUMENT_OK",
-    );
-    for (const sessionVersion of [3, 4] as const) {
-      const sticker = makeWhatsAppStructuredInput(
-        "[User sent media without caption]",
-        "sticker",
-        sessionVersion,
-      );
-      const cases = [
-        { input: sticker, expected: "QA_WHATSAPP_STICKER_OK" },
-        {
-          input: [...sticker, ...makeWhatsAppStructuredInput("", "image", sessionVersion)],
-          expected: "QA_DOCUMENT_OK",
-        },
-        {
-          input: [...sticker, makeUserInput("A later ordinary message")],
-          expected: "QA_DOCUMENT_OK",
-        },
-        { input: [...sticker, makeUserInput("<contact>")], expected: "QA_WHATSAPP_CONTACT_OK" },
-        {
-          input: [...sticker, makeUserInput("📍 37.774900, -122.419400")],
-          expected: "QA_WHATSAPP_LOCATION_OK",
-        },
-        {
-          input: [
-            makeImageUserInput({ type: "input_image", image_url: "data:image/webp;base64,AA==" }),
-          ],
-          expected: "QA_DOCUMENT_OK",
-        },
+  it.each([false, true])(
+    "reads only current WhatsApp sticker context (first: %s)",
+    async (contextFirst) => {
+      const server = await startMockServer();
+      const history = [
+        ...userInputs(
+          WHATSAPP_STRUCTURED_SETUP_INPUT,
+          "Reply with only this exact marker: QA_DOCUMENT_OK",
+        ),
+        { role: "assistant", content: [{ type: "output_text", text: "QA_DOCUMENT_OK" }] },
       ];
-      for (const { input, expected } of cases) {
-        expect(await reply(server, [...history, ...input])).toBe(expected);
+      for (const sessionVersion of [3, 4] as const) {
+        const sticker = makeWhatsAppStructuredInput(
+          "[User sent media without caption]",
+          "sticker",
+          sessionVersion,
+          contextFirst,
+        );
+        const cases = [
+          { input: sticker, expected: "QA_WHATSAPP_STICKER_OK" },
+          {
+            input: [
+              ...sticker,
+              ...makeWhatsAppStructuredInput("", "image", sessionVersion, contextFirst),
+            ],
+            expected: "QA_DOCUMENT_OK",
+          },
+          {
+            input: [...sticker, makeUserInput("A later ordinary message")],
+            expected: "QA_DOCUMENT_OK",
+          },
+          { input: [...sticker, makeUserInput("<contact>")], expected: "QA_WHATSAPP_CONTACT_OK" },
+          {
+            input: [...sticker, makeUserInput("📍 37.774900, -122.419400")],
+            expected: "QA_WHATSAPP_LOCATION_OK",
+          },
+          {
+            input: [
+              makeImageUserInput({ type: "input_image", image_url: "data:image/webp;base64,AA==" }),
+            ],
+            expected: "QA_DOCUMENT_OK",
+          },
+        ];
+        for (const { input, expected } of cases) {
+          expect(await reply(server, [...history, ...input])).toBe(expected);
+        }
       }
-    }
-  });
+    },
+  );
 
   it("detects each WhatsApp structured body after a channel envelope", async () => {
     const server = await startMockServer();
@@ -2072,18 +2057,27 @@ describe("qa mock openai server", () => {
     );
     expect(await response.text()).toContain('"name":"read"');
 
-    expect(
-      await reply(
-        server,
-        userInputs(
-          "Switch models now. Tool continuity check: reread QA_KICKOFF_TASK.md and mention the handoff in one short sentence.",
-          makeToolOutput(
-            "QA mission: Understand this OpenClaw repo from source + docs before acting.",
-          ),
-        ),
-        { model: "gpt-5.6-luna-alt" },
+    const followup =
+      "Tool continuity check: reread QA_MODEL_SWITCH.md and include the previous read code.";
+    const currentRead = makeToolOutput(
+      "Read code: aaaaaaaa-2222\nQA mission: read source and docs.",
+    );
+    const resumed = await reply(
+      server,
+      userInputs(
+        "Read QA_MODEL_SWITCH.md first.",
+        makeToolOutput("Read code: aaaaaaaa-1111\nQA mission: read source and docs."),
+        followup,
+        currentRead,
       ),
-    ).toContain("model switch handoff confirmed");
+      { model: "gpt-5.6-luna-alt" },
+    );
+    expect(resumed).toContain("model switch handoff confirmed");
+    expect(resumed).toContain("aaaaaaaa-1111");
+    expect(resumed).toContain("aaaaaaaa-2222");
+    const withoutHistory = await reply(server, userInputs(followup, currentRead));
+    expect(withoutHistory).toContain("aaaaaaaa-2222");
+    expect(withoutHistory).not.toContain("aaaaaaaa-1111");
   });
 
   it("returns the Codex remote-compaction-v2 response shape", async () => {
@@ -2666,7 +2660,7 @@ describe("qa mock openai server", () => {
           ...input,
           ...outputItems(response),
           makeUserInput(
-            `${settledContinuation} If a tool failed, say so; never claim completion or success.`,
+            `${settledContinuation} Report unresolved tool failures and avoid claiming success for the work they block. If a retry confirms success, report that result.`,
           ),
         ],
         [],

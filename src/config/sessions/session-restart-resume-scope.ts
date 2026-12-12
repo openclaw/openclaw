@@ -9,6 +9,15 @@ export function restartResumeMarkerMatchesRun(
   return marker.sourceRunId === undefined || marker.sourceRunId === runId;
 }
 
+export function hasAdmittedRestartSource(
+  marker: RestartResumeMarker | undefined,
+  runId: string | undefined,
+) {
+  return Boolean(
+    runId && marker?.memoryImport && marker.admittedSource && marker.sourceRunId === runId,
+  );
+}
+
 /**
  * Whether a live shutdown selection already owns the session's retained requester run
  * (for example, a yielded child carrying its own exact run identity).
@@ -26,7 +35,10 @@ export function restartResumeSelectionOwnsRetainedRun(
 
 export type PendingSessionShellCalls = {
   runId: string;
-  calls: { callId: string; key: string }[];
+  calls: ({ key: string } & (
+    | { callId: string; callIdDigest?: never }
+    | { callId?: never; callIdDigest: string }
+  ))[];
   notice?: {
     channel: string;
     to: string;
@@ -82,9 +94,13 @@ export function createLiveRestartResumeMarker(
   } else if (sourceRunId !== entry.lifecycleRunId) {
     sourceRunId = undefined;
   }
+  const exact = sourceRunId && previous?.sourceRunId === sourceRunId ? previous : undefined;
+  const captured = exact?.admittedSource ?? exact?.operatorSource;
+
   return createRestartResumeMarker(
     {
       ...marker,
+      ...(exact?.memoryImport && { memoryImport: exact.memoryImport }),
       ...(sourceRunId ? { sourceRunId } : {}),
       directChat:
         marker.directChat ??
@@ -92,12 +108,10 @@ export function createLiveRestartResumeMarker(
       // A later cancellation callback can arrive after its input custody closed. An
       // exact saved requester survives that loss; a newly captured source otherwise wins.
       operatorSource:
-        marker.operatorSource?.kind === "unavailable" &&
-        sourceRunId &&
-        sourceRunId === liveRunId &&
-        previous?.sourceRunId === sourceRunId
-          ? (previous.operatorSource ?? marker.operatorSource)
-          : (marker.operatorSource ?? previous?.operatorSource),
+        (exact?.memoryImport ? captured : undefined) ??
+        (marker.operatorSource?.kind === "unavailable" && sourceRunId === liveRunId && exact
+          ? (captured ?? marker.operatorSource)
+          : (marker.operatorSource ?? previous?.operatorSource)),
     },
     scope,
   );
@@ -122,7 +136,9 @@ export function selectPendingRestartShellCalls(
   entry: InternalSessionEntry,
   marker: RestartResumeMarker,
 ) {
-  return marker.sourceRunId && marker.sourceRunId === entry.pendingShellCalls?.runId
+  return !marker.admittedSource &&
+    marker.sourceRunId &&
+    marker.sourceRunId === entry.pendingShellCalls?.runId
     ? entry.pendingShellCalls
     : undefined;
 }

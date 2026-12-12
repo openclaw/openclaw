@@ -65,7 +65,7 @@ if (!isMainThread) {
   DatabaseSync.prototype.prepare = function(sql) {
     const thisDatabase = this;
     const statement = Reflect.apply(prepare, this, [sql]);
-    const stats = /^select\\b.*\\bfrom\\s+["\\x60]?transcript_events["\\x60]?/is.test(sql);
+    const stats = /^select\\b(?:(?!\\bfrom\\b)[\\s\\S])*\\bfrom\\s+["\\x60]?transcript_events["\\x60]?/i.test(sql);
     const watermark = sql.includes('as "is_cold"') && sql.includes('"transcript_rewrite_watermarks"');
     const cache = /^select\\b.*\\bfrom\\s+["\\x60]?cache_entries["\\x60]?/is.test(sql);
     if (stats || watermark || cache) {
