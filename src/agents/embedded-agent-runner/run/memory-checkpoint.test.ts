@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { readCommandMemoryCheckpointSessionEntry } from "../../command/maintenance.js";
 import {
   buildAttemptMemoryCheckpoint,
   runCompactionMemoryCheckpoint,
@@ -118,5 +121,65 @@ describe("runCompactionMemoryCheckpoint", () => {
         },
       }),
     ).rejects.toThrow("no longer active");
+  });
+
+  it("does not start a checkpoint when the session owner already moved", async () => {
+    const checkpoint = vi.fn(async () => "flushed");
+    await expect(
+      runCompactionMemoryCheckpoint({
+        checkpoint,
+        label: "threshold",
+        assertActive: () => {
+          throw new Error("source revoked");
+        },
+      }),
+    ).rejects.toThrow("source revoked");
+    expect(checkpoint).not.toHaveBeenCalled();
+  });
+});
+
+describe("readCommandMemoryCheckpointSessionEntry", () => {
+  it("reads the admitted session entry and rejects a replacement session after reset", async () => {
+    const state = await createOpenClawTestState({
+      label: "command-memory-checkpoint-owner",
+      applyEnv: false,
+    });
+    onTestFinished(() => state.cleanup());
+    const target = {
+      agentId: "main",
+      storePath: state.path("sessions.json"),
+      sessionKey: "agent:main:command-reset",
+    };
+    await upsertSessionEntry({ ...target, entry: { sessionId: "session-1", updatedAt: 1 } });
+    await expect(
+      readCommandMemoryCheckpointSessionEntry({
+        ...target,
+        sessionId: "session-1",
+        assertCurrent: () => {},
+      }),
+    ).resolves.toMatchObject({ sessionId: "session-1" });
+
+    await upsertSessionEntry({ ...target, entry: { sessionId: "session-2", updatedAt: 2 } });
+    await expect(
+      readCommandMemoryCheckpointSessionEntry({
+        ...target,
+        sessionId: "session-1",
+        assertCurrent: () => {},
+      }),
+    ).resolves.toBeUndefined();
+
+    let calls = 0;
+    await expect(
+      readCommandMemoryCheckpointSessionEntry({
+        ...target,
+        sessionId: "session-2",
+        assertCurrent: () => {
+          calls += 1;
+          if (calls >= 3) {
+            throw new Error("source reset during read");
+          }
+        },
+      }),
+    ).rejects.toThrow("source reset during read");
   });
 });

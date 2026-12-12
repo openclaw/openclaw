@@ -53,6 +53,7 @@ export async function runCompactionMemoryCheckpoint(params: {
   }
   let outcome: string;
   try {
+    params.assertActive();
     outcome = await outsideExecutionCapacity(() => checkpoint());
   } catch {
     params.assertActive();

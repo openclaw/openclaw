@@ -3,7 +3,6 @@ import { buildTerminalAgentRunFailureReplyPayload } from "../../auto-reply/reply
 import { applyModelRuntimeDirective } from "../../auto-reply/reply/directive-handling.model-runtime.js";
 import type { ThinkingCatalogEntry } from "../../auto-reply/thinking.shared.js";
 import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
-import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
@@ -237,17 +236,22 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
       return "skipped: already attempted this turn";
     }
     boundaryMemoryFlushAttempted = true;
-    const entry =
-      sessionKey && storePath
-        ? await readSessionEntryInWorker({ storePath, sessionKey })
-        : ((sessionKey ? sessionStore?.[sessionKey] : undefined) ?? sessionEntry);
-    if (entry?.sessionId !== recovery.sessionId) {
+    assertTrajectoryCurrent();
+    const [{ createCommandMaintenanceFollowup, readCommandMemoryCheckpointSessionEntry }, memory] =
+      await Promise.all([import("./maintenance.js"), loadAgentRunnerMemoryRuntime()]);
+    const entry = await readCommandMemoryCheckpointSessionEntry({
+      agentId: sessionAgentId,
+      sessionKey,
+      storePath,
+      sessionStore,
+      sessionEntry,
+      sessionId: recovery.sessionId,
+      assertCurrent: assertTrajectoryCurrent,
+    });
+    if (!entry) {
       return "skipped: source session changed";
     }
-    const [{ createCommandMaintenanceFollowup }, memory] = await Promise.all([
-      import("./maintenance.js"),
-      loadAgentRunnerMemoryRuntime(),
-    ]);
+    assertTrajectoryCurrent();
     const flushed = await memory.runMemoryFlushIfNeeded({
       cfg,
       followupRun: createCommandMaintenanceFollowup({
