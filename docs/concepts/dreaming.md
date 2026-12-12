@@ -45,9 +45,12 @@ notes still reach the remaining phases and durable promotion. Cached recalls fro
 malformed sources are not deleted, even outside the daily-ingestion window. Each
 phase looks for the recalled text outside managed dreaming blocks. For legacy
 paths, a healthy match in either location can be used, and durable promotion
-cites the matched file and lines. When a malformed source has no healthy match,
-Light and REM skip the recall. Deep skips it before counting its nightly promotion
-limit unless another source could not be checked because of a filesystem error.
+cites the matched file and lines. Light checks recalls as needed to fill its
+staging limit. REM checks the staged recalls first and checks other eligible
+recalls only if none of the staged recalls can be used. When a malformed source
+has no healthy match, Light and REM skip the recall. Deep skips it before
+counting its nightly promotion limit unless another source could not be checked
+because of a filesystem error.
 Other selection rejections keep the original rank window and all-or-nothing
 memory budget. The sweep keeps
 affected paths and UTF-8 repair guidance in each workspace's phase and Deep reports and

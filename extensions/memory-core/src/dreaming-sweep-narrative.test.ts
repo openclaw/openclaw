@@ -391,6 +391,62 @@ describe("dreaming sweep diary publication", () => {
     );
   });
 
+  it.each(["unused EIO", "selected EIO"])(
+    "checks recall files in selection order (%s)",
+    async (scenario) => {
+      const sweep = await createSweep({ empty: true, phaseLimit: 1 });
+      const healthyPath = "memory/2026-03-01.md";
+      const brokenPath = "memory/2026-03-02.md";
+      const brokenSnippet = "Keep the museum reservation.";
+      for (const [sourcePath, snippet] of [
+        [healthyPath, FRAGMENT],
+        [brokenPath, brokenSnippet],
+      ] as const) {
+        const broken = sourcePath === brokenPath;
+        const first = scenario === "unused EIO" ? !broken : broken;
+        await fs.writeFile(path.join(sweep.workspaceDir, sourcePath), snippet);
+        await recordShortTermRecalls({
+          workspaceDir: sweep.workspaceDir,
+          query: snippet,
+          nowMs: NOW_MS - (first ? 0 : 1_000),
+          results: [
+            { path: sourcePath, startLine: 1, endLine: 1, score: 0.9, snippet, source: "memory" },
+          ],
+        });
+      }
+      const brokenFile = await fs.realpath(path.join(sweep.workspaceDir, brokenPath));
+      const readWorkspaceFile = memoryWorkspaceFiles.readWorkspaceFile;
+      const reads = vi
+        .spyOn(memoryWorkspaceFiles, "readWorkspaceFile")
+        .mockImplementation((workspaceDir, file) =>
+          file === brokenFile
+            ? Promise.reject(Object.assign(new Error("Recall input/output error"), { code: "EIO" }))
+            : readWorkspaceFile(workspaceDir, file),
+        );
+
+      const result = await sweep.run();
+      if (scenario === "selected EIO") {
+        expect(await readMemoryHostEvents({ workspaceDir: sweep.workspaceDir })).toContainEqual(
+          expect.objectContaining({
+            type: "memory.dream.completed",
+            phase: "light",
+            outcome: "failed",
+            error: expect.stringContaining("Recall input/output error"),
+          }),
+        );
+        await expect(sweep.readReport("rem")).rejects.toHaveProperty("code", "ENOENT");
+        return;
+      }
+      expectHandled(result);
+      expect(reads).not.toHaveBeenCalledWith(sweep.workspaceDir, brokenFile);
+      for (const phase of ["light", "rem"]) {
+        const report = await sweep.readReport(phase);
+        expect(report).toContain(FRAGMENT);
+        expect(report).not.toContain(brokenSnippet);
+      }
+    },
+  );
+
   it("isolates malformed inline and recalled sources, then retries corrected files", async () => {
     const sweep = await createSweep({
       promote: true,
