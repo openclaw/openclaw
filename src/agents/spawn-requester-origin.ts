@@ -107,6 +107,7 @@ function isTelegramPrivateTopic(params: {
     ? loadFacadeModuleAtLocationSync<{
         normalizeTelegramOutboundTarget?: (v: string) => string;
         parseTelegramTarget?: (v: string) => TelegramTarget;
+        parseTelegramThreadId?: (v?: string | number | null) => number | undefined;
       }>({ location: loc })
     : undefined;
   const parse = (raw?: string) =>
@@ -114,12 +115,8 @@ function isTelegramPrivateTopic(params: {
       ? api.parseTelegramTarget(api.normalizeTelegramOutboundTarget?.(raw) ?? raw)
       : undefined;
   const parsed = parse(params.requesterTo);
-  const tid = params.requesterThreadId;
-  if (
-    parsed?.directMessagesTopicId !== undefined ||
-    (typeof tid === "string" && /^\s*direct-topic:/i.test(tid)) ||
-    (normalizeOptionalThreadValue(tid) === undefined && parsed?.messageThreadId === undefined)
-  ) {
+  const tid = api?.parseTelegramThreadId?.(params.requesterThreadId) ?? parsed?.messageThreadId;
+  if (parsed?.directMessagesTopicId !== undefined || tid === undefined || tid <= 0) {
     return false;
   }
   const resolved =
