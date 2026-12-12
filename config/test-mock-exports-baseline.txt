@@ -3522,7 +3522,6 @@
 ["src/commands/models/list.status.test.ts","../../infra/provider-usage.js","de419a01c1038c2da2373d310892698ba1a369259037fd278623cb437122f966",1]
 ["src/commands/models/list.status.test.ts","../../plugins/payload-verification.js","1f71f67169f80a103b8153d6a135c97e86a21937d0682824920def98ffaed6ca",1]
 ["src/commands/models/list.status.test.ts","../../plugins/provider-runtime.js","b9b6fd15c71cef2b7eab6c80d806e182e2c777807a1cbf3760c5e1f70b1d8ecb",1]
-["src/commands/models/list.status.test.ts","../../plugins/synthetic-auth.runtime.js","f0e8c24c7b692eef444e0e839b0805d81759445db3beb0e1efb54c9c33dbf735",1]
 ["src/commands/models/list.status.test.ts","./list.probe.js","877e1301fc23822ed4989ab60b5a696e68d49aeef91360346603e5e8da5a3ab3",1]
 ["src/commands/models/list.status.test.ts","./load-config.js","9fac0b64c56991d8dfa27c3b52548b2738c3882f4943233e9b789312b1f2c421",1]
 ["src/commands/models/load-config.test.ts","../../cli/command-secret-gateway.js","a955943c63802b41900b126eeb12d6e19cc18587b1c26747ba9a524595a3fa25",1]
