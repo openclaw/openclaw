@@ -87,6 +87,7 @@ async function createSshSandboxBackendInternal(
   }
   return createRemoteShellSandboxBackend(params, {
     backendId: "ssh",
+    shell: params.cfg.ssh.shell,
     configLabel: target,
     configLabelKind: "Target",
     preprovisionedWorkdir,
