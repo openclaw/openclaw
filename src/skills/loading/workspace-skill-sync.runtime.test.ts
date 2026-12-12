@@ -129,17 +129,11 @@ function pluginConfig(root: string): OpenClawConfig {
   };
 }
 
-function expectUsage(
-  usage: unknown,
-  source: string,
-  target: string,
-  name: string,
-  selectedSource = source,
-) {
+function expectUsage(usage: unknown, source: string, target: string, name: string) {
   expect(usage).toEqual([
     {
       readPath: path.join(target, "SKILL.md"),
-      sourceFilePath: path.join(selectedSource, "SKILL.md"),
+      sourceFilePath: path.join(source, "SKILL.md"),
       skillFile: path.join(source, "SKILL.md"),
       skillName: name,
       skillSource: "workspace",
@@ -850,7 +844,7 @@ describe("syncWorkspaceSkills for plugin skills", () => {
     expect(await exists(syncedSkillMd)).toBe(true);
     expect(syncedStat.isSymbolicLink()).toBe(false);
     expect(await readText(syncedSkillMd)).toContain("Wiki maintenance skill for sandboxed agents");
-    expectUsage(skillUsagePaths, plugin.dir, syncedSkillDir, "wiki-maintainer", symlinkPath);
+    expectUsage(skillUsagePaths, plugin.dir, syncedSkillDir, "wiki-maintainer");
   });
 
   it("does not sync plugin skills that escape allowed root", async () => {

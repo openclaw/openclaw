@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -240,6 +241,86 @@ it.each(["standalone", "gateway"])(
     await assertInventory("successor", "Original");
   },
 );
+
+it("keeps worker fingerprint and plugin skill paths stable when a generated link is toggled", async () => {
+  const root = temporary.make("skills-scan-plugin-link-stability-");
+  const stateDir = path.join(root, "state");
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
+  pinConfigDir();
+  const workspaceDir = path.join(root, "workspace");
+  const pluginRoot = path.join(root, "acpx");
+  const skillDir = path.join(pluginRoot, "skills", "acp-router");
+  await fs.mkdir(workspaceDir, { recursive: true });
+  await write(path.join(pluginRoot, "skills"), "acp-router", "ACP router");
+  const config: OpenClawConfig = {
+    acp: { enabled: true },
+    plugins: { entries: { acpx: { enabled: true } } },
+  };
+  const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
+    plugins: [{ id: "acpx", origin: "config", rootDir: pluginRoot, skills: ["./skills"] }],
+  });
+  const pluginSkillsDir = path.join(stateDir, "plugin-skills");
+  const linkPath = path.join(pluginSkillsDir, "acp-router");
+  const symlinkType = process.platform === "win32" ? "junction" : "dir";
+  const scanOnce = async () => {
+    const planInput = {
+      workspaceDir,
+      environment: captureSkillsDiscoveryEnvironment(),
+      options: {
+        config,
+        bundledSkillsDir: "",
+        managedSkillsDir: path.join(stateDir, "skills"),
+      },
+      acpRuntimeAvailable: true,
+      pluginContributions: pluginSkills.capturePluginSkillContributions({
+        metadataSnapshot: pluginMetadataSnapshot,
+        config,
+        acpRuntimeAvailable: true,
+      }),
+    };
+    const [result] = await scan([
+      request(workspaceDir, {
+        kind: "planned",
+        plan: { input: planInput },
+        request: { limits: resolveSkillDiscoveryLimits(), additionalBins: [] },
+      }),
+    ]);
+    const winner = mergeSkillRecords(result!.sources.entries, workspaceDir, false).find(
+      ({ skill }) => skill.name === "acp-router",
+    );
+    return {
+      fingerprint: result!.fingerprint,
+      syncedContentDigest: result!.syncedContentDigest,
+      winner,
+    };
+  };
+
+  const withLink = await scanOnce();
+  expect(fsSync.readlinkSync(linkPath)).toBe(skillDir);
+  expect(withLink.winner).toBeDefined();
+
+  // Another process publishes without acpx and removes the generated link while worker memo stays warm.
+  pluginSkills.resolvePluginSkillRootsFromContributions({
+    contributions: [],
+    pluginSkillsDir,
+  });
+  await expect(fs.lstat(linkPath)).rejects.toMatchObject({ code: "ENOENT" });
+
+  const withoutLink = await scanOnce();
+  await expect(fs.lstat(linkPath)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(withoutLink.winner?.skill.filePath).toBe(withLink.winner?.skill.filePath);
+  expect(withoutLink.winner?.skill.baseDir).toBe(withLink.winner?.skill.baseDir);
+  expect(withoutLink.winner?.skill.discoveryRoot).toEqual(withLink.winner?.skill.discoveryRoot);
+  expect(withoutLink.fingerprint).toBe(withLink.fingerprint);
+  expect(withoutLink.syncedContentDigest).toBe(withLink.syncedContentDigest);
+
+  fsSync.symlinkSync(skillDir, linkPath, symlinkType);
+  const withRecreatedLink = await scanOnce();
+  expect(withRecreatedLink.winner?.skill.filePath).toBe(withLink.winner?.skill.filePath);
+  expect(withRecreatedLink.fingerprint).toBe(withLink.fingerprint);
+  expect(withRecreatedLink.syncedContentDigest).toBe(withLink.syncedContentDigest);
+});
 
 it("reads deferred plugin files once while choosing different names for each workspace", async () => {
   const root = temporary.make("skills-scan-deferred-");
