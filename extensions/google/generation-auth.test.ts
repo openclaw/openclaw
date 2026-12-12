@@ -47,14 +47,18 @@ describe("Google generation credentials", () => {
     const received: IncomingHttpHeaders[] = [];
     const headers = {
       "content-type": "application/json; charset=utf-8",
-      "user-agent": "studio",
+      "user-agent": "media-client",
       "x-tenant": "studio",
     };
     await withServer(
       (req, res) => {
         req.resume();
         received.push(req.headers);
-        res.writeHead(400).end("request captured");
+        if (kind === "music" && received.length === 1) {
+          res.writeHead(200, { "Content-Type": "application/json" }).end('{"candidates":[]}');
+          return;
+        }
+        res.writeHead(400).end(`request captured for ${req.headers["x-tenant"]}`);
       },
       async (baseUrl) => {
         const google = {
@@ -73,10 +77,51 @@ describe("Google generation credentials", () => {
           kind === "music"
             ? googleMusicGenerationProvider.generateMusic({ ...req, model: "lyria" })
             : googleVideoGenerationProvider.generateVideo({ ...req, model: "veo" });
-        await expect(result).rejects.toThrow("request captured");
+        await expect(result).rejects.toMatchObject({
+          status: 400,
+          message: expect.stringContaining("request captured"),
+        });
+        await expect(result).rejects.not.toThrow("studio");
       },
     );
-    expect(received).toMatchObject([{ ...headers, authorization: "Bearer override" }]);
+    expect(received).toHaveLength(kind === "music" ? 2 : 1);
+    for (const sent of received) {
+      expect(sent).toMatchObject({ ...headers, authorization: "Bearer override" });
+      expect(sent["x-goog-api-key"]).toBeUndefined();
+    }
+  });
+
+  it("blocks a Google SDK redirect to another origin", async () => {
+    let followed = false;
+    let nativeKey: string | string[] | undefined;
+    await withServer(
+      (_req, res) => {
+        followed = true;
+        res.writeHead(400).end("unexpected destination");
+      },
+      async (target) =>
+        withServer(
+          (req, res) => {
+            req.resume();
+            nativeKey = req.headers["x-goog-api-key"];
+            res.writeHead(307, { Location: target }).end();
+          },
+          async (baseUrl) => {
+            const google = { baseUrl, models: [], headers: { "X-Tenant": "studio" } };
+            await expect(
+              googleMusicGenerationProvider.generateMusic({
+                ...request({ [KEY_PROFILE]: keyCredential() }),
+                cfg: { models: { providers: { google } } },
+                provider: "google",
+                model: "lyria",
+                prompt: "ocean",
+              }),
+            ).rejects.toThrow(/redirect/i);
+          },
+        ),
+    );
+    expect(nativeKey).toBe("gemini-api-key");
+    expect(followed).toBe(false);
   });
 
   it.each(["image-generation", "music-generation", "video-generation"] as const)(

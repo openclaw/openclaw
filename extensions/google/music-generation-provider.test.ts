@@ -196,7 +196,7 @@ it.each([
   await expectGenerationError("Generated music asset contains malformed base64 audio data");
 });
 
-it("keeps provider headers and shares the timeout budget across a no-audio retry", async () => {
+it("shares the timeout budget across a no-audio retry", async () => {
   vi.spyOn(performance, "now").mockImplementation(() =>
     generateContentMock.mock.calls.length ? 2_500 : 1_000,
   );
@@ -204,22 +204,12 @@ it("keeps provider headers and shares the timeout budget across a no-audio retry
     .mockResolvedValueOnce(googleMusicResponse([{ text: "[Verse]\nNeon lights" }], "STOP"))
     .mockResolvedValueOnce(googleMusicAudioResponse("recovered-audio"));
 
-  const google = {
-    baseUrl: "https://proxy.example.com",
-    models: [],
-    headers: { "X-Tenant": "studio" },
-  };
-  const result = await generateMusic({
-    timeoutMs: 5_000,
-    cfg: { models: { providers: { google } } },
-  });
+  const result = await generateMusic({ timeoutMs: 5_000 });
 
   expect(generateContentMock).toHaveBeenCalledTimes(2);
   expect(result.tracks[0]?.buffer).toEqual(Buffer.from("recovered-audio"));
-  const headers = { "x-tenant": "studio" };
-  expect(createGoogleGenAIMock.mock.calls.map(([config]) => config.httpOptions)).toMatchObject([
-    { timeout: 5_000, headers },
-    { timeout: 3_500, headers },
+  expect(createGoogleGenAIMock.mock.calls.map(([config]) => config.httpOptions?.timeout)).toEqual([
+    5_000, 3_500,
   ]);
 });
 

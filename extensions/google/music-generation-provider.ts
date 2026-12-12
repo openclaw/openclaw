@@ -20,7 +20,7 @@ import {
   resolveGoogleMusicSupportedFormats,
 } from "./generation-provider-metadata.js";
 import { createGoogleGenAI } from "./google-genai-runtime.js";
-import { resolveGoogleGenerationSdkHttpOptions } from "./http-request.js";
+import { redactGoogleSdkError, resolveGoogleGenerationHttpConfig } from "./http-request.js";
 
 const DEFAULT_TIMEOUT_MS = 180_000;
 
@@ -58,9 +58,10 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
       }
     }
 
-    const httpOptions = resolveGoogleGenerationSdkHttpOptions(
+    const { httpOptions, headers } = resolveGoogleGenerationHttpConfig(
       req.cfg?.models?.providers?.google,
       "audio",
+      apiKey,
     );
     const operationTimeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const deadline = createProviderOperationDeadline({
@@ -88,21 +89,25 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
       if (promptLyrics) {
         parts.push(`Lyrics:\n${promptLyrics}`);
       }
-      const response = (await client.models.generateContent({
-        model,
-        contents: [
-          { text: parts.join("\n\n") },
-          ...(req.inputImages ?? []).map((image) => ({
-            inlineData: {
-              mimeType: normalizeOptionalString(image.mimeType) || "image/png",
-              data: image.buffer?.toString("base64") ?? "",
-            },
-          })),
-        ],
-        config: {
-          responseModalities: ["AUDIO", "TEXT"],
-        },
-      })) as GoogleGenerateContentResponse;
+      const response = (await client.models
+        .generateContent({
+          model,
+          contents: [
+            { text: parts.join("\n\n") },
+            ...(req.inputImages ?? []).map((image) => ({
+              inlineData: {
+                mimeType: normalizeOptionalString(image.mimeType) || "image/png",
+                data: image.buffer?.toString("base64") ?? "",
+              },
+            })),
+          ],
+          config: {
+            responseModalities: ["AUDIO", "TEXT"],
+          },
+        })
+        .catch((error: unknown) => {
+          throw redactGoogleSdkError(error, headers);
+        })) as GoogleGenerateContentResponse;
       const lyrics: string[] = [];
       const tracks: GeneratedMusicAsset[] = [];
       for (const candidate of response.candidates ?? []) {

@@ -446,14 +446,12 @@ describe("google video generation provider", () => {
       completedVideo({ videoBytes: Buffer.from("mp4").toString("base64"), mimeType: "video/mp4" }),
     );
 
-    const google = { baseUrl, models: [], headers: { "X-Tenant": "studio" } };
     await generateVideo({
       prompt,
-      cfg: { models: { providers: { google } } },
+      cfg: { models: { providers: { google: { baseUrl, models: [] } } } },
       durationSeconds: 3,
     });
 
-    expect(firstGoogleClientHttpOptions().headers).toMatchObject({ "x-tenant": "studio" });
     expect(firstGoogleClientHttpOptions().baseUrl).toBe(expectedBaseUrl);
     expect(firstGoogleClientHttpOptions().apiVersion).toBe(apiVersion);
   });
@@ -724,7 +722,12 @@ describe("google video generation provider", () => {
         .mockResolvedValueOnce(videoDownloadResponse("rest-video"));
       vi.stubGlobal("fetch", fetchMock);
       const contentType = "application/json; charset=utf-8";
-      const google = baseUrl && { baseUrl, models: [], headers: { "content-type": contentType } };
+      const google = baseUrl && {
+        baseUrl,
+        models: [],
+        headers: { "content-type": contentType },
+        request: { auth: { mode: "authorization-bearer" as const, token: "override" } },
+      };
       const result = await generateVideo({
         model: "google/models/veo-3.1-fast-generate-preview",
         durationSeconds: 3,
@@ -737,12 +740,14 @@ describe("google video generation provider", () => {
       );
       const headers = new Headers(requireFetchCall(fetchMock, 0)[1]?.headers);
       expect(headers.get("content-type")).toBe(baseUrl ? contentType : "application/json");
+      expect(headers.get("authorization")).toBe(baseUrl ? "Bearer override" : null);
+      expect(headers.get("x-goog-api-key")).toBe(baseUrl ? null : "google-key");
       expect(parseFetchJsonBody(fetchMock, 0)).toEqual({
         instances: [{ prompt: "A tiny robot watering a windowsill garden" }],
         parameters: { durationSeconds: 4 },
       });
       expect(fetchInputUrl(fetchMock, 1)).toBe(
-        "https://generativelanguage.googleapis.com/v1beta/files/rest-video:download?alt=media&key=google-key",
+        `https://generativelanguage.googleapis.com/v1beta/files/rest-video:download?alt=media${baseUrl ? "" : "&key=google-key"}`,
       );
       expect(downloadMock).not.toHaveBeenCalled();
       expect(result.videos[0]?.buffer).toEqual(Buffer.from("rest-video"));

@@ -1,8 +1,3 @@
-import {
-  extractErrorCode,
-  formatErrorMessage,
-  readErrorName,
-} from "openclaw/plugin-sdk/error-runtime";
 import { resolveGeneratedMediaMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
 import { estimateBase64DecodedBytes } from "openclaw/plugin-sdk/media-runtime";
 import {
@@ -23,7 +18,6 @@ import {
   type VideoGenerationProvider,
 } from "openclaw/plugin-sdk/video-generation";
 import { canonicalizeGoogleProviderBase64 } from "./base64.js";
-import { parseGeminiAuth } from "./gemini-auth.js";
 import { resolveGoogleGenerationApiKey } from "./generation-auth.js";
 import {
   createGoogleVideoGenerationProviderMetadata,
@@ -31,7 +25,11 @@ import {
   GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS,
 } from "./generation-provider-metadata.js";
 import { createGoogleGenAI, type GoogleGenAIClient } from "./google-genai-runtime.js";
-import { resolveGoogleGenerationSdkHttpOptions } from "./http-request.js";
+import {
+  extractGoogleApiErrorCode,
+  redactGoogleSdkError,
+  resolveGoogleGenerationHttpConfig,
+} from "./http-request.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import { resolveGoogleGenerativeAiSdkHttpOptions } from "./src/google-api-base-url.js";
 
@@ -86,7 +84,6 @@ function parseVideoSize(size: string | undefined): { width: number; height: numb
 
 function resolveGoogleGeneratedVideoFileDownloadUrl(params: {
   file: unknown;
-  apiKey: string;
   configuredBaseUrl?: string;
 }): string | undefined {
   const resource = params.file as { name?: unknown; uri?: unknown } | undefined;
@@ -97,23 +94,7 @@ function resolveGoogleGeneratedVideoFileDownloadUrl(params: {
   const baseUrl = resolveGoogleVideoRestBaseUrl(params.configuredBaseUrl);
   const url = new URL(`${baseUrl}/${name}:download`);
   url.searchParams.set("alt", "media");
-  url.searchParams.set("key", params.apiKey);
   return url.toString();
-}
-
-function extractGoogleApiErrorCode(error: unknown): number | undefined {
-  const status = (error as { status?: unknown } | undefined)?.status;
-  if (typeof status === "number") {
-    return status;
-  }
-  const message = error instanceof Error ? error.message : String(error);
-  try {
-    const parsed = JSON.parse(message) as { code?: unknown; error?: { code?: unknown } };
-    const code = typeof parsed.code === "number" ? parsed.code : parsed.error?.code;
-    return typeof code === "number" ? code : undefined;
-  } catch {
-    return /\b404\b/u.test(message) ? 404 : undefined;
-  }
 }
 
 function extractGeneratedVideos(operation: unknown): Array<{ video?: unknown }> {
@@ -127,22 +108,10 @@ function extractGeneratedVideos(operation: unknown): Array<{ video?: unknown }> 
   return Array.isArray(generatedSamples) ? (generatedSamples as Array<{ video?: unknown }>) : [];
 }
 
-function redactGoogleVideoSdkError(error: unknown, headers: Headers): Error {
-  // Preserve diagnostic metadata without retaining credential-bearing SDK causes or responses.
-  const safeError = new Error(redactProviderResponseErrorText(formatErrorMessage(error), headers));
-  safeError.name = redactProviderResponseErrorText(readErrorName(error) || "Error", headers);
-  const code = extractErrorCode(error);
-  Object.assign(safeError, {
-    status: extractGoogleApiErrorCode(error),
-    ...(code ? { code: redactProviderResponseErrorText(code, headers) } : {}),
-  });
-  return safeError;
-}
-
 async function requestGoogleVideoJson(params: {
   url: string;
   method: "GET" | "POST";
-  headers: Headers;
+  http: ReturnType<typeof resolveGoogleGenerationHttpConfig>;
   deadline: ReturnType<typeof createProviderOperationDeadline>;
   stage: "create" | "poll";
   body?: unknown;
@@ -161,7 +130,7 @@ async function requestGoogleVideoJson(params: {
     } else if (detail && typeof detail === "object") {
       parts.push(JSON.stringify(detail));
     }
-    const error = new Error(redactProviderResponseErrorText(parts.join(": "), params.headers));
+    const error = new Error(redactProviderResponseErrorText(parts.join(": "), params.http.headers));
     Object.assign(error, { status: response.status, statusCode: response.status });
     return error;
   }
@@ -170,18 +139,17 @@ async function requestGoogleVideoJson(params: {
     provider: "google",
     stage: params.stage,
     operation: async () => {
-      const { response, release } = await fetchWithSsrFGuard({
-        url: params.url,
-        init: {
+      const { response, release } = await params.http.fetchGeneration(
+        params.url,
+        {
           method: params.method,
-          headers: params.headers,
           ...(params.body === undefined ? {} : { body: JSON.stringify(params.body) }),
         },
-        timeoutMs: resolveProviderOperationTimeoutMs({
+        resolveProviderOperationTimeoutMs({
           deadline: params.deadline,
           defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
         }),
-      });
+      );
       try {
         if (!response.ok) {
           const text = new TextDecoder().decode(
@@ -202,7 +170,7 @@ async function requestGoogleVideoJson(params: {
         }
         return await readProviderJsonResponse(response, "Google video operation response", {
           maxBytes: GOOGLE_VIDEO_OPERATION_RESPONSE_MAX_BYTES,
-          requestHeaders: params.headers,
+          requestHeaders: params.http.headers,
         });
       } finally {
         await release();
@@ -225,16 +193,14 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
     }
     const apiKey = await resolveGoogleGenerationApiKey(req, "video-generation");
 
-    const httpOptions = resolveGoogleGenerationSdkHttpOptions(
+    const http = resolveGoogleGenerationHttpConfig(
       req.cfg?.models?.providers?.google,
       "video",
+      apiKey,
     );
+    const { httpOptions, headers: authHeaders } = http;
     const configuredBaseUrl = httpOptions.baseUrl;
     const restBaseUrl = resolveGoogleVideoRestBaseUrl(configuredBaseUrl);
-    const authHeaders = new Headers(parseGeminiAuth(apiKey).headers);
-    for (const [name, value] of Object.entries(httpOptions.headers)) {
-      authHeaders.set(name, value);
-    }
     const durationSeconds = normalizeVideoGenerationDuration({
       durationSeconds: req.durationSeconds,
       supportedDurationSeconds: GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS,
@@ -280,7 +246,7 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
       let restOperation = await requestGoogleVideoJson({
         url: `${restBaseUrl}/${modelPath}:predictLongRunning`,
         method: "POST",
-        headers: authHeaders,
+        http,
         deadline,
         stage: "create",
         body: {
@@ -305,7 +271,7 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
         restOperation = await requestGoogleVideoJson({
           url: `${restBaseUrl}/${operationName}`,
           method: "GET",
-          headers: authHeaders,
+          http,
           deadline,
           stage: "poll",
         });
@@ -344,7 +310,7 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
       });
     } catch (error) {
       if (hasReferenceInputs || extractGoogleApiErrorCode(error) !== 404) {
-        throw redactGoogleVideoSdkError(error, authHeaders);
+        throw redactGoogleSdkError(error, authHeaders);
       }
       usedRestFallback = true;
       operation = await generateViaRest();
@@ -365,7 +331,7 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
           stage: "poll",
           operation: () => client.operations.getVideosOperation({ operation: sdkOperation }),
         }).catch((error: unknown) => {
-          throw redactGoogleVideoSdkError(error, authHeaders);
+          throw redactGoogleSdkError(error, authHeaders);
         });
       }
       if (sdkOperation.error) {
@@ -425,7 +391,7 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
           if (!allowedOrigins.has(url.origin)) {
             return undefined;
           }
-          if (!url.searchParams.has("key")) {
+          if (http.useNativeAuth && !url.searchParams.has("key")) {
             url.searchParams.set("key", apiKey);
           }
           const downloadUrl = url.toString();
@@ -482,7 +448,6 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
         const fileDownload = await download(
           resolveGoogleGeneratedVideoFileDownloadUrl({
             file: inline,
-            apiKey,
             configuredBaseUrl,
           }),
         );
