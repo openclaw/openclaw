@@ -172,6 +172,7 @@ export function buildExecRemoteCommand(params: {
   command: string;
   workdir?: string;
   env: Record<string, string>;
+  shell?: string;
 }): string {
   if (Object.keys(params.env).length > 0) {
     throw new Error(
@@ -181,7 +182,7 @@ export function buildExecRemoteCommand(params: {
   const body = params.workdir
     ? `cd ${shellEscape(params.workdir)} && ${params.command}`
     : params.command;
-  return buildRemoteCommand(["/bin/sh", "-c", body]);
+  return buildRemoteCommand([params.shell ?? "/bin/sh", "-c", body]);
 }
 
 /** Validate and build a remote exec command for untrusted model input. */

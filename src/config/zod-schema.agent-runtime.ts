@@ -437,6 +437,7 @@ const SandboxSshSchema = z
   .strictObject({
     target: z.string().min(1).optional(),
     command: z.string().min(1).optional(),
+    shell: z.string().min(1).optional(),
     workspaceRoot: z.string().min(1).optional(),
     strictHostKeyChecking: z.boolean().optional(),
     updateHostKeys: z.boolean().optional(),

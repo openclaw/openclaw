@@ -39,6 +39,7 @@ export const DANGEROUS_SANDBOX_DOCKER_BOOLEAN_KEYS = [
 ] as const;
 
 const DEFAULT_SANDBOX_SSH_COMMAND = "ssh";
+const DEFAULT_SANDBOX_SSH_SHELL = "/bin/sh";
 const DEFAULT_SANDBOX_SSH_WORKSPACE_ROOT = "/tmp/openclaw-sandboxes";
 
 type DangerousSandboxDockerBooleanKey = (typeof DANGEROUS_SANDBOX_DOCKER_BOOLEAN_KEYS)[number];
@@ -178,6 +179,8 @@ function resolveSandboxSshConfig(
     command:
       normalizeOptionalString(agentSsh?.command ?? globalSsh?.command) ??
       DEFAULT_SANDBOX_SSH_COMMAND,
+    shell:
+      normalizeOptionalString(agentSsh?.shell ?? globalSsh?.shell) ?? DEFAULT_SANDBOX_SSH_SHELL,
     workspaceRoot,
     strictHostKeyChecking:
       agentSsh?.strictHostKeyChecking ?? globalSsh?.strictHostKeyChecking ?? true,

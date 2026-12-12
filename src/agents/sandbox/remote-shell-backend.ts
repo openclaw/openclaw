@@ -104,6 +104,7 @@ class RemoteShellSandboxBackendImpl {
           command,
           workdir: remoteWorkdir,
           env: {},
+          shell: this.params.createParams.cfg.ssh.shell,
         });
         await this.ensureRuntime();
         const session = await this.createSession();
