@@ -76,6 +76,7 @@ export type ReadRecentSessionConversationTurnOptions = ReadRecentSessionConversa
 
 type ExtractedRecentConversationText = {
   deliveryOnly: boolean;
+  mirrorToolCallId?: string;
   entry: SessionRecentConversationTurn;
 };
 
@@ -102,12 +103,12 @@ function extractRecentConversationText(
     deliveryMirror.kind === CRON_DIRECT_DELIVERY_CONTEXT_KIND;
   const transcriptOnlyAssistant =
     message.role === "assistant" && isTranscriptOnlyOpenClawAssistantMessage(message);
+  const sourceReplyMirror =
+    transcriptOnlyAssistant && options.includeMessageToolSourceReplies
+      ? readTerminalSourceReplyDeliveryMirror(message)
+      : undefined;
   const deliveryOnly =
-    transcriptOnlyAssistant &&
-    (includeCronDirectDeliveryContext ||
-      Boolean(
-        options.includeMessageToolSourceReplies && readTerminalSourceReplyDeliveryMirror(message),
-      ));
+    transcriptOnlyAssistant && (includeCronDirectDeliveryContext || Boolean(sourceReplyMirror));
   if (transcriptOnlyAssistant && !deliveryOnly) {
     return undefined;
   }
@@ -160,7 +161,7 @@ function extractRecentConversationText(
     // Native narration can stop too; only a terminal mirror or final reply proves completion.
     if (
       message.role === "assistant" &&
-      (readTerminalSourceReplyDeliveryMirror(message) ||
+      (sourceReplyMirror ||
         (message.stopReason === "stop" &&
           !message.errorMessage &&
           resolveAssistantMessagePhase(message) !== "commentary" &&
@@ -171,7 +172,7 @@ function extractRecentConversationText(
       entry.isCompletedAnswer = true;
     }
   }
-  return { deliveryOnly, entry };
+  return { deliveryOnly, entry, mirrorToolCallId: sourceReplyMirror?.toolCallId };
 }
 
 /** Select recent text inside the caller's single transcript snapshot. */
@@ -235,7 +236,7 @@ export function readRecentTranscriptConversationText(
           entry.isAnswered = true;
         }
       } else if (entry?.isCompletedAnswer) {
-        answers?.recordTextReply(entry.runId);
+        answers?.recordTextReply(entry.runId, extracted?.mirrorToolCallId);
       } else if (
         inWindow &&
         options.includeMessageToolSourceReplies &&
