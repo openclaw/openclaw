@@ -9,8 +9,9 @@ import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { getScopedDatabaseEngineSelection } from "../../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
+import { formatExternalSupervisorUpdateRequired } from "../../infra/gateway-supervision.js";
 import { tryReadJson } from "../../infra/json-files.js";
-import { readPackageName } from "../../infra/package-json.js";
+import { readPackageName, readPackageVersion } from "../../infra/package-json.js";
 import { checkGlobalPackageUpdateAdmission } from "../../infra/package-update-manager-preflight.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
 import {
@@ -25,8 +26,12 @@ import { resolveUpdateSqlitePath } from "../../infra/update-database-path.js";
 import type { DevUpdateTarget } from "../../infra/update-dev-target.js";
 import type { UpdateFailureFact } from "../../infra/update-failure-facts.js";
 import { canResolveRegistryVersionForPackageTarget } from "../../infra/update-global.js";
+import { resolveServingNpmFrontend } from "../../infra/update-npm-frontend.js";
 import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
+import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.js";
 import { prepareGitCandidateNodeRuntime } from "../../infra/update-runner-git-node-preflight.js";
+import { resolveUpdateInstallSurface } from "../../infra/update-runner-install-surface.js";
+import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { UpdateRecoveryStep } from "../../shared/update-outcome.js";
 import { UPDATE_GLOBAL_PERMISSION_REASON } from "../../shared/update-outcome.js";
@@ -56,7 +61,7 @@ import {
 } from "./shared.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 import type { RefuseUpdate } from "./update-command-result.js";
-import type { prepareUpdateCommand } from "./update-command-run.js";
+import type { ExternalSupervisorPreview, prepareUpdateCommand } from "./update-command-run.js";
 import { resolvePackageRuntimePreflight } from "./update-command-runtime-preflight.js";
 import type {
   ManagedServiceRootRedirect,
@@ -70,6 +75,70 @@ type UpdateDryRunFailure = {
   message: string;
   failureFacts?: readonly UpdateFailureFact[];
 };
+
+export async function previewExternalSupervisorUpdateCommand(
+  prepared: ExternalSupervisorPreview["preview"],
+  opts: UpdateCommandOptions,
+): Promise<void> {
+  const { discoveredRoot: root, installKind, timeoutMs, nodeSecurityWarning } = prepared;
+  const runCommand = runCommandWithTimeout;
+  const stepTimeout = timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS;
+  const frontend =
+    installKind === "package"
+      ? await resolveServingNpmFrontend(root, stepTimeout, runCommand)
+      : undefined;
+  const [currentVersion, { mode }] = await Promise.all([
+    readPackageVersion(root),
+    resolveUpdateInstallSurface({ root: frontend ?? root, installKind, timeoutMs, runCommand }),
+  ]);
+  const targetVersionReason =
+    "External supervisor manages updates (OPENCLAW_SUPERVISOR_MODE=external), so OpenClaw does not resolve an update target.";
+  const notes = [
+    formatExternalSupervisorUpdateRequired(),
+    ...(nodeSecurityWarning ? [`SECURITY WARNING: ${nodeSecurityWarning}`] : []),
+  ];
+  if (opts.json) {
+    defaultRuntime.writeJson({
+      dryRun: true,
+      root,
+      installKind,
+      mode,
+      updateInstallKind: installKind,
+      switchToGit: false,
+      switchToPackage: false,
+      restart: false,
+      requestedChannel: prepared.requestedChannel,
+      storedChannel: null,
+      effectiveChannel: null,
+      tag: null,
+      currentVersion,
+      targetVersion: null,
+      targetVersionReason,
+      downgradeRisk: null,
+      actions: [] as string[],
+      notes,
+    });
+    return;
+  }
+  [
+    theme.heading("Update dry-run"),
+    theme.muted("No changes were applied."),
+    "",
+    `  Root: ${theme.muted(root)}`,
+    `  Install kind: ${theme.muted(installKind)}`,
+    `  Mode: ${theme.muted(mode)}`,
+    `  Current version: ${currentVersion ? theme.muted(currentVersion) : "unknown"}`,
+    `  Target version: unresolved (${targetVersionReason})`,
+    "",
+    theme.heading("Planned actions:"),
+    `  - ${theme.muted("None (updates are managed by an external supervisor).")}`,
+    "",
+    theme.heading("Notes:"),
+    ...notes.map((line) => `  - ${theme.muted(line)}`),
+  ].forEach((line) => defaultRuntime.log(line));
+  const result = { status: "skipped" as const, mode, reason: "dry-run", steps: [], durationMs: 0 };
+  await printResult(result, opts, { readHistory: false });
+}
 
 /** Render prepared preview facts without initializing runtime state. */
 export async function previewUpdateCommand(params: {

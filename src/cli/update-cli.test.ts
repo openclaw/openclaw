@@ -58,6 +58,31 @@ describe("update-cli", () => {
     );
   });
 
+  it("previews installed version and supervisor handoff without planned actions under external supervision", async () => {
+    const root = await mockPackageInstallAtCaseDir("openclaw-ext-preview", "2026.12.10");
+    await withEnvAsync({ OPENCLAW_SUPERVISOR_MODE: "external" }, async () => {
+      await cli.invokeUpdateCli({ dryRun: true, json: true, restart: false });
+      await cli.invokeUpdateCli({ dryRun: true, restart: false });
+    });
+    expect(runtime.exit).not.toHaveBeenCalled();
+    expect(runtime.writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dryRun: true,
+        root,
+        mode: "npm",
+        switchToGit: false,
+        currentVersion: "2026.12.10",
+        targetVersion: null,
+        downgradeRisk: null,
+        actions: [],
+      }),
+    );
+    expect(check.getLogOutput()).toMatch(
+      /2026\.12\.10[\s\S]*None \(updates are managed by an external supervisor\)\.[\s\S]*external supervisor's update workflow/,
+    );
+    check.expectNoSideEffects(gitUpdate, cli.readConfigFileSnapshot, cli.replaceConfigFile);
+  });
+
   it("logs friendly hint with manual refresh command when completion cache write times out", async () => {
     const root = createCaseDir("openclaw-completion-timeout-msg");
     mocks.pathExists.mockResolvedValue(true);

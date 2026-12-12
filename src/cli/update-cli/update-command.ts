@@ -38,12 +38,17 @@ import type { StagedPackageInstallUpdate } from "./update-command-package.js";
 import { UpdateCommandPendingRecoveryFailure } from "./update-command-result.js";
 import {
   createUpdateRunProgress,
+  ExternalSupervisorPreview,
   prepareUpdateCommand,
   prepareMutableUpdateRuntime,
   resolveUpdateCommandAdmissionEnv,
   resolveUpdateCommandAdmissionRoot,
 } from "./update-command-run.js";
-import { preflightUpdateCommandSchemas, previewUpdateCommand } from "./update-command-schema.js";
+import {
+  preflightUpdateCommandSchemas,
+  previewExternalSupervisorUpdateCommand,
+  previewUpdateCommand,
+} from "./update-command-schema.js";
 import { resolveServiceRefreshEnv, withUpdateInProgressEnv } from "./update-command-service-env.js";
 import type { UpdateCommandRecoveryState } from "./update-command-service.js";
 import { resolveUpdateCommandTarget } from "./update-command-target.js";
@@ -83,9 +88,18 @@ async function updateCommandWithRuntime(
     triageTarget: { env: resolveServiceRefreshEnv(process.env, invocationCwd) },
   };
   // Rejected arguments and handoffs must not open or recover persistent state.
-  const prepared = await withUpdateAdmissionReporting(inputOpts, () =>
-    withUpdateInProgressEnv(invocationCwd, () => prepareUpdateCommand(inputOpts)),
-  );
+  let prepared: PreparedUpdate;
+  try {
+    prepared = await withUpdateAdmissionReporting(inputOpts, () =>
+      withUpdateInProgressEnv(invocationCwd, () => prepareUpdateCommand(inputOpts)),
+    );
+  } catch (error) {
+    if (error instanceof ExternalSupervisorPreview) {
+      await previewExternalSupervisorUpdateCommand(error.preview, inputOpts);
+      return;
+    }
+    throw error;
+  }
   // Post-core children report phase results; the outer updater owns the run ledger.
   if (prepared.postCoreUpdateResume) {
     return await withUpdateAdmissionReporting(inputOpts, () =>

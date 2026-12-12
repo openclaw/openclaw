@@ -11,12 +11,13 @@ import { markForwarding } from "../../update/attach-launcher.js";
 import { resolvePrefix } from "../../update/store.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
 import { registerUpdateCli } from "../update-cli.js";
-import { resolveGlobalManager } from "./shared.js";
+import * as shared from "./shared.js";
 import {
   expectFreshStatePreserved,
   installFreshUpdateFixture,
   writeFreshJson,
 } from "./update-command-fresh.test-support.js";
+import * as commandRun from "./update-command-run.js";
 import { updateCommand } from "./update-command.js";
 
 const { fixture } = installFreshUpdateFixture();
@@ -86,6 +87,41 @@ describe("update command admission with fresh state", () => {
     expectFreshStatePreserved(fixture);
   });
 
+  const externalPreview = {
+    dryRun: true,
+    storedChannel: null,
+    effectiveChannel: null,
+    tag: null,
+    targetVersion: null,
+    downgradeRisk: null,
+    actions: [],
+  };
+  const runExternalDryRun = async (opts: { tag?: string } = {}) => {
+    const mockedPrepare = vi.mocked(commandRun.prepareUpdateCommand).getMockImplementation()!;
+    vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
+    const rootSpy = vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
+    vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", "external");
+    try {
+      await updateCommand({ ...opts, dryRun: true, json: true, restart: false });
+    } finally {
+      rootSpy.mockRestore();
+      vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", "");
+      vi.spyOn(commandRun, "prepareUpdateCommand").mockImplementation(mockedPrepare);
+    }
+  };
+  it("reports installed version and external-supervisor handoff without switching to Git", async () => {
+    writeStoredChannel("dev");
+    await runExternalDryRun();
+    expectJson({
+      ...externalPreview,
+      switchToGit: false,
+      currentVersion: "2026.9.3",
+      targetVersionReason: expect.stringContaining("OPENCLAW_SUPERVISOR_MODE=external"),
+      notes: expect.arrayContaining([expect.stringContaining("external supervisor's update")]),
+    });
+    expectFreshStatePreserved(fixture);
+  });
+
   it("previews an older stable without runtime state despite an inherited run", async () => {
     vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", inheritedRunIds[0]);
     await updateCommand({ tag: "2026.9.2", dryRun: true, json: true, restart: false });
@@ -108,7 +144,7 @@ describe("update command admission with fresh state", () => {
       version: "2026.9.3",
     });
     fixture.root = selected;
-    vi.mocked(resolveGlobalManager).mockRestore();
+    vi.mocked(shared.resolveGlobalManager).mockRestore();
     const npmPrefix = path.join(path.dirname(prefix), "npm");
     vi.stubEnv("npm_config_prefix", npmPrefix);
     const frontend = path.join(
@@ -143,6 +179,9 @@ describe("update command admission with fresh state", () => {
     expect(fs.readlinkSync(slot)).toBe(selected);
     expect(fs.readFileSync(manifest)).toEqual(bytes);
     expect(fs.existsSync(path.join(prefix, "releases", ".trial"))).toBe(false);
+    await runExternalDryRun({ tag: "2026.9.2" });
+    expectJson({ ...externalPreview, mode: "npm", currentVersion: "2026.9.3" });
+    expectFreshStatePreserved(fixture);
     writeFreshJson(manifest, { name: "openclaw", version: "2026.9.2" });
     await updateCommand({ dryRun: true, json: true });
     expectJson({
