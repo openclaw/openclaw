@@ -382,11 +382,7 @@ export class GatewayProtocolClient<TPlan> {
     this.#sendConnectPlan(socket, generation, planOrPromise);
   }
 
-  #handleConnectPlanError(
-    socket: GatewayProtocolSocket,
-    generation: number,
-    error: unknown,
-  ): void {
+  #handleConnectPlanError(socket: GatewayProtocolSocket, generation: number, error: unknown): void {
     if (!this.#isConnectCurrent(socket, generation)) {
       return;
     }
@@ -557,11 +553,7 @@ export class GatewayProtocolClient<TPlan> {
     this.#requests.handleResponse(parsed);
   }
 
-  #dispatchEvent(
-    socket: GatewayProtocolSocket,
-    generation: number,
-    event: EventFrame,
-  ): void {
+  #dispatchEvent(socket: GatewayProtocolSocket, generation: number, event: EventFrame): void {
     // Snapshot before callbacks so replacement listeners cannot inherit a retired event.
     const listeners = this.listeners.snapshot();
     if (event.event === "gateway.suspension") {
