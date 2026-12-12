@@ -10,7 +10,7 @@ import type { GatewayStatusProps } from "../components/gateway-status.ts";
 import type { SettingsSidebarFallbackProps } from "../components/settings-sidebar-lazy.tsx";
 import { resolveGatewayStatus } from "../lib/gateway-status.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { hasSessionRightDock } from "../lib/right-dock-width.ts";
+import { hasSessionRightDock, rightDockWidthWithBrowser } from "../lib/right-dock-width.ts";
 import { sectionListsItems } from "../lib/section-navigation.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
@@ -239,7 +239,7 @@ export function readShellView(host: ShellViewHost) {
           window.innerWidth -
             navigationSnapshot.navWidth -
             NAVIGATION_RAIL_WIDTH -
-            browserRestoreWidth,
+            rightDockWidthWithBrowser(browserRestoreWidth),
           navigationSnapshot.navCollapsed,
         ).collapsed
       : host.navigationAutoCollapse.collapsed && (!sessionRoute || hasSessionRightDock());

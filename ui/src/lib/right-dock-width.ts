@@ -44,6 +44,16 @@ function fitDocks(changed?: RightDock) {
   }
 }
 
+export function rightDockWidthWithBrowser(browserWidth: number) {
+  let total = browserWidth;
+  for (const dock of openDocks) {
+    if (dock.prefix !== "browser") {
+      total += dock.preferred;
+    }
+  }
+  return total;
+}
+
 export function setShellSidebarWidth(width: number, browserWidth = 0) {
   const pending =
     browserWidth && ![...openDocks].some((dock) => dock.prefix === "browser") ? browserWidth : 0;

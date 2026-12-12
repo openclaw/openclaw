@@ -977,6 +977,40 @@ it("fits a restored Browser before its lazy mount without overriding manual navi
   expect(readShellView(owner).browserRestoreWidth).toBe(0);
 });
 
+it.each([
+  ["assistant", 600],
+  ["terminal", 598],
+] as const)(
+  "fits expanded navigation around %s before the restored Browser mounts",
+  async (prefix, width) => {
+    mockMobile(() => false);
+    vi.stubGlobal("innerWidth", 1540);
+    const key = "openclaw.browser.panel.v1";
+    localStorage.setItem(key, JSON.stringify({ open: true, dock: "right", width }));
+    onTestFinished(() => localStorage.removeItem(key));
+    const { owner } = await mountShell();
+    owner.routeState = { routeId: "new-session" };
+    vi.stubGlobal("webkit", { messageHandlers: { openclawBrowser: { postMessage: vi.fn() } } });
+    const peer = {
+      prefix,
+      minimum: prefix === "assistant" ? 360 : 320,
+      preferred: 400,
+      limit: Infinity,
+      update: vi.fn(),
+    };
+    onTestFinished(() => reserveRightDock(peer, false));
+    expect(readShellView(owner)).toMatchObject({ browserRestoreWidth: width, navCollapsed: false });
+    reserveRightDock(peer, true);
+    expect(readShellView(owner).navCollapsed).toBe(true);
+    owner.navigationAutoCollapse = { collapsed: false, userOpened: true };
+    expect(readShellView(owner).navCollapsed).toBe(false);
+    owner.navigationAutoCollapse = { collapsed: true, userOpened: false };
+    expect(readShellView(owner).navCollapsed).toBe(true);
+    reserveRightDock(peer, false);
+    expect(readShellView(owner).navCollapsed).toBe(width === 600);
+  },
+);
+
 it("refits a pending Browser from the saved preference after widening before mount", async () => {
   mockMobile(() => false);
   vi.stubGlobal("innerWidth", 400);
