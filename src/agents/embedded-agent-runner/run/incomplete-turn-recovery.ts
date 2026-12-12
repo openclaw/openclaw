@@ -88,7 +88,7 @@ type IncompleteTurnRecoveryParams = {
 /** A failed model step can continue only if it still owes the source a reply. */
 export async function needsReplyAfterFailedModelStep(
   attempt: EmbeddedRunAttemptResult & {
-    answerSegments?: readonly { messageEnd: number }[];
+    answerSegments?: readonly { messageEnd: number; textEnd?: number }[];
     keptAnswer?: CompletedAssistantAnswer;
   },
   observer: ReplyDeliveryObserver | undefined,
@@ -96,7 +96,10 @@ export async function needsReplyAfterFailedModelStep(
   if (
     hasAttemptTerminalState(attempt) ||
     attempt.keptAnswer !== undefined ||
-    hasComposedVisibleAnswerAfterSettledTools(attempt)
+    hasComposedVisibleAnswerAfterSettledTools({
+      assistantTexts: attempt.assistantTexts.slice(attempt.answerSegments?.at(-1)?.textEnd ?? 0),
+      messagesSnapshot: attempt.messagesSnapshot,
+    })
   ) {
     return false;
   }
