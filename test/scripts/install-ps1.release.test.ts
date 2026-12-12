@@ -82,7 +82,11 @@ if (Object.hasOwn(outputs, command)) {
   const dist = path.join(root, "prefix", "node_modules", "openclaw", "dist");
   fs.mkdirSync(dist, { recursive: true });
   fs.writeFileSync(path.join(dist, "entry.js"), "// installed package\n");
-  if (process.env.OPENCLAW_TEST_USABLE_COMMAND !== "1") fs.unlinkSync(path.join(root, "bin", "openclaw.cmd"));
+  if (process.env.OPENCLAW_TEST_USABLE_COMMAND === "1") {
+    fs.writeFileSync(path.join(root, "prefix", "openclaw.cmd"), "@echo npm CLI warning 1>&2\r\n@exit /b 0\r\n");
+  } else {
+    fs.unlinkSync(path.join(root, "bin", "openclaw.cmd"));
+  }
 } else if (!["openclaw gateway install --force --port 19437", "openclaw gateway start", "openclaw gateway status --json", "openclaw doctor --fix --non-interactive"].includes(command)) {
   throw new Error("Unexpected fixture command: " + command);
 }
@@ -174,13 +178,11 @@ describe("install.ps1 failure handling", () => {
     }
   }
 
-  const windowsOnlyFixtures = new Set([
-    "pnpm-source-bootstrap-lifecycle",
-    "portable-node-tar-fallback",
-  ]);
+  const gitVerificationFixture = "pnpm-source-bootstrap-lifecycle";
+  const windowsOnlyFixtures = new Set([gitVerificationFixture, "portable-node-tar-fallback"]);
   const legacyFixtureNames = [
     "native-npm-stderr",
-    "pnpm-source-bootstrap-lifecycle",
+    gitVerificationFixture,
     "portable-git-layout",
     "portable-node-tar-fallback",
     "package-manager-node-command-failures",
@@ -1059,7 +1061,7 @@ foreach ($script:portableFailure in @('throw', 'unsupported')) {
       "}",
     ),
   };
-  cases["pnpm-source-bootstrap-lifecycle"] = installerFixture(
+  cases[gitVerificationFixture] = installerFixture(
     `$nodeExe = ${toPowerShellSingleQuotedLiteral(process.execPath)}`,
     String.raw`
 $root = Join-Path $script:InstallerTempDirectory ("openclaw pnpm boundary " + [guid]::NewGuid().ToString("N"))
@@ -1174,7 +1176,8 @@ if (kind === 'corepack') {
             assert.match(process.env.NODE_OPTIONS, /--max-old-space-size=8192/);
             if (spec.failure === 'build') process.exit(42);
             fs.mkdirSync(path.join(target, 'dist'), { recursive: true });
-            fs.writeFileSync(path.join(target, 'dist', 'entry.js'), 'process.exit(0);');
+            const code = spec.failure === 'verification' ? 42 : 0;
+            fs.writeFileSync(path.join(target, 'dist', 'entry.js'), 'console.error("CLI warning"); process.exitCode = ' + code);
         }
         const child = spawnSync(process.env.ComSpec, ['/d', '/s', '/c', 'pnpm ' + (args[0] === 'build' ? 'nested-build' : 'nested-ui')], { stdio: 'inherit', windowsVerbatimArguments: true });
         assert.equal(child.error, undefined);
@@ -1194,7 +1197,8 @@ $scenarios = @(
     @{ Mode = 'missing'; Failure = 'bootstrap'; Present = $true; Version = '12.0.0' },
     @{ Mode = 'missing'; Failure = 'version'; Present = $false; Version = '12.0.0' },
     @{ Mode = 'corepack'; Failure = 'install'; Present = $false; Version = '12.0.0' },
-    @{ Mode = 'missing'; Failure = 'build'; Present = $true; Version = '12.0.0' }
+    @{ Mode = 'missing'; Failure = 'build'; Present = $true; Version = '12.0.0' },
+    @{ Mode = 'corepack'; Failure = 'verification'; Present = $false; Version = '12.0.0' }
 )
 try {
     foreach ($scenario in $scenarios) {
@@ -1328,6 +1332,7 @@ try {
       "$ErrorActionPreference = 'Stop'",
       "$cases = @(",
       fixtures
+        .filter(({ name }) => name !== gitVerificationFixture)
         .map(
           (fixture) =>
             `  @{ Name = ${toPowerShellSingleQuotedLiteral(fixture.name)}; Path = ${toPowerShellSingleQuotedLiteral(fixture.scriptPath)} }`,
@@ -1356,17 +1361,20 @@ try {
     }
     // The hosted installer supports Windows PowerShell 5.1 as well as PowerShell 7.
     for (const engine of bootstrapShells) {
-      if (engine === powershell) {
-        continue;
-      }
       for (const name of legacyFixtureNames) {
+        if (engine === powershell && name !== gitVerificationFixture) {
+          continue;
+        }
         const fixture = fixtures.find((entry) => entry.name === name);
         if (!fixture) {
           throw new Error(`Missing PowerShell fixture ${name}`);
         }
         const invocation = `$ErrorActionPreference = 'Stop'; & ([scriptblock]::Create((Get-Content -LiteralPath ${toPowerShellSingleQuotedLiteral(fixture.scriptPath)} -Raw)))`;
         const engineResult = runPowerShell(["-Command", invocation], {}, engine);
-        batchedPowerShellResults.set(`${name}:${engine}`, {
+        if (name === gitVerificationFixture) {
+          expect(engineResult.stderr, engineResult.stdout).toContain("CLI warning");
+        }
+        batchedPowerShellResults.set(engine === powershell ? name : `${name}:${engine}`, {
           ok: engineResult.status === 0,
           error:
             engineResult.status === 0
@@ -1647,6 +1655,14 @@ try {
             const root = harness.createTempDir("openclaw-native-upgrade-é-");
             const scriptPath = join(root, "install.ps1");
             writeFileSync(scriptPath, source);
+            if (usableCommand && mode === "file") {
+              const gitBin = join(root, ".local", "bin");
+              mkdirSync(gitBin, { recursive: true });
+              writeFileSync(
+                join(gitBin, "openclaw.cmd"),
+                '@echo off\r\nnode "C:\\old\\dist\\entry.js" %*\r\n',
+              );
+            }
             const command = [
               "try {",
               `  & ([scriptblock]::Create([IO.File]::ReadAllText(${toPowerShellSingleQuotedLiteral(scriptPath)}))) -InstallMethod npm -NoOnboard -Tag 2026.9.19`,
@@ -1689,6 +1705,10 @@ try {
               .filter((call) => call.kind === "openclaw")
               .map((call) => call.args.join(" "));
             if (usableCommand) {
+              if (mode === "file") {
+                expect(result.stderr, label).toContain("npm CLI warning");
+                expect(output, label).toContain("Previous git wrapper retired");
+              }
               expect(output, label).toContain("Upgrade complete.");
               expect(output, label).not.toContain("CAUGHT_CANONICAL_INSTALL_FAILURE");
               expect(cliCalls, label).toEqual([

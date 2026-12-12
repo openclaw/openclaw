@@ -608,7 +608,12 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         approvalSignals: [evaluationScope.signal],
       });
       assertActive();
-      const triggerState = await observePrAutoFix(params, caller, evaluationScope, assertActive);
+      const { script, state: triggerState } = await observePrAutoFix(
+        params,
+        caller,
+        evaluationScope,
+        assertActive,
+      );
       // Reload during setup is best effort; the next invocation refreshes its cache.
       const senderBit = readScheduledScriptSenderBit(admitted);
       const toolAuthority = activation
@@ -627,7 +632,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         ),
       );
       assertActive();
-      if (cronScriptReferencesMcp(params.script)) {
+      if (cronScriptReferencesMcp(script)) {
         const reservedToolNames = tools.map((tool) => tool.name);
         mcp = await withPluginRuntimeRegistryScope(runtime.pluginRegistry, () =>
           runtime.acquireMcpTools?.(admitted, reservedToolNames, toolAuthority),
@@ -662,7 +667,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         }
         const result = await runHeadless({
           ctx,
-          code: params.script,
+          code: script,
           wallClockMs: remainingWallClockMs,
           maxToolCalls: params.maxToolCalls,
           extraNamespaces: [triggerStateNamespace(triggerState, params.streamBatch)],

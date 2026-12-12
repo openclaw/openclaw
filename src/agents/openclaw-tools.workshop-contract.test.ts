@@ -598,7 +598,7 @@ describe("Workshop through the OpenClaw tool set", () => {
         "agent:main:contract",
         decideTurnGrant(["operator.admin"]),
       );
-      expect(capability?.defaultTarget).toBe(multiple ? "personal" : "workspace");
+      expect(capability?.defaultTarget).toBe("workspace");
       const admission = prepareSystemAgentRunAdmission(
         config,
         randomUUID(),
@@ -613,7 +613,6 @@ describe("Workshop through the OpenClaw tool set", () => {
         const run = { sandboxed: false, skillLibraryAuthoring: capability };
         // Plugin tools follow core tools; provider requests sort tools by name, so only the set
         // of skill tools is model-visible behavior.
-        // A personal-default requester keeps Workshop listed and refused (see below).
         expect(skillToolNames(run).toSorted()).toEqual(["skill_library", "skill_workshop"]);
         const surface = tools(run);
         const invoke = (name: string, args: Record<string, unknown>) =>
@@ -626,20 +625,15 @@ describe("Workshop through the OpenClaw tool set", () => {
             },
             () => surface.find((tool) => tool.name === name)!.execute("personal", args),
           );
-        if (multiple) {
-          const refused = await invoke("skill_workshop", { action: "list" });
-          expect(refused.details).toMatchObject({ gated: true });
-          expect(JSON.stringify(refused.content)).toContain("Use skill_library instead.");
-        } else {
-          await invoke("skill_workshop", {
-            action: "create",
-            name: "workspace",
-            content: skill("workspace"),
-          });
-          expect(await fs.readFile(path.join(root, "workspace", "SKILL.md"), "utf8")).toBe(
-            skill("workspace"),
-          );
-        }
+        // An administrator authors the agent's shared skills however many profiles exist.
+        await invoke("skill_workshop", {
+          action: "create",
+          name: "workspace",
+          content: skill("workspace"),
+        });
+        expect(await fs.readFile(path.join(root, "workspace", "SKILL.md"), "utf8")).toBe(
+          skill("workspace"),
+        );
         const personal = multiple ? {} : { target: "personal" };
         const receipt = await invoke("skill_library", {
           ...personal,
