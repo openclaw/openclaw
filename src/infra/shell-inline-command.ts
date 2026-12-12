@@ -241,7 +241,7 @@ export function resolveInlineCommandMatch(
 ): { command: string | null; valueTokenIndex: number | null } {
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const normalizeOption = createPosixShellOptionNormalizer(argv);
-  for (let i = 1; i < argv.length;) {
+  for (let i = 1; i < argv.length; ) {
     const rawToken = options.allowCombinedC ? argv[i] : argv[i]?.trim();
     const token = rawToken && options.allowCombinedC ? normalizeOption(rawToken, i) : rawToken;
     if (
@@ -333,7 +333,7 @@ export function hasPowerShellProfileStartupBeforeInlineCommand(
   // Positional scripts and bare sessions have no reviewable inline payload;
   // never bind mutable script contents or future stdin to a command approval.
   const commandFlagIndex = valueTokenIndex === null ? argv.length : valueTokenIndex - 1;
-  for (let index = 1; index < commandFlagIndex;) {
+  for (let index = 1; index < commandFlagIndex; ) {
     const rawToken = argv[index] ?? "";
     if (rawToken === "--") {
       return true;
@@ -396,7 +396,7 @@ function hasPosixStartupModeBeforeInlineCommand(
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const normalizeOption = createPosixShellOptionNormalizer(argv);
   let sawStartupMode = false;
-  for (let i = 1; i < argv.length;) {
+  for (let i = 1; i < argv.length; ) {
     const token = normalizeOption(argv[i]?.trim() ?? "", i);
     if (!token) {
       i += 1;
@@ -419,35 +419,75 @@ function hasPosixStartupModeBeforeInlineCommand(
   return false;
 }
 
-function hasFishOption(argv: string[], matches: (token: string) => boolean): boolean {
-  for (let i = 1; i < argv.length; i += 1) {
-    const token = argv[i]?.trim();
-    if (!token) {
+const FISH_LONG_OPTIONS_WITH_SEPARATE_VALUE = new Set([
+  "--command",
+  "--init-command",
+  "--debug",
+  "--debug-output",
+  "--profile",
+  "--profile-startup",
+  "--features",
+]);
+const FISH_SHORT_VALUE_OPTIONS = new Set(["c", "C", "d", "o", "p", "f"]);
+
+function scanFishOptions(argv: readonly string[]): {
+  hasInitCommand: boolean;
+  hasAttachedCommand: boolean;
+  commandCount: number;
+} {
+  let hasInitCommand = false;
+  let hasAttachedCommand = false;
+  let commandCount = 0;
+
+  for (let i = 1; i < argv.length; ) {
+    const token = argv[i];
+    if (!token || token === "--" || !token.startsWith("-") || token === "-") {
+      break;
+    }
+    if (token.startsWith("--")) {
+      if (token === "--init-command" || token.startsWith("--init-command=")) {
+        hasInitCommand = true;
+      } else if (token === "--command" || token.startsWith("--command=")) {
+        commandCount += 1;
+      }
+      i += FISH_LONG_OPTIONS_WITH_SEPARATE_VALUE.has(token) ? 2 : 1;
       continue;
     }
-    if (token === "--") {
-      return false;
+    let consumesNext = false;
+    for (let j = 1; j < token.length; j += 1) {
+      const ch = token[j];
+      if (!ch || !FISH_SHORT_VALUE_OPTIONS.has(ch)) {
+        continue;
+      }
+      const hasAttachedValue = j < token.length - 1;
+      if (ch === "C") {
+        hasInitCommand = true;
+      } else if (ch === "c") {
+        commandCount += 1;
+        if (hasAttachedValue) {
+          hasAttachedCommand = true;
+        }
+      }
+      consumesNext = !hasAttachedValue;
+      break;
     }
-    if (matches(token)) {
-      return true;
-    }
-    if (!token.startsWith("-") && !token.startsWith("+")) {
-      return false;
-    }
+    i += consumesNext ? 2 : 1;
   }
-  return false;
+
+  return { hasInitCommand, hasAttachedCommand, commandCount };
 }
 
 /** Detect fish init-command options that run before the inline command. */
 export function hasFishInitCommandOption(argv: string[]): boolean {
-  return hasFishOption(
-    argv,
-    (token) =>
-      token.startsWith("-C") || token === "--init-command" || token.startsWith("--init-command="),
-  );
+  return scanFishOptions(argv).hasInitCommand;
 }
 
 /** Detect fish attached `-cCOMMAND` forms that should not be rebound. */
 export function hasFishAttachedCommandOption(argv: string[]): boolean {
-  return hasFishOption(argv, (token) => token.startsWith("-c") && token !== "-c");
+  return scanFishOptions(argv).hasAttachedCommand;
+}
+
+/** Detect fish invocations carrying multiple `-c`/`--command` payloads. */
+export function hasFishMultipleCommandOptions(argv: string[]): boolean {
+  return scanFishOptions(argv).commandCount > 1;
 }

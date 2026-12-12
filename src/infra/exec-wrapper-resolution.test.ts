@@ -9,6 +9,7 @@ import {
   extractEnvAssignmentKeysFromDispatchWrappers,
   extractShellWrapperCommand,
   hasEnvManipulationBeforeShellWrapper,
+  isBlockedShellWrapperCommand,
   isShellWrapperExecutable,
   isShellWrapperInvocation,
   normalizeExecutableToken,
@@ -532,4 +533,23 @@ describe("extractShellWrapperCommand", () => {
       command: "run this instead",
     });
   });
+
+  test.each([
+    [["fish", "-c ", "-C", "echo init"], true, null],
+    [["fish", "-c "], true, null],
+    [["fish", "-d ", "-C", "echo init"], true, null],
+    [["fish", "-c", "echo safe", "-C", "id"], true, null],
+    [["fish", "-NC", "id", "-c", "echo safe"], true, null],
+    [["fish", "-Ncecho safe"], true, null],
+    [["fish", "-c", "echo safe", "-c", "id"], true, null],
+    [["fish", "--command=echo safe", "--command=id"], true, null],
+    [["fish", "-c", "echo safe"], false, "echo safe"],
+    [["fish", "-N", "-c", "echo safe"], false, "echo safe"],
+  ] satisfies Array<[string[], boolean, string | null]>)(
+    "classifies fish wrapper approval boundary for %j",
+    (argv, blocked, expectedCommand) => {
+      expect(isBlockedShellWrapperCommand(argv)).toBe(blocked);
+      expect(extractShellWrapperCommand(argv).command).toBe(expectedCommand);
+    },
+  );
 });

@@ -2,6 +2,9 @@
 import { describe, expect, it } from "vitest";
 import {
   advancePosixInlineOptionScan,
+  hasFishAttachedCommandOption,
+  hasFishInitCommandOption,
+  hasFishMultipleCommandOptions,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
   resolvePowerShellInlineCommandMatch,
@@ -115,6 +118,38 @@ describe("resolvePowerShellInlineCommandMatch", () => {
     "parses %j",
     (argv, command, valueTokenIndex) => {
       expect(resolvePowerShellInlineCommandMatch(argv)).toEqual({ command, valueTokenIndex });
+    },
+  );
+});
+
+describe("fish option scanning", () => {
+  it.each([
+    [["fish", "-c", "echo safe", "-C", "id"], true, false, false],
+    [["fish", "--command", "echo safe", "--init-command", "id"], true, false, false],
+    [["fish", "--command", "echo safe", "-C", "id"], true, false, false],
+    [["fish", "-NC", "id", "-c", "echo safe"], true, false, false],
+    [["fish", "-NCid", "-c", "echo safe"], true, false, false],
+    [["fish", "-o", "/tmp/log", "-C", "id", "-c", "echo safe"], true, false, false],
+    [["fish", "-d", "", "-C", "id", "-c", "echo safe"], true, false, false],
+    [["fish", "-Ncecho safe"], false, true, false],
+    [["fish", "-o", "/tmp/log", "-cecho safe"], false, true, false],
+    [["fish", "-c", "echo safe", "-c", "id"], false, false, true],
+    [["fish", "--command=echo safe", "--command=id"], false, false, true],
+    [["fish", "-c ", "-C", "echo init"], true, true, false],
+    [["fish", "-c "], false, true, false],
+    [["fish", "-d ", "-C", "echo init"], true, false, false],
+    [["fish", "--command ", "-C", "echo init"], true, false, false],
+    [["fish", " -c", "echo safe"], false, false, false],
+    [["fish", "-N", "-c", "echo safe"], false, false, false],
+    [["fish", "-o/tmp/C", "-c", "echo safe"], false, false, false],
+    [["fish", "--", "-C", "id"], false, false, false],
+    [["fish", "script.fish", "-C", "id"], false, false, false],
+  ] satisfies Array<[string[], boolean, boolean, boolean]>)(
+    "classifies %j",
+    (argv, init, attached, multiple) => {
+      expect(hasFishInitCommandOption(argv)).toBe(init);
+      expect(hasFishAttachedCommandOption(argv)).toBe(attached);
+      expect(hasFishMultipleCommandOptions(argv)).toBe(multiple);
     },
   );
 });

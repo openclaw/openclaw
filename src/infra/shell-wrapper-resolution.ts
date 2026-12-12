@@ -8,6 +8,7 @@ import { normalizeExecutableToken } from "./exec-wrapper-tokens.js";
 import {
   hasFishAttachedCommandOption,
   hasFishInitCommandOption,
+  hasFishMultipleCommandOptions,
   hasPowerShellProfileStartupBeforeInlineCommand,
   hasPosixInteractiveStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeInlineCommand,
@@ -444,7 +445,7 @@ export function extractShellWrapperCommand(
   if (
     wrapper === "posix" &&
     baseExecutable === "fish" &&
-    hasFishAttachedCommandOption(candidate.argv)
+    (hasFishAttachedCommandOption(candidate.argv) || hasFishMultipleCommandOptions(candidate.argv))
   ) {
     return { isWrapper: true, command: null };
   }
@@ -523,7 +524,10 @@ export function isBlockedShellWrapperCommand(argv: string[], rawCommand?: string
     // Classify them first so profile/init execution never disappears as an
     // unrecognized shell invocation.
     if (
-      (baseExecutable === "fish" && hasFishInitCommandOption(candidate.argv)) ||
+      (baseExecutable === "fish" &&
+        (hasFishInitCommandOption(candidate.argv) ||
+          hasFishAttachedCommandOption(candidate.argv) ||
+          hasFishMultipleCommandOptions(candidate.argv))) ||
       (baseExecutable === "nu" && hasNushellStartupOptionBeforeInlineCommand(candidate.argv))
     ) {
       return true;
