@@ -582,6 +582,42 @@ describe("cron trigger evaluation", () => {
     expect(job?.state.nextRunAtMs).toBeUndefined();
   });
 
+  it("disarms after a cron expression edit during the run", async () => {
+    const pending = await pendingWatcher({});
+    const schedule = { kind: "cron", expr: "*/2 * * * * *", staggerMs: 0 } as const;
+    await pending.h.cron.update(pending.jobId, { schedule });
+    await finishWatcherRun({ ...pending, recover: false });
+    const job = pending.h.cron.getJob(pending.jobId);
+    expect(job).toMatchObject({ schedule, enabled: false });
+    expect(job?.state.nextRunAtMs).toBeUndefined();
+  });
+
+  it.each(["timezone", "stagger", "second edit"])(
+    "preserves a replacement cron schedule after %s changes",
+    async (field) => {
+      const original = { kind: "cron", expr: "* * * * * *", tz: "UTC", staggerMs: 0 } as const;
+      const pending = await pendingWatcher({ schedule: original });
+      const schedule = {
+        ...original,
+        expr: "*/2 * * * * *",
+        tz: field === "timezone" ? "Europe/Paris" : original.tz,
+        staggerMs: field === "stagger" ? 1_000 : original.staggerMs,
+      };
+      if (field === "second edit") {
+        await pending.h.cron.update(pending.jobId, {
+          schedule: { ...original, expr: "*/3 * * * * *" },
+        });
+      }
+      await pending.h.cron.update(pending.jobId, { schedule });
+      await finishWatcherRun({ ...pending, recover: false });
+      expect(pending.h.cron.getJob(pending.jobId)).toMatchObject({
+        schedule,
+        enabled: true,
+        state: { nextRunAtMs: expect.any(Number) },
+      });
+    },
+  );
+
   it.each([
     { once: false, recover: false },
     { once: true, recover: false },
