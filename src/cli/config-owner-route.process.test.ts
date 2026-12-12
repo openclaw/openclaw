@@ -399,6 +399,27 @@ describe("config mutations against a running Gateway", () => {
     expect((await gatewayConfig()).tools.toolSearch).toBe(false);
   });
 
+  it("replaces an array with an object through an explicit replace path", async () => {
+    const list = await run(env, [
+      "config",
+      "set",
+      "broadcast",
+      JSON.stringify({ "slack:C0123": ["main"] }),
+      "--strict-json",
+    ]);
+    expect(list.code, list.stderr).toBe(0);
+    const group = { agents: ["main"], maxRounds: 2, maxTurns: 4 };
+    const patch = await run(
+      env,
+      ["config", "patch", "--stdin", "--replace-path", "broadcast.slack:C0123"],
+      JSON.stringify({ broadcast: { "slack:C0123": group } }),
+    );
+    expect(patch.code, patch.stderr).toBe(0);
+    expect((await readConfig()).broadcast["slack:C0123"]).toEqual(group);
+    expect((await gatewayConfig()).broadcast["slack:C0123"]).toEqual(group);
+    expectGatewayKeptRunning();
+  });
+
   it("previews then applies a batch file, and unsets the written paths", async () => {
     const batchFile = path.join(env.HOME!, "local-ai.batch.json");
     // Without a models list, the Gateway's runtime view of ollama holds a default `models: []`.
