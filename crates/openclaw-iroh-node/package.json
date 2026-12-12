@@ -1,11 +1,19 @@
 {
   "name": "@openclaw/iroh-node",
   "version": "0.1.0",
-  "private": true,
   "description": "Node.js binding for iroh endpoints and streams with Buffer-based I/O",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/openclaw/openclaw.git",
+    "directory": "crates/openclaw-iroh-node"
+  },
   "main": "index.js",
   "types": "index.d.ts",
+  "files": [
+    "index.js",
+    "index.d.ts"
+  ],
   "scripts": {
     "build": "npx --yes --package=@napi-rs/cli@3.10.9 -- napi build --platform --release --strip",
     "test": "node --test test/*.test.cjs"
@@ -24,5 +32,14 @@
       "x86_64-apple-darwin",
       "x86_64-pc-windows-msvc"
     ]
+  },
+  "optionalDependencies": {
+    "@openclaw/iroh-node-linux-x64-gnu": "0.1.0",
+    "@openclaw/iroh-node-linux-arm64-gnu": "0.1.0",
+    "@openclaw/iroh-node-linux-x64-musl": "0.1.0",
+    "@openclaw/iroh-node-linux-arm64-musl": "0.1.0",
+    "@openclaw/iroh-node-darwin-arm64": "0.1.0",
+    "@openclaw/iroh-node-darwin-x64": "0.1.0",
+    "@openclaw/iroh-node-win32-x64-msvc": "0.1.0"
   }
 }
