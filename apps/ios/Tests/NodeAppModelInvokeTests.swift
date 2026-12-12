@@ -8264,9 +8264,11 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                     let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
                     let method = try #require(frame["method"] as? String)
                     if method == "connect" { return }
-                    _ = await requests.holdFirstSend(commandID: method)
+                    let attempt = await requests.holdFirstSend(commandID: method)
                     let payload: [String: Any]
                     switch method {
+                    case "agent.wait" where scenario == "side" && attempt == 2:
+                        payload = ["status": "timeout", "runId": command.commandId]
                     case "agent.wait":
                         var reply: [String: Any] = ["text": "Ordinary output"]
                         if side {

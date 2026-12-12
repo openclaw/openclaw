@@ -305,27 +305,39 @@ final class WatchReplyCoordinator {
             return
         }
         guard let route = await self.gateway.currentRoute(ifGatewayID: command.context.gatewayStableID) else { return }
-        let deadline = Date().addingTimeInterval(75)
-        let result = await transport.waitForRunResult(runId: runID, timeoutMs: 60000, ifCurrentRoute: route)
-        guard !self.stopped, !Task.isCancelled, await self.gateway.currentRoute() == route else { return }
-        if let side = result?.sideReply(for: runID) {
-            let text = OpenClawWatchChatDeliveryCodec.boundedReplyText(side.text)
-            await self.finish(
-                entry,
-                outcome: side.isError
-                    ? .failed(code: "gateway_run_failed", message: text)
-                    : .reply(text: text))
-            return
-        }
-        if case let .terminal(.failed(message)) = result?.observation {
-            await self.finish(entry, outcome: .failed(
-                code: "gateway_run_failed",
-                message: OpenClawWatchChatDeliveryCodec.boundedReplyText(message)))
-            return
-        }
+        var historyDeadline: Date?
         var inputRunIDs: [String]? = [runID]
-        repeat {
-            guard !self.stopped, !Task.isCancelled, await self.gateway.currentRoute() == route else { return }
+        while !self.stopped, !Task.isCancelled, command.expiresAtMs > WatchMessagingPayloadCodec.nowMs(),
+              await self.gateway.currentRoute() == route
+        {
+            if historyDeadline == nil {
+                let started = Date()
+                let result = await transport.waitForRunResult(
+                    runId: runID,
+                    timeoutMs: 60000,
+                    ifCurrentRoute: route)
+                guard !self.stopped, !Task.isCancelled, await self.gateway.currentRoute() == route else { return }
+                if let side = result?.sideReply(for: runID) {
+                    let text = OpenClawWatchChatDeliveryCodec.boundedReplyText(side.text)
+                    await self.finish(
+                        entry,
+                        outcome: side.isError
+                            ? .failed(code: "gateway_run_failed", message: text)
+                            : .reply(text: text))
+                    return
+                }
+                switch result?.observation {
+                case .checkAgain:
+                    break
+                case let .terminal(.failed(message)):
+                    await self.finish(entry, outcome: .failed(
+                        code: "gateway_run_failed",
+                        message: OpenClawWatchChatDeliveryCodec.boundedReplyText(message)))
+                    return
+                default:
+                    historyDeadline = started.addingTimeInterval(75)
+                }
+            }
             do {
                 let history = try await transport.requestHistory(
                     sessionKey: command.context.deliverySessionKey,
@@ -351,10 +363,9 @@ final class WatchReplyCoordinator {
                     continue
                 }
             }
-            guard Date() < deadline else { return }
+            if let historyDeadline, Date() >= historyDeadline { return }
             try? await Task.sleep(for: .seconds(1))
-        } while !Task.isCancelled
-        // No observed reply is not failure or permission to execute the accepted command again.
+        }
     }
 
     private func finish(_ entry: OpenClawWatchMessageEntry, outcome: OpenClawWatchChatDeliveryOutcome) async {
