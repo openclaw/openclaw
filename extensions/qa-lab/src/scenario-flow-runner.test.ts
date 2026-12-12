@@ -252,6 +252,7 @@ type GoalFlowOrder = {
   goalStatus?: "active" | "complete";
   sessionCompletedAt?: number;
   approvalAt?: number;
+  nativeApproval?: "pending" | "denied" | "unrelated";
   artifactBeforeContinue?: boolean;
   artifactAt?: number;
   artifactChangedAt?: number;
@@ -297,12 +298,33 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
         gateway: {
           workspaceDir: "/qa-goal",
           call: async (method: string) => {
+            const sessionKey = "agent:qa:main";
+            if (method === "exec.approval.list") {
+              return [];
+            }
+            if (method === "plugin.approval.list") {
+              const request = { sessionKey, pluginId: "codex", toolName: "codex_command_approval" };
+              return order.nativeApproval === "pending" ? [{ request, createdAtMs: 1005 }] : [];
+            }
+            if (method === "approval.history") {
+              const denied = {
+                source: { sessionKey },
+                presentation: { kind: "plugin", pluginId: "codex" },
+                createdAtMs: 1005,
+                status: "denied",
+              };
+              if (order.nativeApproval === "unrelated") {
+                const foreign = { ...denied, source: { sessionKey: "agent:qa:other" } };
+                return { items: [foreign, { ...denied, createdAtMs: 990 }] };
+              }
+              return { items: order.nativeApproval === "denied" ? [denied] : [] };
+            }
             sessionListCalls.push(method);
             const completedAt = hasContinued() ? order.sessionCompletedAt : undefined;
             return {
               sessions: [
                 {
-                  key: "agent:qa:main",
+                  key: sessionKey,
                   hasActiveRun: order.goalStatus !== "complete" && sessionListCalls.length === 1,
                   goal: {
                     id: "goal-1",
@@ -520,6 +542,14 @@ describe("scenario-flow-runner", () => {
     await expect(result).rejects.toThrow("goal requested tool approval");
   });
 
+  it.each(["pending", "denied"] as const)(
+    "rejects a %s native Codex approval before a successful write",
+    async (nativeApproval) => {
+      const { result } = runGoalFlow({ ...automaticGoalOrder, nativeApproval });
+      await expect(result).rejects.toThrow("goal requested tool approval");
+    },
+  );
+
   it("rejects an artifact written after the ready preview but before the first goal turn settles", async () => {
     const { result, sessionListCalls, hasContinued } = runGoalFlow({
       artifactBeforeContinue: true,
@@ -530,7 +560,11 @@ describe("scenario-flow-runner", () => {
   });
 
   it.each([
-    { name: "automatic with a direct receipt", ...automaticGoalOrder },
+    {
+      name: "automatic with a direct receipt despite earlier and foreign approvals",
+      ...automaticGoalOrder,
+      nativeApproval: "unrelated",
+    },
     {
       name: "recorded completion and a separate acknowledgment without a receipt",
       sessionCompletedAt: 1020,
