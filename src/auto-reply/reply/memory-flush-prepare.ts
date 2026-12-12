@@ -42,6 +42,7 @@ export async function prepareMemoryFlushAttempt(params: {
   storePath?: string;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   recoveryContextTokenBudget?: number;
+  sourceRunId?: string;
   sandboxToolPolicy?: SandboxToolPolicy;
   flushRunId: string;
   resolution: MemoryFlushPlanForRunResolution;
@@ -196,6 +197,9 @@ export async function prepareMemoryFlushAttempt(params: {
             sourceSessionId: sessionEntry.sessionId,
             sourceLifecycleRevision: sessionEntry.lifecycleRevision,
             compactionCount: sessionEntry.compactionCount ?? 0,
+            ...(params.recoveryContextTokenBudget !== undefined
+              ? { checkpointRunId: params.sourceRunId ?? "" }
+              : {}),
           }),
           resolveUserMessageExcerpt: captureUserMessageExcerptResolver(
             memorySession.sessionManager.buildSessionContext().messages,
