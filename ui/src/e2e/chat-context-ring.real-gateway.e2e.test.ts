@@ -6,6 +6,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page, WebSocketRoute } from "playwright";
 import { expect, it } from "vitest";
 import { appendTranscriptMessages } from "../../../src/config/sessions/session-accessor.ts";
+import { promptCacheHitRate } from "../../../src/shared/prompt-cache-hit-rate.js";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
 import {
   writeOpenAiResponsesSse,
@@ -41,6 +42,8 @@ type Step =
 /** Each model request takes the next scripted step; an empty script answers briefly. */
 async function startScriptedProvider() {
   const script: Step[] = [];
+  // When each model response finished; the Gateway cannot know a token count before then.
+  const servedAt: number[] = [];
   let requests = 0;
   const write = async (response: import("node:http").ServerResponse, step: Step) => {
     const n = requests;
@@ -95,12 +98,14 @@ async function startScriptedProvider() {
           await once(request, "end");
           requests += 1;
           await write(response, script.shift() ?? { kind: "text", text: "Done.", input: 30_000 });
+          servedAt.push(Date.now());
         })().catch(() => response.destroy());
       }),
   });
   return {
     port: reserved.claim.port as number,
     script,
+    servedAt,
     async stop() {
       await runQaGatewayFixture(
         async () => {
@@ -129,6 +134,7 @@ async function controlUsage(page: Page) {
         contextWeight?: string;
         computing?: boolean;
         totalCost: number | null;
+        cacheHitRate: number | null;
         partial: boolean;
       }
     >,
@@ -158,7 +164,14 @@ async function controlUsage(page: Page) {
               error: { code: "UNAVAILABLE", message: "Usage is busy", retryable: true },
             }),
           );
-          state.responses.push({ ...request, ok: false, ms: 0, totalCost: null, partial: false });
+          state.responses.push({
+            ...request,
+            ok: false,
+            ms: 0,
+            totalCost: null,
+            cacheHitRate: null,
+            partial: false,
+          });
           return;
         }
       }
@@ -203,6 +216,24 @@ async function controlUsage(page: Page) {
             totalCost: (() => {
               const cost = asOptionalRecord(row?.usage)?.totalCost;
               return typeof cost === "number" ? cost : null;
+            })(),
+            cacheHitRate: (() => {
+              const counts = asOptionalRecord(row?.usage);
+              const read = (name: string) => {
+                const value = counts?.[name];
+                return typeof value === "number" ? value : undefined;
+              };
+              const input = read("input");
+              const cacheRead = read("cacheRead");
+              const cacheWrite = read("cacheWrite");
+              return input === undefined || cacheRead === undefined || cacheWrite === undefined
+                ? null
+                : promptCacheHitRate({
+                    input,
+                    cacheRead,
+                    cacheWrite,
+                    cacheUnmeasuredInput: read("cacheUnmeasuredInput"),
+                  });
             })(),
           });
         };
@@ -765,25 +796,35 @@ suite.define(() => {
           await chatControls(page).stop.waitFor({ state: "hidden", timeout: 60_000 });
           usage.release();
           await settle(page);
-          const settled = () =>
-            usage.state.responses.findLast(
-              (response) =>
-                response.key === alpha.key &&
-                response.totalCost !== null &&
-                !response.computing &&
-                !response.partial,
-            )?.totalCost;
-          // The settled cost is exactly the newest complete reply's total, with no lower bound.
+          // The final token count exists only once the provider served the last step, so the
+          // settled figures must come from a complete reply to the newest read requested after it.
+          const finalServedAt = provider.servedAt.at(-1) ?? Infinity;
+          const settled = () => {
+            const last = usage.state.requests.findLast((request) => request.key === alpha.key);
+            const reply =
+              last && last.at > finalServedAt
+                ? usage.state.responses.find((response) => response.id === last.id)
+                : undefined;
+            return reply?.ok && !reply.computing && !reply.partial && reply.totalCost !== null
+              ? reply
+              : undefined;
+          };
+          const shownRate = (cell: string) =>
+            settledRate.test(cell) ? Number(cell.slice(0, -1)) / 100 : null;
           await expect
             .poll(
               async () => {
                 const expected = settled();
                 const shown = displayedUsd(await sessionCell(page, "Cost"));
+                const rate = shownRate(await sessionCell(page, "Cache"));
                 return (
-                  expected != null &&
+                  expected !== undefined &&
+                  expected.totalCost !== null &&
+                  expected.cacheHitRate !== null &&
                   shown !== null &&
-                  Math.abs(shown - expected) < 0.01 &&
-                  settledRate.test(await sessionCell(page, "Cache"))
+                  rate !== null &&
+                  Math.abs(shown - expected.totalCost) < 0.01 &&
+                  Math.abs(rate - expected.cacheHitRate) < 0.0001
                 );
               },
               { timeout: 90_000 },
@@ -797,7 +838,8 @@ suite.define(() => {
               cache: await sessionCell(page, "Cache"),
               cost: await sessionCell(page, "Cost"),
             },
-            settledTotalCost: settled(),
+            finalServedAt,
+            settledReply: settled(),
             usageRequests: usage.state.requests.length - before,
             header: await header(),
           });
