@@ -3655,8 +3655,6 @@
 ["src/commands/status.scan.test-helpers.ts","./status.update.js","ebd868e8504f0405fee4525ef5036e5388088c9e459983dd38beffacdc1066de",1]
 ["src/commands/status.summary.runtime.normalization.test.ts","../agents/provider-model-normalization.runtime.js","f9f57350d85085244c75b543879ec9587b2761199ab23ba09b9b4e55b069bf9a",1]
 ["src/commands/status.summary.runtime.normalization.test.ts","../plugins/manifest-model-id-normalization.js","6eb3f98a34dbdefbeeb2565d772f85bdc111ab1c7189eb7debae36ffba9dbc26",1]
-["src/commands/status.summary.test.ts","../agents/defaults.js","4095dbc69564f32c21e0616789da4f84a64b9e27309d967ff5ef0109fef6b790",1]
-["src/commands/status.summary.test.ts","../agents/embedded-agent-runner/model.static-catalog.js","676d330d575d1ccd4924138cbb4f6b6e52695d3edf80746c369020d8c951592b",1]
 ["src/commands/status.summary.test.ts","../config/sessions/paths.js","73830922fcfc21b76486262f64bd96f06e0ac73517c256a2f2d7ece09602cbd0",1]
 ["src/commands/status.summary.test.ts","../gateway/agent-list.js","8869ba82d73c8327a1cc82a21f191ef5ade11abbf66cca6488d461f6fec1978a",1]
 ["src/commands/status.summary.test.ts","../infra/channel-summary.js","8dc8621439469247e4d4ac3488bf6c5fca98b562881daaa10f347c88024786e1",1]
