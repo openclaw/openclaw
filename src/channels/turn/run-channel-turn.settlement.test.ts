@@ -126,7 +126,7 @@ it("starts the next turn without a stored delivery notice from an older version"
       createdAt: entry.pendingFinalDelivery.createdAt,
       context,
       intentId: completion.intentId,
-      state: "owed",
+      state: "owed" as const,
     },
   };
   await replaceSessionEntry({ sessionKey, storePath }, olderVersionRow);
