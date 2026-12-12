@@ -332,6 +332,7 @@ vi.mock("../daemon/inspect.js", () => ({
   renderGatewayServiceCleanupHints,
 }));
 
+// mock-isolation: The service audit reads host unit files; only its pure report decision stays real.
 vi.mock("../daemon/service-audit.js", async (importOriginal) => ({
   reportableDefinitionError: (await importOriginal<typeof import("../daemon/service-audit.js")>())
     .reportableDefinitionError,

@@ -67,6 +67,7 @@ vi.mock("../../gateway/call.js", async (importOriginal) => ({
 vi.mock("../../daemon/service.js", () => ({
   resolveGatewayService: () => ({ readCommand: service.readCommand }),
 }));
+// mock-isolation: The service audit reads host unit files; only its pure report decision stays real.
 vi.mock("../../daemon/service-audit.js", async (importOriginal) => ({
   reportableDefinitionError: (
     await importOriginal<typeof import("../../daemon/service-audit.js")>()

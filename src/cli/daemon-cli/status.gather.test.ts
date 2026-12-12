@@ -288,6 +288,7 @@ vi.mock("../../daemon/restart-storm.js", () => ({
   readGatewayForcedRestartSummary: () => ({ count: 3, windowMs: 600_000 }),
 }));
 
+// mock-isolation: The service audit reads host unit files; only its pure report decision stays real.
 vi.mock("../../daemon/service-audit.js", async (importOriginal) => ({
   reportableDefinitionError: (
     await importOriginal<typeof import("../../daemon/service-audit.js")>()
