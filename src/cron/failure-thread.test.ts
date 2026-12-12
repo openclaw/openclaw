@@ -7,7 +7,13 @@ import { resolveFailureDestination } from "./delivery-plan.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
 import { normalizeCronJobPatch } from "./normalize.js";
 import { toPublicCronJob } from "./public-job.js";
-import { createNoopLogger } from "./service.test-harness.js";
+import { cronTestDeps } from "./service.fixture-builders.test-support.js";
+import { CronService } from "./service.js";
+import {
+  createCronStoreHarness,
+  createNoopLogger,
+  writeCronStoreSnapshot,
+} from "./service.test-harness.js";
 import { mergeCronDelivery, mergeCronFailureAlert } from "./service/delivery-merge.js";
 import { finalizeCronFailureNotifications, resolveFailureAlert } from "./service/failure-alerts.js";
 import { applyJobPatch } from "./service/jobs.js";
@@ -29,6 +35,37 @@ const alert = (
   );
 
 describe("failure destination threads", () => {
+  const { makeStorePath } = createCronStoreHarness();
+
+  it.each([
+    [target.to, 41],
+    ["-1002222222222", 77],
+  ] as const)(
+    "routes failures when making a remembered Telegram recipient explicit: %s",
+    async (chat, threadId) => {
+      const { storePath } = await makeStorePath();
+      const sessionKey = `agent:main:telegram:group:${target.to}`;
+      const job = makeCronJob({
+        sessionKey,
+        delivery: { mode: "announce", channel: "telegram" },
+        failureAlert: { threadId: 41 },
+      });
+      await writeCronStoreSnapshot({ storePath, jobs: [job] });
+      const cron = new CronService(
+        cronTestDeps({
+          storePath,
+          cronEnabled: false,
+          defaultAgentId: "main",
+          resolveOriginDeliveryContext: ({ sessionKey: key }) =>
+            key === sessionKey ? target : undefined,
+        }),
+      );
+      const to = `telegram:${chat}`;
+      const updated = await cron.update(job.id, { delivery: { to, threadId: 77 } });
+      expect(alert({}, updated)).toMatchObject({ to, threadId });
+    },
+  );
+
   it.each([
     ["global", { failureAlert: route }, {}],
     [

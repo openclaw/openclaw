@@ -1,3 +1,4 @@
+import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { CronRuntimeAuthority } from "../runtime-authority.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import type { CronAddOptions } from "../service/job-options.types.js";
@@ -25,6 +26,7 @@ type CronJobMutationOptions = Pick<
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
 > & {
+  rememberedDelivery?: DeliveryContext;
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
   watchedCommandExited?: true;

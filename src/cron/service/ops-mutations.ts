@@ -17,6 +17,7 @@ import {
 import { resolveCronDeliveryAccountRoute } from "../delivery-plan.js";
 import { normalizeCronRunJobId } from "../run-history.js";
 import { removeCronJobBaseSession } from "../session-reaper.js";
+import { resolveCronDeliverySessionKey } from "../session-target.js";
 import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
@@ -34,6 +35,7 @@ import {
   cronPatchTouchesDeliveryResolution,
   resolveConfiguredChannelsForValidation,
 } from "./jobs-validation.js";
+import { hasStoredFailureThread } from "./jobs.js";
 import {
   getPendingCronSessionCleanup,
   locked,
@@ -291,11 +293,25 @@ async function updateLoadedJob(params: {
     : undefined;
   await precondition?.(structuredClone(job), now);
   source.assertCurrent();
+  const sessionKey =
+    patch.delivery?.to && !job.delivery?.to && hasStoredFailureThread(job)
+      ? resolveCronDeliverySessionKey({
+          sessionKey: job.sessionKey,
+          sessionTarget: job.sessionTarget,
+        })
+      : undefined;
+  const rememberedDelivery = sessionKey
+    ? await state.deps.resolveOriginDeliveryContext?.({
+        agentId: resolveCronJobEffectiveAgentId(job, resolveCurrentDefaultAgentId(state)),
+        sessionKey,
+      })
+    : undefined;
   const mutation: CronJobMutation = {
     kind: "update",
     id,
     patch,
     options: {
+      rememberedDelivery,
       streamSandbox: opts?.streamSandbox,
       streamOperatorSource: opts?.streamOperatorSource,
       operatorSource: opts?.operatorSource,

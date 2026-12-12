@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
+import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { resolveScheduledPrincipal } from "../execution-context.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
@@ -328,11 +329,18 @@ export function createJob(
   return job;
 }
 
+export function hasStoredFailureThread(job: CronStoredJob) {
+  return (
+    Boolean(job.failureAlert && job.failureAlert.threadId != null) ||
+    job.delivery?.failureDestination?.threadId != null
+  );
+}
+
 function retargetFailureThreads(
   previous: CronStoredJob,
   job: CronStoredJob,
   patch: CronJobPatch,
-  deps: { cronConfig?: CronConfig; defaultAgentId?: string },
+  deps: { cronConfig?: CronConfig; defaultAgentId?: string; rememberedDelivery?: DeliveryContext },
 ) {
   const route = (source: CronStoredJob, nested: boolean) =>
     resolveFailureAlert(
@@ -349,14 +357,15 @@ function retargetFailureThreads(
   const moved = (nested: boolean) => {
     const before = route(previous, nested);
     const after = route(job, nested);
+    if (before?.mode !== "announce" || after?.mode !== "announce" || !after.to) {
+      return false;
+    }
+    const remembered = before.to ? undefined : deps.rememberedDelivery;
+    const channel = before.channel === "last" ? (remembered?.channel ?? "last") : before.channel;
+    const to = before.to ?? (channel === remembered?.channel ? remembered?.to : undefined);
+    const nextChannel = after.channel === "last" ? (remembered?.channel ?? "last") : after.channel;
     return (
-      before?.mode === "announce" &&
-      after?.mode === "announce" &&
-      after.to &&
-      (before.channel !== after.channel ||
-        !before.to ||
-        (before.to !== after.to &&
-          !canKeepRecipientThread(before.to, after.to, after.channel, "failure")))
+      channel !== nextChannel || !to || !canKeepRecipientThread(to, after.to, channel, "failure")
     );
   };
   const alert = job.failureAlert;
@@ -402,6 +411,7 @@ export function applyJobPatch(
     defaultAgentId?: string;
     scheduleValidationNowMs?: number;
     cronConfig?: CronConfig;
+    rememberedDelivery?: DeliveryContext;
     scheduledToolPolicy?: CronScheduledToolPolicy | null;
     toolsAllowProvenance?: CronToolsAllowProvenance;
     toolsAllowExecTarget?: CronToolsAllowExecTarget;
@@ -414,9 +424,7 @@ export function applyJobPatch(
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
   const previousRoute =
-    ((job.failureAlert && job.failureAlert.threadId != null) ||
-      job.delivery?.failureDestination?.threadId != null) &&
-    (patch.delivery || "agentId" in patch || "sessionKey" in patch)
+    hasStoredFailureThread(job) && (patch.delivery || "agentId" in patch || "sessionKey" in patch)
       ? { ...job }
       : undefined;
   if (patch.ownerProfileId !== undefined) {
