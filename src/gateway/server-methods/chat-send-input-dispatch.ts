@@ -55,7 +55,10 @@ import {
 } from "./chat-send-message-injection.js";
 import type { ChatSendInternalOptions } from "./chat-send-options.js";
 import { isChatSendTextCommand } from "./chat-send-request.js";
-import { readChatSendRetryComparison } from "./chat-send-retry-comparison.js";
+import {
+  readChatSendRetryComparison,
+  respondRecordedChatSend,
+} from "./chat-send-retry-comparison.js";
 import { createChatSendSessionInitialization } from "./chat-send-session-binding.js";
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
 import { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
@@ -201,7 +204,7 @@ export async function handleChatSendWithStorage(
   const { commitInitialInput } = admission;
   let commitFreshInput = admission.localInputAdmission || commitInitialInput;
   let inputAdmissionAttempted = false;
-  let committedInput: { sessionId: string; lifecycleRevision?: string } | undefined;
+  let committedInput: Parameters<typeof handleChatSendSetupError>[0]["committedInput"];
   let releaseBeforeDispatch: void | (() => void) = undefined;
   let dashboardAuthority: Awaited<ReturnType<typeof createChatSendDashboardAuthority>> | undefined;
   let setupFailure: unknown;
@@ -269,6 +272,7 @@ export async function handleChatSendWithStorage(
     const withUserTurnInputPublication = <T>(run: () => Promise<T>) =>
       admission.withInputCommitPublication(run, (source, committedEntry) => {
         committedInput = {
+          recorder: userTurnRecorder,
           sessionId: committedEntry.sessionId,
           lifecycleRevision: committedEntry.lifecycleRevision,
         };
@@ -420,16 +424,7 @@ export async function handleChatSendWithStorage(
         assertInputAdmissionCurrent();
         admission.cleanupAdmittedRun();
         clearAgentRunContext(clientRunId, lifecycleGeneration);
-        respond(
-          true,
-          {
-            runId: clientRunId,
-            status: "ok",
-            ...(comparison?.messageSeq !== undefined ? { messageSeq: comparison.messageSeq } : {}),
-          },
-          undefined,
-          { cached: true, runId: clientRunId },
-        );
+        respondRecordedChatSend(respond, clientRunId, comparison);
         return;
       }
       if (!staged) {
