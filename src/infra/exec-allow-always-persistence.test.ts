@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { applyAllowAlwaysDecision } from "./exec-approvals-allow-always.js";
 import { resolveCommandResolutionFromArgv } from "./exec-approvals-analysis.js";
+import { serializeExecApprovals, snapshotFromExecApprovalsRow } from "./exec-approvals-sqlite.js";
 import {
   makeExecutable,
   makePathEnv,
   makeExecApprovalsTempDir,
 } from "./exec-approvals-test-helpers.js";
 import {
+  evaluateShellAllowlistWithAuthorization,
   resolveAllowAlwaysPersistenceDecision,
   resolveExecApprovalAllowedDecisions,
+  resolveExecApprovalsFromFile,
 } from "./exec-approvals.js";
 import { planShellAuthorization } from "./exec-authorization-plan.js";
 
@@ -52,6 +56,88 @@ function createPersistenceFixture(binaries: string[]) {
 }
 
 describe("resolveAllowAlwaysPersistenceDecision", () => {
+  it.runIf(process.platform !== "win32")(
+    "loads v2026.12.9 approval records and persists package-manager reapproval without losing grants",
+    async () => {
+      const dir = makeExecApprovalsTempDir();
+      const tsx = makeExecutable(dir, "tsx");
+      const npx = makeExecutable(dir, "npx");
+      const yarn = makeExecutable(dir, "yarn");
+      const context = { cwd: "/workspace", env: makePathEnv(dir), platform: "linux" };
+      const saved = {
+        version: 1,
+        defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
+        agents: {
+          main: {
+            allowlist: [
+              {
+                id: "shipped-tsx-grant",
+                pattern: tsx,
+                source: "allow-always",
+                argPattern:
+                  "sha256:cwd-argv:v1:ac709db19f9a89bf41d848dacdac9ee008cd88af07b9ad5919ba8c679328f242",
+                lastUsedAt: 1797033600000,
+                lastUsedCommand: "npx tsx ./run.ts",
+                lastResolvedPath: tsx,
+              },
+              { id: "manual-yarn-grant", pattern: yarn },
+            ],
+          },
+        },
+      };
+      const read = (raw: string) =>
+        snapshotFromExecApprovalsRow({ path: dir, row: { raw_json: raw } }).file;
+      const file = read(JSON.stringify(saved));
+      expect(file).toEqual(saved);
+      const evaluate = (command: string, current = file, cwd = context.cwd) =>
+        evaluateShellAllowlistWithAuthorization({
+          ...context,
+          cwd,
+          command,
+          allowlist: resolveExecApprovalsFromFile({ file: current, agentId: "main" }).allowlist,
+          safeBins: new Set(),
+        });
+      expect((await evaluate("tsx ./run.ts")).allowlistSatisfied).toBe(true);
+      expect((await evaluate("yarn exec -- tsx ./run.ts")).allowlistSatisfied).toBe(true);
+      expect((await evaluate("npx tsx ./run.ts")).allowlistSatisfied).toBe(false);
+
+      const analysis = await evaluate("npx tsx ./run.ts");
+      const decision = await resolveAllowAlwaysPersistenceDecision({
+        ...context,
+        segments: analysis.segments,
+        authorizationPlan: analysis.authorizationPlan,
+      });
+      expect(decision.kind).toBe("patterns");
+      if (decision.kind === "one-shot") {
+        throw new Error("Expected a reusable package-manager approval");
+      }
+      const updated = applyAllowAlwaysDecision({ file, agentId: "main", decision });
+      expect(updated).not.toBeNull();
+      if (!updated) {
+        throw new Error("Expected package-manager reapproval to update the policy");
+      }
+      const reloaded = read(serializeExecApprovals(updated));
+      expect(reloaded.agents?.main?.allowlist).toEqual([
+        ...saved.agents.main.allowlist,
+        expect.objectContaining({
+          pattern: npx,
+          source: "allow-always",
+          argPattern:
+            "sha256:cwd-argv:v1:3f9cf475e55b2115411e9372153485066163dc67e973aa30dfefe24df7c0142c",
+        }),
+      ]);
+      expect((await evaluate("tsx ./run.ts", reloaded)).allowlistSatisfied).toBe(true);
+      expect(
+        (await evaluate("yarn dlx tsx ./other.ts", reloaded, "/elsewhere")).allowlistSatisfied,
+      ).toBe(true);
+      expect((await evaluate("npx tsx ./run.ts", reloaded)).allowlistSatisfied).toBe(true);
+      expect((await evaluate("npx tsx ./other.ts", reloaded)).allowlistSatisfied).toBe(false);
+      expect((await evaluate("npx tsx ./run.ts", reloaded, "/elsewhere")).allowlistSatisfied).toBe(
+        false,
+      );
+    },
+  );
+
   it.each([
     [["pnpm", "tsx"], "pnpm -C ./package exec -- tsx ./run.ts"],
     [["pnpm", "tsx"], "pnpm dlx --allow-build=tsx tsx ./run.ts"],
@@ -67,8 +153,8 @@ describe("resolveAllowAlwaysPersistenceDecision", () => {
 
   it.each([
     { binaries: [], executable: "git", command: "git status" },
-    { binaries: ["pnpm", "npm"], executable: "tsx", command: "pnpm exec -- npm x -- tsx ./run.ts" },
-    { binaries: ["yarn"], executable: "tsx", command: "yarn dlx tsx ./run.ts" },
+    { binaries: ["npm", "tsx"], executable: "pnpm", command: "pnpm exec -- npm x -- tsx ./run.ts" },
+    { binaries: ["tsx"], executable: "yarn", command: "yarn dlx tsx ./run.ts" },
   ])("persists $command against $executable", async ({ binaries, executable, command }) => {
     const { dir, decide } = createPersistenceFixture(binaries);
     const executablePath = makeExecutable(dir, executable);

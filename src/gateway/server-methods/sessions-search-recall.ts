@@ -281,10 +281,11 @@ export async function searchRecallSessionTranscripts(params: {
       recall.visibility === "channel" && attempt > 0
         ? projection.disclosureRevision
         : prepared.revision;
-    const filter = (target: SessionStoreTarget, keys: string[]) =>
-      withReadySessionRows(
+    const filter = (target: SessionStoreTarget, keys: string[]) => {
+      const uniqueKeys = Array.from(new Set(keys));
+      return withReadySessionRows(
         projection,
-        () => keys.map((key) => ({ ...target, key })),
+        () => uniqueKeys.map((key) => ({ ...target, key })),
         (read) => {
           if (recall.visibility === "channel" && attempt > 0) {
             // Sharing retries keep the initial authority; only identity and archive fences remain.
@@ -301,7 +302,11 @@ export async function searchRecallSessionTranscripts(params: {
           }
           const allowed = projection.withExactEntrySelection((select) => {
             const allows = prepareAuthorization(read, select, requester?.channelScope);
-            return keys.map((key) => allows(target, key));
+            if (uniqueKeys.length === keys.length) {
+              return keys.map((key) => allows(target, key));
+            }
+            const allowedKeys = new Set(uniqueKeys.filter((key) => allows(target, key)));
+            return keys.map((key) => allowedKeys.has(key));
           });
           if (recall.visibility === "channel") {
             for (const [index, key] of keys.entries()) {
@@ -320,9 +325,11 @@ export async function searchRecallSessionTranscripts(params: {
         },
         metadata,
       );
+    };
     const pages: Array<{
       target: SessionStoreTarget;
       page: Awaited<ReturnType<typeof searchSessionTranscripts>>;
+      keys: Set<string>;
     }> = [];
     for (const target of targets) {
       const page = await searchSessionTranscripts(
@@ -330,20 +337,16 @@ export async function searchRecallSessionTranscripts(params: {
         undefined,
         (keys) => measureSessionSearchPhase("visibilityMs", () => filter(target, keys)),
       );
-      pages.push({ target, page });
+      pages.push({ target, page, keys: new Set(page.hits.map((hit) => hit.sessionKey)) });
     }
+    const queries = pages.flatMap(({ target, keys }) =>
+      Array.from(keys, (key) => ({ ...target, key })).filter(
+        ({ key }) => !isIncognitoSessionKey(key) && key !== "unknown",
+      ),
+    );
     const published = await withReadySessionRows(
       projection,
-      () =>
-        pages.flatMap(({ target, page }) =>
-          page.hits
-            .filter((hit) => !isIncognitoSessionKey(hit.sessionKey) && hit.sessionKey !== "unknown")
-            .map((hit) => ({
-              agentId: target.agentId,
-              storePath: target.storePath,
-              key: hit.sessionKey,
-            })),
-        ),
+      () => queries,
       (read) => {
         // Worker pages and their counts belong to the same disclosure facts as the response.
         if (revision !== projection.disclosureRevision) {
@@ -352,11 +355,10 @@ export async function searchRecallSessionTranscripts(params: {
         const authorizedPages = projection.withExactEntrySelection((select) => {
           if (recall.visibility !== "channel") {
             const allows = prepareAuthorization(read, select, requester?.channelScope);
-            return pages.filter(({ target, page }) => {
+            return pages.filter(({ target, keys }) => {
               let allowed = true;
-              for (const hit of page.hits) {
-                // Visit every row so a later canonical-key collision is still surfaced.
-                allowed = allows(target, hit.sessionKey) && allowed;
+              for (const key of keys) {
+                allowed = allows(target, key) && allowed;
               }
               return allowed;
             });

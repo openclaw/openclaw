@@ -2,6 +2,7 @@ import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
+import { resolveExecutablePathAsync } from "../infra/executable-path.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import {
   irohNativeBinaryName,
@@ -188,18 +189,6 @@ export async function prepareGit(params: {
     );
     restoreWorkspace = candidate.restoreWorkspace;
     const pnpmEnv = candidate.env;
-    await run(
-      "install",
-      [
-        "pnpm",
-        "install",
-        "--frozen-lockfile",
-        ...(shouldInstallWithoutScriptsOnWindows("pnpm") ? ["--ignore-scripts"] : []),
-      ],
-      releaseRoot,
-      pnpmEnv,
-    );
-    await run("build", ["pnpm", "build"], releaseRoot, pnpmEnv);
     reason = IROH_BUILD_STEP + "-failed";
     const binary = irohNativeBinaryName();
     const iroh = await selectIrohArtifact(
@@ -217,23 +206,41 @@ export async function prepareGit(params: {
           : undefined;
       },
     );
+    const irohEnv: NodeJS.ProcessEnv = { ...pnpmEnv, RUSTUP_TOOLCHAIN: undefined };
+    if (iroh && !iroh.reuse) {
+      if (!(await hasPackageScript(releaseRoot, IROH_BUILD_STEP))) {
+        throw new Error(
+          "The target Git revision does not define pnpm build:iroh. Select a revision that can build the OpenClaw ID transport.",
+        );
+      }
+      if (!(await resolveExecutablePathAsync("cargo", { env: irohEnv, useCache: false }))) {
+        await params.onStep?.(IROH_BUILD_STEP, "in_progress");
+        throw new Error(
+          "Cargo was not found on the update build PATH. To rebuild the OpenClaw ID Iroh binding, make Cargo available to the updater. For a managed Gateway, check the service PATH, not your interactive shell.",
+        );
+      }
+    }
+    await run(
+      "install",
+      [
+        "pnpm",
+        "install",
+        "--frozen-lockfile",
+        ...(shouldInstallWithoutScriptsOnWindows("pnpm") ? ["--ignore-scripts"] : []),
+      ],
+      releaseRoot,
+      pnpmEnv,
+    );
+    await run("build", ["pnpm", "build"], releaseRoot, pnpmEnv);
     if (iroh) {
+      reason = IROH_BUILD_STEP + "-failed";
       const destination = path.join(releaseRoot, IROH_CRATE, binary);
       if (iroh.reuse) {
         remaining();
         await fs.copyFile(iroh.reuse, destination, fsConstants.COPYFILE_EXCL);
         remaining();
       } else {
-        if (!(await hasPackageScript(releaseRoot, IROH_BUILD_STEP))) {
-          throw new Error(
-            "The target Git revision does not define pnpm build:iroh. Select a revision that can build the OpenClaw ID transport.",
-          );
-        }
-        // The service can inherit an override that would otherwise win over the crate pin.
-        await run(IROH_BUILD_STEP, ["pnpm", IROH_BUILD_STEP], releaseRoot, {
-          ...pnpmEnv,
-          RUSTUP_TOOLCHAIN: undefined,
-        });
+        await run(IROH_BUILD_STEP, ["pnpm", IROH_BUILD_STEP], releaseRoot, irohEnv);
         if (!(await hasNativeArtifact(destination))) {
           throw new Error(
             "pnpm build:iroh did not produce the expected OpenClaw ID binding: " + binary,

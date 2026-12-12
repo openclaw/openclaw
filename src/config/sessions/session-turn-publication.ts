@@ -1,7 +1,6 @@
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
-import { createSessionTurnGoalIntent } from "./goals-operation-policy.js";
 import type { retainSessionEntryWorkerPublication } from "./session-accessor.sqlite-entry-worker-publication.js";
 import { publishCommittedSessionIdentity } from "./session-accessor.sqlite-identity.js";
 import type { captureSessionPendingInputWorkerCustody } from "./session-accessor.sqlite-pending-inputs.js";
@@ -34,23 +33,7 @@ export function publishCommittedSessionTurn(
 ): void {
   try {
     if (candidate.custody) {
-      const receipt = candidate.custody;
-      const admission = candidate.result.sessionTurnMutationResult;
-      const result = admission && !admission.replayed ? admission.result : undefined;
-      // Publish only the server-issued annotation. Accepted input still owns the message bytes.
-      const intent =
-        result &&
-        receipt.consumedInputIds.length &&
-        (result.action === "start" || result.action === "resume") &&
-        candidate.result.appendedMessages.some(
-          (message) => message.appended && message.messageId === receipt.transcriptInputId,
-        )
-          ? createSessionTurnGoalIntent(
-              { action: result.action, operationId: result.operationId },
-              result.goalId,
-            )
-          : undefined;
-      custody?.publish(receipt, intent);
+      custody?.publish(candidate.custody);
     }
     installCommittedTranscriptMessageSequences(
       candidate.result.appendedMessages,

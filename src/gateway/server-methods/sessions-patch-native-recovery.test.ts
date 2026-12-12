@@ -294,6 +294,39 @@ it("applies remembered native permissions on selection without creating per-chat
 });
 
 it.each([
+  { callerCanConsentToNativeRuntime: undefined, inherited: false },
+  { callerCanConsentToNativeRuntime: false, inherited: false },
+  { callerCanConsentToNativeRuntime: true, inherited: true },
+])(
+  "preserves restricted creation modes (consent=$callerCanConsentToNativeRuntime, inherited=$inherited)",
+  async ({ callerCanConsentToNativeRuntime, inherited }) => {
+    const entry: SessionEntry = { ...original, permissionMode: "read-only" };
+    const result = await prepareSessionCreateRuntimeSelection({
+      request: {
+        cfg: agentConfig({ nativeRuntimeConsent: ["native-fixture"] }),
+        model,
+        requestingOperatorScopes: ["operator.admin"],
+        callerCanConsentToNativeRuntime,
+        ...(inherited ? { preparedPermissionSelection: { mode: "read-only" as const } } : {}),
+      },
+      agentId: "main",
+      sessionKey: key,
+      storePath: "unused-fixture-store",
+      entry,
+      existingEntry: { ...entry },
+      catalog: undefined,
+      validateModelSelection: undefined,
+    });
+    if (result.ok && result.release) {
+      releaseSelections.push(result.release);
+    }
+    expect(result.ok).toBe(true);
+    expect(entry.permissionMode).toBe("read-only");
+    expect(entry).not.toHaveProperty("sandboxMode");
+  },
+);
+
+it.each([
   ["non-admin", {}, false, cfg, "sandbox"],
   ["mandatory sandbox", { sandbox: "required", sandboxMode: "off" }, true, cfg, "sandbox-required"],
   ["global node", {}, true, { ...cfg, tools: nodeTools }, "remote-execution"],

@@ -317,10 +317,6 @@
   height: var(--rail-glyph-size);
 }
 
-.sidebar-rail [data-sidebar-entry="route:plugins"] {
-  --rail-glyph-size: 23px;
-}
-
 /* Include Home's wrapper so its inherited resting ink is not dimmed twice. */
 .sidebar-rail :is(.nav-item, .sidebar-footer-bar__home) .nav-item__icon {
   width: var(--rail-glyph-size);
@@ -753,6 +749,17 @@ html.openclaw-native-macos:not(.openclaw-native-web-chrome)
   border-radius: var(--radius-md);
 }
 
+.sidebar--rail .sidebar-session-toolbar__button.sidebar-new-session {
+  border-radius: var(--radius-full);
+  corner-shape: round;
+  background: var(--surface-selected);
+  color: var(--text-strong);
+}
+
+.sidebar--rail .sidebar-session-toolbar__button.sidebar-new-session:is(:hover, :focus-visible) {
+  background: var(--surface-selected-hover);
+}
+
 html.openclaw-native-web-chrome .shell:not(.shell--mobile-nav) .sidebar-panel-header {
   min-height: var(--rail-header-height);
   margin-inline: calc(-1 * var(--sidebar-pad-x));
@@ -791,7 +798,7 @@ html.openclaw-native-macos.openclaw-native-web-chrome
 
   .sidebar-panel-header {
     min-height: 48px;
-    padding-left: 12px;
+    padding-inline: 16px;
   }
 
   .sidebar-session-toolbar__collapse {

@@ -313,6 +313,7 @@ async function runEmbeddedAttemptOwned(
         codeModeSkills,
         installedSkills,
         reviewTranscript: sessionResources.reviewTranscript,
+        getCurrentUserMessages: sessionResources.getCurrentUserMessages,
         toolSearchCatalogExecutor: (toolParams) => executeCatalogTool(toolParams, "Tool Search"),
       }),
     );
@@ -402,12 +403,12 @@ async function runEmbeddedAttemptOwned(
       getUsageRanking: () =>
         | import("../../tool-usage-ranking.js").ToolUsageRankingSnapshot
         | undefined,
-      supportsTurnInstructionReferences: boolean | undefined,
+      readTurnInstructionReferenceSupport: () => Promise<boolean | undefined>,
     ) =>
       prepare("attempt.system-prompt", () =>
         prepareEmbeddedAttemptSystemPrompt({
           getUsageRanking,
-          supportsTurnInstructionReferences,
+          readTurnInstructionReferenceSupport,
           activeContextEngine,
           attempt: params,
           setup,

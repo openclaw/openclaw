@@ -230,7 +230,7 @@ describe("publication dispatch transport", () => {
     },
     {
       name: "invalid intent",
-      value: { ...envelope, validationPurpose: "diagnostic" },
+      value: { ...envelope, validationPurpose: "main-qualification" },
       error: "nonpublish purpose must omit publication selection",
     },
     {
@@ -242,7 +242,7 @@ describe("publication dispatch transport", () => {
     {
       name: "conflicting representation",
       value: envelope,
-      extra: { validation_purpose: "diagnostic" },
+      extra: { validation_purpose: "main-qualification" },
       error: "source intent must use only the trusted_workflow_json envelope",
     },
     { name: "malformed JSON", value: "{", error: "JSON at position 1" },
@@ -2166,7 +2166,7 @@ describe("FRV publication source admission", () => {
     }),
   );
 
-  publicationIt.concurrent.for(["diagnostic"])(
+  publicationIt.concurrent.for(["main-qualification"])(
     "retains %s without publication bootstrap or added installation",
     { timeout: 30_000 },
     withCase(async (purpose, processFixture, check) => {
@@ -2531,14 +2531,14 @@ describe("publication source intent and durable binding", () => {
       expect(() =>
         publicationSourceContract('env:\n  FULL_RELEASE_SOURCE_ADMISSION_CONTRACT: "2"\n'),
       ).toThrow();
-      const diagnosticIntent = {
+      const nonpublishIntent = {
         trustedWorkflow: null,
-        validationPurpose: "diagnostic",
+        validationPurpose: "main-qualification",
         publicationSelection: null,
       };
       const environment = publicationSourceEnv(
         {
-          trusted_workflow_json: JSON.stringify(diagnosticIntent),
+          trusted_workflow_json: JSON.stringify(nonpublishIntent),
           ref: "main",
           release_profile: "full",
           rerun_group: undefined,
@@ -2560,7 +2560,7 @@ describe("publication source intent and durable binding", () => {
           PUBLICATION_INPUTS_JSON: JSON.stringify({
             ...JSON.parse(environment.PUBLICATION_INPUTS_JSON),
             trusted_workflow_json: JSON.stringify({
-              ...diagnosticIntent,
+              ...nonpublishIntent,
               laneInputs: { known_flaky_jobs_json: '["normalCi:test"]' },
             }),
           }),
