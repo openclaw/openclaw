@@ -165,3 +165,47 @@ it.each(["real", "mocked"])("isolates a failed mock from a %s import", async (mo
     mocker.resolveId = resolveId;
   }
 });
+
+it("rejects the affected import when an unrelated import starts registration", async () => {
+  const resolving = createDeferred();
+  const release = createDeferred();
+  const failure = new Error("node:path registration failed");
+  using resolver = vi.spyOn(__vitest_mocker__, "resolveId");
+  resolver.mockImplementationOnce(async () => {
+    resolving.resolve();
+    await release.promise;
+    throw failure;
+  });
+  vi.doMock("node:path", () => ({ sep: "mocked" }));
+  const os = import("node:os");
+  await resolving.promise;
+  using _ = observeFetch("node:path", release.resolve);
+  const [, affected] = await Promise.allSettled([os, import("node:path")]);
+  expect(affected).toMatchObject({ status: "rejected", reason: { message: failure.message } });
+  expect((await os).type()).toBe(osType());
+});
+
+it("reports a failed in-flight registration to cleanup joining with an empty queue", async () => {
+  const mocker = __vitest_mocker__;
+  const failure = new Error("mock registration failed during cleanup");
+  using resolver = vi.spyOn(mocker, "resolveId");
+  resolver.mockRejectedValueOnce(failure);
+  vi.doMock("node:path", () => ({ sep: "mocked" }));
+  const results = await Promise.allSettled([mocker.resolveMocks(), mocker.resolveMocks()]);
+  expect(results).toEqual([
+    { status: "rejected", reason: failure },
+    { status: "rejected", reason: failure },
+  ]);
+});
+
+it("retains a relative mock failure after an unrelated import completes", async () => {
+  using resolver = vi.spyOn(__vitest_mocker__, "resolveId");
+  resolver.mockRejectedValueOnce(new Error("relative mock failed"));
+  vi.doMock("../helpers/promise.ts", () => ({}));
+  try {
+    expect((await import("node:os")).type()).toBe(osType());
+    await expect(import("../helpers/promise.ts")).rejects.toThrow("relative mock failed");
+  } finally {
+    vi.doUnmock("../helpers/promise.ts");
+  }
+});
