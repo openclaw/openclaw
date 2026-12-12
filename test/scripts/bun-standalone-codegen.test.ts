@@ -201,6 +201,23 @@ export const dynamic = (source) => compileFunction(source, []);`;
     },
   );
 
+  it("installs rewritten self getters before static fields read them", () => {
+    const { contents } = createStandaloneCodegenTransform({
+      programs: [],
+      parse,
+      aot: true,
+      programModule: undefined,
+    }).transform({
+      filename: "singleton.mjs",
+      contents: `const SELF = Symbol("self");
+class Singleton { static instance = new Singleton(); self = this[SELF]; get [SELF]() { return this; } }`,
+    });
+    expect(contents).not.toContain("get [SELF]");
+    expect(vm.runInNewContext(`${contents}; Singleton.instance.self === Singleton.instance`)).toBe(
+      true,
+    );
+  });
+
   it("only disables TypeBox acceleration in AOT mode", () => {
     const source = "export function CanEvaluate() { return true; }";
     const filename = "/runtime/node_modules/typebox/build/system/environment/evaluate.mjs";

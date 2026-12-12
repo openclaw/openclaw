@@ -279,23 +279,33 @@ function rewriteComputedSelfGetters(source, parse) {
     return source;
   }
   const pending = [parse(source, { ecmaVersion: "latest", sourceType: "module" })];
-  const getters = [];
+  const edits = [];
   while (pending.length) {
     const node = pending.pop();
     if (!node || typeof node !== "object") {
       continue;
     }
-    if (
-      node.type === "MethodDefinition" &&
-      node.kind === "get" &&
-      node.computed &&
-      !node.static &&
-      node.key.type === "Identifier" &&
-      node.value.body.body.length === 1 &&
-      node.value.body.body[0].type === "ReturnStatement" &&
-      node.value.body.body[0].argument?.type === "ThisExpression"
-    ) {
-      getters.push(node);
+    if (node.type === "ClassBody") {
+      const getters = node.body.filter(
+        (member) =>
+          member.type === "MethodDefinition" &&
+          member.kind === "get" &&
+          member.computed &&
+          !member.static &&
+          member.key.type === "Identifier" &&
+          member.value.body.body.length === 1 &&
+          member.value.body.body[0].type === "ReturnStatement" &&
+          member.value.body.body[0].argument?.type === "ThisExpression",
+      );
+      // A leading block keeps the getters installed before static fields read them.
+      for (const { start, end, key } of getters) {
+        edits.push([start, end, ""]);
+        edits.push([
+          node.start + 1,
+          node.start + 1,
+          ` static { Object.defineProperty(this.prototype, ${key.name}, { configurable: true, get() { return this; } }); }`,
+        ]);
+      }
     }
     for (const value of Object.values(node)) {
       if (Array.isArray(value)) {
@@ -306,11 +316,8 @@ function rewriteComputedSelfGetters(source, parse) {
     }
   }
   let contents = source;
-  for (const { start, end, key } of getters.toSorted((left, right) => right.start - left.start)) {
-    contents =
-      contents.slice(0, start) +
-      `static { Object.defineProperty(this.prototype, ${key.name}, { configurable: true, get() { return this; } }); }` +
-      contents.slice(end);
+  for (const [start, end, replacement] of edits.toSorted((left, right) => right[0] - left[0])) {
+    contents = contents.slice(0, start) + replacement + contents.slice(end);
   }
   return contents;
 }
