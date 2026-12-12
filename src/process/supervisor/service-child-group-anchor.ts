@@ -238,27 +238,27 @@ export function runServiceChildGroupAnchor(): void {
       return (stopAttempt ??= createDeferredCore<StopOutcome>()).promise;
     }
     const reservation = reservations.get(target.pid);
-    if (
-      !retainedOwner ||
-      state !== "active" ||
-      target.startTime === undefined ||
-      !reservation ||
-      reservation.startTime !== target.startTime
-    ) {
+    if (!retainedOwner || state !== "active" || target.startTime === undefined) {
       return Promise.resolve({
         status: "uncertain",
         reason: "Original process owner or identity unavailable",
       });
     }
+    if (!reservation || reservation.startTime !== target.startTime) {
+      return isSameLiveProcess(target).then((live): StopOutcome =>
+        live === false
+          ? { status: "stopped" }
+          : { status: "uncertain", reason: "Original process owner or identity unavailable" },
+      );
+    }
     if (reservation.stopUncertain) {
       reservation.stopping = undefined;
       reservation.stopUncertain = false;
     }
-    return (reservation.stopping ??= terminateProcessTarget(
-      target,
-      (signal) =>
-        subreaper?.signalTarget(target.pid, reservation, signal) ??
-        sendReservedProcessSignal(target.pid, reservation, signal),
+    return (reservation.stopping ??= terminateProcessTarget(target, (signal) =>
+      subreaper
+        ? subreaper.signalTarget(target.pid, reservation, signal)
+        : sendReservedProcessSignal(target.pid, reservation, signal),
     ).then((outcome) => {
       reservation.stopUncertain = outcome.status === "uncertain";
       return outcome;
@@ -573,7 +573,9 @@ export function runServiceChildGroupAnchor(): void {
           if (!subreaper && !survivor.ownedBySupervisor) {
             return survivor;
           }
-          const startTime = getProcessInstanceStartTime(survivor.pid) ?? undefined;
+          const startTime = subreaper
+            ? survivor.startTime
+            : (getProcessInstanceStartTime(survivor.pid) ?? undefined);
           reservations.set(survivor.pid, { startTime });
           return { ...survivor, ownedBySupervisor: true, startTime };
         }),

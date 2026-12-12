@@ -138,7 +138,9 @@ export function acquireLinuxChildSubreaper(
       }
       const state = inspectChildWaitState(pid);
       if (state.kind === "none") {
-        return reservation.native ? { result: "gone" as const } : undefined;
+        return reservation.native
+          ? { result: "gone" as const }
+          : { failed: "Original process owner does not yet have kernel custody of this target" };
       }
       const startTime = getProcessInstanceStartTime(pid);
       if (state.kind === "exited" || (startTime !== null && startTime !== reservation.startTime)) {

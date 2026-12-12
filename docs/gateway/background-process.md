@@ -322,7 +322,11 @@ signals and reaps direct/adopted children, including escaped children. Adoption
 after TERM grace can receive KILL directly. On macOS it signals the original
 group, including forks during grace, not escaped processes. Tracking observed
 escapees remains separate. A listed survivor's `process kill` stops only that
-process. Lost owner/control means unconfirmed cleanup, never PID-based recovery.
+process. On Linux, a target still owned by its living parent cannot be signaled
+individually through kernel custody. OpenClaw reports that attempt as unconfirmed
+and leaves its parent and siblings running. Retry after the parent exits, or use
+request Stop to end the whole command. A target already confirmed gone reports
+stopped. Lost owner/control means unconfirmed cleanup, never PID-based recovery.
 Manual kill and request Stop share the original owner's signal reservation. On
 macOS, Stop waits for an already accepted manual kill to confirm that its target
 is gone before signaling the remaining group, which then receives its full normal

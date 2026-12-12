@@ -39,6 +39,7 @@ vi.mock("../../shared/pid-alive.js", async (importOriginal) => ({
   isPidDefinitelyDeadAsync: async (pid: number) => definitelyDead(pid),
 }));
 import {
+  describeReleasedProcesses,
   hasLiveOwnedProcessGroupMembers,
   isProcessGroupGoneByCensus,
   isProcessGroupGoneByCensusAsync,
@@ -53,9 +54,28 @@ let rows: Map<number, string | Error>;
 let commands: Map<number, string | Error>;
 let identities: Map<number, string | Error>;
 function stat(pid: number, group: number, state = "S", name = "worker", ppid = 1) {
-  return `${pid} (${name}) ${state} ${ppid} ${group} 0 0`;
+  return `${pid} (${name}) ${state} ${ppid} ${group} ${Array(16).fill("0").join(" ")} 10`;
 }
 const inspect = () => [...readProcessGroupMembers(1_000, { readDarwinCommand: darwinCommand })];
+
+it("keeps a released descendant identity from the stat row that established membership", () => {
+  rows.set(777, stat(777, owner, "S", "parent", owner));
+  rows.set(778, stat(778, 778, "S", "nested", 777));
+  commands.set(777, "parent\0");
+  commands.set(778, "nested\0");
+  const read = readStat.getMockImplementation()!;
+  readStat.mockImplementation((file: string) => {
+    if (file === "/proc/778/cmdline") {
+      rows.set(778, stat(778, 1).replace(/10$/u, "99"));
+    }
+    return read(file);
+  });
+  expect(describeReleasedProcesses(undefined, [777])).toEqual([
+    { pid: 777, command: "parent", ownedBySupervisor: true, startTime: 10 },
+    { pid: 778, command: "nested", ownedBySupervisor: false, startTime: 10 },
+  ]);
+});
+
 function darwinCensus(
   members: Array<{
     pid: number;

@@ -94,7 +94,8 @@ vi.mock("../linux-oom-score-spawn.js", async (original) => ({
 }));
 vi.mock("./service-child-group-ownership.js", async (original) => ({
   ...(await original<typeof import("./service-child-group-ownership.js")>()),
-  describeReleasedProcesses: () => [...io.live].map((pid) => ({ pid, ownedBySupervisor: true })),
+  describeReleasedProcesses: () =>
+    [...io.live].map((pid) => ({ pid, ownedBySupervisor: true, startTime: 100 })),
   hasLiveOwnedProcessGroupMembers: () => io.live.size > 0,
 }));
 vi.mock("../../shared/pid-alive.js", async (original) => ({

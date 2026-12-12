@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as identity from "../../shared/pid-alive.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
-import { sendReservedProcessSignal, type ProcessSignalReservation } from "./process-signals.js";
+import type { ProcessSignalReservation } from "./process-signals.js";
 
 const SELF = process.pid;
 
@@ -231,21 +231,23 @@ it.each(["target-first", "drain-first"] as const)(
 );
 
 it.each([10, 20, null])(
-  "qualifies an observational target reservation when a nested child becomes native-owned (birth %s)",
+  "refuses a nested target until it becomes native-owned (birth %s)",
   (observedBirth) => {
     const { state, reservations, delivered, owner } = nativeReservationFixture();
     const target: ProcessSignalReservation = { startTime: 10 };
     reservations.set(1234, target);
-    expect(owner.signalTarget(1234, target, "SIGTERM")).toBeUndefined();
-    sendReservedProcessSignal(1234, target, "SIGTERM");
+    expect(owner.signalTarget(1234, target, "SIGTERM")).toEqual({
+      failed: "Original process owner does not yet have kernel custody of this target",
+    });
+    expect(delivered).toEqual([]);
     state.children = [1234];
     state.birth = observedBirth;
     expect(owner.drain("SIGTERM")).toBe(false);
     if (observedBirth === 20) {
-      expect(delivered).toEqual(["1234:SIGTERM", "1234:SIGTERM"]);
+      expect(delivered).toEqual(["1234:SIGTERM"]);
       expect(reservations.get(1234)?.startTime).toBe(20);
     } else {
-      expect.soft(delivered).toEqual(["1234:SIGTERM"]);
+      expect.soft(delivered).toEqual(observedBirth === null ? [] : ["1234:SIGTERM"]);
       expect.soft(reservations.get(1234)).toBe(target);
       if (observedBirth === null) {
         expect.soft(target.native).toBeUndefined();
@@ -253,7 +255,7 @@ it.each([10, 20, null])(
           failed: "process identity unavailable",
         });
         expect(owner.drain("SIGKILL")).toBe(false);
-        expect.soft(delivered).toEqual(["1234:SIGTERM"]);
+        expect.soft(delivered).toEqual([]);
         state.birth = 10;
         expect(owner.drain("SIGTERM")).toBe(false);
       }
