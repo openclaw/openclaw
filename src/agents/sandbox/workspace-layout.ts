@@ -19,6 +19,7 @@ import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contra
 import { ensureSandboxWorkspace } from "../workspace.js";
 import type { InspectedSandboxMount } from "./docker-mount-source.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
+import type { SandboxMountPlanInput } from "./mount-plan.prepare.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { resolveSandboxSession } from "./session-selection.js";
 import { protectsTemporarySkills, resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
@@ -44,6 +45,7 @@ export async function ensureSandboxWorkspaceLayout(
     workspaceDir?: string;
     dockerDaemonId?: string;
     dockerNamespace?: readonly InspectedSandboxMount[];
+    readOnlyResourceMounts?: SandboxMountPlanInput["readOnlyResourceMounts"];
     skillsSnapshot?: SkillSnapshot;
     execOverrides?: ExecPolicyOverrides;
     assertCurrent?: () => void;
@@ -62,6 +64,7 @@ export async function ensureSandboxWorkspaceLayout(
     cfg,
     dockerDaemonId: params.dockerDaemonId,
     dockerNamespace: params.dockerNamespace,
+    readOnlyResourceMounts: params.readOnlyResourceMounts,
     rawSessionKey,
     agentId: runtime.agentId,
     isolationSubject:
@@ -105,15 +108,22 @@ export async function ensureSandboxWorkspaceLayout(
   const prepareSources = (skillsDir: string) =>
     prepareSandboxMountSources(mountSources(skillsDir), assertCurrent, guard?.stateOwnerPath);
   const namespace = params.dockerNamespace;
-  if (temporarySkillsDir && namespace) {
+  const checkPlan = Boolean(namespace || cfg.docker.binds?.length);
+  if (temporarySkillsDir && checkPlan) {
     const protectedOnHost = async (skillsDir: string) => {
       await prepareSources(skillsDir);
       const plan = await prepareSandboxMounts(
-        { ...mountSources(skillsDir), namespace, binds: cfg.docker.binds, tmpfs: cfg.docker.tmpfs },
+        {
+          ...mountSources(skillsDir),
+          namespace,
+          binds: cfg.docker.binds,
+          tmpfs: cfg.docker.tmpfs,
+          readOnlyResourceMounts: params.readOnlyResourceMounts,
+        },
         assertCurrent,
         guard?.stateOwnerPath,
       );
-      return protectsTemporarySkills(plan, cfg.docker.workdir, true);
+      return protectsTemporarySkills(plan, cfg.docker.workdir, Boolean(namespace));
     };
     if (!(await protectedOnHost(skillsWorkspaceDir))) {
       if (!reusableSkills || !(await protectedOnHost(temporarySkillsDir))) {
@@ -241,7 +251,7 @@ export async function ensureSandboxWorkspaceLayout(
   }
   phases.mark("attempt.setup.sandbox.layout.mount_sources");
   const createdSkillMountSources =
-    temporarySkillsDir && namespace ? [] : await prepareSources(skillsWorkspaceDir);
+    temporarySkillsDir && checkPlan ? [] : await prepareSources(skillsWorkspaceDir);
   if (
     localWorkspace &&
     createdSkillMountSources.some((directory) => isPathInside(workspaceDir, directory))

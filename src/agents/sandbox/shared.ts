@@ -14,6 +14,7 @@ import {
   resolveSandboxHostPathViaExistingAncestor,
 } from "./host-paths.js";
 import type { SandboxMountPlan } from "./mount-plan.js";
+import type { SandboxMountPlanInput } from "./mount-plan.prepare.js";
 import type { SandboxConfig, SandboxIsolationSubject } from "./types.js";
 import {
   resolveMaterializedSandboxSkillsWorkspaceDir,
@@ -173,6 +174,7 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
   };
   dockerDaemonId?: string;
   dockerNamespace?: readonly InspectedSandboxMount[];
+  readOnlyResourceMounts?: SandboxMountPlanInput["readOnlyResourceMounts"];
   rawSessionKey: string;
   agentId?: string;
   isolationSubject?: SandboxIsolationSubject;
@@ -230,28 +232,31 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
       workspaceAccess,
       workdir: docker.workdir,
     };
-    const binds = docker.binds?.length
-      ? resolveSandboxMountSelection({
-          ...mounts,
-          binds: docker.binds,
-          readOnlyWorkspaceSkillMounts: resolveReadOnlyWorkspaceSkillMountCandidates(mounts),
-        }).custom
-      : [];
+    const selection = resolveSandboxMountSelection({
+      ...mounts,
+      binds: docker.binds,
+      readOnlyResourceMounts: params.readOnlyResourceMounts,
+      readOnlyWorkspaceSkillMounts: resolveReadOnlyWorkspaceSkillMountCandidates(mounts),
+    });
+    const workspaceMounted = selection.mounts.some(
+      (mount) => mount.source === "workspace" && !mount.readOnly,
+    );
     const namespace = params.dockerNamespace;
-    const workspace = namespace ? writableDockerSource(workspaceDir, namespace) : workspaceDir;
+    const workspace =
+      workspaceMounted && namespace ? writableDockerSource(workspaceDir, namespace) : workspaceDir;
     const resolve = namespace
       ? getSandboxHostPathPolicyKey
       : resolveSandboxHostPathViaExistingAncestor;
     const canProtect = (source: string, localRoot: string) => {
       const host = namespace ? writableDockerSource(source, namespace) : source;
-      if (!host || !workspace) {
+      if (!host || (workspaceMounted && !workspace)) {
         return false;
       }
       return !hasWritableSkillsAlias(
         namespace ? path.posix.dirname(host) : localRoot,
-        binds,
+        selection.custom,
         resolve,
-        workspace,
+        workspaceMounted ? workspace : undefined,
       );
     };
     if (

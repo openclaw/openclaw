@@ -532,8 +532,16 @@ describe("resolveSandboxContext", () => {
   function prepareTemporaryLayout(
     workspaceDir: string,
     dockerNamespace?: Parameters<typeof ensureSandboxWorkspaceLayout>[0]["dockerNamespace"],
+    binds?: string[],
+    readOnlyResourceMounts?: Parameters<
+      typeof ensureSandboxWorkspaceLayout
+    >[0]["readOnlyResourceMounts"],
   ) {
-    const config = sandboxConfig("docker", { scope: "agent", workspaceAccess: "rw" });
+    const config = sandboxConfig("docker", {
+      scope: "agent",
+      workspaceAccess: "rw",
+      docker: { workdir: "/job", binds },
+    });
     const rawSessionKey = "agent:main:exec";
     const runtime = resolvePreparedSandboxRuntimeStatus({
       cfg: config,
@@ -541,10 +549,50 @@ describe("resolveSandboxContext", () => {
       preparedSessionEntry: null,
     });
     return ensureSandboxWorkspaceLayout(
-      { config, workspaceDir, dockerDaemonId: "local", dockerNamespace },
+      { config, workspaceDir, dockerDaemonId: "local", dockerNamespace, readOnlyResourceMounts },
       { rawSessionKey, runtime, cfg: resolveSandboxConfigForAgent(config, runtime.agentId) },
     );
   }
+
+  it.each(["replaced workspace", "skipped skill overlay", "protected resource"])(
+    "selects a protected source for a %s",
+    async (scenario) => {
+      const workspaceDir = await createSandboxFixtureDir("exec-workspace");
+      const project = path.join(workspaceDir, "project");
+      await fs.mkdir(path.join(project, ".agents", "skills"), { recursive: true });
+      const skipped = scenario === "skipped skill overlay";
+      const stateDir = skipped
+        ? await createSandboxFixtureDir("exec-state")
+        : path.join(workspaceDir, "state");
+      const scratch = skipped
+        ? await createSandboxFixtureDir("exec-temp")
+        : path.join(workspaceDir, "tmp");
+      const binds = [`${project}:/job:rw`];
+      const resources = [];
+      if (scenario === "protected resource") {
+        resources.push({ hostPath: project, containerPath: "/openclaw/github" });
+        binds.push(`${stateDir}:/openclaw/github:rw`);
+      }
+      if (skipped) {
+        await fs.writeFile(path.join(workspaceDir, ".agents"), "file");
+        binds.push(`${stateDir}:/job/.agents/skills:rw`);
+      }
+      await using lifetime = new AsyncDisposableStack();
+      pinRuntimePaths({ ...process.env, OPENCLAW_STATE_DIR: scratch }, { stateDir, lifetime });
+      try {
+        syncSkillsToWorkspaceMock.mockClear();
+        const layout = await prepareTemporaryLayout(workspaceDir, undefined, binds, resources);
+        expect(layout.skillsWorkspaceDir).toContain(skipped ? scratch : stateDir);
+        expect(syncSkillsToWorkspaceMock).not.toHaveBeenCalled();
+        if (scenario === "replaced workspace") {
+          await expect(prepareTemporaryLayout(workspaceDir)).rejects.toThrow("writable mount");
+        }
+      } finally {
+        pinRuntimePaths();
+      }
+    },
+    15_000,
+  );
 
   it.each(["private alias", "translated alias", "read-only parent"])(
     "checks temporary paths on the Docker host (%s)",

@@ -266,6 +266,38 @@ async function resolveSandboxContextWithAuthority(
                 };
               })()
             : undefined;
+          let readOnlyResourceMounts =
+            cfg.scope === "shared"
+              ? undefined
+              : await (async () => {
+                  const hostPath = resolveSubagentSessionAttachmentRootDir({
+                    agentId: runtime.agentId,
+                    childSessionKey: rawSessionKey,
+                  });
+                  try {
+                    if (!(await fs.stat(hostPath)).isDirectory()) {
+                      return undefined;
+                    }
+                    return [
+                      {
+                        hostPath: await fs.realpath(hostPath),
+                        containerPath: SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT,
+                      },
+                    ];
+                  } catch {
+                    return undefined;
+                  }
+                })();
+          if (githubMount) {
+            (readOnlyResourceMounts ??= []).push(githubMount);
+          }
+          const gitBinDir = getGatewayAgentGitBinDir();
+          if (gitBinDir && (cfg.backend === "docker" || cfg.backend === "podman")) {
+            (readOnlyResourceMounts ??= []).push({
+              hostPath: gitBinDir,
+              containerPath: AGENT_GIT_SANDBOX_BIN,
+            });
+          }
           phases.mark("attempt.setup.sandbox.layout");
           const preparedDocker =
             TEMPORARY_EXEC_SANDBOX &&
@@ -282,7 +314,12 @@ async function resolveSandboxContextWithAuthority(
           ownedParams.assertCurrent?.();
           const layout = await timeWorktreePreparationPhase("workspaceLayout", () =>
             ensureSandboxWorkspaceLayout(
-              { ...ownedParams, dockerDaemonId: preparedDocker?.target?.daemonId, dockerNamespace },
+              {
+                ...ownedParams,
+                dockerDaemonId: preparedDocker?.target?.daemonId,
+                dockerNamespace,
+                readOnlyResourceMounts,
+              },
               selected,
               guard,
               lifetime,
@@ -315,38 +352,6 @@ async function resolveSandboxContextWithAuthority(
                 },
               }
             : resolvedCfg;
-          let readOnlyResourceMounts =
-            resolvedCfg.scope === "shared"
-              ? undefined
-              : await (async () => {
-                  const hostPath = resolveSubagentSessionAttachmentRootDir({
-                    agentId: runtime.agentId,
-                    childSessionKey: rawSessionKey,
-                  });
-                  try {
-                    if (!(await fs.stat(hostPath)).isDirectory()) {
-                      return undefined;
-                    }
-                    return [
-                      {
-                        hostPath: await fs.realpath(hostPath),
-                        containerPath: SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT,
-                      },
-                    ];
-                  } catch {
-                    return undefined;
-                  }
-                })();
-          if (githubMount) {
-            (readOnlyResourceMounts ??= []).push(githubMount);
-          }
-          const gitBinDir = getGatewayAgentGitBinDir();
-          if (gitBinDir && (cfg.backend === "docker" || cfg.backend === "podman")) {
-            (readOnlyResourceMounts ??= []).push({
-              hostPath: gitBinDir,
-              containerPath: AGENT_GIT_SANDBOX_BIN,
-            });
-          }
 
           const provisionBackend = () => {
             ownedParams.assertCurrent?.();
