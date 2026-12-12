@@ -22,7 +22,7 @@ import { projectPluginInlineView } from "./chat-display-projection.inline-view.j
 function turnRowKind(row: unknown): "visible" | "silent" | "activity" | undefined {
   const message = asOptionalRecord(row);
   if (!message) {
-    return;
+    return undefined;
   }
   if (
     message.stopReason === "error" ||
