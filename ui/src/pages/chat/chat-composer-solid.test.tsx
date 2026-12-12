@@ -4,6 +4,7 @@ import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.t
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
+import { normalizeStoredSession } from "../../lib/chat/outbox-store-codec.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -241,7 +242,7 @@ it("publishes a restored persisted draft and queue after adopting their revision
   expect(view.textarea()).toBe(textarea);
 });
 
-it.each(["mention", "recall", "reopen"])(
+it.each(["mention", "recall", "reopen", "reload", "recall-reload"])(
   "restores the draft after a goal edit: %s",
   async (scenario) => {
     const goal = createSessionGoalFixture("goal", "Verify the deployment");
@@ -257,7 +258,7 @@ it.each(["mention", "recall", "reopen"])(
     state.handleChatDraftChange(draft, mentions);
     const press = (key: "ArrowUp" | "ArrowDown") =>
       state.handleChatInputHistoryKey({ key, selectionStart: 0, selectionEnd: 0 });
-    if (scenario === "recall") {
+    if (scenario.startsWith("recall")) {
       state.chatMessages = [{ role: "user", content: "Earlier prompt" }];
       expect(await press("ArrowUp")).toBe(true);
     }
@@ -275,6 +276,11 @@ it.each(["mention", "recall", "reopen"])(
     if (scenario === "reopen") {
       edit().click();
       expect(state.chatMessage).toBe(goal.objective + pasted);
+    }
+    if (scenario.endsWith("reload")) {
+      const saved = normalizeStoredSession(structuredClone({ goalMode: state.chatGoalDraftMode }));
+      expect(saved?.goalMode?.action).toBe("edit");
+      state.chatGoalDraftMode = saved?.goalMode ?? null;
     }
     findComposerButton(view.container, "Cancel goal entry").click();
     flush();

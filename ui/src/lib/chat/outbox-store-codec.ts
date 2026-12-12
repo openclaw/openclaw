@@ -16,7 +16,7 @@ import type {
   ChatQueueItem,
   HumanMention,
 } from "./chat-types.ts";
-import { isChatGoalDraftMode } from "./goal-draft.ts";
+import { readChatGoalDraftMode } from "./goal-draft.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
@@ -332,10 +332,10 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
   }
   const draft = typeof entry.draft === "string" ? entry.draft : undefined;
   const draftMentions = draft ? readHumanMentions(draft, entry.draftMentions) : undefined;
-  if (entry.goalMode !== undefined && !isChatGoalDraftMode(entry.goalMode)) {
+  const goalMode = readChatGoalDraftMode(entry.goalMode);
+  if (entry.goalMode !== undefined && !goalMode) {
     return null;
   }
-  const goalMode = entry.goalMode;
   if (entry.replyTarget !== undefined && !isChatReplyTarget(entry.replyTarget)) {
     return null;
   }
