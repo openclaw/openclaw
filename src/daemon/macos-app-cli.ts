@@ -5,6 +5,7 @@ import { isExecutableFile } from "../infra/executable-path.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { readInstallOwner } from "../infra/install-owner.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
+import { shellEscapeBackslash } from "../shared/shell-quote.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { resolveGatewayStateDir } from "./paths.js";
 
@@ -50,6 +51,31 @@ export async function resolveMacosAppCliBinDir(params: {
     const text = (await readRegularFile({ filePath: launcher, maxBytes: 16_384 })).buffer.toString(
       "utf8",
     );
+    const releaseLauncher = path.join(state, "git-install/openclaw-launcher.mjs");
+    if (fs.existsSync(releaseLauncher)) {
+      const { isManagedReleaseLauncher } = await import("../update/launcher.js");
+      const selectedRoot = fs.realpathSync.native(
+        servingGitReleaseSlot(path.join(state, "git-install")),
+      );
+      const branch = [
+        `if [ -f ${shellEscapeBackslash(releaseLauncher)} ]; then`,
+        '  if [ -z "${OPENCLAW_SQLITE_LIBRARY:-}" ]; then',
+        `    export OPENCLAW_SQLITE_LIBRARY=${shellEscapeBackslash(path.join(current, "lib/libsqlite3.dylib"))}`,
+        "  fi",
+        `  exec ${shellEscapeBackslash(path.join(state, "runtime/service/bun"))} ${shellEscapeBackslash(releaseLauncher)} "$@"`,
+        "fi",
+      ].join("\n");
+      if (
+        !(await isManagedReleaseLauncher(releaseLauncher, params.env)) ||
+        (await readInstallOwner(selectedRoot))?.owner !== "macos-app" ||
+        !isExecutableFile(path.join(state, "runtime/service/bun")) ||
+        !text.includes(`\n${branch}\n`)
+      ) {
+        return undefined;
+      }
+    } else if (fs.realpathSync.native(packageRoot) !== root) {
+      return undefined;
+    }
     const command = text.trimEnd().split("\n").at(-1);
     const suffix = ' "$@"';
     const args = command?.endsWith(suffix)
@@ -71,7 +97,7 @@ export async function resolveMacosAppServicePath(
   params: Parameters<typeof resolveMacosAppCliBinDir>[0] & { servicePath?: string },
 ): Promise<string | undefined> {
   const bin = await resolveMacosAppCliBinDir(params);
-  return !bin || params.servicePath?.split(":").includes(bin)
+  return !bin
     ? params.servicePath
-    : [bin, params.servicePath].filter(Boolean).join(":");
+    : [bin, ...(params.servicePath?.split(":").filter((entry) => entry !== bin) ?? [])].join(":");
 }

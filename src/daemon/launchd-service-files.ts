@@ -679,8 +679,11 @@ export async function stageLaunchAgentBunRuntime({
   const expected = readDaemonRuntimePinForInstall(scope, command, true);
   const sources = command.environmentValueSources;
   const librarySource = sources?.OPENCLAW_SQLITE_LIBRARY;
+  const { summarizeGatewayServiceLayout } = await import("./service-layout.js");
   const servicePath = await resolveMacosAppServicePath({
-    root: activeRoot,
+    root: resident
+      ? ((await summarizeGatewayServiceLayout(command))?.packageRootReal ?? null)
+      : activeRoot,
     env: effectiveEnv,
     servicePath: command.environment?.PATH,
     platform: "darwin",

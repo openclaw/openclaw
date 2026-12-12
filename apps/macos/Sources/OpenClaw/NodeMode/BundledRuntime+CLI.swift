@@ -147,10 +147,18 @@ extension BundledRuntime {
             .appendingPathComponent("runtime/current"))
         let profileLine = "export OPENCLAW_PROFILE=\"${OPENCLAW_PROFILE:-\(profile.name ?? "default")}\"\n"
         let cli = current.packageRoot.appendingPathComponent("openclaw.mjs")
+        let launcher = profile.stateDirectoryURL(homeDirectory: homeDirectory)
+            .appendingPathComponent("git-install/openclaw-launcher.mjs")
         return """
         #!/bin/sh
         \(Self.shimSignature)
-        \(profileLine)export OPENCLAW_SQLITE_LIBRARY=\(Self.shellQuote(current.sqliteLibrary.path))
+        \(profileLine)if [ -f \(Self.shellQuote(launcher.path)) ]; then
+          if [ -z "${OPENCLAW_SQLITE_LIBRARY:-}" ]; then
+            export OPENCLAW_SQLITE_LIBRARY=\(Self.shellQuote(current.sqliteLibrary.path))
+          fi
+          exec \(Self.shellQuote(current.serviceBun.path)) \(Self.shellQuote(launcher.path)) "$@"
+        fi
+        export OPENCLAW_SQLITE_LIBRARY=\(Self.shellQuote(current.sqliteLibrary.path))
         exec \(Self.shellQuote(current.bun.path)) \(Self.shellQuote(cli.path)) "$@"
 
         """

@@ -54,6 +54,8 @@ from claiming the default. No configuration or Gateway state is moved or merged.
 For a different installation, use its full command path, for example
 `~/.openclaw-<profile>/bin/openclaw qr`. Explicit `--profile` flags and inherited
 `OPENCLAW_PROFILE` override the launcher default.
+After conversion to the release updater, the launcher follows the selected
+Gateway release, including when an update rolls back.
 
 Apps running from Downloads, Desktop, a disk image, or a temporary directory
 such as `/tmp` do not change shell profiles. The app preserves operator-created

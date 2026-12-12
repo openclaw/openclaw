@@ -266,10 +266,27 @@ struct BundledRuntimeTests {
         _ = try self.makeBundle(
             at: app, builtAt: "2026-08-27T00:00:00.000Z", buildID: "shim-build", command: "unused")
         let bundle = try #require(Bundle(url: app))
-        _ = try await BundledRuntime.seed(bundle: bundle, profile: profile, homeDirectory: home, environment: [:])
+        let seeded = try await BundledRuntime.seed(
+            bundle: bundle, profile: profile, homeDirectory: home, environment: [:])
         let result = await ShellExecutor.runDetailed(command: [cli.path], cwd: nil, env: [:], timeout: 5)
         #expect(result.success)
         #expect(result.stdout == "shim-fixture\n\(state.path)/runtime/current/lib/libsqlite3.dylib\n")
+        let resident = state.appendingPathComponent("git-install/openclaw-launcher.mjs")
+        try FileManager.default.createDirectory(
+            at: seeded.serviceBun.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: seeded.bun, to: seeded.serviceBun)
+        try FileManager.default.createDirectory(
+            at: resident.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "printf '%s\\n' selected \"$OPENCLAW_SQLITE_LIBRARY\" \"$@\"\n".write(
+            to: resident, atomically: true, encoding: .utf8)
+        let selected = await ShellExecutor.runDetailed(
+            command: [cli.path, "argument with spaces"],
+            cwd: nil,
+            env: ["OPENCLAW_SQLITE_LIBRARY": "saved-library", "OPENCLAW_RELEASE_LAUNCHER_FORWARDED": "1"],
+            timeout: 5)
+        #expect(selected.success)
+        #expect(selected.stdout == "selected\nsaved-library\nargument with spaces\n")
+        try FileManager.default.removeItem(at: resident)
         let operatorScript = "#!/bin/sh\nexec /custom/openclaw \"$@\"\n"
         try operatorScript.write(to: cli, atomically: true, encoding: .utf8)
         _ = try await BundledRuntime.seed(bundle: bundle, profile: profile, homeDirectory: home, environment: [:])

@@ -187,13 +187,22 @@ export async function resolveDaemonServicePathDirs(params: {
   const argv = params.argv ?? process.argv;
   const env = params.env ?? process.env;
   const argv1 = argv[1]?.trim();
-  const dirs = new Set(resolveDaemonRuntimeBinDir(params.runtimePath));
+  const argvRealpath = argv1 && path.isAbsolute(argv1) ? safeRealpathSync(argv1) : undefined;
+  const activeRoot = argvRealpath ? resolveOpenClawPackageRootSync({ argv1: argvRealpath }) : null;
+  const appBinDir = await resolveMacosAppCliBinDir({ root: activeRoot, env, platform });
+  const dirs = new Set<string>();
   // An npx, dlx, or temp folder goes stale once its runner evicts it.
   const addDurable = (dir: string) => {
     if (!isDisposableInstallPath(safeRealpathSync(dir) ?? path.resolve(dir))) {
       dirs.add(dir);
     }
   };
+  if (appBinDir) {
+    addDurable(appBinDir);
+  }
+  for (const dir of resolveDaemonRuntimeBinDir(params.runtimePath) ?? []) {
+    dirs.add(dir);
+  }
   const commandName = path.basename(argv1 ?? "");
   // From npx or dlx the service runs the durable copy, so its launcher replaces the cache's.
   const durableBinDir =
@@ -214,12 +223,6 @@ export async function resolveDaemonServicePathDirs(params: {
     addDurable(path.dirname(argv1));
   }
 
-  const argvRealpath = argv1 && path.isAbsolute(argv1) ? safeRealpathSync(argv1) : undefined;
-  const activeRoot = argvRealpath ? resolveOpenClawPackageRootSync({ argv1: argvRealpath }) : null;
-  const appBinDir = await resolveMacosAppCliBinDir({ root: activeRoot, env, platform });
-  if (appBinDir) {
-    addDurable(appBinDir);
-  }
   for (const rawSegment of (env.PATH ?? "").split(path.delimiter)) {
     const segment = rawSegment.trim();
     if (!path.isAbsolute(segment)) {
