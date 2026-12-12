@@ -758,7 +758,9 @@ actor MacGatewayConnectionFleet {
                 guard let generation else { throw URLError(.notConnectedToInternet) }
                 let root = OpenClawConfigFile.loadDict()
                 guard ConnectionModeResolver.resolve(root: root).mode == .remote else { throw CancellationError() }
-                let endpoint = try GatewayEndpointStore.localEndpoint(hostingBesideRemotePrimary: true, root: root)
+                let endpoint = try await GatewayEndpointStore.localEndpoint(
+                    hostingBesideRemotePrimary: true,
+                    root: root)
                 let isCurrent = await MainActor.run {
                     let state = AppStateStore.shared
                     return active.value && state.connectionMode == .remote &&

@@ -299,8 +299,9 @@ final class ControlChannel {
             self.authSourceLabel = Self.formatAuthSource(authSource, isRemote: CommandResolver.connectionModeIsRemote())
             PresenceReporter.shared.sendImmediate(reason: "connect")
         } catch {
+            let tokenResolved = await GatewayEndpointStore.shared.hasResolvedLocalToken(for: self.endpointRevision())
             guard !Task.isCancelled else { return }
-            self.reportFailure(error, generation: generation)
+            self.reportFailure(error, generation: generation, localTokenResolved: tokenResolved)
         }
     }
 
@@ -389,25 +390,27 @@ final class ControlChannel {
             self.reconcileCurrentConnection(generation: generation)
             return data
         } catch {
+            let tokenResolved = await GatewayEndpointStore.shared.hasResolvedLocalToken(for: self.endpointRevision())
             // Closing a view cancels its requests, not the shared connection.
             // Only failures belonging to a live caller may trigger recovery.
             try Task.checkCancellation()
             // A retired read cannot change status, ping, or start recovery on its replacement.
             guard !(error is CancellationError),
                   lease.map(self.gateway.serverLeaseMatchesCurrentState) != false else { throw CancellationError() }
-            let message = self.reportFailure(error, generation: generation)
+            let message = self.reportFailure(error, generation: generation, localTokenResolved: tokenResolved)
             throw ControlChannelError.badResponse(message)
         }
     }
 
     @discardableResult
-    private func reportFailure(_ error: Error, generation: UInt64) -> String {
+    private func reportFailure(_ error: Error, generation: UInt64, localTokenResolved: Bool) -> String {
         _ = self.synchronizeRouteGeneration()
         let message = Self.friendlyGatewayMessage(
             error,
             configRoot: OpenClawConfigFile.loadDict(),
             env: ProcessInfo.processInfo.environment,
-            launchdSnapshot: GatewayLaunchAgentManager.launchdConfigSnapshot())
+            launchdSnapshot: GatewayLaunchAgentManager.launchdConfigSnapshot(),
+            localTokenResolved: localTokenResolved)
         let issue = GatewayCompatibilityIssue(error: error)
         self.logger.error("control channel operation failed \(message, privacy: .public)")
         if issue != nil, self.reconcileCurrentConnection(generation: generation) { return message }
@@ -455,7 +458,8 @@ final class ControlChannel {
         _ error: Error,
         configRoot: [String: Any],
         env: [String: String] = [:],
-        launchdSnapshot: @autoclosure () -> LaunchAgentPlistSnapshot? = nil) -> String
+        launchdSnapshot: @autoclosure () -> LaunchAgentPlistSnapshot? = nil,
+        localTokenResolved: Bool = false) -> String
     {
         if let ctrlErr = error as? ControlChannelError, let desc = ctrlErr.errorDescription {
             return desc
@@ -472,7 +476,8 @@ final class ControlChannel {
                GatewayEndpointStore.localTokenIsUnreadableSecretRef(
                    root: configRoot,
                    env: env,
-                   launchdSnapshot: launchdSnapshot())
+                   launchdSnapshot: launchdSnapshot(),
+                   tokenResolved: localTokenResolved)
             {
                 return Self.storedGatewayTokenMessage
             }

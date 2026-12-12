@@ -41,10 +41,9 @@ extension DashboardManager {
         if let endpoint = Self.immediateDashboardEndpoint(mode: mode) {
             return endpoint
         }
-        return try await Task.detached(priority: .userInitiated) {
-            await GatewayEndpointStore.shared.refresh()
-            return try await GatewayEndpointStore.shared.requireEndpoint()
-        }.value
+        // requireEndpoint already refreshes. Await the actor directly so cancellation
+        // reaches file resolution and one request does not read the provider twice.
+        return try await GatewayEndpointStore.shared.requireEndpoint()
     }
 
     func profileEndpoint(profileID: String) async throws -> GatewayConnection.EndpointSnapshot {
@@ -96,10 +95,8 @@ extension DashboardManager {
                 routeAuthority: nil)
         }
 
-        if mode == .local {
-            return try? GatewayEndpointStore.localEndpoint(hostingBesideRemotePrimary: false)
-        }
-
+        // Local credentials may require asynchronous file resolution. The endpoint store
+        // supplies them through primaryEndpoint, with its routing-generation checks.
         return nil
     }
 

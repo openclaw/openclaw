@@ -78,9 +78,7 @@ enum GatewayRemoteConfig {
     }
 
     private static func remoteString(_ key: String, root: [String: Any]) -> String? {
-        let gateway = root["gateway"] as? [String: Any]
-        let remote = gateway?["remote"] as? [String: Any]
-        return (remote?[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+        GatewayCredentialResolver.remoteString(key, root: root)
     }
 
     static func resolveTokenValue(root: [String: Any]) -> TokenValue {

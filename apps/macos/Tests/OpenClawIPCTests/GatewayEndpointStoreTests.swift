@@ -620,6 +620,90 @@ struct GatewayEndpointStoreTests {
         #expect(token == "service-token")
     }
 
+    @Test(arguments: ["token", "password"], ["valid", "missing", "malformed"])
+    func `typed file secret refs control final gateway handshake auth`(kind: String, fixture: String) async throws {
+        let directory = URL(fileURLWithPath: "/tmp/openclaw-file-handshake-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("runtime.json")
+        if fixture != "missing" {
+            let contents = fixture == "valid" ? #"{"GATEWAY_AUTH_TOKEN":"synthetic-file-credential"}"# : "{"
+            try Data(contents.utf8).write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        }
+        let root: [String: Any] = [
+            "gateway": [
+                "auth": ["mode": kind, kind: ["source": "file", "provider": "runtime", "id": "/GATEWAY_AUTH_TOKEN"]],
+                "remote": ["token": "synthetic-remote-fallback", "password": "synthetic-remote-fallback"],
+            ],
+            "secrets": ["providers": ["runtime": ["source": "file", "path": file.path]]],
+        ]
+        let config = try await GatewayEndpointStore._testLocalConfig(
+            root: root,
+            env: [
+                "OPENCLAW_GATEWAY_TOKEN": "synthetic-app-fallback",
+                "OPENCLAW_GATEWAY_PASSWORD": "synthetic-app-fallback",
+            ],
+            launchdSnapshot: self.makeLaunchAgentSnapshot(
+                token: "synthetic-service-fallback", password: "synthetic-service-fallback"))
+        let recorded = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
+        let session = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(sendHook: { _, message, sendIndex in
+                guard sendIndex == 0,
+                      let params = GatewayWebSocketTestSupport.connectRequestParams(from: message)
+                else { return }
+                let auth = params["auth"] as? [String: String] ?? [:]
+                recorded.withLock { $0 = auth }
+            })
+        })
+        let channel = GatewayChannelActor(
+            url: config.url,
+            token: config.token,
+            password: config.password,
+            session: WebSocketSessionBox(session: session),
+            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        do {
+            try await channel.connect()
+            let auth = recorded.withLock { $0 }
+            let expected = fixture == "valid" ? [kind: "synthetic-file-credential"] : [:]
+            #expect(auth == expected)
+        } catch {
+            await channel.shutdown()
+            throw error
+        }
+        await channel.shutdown()
+    }
+
+    @Test(arguments: [true, false])
+    func `file credential paths use scoped service provenance and one read`(alternateConfig: Bool) async throws {
+        let root: [String: Any] = [
+            "gateway": ["auth": ["mode": "token", "token": [
+                "source": "file", "provider": "runtime", "id": "/GATEWAY_AUTH_TOKEN",
+            ]]],
+            "secrets": ["providers": ["runtime": ["source": "file", "path": "~/runtime.json"]]],
+        ]
+        let reads = OSAllocatedUnfairLock<[String]>(initialState: [])
+        var environment = ["HOME": "/synthetic/app-home"]
+        if alternateConfig { environment["OPENCLAW_CONFIG_PATH"] = "/synthetic/alternate.json" }
+        let snapshot = self.makeLaunchAgentSnapshot(env: ["HOME": "/synthetic/service-home"])
+        let reader: GatewayFileSecret.Reader = { request in
+            reads.withLock { $0.append(request.path) }
+            return Data(#"{"GATEWAY_AUTH_TOKEN":"synthetic-file-credential"}"#.utf8)
+        }
+        let token = try await GatewayEndpointStore.resolveGatewayCredentialWithFile(
+            .token, isRemote: false, root: root, env: environment, launchdSnapshot: snapshot, fileReader: reader)
+        let password = try await GatewayEndpointStore.resolveGatewayCredentialWithFile(
+            .password, isRemote: false, root: root, env: environment, launchdSnapshot: snapshot, fileReader: reader)
+        #expect(token != nil)
+        #expect(password == nil)
+        #expect(reads
+            .withLock { $0 } ==
+            [alternateConfig ? "/synthetic/app-home/runtime.json" : "/synthetic/service-home/runtime.json"])
+    }
+
     @Test func `typed env secret refs control final gateway handshake auth`() async throws {
         let snapshot = self.makeLaunchAgentSnapshot(
             env: [
@@ -732,41 +816,78 @@ struct GatewayEndpointStoreTests {
             token: "service-token")
         let noAuthSnapshot = self.makeLaunchAgentSnapshot(env: [:])
 
-        let cases: [(
-            root: [String: Any],
-            token: String?,
-            password: String?,
-            authPresent: Bool,
-            launchdSnapshot: LaunchAgentPlistSnapshot)] = [
-            (allowedRoot, "custom-token", nil, true, snapshot),
-            (deniedRoot, nil, nil, false, snapshot),
-            (passwordRoot, nil, "custom-password", true, snapshot), // pragma: allowlist secret
-            (trustedProxyRoot, nil, "custom-password", true, snapshot), // pragma: allowlist secret
-            (remoteTokenRoot, nil, "custom-password", true, remoteTokenSnapshot), // pragma: allowlist secret
-            (remoteTokenRoot, "service-token", nil, true, serviceTokenSnapshot),
-            (
-                ["gateway": ["auth": ["password": "$GW_PASSWORD"]]],
-                "service-token",
-                nil,
-                true,
-                self.makeLaunchAgentTokenSnapshot("service-token")),
-            (
-                ["gateway": ["auth": ["password": "${GW_PASSWORD}"]]],
-                "service-token",
-                nil,
-                true,
-                self.makeLaunchAgentTokenSnapshot("service-token")),
-            (remotePasswordRoot, nil, "remote-password", true, remotePasswordSnapshot), // pragma: allowlist secret
-            (
-                remotePasswordWithLocalPasswordRefRoot,
-                "service-token",
-                nil,
-                true,
-                remotePasswordWithServiceTokenSnapshot),
-            (trustedProxyRemotePasswordRoot, nil, nil, false, noAuthSnapshot),
+        struct HandshakeCase {
+            let root: [String: Any]
+            let token: String?
+            let password: String?
+            let authPresent: Bool
+            let launchdSnapshot: LaunchAgentPlistSnapshot
+        }
+        let cases: [HandshakeCase] = [
+            .init(
+                root: allowedRoot,
+                token: "custom-token",
+                password: nil,
+                authPresent: true,
+                launchdSnapshot: snapshot),
+            .init(root: deniedRoot, token: nil, password: nil, authPresent: false, launchdSnapshot: snapshot),
+            .init(
+                root: passwordRoot,
+                token: nil,
+                password: "custom-password",
+                authPresent: true,
+                launchdSnapshot: snapshot), // pragma: allowlist secret
+            .init(
+                root: trustedProxyRoot,
+                token: nil,
+                password: "custom-password",
+                authPresent: true,
+                launchdSnapshot: snapshot), // pragma: allowlist secret
+            .init(
+                root: remoteTokenRoot,
+                token: nil,
+                password: "custom-password",
+                authPresent: true,
+                launchdSnapshot: remoteTokenSnapshot), // pragma: allowlist secret
+            .init(
+                root: remoteTokenRoot,
+                token: "service-token",
+                password: nil,
+                authPresent: true,
+                launchdSnapshot: serviceTokenSnapshot),
+            .init(
+                root: ["gateway": ["auth": ["password": "$GW_PASSWORD"]]],
+                token: "service-token",
+                password: nil,
+                authPresent: true,
+                launchdSnapshot: self.makeLaunchAgentTokenSnapshot("service-token")),
+            .init(
+                root: ["gateway": ["auth": ["password": "${GW_PASSWORD}"]]],
+                token: "service-token",
+                password: nil,
+                authPresent: true,
+                launchdSnapshot: self.makeLaunchAgentTokenSnapshot("service-token")),
+            .init(
+                root: remotePasswordRoot,
+                token: nil,
+                password: "remote-password",
+                authPresent: true,
+                launchdSnapshot: remotePasswordSnapshot), // pragma: allowlist secret
+            .init(
+                root: remotePasswordWithLocalPasswordRefRoot,
+                token: "service-token",
+                password: nil,
+                authPresent: true,
+                launchdSnapshot: remotePasswordWithServiceTokenSnapshot),
+            .init(
+                root: trustedProxyRemotePasswordRoot,
+                token: nil,
+                password: nil,
+                authPresent: false,
+                launchdSnapshot: noAuthSnapshot),
         ]
         for testCase in cases {
-            let config = try GatewayEndpointStore._testLocalConfig(
+            let config = try await GatewayEndpointStore._testLocalConfig(
                 root: testCase.root,
                 env: [:],
                 launchdSnapshot: testCase.launchdSnapshot)
@@ -802,7 +923,7 @@ struct GatewayEndpointStoreTests {
         }
     }
 
-    @Test func `inferred gateway auth selects one typed credential surface`() throws {
+    @Test func `inferred gateway auth selects one typed credential surface`() async throws {
         let tokenRoot: [String: Any] = [
             "gateway": ["auth": [
                 "token": ["source": "env", "provider": "restricted", "id": "GW_TOKEN"],
@@ -843,7 +964,7 @@ struct GatewayEndpointStoreTests {
             (passwordRoot, passwordWithAmbientToken, "ambient-token", nil),
         ]
         for (root, snapshot, expectedToken, expectedPassword) in cases {
-            let config = try GatewayEndpointStore._testLocalConfig(
+            let config = try await GatewayEndpointStore._testLocalConfig(
                 root: root,
                 env: [:],
                 launchdSnapshot: snapshot)
@@ -852,9 +973,9 @@ struct GatewayEndpointStoreTests {
         }
     }
 
-    @Test func `inferred gateway auth follows service environment over app only fallback`() throws {
+    @Test func `inferred gateway auth follows service environment over app only fallback`() async throws {
         let snapshot = self.makeLaunchAgentTokenSnapshot("service-token")
-        let config = try GatewayEndpointStore._testLocalConfig(
+        let config = try await GatewayEndpointStore._testLocalConfig(
             root: [:],
             env: ["OPENCLAW_GATEWAY_PASSWORD": "app-password"], // pragma: allowlist secret
             launchdSnapshot: snapshot)
@@ -863,7 +984,7 @@ struct GatewayEndpointStoreTests {
         #expect(config.password == nil)
     }
 
-    @Test func `inferred gateway auth masks ambient password behind unresolved local password ref`() throws {
+    @Test func `inferred gateway auth masks ambient password behind unresolved local password ref`() async throws {
         let snapshot = self.makeLaunchAgentSnapshot(
             env: [
                 "OPENCLAW_GATEWAY_TOKEN": "service-token",
@@ -882,7 +1003,7 @@ struct GatewayEndpointStoreTests {
                 "allowlist": ["MISSING_SERVICE_PASSWORD"],
             ]]],
         ]
-        let config = try GatewayEndpointStore._testLocalConfig(
+        let config = try await GatewayEndpointStore._testLocalConfig(
             root: root,
             env: [:],
             launchdSnapshot: snapshot)
@@ -1888,7 +2009,7 @@ extension GatewayEndpointStoreTests {
         #expect(host == "192.168.1.10")
     }
 
-    @Test func `local config uses local gateway auth and host resolution`() throws {
+    @Test func `local config uses local gateway auth and host resolution`() async throws {
         let snapshot = self.makeLaunchAgentSnapshot(
             env: [:],
             token: "launchd-token",
@@ -1905,13 +2026,14 @@ extension GatewayEndpointStoreTests {
             ],
         ]
 
-        let config = try GatewayEndpointStore._testLocalConfig(
+        let config = try await GatewayEndpointStore._testLocalConfig(
             root: root,
             env: [:],
             launchdSnapshot: snapshot,
-            tailscaleIP: "100.64.1.8")
+            tailscaleIP: "100.64.1.8",
+            port: 18790)
 
-        #expect(config.url.absoluteString == "wss://100.64.1.8:\(GatewayEnvironment.gatewayPort())")
+        #expect(config.url.absoluteString == "wss://100.64.1.8:18790")
         #expect(config.token == "launchd-token")
         #expect(config.password == nil)
     }
