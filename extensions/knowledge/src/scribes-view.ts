@@ -336,10 +336,14 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
     start: async (setup, text) => {
       const { drafted } = snapshot.scribe;
       if (snapshot.scribe.requiredTools || drafted) {
-        const { missing } = await ui.base.invoke("scribe_preflight", {
-          agent: agentId,
-          scribe: drafted ? { readsSkills: drafted.skills.length > 0 } : snapshot.scribe.id,
-        });
+        const { missing } = await ui.base.invoke(
+          "scribe_preflight",
+          {
+            agent: agentId,
+            scribe: drafted ? { readsSkills: drafted.skills.length > 0 } : snapshot.scribe.id,
+          },
+          drafted && snapshot.session ? { agentId, sessionKey: snapshot.session.key } : undefined,
+        );
         if (missing.length) {
           throw new ScribeActionError(
             t("knowledge.scribes.missingTools", { tools: missing.join(", ") }),

@@ -542,8 +542,9 @@ and the prompt its runs get before anything is saved or run.
   the result. Incomplete items stay pending for the next run.
   Its automation allows only
   `skills_read` for the approved skills and files in their folders, the source's
-  read-only MCP tools, and Knowledge's tools other than `knowledge_attach_file`, so a run cannot open
-  other files, change the source, run commands, or use other plugins' tools.
+  MCP tools marked read-only by the server, and Knowledge's tools other than
+  `knowledge_attach_file`. OpenClaw checks the server's declaration. The server
+  controls what each tool actually does. Review the listed tools before starting.
   It runs daily at 7:00 AM.
   Its detail shows it follows `knowledge-source-ingest` from Knowledge.
 - Knowledge uses the installed reader's owner to match skills and connections.
@@ -569,7 +570,10 @@ and the prompt its runs get before anything is saved or run.
   allows gets no suggestion.
 - Setup skips skills stored on remote workspaces that it cannot read. Before
   saving, it checks that the agent can use the required Knowledge tools and,
-  for a skill source, the skill reader.
+  for a skill source, the skill reader. Skill drafts need access to files inside
+  their approved skill folders. A sandboxed scribe cannot open those files,
+  so setup stops before saving the schedule. Connection-only drafts do not
+  require skill files.
 - When removal or replacement is confirmed, or the plugin starts supplying its
   own scribe, the next administrator to open Scribes pauses the draft. An
   incomplete skill inventory leaves the automation unchanged. If a pause

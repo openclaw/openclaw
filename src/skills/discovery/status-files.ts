@@ -25,8 +25,11 @@ export function readWorkspaceSkillStatusFacts(params: {
       ? workspaceLock
       : readClawHubSkillsLockfileStatusSync(managedParent);
   const locks = [workspaceLock, managedLock];
-  const unreported = new Set(
-    locks.flatMap((lock) => (lock.kind === "found" ? Object.keys(lock.lock.skills) : [])),
+  const unreported = new Map(
+    locks.map((lock) => [
+      lock,
+      new Set(lock.kind === "found" ? Object.keys(lock.lock.skills) : []),
+    ]),
   );
   const missingFiles = new Map<string, NonNullable<SkillStatusEntry["missingFiles"]>>();
   for (const { file, target, line } of findMissingSkillFiles(
@@ -42,6 +45,7 @@ export function readWorkspaceSkillStatusFacts(params: {
     const source = resolveSkillSource(entry.skill);
     const bundled = source === "openclaw-bundled" || source === "openclaw-custodian";
     const managed = source === "openclaw-managed";
+    const lockRead = managed ? managedLock : workspaceLock;
     const skillKey = resolveSkillKey(entry);
     const clawhub =
       params.workspaceDir && !bundled
@@ -49,12 +53,12 @@ export function readWorkspaceSkillStatusFacts(params: {
             workspaceDir: managed ? managedParent : params.workspaceDir,
             skillDir: entry.skill.baseDir,
             skillKey,
-            lockRead: managed ? managedLock : workspaceLock,
+            lockRead,
             lockfileScope: managed ? "managed" : "workspace",
           })
         : undefined;
     if (clawhub?.valid) {
-      unreported.delete(clawhub.slug);
+      unreported.get(lockRead)?.delete(clawhub.slug);
     }
     const card = readLocalSkillCardSync(entry.skill.baseDir);
     const missing = missingFiles.get(entry.skill.filePath);
@@ -77,6 +81,6 @@ export function readWorkspaceSkillStatusFacts(params: {
     clawhubInventoryComplete:
       locks.some((lock) => lock.kind === "found") &&
       locks.every((lock) => lock.kind !== "malformed") &&
-      unreported.size === 0,
+      locks.every((lock) => unreported.get(lock)?.size === 0),
   };
 }

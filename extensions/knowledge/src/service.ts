@@ -842,7 +842,13 @@ export function createKnowledgeService(
       if (!required) {
         throw new Error("Unknown Scribe preflight.");
       }
-      const target = { agentId: input.agent };
+      const skillDraft = typeof input.scribe !== "string" && input.scribe.readsSkills;
+      const target = {
+        agentId: input.agent,
+        ...(skillDraft && context.action.agentId === input.agent && context.action.sessionKey
+          ? { sessionKey: context.action.sessionKey }
+          : {}),
+      };
       const reports = await Promise.all([
         required.core.length
           ? api.runtime.agent.explainToolAvailability({ ...target, toolNames: required.core })
@@ -853,9 +859,15 @@ export function createKnowledgeService(
           pluginId: "knowledge",
         }),
       ]);
+      const { sandbox } = reports[1];
+      const skillFilesUnavailable = skillDraft && (sandbox.sandboxed ?? sandbox.mode !== "off");
       return {
         missing: reports.flatMap((report) =>
-          report.tools.filter((tool) => !tool.available).map((tool) => tool.name),
+          report.tools
+            .filter(
+              (tool) => !tool.available || (skillFilesUnavailable && tool.name === "skills_read"),
+            )
+            .map((tool) => tool.name),
         ),
       };
     },

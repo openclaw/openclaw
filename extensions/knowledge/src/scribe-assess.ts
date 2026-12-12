@@ -17,7 +17,7 @@ type Tool = { id: string; description: string };
 
 const prompt = (source: string, skills: readonly Skill[], tools: readonly Tool[]) =>
   [
-    "Knowledge can add a scribe: a scheduled run that reads a source and saves the decisions, commitments, project news and facts about people and projects worth remembering. The run can only open the skills below with skills_read and the files inside those skill folders, call the read-only tools below, and use Knowledge's own tools. It can't open other files, run commands, call other tools, or change anything in the source.",
+    "Knowledge can add a scribe: a scheduled run that reads a source and saves the decisions, commitments, project news and facts about people and projects worth remembering. The run can only open the skills below with skills_read and the files inside those skill folders, call the tools the server marks as read-only below, and use Knowledge's own tools. Do not propose opening other files, running commands, calling other tools, or modifying the source.",
     "",
     `Decide whether such a run could read content from ${JSON.stringify(source)} that is worth remembering. Answer no when the skills only change how the agent works (writing style, formatting, coding help, tool or provider setup), or when what they describe can only be reached with tools the run doesn't have.`,
     "",

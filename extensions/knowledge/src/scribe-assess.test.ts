@@ -25,20 +25,35 @@ it("assesses through the selected authorized agent only", async () => {
 
 it("preflights ingestion and limits the skill reader check to skill drafts", async () => {
   const { api } = hostApi(dirs.make("draft-preflight-"));
+  const sandbox: { mode: string; sandboxed?: boolean } = { mode: "off" };
+  const denied = new Set(["skills_read", "knowledge_scribe_checkpoint"]);
   const explainToolAvailability = vi.fn(
     async ({ toolNames }: { toolNames: readonly string[] }) => ({
-      tools: toolNames.map((name) => ({
-        name,
-        available: !["skills_read", "knowledge_scribe_checkpoint"].includes(name),
-      })),
+      sandbox,
+      tools: toolNames.map((name) => ({ name, available: !denied.has(name) })),
     }),
   );
   Object.assign(api.runtime.agent, { explainToolAvailability });
   const service = createKnowledgeService(api);
+  const context = operatorContext(api);
   const check = (readsSkills: boolean) =>
-    service.scribe_preflight({ agent: "main", scribe: { readsSkills } }, operatorContext(api));
+    service.scribe_preflight({ agent: "main", scribe: { readsSkills } }, context);
   await expect(check(true)).resolves.toEqual({
     missing: ["skills_read", "knowledge_scribe_checkpoint"],
   });
   await expect(check(false)).resolves.toEqual({ missing: ["knowledge_scribe_checkpoint"] });
+  denied.clear();
+  await expect(check(true)).resolves.toEqual({ missing: [] });
+  sandbox.mode = "non-main";
+  await expect(check(true)).resolves.toEqual({ missing: ["skills_read"] });
+  await expect(check(false)).resolves.toEqual({ missing: [] });
+  sandbox.mode = "all";
+  await expect(check(true)).resolves.toEqual({ missing: ["skills_read"] });
+  context.action.agentId = "main";
+  context.action.sessionKey = "agent:main:dock:notes";
+  sandbox.sandboxed = false;
+  await expect(check(true)).resolves.toEqual({ missing: [] });
+  expect(explainToolAvailability).toHaveBeenCalledWith(
+    expect.objectContaining({ sessionKey: context.action.sessionKey }),
+  );
 });
