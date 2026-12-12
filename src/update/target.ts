@@ -14,6 +14,7 @@ import { normalizePackageTagInput } from "../infra/package-tag.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
+import { isFullGitObjectId } from "../infra/update-dev-target.js";
 import {
   canResolveRegistryVersionForPackageTarget,
   resolveGlobalInstallSpec,
@@ -97,6 +98,29 @@ export function resolveTargetKind(
   requestedChannel?: UpdateChannel,
 ): UpdateTarget["kind"] {
   return requestedChannel === "stable" || requestedChannel === "beta" ? "package" : installed;
+}
+
+/** CLI pins must fit the shipped build identity and keep Git selection distinct from package switches. */
+export function assertGitUpdateOptions(opts: {
+  sha?: string;
+  channel?: UpdateChannel | null;
+}): void {
+  if (opts.sha === undefined) {
+    return;
+  }
+  if (opts.sha.length === 64 && isFullGitObjectId(opts.sha)) {
+    throw new Error(
+      "This build supports SHA-1 commit pins only. Use a SHA-1 checkout or a package install.",
+    );
+  }
+  if (opts.sha.length !== 40 || !isFullGitObjectId(opts.sha)) {
+    throw new Error("--sha requires a full 40-character hexadecimal SHA-1 commit ID.");
+  }
+  if (resolveTargetKind("git", opts.channel ?? undefined) === "package") {
+    throw new Error(
+      "--sha cannot be combined with an explicit package channel. Omit --channel or select --channel dev for a Git commit.",
+    );
+  }
 }
 
 /** A replay may have the same contents as the serving build but a new commit timestamp. */

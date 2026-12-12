@@ -248,31 +248,20 @@ it("sends a pinned commit and the --timeout budget that the Gateway protocol acc
   expect(validateUpdateRunParams(sent[0])).toBe(true);
 });
 
-it("prepares a tracked SHA-256 pin locally without changing the Gateway protocol", async () => {
-  const sha = "a".repeat(64);
-  expect(
-    validateUpdateRunParams({
-      target: { kind: "git", upstreamRef: install.upstream, upstreamSha: sha },
+it("refuses unsupported SHA-256 pins before admission or mutation", async () => {
+  await expect(
+    runReleaseUpdateCli({
+      json: true,
+      restart: true,
+      runningRoot: root,
+      storedChannel: "stable",
+      sha: "a".repeat(64),
     }),
-  ).toBe(false);
-  prepareReply.mockResolvedValueOnce({
-    status: "current",
-    version: VERSION,
-    pluginsChanged: false,
-    restartRequired: false,
-  });
-  await runReleaseUpdateCli({
-    json: true,
-    restart: true,
-    runningRoot: root,
-    storedChannel: "stable",
-    sha,
-  });
-  expect(prepared).toEqual([
-    expect.objectContaining({ sha, channel: "stable", runningRoot: root }),
-  ]);
+  ).rejects.toThrow("SHA-1");
+  expect(prepared).toEqual([]);
   expect(sent).toEqual([]);
   expect(mutateConfig).not.toHaveBeenCalled();
+  expect(createRun).not.toHaveBeenCalled();
 });
 
 it.each([

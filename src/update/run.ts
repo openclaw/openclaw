@@ -93,14 +93,24 @@ import {
 /** Preparation budget; an overrun keeps custody until its owner releases or exits. */
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
 
+export type UpdateChannelExpectation = { value: UpdateChannel | undefined };
 export type UpdateChannelChange = { previous: UpdateChannel | undefined; written: UpdateChannel };
 
-export async function writeUpdateChannel(channel: UpdateChannel): Promise<UpdateChannelChange> {
+export async function writeUpdateChannel(
+  channel: UpdateChannel,
+  expected?: UpdateChannelExpectation,
+): Promise<UpdateChannelChange> {
   const { result } = await mutateConfigFileWithRetry({
     base: "source",
     afterWrite: { mode: "auto" },
     mutate: (next) => {
       const previousChannel = next.update?.channel;
+      if (expected && previousChannel !== expected.value) {
+        throw new UpdatePreMutationError(
+          "cancelled",
+          "The saved update channel changed during Gateway fallback. No release was prepared. Retry openclaw update with the intended channel.",
+        );
+      }
       next.update = { ...next.update, channel };
       return previousChannel;
     },
@@ -151,6 +161,8 @@ export async function prepareUpdate(params: {
   gitPin?: { tag: string; yes?: boolean; json: boolean };
   /** The CLI's explicit channel, distinct from the effective saved/default channel above. */
   requestedChannel?: UpdateChannel;
+  /** A restored RPC preference must still belong to this local fallback at the final write. */
+  expectedChannel?: UpdateChannelExpectation;
   sha?: string;
   /** The installer switches to its first Git release using the existing dev candidate walk. */
   firstDevSwitch?: { devTarget?: DevUpdateTarget; reapplyLocalOverrides?: boolean };
@@ -423,7 +435,7 @@ export async function prepareUpdate(params: {
         }
         // Capture the source value in the same mutation that changes it, under the
         // preparation lock. Failed local preparation restores this value before release.
-        undoChannel = await writeUpdateChannel(params.requestedChannel);
+        undoChannel = await writeUpdateChannel(params.requestedChannel, params.expectedChannel);
       }
       if (Date.now() >= deadline) {
         return await timedOut();

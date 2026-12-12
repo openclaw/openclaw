@@ -58,9 +58,10 @@ import {
   restoreUpdateChannel,
   writeUpdateChannel,
   type UpdateChannelChange,
+  type UpdateChannelExpectation,
 } from "./run.js";
 import { readTrial, resolvePrefix } from "./store.js";
-import { resolveTarget, resolveTargetKind } from "./target.js";
+import { assertGitUpdateOptions, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
 /** Prepare, plus a trial that includes the boot migration. */
@@ -333,6 +334,7 @@ export async function tryRunSystemServicePackageUpdate(
 }
 
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
+  assertGitUpdateOptions(opts);
   const startedAt = Date.now();
   if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
     return;
@@ -346,7 +348,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
-  // The Gateway pin schema requires an upstream and a SHA-1; other pins prepare locally.
+  // The Gateway pin schema requires an upstream; pins without one prepare locally.
   const upstreamRef = opts.sha
     ? (await resolveStartupInstallStatus(false, new AbortController().signal)).status.git?.upstream
     : undefined;
@@ -355,7 +357,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.tag ||
     opts.firstDevSwitch ||
     switchingToPackage ||
-    (opts.sha && (!upstreamRef || opts.sha.length !== 40)),
+    (opts.sha && !upstreamRef),
   );
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
@@ -413,6 +415,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       : undefined;
   requireUpdateBudget(deadline);
   let channelChange: UpdateChannelChange | undefined;
+  let expectedChannel: UpdateChannelExpectation | undefined;
   const saveChannel = async () => {
     if (channel) {
       channelChange = await writeUpdateChannel(channel);
@@ -436,6 +439,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         "The update channel changed while contacting the Gateway. No local update was started. Retry openclaw update with the intended channel.";
       throw new ExpectedCliError({ message, humanOutput: message, machineOutput: message });
     }
+    expectedChannel = { value: channelChange.previous };
     channelChange = undefined;
   }
   let record: UpdateRunRecord | undefined;
@@ -448,12 +452,17 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           record: await followRun(request.runId, request.connection, opts.json, deadline),
           channelChange: undefined,
         }
-      : await updateWithoutGateway(opts, deadline, async () => {
-          if (opts.restart) {
-            // Capture configuration and auth while the original schema is still readable.
-            restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
-          }
-        });
+      : await updateWithoutGateway(
+          opts,
+          deadline,
+          async () => {
+            if (opts.restart) {
+              // Capture configuration and auth while the original schema is still readable.
+              restartConnection = (await prepareLocalGatewayRestartConnection()) ?? null;
+            }
+          },
+          expectedChannel,
+        );
     record = result;
     if (localChannelChange) {
       channelChange = localChannelChange;
@@ -771,6 +780,7 @@ async function updateWithoutGateway(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
   beforeFirstSwitch: () => Promise<void>,
+  expectedChannel?: UpdateChannelExpectation,
 ): Promise<{
   record: UpdateRunRecord | undefined;
   channelChange?: UpdateChannelChange;
@@ -816,6 +826,7 @@ async function updateWithoutGateway(
       runningVersion: VERSION,
       channel,
       requestedChannel: opts.channel,
+      expectedChannel,
       sha: opts.sha,
       tag: opts.tag,
       gitPin: opts.gitTag ? { tag: opts.gitTag, yes: opts.yes, json: opts.json } : undefined,

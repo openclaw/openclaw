@@ -13,6 +13,7 @@ import * as nodeService from "../daemon/node-service.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
+import * as gatewayCall from "../gateway/call.js";
 import * as gitCommit from "../infra/git-commit.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
@@ -25,6 +26,7 @@ import {
   writeFixtureFiles,
 } from "../infra/update-runner-git-candidate.test-support.js";
 import * as processExec from "../process/exec.js";
+import { defaultRuntime } from "../runtime.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -185,6 +187,58 @@ it.each(["current", "failed", "failed-after-edit"] as const)(
     expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe(
       result === "current" ? "dev" : result === "failed-after-edit" ? "beta" : "stable",
     );
+  },
+);
+
+it.each([undefined, "stable"] as const)(
+  "preserves a competing channel edit after RPC restoration (previous=%s)",
+  async (previous) => {
+    const fixture = await selectedRelease();
+    const configPath = path.join(root, "state", "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    await fs.writeFile(configPath, JSON.stringify({ update: { channel: previous } }));
+    vi.spyOn(gatewayCall, "prepareLocalGatewayRestartConnection").mockResolvedValue(undefined);
+    vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    const observe = installationIdentity.readGitUpdateInstallation;
+    let edited = false;
+    vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockImplementation(
+      async (...args) => {
+        if (!edited) {
+          expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe(previous);
+          edited = true;
+          await configMutation.mutateConfigFileWithRetry({
+            base: "source",
+            afterWrite: { mode: "auto" },
+            mutate: (next) => {
+              next.update = { ...next.update, channel: "beta" };
+            },
+          });
+        }
+        return observe(...args);
+      },
+    );
+    const build = vi.spyOn(prepareGitModule, "prepareGit").mockResolvedValue({
+      ok: false,
+      reason: "fixture-build-stopped",
+      stderrTail: "Unexpected staging",
+    });
+    const exitCode = process.exitCode;
+    await runReleaseUpdateCli({
+      json: true,
+      restart: true,
+      yes: true,
+      runningRoot: fixture.updater,
+      channel: "dev",
+      storedChannel: previous,
+    }).finally(() => {
+      process.exitCode = exitCode;
+    });
+    const [run] = await listUpdateRunsAsync();
+    expect(run).toMatchObject({ status: "skipped", reason: "cancelled" });
+    expect(run?.origin.nextAction).toContain("channel changed");
+    expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe("beta");
+    expect(build).not.toHaveBeenCalled();
+    expect(await readTrial()).toBeNull();
   },
 );
 

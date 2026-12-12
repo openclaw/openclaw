@@ -201,6 +201,15 @@ it.each([
     const strictServer = vi
       .spyOn(processExec, "runCommandWithTimeout")
       .mockImplementation((argv, options) => {
+        if (argv.includes("ls-remote") && argv.at(-1) === "upstream") {
+          return Promise.resolve(
+            createCommandResult({
+              code: 0,
+              stdout: "",
+              outputLimitExceeded: true,
+            }),
+          );
+        }
         if (argv.includes("fetch")) {
           const input = typeof options === "object" ? options.input : undefined;
           const requested = input ? String(input).trim().split("\n") : argv;

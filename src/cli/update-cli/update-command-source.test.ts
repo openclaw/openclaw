@@ -186,7 +186,22 @@ it.each([
   },
 );
 
-it.each(["main", "a".repeat(7), "a".repeat(41), "a".repeat(65)])(
+it.each(["stable", "beta"] as const)(
+  "refuses a Git SHA with explicit package channel %s before discovery",
+  async (channel) => {
+    const discover = vi
+      .spyOn(shared, "resolveUpdateRoot")
+      .mockRejectedValue(new Error("discovery"));
+    for (const dryRun of [true, false]) {
+      await expect(prepareUpdateCommand({ sha: "a".repeat(40), channel, dryRun })).rejects.toThrow(
+        "--sha cannot be combined",
+      );
+    }
+    expect(discover).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["main", "a".repeat(7), "a".repeat(41), "a".repeat(64), "a".repeat(65)])(
   "refuses non-exact --sha %s before installation admission",
   async (sha) => {
     const discover = vi
@@ -194,14 +209,14 @@ it.each(["main", "a".repeat(7), "a".repeat(41), "a".repeat(65)])(
       .mockRejectedValue(new Error("installation admission"));
     for (const dryRun of [false, true]) {
       await expect(prepareUpdateCommand({ sha, dryRun, restart: false })).rejects.toThrow(
-        "--sha requires a full 40- or 64-character",
+        /40-character|SHA-1/u,
       );
     }
     expect(discover).not.toHaveBeenCalled();
   },
 );
 
-it.each(["a".repeat(40), "A".repeat(64)])(
+it.each(["a".repeat(40), "A".repeat(40)])(
   "admits full --sha %s before inspecting its installation",
   async (sha) => {
     const discover = vi
@@ -241,15 +256,21 @@ it.each(["sha1", "sha256"] as const)(
     for (const dryRun of [true, false]) {
       await expect(
         prepareUpdateCommand({ sha: mismatched, dryRun, restart: false }),
-      ).rejects.toThrow(`--sha requires a full ${sha.length}-character`);
+      ).rejects.toThrow("SHA-1");
       expect(fs.existsSync(path.join(home, "state"))).toBe(false);
     }
-    await expect(
-      prepareUpdateCommand({ sha, dryRun: true, restart: false }),
-    ).resolves.toMatchObject({
-      discoveredRoot: root,
-      installKind: "git",
-    });
+    if (format === "sha256") {
+      await expect(prepareUpdateCommand({ sha, dryRun: true, restart: false })).rejects.toThrow(
+        "SHA-1 checkout",
+      );
+    } else {
+      await expect(
+        prepareUpdateCommand({ sha, dryRun: true, restart: false }),
+      ).resolves.toMatchObject({
+        discoveredRoot: root,
+        installKind: "git",
+      });
+    }
     expect(fs.existsSync(path.join(home, "state"))).toBe(false);
     if (format === "sha256") {
       const execute = gitExec.executeGitCommand;
@@ -261,7 +282,7 @@ it.each(["sha1", "sha256"] as const)(
             })
           : execute(commandRoot, args, options),
       );
-      await expect(prepareUpdateCommand({ sha, dryRun: true })).rejects.toThrow(
+      await expect(prepareUpdateCommand({ sha: mismatched, dryRun: true })).rejects.toThrow(
         "Could not determine the Git object format",
       );
       expect(fs.existsSync(path.join(home, "state"))).toBe(false);

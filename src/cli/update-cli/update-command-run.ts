@@ -25,7 +25,7 @@ import {
   readControlPlaneUpdateSentinelMeta,
   UPDATE_RUN_ID_ENV,
 } from "../../infra/update-control-plane-sentinel.js";
-import { isFullGitObjectId, readDevUpdateTarget } from "../../infra/update-dev-target.js";
+import { readDevUpdateTarget } from "../../infra/update-dev-target.js";
 import { createUpdatePreflightDiagnostics } from "../../infra/update-failure-facts.js";
 import { normalizeUpdateFailureResult } from "../../infra/update-failure-result.js";
 import { readGitObjectIdLength } from "../../infra/update-git-metadata.js";
@@ -86,6 +86,7 @@ import { defaultRuntime } from "../../runtime.js";
 import { readConfigMachineStateRowInDatabase } from "../../state/config-machine-state-row.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowedAtPath } from "../../state/openclaw-state-ownership-preflight.js";
+import { assertGitUpdateOptions } from "../../update/target.js";
 import { VERSION } from "../../version.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { reportHostOwnedUpdate } from "./host-owned.js";
@@ -558,9 +559,7 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
   const timeoutMs = parseUpdateTimeoutMs(opts.timeout);
   const shouldRestart = opts.restart !== false;
   const requestedChannel = parseUpdateChannel(opts.channel);
-  if (opts.sha !== undefined && !isFullGitObjectId(opts.sha)) {
-    throw new Error("--sha requires a full 40- or 64-character hexadecimal Git object ID.");
-  }
+  assertGitUpdateOptions({ sha: opts.sha, channel: requestedChannel });
   const devTarget = requestedChannel === "dev" ? readDevUpdateTarget() : undefined;
 
   // The shim can move during preparation; the loaded module owns the executing generation.
@@ -591,8 +590,10 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
         "Could not determine the Git object format. Check the checkout and retry --sha.",
       );
     }
-    if (opts.sha.length !== length) {
-      throw new Error(`--sha requires a full ${length}-character commit ID for this Git checkout.`);
+    if (length !== 40) {
+      throw new Error(
+        "This Git repository uses SHA-256. This build supports SHA-1 commit pins only; use a SHA-1 checkout or a package install.",
+      );
     }
   }
   if (!postCoreUpdateResume && opts.dryRun !== true && isGatewayExternallySupervised()) {

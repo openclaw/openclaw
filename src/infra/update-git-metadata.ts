@@ -170,38 +170,44 @@ export async function readGitRemoteFetchRefs(
   if (configured === null) {
     return null;
   }
-  const advertisement = await readGit("ls-remote", "--", remote);
-  if (advertisement === null) {
-    return null;
-  }
+  const refspecs = configured === "" ? ["HEAD"] : configured.replace(/\0$/u, "").split("\0");
+  const sources = refspecs
+    .filter((ref) => ref && !ref.startsWith("^"))
+    .map((ref) => ref.replace(/^\+/u, "").split(":", 1)[0]!);
   const refs = new Set<string>();
-  for (const line of advertisement.split(/\r?\n/u).filter(Boolean)) {
-    const [sha, ref, extra] = line.split("\t");
-    if (!sha || !ref || extra !== undefined || !isFullGitObjectId(sha)) {
+  // Query one configured source at a time: unrelated namespaces cannot consume the output cap,
+  // and a large mapping set does not move the fetch argv limit into discovery.
+  for (const source of new Set(sources)) {
+    const name = !source || source === "@" ? "HEAD" : source;
+    const patterns = configured === "" || name.includes("*") ? [name] : gitRefSpellings(name);
+    const advertisement = await readGit("ls-remote", "--", remote, ...patterns);
+    if (advertisement === null) {
       return null;
     }
-    if (!ref.endsWith("^{}")) {
-      refs.add(ref);
+    for (const line of advertisement.split(/\r?\n/u).filter(Boolean)) {
+      const [sha, ref, extra] = line.split("\t");
+      if (!sha || !ref || extra !== undefined || !isFullGitObjectId(sha)) {
+        return null;
+      }
+      if (!ref.endsWith("^{}")) {
+        refs.add(ref);
+      }
     }
   }
-  // With no configured mapping, Git fetch uses the advertised remote HEAD.
+  // ls-remote globs also match ref tails. Keep the configured source's exact fetch semantics.
   if (configured === "") {
     return refs.has("HEAD") ? ["HEAD"] : [];
   }
-  const refspecs = configured.replace(/\0$/u, "").split("\0");
   const excluded = refspecs.filter((ref) => ref.startsWith("^")).map((ref) => ref.slice(1));
-  const selected = refspecs
-    .filter((ref) => ref && !ref.startsWith("^"))
-    .flatMap((ref) => {
-      const source = ref.replace(/^\+/u, "").split(":", 1)[0]!;
-      if (source.includes("*")) {
-        return [...refs].filter((name) => matchRefspec(source, name) !== undefined);
-      }
-      const name = gitRefSpellings(!source || source === "@" ? "HEAD" : source).find((candidate) =>
-        refs.has(candidate),
-      );
-      return name ? [name] : [];
-    });
+  const selected = sources.flatMap((source) => {
+    if (source.includes("*")) {
+      return [...refs].filter((name) => matchRefspec(source, name) !== undefined);
+    }
+    const name = gitRefSpellings(!source || source === "@" ? "HEAD" : source).find((candidate) =>
+      refs.has(candidate),
+    );
+    return name ? [name] : [];
+  });
   return [...new Set(selected)]
     .filter((ref) => !excluded.some((pattern) => matchRefspec(pattern, ref) !== undefined))
     .toSorted();

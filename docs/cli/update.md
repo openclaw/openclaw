@@ -19,7 +19,7 @@ then start a trial under a resident launcher. A candidate that cannot start roll
 back automatically. See [Updating](/install/updating).
 
 Git checkouts also accept `openclaw update --sha <full-commit>` with a full
-40- or 64-character hexadecimal commit ID. This selects one commit without changing
+40-character hexadecimal SHA-1 commit ID. This selects one commit without changing
 the stored update channel, including checkouts without a configured upstream.
 
 PostgreSQL stores whose copy-time estimate exceeds the update window keep
