@@ -7,6 +7,7 @@ import {
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { hashRuntimeConfigValue } from "../config/runtime-snapshot.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../config/runtime-source-projection.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareMediaCapabilityProviders } from "../plugins/capability-provider-runtime.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import {
@@ -527,6 +528,7 @@ export function preparedModelInventoryKey(input: PreparedModelRuntimeInput): str
 export async function prepareConfiguredRuntimeFactsBatch(params: {
   agentFacts: readonly PreparedModelRuntimeAgentFacts[];
   pluginGeneration: PreparedModelRuntimePluginGeneration;
+  configFingerprints?: WeakMap<OpenClawConfig, string>;
   assertCurrent?: (input: PreparedModelRuntimeInput) => void;
   registries?: PreparedConfiguredModelRegistries;
   ownedCatalogProviders?: ReadonlyMap<PreparedModelRuntimeInput, readonly string[]>;
@@ -537,6 +539,13 @@ export async function prepareConfiguredRuntimeFactsBatch(params: {
     params.pluginGeneration.preparedStaticProviderCatalog,
   );
   const { pluginMetadataSnapshot } = params.pluginGeneration;
+  const configFingerprints = params.configFingerprints ?? new WeakMap<OpenClawConfig, string>();
+  for (const facts of params.agentFacts) {
+    const config = facts.input.config;
+    if (!configFingerprints.has(config)) {
+      configFingerprints.set(config, hashRuntimeConfigValue(config));
+    }
+  }
   const registries: PreparedConfiguredModelRegistries = params.registries ?? new Map();
   let registriesBySource = registries.get(pluginMetadataSnapshot);
   if (!registriesBySource) {
@@ -569,7 +578,7 @@ export async function prepareConfiguredRuntimeFactsBatch(params: {
     );
     params.assertCurrent?.(facts.input);
     const key = fingerprintPreparedRuntimeFacts({
-      config: hashRuntimeConfigValue(facts.input.config),
+      config: configFingerprints.get(facts.input.config)!,
       sourceModels: projectConfigOntoRuntimeSourceSnapshot(facts.input.config).models,
       credentials: facts.credentials,
       modelsJsonContents,

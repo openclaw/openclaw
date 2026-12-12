@@ -9,6 +9,10 @@ import type { PluginRegistry } from "../plugins/registry-types.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { getReusablePluginRuntimeActivation } from "../plugins/runtime/load-context.js";
 import { prepareOwnedPluginLoadContext } from "./prepared-model-runtime.plugin-context.js";
+import {
+  getPreparedModelRuntimeConfigFingerprint,
+  getPreparedModelRuntimeEnvironmentFingerprint,
+} from "./prepared-model-runtime.read-batch.js";
 import type { PreparedModelRuntimeBuildResources } from "./prepared-model-runtime.resources.js";
 import type {
   PreparedModelRuntimeInput,
@@ -32,9 +36,12 @@ export type PreparedInboundRegistryLoader = (
 ) => PluginRegistry;
 
 function inboundRegistryIdentity(input: PreparedInboundRegistryInput): string {
+  const env = input.env ?? process.env;
   return JSON.stringify({
-    config: hashRuntimeConfigValue(input.config),
-    env: hashRuntimeConfigValue(input.env ?? process.env),
+    config: getPreparedModelRuntimeConfigFingerprint(input.config, () =>
+      hashRuntimeConfigValue(input.config),
+    ),
+    env: getPreparedModelRuntimeEnvironmentFingerprint(env, () => hashRuntimeConfigValue(env)),
     workspaceDir: input.workspaceDir,
     allowGatewaySubagentBinding: input.allowGatewaySubagentBinding === true,
   });
@@ -42,9 +49,12 @@ function inboundRegistryIdentity(input: PreparedInboundRegistryInput): string {
 
 /** Groups model-selected workspace facts while keeping generic inbound identity narrower. */
 export function preparedModelRuntimeWorkspaceFactsKey(input: PreparedModelRuntimeInput): string {
+  const env = input.env ?? process.env;
   return JSON.stringify({
-    config: hashRuntimeConfigValue(input.config),
-    env: hashRuntimeConfigValue(input.env ?? process.env),
+    config: getPreparedModelRuntimeConfigFingerprint(input.config, () =>
+      hashRuntimeConfigValue(input.config),
+    ),
+    env: getPreparedModelRuntimeEnvironmentFingerprint(env, () => hashRuntimeConfigValue(env)),
     readOnly: input.readOnly === true,
     loadRuntimePlugins: input.loadRuntimePlugins === true,
     runtimePluginPurpose: input.runtimePluginPurpose,
