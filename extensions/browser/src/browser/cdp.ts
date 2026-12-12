@@ -13,9 +13,11 @@ import {
   type CurrentDocumentPolicy,
 } from "./cdp-page-session.js";
 import { PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS } from "./cdp-timeouts.js";
+import { CdpSocketError } from "./cdp-websocket.js";
 import {
   appendCdpPath,
   assertCdpEndpointAllowed,
+  type CdpSendFn,
   fetchJson,
   isWebSocketUrl,
   resolveCdpWebSocketDiscovery,
@@ -157,27 +159,17 @@ export async function captureScreenshot(
   );
 }
 
-/** Create a new browser target after applying navigation and CDP SSRF policy. */
-export async function createTargetViaCdp(opts: {
+type BrowserCdpOptions = {
   cdpUrl: string;
-  url: string;
-  /** The profile's CDP policy for the endpoint and its discovery. */
   cdpPolicy: SsrFPolicy;
-  /** The page navigation policy for `url`. */
-  ssrfPolicy?: SsrFPolicy;
   timeouts?: CdpActionTimeouts;
   signal?: AbortSignal;
-  /** Wait for the created document to finish navigation and return its authoritative URL. */
-  waitForNavigationResult?: boolean;
-  allowOperatorPages?: true;
-}): Promise<{ targetId: string; finalUrl?: string }> {
-  opts.signal?.throwIfAborted();
-  await assertBrowserNavigationAllowed({
-    url: opts.url,
-    ...withBrowserNavigationPolicy(opts.ssrfPolicy, {
-      allowOperatorPages: opts.allowOperatorPages,
-    }),
-  });
+};
+
+async function withBrowserCdpSocket<T>(
+  opts: BrowserCdpOptions,
+  run: (send: CdpSendFn) => Promise<T>,
+): Promise<T> {
   const configuredCdpPin = await assertCdpEndpointAllowed(opts.cdpUrl, opts.cdpPolicy);
   const cdpControlPolicy = scopeCdpPolicyToConfiguredEndpoint(opts.cdpUrl, opts.cdpPolicy);
 
@@ -215,39 +207,11 @@ export async function createTargetViaCdp(opts: {
               configuredUrl: opts.cdpUrl,
             });
       opts.signal?.throwIfAborted();
-      return await withCdpSocket(
-        candidateWsUrl,
-        async (send) => {
-          opts.signal?.throwIfAborted();
-          const params = { url: opts.url, background: true }; // Target-id selection must not activate browser UI.
-          const created = (await send("Target.createTarget", params)) as { targetId?: string };
-          const targetId = created?.targetId?.trim() ?? "";
-          if (!targetId) {
-            throw new Error("CDP Target.createTarget returned no targetId");
-          }
-          try {
-            opts.signal?.throwIfAborted();
-            const finalUrl = await prepareCdpTargetSession(
-              send,
-              targetId,
-              opts.waitForNavigationResult ? opts.url : undefined,
-              opts.signal,
-            );
-            opts.signal?.throwIfAborted();
-            return finalUrl ? { targetId, finalUrl } : { targetId };
-          } catch (error) {
-            // The caller cannot compensate until it receives this id. Keep cleanup
-            // on the creating socket, independent of cancellation, before releasing it.
-            await send("Target.closeTarget", { targetId }).catch(() => {});
-            throw error;
-          }
-        },
-        {
-          commandTimeoutMs: opts.timeouts?.httpTimeoutMs ?? 5000,
-          handshakeTimeoutMs: opts.timeouts?.handshakeTimeoutMs,
-          lookup: candidateCdpPin?.lookup,
-        },
-      );
+      return await withCdpSocket(candidateWsUrl, run, {
+        commandTimeoutMs: opts.timeouts?.httpTimeoutMs ?? 5000,
+        handshakeTimeoutMs: opts.timeouts?.handshakeTimeoutMs,
+        lookup: candidateCdpPin?.lookup,
+      });
     } catch (err) {
       opts.signal?.throwIfAborted();
       lastError = err;
@@ -256,7 +220,74 @@ export async function createTargetViaCdp(opts: {
   if (lastError instanceof Error) {
     throw lastError;
   }
-  throw new Error("CDP Target.createTarget failed");
+  throw new Error("CDP browser request failed");
+}
+
+export async function isCdpTargetGone(
+  opts: BrowserCdpOptions & { targetId: string },
+): Promise<boolean> {
+  try {
+    return await withBrowserCdpSocket(opts, async (send) => {
+      try {
+        await send("Target.getTargetInfo", { targetId: opts.targetId });
+        return false;
+      } catch (error) {
+        return (
+          error instanceof CdpSocketError &&
+          error.kind === "protocol" &&
+          error.message === "No target with given id found"
+        );
+      }
+    });
+  } catch {
+    opts.signal?.throwIfAborted();
+    return false;
+  }
+}
+
+/** Create a new browser target after applying navigation and CDP SSRF policy. */
+export async function createTargetViaCdp(
+  opts: BrowserCdpOptions & {
+    url: string;
+    /** The page navigation policy for `url`. */
+    ssrfPolicy?: SsrFPolicy;
+    /** Wait for the created document to finish navigation and return its authoritative URL. */
+    waitForNavigationResult?: boolean;
+    allowOperatorPages?: true;
+  },
+): Promise<{ targetId: string; finalUrl?: string }> {
+  opts.signal?.throwIfAborted();
+  await assertBrowserNavigationAllowed({
+    url: opts.url,
+    ...withBrowserNavigationPolicy(opts.ssrfPolicy, {
+      allowOperatorPages: opts.allowOperatorPages,
+    }),
+  });
+  return await withBrowserCdpSocket(opts, async (send) => {
+    opts.signal?.throwIfAborted();
+    const params = { url: opts.url, background: true }; // Target-id selection must not activate browser UI.
+    const created = (await send("Target.createTarget", params)) as { targetId?: string };
+    const targetId = created?.targetId?.trim() ?? "";
+    if (!targetId) {
+      throw new Error("CDP Target.createTarget returned no targetId");
+    }
+    try {
+      opts.signal?.throwIfAborted();
+      const finalUrl = await prepareCdpTargetSession(
+        send,
+        targetId,
+        opts.waitForNavigationResult ? opts.url : undefined,
+        opts.signal,
+      );
+      opts.signal?.throwIfAborted();
+      return finalUrl ? { targetId, finalUrl } : { targetId };
+    } catch (error) {
+      // The caller cannot compensate until it receives this id. Keep cleanup
+      // on the creating socket, independent of cancellation, before releasing it.
+      await send("Target.closeTarget", { targetId }).catch(() => {});
+      throw error;
+    }
+  });
 }
 
 const AX_REF_PREFIX = "ax";

@@ -18,6 +18,7 @@ import {
 import {
   appendCdpPath,
   createTargetViaCdp,
+  isCdpTargetGone,
   normalizeCdpWsUrl,
   waitForCdpCommittedNavigationUrl,
 } from "./cdp.js";
@@ -261,24 +262,31 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
   };
 
   const listTabs = async (options?: BrowserOperationOptions): Promise<BrowserTab[]> => {
-    const requests = options?.includeOperatorPages
-      ? getOptionalBrowserStateRuntime()?.loginRequests
-      : undefined;
+    const requests = getOptionalBrowserStateRuntime()?.loginRequests;
     const pending = requests?.size
       ? [...requests.values()].filter((login) => login.tab.profile === profile.name)
       : [];
-    let tabs = await readTabs(options);
+    const tabs = await readTabs(options);
     options?.signal?.throwIfAborted();
-    if (pending.some((login) => !tabs.some((tab) => tab.targetId === login.tab.targetId))) {
-      tabs = await readTabs(options);
-      options?.signal?.throwIfAborted();
-    }
     for (const login of pending) {
+      const { targetId } = login.tab;
+      if (tabs.some((tab) => tab.targetId === targetId)) {
+        continue;
+      }
+      const gone = await isCdpTargetGone({
+        cdpUrl: profile.cdpUrl,
+        cdpPolicy: getCdpControlPolicy(),
+        targetId,
+        timeouts: getRemoteCdpActionTimeouts(),
+        signal: options?.signal,
+      });
+      options?.signal?.throwIfAborted();
       if (
-        requests?.get(login.tab.targetId) === login &&
-        !tabs.some((tab) => tab.targetId === login.tab.targetId)
+        gone &&
+        requests?.get(targetId) === login &&
+        getOptionalBrowserStateRuntime()?.loginRequests === requests
       ) {
-        await closeBrowserLogin(login.tab.targetId);
+        await closeBrowserLogin(targetId);
       }
     }
     // Chrome MCP target identity is authoritative. A replacement tab cannot

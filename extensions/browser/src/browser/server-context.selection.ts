@@ -1,10 +1,11 @@
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage, type SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { closeBrowserLogin } from "../browser-login.js";
+import { getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
 import { assertChromeMcpCdpTransportAllowed } from "./cdp-reachability-policy.js";
 import { isOperatorOnlyBrowserPageUrl } from "./cdp-target-filter.js";
 import { fetchOk, normalizeCdpHttpBaseForJsonEndpoints } from "./cdp.helpers.js";
-import { appendCdpPath } from "./cdp.js";
+import { appendCdpPath, isCdpTargetGone } from "./cdp.js";
 import { getChromeMcpModule } from "./chrome-mcp.runtime.js";
 import type { ResolvedBrowserProfile } from "./config.js";
 import { BrowserError, BrowserTabNotFoundError } from "./errors.js";
@@ -211,7 +212,14 @@ export function createProfileSelectionOps({
     for (;;) {
       let stillOpen: boolean;
       try {
-        stillOpen = (await listTabs(options)).some((tab) => tab.targetId === targetId);
+        stillOpen = getOptionalBrowserStateRuntime()?.loginRequests?.has(targetId)
+          ? !(await isCdpTargetGone({
+              cdpUrl: profile.cdpUrl,
+              cdpPolicy: getCdpControlPolicy(),
+              targetId,
+              signal: options?.signal,
+            }))
+          : (await listTabs(options)).some((tab) => tab.targetId === targetId);
       } catch (error) {
         options?.signal?.throwIfAborted();
         // A failed listing (timeout, 429, policy) proves nothing about the tab. Accepted edge:
@@ -307,6 +315,12 @@ export function createProfileSelectionOps({
       return close();
     });
 
+    if (
+      capabilities.usesPersistentPlaywright &&
+      getOptionalBrowserStateRuntime()?.loginRequests?.has(resolvedTargetId)
+    ) {
+      await assertTabClosed(resolvedTargetId, options);
+    }
     await closeBrowserLogin(resolvedTargetId);
     if (runtime.lastTargetId === resolvedTargetId) {
       // Retire only the closed sticky identity; otherwise an unprovable session

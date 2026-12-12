@@ -63,8 +63,7 @@ export async function requestBrowserLogin(params: {
   if (!system || !sessionKey) {
     throw new Error("Ask for sign-in from a conversation with the Browser panel.");
   }
-  const listing = await params.listTabs(profile);
-  const { tabs } = listing;
+  const { tabs } = await params.listTabs(profile);
   const resolved = resolveTargetIdFromTabs(targetId, tabs);
   const tab = resolved.ok && tabs.find((entry) => entry.targetId === resolved.targetId);
   if (!tab || !/^https?:/.test(tab.url) || tab.urlUnavailableReason) {
@@ -91,19 +90,8 @@ export async function requestBrowserLogin(params: {
     );
   }
   const previous = browserLoginForSession(sessionKey, runtime);
-  if (previous && !previous.sending) {
-    const prior =
-      previous.tab.profile === profile ? listing : await params.listTabs(previous.tab.profile);
-    if (
-      prior.running &&
-      !prior.tabs.some((entry) => entry.targetId === previous.tab.targetId) &&
-      runtime.loginRequests?.get(previous.tab.targetId) === previous &&
-      isBrowserStateRuntimeCurrent(runtime)
-    ) {
-      signal?.throwIfAborted();
-      getBrowserRequestScope()?.assertInvocationCurrent?.();
-      await finishBrowserLogin(sessionKey, previous.id, true);
-    }
+  if (previous && !previous.sending && previous.tab.profile !== profile) {
+    await params.listTabs(previous.tab.profile);
   }
   const expectedTarget = await system.captureSessionEventTarget(agentId, sessionKey);
   signal?.throwIfAborted();
