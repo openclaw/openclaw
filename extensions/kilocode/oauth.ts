@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { accessSync, constants as fsConstants } from "node:fs";
+import path from "node:path";
 import {
   MAX_TIMER_TIMEOUT_MS,
   positiveSecondsToSafeMilliseconds,
@@ -119,6 +121,61 @@ type LoopbackServer = {
 };
 
 class LoopbackUnavailableError extends Error {}
+
+export type KilocodeLoginOptions = {
+  canLaunchLocalBrowser?: () => boolean;
+};
+
+function hasBinaryOnPath(name: string): boolean {
+  const pathEnv = process.env.PATH;
+  if (!pathEnv) {
+    return false;
+  }
+  return pathEnv.split(path.delimiter).some((dir) => {
+    if (!dir) {
+      return false;
+    }
+    try {
+      accessSync(path.join(dir, name), fsConstants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+export function canLaunchLocalBrowser(
+  platform: string = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  hasBinary: (name: string) => boolean = hasBinaryOnPath,
+): boolean {
+  if (platform === "win32") {
+    return true;
+  }
+  if (platform === "darwin") {
+    return hasBinary("open");
+  }
+  if (platform !== "linux") {
+    return false;
+  }
+  const hasDisplay = Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
+  const wsl = Boolean(env.WSL_INTEROP || env.WSL_DISTRO_NAME || env.WSLENV);
+  if (wsl) {
+    return hasBinary("wslview") || (hasDisplay && hasBinary("xdg-open"));
+  }
+  return hasDisplay && hasBinary("xdg-open");
+}
+
+function defaultCanLaunchLocalBrowser(): boolean {
+  if (process.env.VITEST || process.env.NODE_ENV === "test") {
+    return true;
+  }
+  return canLaunchLocalBrowser();
+}
+
+function shouldUseDeviceCode(ctx: ProviderAuthContext): boolean {
+  return ctx.isRemote || Boolean(ctx.prompter.deviceCode);
+}
 
 function isUtsRefreshToken(value: string): boolean {
   return UTS_REFRESH_TOKEN_PATTERN.test(value);
@@ -509,8 +566,15 @@ async function loginLoopback(
     assertCurrent();
     try {
       await ctx.openUrl(authorizeUrl);
-    } catch {
-      // The displayed URL remains usable when this host cannot launch a browser.
+    } catch (cause) {
+      assertCurrent();
+      if (!ctx.prompter.openUrl) {
+        throw new LoopbackUnavailableError(
+          "Kilo Gateway browser could not be opened for sign-in.",
+          { cause },
+        );
+      }
+      // A hosted UI owns opening the URL; the displayed URL remains usable.
     }
     assertCurrent();
     const result = await server.waitForCallback();
@@ -765,13 +829,20 @@ async function loginDeviceCode(
   }
 }
 
-export async function loginKilocodeOAuth(ctx: ProviderAuthContext): Promise<KilocodeOAuthLogin> {
+export async function loginKilocodeOAuth(
+  ctx: ProviderAuthContext,
+  options: KilocodeLoginOptions = {},
+): Promise<KilocodeOAuthLogin> {
   const assertCurrent: AssertCurrent = () => {
     throwIfOAuthLoginAborted(ctx.signal);
     ctx.assertCurrent?.();
   };
   assertCurrent();
-  if (ctx.isRemote || ctx.prompter.deviceCode) {
+  if (shouldUseDeviceCode(ctx)) {
+    return await loginDeviceCode(ctx, assertCurrent);
+  }
+  const canLaunchLocalBrowserNow = options.canLaunchLocalBrowser ?? defaultCanLaunchLocalBrowser;
+  if (ctx.prompter.openUrl === undefined && !canLaunchLocalBrowserNow()) {
     return await loginDeviceCode(ctx, assertCurrent);
   }
   try {

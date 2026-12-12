@@ -6,6 +6,7 @@ import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import {
+  canLaunchLocalBrowser,
   formatKilocodeAccountId,
   loginKilocodeOAuth,
   parseKilocodeAccountId,
@@ -502,6 +503,106 @@ describe("real loopback transport", () => {
     const response = await responsePromise!;
     expect(response.status).toBe(200);
     expect(formAt(0)).toMatchObject({ code: "real-loopback-code" });
+  });
+});
+
+describe("local browser launch detection", () => {
+  it("matches platform and display rules", () => {
+    const noBinary = () => false;
+    const everyBinary = () => true;
+    expect(canLaunchLocalBrowser("win32", {}, noBinary)).toBe(true);
+    expect(canLaunchLocalBrowser("darwin", {}, (name) => name === "open")).toBe(true);
+    expect(canLaunchLocalBrowser("darwin", {}, noBinary)).toBe(false);
+    expect(canLaunchLocalBrowser("linux", { DISPLAY: ":0" }, (name) => name === "xdg-open")).toBe(
+      true,
+    );
+    expect(canLaunchLocalBrowser("linux", {}, everyBinary)).toBe(false);
+    expect(canLaunchLocalBrowser("linux", { WAYLAND_DISPLAY: "wayland-1" }, noBinary)).toBe(false);
+    expect(
+      canLaunchLocalBrowser("linux", { WSL_INTEROP: "/run/WSL/1" }, (name) => name === "wslview"),
+    ).toBe(true);
+    expect(
+      canLaunchLocalBrowser("linux", { WSL_DISTRO_NAME: "Ubuntu" }, (name) => name === "xdg-open"),
+    ).toBe(false);
+    expect(
+      canLaunchLocalBrowser(
+        "linux",
+        { WSLENV: "DISPLAY/w" },
+        (name) => name === "wslview",
+      ),
+    ).toBe(true);
+    expect(
+      canLaunchLocalBrowser(
+        "linux",
+        { WSL_INTEROP: "/run/WSL/1", DISPLAY: ":0" },
+        (name) => name === "xdg-open",
+      ),
+    ).toBe(true);
+    expect(canLaunchLocalBrowser("freebsd", { DISPLAY: ":0" }, everyBinary)).toBe(false);
+  });
+});
+
+describe("browser launch fallback", () => {
+  const devicePayload = {
+    device_code: "d".repeat(43),
+    user_code: "ABCD-EFGH",
+    verification_uri: "https://uts.kiloapps.io/device",
+    verification_uri_complete: "https://uts.kiloapps.io/device#user_code=ABCD-EFGH",
+    expires_in: 600,
+    interval: 0.1,
+  };
+
+  it("falls back to device sign-in on headless WSL without starting the loopback listener", async () => {
+    const start = vi.spyOn(providerAuthRuntime, "startProviderOAuthLoopbackCallbackServer");
+    reply(devicePayload);
+    reply(issuedTokens());
+    reply(profilePayload());
+    const { ctx } = authContext();
+    const pending = loginKilocodeOAuth(ctx, {
+      canLaunchLocalBrowser: () =>
+        canLaunchLocalBrowser("linux", { WSL_INTEROP: "/run/WSL/1" }, () => false),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(start).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    const login = await pending;
+    expect(login.access).toBe("inference-access");
+    expect(requestAt(0).url).toBe("https://uts.kiloapps.io/device_authorization");
+  });
+
+  it("stays on loopback sign-in when WSL has wslview", async () => {
+    const server = mockLoopbackServer();
+    reply(issuedTokens());
+    reply(profilePayload());
+    const { ctx } = authContext();
+    const login = await loginKilocodeOAuth(ctx, {
+      canLaunchLocalBrowser: () =>
+        canLaunchLocalBrowser("linux", { WSL_INTEROP: "/run/WSL/1" }, (name) => name === "wslview"),
+    });
+    expect(login.access).toBe("inference-access");
+    expect(server.startParams()).toMatchObject({ redirectUrl: "http://127.0.0.1:0/callback" });
+    expect(server.complete).toHaveBeenCalledWith(expect.objectContaining({ status: 200 }));
+  });
+
+  it("closes the loopback listener and falls back to device sign-in when openUrl throws", async () => {
+    const server = mockLoopbackServer();
+    reply(devicePayload);
+    reply(issuedTokens());
+    reply(profilePayload());
+    const { ctx } = authContext();
+    ctx.openUrl = vi.fn(async () => {
+      throw new Error("no browser available");
+    });
+    const pending = loginKilocodeOAuth(ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const login = await pending;
+    expect(login.access).toBe("inference-access");
+    expect(server.close).toHaveBeenCalled();
+    expect(ctx.openUrl).toHaveBeenCalledWith(
+      expect.stringContaining("https://uts.kiloapps.io/authorize"),
+    );
+    expect(requestAt(0).url).toBe("https://uts.kiloapps.io/device_authorization");
   });
 });
 
