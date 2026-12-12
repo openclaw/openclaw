@@ -242,6 +242,7 @@ extension OpenClawChatViewModel {
         to nextMessages: inout [OpenClawChatMessage])
     {
         guard !isDelta else { return }
+        if replacingCanonicalHistory, payload.hasMore == false { self.readerHistoryDeletionRevision &+= 1 }
         if replacingCanonicalHistory { self.resetOlderHistory() }
         let pageIDs = Set(page.map(\.id))
         let pageSources = Set(page.compactMap(Self.historySourceIdentity(for:)))
