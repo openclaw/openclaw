@@ -288,20 +288,23 @@ export function resolveExecutable(cmd: string): string {
   const envPath = resolveEnvironmentValue(process.env, "PATH") ?? "";
   const entries = envPath.split(";").filter(Boolean);
   const extensions = resolveWindowsExecutableExtensions(cmd, process.env);
-  const matches: string[] = [];
   for (const entry of entries) {
+    let match: string | undefined;
     for (const ext of extensions) {
       const candidate = path.join(entry, cmd + ext);
-      if (isExecutableFile(candidate, { env: process.env })) {
-        matches.push(candidate);
+      if (!isExecutableFile(candidate, { env: process.env })) {
+        continue;
+      }
+      if (ext === ".cmd") {
+        return candidate;
+      }
+      if (!match || ext === ".exe") {
+        match = candidate;
       }
     }
+    if (match) {
+      return match;
+    }
   }
-
-  return (
-    matches.find((match) => normalizeLowercaseStringOrEmpty(path.extname(match)) === ".cmd") ??
-    matches.find((match) => normalizeLowercaseStringOrEmpty(path.extname(match)) === ".exe") ??
-    matches[0] ??
-    cmd
-  );
+  return cmd;
 }
