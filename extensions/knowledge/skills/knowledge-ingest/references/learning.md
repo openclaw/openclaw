@@ -135,14 +135,15 @@ completed path with the same hash is already covered. Leave all originals intact
    for earlier batches and `"complete"` for the last. If a hash is unavailable,
    `"save"` retains the facts without a checkpoint. Only for a source that
    contains no durable facts, complete with `result: {noDurableFacts: "reason"}`.
-4. For `DREAMS.md`, skip reflections, wishes, and imagined possibilities. Keep
-   what the writer observed about a specific subject, including any uncertainty.
+4. For `DREAMS.md`, review each assertion separately. Skip reflections, wishes,
+   and imagined possibilities. Keep what the writer observed about a specific
+   subject, including any uncertainty.
    Use the same progress tool and file. Give one review per entry in order,
    for example `result: {"entries":[{"entry":1,"observations":[{"quote":"<exact observation>"}]}]}`.
    Each quote is the text of one claim. Put additional context in `excerpt` if
-   the quote repeats within its entry. Use an empty list for entries with nothing
-   further to save. Include at least one quote in the final batch, repeating a
-   saved quote if needed. If the whole diary has no grounded observations, finish with
+   the quote repeats within its entry. Leave the list empty for entries without
+   selected observations. Finish with 1–20 quotes, which can include saved ones.
+   Only if the whole diary has no grounded observations, complete it with
    `result: {"noGroundedObservations":"reason"}`. A legacy file-only
    import that exposes `knowledge_remember` can save a file excerpt in one call. Set
    `attribution` to an object with the workspace `filePath` and its inclusive `start_line` and
