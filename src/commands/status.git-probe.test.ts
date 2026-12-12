@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { CommandProcessCleanupError } from "../process/exec-result.js";
 import * as processExec from "../process/exec.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import { statusCommand } from "./status.command.js";
@@ -184,6 +185,34 @@ describe("status optional Git probes", () => {
         expect(output.replace(/[│\s]+/gu, " ")).toContain("openclaw update status");
         expect(output).not.toContain("up to date");
       }
+    },
+  );
+
+  it.each(["cleanup", "signal"] as const)(
+    "retains late %s failure over an earlier optional-probe timeout",
+    async (kind) => {
+      const started = delayGitProbe("--format=%ct", null);
+      const run = vi.mocked(processExec.runCommandWithTimeout).getMockImplementation();
+      if (!run) {
+        throw new Error("Git runner was not initialized");
+      }
+      const cleanup = new CommandProcessCleanupError();
+      vi.mocked(processExec.runCommandWithTimeout).mockImplementation(async (argv, options) => {
+        if (argv.includes("--porcelain")) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 10_001);
+          });
+          if (kind === "cleanup") {
+            throw cleanup;
+          }
+          return createCommandResult({ code: null, signal: "SIGTERM", termination: "signal" });
+        }
+        return run(argv, options);
+      });
+      const { output, update } = await runStatusProbe({ json: true }, started, 10_001);
+      expect(update.error.status).toBe("failed");
+      expect(output).not.toContain("slow host");
+      expect(update.error.message).toContain(kind === "cleanup" ? cleanup.message : "SIGTERM");
     },
   );
 

@@ -18,6 +18,7 @@ import * as openclawRoot from "../infra/openclaw-root.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
+import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import * as stateDatabaseCache from "../state/openclaw-state-db-cache.js";
@@ -646,6 +647,88 @@ it.each(["timeout", "preparation"] as const)(
         reason: failure === "timeout" ? "timeout" : "update-failed",
       }),
     );
+  },
+);
+
+it.each(["identity", "before-dispatch", "after-dispatch", "superseded", "restore-failed"] as const)(
+  "restores only a definite undispatched provisional channel (%s)",
+  async (phase) => {
+    const configPath = path.join(home.home, "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    await fs.writeFile(configPath, JSON.stringify({ update: { channel: "beta" } }));
+    const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
+    const failure = new CommandProcessCleanupError();
+    const restoreFailure = new Error("fixture channel restoration failed");
+    let written = false;
+    let competingBytes: string | undefined;
+    mutateConfig.mockImplementation(async (params) => {
+      if (written && phase === "restore-failed") {
+        throw restoreFailure;
+      }
+      const result = await actual.mutateConfigFileWithRetry(params);
+      if (!written) {
+        written = true;
+        if (phase === "superseded") {
+          await actual.mutateConfigFileWithRetry({
+            base: "source",
+            afterWrite: { mode: "auto" },
+            mutate: (next) => {
+              next.update = { ...next.update, channel: "stable" };
+            },
+          });
+          competingBytes = await fs.readFile(configPath, "utf8");
+        }
+      }
+      return result;
+    });
+    const originalIdentity = installationIdentity.resolveUpdateInstallationIdentity;
+    const identity = vi
+      .spyOn(installationIdentity, "resolveUpdateInstallationIdentity")
+      .mockImplementation(async (...args) => {
+        if (written && phase !== "before-dispatch" && phase !== "after-dispatch") {
+          throw failure;
+        }
+        return originalIdentity(...args);
+      });
+    const request = vi.spyOn(gatewayCall, "callGateway").mockImplementation(async (options) => {
+      expect(options.method).toBe("update.run");
+      if (phase === "after-dispatch") {
+        options.assertDispatchCurrent?.();
+      }
+      throw failure;
+    });
+    const outcome = runReleaseUpdateCli({
+      json: true,
+      restart: true,
+      runningRoot: root,
+      channel: "dev",
+      storedChannel: "stable",
+    });
+    if (phase === "restore-failed") {
+      await expect(outcome).rejects.toMatchObject({
+        errors: [failure, restoreFailure],
+        cause: failure,
+      });
+    } else {
+      await expect(outcome).rejects.toBe(failure);
+    }
+    expect(written).toBe(true);
+    expect(identity).toHaveBeenCalledWith(root);
+    expect(request).toHaveBeenCalledTimes(
+      phase === "before-dispatch" || phase === "after-dispatch" ? 1 : 0,
+    );
+    expect(createRun).not.toHaveBeenCalled();
+    expect(prepared).toEqual([]);
+    expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe(
+      phase === "after-dispatch" || phase === "restore-failed"
+        ? "dev"
+        : phase === "superseded"
+          ? "stable"
+          : "beta",
+    );
+    if (competingBytes) {
+      expect(await fs.readFile(configPath, "utf8")).toBe(competingBytes);
+    }
   },
 );
 

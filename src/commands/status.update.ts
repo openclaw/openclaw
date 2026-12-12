@@ -1,5 +1,6 @@
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { isAbortError } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatTimeAgo } from "../infra/format-time/format-relative.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
@@ -17,6 +18,10 @@ import {
   type UpdateInstallIdentity,
 } from "../infra/update-check.js";
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
+import {
+  hasCommandProcessCleanupError,
+  readCommandProcessFailure,
+} from "../process/exec-result.js";
 import { VERSION } from "../version.js";
 
 /** Keep internal identity authority out of public status JSON. */
@@ -63,6 +68,7 @@ export async function getUpdateCheckResult(params: {
     cwd: process.cwd(),
   });
   let gitProbeTimeoutMs: number | undefined;
+  let retainedControlFailure = false;
   const update = await checkUpdateStatus({
     root,
     timeoutMs: params.timeoutMs,
@@ -77,19 +83,25 @@ export async function getUpdateCheckResult(params: {
         installKind,
         git,
       }),
-  }).catch((error: unknown): UpdateCheckResult => ({
-    root,
-    installKind: "unknown",
-    packageManager: "unknown",
-    error: { status: "failed", message: sanitizeTerminalText(formatErrorMessage(error)) },
-  }));
-  if (gitProbeTimeoutMs !== undefined) {
+  }).catch((error: unknown): UpdateCheckResult => {
+    retainedControlFailure =
+      hasCommandProcessCleanupError(error) ||
+      isAbortError(error) ||
+      readCommandProcessFailure(error)?.termination === "signal";
+    return {
+      root,
+      installKind: "unknown",
+      packageManager: "unknown",
+      error: { status: "failed", message: sanitizeTerminalText(formatErrorMessage(error)) },
+    };
+  });
+  if (gitProbeTimeoutMs !== undefined && !retainedControlFailure) {
     update.error = {
       status: "unknown",
       timeoutMs: gitProbeTimeoutMs,
       message: `git check did not finish within ${gitProbeTimeoutMs / 1000} s (slow host)`,
     };
-  } else if (update.git?.error) {
+  } else if (update.git?.error && !retainedControlFailure) {
     update.error = { status: "failed", message: sanitizeTerminalText(update.git.error) };
   }
   if (update.installKind === "git" && update.git && !params.fetchGit) {

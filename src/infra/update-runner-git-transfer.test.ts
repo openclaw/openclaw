@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { CommandProcessCleanupError } from "../process/exec-result.js";
+import { CommandProcessCleanupError, readCommandProcessFailure } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { gitNullConfigPath } from "./git-exec.js";
 import { withGitTargetInspectionRoot } from "./update-runner-git-target.js";
@@ -58,19 +58,26 @@ it.each([
     ...commandResult(0, "a".repeat(40)),
     ...(argv.includes("for-each-ref") ? incomplete : {}),
   });
-  await expect(
-    withGitTargetInspectionRoot(
-      {
-        root: temporary.make("incomplete-git-inspection-"),
-        runCommand,
-        timeoutMs: 1_000,
-        onWarning: () => {},
-      },
-      async () => {
-        consumed = true;
-      },
-    ),
-  ).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+  const work = withGitTargetInspectionRoot(
+    {
+      root: temporary.make("incomplete-git-inspection-"),
+      runCommand,
+      timeoutMs: 1_000,
+      onWarning: () => {},
+    },
+    async () => {
+      consumed = true;
+    },
+  );
+  if ("termination" in incomplete && incomplete.termination === "signal") {
+    const failure = await work.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(readCommandProcessFailure(failure)).toMatchObject({ termination: "signal" });
+  } else {
+    await expect(work).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+  }
   expect(consumed).toBe(false);
 });
 

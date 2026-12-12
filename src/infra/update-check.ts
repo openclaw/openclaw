@@ -1,14 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import type { UpdateImmutableInstall } from "../../packages/gateway-protocol/src/schema/config.js";
 import {
   hasCommandProcessCleanupError,
   readCommandProcessFailure,
-  recordCommandProcessFailure,
 } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
 import { filterOwnedForwardingMarker } from "../update/forwarding-marker.js";
 import { isAbortError } from "./abort-signal.js";
 import { detectPackageManager } from "./detect-package-manager.js";
@@ -27,6 +24,9 @@ import {
 import { fetchNpmPackageTargetStatus } from "./update-check-package-target.js";
 import {
   assertCompleteGitMetadata,
+  assertGitCommandNotSignaled,
+  settleGitObservations,
+  settleGitReadPreparations,
   isUnsetGitConfigRead,
   readGitUpdateFetchTarget,
   resolveGitUpdateTrackingRef,
@@ -338,30 +338,6 @@ export function requireGitUpdateIdentity(
   );
 }
 
-/** Join owned reads before prioritizing cleanup uncertainty and cancellation. */
-async function settleGitObservations<T extends readonly unknown[]>(
-  preparations: T,
-  signal?: AbortSignal,
-) {
-  const observations = await Promise.allSettled(preparations);
-  const failures = observations.flatMap((observation) =>
-    observation.status === "rejected" ? [observation.reason as unknown] : [],
-  );
-  const cleanupFailure = failures.find(hasCommandProcessCleanupError);
-  if (cleanupFailure !== undefined) {
-    throw toErrorObject(cleanupFailure, "Git inspection cleanup failed");
-  }
-  signal?.throwIfAborted();
-  const controlFailure = failures.find(
-    (failure) =>
-      isAbortError(failure) || readCommandProcessFailure(failure)?.termination === "signal",
-  );
-  if (controlFailure !== undefined) {
-    throw toErrorObject(controlFailure, "Git inspection interrupted");
-  }
-  return observations;
-}
-
 async function runUpdateGitCommand(root: string, args: string[], options: GitUpdateOptions) {
   // Avoid new processes after cancellation; callers join every already-started read
   // before propagating control failures or using partial observations.
@@ -384,11 +360,9 @@ async function runUpdateGitCommand(root: string, args: string[], options: GitUpd
     }
     return null;
   });
-  if (result?.termination === "signal") {
-    throw recordCommandProcessFailure(
-      createGitCommandError("Git update inspection", result),
-      result,
-    );
+  options.signal?.throwIfAborted();
+  if (result) {
+    assertGitCommandNotSignaled(result);
   }
   if (result?.termination === "timeout" && args[0] !== "fetch") {
     onGitProbeTimeout?.(result.timeoutMs);
@@ -697,7 +671,7 @@ async function checkGitUpdateStatus(params: {
         // merge base. Hidden ancestry is then common and cannot change the difference.
         for (const mergeBase of mergeBases.split("\n")) {
           // Use the argument-free form for compatibility with Git before 2.38.
-          const ancestryCounts = await settleCurrentReadPreparations(
+          const ancestryCounts = await settleGitReadPreparations(
             [
               [sha, upstreamCommit],
               [upstreamCommit, sha],
@@ -710,6 +684,7 @@ async function checkGitUpdateStatus(params: {
                 `^${opposite}`,
               ),
             ),
+            params.signal,
           );
           if (ancestryCounts.join("\t") !== counts) {
             counts = null;
@@ -742,7 +717,7 @@ async function checkGitUpdateStatus(params: {
     if (!preparationSource) {
       return await inspectSource(root);
     }
-    const sourceCommand: GitCommandRunner = (argv, options) => {
+    const sourceCommand: GitCommandRunner = async (argv, options) => {
       const remaining = Math.ceil(deadline - performance.now());
       if (remaining <= 0) {
         throw new UpdatePreMutationError(
@@ -754,13 +729,16 @@ async function checkGitUpdateStatus(params: {
       if (argv[0] !== "git" || argv[1] !== "-C" || !cwd) {
         throw new Error("Expected a Git source inspection command");
       }
-      return executeGitCommand(cwd, argv.slice(3), {
+      const result = await executeGitCommand(cwd, argv.slice(3), {
         ...options,
         timeoutMs: Math.min(options.timeoutMs ?? timeoutMs, remaining),
         signal: params.signal,
         killProcessTree: true,
         env: { ...options.env, GIT_OPTIONAL_LOCKS: "0" },
       });
+      params.signal?.throwIfAborted();
+      assertGitCommandNotSignaled(result);
+      return result;
     };
     const sourceRoot = await resolveGitReleaseCheckout(
       root,
@@ -1037,8 +1015,7 @@ export async function checkUpdateStatus(params: {
   ] as const;
   // Prioritize lifecycle failures only after all owned reads settle. Reawaiting
   // the same promises preserves ordinary result typing without starting new work.
-  await settleGitObservations(preparations, params.signal);
-  const [git, deps, registry] = await settleCurrentReadPreparations(preparations);
+  const [git, deps, registry] = await settleGitReadPreparations(preparations, params.signal);
 
   return {
     root,

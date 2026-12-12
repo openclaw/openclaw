@@ -6,7 +6,6 @@ import {
   hasCommandProcessCleanupError,
   readCommandProcessFailure,
 } from "../process/exec-result.js";
-import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
 import { filterOwnedForwardingMarker } from "../update/forwarding-marker.js";
 import { isAbortError } from "./abort-signal.js";
 import { ignoreMissingPath } from "./errno.js";
@@ -22,6 +21,8 @@ import { DEV_BRANCH, isBetaTag, isStableTag, type UpdateChannel } from "./update
 import { isFullGitObjectId, type DevUpdateTarget } from "./update-dev-target.js";
 import {
   assertCompleteGitMetadata,
+  assertGitCommandNotSignaled,
+  settleGitReadPreparations,
   isUnsetGitConfigRead,
   readGitRefFetchTarget,
   readGitRemoteFetchRefs,
@@ -160,6 +161,7 @@ export async function withGitTargetInspectionRoot<T>(
       terminateOnOutputLimit: true,
       ...options,
     });
+    assertGitCommandNotSignaled(result);
     assertCompleteGitMetadata(result);
     if (
       result.code !== 0 &&
@@ -876,6 +878,7 @@ export async function readGitTargetCommit(params: {
     .catch((error: unknown) => preserveGitInspectionFailure(error, params.signal));
   params.signal?.throwIfAborted();
   if (result) {
+    assertGitCommandNotSignaled(result);
     assertCompleteGitMetadata(result);
   }
   const object = /^((?:[0-9a-f]{40}|[0-9a-f]{64})) (commit|tree|blob|tag)\r?\n?$/u.exec(
@@ -921,6 +924,7 @@ export async function readGitRemoteChannelTarget(params: {
     .catch((error: unknown) => preserveGitInspectionFailure(error, params.signal));
   params.signal?.throwIfAborted();
   if (result) {
+    assertGitCommandNotSignaled(result);
     assertCompleteGitMetadata(result);
   }
   const revisions = result?.code === 0 ? readRemoteTagRevisions(result.stdout) : null;
@@ -946,9 +950,17 @@ export async function readPreferredGitChannelTarget(params: {
   sha: string;
   timeoutMs: number;
   currentVersion?: string | null;
-  selectedVersion?: string;
+  selectedVersion?: string | null;
   signal?: AbortSignal;
 }): Promise<(PreferredGitChannelTarget & { eligible: boolean }) | undefined> {
+  params.signal?.throwIfAborted();
+  const selectedVersion = params.selectedVersion;
+  if (selectedVersion === null) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "The selected release version could not be read. Repair the release selection before updating.",
+    );
+  }
   const runGit: CommandRunner = async (argv, options) => {
     const root = argv[2];
     if (argv[0] !== "git" || argv[1] !== "-C" || !root) {
@@ -961,6 +973,8 @@ export async function readPreferredGitChannelTarget(params: {
       terminateOnOutputLimit: true,
       env: { ...options.env, GIT_OPTIONAL_LOCKS: "0" },
     });
+    params.signal?.throwIfAborted();
+    assertGitCommandNotSignaled(result);
     assertCompleteGitMetadata(result);
     return result;
   };
@@ -1049,23 +1063,32 @@ export async function readPreferredGitChannelTarget(params: {
           channel: params.channel,
           explicit: false,
           currentVersion: params.currentVersion,
-          selectedVersion: params.selectedVersion,
+          selectedVersion,
           target: { ...candidate, version: metadata.version },
         }),
       };
     },
   );
-  if (!target || cleanupFailed) {
+  if (cleanupFailed) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "Git target inspection cleanup did not complete. Retry update status before selecting a release.",
+    );
+  }
+  if (!target) {
     return undefined;
   }
-  const [head, dirty] = await settleCurrentReadPreparations([
-    runGit(["git", "-C", params.root, "rev-parse", "HEAD"], { timeoutMs: params.timeoutMs }).catch(
-      (error: unknown) => preserveGitInspectionFailure(error, params.signal),
-    ),
-    runGit(gitCleanCheckArgs(params.root), { timeoutMs: params.timeoutMs }).catch(
-      (error: unknown) => preserveGitInspectionFailure(error, params.signal),
-    ),
-  ]);
+  const [head, dirty] = await settleGitReadPreparations(
+    [
+      runGit(["git", "-C", params.root, "rev-parse", "HEAD"], {
+        timeoutMs: params.timeoutMs,
+      }).catch((error: unknown) => preserveGitInspectionFailure(error, params.signal)),
+      runGit(gitCleanCheckArgs(params.root), { timeoutMs: params.timeoutMs }).catch(
+        (error: unknown) => preserveGitInspectionFailure(error, params.signal),
+      ),
+    ],
+    params.signal,
+  );
   const changes =
     dirty?.code === 0
       ? await filterOwnedForwardingMarker(

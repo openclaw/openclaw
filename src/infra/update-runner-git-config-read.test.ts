@@ -3,8 +3,9 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { createCommandResult } from "../test-utils/process-result.js";
-import { readGitUpdateFetchTarget } from "./update-git-metadata.js";
+import { readGitUpdateFetchTarget, readGitRefFetchTarget } from "./update-git-metadata.js";
 import { isFailedUpdateStep } from "./update-run-step.js";
 import { MAX_LOG_CHARS } from "./update-runner-command.js";
 import {
@@ -80,6 +81,53 @@ it("joins sibling metadata reads before propagating an incomplete read", async (
   sibling.resolve(null);
   expect(await read).toBe(failure);
 });
+
+it.each(["branch", "ref"] as const)(
+  "prioritizes late cleanup after a failed %s metadata sibling",
+  async (scope) => {
+    const sibling = Promise.withResolvers<void>();
+    const ordinary = new Error("first metadata read failed");
+    const cleanup = new CommandProcessCleanupError();
+    let calls = 0;
+    let settled = false;
+    const readGit = async (...args: string[]) => {
+      if (scope === "ref" && args[0] === "rev-parse") {
+        return null;
+      }
+      calls += 1;
+      if (calls === 1) {
+        throw ordinary;
+      }
+      if (calls === 2) {
+        await sibling.promise;
+        throw cleanup;
+      }
+      return null;
+    };
+    const work = (
+      scope === "branch"
+        ? readGitUpdateFetchTarget(readGit, "main")
+        : readGitRefFetchTarget(readGit, "topic", false)
+    )
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+      .finally(() => {
+        settled = true;
+      });
+    try {
+      await setImmediate();
+      expect(calls).toBeGreaterThanOrEqual(2);
+      expect(settled).toBe(false);
+      sibling.resolve();
+      expect(await work).toBe(cleanup);
+    } finally {
+      sibling.resolve();
+      await work;
+    }
+  },
+);
 
 it.each([{ outputLimitExceeded: true }, { stdoutTruncatedBytes: 1 }, { stderrTruncatedBytes: 1 }])(
   "refuses incomplete metadata before classification (%j)",

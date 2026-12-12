@@ -3,9 +3,17 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  nextEventLoopTurn,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { resolveUpdateAvailability } from "../commands/status.update.js";
+import { CommandProcessCleanupError, readCommandProcessFailure } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
+import { createCommandResult } from "../test-utils/process-result.js";
 import * as gitExecution from "./git-exec.js";
 import { checkUpdateStatus } from "./update-check.js";
 import { readGitRemoteFetchRefs } from "./update-git-metadata.js";
@@ -129,6 +137,105 @@ function withRemote(run: (source: string, receiver: string, initial: string) => 
       await run(source, path.join(base, "receiver"), await git(source, "rev-parse", "HEAD"));
     });
 }
+
+it(
+  "preserves native signals from a private source fetch",
+  withRemote(async (source, receiver) => {
+    await git(source, "clone", source, receiver);
+    const before = await git(receiver, "show-ref");
+    const execute = gitExecution.executeGitCommand;
+    let reached = false;
+    vi.spyOn(gitExecution, "executeGitCommand").mockImplementation(async (...args) => {
+      if (args[1].some((arg) => arg.startsWith("--git-dir=")) && args[1].includes("fetch")) {
+        reached = true;
+        return {
+          ...createCommandResult({ code: null, termination: "signal", signal: "SIGTERM" }),
+          timeoutMs: 5000,
+        };
+      }
+      return execute(...args);
+    });
+    const failure = await inspect(receiver, {
+      preparationSourceRoot: receiver,
+      resolveRegistryChannel: () => "dev",
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(reached).toBe(true);
+    expect(readCommandProcessFailure(failure)).toMatchObject({ termination: "signal", code: null });
+    expect(await git(receiver, "show-ref")).toBe(before);
+  }),
+);
+
+it("joins shallow ancestry siblings before propagating late cleanup", async ({ signal }) => {
+  await withRemote(async (source, receiver) => {
+    await git(source, "clone", "--depth=1", pathToFileURL(source).href, receiver);
+    expect(await git(receiver, "rev-parse", "--is-shallow-repository")).toBe("true");
+    const execute = gitExecution.executeGitCommand;
+    const started = createDeferred();
+    const release = createDeferred();
+    const cleanup = new CommandProcessCleanupError();
+    let probes = 0;
+    let inspectionRoot: string | undefined;
+    vi.spyOn(gitExecution, "executeGitCommand").mockImplementation(async (...args) => {
+      const gitDir = args[1].find((arg) => arg.startsWith("--git-dir="));
+      if (gitDir) {
+        inspectionRoot = gitDir.slice("--git-dir=".length);
+      }
+      if (args[1].includes("--ancestry-path")) {
+        probes += 1;
+        if (probes === 1) {
+          throw new Error("first ancestry observation failed");
+        }
+        started.resolve();
+        await release.promise;
+        throw cleanup;
+      }
+      return execute(...args);
+    });
+    let settled = false;
+    const outcome = inspect(receiver, {
+      preparationSourceRoot: receiver,
+      resolveRegistryChannel: () => "dev",
+    })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+      .finally(() => {
+        settled = true;
+      });
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(
+          started.promise,
+          outcome,
+          "Ancestry inspection ended before its sibling started",
+        ),
+        signal,
+      );
+      await nextEventLoopTurn();
+      expect(probes).toBe(2);
+      expect(inspectionRoot).toBeDefined();
+      expect(settled).toBe(false);
+      release.resolve();
+      expect(await outcome).toBe(cleanup);
+      if (inspectionRoot) {
+        expect((await fs.stat(inspectionRoot)).isDirectory()).toBe(true);
+      }
+    } finally {
+      release.resolve();
+      await outcome;
+      // No child was launched for the injected failure; release its retained fixture only.
+      if (inspectionRoot) {
+        const temporary = path.dirname(inspectionRoot);
+        expect(path.basename(temporary)).toMatch(/^openclaw-git-admission-/u);
+        await fs.rm(temporary, { recursive: true, force: true });
+      }
+    }
+  })();
+});
 
 async function objectStorageKiB(root: string) {
   const counts = await git(root, "count-objects", "-v");

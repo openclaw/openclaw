@@ -1,4 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 const mocks = {
   check: vi.fn(),
@@ -98,7 +103,9 @@ const delayed = <T>(value: T, ms: number) =>
     setTimeout(() => resolve(value), ms);
   });
 
-it("retains preferred release availability while independent history reaches its deadline", async () => {
+it("retains preferred release availability while independent history reaches its deadline", async ({
+  signal,
+}) => {
   mocks.sourceConfig.mockReturnValue({
     gateway: { mode: "remote" },
     update: { channel: "stable" },
@@ -119,26 +126,43 @@ it("retains preferred release availability while independent history reaches its
     resolveRegistryChannel({ installKind: update.installKind, git: update.git });
     return update;
   });
-  mocks.run.mockImplementation(() => new Promise<never>(() => {}));
+  const history = createDeferred<typeof lastRun>();
+  const preferredStarted = createDeferred();
+  mocks.run.mockImplementation(() => history.promise);
   const target = { channel: "stable", tag: "v2026.9.2", sha: "b".repeat(40) };
-  mocks.preferred.mockResolvedValue({ ...target, eligible: true });
+  mocks.preferred.mockImplementation(async () => {
+    preferredStarted.resolve();
+    return { ...target, eligible: true };
+  });
   vi.useFakeTimers();
   const pending = updateStatusCommand({ json: true });
-  await vi.advanceTimersByTimeAsync(1);
-  expect(mocks.preferred).toHaveBeenCalledOnce();
-  expect(mocks.writeJson).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(30_001);
-  await pending;
-  expect(mocks.selected).toHaveBeenCalledOnce();
-  expect(mocks.writeJson.mock.lastCall?.[0]).toMatchObject({
-    update: { git: { preferredTarget: target } },
-    availability: { available: true, hasGitUpdate: true },
-    runStatusError: "Update history inspection unavailable",
-  });
-  expect(mocks.writeJson.mock.lastCall?.[0].inspectionErrors).toContainEqual({
-    section: "update history",
-    message: expect.stringMatching(/timed out/iu),
-  });
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(
+        preferredStarted.promise,
+        pending,
+        "Status ended before preferred-target discovery",
+      ),
+      signal,
+    );
+    expect(mocks.preferred).toHaveBeenCalledOnce();
+    expect(mocks.writeJson).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30_001);
+    await pending;
+    expect(mocks.selected).toHaveBeenCalledOnce();
+    expect(mocks.writeJson.mock.lastCall?.[0]).toMatchObject({
+      update: { git: { preferredTarget: target } },
+      availability: { available: true, hasGitUpdate: true },
+      runStatusError: "Update history inspection unavailable",
+    });
+    expect(mocks.writeJson.mock.lastCall?.[0].inspectionErrors).toContainEqual({
+      section: "update history",
+      message: expect.stringMatching(/timed out/iu),
+    });
+  } finally {
+    history.resolve(lastRun);
+    await pending;
+  }
 });
 
 it("keeps history available when a short update-check timeout expires first", async () => {

@@ -319,7 +319,7 @@ async function inspectUpdateStatus(
                   sha: currentSha,
                   channel: gitTargetChannel,
                   currentVersion,
-                  selectedVersion: selectedRelease?.version ?? undefined,
+                  selectedVersion: selectedRelease?.version,
                   signal,
                   timeoutMs: Math.min(checkTimeoutMs ?? Infinity, remainingMs()),
                 }),

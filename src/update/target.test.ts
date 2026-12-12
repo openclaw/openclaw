@@ -10,7 +10,11 @@ import {
   readGitRemoteChannelTarget,
   selectChannelTag,
 } from "../infra/update-runner-git-target.js";
-import { CommandProcessCleanupError, recordCommandProcessFailure } from "../process/exec-result.js";
+import {
+  CommandProcessCleanupError,
+  readCommandProcessFailure,
+  recordCommandProcessFailure,
+} from "../process/exec-result.js";
 import * as processExec from "../process/exec.js";
 import { createCommandResult } from "../test-utils/process-result.js";
 import { resolveTarget } from "./target.js";
@@ -37,6 +41,33 @@ it.each([
   await expect(
     readGitRemoteChannelTarget({ ...params, remote: "origin", channel: "stable" }),
   ).rejects.toBe(failure);
+});
+
+it("preserves resolved native signals from object and advertisement reads", async () => {
+  const params = {
+    root: "/checkout",
+    sha: "a".repeat(40),
+    timeoutMs: 1000,
+    runCommand: async () =>
+      createCommandResult({
+        code: null,
+        termination: "signal",
+        signal: "SIGTERM",
+        stdout: "fixture-private-value",
+        stderr: "fixture-private-value",
+      }),
+  };
+  for (const work of [
+    () => readGitTargetCommit(params),
+    () => readGitRemoteChannelTarget({ ...params, remote: "origin", channel: "stable" }),
+  ]) {
+    const failure = await work().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(readCommandProcessFailure(failure)).toMatchObject({ termination: "signal", code: null });
+    expect(String(failure)).not.toContain("fixture-private-value");
+  }
 });
 
 it.each([false, true])("preserves an in-flight signal rejection (cleanup=%s)", async (cleanup) => {

@@ -219,6 +219,27 @@ it.each(["checkout", "linked", "bare"] as const)(
     for (const channel of ["stable", "beta"] as const) {
       await expectTarget(channel, "v2026.9.2", nextSha);
     }
+    const selected = path.join(resolvePrefix(), "openclaw");
+    await fs.mkdir(selected, { recursive: true });
+    await fs.writeFile(path.join(selected, "package.json"), '{"name":"openclaw"}');
+    try {
+      const unreadableSelection = await read({ update: { channel: "stable" } });
+      expect(unreadableSelection).toMatchObject({
+        update: { git: { root: serving, sha, dirty: false } },
+        availability: { available: false },
+        inspectionErrors: expect.arrayContaining([
+          {
+            section: "Git target",
+            message: expect.stringContaining("selected release version could not be read"),
+          },
+        ]),
+      });
+      expect(unreadableSelection).toHaveProperty("releaseStatus.selectedRelease.version", null);
+      expect(unreadableSelection).not.toHaveProperty("update.git.preferredTarget");
+    } finally {
+      await fs.rm(selected, { recursive: true, force: true });
+    }
+    await expectTarget("stable", "v2026.9.2", nextSha);
     const servingBranch = await git(serving, "rev-parse", "--abbrev-ref", "HEAD");
     const launcher = await writeLauncher(resolvePrefix());
     const marker = path.join(serving, ".openclaw-launcher");
@@ -515,6 +536,56 @@ it.each(["checkout", "linked", "bare"] as const)(
         });
       } finally {
         command.mockRestore();
+      }
+    }
+    const tags = (await git(source, "show-ref", "--tags")).split("\n").map((line) => {
+      const separator = line.indexOf(" ");
+      return { oid: line.slice(0, separator), ref: line.slice(separator + 1) };
+    });
+    for (const absent of [false, true]) {
+      if (absent) {
+        for (const { ref } of tags) {
+          await git(source, "update-ref", "-d", ref);
+        }
+      }
+      const remove = fs.rm.bind(fs);
+      const retained = new Set<string>();
+      const cleanup = vi.spyOn(fs, "rm").mockImplementation(async (entry, options) => {
+        const directory = String(entry);
+        if (path.basename(directory).startsWith("openclaw-git-admission-")) {
+          retained.add(directory);
+          throw new Error("fixture-private-cleanup");
+        }
+        return remove(entry, options);
+      });
+      try {
+        const failed = await read({ update: { channel: "stable" } });
+        expect(retained.size).toBeGreaterThan(0);
+        for (const directory of retained) {
+          expect((await fs.stat(directory)).isDirectory()).toBe(true);
+        }
+        expect(failed).toMatchObject({
+          update: { git: { root: serving, sha, dirty: false } },
+          availability: { available: false },
+          inspectionErrors: expect.arrayContaining([
+            {
+              section: "Git target",
+              message: expect.stringContaining("inspection cleanup did not complete"),
+            },
+          ]),
+        });
+        expect(failed).not.toHaveProperty("update.git.preferredTarget");
+        expect(JSON.stringify(failed)).not.toContain("fixture-private-cleanup");
+      } finally {
+        cleanup.mockRestore();
+        for (const directory of retained) {
+          await remove(directory, { recursive: true, force: true });
+        }
+        if (absent) {
+          for (const { oid, ref } of tags) {
+            await git(source, "update-ref", ref, oid);
+          }
+        }
       }
     }
     await git(root, "remote", "remove", "upstream");

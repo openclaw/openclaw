@@ -1,14 +1,17 @@
 import path from "node:path";
+import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import hostedGitInfo from "hosted-git-info";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   hasCommandProcessCleanupError,
   readCommandProcessFailure,
+  recordCommandProcessFailure,
+  type SpawnResult,
 } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
 import { isAbortError } from "./abort-signal.js";
-import { executeGitCommand } from "./git-exec.js";
+import { createGitCommandError, executeGitCommand } from "./git-exec.js";
 import { DEV_BRANCH } from "./update-channels.js";
 import { isFullGitObjectId } from "./update-dev-target.js";
 import { updateInstallRootsMatch } from "./update-install-root.js";
@@ -26,6 +29,69 @@ const updateLog = createSubsystemLogger("update");
 const DEV_COMMIT_LIMIT = 5;
 const DEV_COMMIT_SUBJECT_MAX_LENGTH = 120;
 const DEV_COMMIT_LOG_MAX_OUTPUT_BYTES = 8 * 1024;
+
+/** Join owned reads before prioritizing cleanup uncertainty and cancellation. */
+export async function settleGitObservations<T extends readonly unknown[]>(
+  preparations: T,
+  signal?: AbortSignal,
+): Promise<{ -readonly [P in keyof T]: PromiseSettledResult<Awaited<T[P]>> }> {
+  const observations = await Promise.allSettled(preparations);
+  const failures = observations.flatMap((observation) =>
+    observation.status === "rejected" ? [observation.reason as unknown] : [],
+  );
+  const cleanupFailure = failures.find(hasCommandProcessCleanupError);
+  if (cleanupFailure !== undefined) {
+    throw toErrorObject(cleanupFailure, "Git inspection cleanup failed");
+  }
+  signal?.throwIfAborted();
+  const controlFailure = failures.find(
+    (failure) =>
+      isAbortError(failure) || readCommandProcessFailure(failure)?.termination === "signal",
+  );
+  if (controlFailure !== undefined) {
+    throw toErrorObject(controlFailure, "Git inspection interrupted");
+  }
+  return observations;
+}
+
+/** Keep ordinary result typing after the Git lifecycle failures have been prioritized. */
+export async function settleGitReadPreparations<T extends readonly unknown[]>(
+  preparations: T,
+  signal?: AbortSignal,
+): Promise<{ -readonly [P in keyof T]: Awaited<T[P]> }> {
+  await settleGitObservations(preparations, signal);
+  return await settleCurrentReadPreparations(preparations);
+}
+
+/** A resolved native signal is still a control failure, never partial metadata. */
+export function assertGitCommandNotSignaled(
+  result: Awaited<ReturnType<CommandRunner>> &
+    Partial<Pick<SpawnResult, "pid" | "cleanup" | "killIssuedByAbort">>,
+): void {
+  if (result.termination !== "signal") {
+    return;
+  }
+  throw recordCommandProcessFailure(
+    createGitCommandError("Git inspection", {
+      // Config and remote output may contain credentials; control diagnostics need only status.
+      stdout: "",
+      stderr: "",
+      code: result.code,
+      signal: result.signal ?? null,
+      killed: result.killed ?? false,
+      termination: "signal",
+      outputLimitExceeded: result.outputLimitExceeded,
+    }),
+    {
+      pid: result.pid,
+      code: result.code,
+      cleanup: result.cleanup,
+      termination: "signal",
+      killIssuedByAbort: result.killIssuedByAbort,
+      outputLimitExceeded: result.outputLimitExceeded,
+    },
+  );
+}
 
 /** Machine-readable Git data cannot be recovered from a diagnostic tail or partial command. */
 export function assertCompleteGitMetadata(
@@ -104,6 +170,7 @@ export async function resolveGitReleaseCheckout(
       }
       throw unavailable(error);
     });
+    assertGitCommandNotSignaled(result);
     assertCompleteGitMetadata(result);
     if (result.code !== 0) {
       throw unavailable();
@@ -169,7 +236,7 @@ export async function readGitUpdateFetchTarget(
     fetchRemote: boolean;
   },
 ): Promise<GitUpdateFetchTarget | null> {
-  const [remote, mergeRefs] = await settleCurrentReadPreparations([
+  const [remote, mergeRefs] = await settleGitReadPreparations([
     readGit("config", "--get", `branch.${branch}.remote`),
     readGit("config", "--get-all", `branch.${branch}.merge`),
   ]);
@@ -359,7 +426,7 @@ export async function readGitRefFetchTarget(
   const revisions = resolved
     ? [resolved]
     : (
-        await settleCurrentReadPreparations(
+        await settleGitReadPreparations(
           spellings.map((ref) => readGit("check-ref-format", "--normalize", ref)),
         )
       ).filter((ref): ref is string => Boolean(ref));

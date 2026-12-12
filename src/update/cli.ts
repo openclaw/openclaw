@@ -670,28 +670,28 @@ async function requestGatewayUpdate(
         ),
       }
     : deadline;
-  requireUpdateBudget(requestDeadline);
-  // Only the local Gateway serves this checkout; a remote or overridden target would update
-  // another installation, so this checkout prepares its release here instead.
-  const connection = await prepareLocalGatewayRestartConnection();
-  if (!connection) {
-    if (consentRetry) {
-      throw new Error(
-        `Capability consent was not applied because the updated Gateway is no longer local. ${consentRetry.origin.nextAction ?? "Run `openclaw update --accept-capabilities` against that installation to retry."}`,
-      );
-    }
-    return null;
-  }
-  const checkout = await resolveUpdateInstallationIdentity(opts.runningRoot);
-  const params: UpdateRunParams = target ? { target } : {};
+  let mayHaveDispatched = false;
+  let rpcAttempted = false;
   let supportsConsent = false;
+  let connection: RestartConnection;
+  let response: { runId: string | null; ok: boolean; code?: string; message?: string };
   try {
-    const response = await callGatewayBeforeDeadline<{
-      runId: string | null;
-      ok: boolean;
-      code?: string;
-      message?: string;
-    }>(requestDeadline, {
+    requireUpdateBudget(requestDeadline);
+    // A remote or overridden Gateway would update another installation.
+    const preparedConnection = await prepareLocalGatewayRestartConnection();
+    if (!preparedConnection) {
+      if (consentRetry) {
+        throw new Error(
+          `Capability consent was not applied because the updated Gateway is no longer local. ${consentRetry.origin.nextAction ?? "Run `openclaw update --accept-capabilities` against that installation to retry."}`,
+        );
+      }
+      return null;
+    }
+    connection = preparedConnection;
+    const checkout = await resolveUpdateInstallationIdentity(opts.runningRoot);
+    const params: UpdateRunParams = target ? { target } : {};
+    rpcAttempted = true;
+    response = await callGatewayBeforeDeadline<typeof response>(requestDeadline, {
       ...connection,
       method: "update.run",
       params,
@@ -714,41 +714,59 @@ async function requestGatewayUpdate(
             `Capability consent was not applied because the updated Gateway does not support it. ${consentRetry.origin.nextAction ?? "Run `openclaw update --accept-capabilities` to retry."}`,
           );
         }
+        // callGateway runs this synchronous fence immediately before client.request.
+        // Once it passes, a later failure cannot prove that the update was unsent.
+        mayHaveDispatched = true;
       },
       timeoutMs: requireUpdateBudget(requestDeadline),
     });
-    if (!response.runId) {
-      if (opts.channel && !consentRetry) {
-        await restoreUpdateChannel({ previous: opts.storedChannel, written: opts.channel });
-      }
-      if (
-        response.runId === null &&
-        !response.ok &&
-        (response.code === "git-target-lookup-failed" || response.code === "installation-mismatch")
-      ) {
-        throw new UpdatePreMutationError(
-          response.code,
-          response.message ?? "The Gateway refused the update.",
-        );
-      }
-      throw new Error(response.message ?? "The Gateway refused the update.");
-    }
-    if (!opts.json) {
-      defaultRuntime.log(`Update run: ${response.runId}`);
-    }
-    return { runId: response.runId, supportsConsent, connection };
   } catch (error) {
-    if (isGatewayTransportError(error) && error.requestDispatched === true) {
+    if (rpcAttempted && isGatewayTransportError(error) && error.requestDispatched === true) {
       throw new Error(UPDATE_TIMEOUT_MESSAGE, { cause: error });
     }
     if (
+      rpcAttempted &&
       !consentRetry &&
       (isGatewayTransportError(error) || isGatewayCredentialsRequiredError(error))
     ) {
+      // The existing local-fallback caller owns restoration for this returned outcome.
       return null;
+    }
+    if (!mayHaveDispatched && opts.channel && !consentRetry) {
+      try {
+        await restoreUpdateChannel({ previous: opts.storedChannel, written: opts.channel });
+      } catch (restoreError) {
+        throw new AggregateError(
+          [error, restoreError],
+          "The Gateway update was not dispatched and its provisional channel could not be restored.",
+          { cause: error },
+        );
+      }
     }
     throw error;
   }
+  // A definite no-run response has its own restoration path; do not catch its refusal
+  // as an unconfirmed dispatch or restore the same provisional write twice.
+  if (!response.runId) {
+    if (opts.channel && !consentRetry) {
+      await restoreUpdateChannel({ previous: opts.storedChannel, written: opts.channel });
+    }
+    if (
+      response.runId === null &&
+      !response.ok &&
+      (response.code === "git-target-lookup-failed" || response.code === "installation-mismatch")
+    ) {
+      throw new UpdatePreMutationError(
+        response.code,
+        response.message ?? "The Gateway refused the update.",
+      );
+    }
+    throw new Error(response.message ?? "The Gateway refused the update.");
+  }
+  if (!opts.json) {
+    defaultRuntime.log(`Update run: ${response.runId}`);
+  }
+  return { runId: response.runId, supportsConsent, connection };
 }
 
 /** The Gateway restarts during a run; until the deadline, its unavailability is expected. */

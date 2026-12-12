@@ -18,6 +18,7 @@ import {
 import {
   CommandProcessCleanupError,
   recordCommandProcessFailure,
+  readCommandProcessFailure,
 } from "../../process/exec-result.js";
 import * as processExec from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -61,6 +62,20 @@ it.each([
       createCommandResult(result),
     ),
   ).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+});
+
+it("preserves resolved native signals from the default common-checkout runner", async () => {
+  const command = vi
+    .spyOn(processExec, "runCommandWithTimeout")
+    .mockResolvedValueOnce(
+      createCommandResult({ code: null, termination: "signal", signal: "SIGTERM" }),
+    );
+  const failure = await resolveGitReleaseCheckout("/release", "/fallback", 1000).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(command).toHaveBeenCalledOnce();
+  expect(readCommandProcessFailure(failure)).toMatchObject({ termination: "signal", code: null });
 });
 
 it("normalizes an ordinary rejected common-checkout command with its cause", async () => {
