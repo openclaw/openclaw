@@ -227,6 +227,18 @@ function summarizeAutomations(result, agentId, warnings) {
     }
     const { expr, staggerMs, tz } = job.schedule;
     if (
+      job.payload.skipIfScratchEmpty ||
+      job.trigger ||
+      job.pacing ||
+      job.deleteAfterRun ||
+      !["main", "isolated"].includes(job.sessionTarget)
+    ) {
+      warnings.push(
+        `Skipped “${job.name}” because a template can’t keep its run conditions or chat.`,
+      );
+      continue;
+    }
+    if (
       job.activeHours ||
       job.idleOnly ||
       (staggerMs !== undefined && staggerMs !== (resolveDefaultCronStaggerMs(expr) ?? 0))
@@ -247,7 +259,7 @@ function summarizeAutomations(result, agentId, warnings) {
       name: job.name,
       enabled: true,
       schedule: { cron, timezone: tz?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone },
-      session: job.sessionTarget === "isolated" ? "isolated" : "main",
+      session: job.sessionTarget,
       message,
     });
   }
@@ -279,7 +291,7 @@ function inputName(name) {
   return "${" + name.toUpperCase().replace(/[^A-Z0-9_]/g, "_") + "}";
 }
 
-async function copyTools(agentId, tools) {
+async function copyTools(agentId, tools, warnings) {
   if (!tools) {
     return undefined;
   }
@@ -287,6 +299,10 @@ async function copyTools(agentId, tools) {
     ...(tools.deny?.length ? { deny: tools.deny } : {}),
     ...(tools.fs?.workspaceOnly ? { fs: { workspaceOnly: true } } : {}),
   };
+  if (!tools.profile && tools.alsoAllow?.length) {
+    warnings.push("Skipped extra tools because this agent inherits its tool profile.");
+    return { ...pick(tools, ["allow"]), ...restrictions };
+  }
   if (!tools.profile || tools.allow?.length || tools.profile === "minimal") {
     return { ...pick(tools, ["profile", "allow", "alsoAllow"]), ...restrictions };
   }
@@ -322,6 +338,14 @@ function copyConnection(name, server) {
   };
   if (server.command) {
     if (server.cwd || localPath(server.command)) {
+      return localWarning;
+    }
+    const interpreter =
+      /^(?:node(?:js)?|bun|deno|python(?:\d+(?:\.\d+)?)?|ruby|perl|[bz]?sh)(?:\.exe)?$/i;
+    if (
+      interpreter.test(server.command) &&
+      server.args?.some((arg) => !arg.startsWith("-") && /\.(?:[cm]?[jt]s|py|rb|pl|sh)$/i.test(arg))
+    ) {
       return localWarning;
     }
     const args = [];
@@ -496,7 +520,7 @@ async function saveAgentDraft(
         : {}),
       sandbox: pick(settings?.sandbox, ["mode", "scope", "workspaceAccess"]),
       groupChat: pick(settings?.groupChat, ["mentionPatterns"]),
-      tools: await copyTools(identity.id, settings?.tools),
+      tools: await copyTools(identity.id, settings?.tools, warnings),
       ...(identity.identityEmoji ? { identity: { emoji: identity.identityEmoji } } : {}),
     },
     workspace: { bootstrapFiles, files: workspaceFiles },

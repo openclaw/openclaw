@@ -41,6 +41,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
     sessionTarget: "isolated",
     payload: { kind: "agentTurn", message: "Collect the field notes." },
   });
+  const guarded = routine("Guarded");
   const cliResults = {
     "agents list": [
       { id: "other", workspace, identityAvatarUrl: "data:image/png;base64,AAAA" },
@@ -107,6 +108,8 @@ it("uses agent-scoped skills, resolved install records, and the single request d
         routine("Seconds", "15 0 */3 * * *"),
         { ...routine("Weekdays", "0 9 * * 1-5"), declarationKey: "template:demo:weekly" },
         { ...routine("Quiet"), idleOnly: true },
+        { ...routine("Named"), sessionTarget: "session:notes" },
+        { ...guarded, payload: { ...guarded.payload, skipIfScratchEmpty: true } },
         { ...routine("Business"), activeHours: { start: "09:00", end: "17:00" } },
         routine("Exact", "0 * * * *", 0),
         { ...routine("Plugin"), declarationKey: "plugin:demo" },
@@ -130,6 +133,7 @@ it("uses agent-scoped skills, resolved install records, and the single request d
       office: { url: "http://192.168.1.10:8080/mcp", transport: "streamable-http" },
       relative: { command: "node", args: ["server.js"], cwd: "/opt/notes" },
       script: { command: "node", args: ["./server.js"] },
+      bare: { command: "node", args: ["server.js"] },
       configfile: { command: "notes", args: ["--config=/opt/notes/config.json"] },
       local: { command: "/home/author/only-on-this-machine" },
       loose: { command: "npx", args: ["-y", "@example/notes", "."] },
@@ -210,9 +214,10 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   expect(saved.warnings).toEqual(
     expect.arrayContaining([
       "Skipped the local connection because it needs settings from this computer.",
-      ...["Quiet", "Business", "Exact", "relative", "configfile", "script"].map((name) =>
+      ...["Quiet", "Business", "Exact", "Named", "Guarded"].map((name) =>
         expect.stringContaining(name),
       ),
+      ...["relative", "configfile", "script", "bare"].map((name) => expect.stringContaining(name)),
       expect.stringMatching(/protected.*headers/),
       expect.stringMatching(/office.*HTTPS/),
       expect.stringMatching(/Seconds.*schedule/),
@@ -263,5 +268,17 @@ it("uses agent-scoped skills, resolved install records, and the single request d
   await using full = await prepareTemplateDraft(target);
   expect(reviewedManifest(full)).toMatchObject({
     value: { agent: { tools: { allow: ["read", "message"] } } },
+  });
+  writeFileSync(
+    join(workspace, "fixture.json"),
+    JSON.stringify({
+      ...cliResults,
+      "config get": { tools: { alsoAllow: ["read"], deny: ["exec"] } },
+    }),
+  );
+  expect(run("--draft", draftId).warnings).toContainEqual(expect.stringContaining("extra tools"));
+  await using inherited = await prepareTemplateDraft(target);
+  expect(reviewedManifest(inherited)).toMatchObject({
+    value: { agent: { tools: { deny: ["exec"] } } },
   });
 });

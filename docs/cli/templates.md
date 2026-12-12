@@ -110,11 +110,11 @@ The copy keeps the exact text of the agent’s startup instructions, its `script
 
 Portable MCP connection settings include the endpoint or command, arguments, tool filters and timeouts. Environment entries carry names for the recipient to fill in. Connections that require HTTP headers are skipped with a warning. OpenClaw omits host paths and tells you when it skips a connection that requires a local path, a package without an exact version, or plain HTTP outside the local computer.
 
-**Create template** keeps portable active routines, including those added from a template. It skips `HEARTBEAT.md` because importing that file starts a new check. It warns when it skips a routine with active hours, an idle-only requirement, a custom delay or an unsupported schedule.
+**Create template** keeps portable active routines, including those added from a template. It skips `HEARTBEAT.md` because importing that file starts a new check. It warns when it can’t preserve a schedule, a run condition or a specific chat. For example, it skips routines with active hours, an idle-only requirement, an empty-scratch check or a custom delay.
 
 Templates use five-field cron schedules. A leading seconds field of `0` can be removed without changing the clock time. The draft records the schedule’s time zone, falling back to the source host’s zone. **Add** uses the adding device’s time zone when available. A 9 a.m. routine runs at 9 a.m. there.
 
-For Coding, Messaging and Full profiles without an explicit allowlist, **Create template** lists the built-in tools by name. The copy keeps explicit additions, denials and workspace-only file access. The receiving host still applies its own tool policy.
+For Coding, Messaging and Full profiles without an explicit allowlist, **Create template** lists the built-in tools by name. The copy keeps denials and workspace-only file access. It includes extra tools when the agent specifies a profile. If the agent inherits its profile, the copy omits the extra tools and warns you. The receiving host still applies its own tool policy.
 
 You can also describe a Template that is not this agent, for example “create a
 new template that uses a video plugin and, each morning at 3am, makes a short
