@@ -137,12 +137,15 @@ async function startInvitedGuestGateway(
   const guestScopes: OperatorScope[] = options.approvalOwnership
     ? ["operator.read", "operator.write", "operator.approvals"]
     : ["operator.sessions.read", "operator.sessions.write"];
+  const creatorScopes: OperatorScope[] = ["operator.read", "operator.write"];
   const invitedScopes: OperatorScope[] = options.invitedScopes ?? [
     "operator.read",
     "operator.write",
     "operator.questions",
     "operator.approvals",
   ];
+  const memberScopes =
+    options.invitedScopes ?? (options.carolRole === "creator" ? creatorScopes : invitedScopes);
   const auth = {
     mode: "trusted-proxy" as const,
     trustedProxy: {
@@ -160,8 +163,8 @@ async function startInvitedGuestGateway(
     },
     identityScopes: {
       "bob@committed-mention.example.test": guestScopes,
-      "carol@committed-mention.example.test": invitedScopes,
-      "dave@committed-mention.example.test": invitedScopes,
+      "carol@committed-mention.example.test": memberScopes,
+      "dave@committed-mention.example.test": memberScopes,
       "alice@committed-mention.example.test": options.approvalOwnership ? guestScopes : scopes,
       ...(options.approvalOwnership ? { [senderEmail]: scopes } : {}),
     },
@@ -239,7 +242,7 @@ async function startInvitedGuestGateway(
             },
             creator: {
               agents: ["main"],
-              scopes: ["operator.read", "operator.write"],
+              scopes: creatorScopes,
               sessions: { others: "write" },
             },
             invited: {
@@ -300,7 +303,7 @@ async function startInvitedGuestGateway(
       edgeAuthHeaders: headers(email),
       clientName: "openclaw-control-ui",
       mode: "webchat",
-      scopes: invitedScopes,
+      scopes: memberScopes,
       caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
       onEvent,
       deviceIdentity: loadOrCreateDeviceIdentity({
