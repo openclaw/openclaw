@@ -2069,7 +2069,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           },
         ),
       });
-      ctx.mediaMaxBytes = 4096;
+      ctx.mediaLimit = { ...ctx.mediaLimit, maxBytes: 4096 };
       ctx.resolveChannelName = async () => ({ name: "voice chat", type: channelType });
       ctx.resolveUserName = async () => ({ name: "Sender" });
 
