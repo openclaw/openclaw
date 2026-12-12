@@ -110,6 +110,7 @@ let onResult: (() => void) | undefined;
 let sessionId: string;
 let lifecycleRevision: string;
 let archivedAt: number | undefined;
+let deviceConnected: boolean;
 let run: ReturnType<
   typeof vi.fn<(command: WorkerWorkspaceCommand) => ReturnType<NodeWorkerWorkspaceRuntime["exec"]>>
 >;
@@ -166,6 +167,9 @@ function requestContext() {
         mutate: (assertCurrent: () => void) => Promise<{ changed: boolean; value: T }>;
       }): Promise<T> => (await params.mutate(params.assertCurrent)).value,
     },
+    nodeRegistry: {
+      get: (nodeId: string) => (deviceConnected && nodeId === "paired-device" ? {} : undefined),
+    },
     workerSessionPlacementService: {
       getMany: () =>
         new Map([
@@ -205,6 +209,7 @@ beforeEach(async () => {
   sessionId = identity.sessionId;
   lifecycleRevision = "original";
   archivedAt = undefined;
+  deviceConnected = true;
   onTunnel = undefined;
   onResult = undefined;
   runtime = new NodeWorkerWorkspaceRuntime({
@@ -728,4 +733,52 @@ it("keeps a timed-out remote save owned until its physical write drains before S
   await stopping;
   expect(contentAtStop).toBe("saved\n");
   expect(manager.status(identity.environmentId)).toBe("stopped");
+});
+
+it("reads an existing device folder on its device, never the Gateway copy", async () => {
+  using connection = createSessionFileDownloadClient();
+  sessionKey = "agent:main:dashboard:device-folder-files";
+  writeFile("notes.txt", "device notes\n");
+  // The same relative path exists on the Gateway host with different bytes.
+  fs.writeFileSync(path.join(gatewayRoot, "notes.txt"), "GATEWAY COPY\n");
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: workspace },
+      spawnedCwd: gatewayRoot,
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+
+  const listed = await files.ok("list");
+  expect(JSON.stringify(listed)).toContain("notes.txt");
+  expect((await files.ok("get", "notes.txt")).file.content).toBe("device notes\n");
+  const download = await files.ok("download", "notes.txt", undefined, connection);
+  expect(download.filename).toBe("notes.txt");
+  const fetched = await connection.fetch(download.url);
+  expect(Buffer.from(fetched.body as Uint8Array).toString()).toBe("device notes\n");
+  expect(await files.error("get", "../outside")).toMatchObject({
+    details: { type: "session_file_not_found", reason: "outside_session_boundary" },
+  });
+  expect(run).toHaveBeenCalled();
+  expect(mocks.workspace).not.toHaveBeenCalled();
+
+  expect(
+    (
+      await files.error("set", {
+        path: "notes.txt",
+        content: "changed",
+        expectedHash: hashContent("device notes\n"),
+      })
+    ).details,
+  ).toMatchObject({ type: "device_folder_files_unavailable" });
+  expect(readFile("notes.txt")).toBe("device notes\n");
+
+  // The environment stays attached while its device reconnects; reads fail at once.
+  deviceConnected = false;
+  run.mockClear();
+  await expect(files.request("get", "notes.txt")).rejects.toThrow("offline");
+  expect(run).not.toHaveBeenCalled();
 });

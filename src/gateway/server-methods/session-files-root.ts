@@ -16,7 +16,10 @@ import { retainGatewaySessionEntryReadOnly } from "../session-utils-read-lifetim
 import type { GatewaySessionEntryRead } from "../session-utils-store.js";
 import { sessionFileWorkspaceMatches } from "./session-file-read-authority.js";
 import { prepareSessionFileReadPath } from "./session-file-read.js";
-import { resolveRepositoryWorkspaceAccess } from "./session-repository-workspace-access.js";
+import {
+  resolveSessionWorkspaceAccess,
+  type SessionWorkspaceAccess,
+} from "./session-repository-workspace-access.js";
 import { loadSessionTouchedFiles } from "./session-touched-files.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 import { resolveFileRoot, type LoadedSessionFiles } from "./workspace-files.js";
@@ -145,13 +148,20 @@ export async function loadSessionFiles(
   options: { touchedFiles?: boolean } = {},
 ): Promise<
   LoadedSessionFiles & {
-    repository?: Awaited<ReturnType<typeof resolveRepositoryWorkspaceAccess>>;
+    repository?: SessionWorkspaceAccess;
     readPath?: Awaited<ReturnType<typeof prepareSessionFileReadPath>>;
   }
 > {
   const { storePath, entry, canonicalKey, agentId } = loaded;
   if (!entry?.sessionId || !storePath || !agentId) {
     return { files: [] };
+  }
+  if (entry.deviceFolder) {
+    // The folder exists only on its device; no Gateway root or read path is prepared.
+    return {
+      files: [],
+      repository: await resolveSessionWorkspaceAccess(loaded, context, assertSourceCurrent),
+    };
   }
   const preparedPath = await prepareSessionFileReadPath({
     root: loaded.root,
@@ -169,7 +179,7 @@ export async function loadSessionFiles(
   if (options.touchedFiles === false) {
     return {
       files: [],
-      repository: await resolveRepositoryWorkspaceAccess(loaded, context, assertSourceCurrent),
+      repository: await resolveSessionWorkspaceAccess(loaded, context, assertSourceCurrent),
       readPath: preparedPath,
       readRoot: preparedPath.readRoot,
       root: loaded.root,
@@ -197,7 +207,7 @@ export async function loadSessionFiles(
     `${agentId}\0${entry.sessionId}\0${target.storePath ?? ""}${sourceIdentity ? `\0${sourceIdentity}` : ""}`,
   );
   return {
-    repository: await resolveRepositoryWorkspaceAccess(loaded, context, assertSourceCurrent),
+    repository: await resolveSessionWorkspaceAccess(loaded, context, assertSourceCurrent),
     readPath: preparedPath,
     readRoot: preparedPath.readRoot,
     root: loaded.root,

@@ -33,6 +33,10 @@ import {
   verifyAssistantMediaTicket,
 } from "./assistant-media-policy.js";
 import {
+  deviceFolderRelativePath,
+  respondDeviceFolderAssistantMedia,
+} from "./control-ui-assistant-media-device-folder.js";
+import {
   normalizeAssistantMediaSource,
   openAssistantMedia,
   respondAssistantMediaReadFailure,
@@ -61,6 +65,7 @@ import {
 } from "./ingress-attribution.js";
 import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
 import { projectPendingInputMessage } from "./server-methods/chat-pending-inputs.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 import { readSessionMessageByIdAsync } from "./session-transcript-readers.js";
 
 type MediaPolicy = NonNullable<Awaited<ReturnType<typeof resolveAssistantMediaPolicy>>>;
@@ -234,6 +239,12 @@ export async function handleControlUiAssistantMediaRequest(
     basePath?: string;
     config?: OpenClawConfig;
     agentId?: string;
+    getGatewayRequestContext?: () =>
+      | Pick<
+          GatewayRequestContext,
+          "workerSessionPlacementService" | "workerEnvironmentService" | "nodeRegistry"
+        >
+      | undefined;
   },
 ): Promise<boolean> {
   const urlRaw = req.url;
@@ -377,6 +388,23 @@ export async function handleControlUiAssistantMediaRequest(
       assertCurrentPolicy();
       publish();
     });
+  if (policy.deviceFolder && deviceFolderRelativePath(source, policy.deviceFolder)) {
+    await respondDeviceFolderAssistantMedia({
+      req,
+      res,
+      source,
+      policy,
+      folder: policy.deviceFolder,
+      agentId,
+      context: opts?.getGatewayRequestContext?.(),
+      isMetaRequest,
+      signal: requestAbort.signal,
+      assertCurrent: assertCurrentPolicy,
+      publishResponse,
+      sendJson: (status, body) => sendControlUiJson(res, status, body),
+    });
+    return true;
+  }
   if (isMetaRequest) {
     const { assertSourceCurrent, ...availability } = await resolveAssistantMediaAvailability(
       source,

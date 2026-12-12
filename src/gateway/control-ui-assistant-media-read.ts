@@ -22,6 +22,7 @@ import {
   type resolveAssistantMediaPolicy,
   type AssistantMediaTicketPayload,
 } from "./assistant-media-policy.js";
+import { resolveDeviceFolderMediaSource } from "./control-ui-assistant-media-device-folder.js";
 import { respondNotFound, respondPlainText } from "./control-ui-http-utils.js";
 
 type AssistantMediaAvailability =
@@ -84,6 +85,12 @@ export function resolveAssistantMediaSource(
   source: string,
   policy: AssistantMediaPolicy,
 ): string | null {
+  if (
+    policy.deviceFolder &&
+    (path.win32.isAbsolute(source) || !/^[a-z][a-z0-9+.-]*:/iu.test(source))
+  ) {
+    return resolveDeviceFolderMediaSource(source, policy.deviceFolder);
+  }
   if (path.isAbsolute(source) || /^[a-z][a-z0-9+.-]*:/iu.test(source)) {
     return source;
   }

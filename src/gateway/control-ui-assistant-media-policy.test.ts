@@ -30,6 +30,7 @@ import { mergeProfiles, setUserProfileRole } from "../state/user-profile-writes.
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
+import { inspectSessionWorkspace } from "../worker/workspace-inspection.js";
 import { handleControlUiAssistantMediaRequest } from "./control-ui-assistant-media-http.js";
 import { resolveHttpProfile } from "./http-auth-user-profile.js";
 import {
@@ -37,7 +38,13 @@ import {
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 import { makeMockHttpResponse } from "./test-http-response.js";
+
+type GatewayDeviceContext = Pick<
+  GatewayRequestContext,
+  "workerSessionPlacementService" | "workerEnvironmentService" | "nodeRegistry"
+>;
 
 const state = vi.hoisted(() => ({
   loaded: vi.fn(),
@@ -210,6 +217,8 @@ async function request(
     unscoped?: boolean;
     method?: "GET" | "POST";
     omitAgent?: boolean;
+    range?: string;
+    context?: ReturnType<typeof deviceContext>;
   } = {},
 ) {
   const query = new URLSearchParams({
@@ -228,11 +237,15 @@ async function request(
     {
       url: `/__openclaw__/assistant-media?${query}`,
       method: options.method ?? (options.allow ? "POST" : "GET"),
-      headers: {},
-      headersDistinct: {},
+      headers: options.range ? { range: options.range } : {},
+      headersDistinct: options.range ? { range: [options.range] } : {},
     } as IncomingMessage,
     response.res,
-    { config: cfg, agentId: "main" },
+    {
+      config: cfg,
+      agentId: "main",
+      ...(options.context && { getGatewayRequestContext: () => options.context }),
+    },
   );
   await completed;
   const bytes = Buffer.concat(chunks);
@@ -383,13 +396,100 @@ it("does not interpret execNode session paths as Gateway-local image paths", asy
   const source = await image();
   await expectMetadata(source, { available: false, code: "blocked-local-file" });
 });
-it("keeps device-folder Full Access off Gateway-local image paths", async () => {
+function deviceContext(deviceRoot: string, online = { value: true }) {
+  const placement = {
+    sessionId: entry.sessionId,
+    state: "active",
+    generation: 1,
+    environmentId: "device-environment",
+    activeOwnerEpoch: 1,
+    remoteWorkspaceDir: project,
+  } as const;
+  const commands: string[] = [];
+  return {
+    commands,
+    nodeRegistry: { get: () => (online.value ? { nodeId: "paired-device" } : undefined) },
+    workerSessionPlacementService: {
+      getMany: () => new Map([[entry.sessionId, placement]]),
+      getManyAsync: async () => new Map([[entry.sessionId, placement]]),
+    },
+    workerEnvironmentService: {
+      get: () => ({
+        state: "attached",
+        ownerEpoch: 1,
+        attachedSessionIds: [entry.sessionId],
+      }),
+      startTunnel: async () => ({
+        environmentId: placement.environmentId,
+        ownerEpoch: 1,
+        runWorkspaceCommand: async (command: { input?: string }) => {
+          commands.push(command.input ?? "");
+          return {
+            termination: "exit",
+            code: 0,
+            outputLimitExceeded: false,
+            stdout: await inspectSessionWorkspace(deviceRoot, command.input, () => {}),
+          };
+        },
+      }),
+    },
+  } as unknown as GatewayDeviceContext & { commands: string[] };
+}
+
+it("reads device-folder media through the session's device, never the Gateway copy", async () => {
+  entry.permissionMode = "full";
+  entry.deviceFolder = { deviceId: "paired-device", path: project };
+  const deviceRoot = path.join(temp, "device");
+  await image("docs/mobile.png", deviceRoot);
+  // The same path on the Gateway host is a different file that must never be served.
+  const gatewayCopy = await image("docs/mobile.png", project, "gateway decoy");
+  const online = { value: true };
+  const context = deviceContext(deviceRoot, online);
+
+  for (const source of ["docs/mobile.png", gatewayCopy]) {
+    await expectMetadata(
+      source,
+      { available: true, mimeType: "image/png", sizeBytes: PNG.length },
+      { context },
+    );
+    const served = await expectBytes(source, { context }, PNG, "image/png");
+    expect(served.setHeader).toHaveBeenCalledWith(
+      "Content-Disposition",
+      expect.stringContaining("mobile.png"),
+    );
+  }
+  const ranged = await request("docs/mobile.png", { bytes: true, context, range: "bytes=1-3" });
+  expect(ranged.res.statusCode).toBe(206);
+  expect(ranged.bytes).toEqual(PNG.subarray(1, 4));
+  expect(context.commands.every((input) => !input.includes(project))).toBe(true);
+
+  await expectMetadata(
+    "docs/missing.png",
+    { available: false, code: "file-not-found" },
+    { context },
+  );
+  await expectMetadata(
+    await image("outside.png", temp),
+    { available: false, code: "blocked-local-file" },
+    { context },
+  );
+  online.value = false;
+  await expectMetadata(
+    "docs/mobile.png",
+    { available: false, code: "device-offline", retryable: true },
+    { context },
+  );
+  await expectWithheld("docs/mobile.png", { bytes: true, context });
+});
+
+it("keeps device-folder Full Access off Gateway-local bytes without a device", async () => {
   entry.permissionMode = "full";
   entry.deviceFolder = { deviceId: "paired-device", path: project };
   const source = await image();
   for (const options of [{}, { allow: true }]) {
-    await expectMetadata(source, { available: false, code: "blocked-local-file" }, options);
+    await expectMetadata(source, { available: false }, options);
   }
+  await expectWithheld(source, { bytes: true });
 });
 
 it("keeps repository Full Access and Allow from exposing the configured Gateway workspace", async () => {

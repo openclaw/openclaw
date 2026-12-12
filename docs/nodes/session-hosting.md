@@ -502,10 +502,13 @@ does not remove the existing folder.
 
 Device-folder sessions cannot move to another device or continue on the Gateway.
 Attachment staging is not supported for these sessions; use a managed workspace
-when you need to upload attachments. The Gateway Files panel and workspace reveal
-are unavailable for device-folder sessions; use the agent's file tools on the
-selected device instead. Gateway file operations reject these sessions rather
-than reading or writing a similarly named local workspace.
+when you need to upload attachments. While the device is connected and runs the
+session, Session files, inline media previews, and relative links in replies
+read the folder through that device, including files from earlier messages.
+When the device is offline, these show the file as unavailable; the Gateway never
+reads a similarly named local path instead. Editing files from the Files panel
+and workspace reveal are unavailable for device-folder sessions; use the agent's
+file tools on the selected device instead.
 
 ### Restrict Linux worker filesystem access
 

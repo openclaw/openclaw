@@ -19,6 +19,7 @@ import {
 } from "../../worker/workspace-inspection-protocol.js";
 import { captureSessionMutationRouting } from "../session-sharing-preparation.js";
 import type { GatewaySessionEntryRead } from "../session-utils.js";
+import type { WorkerSessionPlacementRecord } from "../worker-environments/placement-record.js";
 import type { WorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
 import { isWorkerRetainedWindowOpen } from "../worker-environments/retained-work-window.js";
 import { readSessionWorkerPlacementAsync } from "../worker-environments/session-placement-lifecycle.js";
@@ -26,6 +27,134 @@ import type { GatewayRequestContext } from "./types.js";
 
 type LoadedSession = GatewaySessionEntryRead;
 type Operation = WorkspaceInspectionInput["operation"];
+type ActivePlacement = Extract<WorkerSessionPlacementRecord, { state: "active" }>;
+type WorkspaceInspection = <T extends Operation>(
+  operation: T,
+  request: Omit<Extract<WorkspaceInspectionInput, { operation: T }>, "operation" | "sessionKey">,
+  authorize?: () => void,
+) => Promise<WorkspaceInspectionResult<T>>;
+
+/** Runs one inspection in the session's live placement through its own worker tunnel. */
+async function runPlacementInspection<T extends Operation>(params: {
+  environments: NonNullable<GatewayRequestContext["workerEnvironmentService"]>;
+  placement: ActivePlacement;
+  sessionKey: string;
+  operation: T;
+  request: Omit<Extract<WorkspaceInspectionInput, { operation: T }>, "operation" | "sessionKey">;
+  assertCurrent: () => void;
+  errors: { ownerChanged: string; failed: string };
+}): Promise<WorkspaceInspectionResult<T>> {
+  const { environments, placement, operation, assertCurrent } = params;
+  const tunnel = await environments.startTunnel({
+    environmentId: placement.environmentId,
+    ownerEpoch: placement.activeOwnerEpoch,
+    authorize: assertCurrent,
+  });
+  assertCurrent();
+  if (
+    tunnel.environmentId !== placement.environmentId ||
+    tunnel.ownerEpoch !== placement.activeOwnerEpoch
+  ) {
+    throw new Error(params.errors.ownerChanged);
+  }
+  const result = await tunnel.runWorkspaceCommand({
+    argv: [WORKSPACE_INSPECTION_COMMAND],
+    input: JSON.stringify({ ...params.request, operation, sessionKey: params.sessionKey }),
+    transportRetry: operation === "set" ? "never" : "idempotent",
+    assertCurrent,
+    timeoutMs: 30_000,
+  });
+  assertCurrent();
+  if (result.termination !== "exit" || result.code !== 0 || result.outputLimitExceeded) {
+    throw new Error(params.errors.failed);
+  }
+  return parseWorkspaceInspectionResult(operation, result.stdout);
+}
+
+const DEVICE_FOLDER_OFFLINE =
+  "The device for this folder is offline or no longer runs this session; reconnect it and retry.";
+
+/**
+ * An existing folder on a paired device is read only on that device, through the session's
+ * own live placement. It has no stored copy and no Gateway path.
+ */
+export async function resolveDeviceFolderWorkspaceAccess(
+  loaded: Pick<LoadedSession, "agentId" | "canonicalKey" | "entry">,
+  context:
+    | Pick<
+        GatewayRequestContext,
+        "workerSessionPlacementService" | "workerEnvironmentService" | "nodeRegistry"
+      >
+    | undefined,
+  assertCallerCurrent: () => void,
+) {
+  const entry = loaded.entry;
+  const folder = entry?.deviceFolder;
+  if (!folder || !entry.sessionId) {
+    return undefined;
+  }
+  const sessionId = entry.sessionId;
+  const environments = context?.workerEnvironmentService;
+  // A committed read; post-turn bookkeeping must not fail or hold this session's placement.
+  const observed = context
+    ? await readSessionWorkerPlacementAsync({ context, sessionId })
+    : undefined;
+  const placement = observed?.state === "active" ? observed : undefined;
+  let active = true;
+  const release = () => {
+    active = false;
+  };
+  // The caller's admitted read owns the session and its folder; this fences the device only.
+  const assertCurrent = () => {
+    assertCallerCurrent();
+    if (!active) {
+      throw new Error("This device folder read has ended.");
+    }
+    // The session leaves this environment before it can run anywhere else.
+    const environment = placement && environments?.get(placement.environmentId);
+    if (
+      !placement ||
+      placement.remoteWorkspaceDir !== folder.path ||
+      // A disconnected device fails now instead of waiting for the tunnel to reconnect.
+      !context?.nodeRegistry.get(folder.deviceId) ||
+      environment?.state !== "attached" ||
+      environment.ownerEpoch !== placement.activeOwnerEpoch ||
+      environment.attachedSessionIds.length !== 1 ||
+      !environment.attachedSessionIds.includes(sessionId)
+    ) {
+      throw new Error(DEVICE_FOLDER_OFFLINE);
+    }
+  };
+  assertCurrent();
+  const inspect: WorkspaceInspection = async (operation, request, authorize) => {
+    const assertOperation = () => {
+      assertCurrent();
+      authorize?.();
+    };
+    assertOperation();
+    if (!placement || !environments) {
+      throw new Error(DEVICE_FOLDER_OFFLINE);
+    }
+    return runPlacementInspection({
+      environments,
+      placement,
+      sessionKey: loaded.canonicalKey,
+      operation,
+      request,
+      assertCurrent: assertOperation,
+      errors: {
+        ownerChanged: "The device folder tunnel owner changed; retry.",
+        failed: "Reading the device folder failed; reconnect the device and retry.",
+      },
+    });
+  };
+  return {
+    kind: "active" as const,
+    assertCurrent,
+    inspect,
+    [Symbol.dispose]: release,
+  };
+}
 
 /** Repository identity never resolves through the Gateway's local workspace defaults. */
 export async function resolveRepositoryWorkspaceAccess(
@@ -208,32 +337,18 @@ export async function resolveRepositoryWorkspaceAccess(
             });
             assertOperation();
           }
-          const tunnel = await environments.startTunnel({
-            environmentId: placement.environmentId,
-            ownerEpoch: placement.activeOwnerEpoch,
-            authorize: assertOperation,
-          });
-          assertOperation();
-          if (
-            tunnel.environmentId !== placement.environmentId ||
-            tunnel.ownerEpoch !== placement.activeOwnerEpoch
-          ) {
-            throw new Error("The cloud workspace tunnel owner changed.");
-          }
-          const result = await tunnel.runWorkspaceCommand({
-            argv: [WORKSPACE_INSPECTION_COMMAND],
-            input: JSON.stringify({ ...request, operation, sessionKey: repository.sessionKey }),
-            transportRetry: operation === "set" ? "never" : "idempotent",
+          return runPlacementInspection({
+            environments,
+            placement,
+            sessionKey: repository.sessionKey,
+            operation,
+            request,
             assertCurrent: assertOperation,
-            timeoutMs: 30_000,
+            errors: {
+              ownerChanged: "The cloud workspace tunnel owner changed.",
+              failed: "Cloud workspace inspection failed; reconnect the session runner and retry.",
+            },
           });
-          assertOperation();
-          if (result.termination !== "exit" || result.code !== 0 || result.outputLimitExceeded) {
-            throw new Error(
-              "Cloud workspace inspection failed; reconnect the session runner and retry.",
-            );
-          }
-          return parseWorkspaceInspectionResult(operation, result.stdout);
         };
         // Stop, sharing changes, and identity rewrites use this same lifecycle owner.
         // They must not rotate authority while an admitted editor save is in flight.
@@ -287,3 +402,16 @@ export async function resolveRepositoryWorkspaceAccess(
     throw error;
   }
 }
+
+/** The Session files owner: device folders read on their device, repositories on their runner. */
+export async function resolveSessionWorkspaceAccess(
+  loaded: LoadedSession,
+  context: GatewayRequestContext | undefined,
+  assertCallerCurrent: () => void,
+) {
+  return loaded.entry?.deviceFolder
+    ? await resolveDeviceFolderWorkspaceAccess(loaded, context, assertCallerCurrent)
+    : await resolveRepositoryWorkspaceAccess(loaded, context, assertCallerCurrent);
+}
+
+export type SessionWorkspaceAccess = Awaited<ReturnType<typeof resolveSessionWorkspaceAccess>>;

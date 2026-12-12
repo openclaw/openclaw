@@ -43,7 +43,7 @@ import {
   sessionFileWorkspaceMatches,
 } from "./session-file-read-authority.js";
 import {
-  rejectDeviceFolderFiles,
+  rejectDeviceFolderFileChanges,
   respondSessionFileNotFound,
   respondSessionFileTooLarge,
   sessionFilesError,
@@ -59,7 +59,10 @@ import {
   listRepositoryArtifacts,
   resolveRepositoryArtifactPath,
 } from "./session-repository-artifacts.js";
-import { resolveRepositoryWorkspaceAccess } from "./session-repository-workspace-access.js";
+import {
+  resolveRepositoryWorkspaceAccess,
+  type SessionWorkspaceAccess,
+} from "./session-repository-workspace-access.js";
 import { retainSessionScopedRead } from "./session-scoped-read.js";
 import { getSessionWorkspaceAssets } from "./sessions-file-assets.js";
 import { respondSessionFileDownload } from "./sessions-file-download.js";
@@ -113,9 +116,6 @@ async function handleSessionFilesRead(
     },
     context.getRuntimeConfig(),
     async (source, assertSourceCurrent, readEntry) => {
-      if (rejectDeviceFolderFiles(source.entry, respond)) {
-        return;
-      }
       // HTTP delivery borrows the download grant's retained row, not this shorter callback.
       const hostRead = createSessionFileReadAuthority(options, {
         ...source,
@@ -139,7 +139,7 @@ async function handleSessionFilesRead(
         hostRead.assertCurrent();
         assertReadCurrent?.();
       };
-      let retainedRepository: Awaited<ReturnType<typeof resolveRepositoryWorkspaceAccess>>;
+      let retainedRepository: SessionWorkspaceAccess;
       try {
         assertCurrent();
         // A download grant outlives this request's planning-row borrow, including
@@ -443,7 +443,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
       { ...params, agentId, getRuntimeConfig: context.getRuntimeConfig },
       context.getRuntimeConfig(),
       async (loaded, assertSourceCurrent) => {
-        if (rejectDeviceFolderFiles(loaded.entry, respond)) {
+        if (rejectDeviceFolderFileChanges(loaded.entry, respond)) {
           return;
         }
         if (!loaded.agentId || !loaded.entry?.sessionId) {
@@ -573,7 +573,7 @@ export const sessionsFilesHandlers: GatewayRequestHandlers = {
         { sessionKey: params.key, agentId, getRuntimeConfig: context.getRuntimeConfig },
         context.getRuntimeConfig(),
         async (loaded, assertCurrent) => {
-          if (rejectDeviceFolderFiles(loaded.entry, respond)) {
+          if (rejectDeviceFolderFileChanges(loaded.entry, respond)) {
             return;
           }
           if (loaded.entry?.repositoryWorkspaceId) {
