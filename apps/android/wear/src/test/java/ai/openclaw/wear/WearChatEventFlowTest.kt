@@ -9,6 +9,7 @@ import ai.openclaw.wear.shared.WearRpcError
 import ai.openclaw.wear.shared.WearRpcMethod
 import android.Manifest
 import android.app.Activity
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.RemoteInput
 import android.content.Intent
@@ -42,6 +43,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -954,6 +957,56 @@ class WearChatEventFlowTest {
       flow.vm.sendReply("Follow-up")
       flow.idle()
       assertEquals(listOf("Hello", "Follow-up"), flow.sentMessages)
+    }
+
+  @Test
+  fun missedNotificationReplyFailureCanBeRetriedAfterReconnect() =
+    withFlow { flow ->
+      val app = RuntimeEnvironment.getApplication() as WearApplication
+      shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+      val manager = app.getSystemService(NotificationManager::class.java)
+      val session = checkNotNull(flow.state.selectedSession).key
+      WearReplyNotifier(app).show(
+        WearInboundEvent(
+          sourceNodeId = "phone-a",
+          sequence = 1,
+          event = WearEventType.Chat,
+          payload = Json.parseToJsonElement("""{"state":"final","sessionKey":"$session","gatewayRoute":"gateway-a","message":{"role":"assistant","content":"Question"}}"""),
+        ),
+      )
+
+      fun finishReply() {
+        flow.idle()
+        runBlocking {
+          app.processScope.coroutineContext[Job]!!
+            .children
+            .toList()
+            .joinAll()
+        }
+      }
+
+      val input = Intent()
+      RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(REPLY_RESULT_KEY).build()), input, Bundle().apply { putCharSequence(REPLY_RESULT_KEY, "My reply") })
+      manager.activeNotifications.single().notification.actions.single().actionIntent.send(app, 0, input)
+      finishReply()
+      val original = flow.sentRunIds.single()
+      assertTrue(manager.activeNotifications.isEmpty())
+
+      flow.changeReachablePhone(null)
+      flow.dropTerminal("failedRunId")
+      flow.historyMessages = """[{"role":"user","content":"My reply","idempotencyKey":"$original:user"}]"""
+      flow.changeReachablePhone("phone-a")
+      flow.vm.refresh()
+      finishReply()
+      assertEquals(listOf("My reply"), flow.state.messages.map { it.text })
+      val failure = manager.activeNotifications.singleOrNull()?.notification
+      assertEquals("Reply not sent", failure?.extras?.getString(Notification.EXTRA_TITLE))
+      checkNotNull(failure).actions.single { it.title.toString() == "Send again" }.actionIntent.send()
+      finishReply()
+      assertEquals(listOf("My reply", "My reply"), flow.sentMessages)
+      assertEquals(listOf(session, session), flow.sentSessionKeys)
+      assertEquals("gateway-a", flow.sentGatewayRoute)
+      assertEquals(2, flow.sentRunIds.distinct().size)
     }
 
   @Test
