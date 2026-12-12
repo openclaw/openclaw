@@ -174,32 +174,6 @@ export const clickClackPlugin: ChannelPlugin<ResolvedClickClackAccount> = create
     gateway: {
       startAccount: startClickClackGatewayAccount,
     },
-    threading: {
-      resolveAutoThreadId: ({ to, toolContext, replyToId }) => {
-        const provider = toolContext?.currentChannelProvider?.trim();
-        if (replyToId || !toolContext?.currentThreadTs || (provider && provider !== CHANNEL_ID)) {
-          return undefined;
-        }
-        const norm = (raw?: string) => {
-          const trimmed = raw?.trim();
-          if (!trimmed) {
-            return undefined;
-          }
-          try {
-            return buildClickClackTarget(parseClickClackTarget(trimmed));
-          } catch {
-            return undefined;
-          }
-        };
-        const normalizedTo = norm(to);
-        return normalizedTo &&
-          [toolContext.currentMessagingTarget, toolContext.currentChannelId].some(
-            (candidate) => norm(candidate) === normalizedTo,
-          )
-          ? toolContext.currentThreadTs
-          : undefined;
-      },
-    },
     message: clickClackMessageAdapter,
   },
   outbound: {

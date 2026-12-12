@@ -122,13 +122,6 @@ export function isClickClackChannelNameConflict(error: unknown): boolean {
   );
 }
 
-export const isClickClackQuotedMessageOutOfScope = (error: unknown): boolean =>
-  error instanceof ClickClackHttpError &&
-  error.status === 400 &&
-  error.message
-    .toLowerCase()
-    .includes("quoted message is not in this channel, conversation, or thread");
-
 /** Accepts the same bounded request-correlation shape as the ClickClack API. */
 export function normalizeClickClackCorrelationId(value: unknown): string | undefined {
   if (typeof value !== "string") {
@@ -449,12 +442,9 @@ export function createClickClackClient(options: {
     createThreadReply: async (
       messageId: string,
       body: string,
-      opts?: { provenance?: ClickClackMessageProvenance; nonce?: string },
+      opts?: MessageCreateOptions,
     ): Promise<ClickClackMessage> =>
-      createMessage(`/api/messages/${encodeURIComponent(messageId)}/thread/replies`, body, {
-        nonce: opts?.nonce,
-        provenance: opts?.provenance,
-      }),
+      createMessage(`/api/messages/${encodeURIComponent(messageId)}/thread/replies`, body, opts),
     createDirectConversation: async (
       workspaceId: string,
       memberIds: string[],
