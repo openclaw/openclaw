@@ -138,6 +138,7 @@ export type WebInboundCallbackMessage = {
     requireMention: boolean;
   };
   admittedGroupHistory?: WhatsAppGroupHistoryEntry[];
+  admittedGroupHistoryCheckpointId?: string;
 };
 
 export type WebInboundMessage = WebInboundCallbackMessage;

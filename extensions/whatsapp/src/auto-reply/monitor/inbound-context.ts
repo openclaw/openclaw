@@ -27,6 +27,7 @@ type GroupHistoryOwner = {
   sources: WeakMap<HistoryEntry, GroupHistoryEntry>;
   windows: Map<string, Set<PendingWindow>>;
   checkpoints: Map<string, Set<GroupHistoryCheckpoint>>;
+  consumedCheckpoints: Map<string, Set<string>>;
 };
 const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistoryOwner>();
 
@@ -38,10 +39,53 @@ function ensureGroupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): G
       sources: new WeakMap(),
       windows: new Map(),
       checkpoints: new Map(),
+      consumedCheckpoints: new Map(),
     };
     historyOwners.set(histories, owner);
   }
   return owner;
+}
+
+export function isGroupHistoryCheckpointConsumed(
+  histories: Map<string, GroupHistoryEntry[]>,
+  key: string,
+  authDir: string | undefined,
+  checkpointId: string | undefined,
+): boolean {
+  if (!checkpointId) {
+    return false;
+  }
+  return (
+    historyOwners
+      .get(histories)
+      ?.consumedCheckpoints.get(JSON.stringify([key, authDir]))
+      ?.has(checkpointId) ?? false
+  );
+}
+
+export function markGroupHistoryCheckpointConsumed(
+  histories: Map<string, GroupHistoryEntry[]>,
+  key: string,
+  authDir: string | undefined,
+  checkpointId: string | undefined,
+): void {
+  if (!checkpointId) {
+    return;
+  }
+  const scope = JSON.stringify([key, authDir]);
+  const { consumedCheckpoints } = ensureGroupHistoryOwner(histories);
+  let consumed = consumedCheckpoints.get(scope);
+  if (!consumed) {
+    consumed = new Set<string>();
+    consumedCheckpoints.set(scope, consumed);
+  }
+  consumed.add(checkpointId);
+  if (consumed.size > 256) {
+    const oldest = consumed.values().next().value;
+    if (oldest !== undefined) {
+      consumed.delete(oldest);
+    }
+  }
 }
 
 export function registerGroupHistoryCheckpoint(

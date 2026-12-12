@@ -55,6 +55,7 @@ import { noteGroupMember } from "./group-members.js";
 import { warnWhatsAppGroupNotRegistered } from "./group-registry-warning.js";
 import {
   editGroupHistory,
+  markGroupHistoryCheckpointConsumed,
   snapshotGroupHistory,
   type GroupHistoryEntry,
 } from "./inbound-context.js";
@@ -137,6 +138,7 @@ export function createWebOnMessageHandler(params: {
     groupHistoryKey: string,
     opts?: {
       groupHistory?: ReturnType<typeof snapshotGroupHistory> | null;
+      preserveRestoredCheckpoint?: boolean;
       preflightAudioTranscript?: string | null;
       ackAlreadySent?: boolean;
       ackReaction?: AckReactionHandle | null;
@@ -658,6 +660,7 @@ export function createWebOnMessageHandler(params: {
               turn.round === 1
                 ? (editHistory ?? snapshot ?? (hasRestoredGroupHistory ? undefined : null))
                 : null,
+            preserveRestoredCheckpoint: true,
             ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
             ...(broadcastAckAlreadySent || turn.round > 1 ? { ackAlreadySent: true } : {}),
             ...(ackReaction && conversationKind !== "group" && turn.round === 1
@@ -666,6 +669,14 @@ export function createWebOnMessageHandler(params: {
           });
         },
       });
+      if (hasRestoredGroupHistory && msg.admittedGroupHistoryCheckpointId) {
+        markGroupHistoryCheckpointConsumed(
+          params.groupHistories,
+          groupHistoryKey,
+          account.authDir,
+          msg.admittedGroupHistoryCheckpointId,
+        );
+      }
 
       return;
     }

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { AckReactionHandle } from "openclaw/plugin-sdk/channel-feedback";
 import {
   type buildChannelInboundEventContext,
@@ -33,7 +34,9 @@ import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
   groupHistoryScope,
+  isGroupHistoryCheckpointConsumed,
   isWhatsAppGroupHistorySenderVisible,
+  markGroupHistoryCheckpointConsumed,
   registerGroupHistoryCheckpoint,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
@@ -106,6 +109,7 @@ export async function processMessage(params: {
   replyLogger: ReturnType<typeof getChildLogger>;
   backgroundTasks: Set<Promise<unknown>>;
   groupHistory?: ReturnType<typeof snapshotGroupHistory> | null;
+  preserveRestoredCheckpoint?: boolean;
   groupHistoryLimit?: number;
   ackAlreadySent?: boolean;
   ackReaction?: AckReactionHandle | null;
@@ -205,12 +209,32 @@ export async function processMessage(params: {
     fromMe: msgForAgent.platform.fromMe,
   });
   const historyLimit = params.groupHistoryLimit ?? 0;
+  const restoredCheckpointId = params.msg.admittedGroupHistoryCheckpointId;
   const restoredGroupHistory =
     conversationKind === "group" &&
     params.groupHistory !== null &&
-    params.msg.admittedGroupHistory?.length
+    params.msg.admittedGroupHistory?.length &&
+    !isGroupHistoryCheckpointConsumed(
+      params.groupHistories,
+      params.groupHistoryKey,
+      account.authDir,
+      restoredCheckpointId,
+    )
       ? params.msg.admittedGroupHistory
       : undefined;
+  if (
+    restoredGroupHistory &&
+    restoredCheckpointId &&
+    !params.preserveRestoredCheckpoint &&
+    admission.ingress.admission === "dispatch"
+  ) {
+    markGroupHistoryCheckpointConsumed(
+      params.groupHistories,
+      params.groupHistoryKey,
+      account.authDir,
+      restoredCheckpointId,
+    );
+  }
   using snapshot =
     conversationKind === "group" && params.groupHistory === undefined
       ? snapshotGroupHistory(
@@ -398,10 +422,14 @@ export async function processMessage(params: {
     unregisterCheckpoint?.();
     unregisterCheckpoint = undefined;
   };
+  const checkpointId = randomUUID();
   const checkpointGroupHistory = async () => {
     const admittedGroupHistory = [...carriedGroupHistory, ...(visibleGroupHistory ?? [])];
     if (admittedGroupHistory.length > 0) {
-      await ingressLifecycle?.updateMetadata?.({ admittedGroupHistory });
+      await ingressLifecycle?.updateMetadata?.({
+        admittedGroupHistory,
+        admittedGroupHistoryCheckpointId: checkpointId,
+      });
       if (!checkpointClosed && !unregisterCheckpoint && ingressLifecycle?.updateMetadata) {
         unregisterCheckpoint = registerGroupHistoryCheckpoint(
           params.groupHistories,
@@ -600,8 +628,9 @@ export async function processMessage(params: {
                     onCarried: (entries) => {
                       carriedGroupHistory = entries as GroupHistoryEntry[];
                       if (turnDeferred) {
-                        void checkpointGroupHistory();
+                        return checkpointGroupHistory();
                       }
+                      return undefined;
                     },
                   },
                 }

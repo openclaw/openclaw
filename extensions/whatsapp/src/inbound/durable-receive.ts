@@ -34,11 +34,13 @@ type WhatsAppDurableInboundPayload = {
 
 export type WhatsAppDurableInboundMetadata = {
   admittedGroupHistory?: WhatsAppGroupHistoryEntry[];
+  admittedGroupHistoryCheckpointId?: string;
 };
 
 export type WhatsAppIngressAdmission = Omit<WhatsAppDurableInboundPayload, "message"> & {
   message: WAMessage;
   admittedGroupHistory?: WhatsAppGroupHistoryEntry[];
+  admittedGroupHistoryCheckpointId?: string;
 };
 
 export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission">;
@@ -145,7 +147,11 @@ export function createWhatsAppIngressMonitor(params: {
     // outcome so a retained callback cannot fall through to the monitor's terminal default.
     deliver: (admission, lifecycle, claim) =>
       params.dispatch(
-        { ...admission, admittedGroupHistory: claim.metadata?.admittedGroupHistory },
+        {
+          ...admission,
+          admittedGroupHistory: claim.metadata?.admittedGroupHistory,
+          admittedGroupHistoryCheckpointId: claim.metadata?.admittedGroupHistoryCheckpointId,
+        },
         lifecycle,
       ),
     pollIntervalMs: params.pollIntervalMs,

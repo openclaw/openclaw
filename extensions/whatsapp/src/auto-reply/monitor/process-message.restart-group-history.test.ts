@@ -761,6 +761,28 @@ describe("WhatsApp queued followup group context across restart", () => {
     },
   );
 
+  it("restores a batch checkpoint only once when two mentioned batch members replay split", async () => {
+    const cfg = makeGroupConfig();
+    const queue = createTestDurableInboundQueue();
+    const seen: Array<string[] | undefined> = [];
+    const first = await startMonitor(cfg, queue, deferTurns(seen), { debounceMs: 60 });
+    try {
+      await sendNote(first, "msg-dup-note-1", "Delivery: Thursday", 1_700_000_055);
+      sendQuestion(first, "msg-dup-q-1", "@123 First question?", 1_700_000_056);
+      sendQuestion(first, "msg-dup-q-2", "@123 Second question?", 1_700_000_057);
+      await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 5_000 });
+      await settle();
+    } finally {
+      await first.listener.close();
+    }
+
+    const { recovered } = await restartAndRecover(cfg, queue, 2, { debounceMs: 0 });
+
+    expect(recovered.map((entry) => entry.history)).toEqual([["Delivery: Thursday"], undefined]);
+    expect(recovered[0]?.body).toContain("@123 First question?");
+    expect(recovered[1]?.body).toContain("@123 Second question?");
+  });
+
   it("checkpoints carried history transferred via onCarried across restart", async () => {
     const cfg = makeGroupConfig();
     const queue = createTestDurableInboundQueue();

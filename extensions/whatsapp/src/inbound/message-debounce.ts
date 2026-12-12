@@ -152,9 +152,13 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                     .map((row, index) => [row.id ?? index, row]),
                 ).values(),
               ];
+              const admittedGroupHistoryCheckpointId = orderedEntries.find(
+                (entry) => entry.admittedGroupHistoryCheckpointId,
+              )?.admittedGroupHistoryCheckpointId;
               message = {
                 ...last,
                 ...(admittedGroupHistory.length > 0 ? { admittedGroupHistory } : {}),
+                ...(admittedGroupHistoryCheckpointId ? { admittedGroupHistoryCheckpointId } : {}),
                 turnAdoptionLifecycle: admissionLifecycle,
                 payload: {
                   ...last.payload,

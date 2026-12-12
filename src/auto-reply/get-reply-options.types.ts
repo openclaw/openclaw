@@ -220,7 +220,7 @@ export type GetReplyOptions = {
     senders: WeakMap<HistoryEntry, readonly string[]>;
     entries?: WeakMap<HistoryEntry, unknown>;
     includesSender: (senderIds: readonly string[]) => boolean;
-    onCarried?: (entries: readonly unknown[]) => void;
+    onCarried?: (entries: readonly unknown[]) => void | Promise<unknown>;
   };
   /** Host-issued capability for the exact findings acknowledged by the current operator. */
   providerReviewAcknowledgment?: import("../sessions/provider-review.js").ProviderReviewAcknowledgment;

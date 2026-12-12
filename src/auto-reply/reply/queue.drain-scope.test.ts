@@ -355,3 +355,75 @@ it("notifies surviving followup via onCarried when an older queued run is evicte
     clearFollowupQueue(key, "reset");
   }
 });
+
+it.each([
+  ["resolves", false],
+  ["rejects", true],
+] as const)(
+  "waits for async onCarried checkpoint settlement before dropping the evicted run (%s)",
+  async (_label, shouldReject) => {
+    const key = `agent:main:whatsapp:group:carried-settle-${shouldReject}`;
+    const owner = Symbol("test-carry-settle-owner");
+    const firstEntry = { sender: "Alice", body: "Delivery: Thursday" };
+    const firstSource = { sender: "Alice", body: "Delivery: Thursday", id: "m1" };
+    const checkpoint = createDeferredCore<void>();
+    const onDropped = vi.fn();
+    const makeQueuedRun = (
+      prompt: string,
+      entries: (typeof firstEntry)[],
+      withDrop = false,
+      withAsyncCarry = false,
+    ) => {
+      const senders = new WeakMap(entries.map((entry) => [entry, ["alice"] as const]));
+      const sourceEntries = new WeakMap<object, unknown>(
+        entries.map((entry) => [entry, firstSource]),
+      );
+      const { text, pendingGroupHistory } = buildInboundUserContext(
+        { ChatType: "group", InboundHistory: entries },
+        undefined,
+        undefined,
+        {
+          owner,
+          key: "group-1",
+          limit: 5,
+          rowCount: entries.length,
+          senders,
+          entries: sourceEntries,
+          includesSender: () => true,
+          ...(withAsyncCarry ? { onCarried: () => checkpoint.promise } : {}),
+        },
+      );
+      const run = createRun({ prompt });
+      run.currentInboundContext = { text };
+      if (withDrop) {
+        run.turnAdoptionLifecycle = { onAdopted: vi.fn(), onDropped };
+      }
+      bindQueuedGroupHistory(run, pendingGroupHistory);
+      return run;
+    };
+    clearFollowupQueue(key, "reset");
+    try {
+      enqueueFollowupRun(key, makeQueuedRun("Question A?", [firstEntry], true, false), {
+        mode: "followup",
+        cap: 1,
+        dropPolicy: "old",
+        debounceMs: 0,
+      });
+      enqueueFollowupRun(key, makeQueuedRun("Question B?", [], false, true), {
+        mode: "followup",
+        cap: 1,
+        dropPolicy: "old",
+        debounceMs: 0,
+      });
+      expect(onDropped).not.toHaveBeenCalled();
+      if (shouldReject) {
+        checkpoint.reject(new Error("sqlite busy"));
+      } else {
+        checkpoint.resolve();
+      }
+      await vi.waitFor(() => expect(onDropped).toHaveBeenCalledWith("queue-cap-old"));
+    } finally {
+      clearFollowupQueue(key, "reset");
+    }
+  },
+);
