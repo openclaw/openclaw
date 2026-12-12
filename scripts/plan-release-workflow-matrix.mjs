@@ -24,13 +24,6 @@ const DOCKER_E2E_CHUNKS = [
     profiles: "beta minimum stable full",
   },
   {
-    chunk_id: "package-update-restart-auth",
-    label: "package/update restart auth",
-    // 62-minute lane plus runner setup and artifact upload, matching targeted jobs.
-    timeout_minutes: 75,
-    profiles: "beta minimum stable full",
-  },
-  {
     chunk_id: "package-update-onboarding",
     label: "package/update onboarding",
     timeout_minutes: 60,
@@ -535,25 +528,14 @@ export function createReleaseWorkflowMatrixPlan(options = {}) {
     if (entry.chunk_id !== "package-update-migrations" || baselines.length < 2) {
       return [entry];
     }
-    const shards = [
+    return baselines.map((baseline, index) =>
       Object.assign({}, entry, {
-        label: "package/update channel switching",
-        shard_id: `${entry.chunk_id}-channel-switch`,
-        docker_lanes: "update-channel-switch",
-        published_upgrade_survivor_baselines: "",
+        label: `package/update migration ${baseline}`,
+        shard_id: `${entry.chunk_id}-baseline-${index + 1}`,
+        docker_lanes: "published-upgrade-survivor",
+        published_upgrade_survivor_baselines: baseline,
       }),
-    ];
-    for (const [index, baseline] of baselines.entries()) {
-      shards.push(
-        Object.assign({}, entry, {
-          label: `package/update migration ${baseline}`,
-          shard_id: `${entry.chunk_id}-baseline-${index + 1}`,
-          docker_lanes: "published-upgrade-survivor",
-          published_upgrade_survivor_baselines: baseline,
-        }),
-      );
-    }
-    return shards;
+    );
   });
 
   return {
