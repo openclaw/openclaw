@@ -544,10 +544,15 @@ export function createWebFetchTool(options?: {
               runtimeWebFetch,
             })
           : undefined;
-      const ownerId =
-        sandboxSelection === undefined ? providerSelectionId : sandboxSelection?.providerId;
-      if (ownerId) {
-        assertSecretOwnerAvailable("capability", runtimeWebSecretOwnerId("fetch", ownerId));
+      // Keep the selected owner fail-closed, but don't gate direct HTTP on a different fallback.
+      if (
+        providerSelectionId &&
+        (sandboxSelection === undefined || sandboxSelection?.providerId === providerSelectionId)
+      ) {
+        assertSecretOwnerAvailable(
+          "capability",
+          runtimeWebSecretOwnerId("fetch", providerSelectionId),
+        );
       }
       const providerCacheKey =
         sandboxSelection !== undefined
@@ -566,7 +571,16 @@ export function createWebFetchTool(options?: {
       );
       const resolveProviderFallback = createLazyPromise(async () => {
         if (sandboxSelection !== undefined) {
-          return sandboxSelection?.createDefinition() ?? null;
+          if (!sandboxSelection) {
+            return null;
+          }
+          if (sandboxSelection.providerId !== providerSelectionId) {
+            assertSecretOwnerAvailable(
+              "capability",
+              runtimeWebSecretOwnerId("fetch", sandboxSelection.providerId),
+            );
+          }
+          return sandboxSelection.createDefinition();
         }
         const { resolveWebFetchDefinition } = await loadWebFetchRuntime();
         return resolveWebFetchDefinition({

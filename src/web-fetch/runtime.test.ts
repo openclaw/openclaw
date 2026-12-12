@@ -166,11 +166,14 @@ describe("web fetch runtime", () => {
   it("checks the sandbox fallback owner instead of a cold host owner before construction", async () => {
     const { createWebFetchTool } = await import("../agents/tools/web-fetch.js");
     const guard = await import("../agents/tools/web-guarded-fetch.js");
-    const direct = vi.spyOn(guard, "fetchWithWebToolsNetworkGuard").mockResolvedValue({
-      response: new Response("<html>fixture</html>", { headers: { "content-type": "text/html" } }),
+    const response = (body: string, type: string) => ({
+      response: new Response(body, { headers: { "content-type": type } }),
       finalUrl: "https://example.com/",
       release: async () => {},
     });
+    const direct = vi
+      .spyOn(guard, "fetchWithWebToolsNetworkGuard")
+      .mockImplementation(async () => response("<html>fixture</html>", "text/html"));
     const createTool = vi.fn(() => ({
       description: "fixture",
       parameters: {},
@@ -189,12 +192,13 @@ describe("web fetch runtime", () => {
           reason: "missing test ref",
         },
       ]);
-    const run = (sandboxed: boolean) =>
+    const run = (sandboxed: boolean, provider = "thirdparty") =>
       createWebFetchTool({
         sandboxed,
-        config: { tools: { web: { fetch: { provider: "thirdparty", readability: false } } } },
+        config: { tools: { web: { fetch: { provider, readability: false } } } },
         runtimeWebFetch: {
-          providerConfigured: "thirdparty",
+          providerConfigured: provider,
+          selectedProvider: provider === "thirdparty" ? undefined : provider,
           providerSource: "configured",
           diagnostics: [],
         },
@@ -210,9 +214,17 @@ describe("web fetch runtime", () => {
         expect.objectContaining({ runtimeMetadata: undefined }),
       );
       cold("firecrawl");
-      await expect(run(true)).rejects.toMatchObject({ ownerId: "web-fetch:firecrawl" });
-      expect(createTool).toHaveBeenCalledTimes(1);
+      const unavailable = { code: "SECRET_SURFACE_UNAVAILABLE", ownerId: "web-fetch:firecrawl" };
+      await expect(run(true, "firecrawl")).rejects.toMatchObject(unavailable);
       expect(direct).toHaveBeenCalledTimes(1);
+
+      direct.mockResolvedValueOnce(response("# direct-ok", "text/markdown"));
+      await expect(run(true)).resolves.toMatchObject({
+        details: { extractor: "cf-markdown", text: expect.stringContaining("direct-ok") },
+      });
+      await expect(run(true)).rejects.toMatchObject(unavailable);
+      expect(direct).toHaveBeenCalledTimes(3);
+      expect(createTool).toHaveBeenCalledTimes(1);
     } finally {
       direct.mockRestore();
       setActiveDegradedSecretOwners([]);
