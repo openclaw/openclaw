@@ -270,6 +270,9 @@ function* createMessageToolSteps(
         hasChannelTurnContext,
         gatewayTurnCapability,
       } = turnAuthority.beginInvocation(action);
+      const sourceTurnId = normalizeOptionalString(
+        trustedTurnContext?.toolContext?.currentSourceTurnId,
+      );
       const messageActionAuthorization: turnCapability.MessageActionAuthorization =
         trustedTurnContext ?? {};
       const requestedAccountId = readToolStringParam(params, "accountId");
@@ -412,6 +415,7 @@ function* createMessageToolSteps(
             createdThreadIds: [],
             ...(sourceReplyDelivered ? { sourceReplyDelivered: true } : {}),
           },
+          sourceTurnId,
         );
       }
 
@@ -553,9 +557,7 @@ function* createMessageToolSteps(
       const actionParams = actionIdempotencyKey
         ? { ...params, idempotencyKey: actionIdempotencyKey }
         : params;
-      const hasExactSourceTurn =
-        action === "send" &&
-        normalizeOptionalString(trustedTurnContext?.toolContext?.currentSourceTurnId) !== undefined;
+      const hasExactSourceTurn = action === "send" && sourceTurnId !== undefined;
       return await withChannelReadAuthority(
         action === "download-file" || scheduledRead || assertDashboardReadCurrent
           ? assertActionCurrent
@@ -826,6 +828,7 @@ function* createMessageToolSteps(
               ? { ...response, content: [...response.content, { type: "text", text: notice }] }
               : response,
             messageDelivery,
+            sourceTurnId,
           );
         },
         signal,

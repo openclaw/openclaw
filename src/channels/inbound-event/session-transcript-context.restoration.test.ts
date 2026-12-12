@@ -74,6 +74,7 @@ it.each(["empty", "image", "image-page", "answered"])(
               {
                 role: "user",
                 content: "Please confirm.",
+                idempotencyKey: "confirmation",
                 timestamp: 2000,
                 __openclaw: { transport: { messageId: "confirmed" } },
               },
@@ -98,6 +99,10 @@ it.each(["empty", "image", "image-page", "answered"])(
         },
       });
       expect(result.ok).toBe(true);
+      await persistTurn(scope, {
+        updateMode: "none",
+        messages: [{ message: { role: "assistant", content: "NO_REPLY", stopReason: "stop" } }],
+      });
     } else {
       await persistTurn(scope, {
         updateMode: "none",
@@ -152,64 +157,32 @@ async function appendReplyMirror(scope: Awaited<ReturnType<typeof createSession>
   expect(mirror.ok).toBe(true);
 }
 
-it.each([
-  { mirrored: false, beforeCall: false },
-  { mirrored: true, beforeCall: false },
-  { mirrored: true, beforeCall: true },
-])(
-  "keeps an intervening request pending without a result run ID (mirrored=$mirrored, beforeCall=$beforeCall)",
-  async ({ mirrored, beforeCall }) => {
-    const scope = await createSession("reaction");
-    const original = {
-      ...request("React here", "original"),
-      idempotencyKey: beforeCall ? "original-turn" : undefined,
-    };
-    const pending = request("Still pending", "other");
-    const call = {
-      role: "assistant",
-      stopReason: "toolUse",
-      content: [
-        {
-          type: "toolCall",
-          name: "message",
-          id: delivery.toolCallId,
-          arguments: mirrored
-            ? { action: "send", message: "Answer to original", final: true }
-            : { action: "react", messageId: "React here", emoji: "👍", final: true },
-        },
-      ],
-    };
-    const messages = beforeCall ? [original, pending, call] : [original, call, pending];
-    await persistTurn(scope, {
-      updateMode: "none",
-      messages: messages.map((message) => ({ message })),
-    });
-    if (mirrored) {
-      await appendReplyMirror(scope);
-    }
-    await persistTurn(scope, { updateMode: "none", messages: [{ message: delivery }] });
-    const ctx: FinalizedMsgContext = {
-      Body: "Next request",
-      CommandAuthorized: false,
-      SessionKey: scope.sessionKey,
-      SessionTranscriptContext: { historyLimit: 2 },
-      InboundHistory: ["React here", "Still pending"].map((body) => ({
-        body,
-        sender: "User",
-        messageId: body,
-      })),
-    };
-    await mergeSessionTranscriptContext({ ...scope, ctx });
-    expect(ctx.InboundHistory?.map((entry) => entry.body)).toEqual(["Still pending"]);
-  },
-);
+it("keeps an unrelated request across an out-of-window user turn", async () => {
+  const scope = await createSession("clock-skew");
+  await persistTurn(scope, {
+    updateMode: "none",
+    messages: [
+      { ...request("Still pending"), timestamp: 1000 },
+      { role: "user", content: "Another question", timestamp: 4100 },
+      { role: "assistant", content: "Answer", timestamp: 3000, stopReason: "stop" },
+    ].map((message) => ({ message })),
+  });
+  const ctx: FinalizedMsgContext = {
+    Body: "Next request",
+    SessionKey: "agent:main:running",
+    CommandAuthorized: false,
+    SessionTranscriptContext: { historyLimit: 2, beforeTimestampMs: 4000 },
+  };
+  await mergeSessionTranscriptContext({ ...scope, ctx });
+  expect(ctx.InboundHistory?.map((entry) => entry.body)).toEqual(["Still pending", "Answer"]);
+});
 
 it("keeps the newest unanswered request when the reply owner falls outside the visible window", async () => {
   const scope = await createSession("owner");
   await persistTurn(scope, {
     updateMode: "none",
     messages: [
-      { ...request("Original", "original"), timestamp: 1000 },
+      { ...request("Original", "original"), idempotencyKey: "original-turn", timestamp: 1000 },
       { ...request("Older", "other"), timestamp: 2000 },
       { ...request("Newest"), timestamp: 3000 },
     ].map((message) => ({ message })),
