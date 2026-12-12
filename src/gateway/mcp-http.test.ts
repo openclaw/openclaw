@@ -625,8 +625,9 @@ describe("mcp loopback server", () => {
       expect(references).toHaveLength(grants.length);
       resolveGatewayScopedToolsMock.mockClear();
       await expectCollected(...references);
+      const grant = expectDefined(grants[0], "first attachment grant");
       expectMcpToolNames(
-        await readOkMcpPayload(await sendLoopbackToolsList({ token: grants[0].token })),
+        await readOkMcpPayload(await sendLoopbackToolsList({ token: grant.token })),
         ["attachment_probe"],
       );
     } finally {
