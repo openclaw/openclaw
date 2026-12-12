@@ -18,6 +18,7 @@ import {
   type BrokerResourceResponse,
 } from "./resource-protocol.js";
 import { createBrokerResourceSocket } from "./resource-socket.js";
+import { socketFallbackAllocationError } from "./socket-directory.js";
 
 type PortEvents = { message: [unknown]; close: []; messageerror: [unknown] };
 
@@ -78,6 +79,7 @@ export async function createBrokerNativeResourceServer(options: {
    * directory and never derives one from its own platform or the endpoint's shape.
    */
   directory: string | undefined;
+  directoryFallback?: { configuredTempDirectory: string };
   secret: string;
   generation: number;
   reportParent: (message: BrokerResourceResponse) => Promise<void>;
@@ -527,7 +529,17 @@ export async function createBrokerNativeResourceServer(options: {
     return closePromise;
   }
   if (directory) {
-    await mkdir(directory, { mode: 0o700 });
+    try {
+      await mkdir(directory, { mode: 0o700 });
+    } catch (error) {
+      throw options.directoryFallback
+        ? socketFallbackAllocationError(
+            "Native resource socket directory",
+            options.directoryFallback.configuredTempDirectory,
+            error,
+          )
+        : error;
+    }
   }
   try {
     if (directory) {

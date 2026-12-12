@@ -17,14 +17,19 @@ import {
   type BrokerOutputOption,
 } from "./execa-protocol.js";
 import { holdPipeForTransfer } from "./pipe.js";
-import { fitsBrokerSocketPath } from "./socket-directory.js";
+import { fitsBrokerSocketPath, socketFallbackAllocationError } from "./socket-directory.js";
 
 /** Execa retains its reader; the Gateway receives a separate native output socket. */
 async function createExecaOutput(): Promise<{ receiver: Socket; transform: Transform }> {
   let directory = await mkdtemp(path.join(tmpdir(), "oc-spawn-"));
   if (!fitsBrokerSocketPath(directory, "out")) {
+    const configuredTempDirectory = tmpdir();
     await rm(directory, { recursive: true, force: true });
-    directory = await mkdtemp("/tmp/oc-spawn-");
+    try {
+      directory = await mkdtemp("/tmp/oc-spawn-");
+    } catch (error) {
+      throw socketFallbackAllocationError("Command output socket", configuredTempDirectory, error);
+    }
   }
   const server = createServer({ pauseOnConnect: true });
   let writer: Socket | undefined;
