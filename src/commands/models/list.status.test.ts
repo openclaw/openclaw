@@ -95,7 +95,8 @@ vi.mock("../../agents/agent-scope.js", async (importOriginal) => ({
 vi.mock("../../agents/workspace.js", () => ({
   resolveDefaultAgentWorkspaceDir: vi.fn().mockReturnValue("/tmp/openclaw-agent/workspace"),
 }));
-vi.mock("../../agents/auth-profiles/paths.js", () => ({
+vi.mock("../../agents/auth-profiles/paths.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/auth-profiles/paths.js")>()),
   resolveAuthStorePathForDisplayAsync: mocks.resolveAuthStorePathForDisplayAsync,
 }));
 vi.mock("../../agents/auth-profiles/persisted.js", () => ({
