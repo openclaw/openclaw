@@ -41,9 +41,16 @@ const exec = promisify(execFile);
 const servingVersion = "2026.11.20";
 const targetVersion = "2026.11.21";
 
-async function selectedRelease(layout = "openclaw") {
+async function selectedRelease(layout = "openclaw", releaseAware = true) {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-  const fixture = await repository(false, ">=1", true, undefined, undefined, servingVersion);
+  const fixture = await repository(
+    false,
+    ">=1",
+    releaseAware,
+    undefined,
+    releaseAware ? undefined : "throw new Error('unknown command plugins');",
+    servingVersion,
+  );
   const git = (...args: string[]) => exec("git", ["-C", fixture.checkout, ...args]);
   await git("config", "user.email", "prepare@example.invalid");
   await git("config", "user.name", "Prepare Fixture");
@@ -708,7 +715,10 @@ describe("preparing the selected Git release", () => {
       const deferred = scenario === "deferred" || scenario === "failed" || scenario === "keep";
       const nested = scenario === "nested" || deferred;
       const invoker = nested ? "updater" : scenario;
-      const fixture = await selectedRelease(nested ? "lib/node_modules/openclaw" : "openclaw");
+      const fixture = await selectedRelease(
+        nested ? "lib/node_modules/openclaw" : "openclaw",
+        scenario !== "keep",
+      );
       const launcher = path.join(fixture.prefix, "openclaw-launcher.mjs");
       if (deferred) {
         await fs.writeFile(launcher, "// legacy launcher");
@@ -790,6 +800,10 @@ describe("preparing the selected Git release", () => {
       if (scenario === "keep") {
         expect(result.status).toBe("current");
         expect(await readTrial()).toBeNull();
+        const record = await getUpdateRunAsync(run.runId);
+        expect(record?.steps.find((step) => step.step === "plugins")).toMatchObject({
+          status: "skipped",
+        });
         return;
       }
       expect(result.status).toBe("pending");

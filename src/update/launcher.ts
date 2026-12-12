@@ -198,8 +198,8 @@ if (!gatewayRun) {
     const stored = readTrial();
     const owned = readOwnTrial(stored);
     const switching = owned?.phase === "pending";
-    const trial = startRule(owned);
     if (!stored || switching) followLegacySlot();
+    const trial = startRule(owned);
     // The previous child stopped serving when it exited; this start switched to the candidate.
     if (switching && trial?.phase === "trial") trialStoppedAt = childExitedAt;
     // This optional platform module is runtime-selected from the release, never a recovery dependency.

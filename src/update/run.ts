@@ -148,6 +148,7 @@ export async function prepareUpdate(params: {
   const finishRun = (result: FinishUpdateRunInput) =>
     finishUpdateRunAsync(params.runId, result, { env });
   let serving: ServingRelease;
+  let gitCheckout: string | undefined;
   let undoPinChannel = false;
   let fallback: { releaseRoot: string; checkout: string } | undefined;
   const finishPublication = async (trial: Trial | null, checkout?: string) => {
@@ -187,22 +188,38 @@ export async function prepareUpdate(params: {
       await finishUpdateRunAsync(superseded, { status: "failed", reason: "interrupted" }, { env });
     }
   };
-  // Already current: plugins are still maintained, by the running core; the caller restarts
-  // a running Gateway only when they changed.
   const current = async (
     version: string,
     deferred: Trial | null = null,
   ): Promise<UpdateRunOutcome> => {
     await verifyServingRelease(serving);
-    const { plugins, step } = await runPluginMaintenance({
-      root: fallback?.releaseRoot ?? serving.root,
-      node,
-      env,
-      channel: params.channel,
-      timeoutMs: remainingMs(),
-      acceptCapabilities: params.acceptCapabilities,
-    });
-    await recordStep(step);
+    let pluginsChanged = false;
+    if (
+      gitCheckout &&
+      serving.selection &&
+      serving.sha &&
+      (await gitTargetSupportsReleaseUpdates(gitCheckout, serving.sha, remainingMs()).catch(
+        () => undefined,
+      )) === false
+    ) {
+      await recordStep({
+        step: "plugins",
+        status: "skipped",
+        detail:
+          "This version cannot update plugins automatically. Run `openclaw plugins update --all`.",
+      });
+    } else {
+      const { plugins, step } = await runPluginMaintenance({
+        root: fallback?.releaseRoot ?? serving.root,
+        node,
+        env,
+        channel: params.channel,
+        timeoutMs: remainingMs(),
+        acceptCapabilities: params.acceptCapabilities,
+      });
+      await recordStep(step);
+      pluginsChanged = plugins?.changed === true;
+    }
     if (deferred || fallback) {
       await verifyServingRelease(serving);
       if (!isDeepStrictEqual(deferred, await readTrial(prefix))) {
@@ -215,7 +232,7 @@ export async function prepareUpdate(params: {
     }
     await finishRun({ status: "skipped", reason: "already-current" });
     undoPinChannel = false;
-    return { status: "current", version, pluginsChanged: plugins?.changed === true };
+    return { status: "current", version, pluginsChanged };
   };
   const fail = async (
     reason: string,
@@ -245,7 +262,6 @@ export async function prepareUpdate(params: {
       : fail("no-target", `No update target: ${formatErrorMessage(error)}`);
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
   let releaseRoot: string | undefined;
-  let gitCheckout: string | undefined;
   try {
     const lock = await acquireUpdateLock({ runId: params.runId, deadlineMs: timeoutMs }, prefix);
     if (!lock.acquired) {
