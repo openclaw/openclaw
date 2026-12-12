@@ -1,5 +1,5 @@
 import { Type, type Static } from "typebox";
-import { Value } from "typebox/value";
+import { Check } from "typebox/schema";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 
@@ -45,7 +45,7 @@ export type SessionParticipant = Static<typeof SessionParticipantSchema>;
 
 /** Source-only readers also run in the frozen PR wrapper, without build artifacts. */
 export function isSessionParticipantIdentity(value: unknown): value is SessionParticipantIdentity {
-  return Value.Check(SessionParticipantIdentitySchema, value);
+  return Check(SessionParticipantIdentitySchema, value);
 }
 
 export const SessionPersonSchema = closedObject({

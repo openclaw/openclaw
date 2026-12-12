@@ -667,6 +667,17 @@ it("keeps fixed cron validation and participant limits off the TypeBox runtime",
   expect(heavyImports).toEqual([]);
 });
 
+it("keeps session identity readers independent of TypeBox value operations", () => {
+  const roots = [
+    "src/config/sessions/session-participant-identity.ts",
+    "src/chat/sender-identity.ts",
+  ];
+  using graph = createRuntimeImportGraph(process.cwd(), roots);
+  for (const file of graph.collect(roots)) {
+    expect(graph.dependencies(file).map((edge) => edge.specifier)).not.toContain("typebox/value");
+  }
+});
+
 const sessionMemoryOwners: string[] = [
   "src/config/sessions/session-actor-memory.ts",
   "src/config/sessions/session-actor-memory-owner.ts",
