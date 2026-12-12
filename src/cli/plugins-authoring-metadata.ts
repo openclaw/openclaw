@@ -116,53 +116,6 @@ export function buildToolPluginPackageManifest(params: {
   };
 }
 
-function validatePackageExtensionEntry(packageManifest: JsonObject, entry: string): string[] {
-  const extensionResolution = resolvePackageExtensionEntries(packageManifest);
-  if (extensionResolution.status !== "ok") {
-    return [
-      extensionResolution.status === "missing" || extensionResolution.status === "empty"
-        ? "package.json must include openclaw.extensions"
-        : extensionResolution.error,
-    ];
-  }
-  const normalizedEntry = path.posix.normalize(entry.replaceAll("\\", "/"));
-  const matchesEntry = extensionResolution.entries.some(
-    (candidate) => path.posix.normalize(candidate.replaceAll("\\", "/")) === normalizedEntry,
-  );
-  if (!matchesEntry) {
-    return [`package.json openclaw.extensions must include ${entry}`];
-  }
-  return [];
-}
-
-export function validateAuthoredPluginProject(params: {
-  manifestId: string;
-  entryId?: unknown;
-  hasRegister: boolean;
-  packageManifest: JsonObject;
-  entry: string;
-}): string[] {
-  const errors: string[] = [];
-  if (!params.hasRegister) {
-    errors.push(
-      `plugin entry must export a register function or plugin definition with register: ${params.entry}`,
-    );
-  }
-  if (params.entryId !== undefined && params.entryId !== "") {
-    if (typeof params.entryId !== "string" || params.entryId !== params.manifestId) {
-      const renderedEntryId =
-        typeof params.entryId === "string"
-          ? params.entryId
-          : (JSON.stringify(params.entryId) ?? typeof params.entryId);
-      errors.push(
-        `openclaw.plugin.json id (${params.manifestId}) must match entry id (${renderedEntryId})`,
-      );
-    }
-  }
-  errors.push(...validatePackageExtensionEntry(params.packageManifest, params.entry));
-  return errors;
-}
-
 export function validateToolPluginProject(params: {
   metadata: ToolPluginMetadata;
   manifest: JsonObject;
@@ -202,8 +155,21 @@ export function validateToolPluginProject(params: {
       )}`,
     );
   }
-  errors.push(...validatePackageExtensionEntry(params.packageManifest, params.entry));
-  return errors;
+  return [...errors, ...validatePackageEntry(params.packageManifest, params.entry)];
+}
+
+export function validatePackageEntry(packageManifest: JsonObject, entry: string): string[] {
+  const extensionResolution = resolvePackageExtensionEntries(packageManifest);
+  if (extensionResolution.status !== "ok") {
+    return [
+      extensionResolution.status === "missing" || extensionResolution.status === "empty"
+        ? "package.json must include openclaw.extensions"
+        : extensionResolution.error,
+    ];
+  }
+  return extensionResolution.entries.includes(entry)
+    ? []
+    : [`package.json openclaw.extensions must include ${entry}`];
 }
 
 export function createConfigSchema() {

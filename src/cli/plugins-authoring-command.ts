@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { jsonSchemaValuesEqual } from "@openclaw/normalization-core/json-schema";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { root } from "../infra/fs-safe.js";
 import { formatCwdRelativePathOrAbsolute as formatOutputPath } from "../infra/safe-cwd.js";
@@ -29,7 +28,7 @@ import {
   buildToolPluginManifest,
   buildToolPluginPackageManifest,
   createConfigSchema,
-  validateAuthoredPluginProject,
+  validatePackageEntry,
   validateToolPluginProject,
 } from "./plugins-authoring-metadata.js";
 import { buildPluginControlUi, writePluginBuildManifest } from "./plugins-control-ui-build.js";
@@ -115,49 +114,16 @@ function loadPluginEntryModule(params: { rootDir: string; entryPath: string }): 
   return loader(toSafeImportPath(params.entryPath));
 }
 
-type ToolPluginCandidate = {
-  candidate: unknown;
-  isExplicitAuthoringExport: boolean;
-};
-
-function resolveToolPluginCandidate(loaded: unknown): ToolPluginCandidate {
-  if (getToolPluginMetadata(loaded)) {
-    return { candidate: loaded, isExplicitAuthoringExport: false };
-  }
-  const mod = isRecord(loaded) ? loaded : undefined;
-  if (mod && "default" in mod && mod.default !== undefined && mod.default !== null) {
-    return {
-      candidate: unwrapDefaultModuleExport(mod.default),
-      isExplicitAuthoringExport: false,
-    };
-  }
-  if (mod && "createEntry" in mod && mod.createEntry !== undefined && mod.createEntry !== null) {
-    return {
-      candidate: unwrapDefaultModuleExport(mod.createEntry),
-      isExplicitAuthoringExport: true,
-    };
-  }
-  if (
-    mod &&
-    "entry" in mod &&
-    mod.entry !== undefined &&
-    mod.entry !== null &&
-    (!("register" in mod) || typeof mod.register !== "function")
-  ) {
-    return {
-      candidate: unwrapDefaultModuleExport(mod.entry),
-      isExplicitAuthoringExport: true,
-    };
-  }
-  return {
-    candidate: unwrapDefaultModuleExport(loaded),
-    isExplicitAuthoringExport: false,
-  };
-}
-
 export async function loadToolPlugin(params: { rootDir: string; entryPath: string }) {
   // Tool and feature helpers publish the same static authoring metadata.
-  const { candidate } = resolveToolPluginCandidate(loadPluginEntryModule(params));
+  const loaded = loadPluginEntryModule(params);
+  const mod =
+    loaded && typeof loaded === "object"
+      ? (loaded as { default?: unknown; createEntry?: unknown; entry?: unknown })
+      : undefined;
+  const candidate = unwrapDefaultModuleExport(
+    mod?.default ?? mod?.createEntry ?? mod?.entry ?? loaded,
+  );
   const entry = await (typeof candidate === "function"
     ? (candidate as () => unknown)()
     : candidate);
@@ -261,33 +227,18 @@ export async function collectPluginsValidationResult(
     return { valid: false, errors: [manifestResult.error] };
   }
   const manifest = readJsonFile(path.join(rootDir, PLUGIN_MANIFEST_FILENAME), true);
-  const loaded = loadPluginEntryModule({ rootDir, entryPath });
-  const { candidate, isExplicitAuthoringExport } = resolveToolPluginCandidate(loaded);
-  const toolEntry =
-    isExplicitAuthoringExport && typeof candidate === "function"
-      ? await (candidate as () => unknown)()
-      : candidate;
-  const metadata = getToolPluginMetadata(toolEntry);
-  let pluginId: string;
-  let errors: string[];
-  if (metadata) {
-    pluginId = metadata.id;
-    errors = validateToolPluginProject({
-      metadata,
-      manifest,
-      packageManifest,
-      entry: entryRelative,
-    });
-  } else {
-    const resolved = resolvePluginModuleExport(loaded);
-    pluginId = manifestResult.manifest.id;
-    errors = validateAuthoredPluginProject({
-      manifestId: manifestResult.manifest.id,
-      entryId: resolved.definition?.id,
-      hasRegister: typeof resolved.register === "function",
-      packageManifest,
-      entry: entryRelative,
-    });
+  const { definition, register } = resolvePluginModuleExport(
+    loadPluginEntryModule({ rootDir, entryPath }),
+  );
+  const metadata =
+    getToolPluginMetadata(definition) ??
+    (register ? undefined : (await loadToolPlugin({ rootDir, entryPath })).metadata);
+  const pluginId = metadata?.id ?? manifestResult.manifest.id;
+  const errors = metadata
+    ? validateToolPluginProject({ metadata, manifest, packageManifest, entry: entryRelative })
+    : validatePackageEntry(packageManifest, entryRelative);
+  if (!metadata && definition?.id && definition.id !== pluginId) {
+    errors.push(`openclaw.plugin.json id (${pluginId}) must match entry id (${definition.id})`);
   }
   const browserSource = controlUiSource(packageManifest);
   if (browserSource) {
