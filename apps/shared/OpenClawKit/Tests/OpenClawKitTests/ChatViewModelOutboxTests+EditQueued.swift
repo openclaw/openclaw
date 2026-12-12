@@ -355,6 +355,12 @@ extension ChatViewModelOutboxTests {
 
         await transport.state.update { $0.staleHistoryRows = [canonicalRow("one clip", idempotencyKey: "video:user")] }
         await reloadHistory(vm)
+        // Canonical history publishes the bubble first; durable outbox confirmation runs in its own task.
+        let confirmationDeadline = ContinuousClock.now + .seconds(30)
+        while !(await store.loadCommands().isEmpty), ContinuousClock.now < confirmationDeadline {
+            try Task.checkCancellation()
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(await store.loadCommands().isEmpty)
         #expect(vm.messages.filter { $0.idempotencyKey == "video:user" }.count == 1)
     }
