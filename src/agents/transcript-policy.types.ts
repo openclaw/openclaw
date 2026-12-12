@@ -12,6 +12,7 @@ export type TranscriptPolicy = {
   preserveNativeAnthropicToolUseIds: boolean;
   repairToolUseResultPairing: boolean;
   preserveSignatures: boolean;
+  preserveSignedThinkingBeforeCompaction?: boolean;
   /** The transport sends the whole projected request; retained turn instructions may be referenced. */
   supportsTurnInstructionReferences?: boolean;
   sanitizeThoughtSignatures?: {

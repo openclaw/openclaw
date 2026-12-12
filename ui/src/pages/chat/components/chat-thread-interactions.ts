@@ -88,6 +88,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
       | "onOpenSubagent"
       | "onOpenSubagents"
       | "onRetryQueuedMessage"
+      | "onDiscardQueuedMessage"
       | "onSteerNow"
       | "onRewindMessage"
       | "onFocusComposer"
@@ -191,6 +192,11 @@ export type ChatThreadProps = Omit<
     startupLabel?: string;
     retryAt?: number;
     onRetryRun?: (runId: string) => void;
+    retryTimer?: {
+      runId?: string;
+      schedule: (runId: string, resetAt: number, retry: () => void) => void;
+      cancel: () => void;
+    };
     onStartNewSession?: (runId: string, summary: string) => void;
     failureActionsRunId?: string;
     onDismissPendingInput?: (inputId: string) => void;
