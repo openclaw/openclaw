@@ -785,6 +785,7 @@ function* createMessageToolSteps(
                 media: [
                   {
                     path: sourcePath,
+                    fileName: normalizeOptionalString(details.fileName),
                     contentType:
                       normalizeOptionalString(details.contentType) ??
                       normalizeOptionalString(media.contentType),
@@ -798,7 +799,7 @@ function* createMessageToolSteps(
                   : undefined;
               const { stageSandboxMedia } =
                 await import("../../auto-reply/reply/stage-sandbox-media.js");
-              const { staged } = await stageSandboxMedia({
+              const { staged, unavailable } = await stageSandboxMedia({
                 ctx: stagingCtx,
                 sessionCtx: stagingCtx,
                 cfg,
@@ -818,6 +819,7 @@ function* createMessageToolSteps(
                 assertCurrent: assertActionCurrent,
               });
               const stagedPath = staged.get(0);
+              const unavailableNote = unavailable?.get(0);
               if (stagedPath) {
                 const nextDetails: Record<string, unknown> = {
                   ...details,
@@ -831,6 +833,12 @@ function* createMessageToolSteps(
                   response.content[0].text === JSON.stringify(details)
                     ? jsonResult(nextDetails)
                     : { ...response, details: nextDetails };
+              } else if (unavailableNote) {
+                response = jsonResult({
+                  ok: false,
+                  ...(typeof details.fileId === "string" ? { fileId: details.fileId } : {}),
+                  error: unavailableNote,
+                });
               }
             }
           }
