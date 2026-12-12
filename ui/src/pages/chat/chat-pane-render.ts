@@ -61,6 +61,7 @@ import { readChatSessionCommands, refreshChatCommands } from "./chat-session-com
 import { readChatModelCatalogState } from "./chat-state-refresh.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatProps } from "./chat-view.tsx";
+import { presentedPublication } from "./components/chat-pull-requests.ts";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
 import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
@@ -587,7 +588,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onDismissPullRequest: this.dismissSessionPullRequest,
       onDismissPullRequestsBranch: this.dismissSessionPullRequestsBranch,
 
-      githubPublication: this.publication.binding?.view(),
+      githubPublication: presentedPublication(
+        this.publication.binding?.view(),
+        this.visibleSessionPullRequests,
+        this.sessionPullRequestsBranch,
+      ),
       ...sessionWorkspaceFileLinkProps(state, selectedSession, composerControls?.permissionPicker),
       onOpenSessionLink: (target) => navigateMarkdownSession(this.context, target),
       onNavigate: (routeId, options) => this.context.navigate(routeId, options),

@@ -441,7 +441,7 @@ function MobileHostContent(
         details.pullRequestsBranch === branch &&
         !details.pullRequestsBranchDismissed &&
         !retainedPublication(details.githubPublication) &&
-        details.githubPublication?.busy === false &&
+        details.githubPublication?.busy === null &&
         Boolean(details.onDismissPullRequestsBranch);
       result.push({
         kind: "publication",

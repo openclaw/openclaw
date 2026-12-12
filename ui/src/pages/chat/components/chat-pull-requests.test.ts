@@ -20,6 +20,7 @@ import {
   chatPullRequestId,
   dismissChatPullRequest,
   listDismissedChatPullRequests,
+  presentedPublication,
   publicationPullRequest,
 } from "./chat-pull-requests.ts";
 
@@ -230,6 +231,28 @@ describe("ChatPullRequests", () => {
     expect(text(".chat-pr__create")).toBe("Retry");
     expect(text(".chat-pr__publication-status")).toBe("Repository write permission is missing.");
   });
+});
+
+it("finishes a published receipt once its PR merges or the checkout moves branches", () => {
+  const url = "https://github.com/openclaw/openclaw/pull/4321";
+  const receipt = publication({
+    result: {
+      requestId: "receipt",
+      status: "published",
+      publisher: { source: "system-configured", accountId: 1, login: "system-bot" },
+      url,
+      repository: "openclaw/openclaw",
+      branch: "openclaw/work",
+      headCommit: "a".repeat(40),
+    },
+  });
+  const listed = pullRequest({ number: 4321, url, branch: "openclaw/work", state: "open" });
+  const same = sessionBranch({ branch: "openclaw/work" });
+  expect(presentedPublication(receipt, [listed], same)?.result).toBe(receipt.result);
+  const merged = { ...listed, state: "merged" as const };
+  expect(presentedPublication(receipt, [merged], same)?.result).toBeNull();
+  const moved = sessionBranch({ branch: "openclaw/next" });
+  expect(presentedPublication(receipt, [], moved)?.result).toBeNull();
 });
 
 describe("branch row dismissal", () => {

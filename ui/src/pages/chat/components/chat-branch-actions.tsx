@@ -18,11 +18,11 @@ export function ChatBranchActions(props: {
   presented: boolean;
   onDismiss?: (branch: ControlUiSessionBranch) => void;
 }) {
+  const canHide = () => Boolean(props.branch && props.onDismiss && props.presented);
   const hide = () => {
-    const branch = props.branch;
-    return branch && props.onDismiss && props.presented
-      ? () => props.onDismiss?.(branch)
-      : undefined;
+    if (props.branch) {
+      props.onDismiss?.(props.branch);
+    }
   };
   return (
     <>
@@ -38,17 +38,15 @@ export function ChatBranchActions(props: {
                 </a>
               )}
             </Show>
-            <Show when={hide()}>
-              {(onHide) => (
-                <button
-                  class="chat-pr__actions-trigger"
-                  type="button"
-                  aria-label={t("chat.pullRequests.dismissBranch", { branch: props.branchName })}
-                  onClick={() => onHide()()}
-                >
-                  <Icon name="eyeOff" />
-                </button>
-              )}
+            <Show when={canHide()}>
+              <button
+                class="chat-pr__actions-trigger"
+                type="button"
+                aria-label={t("chat.pullRequests.dismissBranch", { branch: props.branchName })}
+                onClick={hide}
+              >
+                <Icon name="eyeOff" />
+              </button>
             </Show>
           </div>
         }
@@ -58,7 +56,7 @@ export function ChatBranchActions(props: {
             publication={publication()}
             publishLabel={t("chat.pullRequests.createPr")}
             hideLabel={t("chat.pullRequests.dismissBranch", { branch: props.branchName })}
-            onHide={hide()}
+            onHide={canHide() ? hide : undefined}
           />
         )}
       </Show>

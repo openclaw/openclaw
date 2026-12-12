@@ -24,7 +24,7 @@ export type GitHubPublicationScope = {
 
 /** The Gateway's publication state for one session, plus the viewer's publisher choice. */
 export type GitHubPublicationView = GitHubPublicationScope & {
-  busy: boolean;
+  busy: "loading" | "publishing" | null;
   options: SessionGitHubOptionsResult | null;
   source: GitHubPublicationSource | null;
   result: SessionGitHubPublicationResult | null;
@@ -34,6 +34,8 @@ export type GitHubPublicationView = GitHubPublicationScope & {
   publish: () => void;
   confirm: () => void;
   refresh: () => void;
+  /** Forget a finished receipt the viewer hid; the Gateway keeps it. */
+  dismiss: () => void;
 };
 
 export type GitHubPublicationBinding = {
@@ -69,7 +71,7 @@ export function publicationChoices(
 }
 
 type State = {
-  busy: boolean;
+  busy: "loading" | "publishing" | null;
   options: SessionGitHubOptionsResult | null;
   choice: GitHubPublicationSource | null;
   result: SessionGitHubPublicationResult | null;
@@ -124,8 +126,10 @@ export function createSessionGitHubPublication(host: Host) {
     let generation = 0;
     // A publish whose acknowledgement never arrived retries under the same key.
     let unacknowledged: string | null = null;
+    // A hidden receipt stays hidden when the Gateway reports it again.
+    let dismissed: string | null = null;
     let state: State = {
-      busy: false,
+      busy: null,
       options: null,
       choice: null,
       result: null,
@@ -142,12 +146,12 @@ export function createSessionGitHubPublication(host: Host) {
     };
     const scope = () => [...scopes.values()].find((value) => value !== null) ?? null;
 
-    async function run(work: () => Promise<Partial<State>>) {
+    async function run(kind: "loading" | "publishing", work: () => Promise<Partial<State>>) {
       if (state.busy || !current()) {
         return;
       }
       const started = ++generation;
-      update({ busy: true, error: null });
+      update({ busy: kind, error: null });
       let next: Partial<State>;
       try {
         next = await work();
@@ -155,7 +159,7 @@ export function createSessionGitHubPublication(host: Host) {
         next = { error: formatUiError(error) };
       }
       if (started === generation && current()) {
-        update({ ...next, busy: false });
+        update({ ...next, busy: null });
       }
     }
 
@@ -166,7 +170,7 @@ export function createSessionGitHubPublication(host: Host) {
       });
 
     function refresh() {
-      void run(async () => {
+      void run(publicationPending(state.result) ? "publishing" : "loading", async () => {
         if (publicationPending(state.result)) {
           return await readStatus(state.result!.requestId);
         }
@@ -174,7 +178,9 @@ export function createSessionGitHubPublication(host: Host) {
           "sessions.github.options",
           target,
         );
-        const recovered = options.pendingPersonal ?? options.latestShared;
+        const latest =
+          options.latestShared?.result.requestId === dismissed ? null : options.latestShared;
+        const recovered = options.pendingPersonal ?? latest;
         // Only this browser saw a finished My GitHub publication; shared receipts come back.
         const kept = state.result?.publisher?.source === "personal" ? state.result : null;
         return {
@@ -202,7 +208,7 @@ export function createSessionGitHubPublication(host: Host) {
       if (!chosen) {
         return;
       }
-      void run(async () => {
+      void run("publishing", async () => {
         unacknowledged ??= generateUUID();
         const result = await connection.client.request<SessionGitHubPublicationResult>(
           "sessions.github.publish",
@@ -220,7 +226,7 @@ export function createSessionGitHubPublication(host: Host) {
       if (!confirmation || !result || !scope()?.personalReady) {
         return;
       }
-      void run(async () => {
+      void run("publishing", async () => {
         const next = await connection.client.request<SessionGitHubPublicationResult>(
           "sessions.github.confirm",
           {
@@ -276,6 +282,13 @@ export function createSessionGitHubPublication(host: Host) {
           publish,
           confirm,
           refresh,
+          dismiss: () => {
+            const { result } = state;
+            if (!state.busy && (result?.status === "published" || result?.status === "failed")) {
+              dismissed = result.requestId;
+              update({ result: null, confirmation: null });
+            }
+          },
         };
       },
       bind(): GitHubPublicationBinding {

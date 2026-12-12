@@ -16,13 +16,17 @@ import type { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-suppor
 
 export { publicationAction };
 
-export async function selectPublicationAccount(root: Page | Locator, source: string) {
+export async function selectPublicationAccount(
+  page: Page,
+  source: string,
+  root: Page | Locator = page,
+) {
   const trigger = root.getByRole("button", { name: /^Publication account:/ });
   if ((await trigger.getAttribute("aria-expanded")) !== "true") {
     await trigger.click();
   }
   const name = source === "personal" ? "@alice-tools · My GitHub" : /^@system-bot · /;
-  await root.page().getByRole("menuitemradio", { name }).click();
+  await page.getByRole("menuitemradio", { name }).click();
 }
 
 export function installPublicationGateway(
@@ -65,7 +69,7 @@ export function defineGitHubPublicationAccountTests({
   it.each([1180, 390])("publishes with the chosen account at %ipx", async (width) => {
     const { page, gateway } = await openPublication({}, width);
     const surface = await openChatPublication(page);
-    await selectPublicationAccount(surface, "personal");
+    await selectPublicationAccount(page, "personal", surface);
     await surface.getByRole("button", { name: "Publication account: @alice-tools" }).waitFor();
     await publicationAction(surface, "Create PR").click();
     const request = await gateway.waitForRequest("sessions.github.publish");
@@ -119,7 +123,7 @@ export function defineGitHubPublicationAccountTests({
         await showPublicationBranch(gateway, undefined, sessionKey);
       }
       const publication = await openChatPublication(page);
-      await selectPublicationAccount(publication, "personal");
+      await selectPublicationAccount(page, "personal", publication);
       const publish = publication.getByRole("button", { name: "Create PR" });
       await publish.waitFor();
       await expect.poll(() => publish.isEnabled(), { message: `${name} workspace` }).toBe(ready);

@@ -26,7 +26,7 @@ export const pullRequest = fixture<ControlUiSessionPullRequest>(() => ({
 }));
 
 export const publication = fixture<GitHubPublicationView>(() => ({
-  busy: false,
+  busy: null,
   canPublishShared: true,
   canPublishPersonal: true,
   personalReady: true,
@@ -43,6 +43,7 @@ export const publication = fixture<GitHubPublicationView>(() => ({
   select: () => {},
   publish: () => {},
   confirm: () => {},
+  dismiss: () => {},
   refresh: () => {},
 }));
 

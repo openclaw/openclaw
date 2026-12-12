@@ -23,6 +23,9 @@ function sourceLabel(source: string): string {
 function primaryAction(view: GitHubPublicationView, publishLabel: string | undefined) {
   const { result, error, options, busy, source } = view;
   const { shared, personal } = publicationChoices(view);
+  if (busy === "loading") {
+    return { label: t("common.loading"), busy: true };
+  }
   if (busy || result?.status === "requested" || result?.status === "publishing") {
     return { label: t("chat.pullRequests.publishing"), busy: true };
   }
@@ -80,6 +83,8 @@ function statusLine(view: GitHubPublicationView) {
             })}`
           : t("githubPublication.statusConfirm"),
       };
+    case undefined:
+      break;
   }
   if (view.source === "personal" && !view.personalReady) {
     return { text: t("githubPublication.personalWorkspace") };
@@ -108,8 +113,8 @@ export function GitHubPublication(props: {
   const status = createMemo(() => statusLine(props.publication));
   const accounts = createMemo(() => {
     const { shared, personal } = publicationChoices(props.publication);
-    const status = props.publication.result?.status;
-    const locked = status && status !== "published" && status !== "failed";
+    const resultStatus = props.publication.result?.status;
+    const locked = resultStatus && resultStatus !== "published" && resultStatus !== "failed";
     return shared && personal && !locked
       ? [
           { source: "shared" as const, login: shared.login, label: sourceLabel(shared.source) },
@@ -149,7 +154,7 @@ export function GitHubPublication(props: {
               accounts().find((choice) => choice.source === props.publication.source)?.login ?? ""
             }`}
             placement="bottom-end"
-            disabled={props.publication.busy}
+            disabled={props.publication.busy !== null}
             triggerClass="chat-pr__actions-trigger"
             trigger={<Icon name="chevronDown" />}
             items={accounts().map((choice) => ({
@@ -172,7 +177,7 @@ export function GitHubPublication(props: {
               type="button"
               aria-label={props.hideLabel ?? t("chat.pullRequests.hide")}
               title={props.hideLabel ?? t("chat.pullRequests.hide")}
-              disabled={props.publication.busy}
+              disabled={props.publication.busy !== null}
               onClick={() => hide()()}
             >
               <Icon name="eyeOff" />

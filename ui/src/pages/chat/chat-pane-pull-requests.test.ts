@@ -26,7 +26,6 @@ import { projectChatFields } from "./chat-field-projection.ts";
 import {
   account,
   confirmation,
-  generation,
   options as publicationOptions,
   requestId,
   shared,
@@ -187,7 +186,7 @@ function createPublicationPane(
   const settled = async () => {
     await vi.waitFor(() => {
       pane.render();
-      expect(pane.chatProps?.githubPublication?.busy).toBe(false);
+      expect(pane.chatProps?.githubPublication?.busy).toBeNull();
     });
     return pane.chatProps!.githubPublication!;
   };

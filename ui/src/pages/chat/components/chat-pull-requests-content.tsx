@@ -298,8 +298,11 @@ function PullRequestRow(props: {
   };
   let row: HTMLElement | undefined;
   const dismissLabel = () => t("chat.pullRequests.dismiss", { reference: props.entry.reference });
-  const disabled = () => props.published && props.owner.publication?.busy === true;
+  const disabled = () => props.published && Boolean(props.owner.publication?.busy);
   const dismiss = () => {
+    if (props.published) {
+      props.owner.publication?.dismiss();
+    }
     const pullRequest = props.entry.request;
     if (pullRequest) {
       props.owner.onDismiss(pullRequest);

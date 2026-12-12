@@ -188,5 +188,3 @@ export type SessionCreateReconciliation = "blocking" | "background";
 
 export type SessionMessageSubscription = GatewaySessionMessageSubscription;
 export type SessionArchiveVisibility = "pending" | "archived";
-
-export type { GitHubPublicationBinding } from "./session-github-publication.ts";

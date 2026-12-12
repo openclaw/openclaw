@@ -283,7 +283,11 @@ function pullRequestView(
 function publicationView(view: GitHubPublicationView): PillView {
   if (view.busy) {
     return {
-      label: t("chat.activityPills.publication.publishing"),
+      label: t(
+        view.busy === "loading"
+          ? "chat.activityPills.publication.checkingOptions"
+          : "chat.activityPills.publication.publishing",
+      ),
       icon: "gitPullRequest",
       badge: { icon: "spinner", tone: "normal", label: t("chat.activityPills.pending") },
     };

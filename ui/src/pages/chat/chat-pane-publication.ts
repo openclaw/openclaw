@@ -4,8 +4,10 @@ import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
-import type { createSessionGitHubPublication } from "../../lib/sessions/session-github-publication.ts";
-import type { GitHubPublicationBinding } from "../../lib/sessions/session-types.ts";
+import type {
+  createSessionGitHubPublication,
+  GitHubPublicationBinding,
+} from "../../lib/sessions/session-github-publication.ts";
 
 /** Attach the pane to session-owned publication state without taking custody of the operation. */
 export function synchronizeChatPanePublication(params: {

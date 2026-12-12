@@ -391,7 +391,17 @@ it("dismisses only the current mobile branch after explicit activation", async (
   expect(query('[data-details-destination="publication"]')).toBeNull();
   expect(query('[data-details-page="publication"]')).toBeNull();
 
-  element.details = { ...element.details!, githubPublication: publication({ locked: true }) };
+  element.details = {
+    ...element.details!,
+    githubPublication: publication({
+      result: {
+        requestId: "pending",
+        status: "publishing",
+        publisher: { source: "system-configured", accountId: 1, login: "system-bot" },
+        message: "Pushing.",
+      },
+    }),
+  };
   await settle(element);
   expect(query('[data-details-destination="publication"]')).not.toBeNull();
   expect(query('[data-details-page="publication"]')).not.toBeNull();

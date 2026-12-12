@@ -48,8 +48,8 @@ const row: GatewaySessionRow = {
   updatedAt: 1,
 };
 
-function setup(replies: Record<string, (params?: Record<string, unknown>) => unknown>) {
-  const request = sessionRequest<Record<string, unknown>>({
+function setup(replies: Record<string, (params?: unknown) => unknown>) {
+  const request = sessionRequest({
     "sessions.list": () => sessionsResult([], 2),
     "sessions.subscribe": () => ({ subscribed: true }),
     ...replies,
@@ -60,7 +60,7 @@ function setup(replies: Record<string, (params?: Record<string, unknown>) => unk
   onTestFinished(() => binding.detach());
   binding.sync({ canPublishShared: true, canPublishPersonal: true, personalReady: true });
   const settled = async () => {
-    await vi.waitFor(() => expect(binding.view()?.busy).toBe(false));
+    await vi.waitFor(() => expect(binding.view()?.busy).toBeNull());
     return binding.view()!;
   };
   const calls = (method: string) =>

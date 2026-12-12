@@ -53,6 +53,20 @@ export function publicationPullRequest(
   return id ? pullRequests.find((pr) => chatPullRequestId(pr) === id) : undefined;
 }
 
+/** A receipt is finished once its PR merged or closed, or the checkout moved to another branch. */
+export function presentedPublication(
+  publication: GitHubPublicationView | undefined,
+  pullRequests: readonly ControlUiSessionPullRequest[],
+  branch: ControlUiSessionBranch | undefined,
+): GitHubPublicationView | undefined {
+  const result = publication?.result;
+  const state = publicationPullRequest(publication, pullRequests)?.state;
+  const moved = branch !== undefined && branch.branch !== result?.branch;
+  const finished =
+    result?.status === "published" && (state === "merged" || state === "closed" || moved);
+  return publication && finished ? { ...publication, result: null } : publication;
+}
+
 export function showWorkRow(
   props: Pick<ChatPullRequestsProps, "branch" | "branchDismissed" | "publication" | "pullRequests">,
 ): boolean {
