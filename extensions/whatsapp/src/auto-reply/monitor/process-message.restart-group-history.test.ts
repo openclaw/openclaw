@@ -706,21 +706,27 @@ describe("WhatsApp queued followup group context across restart", () => {
     expect(recovered[0]?.body).toContain("@123 What is the code?");
   });
 
-  async function deferQuestionWithTwoEdits() {
+  async function deferQuestionsWithTwoEdits(questionCount: 1 | 2 = 1) {
     const cfg = makeGroupConfig();
     const queue = createTestDurableInboundQueue();
     const seen: Array<string[] | undefined> = [];
     const first = await startMonitor(cfg, queue, deferTurns(seen), { debounceMs: 500 });
     try {
-      await sendNote(first, "msg-replay-note", "Delivery: Thursday", 1_700_000_045);
-      sendQuestion(first, "msg-replay-q", "@123 When is delivery?", 1_700_000_046);
+      await sendNote(first, "msg-replay-note", "Delivery: Thursday", 1_700_000_044);
+      sendQuestion(first, "msg-replay-q", "@123 When is delivery?", 1_700_000_045);
       await vi.waitFor(async () => expect(await queue.listClaims()).toHaveLength(1), {
         timeout: 5_000,
       });
+      if (questionCount === 2) {
+        sendQuestion(first, "msg-replay-sibling", "@123 Where is delivery?", 1_700_000_046);
+        await vi.waitFor(async () => expect(await queue.listClaims()).toHaveLength(2), {
+          timeout: 5_000,
+        });
+      }
       sendQuietEdit(first, "msg-replay-note", SENDER_JID);
       await waitForInboundWorkDrained();
       expect(seen).toEqual([["Delivery: Friday"]]);
-      expect(await queue.listClaims()).toHaveLength(2);
+      expect(await queue.listClaims()).toHaveLength(questionCount + 1);
       sendQuietEdit(first, "msg-replay-note", SENDER_JID, "Saturday");
       await waitForInboundWorkDrained();
     } finally {
@@ -728,22 +734,21 @@ describe("WhatsApp queued followup group context across restart", () => {
     }
 
     const pending = await queue.listPending({ limit: "all" });
-    expect(pending.map((row) => row.metadata?.admittedGroupHistory?.[0]?.body)).toEqual([
-      "Delivery: Saturday",
-      "Delivery: Saturday",
-    ]);
-    return { cfg, queue };
+    expect(pending.map((row) => row.metadata?.admittedGroupHistory?.[0]?.body)).toEqual(
+      Array.from({ length: questionCount + 1 }, () => "Delivery: Saturday"),
+    );
+    return { cfg, queue, firstQuestion: pending[0]! };
   }
 
   it("keeps the latest correction when an earlier quiet edit replays with the question", async () => {
-    const { cfg, queue } = await deferQuestionWithTwoEdits();
+    const { cfg, queue } = await deferQuestionsWithTwoEdits();
     const { recovered } = await restartAndRecover(cfg, queue, 1, { debounceMs: 500 });
     expect(recovered.map((entry) => entry.history)).toEqual([["Delivery: Saturday"]]);
     expect(recovered[0]?.body).toContain("@123 When is delivery?");
   });
 
   it("keeps the latest correction when the old edit replays separately after another deferral", async () => {
-    const { cfg, queue } = await deferQuestionWithTwoEdits();
+    const { cfg, queue } = await deferQuestionsWithTwoEdits();
     const seen: Array<string[] | undefined> = [];
     const second = await startMonitor(cfg, queue, deferTurns(seen), { debounceMs: 0 });
     try {
@@ -758,6 +763,46 @@ describe("WhatsApp queued followup group context across restart", () => {
     expect(pending).toHaveLength(1);
     expect(recovered.map((entry) => entry.history)).toEqual([["Delivery: Saturday"]]);
     expect(recovered[0]?.body).toContain("@123 When is delivery?");
+  });
+
+  it("keeps Saturday when only the second question defers with the old quiet edit", async () => {
+    const { cfg, queue, firstQuestion } = await deferQuestionsWithTwoEdits(2);
+    const firstSaved = Promise.withResolvers<void>();
+    const seen: Array<string[] | undefined> = [];
+    const second = await startMonitor(
+      cfg,
+      {
+        ...queue,
+        async claim(id, options) {
+          if (id !== firstQuestion.id) {
+            await firstSaved.promise;
+          }
+          return queue.claim(id, options);
+        },
+        async updateMetadata(claim, options) {
+          const saved = await queue.updateMetadata!(claim, options);
+          firstSaved.resolve();
+          return saved;
+        },
+      },
+      deferTurns(seen),
+      { debounceMs: 500 },
+    );
+    try {
+      await vi.waitFor(() => expect(seen).toHaveLength(2), { timeout: 5_000 });
+      await waitForInboundWorkDrained();
+      expect(seen).toEqual([["Delivery: Saturday"], undefined]);
+    } finally {
+      firstSaved.resolve();
+      await second.listener.close();
+    }
+
+    const { pending, recovered } = await restartAndRecover(cfg, queue, 1, { debounceMs: 500 });
+    expect.soft(pending).toHaveLength(2);
+    expect(pending[1]?.metadata).toBeUndefined();
+    expect(recovered.map((entry) => entry.history)).toEqual([["Delivery: Saturday"]]);
+    expect(recovered[0]?.body).toContain("@123 When is delivery?");
+    expect(recovered[0]?.body).toContain("@123 Where is delivery?");
   });
 
   function retainQueuedNote({ ctx, replyOptions }: Parameters<Dispatch>[0]) {

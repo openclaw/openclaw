@@ -3,7 +3,10 @@ import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingre
 import { getPrimaryIdentityId, identitiesOverlap } from "../identity.js";
 import { cacheInboundMessageEdit } from "../quoted-message.js";
 import type { WhatsAppIngressLifecycle, WhatsAppReadReceiptTarget } from "./durable-receive.js";
-import { attachWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
+import {
+  attachWhatsAppIngressLifecycle,
+  resolveWhatsAppIngressLifecycle,
+} from "./ingress-lifecycle.js";
 import {
   groupText,
   type AdmittedWebInboundCallbackMessage,
@@ -68,7 +71,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       entries.some((row) => (row.batchedMessages ?? [row]).some((part) => part.id === targetId)),
     );
     if (alreadySaved) {
-      return Promise.resolve();
+      return resolveWhatsAppIngressLifecycle(msg)?.onAdopted();
     }
     return options.onMessage(
       replayCheckpoints?.length
