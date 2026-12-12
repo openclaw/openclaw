@@ -171,11 +171,17 @@ export function scheduleDeliveredSourceReplyTranscriptMirror(params: {
   // a following turn can read the transcript.
   return sourceReplyTranscriptMirrorQueue.enqueue(queueKey, async () => {
     try {
-      const mirrored = await mirrorDeliveredSourceReplyToTranscript(params.mirror);
-      if (!mirrored && params.mirror.sourceReplyFinal === true) {
+      const result = await mirrorDeliveredSourceReplyToTranscript(params.mirror);
+      if (
+        !result.mirrored &&
+        params.mirror.sourceReplyFinal === true &&
+        result.reason === "transcript-rejected"
+      ) {
         params.context.logGateway?.warn?.(
           "Final source reply was delivered but could not be mirrored to the chat history.",
           {
+            reason: result.detail ?? result.reason,
+            ...(result.code ? { code: result.code } : {}),
             channel: params.mirror.channel,
             sessionKey: params.mirror.sessionKey,
           },
