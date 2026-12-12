@@ -270,6 +270,19 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
   });
 
   it.each([
+    ["gemini-3.1-flash-live-preview", "he"],
+    ["gemini-3.8-live", undefined],
+    [LEGACY, undefined],
+  ])("sends %s the session language code %s", async (model, languageCode) => {
+    await connectBridge({ language: "he", providerConfig: { model, voice: "Puck" } });
+    expect(connection().config.speechConfig).toEqual({
+      voiceConfig: { prebuiltVoiceConfig: { voiceName: "Puck" } },
+      ...(languageCode ? { languageCode } : {}),
+    });
+    expect(connection().config.systemInstruction).toMatch(/^Reply language: Hebrew\./);
+  });
+
+  it.each([
     [
       undefined,
       { thinkingLevel: "low", thinkingBudget: 8_193, enableAffectiveDialog: true },

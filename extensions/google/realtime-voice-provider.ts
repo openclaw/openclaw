@@ -56,7 +56,10 @@ import {
   GOOGLE_REALTIME_INPUT_SAMPLE_RATE,
   GoogleLiveInputAudio,
 } from "./realtime-voice-input-audio.js";
-import { buildGoogleRealtimeSystemInstruction } from "./realtime-voice-language.js";
+import {
+  buildGoogleRealtimeSpeechConfig,
+  buildGoogleRealtimeSystemInstruction,
+} from "./realtime-voice-language.js";
 import {
   GOOGLE_REALTIME_DEFAULT_MODEL,
   GOOGLE_REALTIME_VOICE_METADATA,
@@ -308,9 +311,7 @@ function buildGoogleLiveConnectConfig(
     responseModalities: [Modality.AUDIO],
     inputAudioTranscription: {},
     outputAudioTranscription: {},
-    ...(voice
-      ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }
-      : {}),
+    ...buildGoogleRealtimeSpeechConfig(model, voice, config.language),
   };
   if (translating) {
     // Translation is an audio stream, not an assistant. Do not send the host's
