@@ -23,6 +23,8 @@ import {
   runPostPersistCronNotifications,
 } from "./store.js";
 import type { TimedCronRunOutcome } from "./timer-execution-timeout.js";
+import { preparesCronSessionEvents } from "./timer-session-route.js";
+import { resolveDeferredReceiverRunAt } from "./wake.js";
 
 type CompletedCronRunOutcomeFinalizationOptions = {
   discardWhenStopped?: boolean;
@@ -172,6 +174,36 @@ export async function finalizeCompletedCronRunOutcomes(
           continue;
         }
         finalized.push(outcome);
+        const toMs = plan.job.state.nextRunAtMs;
+        if (
+          toMs !== undefined &&
+          outcome.job.pacing &&
+          outcome.job.schedule.kind !== "at" &&
+          !outcome.request?.preserveCadence &&
+          !outcome.activeJobMarker?.scheduleMutated &&
+          preparesCronSessionEvents(outcome.job)
+        ) {
+          try {
+            const fromMs = resolveDeferredReceiverRunAt(
+              outcome.job,
+              outcome.startedAt,
+              input.snapshot.userTimezone,
+            );
+            if (fromMs !== undefined && fromMs !== toMs) {
+              await state.deps.rescheduleDeferredSessionEvents?.(
+                plan.job.id,
+                fromMs,
+                toMs,
+                "pacing",
+              );
+            }
+          } catch (error) {
+            state.deps.log.warn(
+              { jobId: plan.job.id, err: String(error) },
+              "cron: deferred notices could not follow the next check",
+            );
+          }
+        }
         const quietTrigger = outcome.status === "ok" && outcome.triggerEval?.fired === false;
         if (!quietTrigger || outcome.request?.runId) {
           let eventContext = cronFailureNotificationEventContext(outcome.failureNotificationDetail);

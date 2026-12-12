@@ -26,7 +26,7 @@ import {
   type CronAddOptions,
 } from "./state.js";
 import { persistCronJobMutation, type captureCronJobMutationSource } from "./store.js";
-import { resolveDeferredReceiver } from "./wake.js";
+import { resolveDeferredReceiverRunAt } from "./wake.js";
 
 export async function persistUpdatedJob(params: {
   state: CronServiceState;
@@ -172,11 +172,11 @@ export async function persistUpdatedJob(params: {
     toMs !== undefined
   ) {
     const fromMs =
-      resolveDeferredReceiver(
+      resolveDeferredReceiverRunAt(
         previousJob,
         params.jobMutationSnapshot.nowMs,
         params.jobMutationSnapshot.scheduler?.config.userTimezone,
-      )?.notBeforeRunAtMs ?? previousJob.state.nextRunAtMs;
+      ) ?? previousJob.state.nextRunAtMs;
     if (fromMs !== undefined) {
       await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, fromMs, toMs);
     }

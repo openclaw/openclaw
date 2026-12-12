@@ -998,13 +998,18 @@ export function createGatewayCronTargetResolver(
         ),
       );
     },
-    rescheduleDeferredSessionEvents(jobId: string, fromMs: number, toMs: number) {
+    rescheduleDeferredSessionEvents(
+      jobId: string,
+      fromMs: number,
+      toMs: number,
+      reason?: "pacing",
+    ) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         const store = inbox(key);
-        const cancelled = cancelDispatches(key);
+        const cancelled = reason === "pacing" ? undefined : cancelDispatches(key);
         for (const { key: id, value } of await store.entries()) {
-          if (value.notBeforeRunAtMs === fromMs || cancelled.has(id)) {
+          if (value.notBeforeRunAtMs === fromMs || cancelled?.has(id)) {
             await store.register(id, { ...value, notBeforeRunAtMs: toMs });
             // Restore from the updated row rather than coalescing with the old live cutoff.
             withdrawAutomationSystemEvents("durableKey", id);
