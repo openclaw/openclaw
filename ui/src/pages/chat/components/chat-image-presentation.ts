@@ -32,19 +32,12 @@ export function openResolvedImage(
   openExternalUrlSafe(safeSrc, { allowDataImage: true });
 }
 
-const OPAQUE_FILE_STEM = /^[\da-f-]{16,}$/i;
-
-function sourceName(image: ImageBlock): string | undefined {
-  const source = image.url?.trim();
-  if (!source || /^(?:data|blob):/i.test(source)) {
-    return undefined;
-  }
-  const basename = labelForMediaPath(source);
-  if (basename === URL.parse(source)?.hostname) {
-    return undefined;
-  }
-  const stem = /^(.+)\.[a-z0-9]{1,8}$/i.exec(basename)?.[1];
-  return stem && !OPAQUE_FILE_STEM.test(stem) ? basename : undefined;
+function sourceName({ url }: ImageBlock): string | undefined {
+  const name = url && !/^(?:data|blob):/i.test(url) ? labelForMediaPath(url) : "";
+  const stem = /^(.+)\.[a-z\d]{1,8}$/i.exec(name)?.[1];
+  return stem && !/^[\da-f-]{16,}$/i.test(stem) && name !== URL.parse(url ?? "")?.hostname
+    ? name
+    : undefined;
 }
 
 /**

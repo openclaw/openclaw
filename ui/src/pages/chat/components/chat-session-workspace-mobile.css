@@ -279,11 +279,6 @@
   white-space: nowrap;
 }
 
-.workspace-occurrence {
-  flex: none;
-  color: var(--muted);
-}
-
 .chat-workspace-mobile__extension {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -296,7 +291,8 @@
   line-height: 16px;
 }
 
-.chat-workspace-mobile__meta {
+.chat-workspace-mobile__meta,
+.workspace-occurrence {
   flex: none;
   color: var(--muted);
   font-size: 12px;
