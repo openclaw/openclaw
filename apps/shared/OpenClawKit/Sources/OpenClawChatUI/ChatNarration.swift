@@ -93,6 +93,9 @@ struct ChatNarration {
                 result[start...].firstIndex { ($0.timestamp.map { $0 > timestamp }) == true }
             } ?? result.endIndex
             result.insert(segment.message, at: index)
+            #if os(iOS)
+            result[index].isTransientNarration = true
+            #endif
         }
         return result
     }
@@ -127,6 +130,7 @@ struct ChatNarration {
             // Retire the transient copy while preserving the canonical Markdown
             // and the live row's SwiftUI identity across the handoff.
             messages[index].id = segment.message.id
+            messages[index].isTransientNarration = false
             return true
         }
         return (messages, self.segments.count != previousCount)

@@ -712,7 +712,7 @@ extension OpenClawChatView {
         #endif
         if chatReaderScrollReleasesFollow(phase, keyboardTransition: keyboardTransition) {
             #if os(iOS)
-            if self.readerHistorySnapshot == nil {
+            if self.readerHistorySnapshot?.deletionRevision != self.viewModel.readerHistoryDeletionRevision {
                 self.readerHistorySnapshot = ChatReaderHistorySnapshot(
                     messages: self.viewModel.transcriptMessages,
                     deletionRevision: self.viewModel.readerHistoryDeletionRevision)
@@ -1296,7 +1296,9 @@ extension OpenClawChatView {
         #if os(iOS)
         if let snapshot = self.readerHistorySnapshot {
             return snapshot.presentation(
-                current: current, deletionRevision: self.viewModel.readerHistoryDeletionRevision)
+                current: current,
+                deletionRevision: self.viewModel.readerHistoryDeletionRevision,
+                previous: self.projectedHistory.previousMessages(for: self.viewModel))
         }
         #endif
         return current
