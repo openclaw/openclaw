@@ -232,6 +232,15 @@ Managed turns also load no user or project settings, so `Agent` offers Claude
 Code's built-in subagent types only; custom subagents in `~/.claude/agents/` or
 a project's `.claude/agents/` are not loaded.
 
+When a native agent or workflow requests a worktree, OpenClaw asks separately
+for host approval. The approval names the task, repository, and destination;
+the same admitted task can reuse that destination without another prompt.
+OpenClaw creates and cleans up the checkout through its
+[managed worktree owner](/concepts/managed-worktrees), retaining dirty or
+unpushed work. A request for another repository or execution environment needs
+a task admitted for that scope. Ordinary agent and workflow orchestration does
+not require this worktree approval.
+
 - The same list applies to ordinary turns, verified child completions, and cron
   turns in a session, so the tool definitions and cached prefix stay stable.
   Changing the list keeps the native session; its next turn rebuilds the

@@ -503,7 +503,7 @@ describe("normalizeClaudeBackendConfig", () => {
   it("runs native Claude login through the CLI transport without forwarding credentials", () => {
     const prepared = prepare(backend, { executionMode: "agent" });
 
-    expect(prepared).toEqual(expect.objectContaining({ execute: expect.any(Function) }));
+    expect(prepared).toEqual(expect.objectContaining({ executeV2: expect.any(Function) }));
     expect(prepared).not.toHaveProperty("secretInput");
     expect(prepared).not.toHaveProperty("env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR");
     expect(prepared).not.toHaveProperty("env.CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR");

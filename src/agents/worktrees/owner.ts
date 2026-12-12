@@ -1,4 +1,29 @@
-import type { CreateManagedWorktreeParams, ManagedWorktreeRecord } from "./types.js";
+import type {
+  CreateManagedWorktreeParams,
+  ManagedWorktreeCreationTarget,
+  ManagedWorktreeRecord,
+} from "./types.js";
+
+export async function admitWorktreeCreation(
+  params: Pick<CreateManagedWorktreeParams, "admitCreation" | "signal" | "commitGuard">,
+  target: ManagedWorktreeCreationTarget,
+): Promise<void> {
+  if (!params.admitCreation) {
+    return;
+  }
+  params.signal?.throwIfAborted();
+  params.commitGuard?.();
+  await params.admitCreation({
+    repoRoot: target.repoRoot,
+    path: target.path,
+    name: target.name,
+    branch: target.branch,
+    ownerKind: target.ownerKind,
+    ...(target.ownerId ? { ownerId: target.ownerId } : {}),
+  });
+  params.signal?.throwIfAborted();
+  params.commitGuard?.();
+}
 
 export function assertOwnerWorktreeReuse(
   record: ManagedWorktreeRecord,

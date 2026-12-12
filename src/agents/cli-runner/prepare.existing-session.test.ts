@@ -18,7 +18,7 @@ import {
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
 import { readTranscriptMessages } from "../../sessions/user-turn-transcript.test-support.js";
@@ -46,7 +46,7 @@ const nativeSessionId = "f1a63c45-3c40-4395-b97a-e1e43997c587";
 let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
 const sent: Array<
   Pick<
-    CliBackendExecuteContext,
+    CliBackendExecuteContextV2,
     | "args"
     | "sessionId"
     | "useResume"
@@ -75,7 +75,7 @@ function installBackend(args?: string[]) {
         runtimeArtifact: undefined,
         prepareExecution: async (context) => ({
           ...(await backend.prepareExecution?.(context)),
-          async *execute(input: CliBackendExecuteContext) {
+          async *executeV2(input: CliBackendExecuteContextV2) {
             sent.push({
               args: [...input.args],
               sessionId: input.sessionId,

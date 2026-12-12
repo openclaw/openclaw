@@ -26,7 +26,7 @@ import { createWorktreeGcPrefilter, lockState, unlockWorktree } from "./git-lock
 import { createWorktreeGitMaintenance } from "./git-maintenance.js";
 import { worktreePathExists } from "./git.js";
 import { validateName } from "./name.js";
-import { worktreeOwnerMatches } from "./owner.js";
+import { admitWorktreeCreation, worktreeOwnerMatches } from "./owner.js";
 import { readPendingWorktrees, reservePendingWorktree } from "./pending-slots.js";
 import {
   timeWorktreePreparationPhase,
@@ -422,8 +422,10 @@ export class ManagedWorktreeService {
     }
     if (existing && existing.removedAt === undefined) {
       if (await worktreePathExists(existing.path)) {
+        const record = await rebindLiveWorktreeRepository(this.env, existing, allocation);
+        await admitWorktreeCreation(params, record);
         return {
-          record: await rebindLiveWorktreeRepository(this.env, existing, allocation),
+          record,
           materialized: false,
         };
       }
@@ -443,6 +445,7 @@ export class ManagedWorktreeService {
       );
     }
     if (existing && existing.removedAt !== undefined && existing.snapshotRef) {
+      await admitWorktreeCreation(params, existing);
       const record = await this.restore({ ...allocation, id: existing.id });
       publication.record = record;
       return { record, materialized: true };
@@ -471,6 +474,7 @@ export class ManagedWorktreeService {
       createdAt,
       lastActiveAt: createdAt,
     };
+    await admitWorktreeCreation(params, pending);
     await this.capacity.withAllocation(
       { ...params, env: this.env, id: `branches:${repository.repoRoot}` },
       async (admission) => {

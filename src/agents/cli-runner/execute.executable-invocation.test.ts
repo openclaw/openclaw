@@ -3,7 +3,7 @@ import path from "node:path";
 import { execa } from "execa";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import type { CliBackendExecute } from "../../plugins/cli-backend.types.js";
+import type { CliBackendExecuteV2 } from "../../plugins/cli-backend.types.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { executePreparedCliRun as executePreparedCliRunImpl } from "./execute.js";
 import { wrapPreparedCliRunWithTestAdmission } from "./execute.test-support.js";
@@ -18,7 +18,7 @@ async function runFixture(
   abortSignal: AbortSignal,
   env?: Record<string, string>,
 ) {
-  const execute: CliBackendExecute = async function* (context) {
+  const execute: CliBackendExecuteV2 = async function* (context) {
     const { stdout } = await execa(context.command, context.args, {
       argv0: context.argv0,
       cwd: context.cwd,

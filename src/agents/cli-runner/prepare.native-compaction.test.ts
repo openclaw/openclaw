@@ -20,7 +20,7 @@ import {
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { saveMediaBuffer } from "../../media/store.js";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
 import {
@@ -56,7 +56,7 @@ const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
 }>({ pluginId: "anthropic", artifactBasename: "api.js" });
 
 const nativeSessionId = "8f0e7a52-5b8e-4f4e-9d47-3c1f0b9a2d61";
-const sent: CliBackendExecuteContext[] = [];
+const sent: CliBackendExecuteContextV2[] = [];
 const grantContexts: McpLoopbackRequestContext[] = [];
 let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
 
@@ -83,7 +83,7 @@ beforeEach(() => {
         runtimeArtifact: undefined,
         prepareExecution: async (context) => ({
           ...(await backend.prepareExecution?.(context)),
-          async *execute(input: CliBackendExecuteContext) {
+          async *executeV2(input: CliBackendExecuteContextV2) {
             sent.push(input);
             if (input.args.includes("missing-picture")) {
               throw new FailoverError("Missing checkpoint", { reason: "session_expired" });

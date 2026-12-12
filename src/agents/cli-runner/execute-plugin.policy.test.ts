@@ -11,7 +11,7 @@ import {
 } from "../../gateway/mcp-grant-store.js";
 import type { CliBackendTurnAssessment } from "../../plugins/cli-backend-turn-status.types.js";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendLiveSessionHandle,
   CliBackendToolPermissionResult,
 } from "../../plugins/cli-backend.types.js";
@@ -926,7 +926,7 @@ it("permits admitted schema discovery with exec denied, without enabling executi
     openClaw: ["read"],
   };
   const decisions: CliBackendToolPermissionResult[] = [];
-  let retained: CliBackendExecuteContext["requestToolPermission"] | undefined;
+  let retained: CliBackendExecuteContextV2["requestToolPermission"] | undefined;
   await runPlugin(context, async function* (execution) {
     retained = execution.requestToolPermission;
     for (const toolName of ["ToolSearch", "Bash", "Agent"]) {

@@ -1,8 +1,8 @@
-import type { CliBackendExecuteContext } from "openclaw/plugin-sdk/cli-backend";
+import type { CliBackendExecuteContextV2 } from "openclaw/plugin-sdk/cli-backend";
 import { expect, it, vi } from "vitest";
 import { createClaudeCliUserInputAuthorizer } from "./cli-user-input.js";
 
-function authorizerFor(requestUserInput: CliBackendExecuteContext["requestUserInput"]) {
+function authorizerFor(requestUserInput: CliBackendExecuteContextV2["requestUserInput"]) {
   return createClaudeCliUserInputAuthorizer({
     command: "/usr/local/bin/claude",
     args: [],
@@ -13,6 +13,14 @@ function authorizerFor(requestUserInput: CliBackendExecuteContext["requestUserIn
     systemPrompt: "test",
     useResume: false,
     timeoutMs: 30_000,
+    worktrees: {
+      create: async () => {
+        throw new Error("No worktrees in this input probe.");
+      },
+      remove: async () => {
+        throw new Error("No worktrees in this input probe.");
+      },
+    },
     requestToolPermission: async () => ({ behavior: "allow", updatedInput: {} }),
     requestUserInput,
   });
@@ -31,7 +39,7 @@ const question = (overrides: Record<string, unknown> = {}) => ({
 const malformed = (overrides: Record<string, unknown>) => ({ questions: [question(overrides)] });
 const mappedAnswers = (proof: string) => ({ "Runner?": "A", "Proof?": proof });
 const answered = (...proof: string[]) =>
-  vi.fn<CliBackendExecuteContext["requestUserInput"]>(async () => ({
+  vi.fn<CliBackendExecuteContextV2["requestUserInput"]>(async () => ({
     status: "answered",
     answers: { question_1: ["A"], question_2: proof },
   }));

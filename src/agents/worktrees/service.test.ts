@@ -267,9 +267,11 @@ describe("ManagedWorktreeService", () => {
       expect(await git(repo, "worktree", "list", "--porcelain")).toBe(before);
       expect(await git(repo, "branch", "--list", `openclaw/${name}`)).toBe("");
       expect(await service.list()).toEqual([]);
-      await expect(fs.readdir(path.join(env.OPENCLAW_STATE_DIR!, "worktrees"))).resolves.toEqual(
-        [],
-      );
+      await expect(
+        fs.readdir(path.join(env.OPENCLAW_STATE_DIR!, "worktrees")),
+      ).rejects.toMatchObject({
+        code: "ENOENT",
+      });
     },
   );
 

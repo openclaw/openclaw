@@ -133,7 +133,7 @@ it("steers configured, session and explicit inputs through current authority int
       executionMode: "agent",
       config,
     });
-    const execute = expectDefined(prepared?.execute, "Claude native transport");
+    const execute = expectDefined(prepared?.executeV2, "Claude native transport");
     const ready = createDeferred();
     const completionObserved = createDeferred();
     const observations = new Map([
@@ -483,7 +483,7 @@ it("steers a spawned Claude child for its requester and refuses other sources", 
       executionMode: "agent",
       config,
     });
-    const execute = expectDefined(prepared?.execute, "Claude native transport");
+    const execute = expectDefined(prepared?.executeV2, "Claude native transport");
     const ready = createDeferred();
     const run = executePluginOwnedProcess({
       context,

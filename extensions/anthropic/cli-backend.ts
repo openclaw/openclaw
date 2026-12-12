@@ -1,6 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendPlugin,
   CliBackendPreparedExecution,
 } from "openclaw/plugin-sdk/cli-backend";
@@ -294,7 +294,7 @@ export function buildAnthropicCliBackend(
         const cliExecution =
           !isolatedCompletion && context.executionMode === "agent"
             ? {
-                async *execute(executionContext: CliBackendExecuteContext) {
+                async *executeV2(executionContext: CliBackendExecuteContextV2) {
                   const { executeClaudeCli } = await import("./cli.runtime.js");
                   executionContext.assertCurrent?.();
                   yield* executeClaudeCli(executionContext, authInput?.secretInput);

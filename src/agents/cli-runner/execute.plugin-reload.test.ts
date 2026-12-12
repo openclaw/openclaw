@@ -4,7 +4,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
-import type { CliBackendExecute } from "../../plugins/cli-backend.types.js";
+import type { CliBackendExecuteV2 } from "../../plugins/cli-backend.types.js";
 import { PluginInstanceDrainTimeoutError } from "../../plugins/plugin-instance-error.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import {
@@ -25,7 +25,7 @@ it("delivers a turn that outlives its backend instance's retirement", async ({ s
   const owner = new PluginInstance("anthropic");
   const finish = createDeferred();
   const started = createDeferred();
-  const execute = owner.wrap<CliBackendExecute>(async function* () {
+  const execute = owner.wrap<CliBackendExecuteV2>(async function* () {
     yield { type: "system", subtype: "init", session_id: "sdk-session" };
     started.resolve();
     await finish.promise;
