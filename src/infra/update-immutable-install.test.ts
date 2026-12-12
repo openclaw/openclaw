@@ -20,9 +20,7 @@ const mocks = vi.hoisted(() => ({
   record: vi.fn<typeof Activation.recordImmutablePreparedGeneration>(),
   command: vi.fn<import("./update-runner-types.js").CommandRunner>(),
   build: vi.fn<typeof import("./update-immutable-build.js").runImmutableBuild>(),
-  verify: vi.fn<typeof import("./update-immutable-generation.js").verifyImmutableGeneration>(),
   seal: vi.fn<typeof import("./update-immutable-generation.js").sealImmutableGeneration>(),
-  copy: vi.fn<typeof import("./update-immutable-generation.js").copyImmutableGeneration>(),
 }));
 vi.mock("./update-immutable-owner.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-immutable-owner.js")>()),
@@ -37,10 +35,15 @@ vi.mock("./package-update-activation-immutable.js", () => ({
 }));
 vi.mock("./update-immutable-generation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-immutable-generation.js")>()),
-  verifyImmutableGeneration: mocks.verify,
+  verifyImmutableGeneration: async (generation: string) => ({
+    buildDigest,
+    identity: identity(generation),
+  }),
   sealImmutableGeneration: mocks.seal,
-  copyImmutableGeneration: mocks.copy,
-  installImmutableLauncher: vi.fn(),
+  copyImmutableGeneration: async (source: string, destination: string) => {
+    expect((await fs.stat(path.dirname(destination))).mode & 0o077).toBe(0);
+    await fs.cp(source, destination, { recursive: true, verbatimSymlinks: true });
+  },
 }));
 vi.mock("./update-immutable-service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-immutable-service.js")>()),
@@ -50,19 +53,11 @@ vi.mock("../process/exec.js", async (original) => ({
   ...(await original<typeof import("../process/exec.js")>()),
   runCommandWithTimeout: mocks.command,
 }));
-vi.mock("./update-git-runtime.js", async (original) => ({
-  ...(await original<typeof import("./update-git-runtime.js")>()),
-  collectGitRuntimeErrors: async () => [],
-}));
 // mock-isolation: The synthetic installation cannot launch native systemd build services.
 vi.mock("./update-immutable-build.js", () => ({ runImmutableBuild: mocks.build }));
 vi.mock("./update-runner-git-schema.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-runner-git-schema.js")>()),
   readGitTargetSchemaVersions: async () => ({ status: "ok", schemaVersions: { state: 1 } }),
-}));
-vi.mock("./update-runner-command.js", async (original) => ({
-  ...(await original<typeof import("./update-runner-command.js")>()),
-  buildUpdateCommandRunner: async () => ({ runCommand: mocks.command, defaultCommandEnv: {} }),
 }));
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -94,17 +89,7 @@ beforeEach(async () => {
   mocks.read.mockImplementation(async () => record);
   mocks.record.mockImplementation((previous, prepared, assertCurrent) => {
     assertCurrent();
-    record = { ...previous, revision: previous.revision + 1, prepared };
-    return record;
-  });
-  mocks.verify.mockImplementation(async (generation) => ({
-    buildDigest,
-    identity: identity(generation),
-  }));
-  mocks.seal.mockResolvedValue(undefined);
-  mocks.copy.mockImplementation(async (source, destination) => {
-    expect((await fs.stat(path.dirname(destination))).mode & 0o077).toBe(0);
-    await fs.cp(source, destination, { recursive: true, verbatimSymlinks: true });
+    return { ...previous, prepared };
   });
   mocks.command.mockImplementation(async (argv) => ({
     code: 0,
@@ -248,11 +233,7 @@ describe("immutable preparation", () => {
   });
 
   it("freezes the exact candidate, seals and records it without selecting it", async () => {
-    const onWarning = vi.fn(() => {
-      expect(mocks.owner).not.toHaveBeenCalled();
-      expect(mocks.build).not.toHaveBeenCalled();
-      expect(mocks.record).not.toHaveBeenCalled();
-    });
+    const onWarning = vi.fn(() => expectUncalled(mocks.owner, mocks.build, mocks.record));
     const result = await prepareImmutableUpdate({ root, onWarning });
     expect(onWarning).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining("openclaw-fixture (uid 1002, gid 1002)"),
