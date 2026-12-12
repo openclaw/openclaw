@@ -6,6 +6,10 @@ enum ChatModelCatalogIssue {
 }
 
 extension OpenClawChatViewModel {
+    public var showsModelPicker: Bool {
+        !self.modelChoices.isEmpty
+    }
+
     public nonisolated static let defaultModelSelectionID = "__default__"
     public nonisolated static let inheritedThinkingSelectionID = "__inherited__"
 

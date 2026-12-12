@@ -350,6 +350,7 @@ extension OpenClawChatViewModel {
                 ]
             }
         }
+        self.preparingAttachments.removeAll { $0.isRejectedVideo }
         self.inputHistoriesBySession[currentKey, default: ChatInputHistory()].resetNavigation()
         self.inputHistoriesBySession[nextKey, default: ChatInputHistory()].resetNavigation()
         self.savedReplyTargetsBySession[currentKey] = self.replyTarget

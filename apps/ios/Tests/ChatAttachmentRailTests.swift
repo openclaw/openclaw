@@ -264,6 +264,65 @@ struct ChatAttachmentRailTests {
         #expect(model.errorText == nil)
     }
 
+    @Test func `a rejected picker video keeps its warning with its original draft`() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("oversized-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: url)
+        let maxBytes = GatewayAttachmentLimits.legacyClientFallback.maxBytes
+        try handle.truncate(atOffset: UInt64(maxBytes + 1_000_000))
+        try handle.close()
+
+        let first = "agent:main:video-caption"
+        let second = "agent:main:other-chat"
+        let model = OpenClawChatViewModel(
+            sessionKey: first,
+            transport: IOSGatewayChatTransport(gateway: GatewayNodeSession()))
+        defer { model.detachTransport() }
+        model.input = "Keep this caption"
+        // Exhaust the draft budget so the size rejection happens before transcoding.
+        let budgetAttachment = Self.attachment("existing.pdf", "application/pdf", bytes: maxBytes)
+        model.attachments = [budgetAttachment]
+        let tile = try #require(model.beginAttachmentPreparation(fileName: "video-random.mp4", mimeType: "video/mp4"))
+        await model.addVideoAttachment(
+            url: url,
+            fileName: "video-random.mp4",
+            mimeType: "video/mp4",
+            sourceFileName: "clip.mp4",
+            preparation: tile)
+        let warning = try #require(model.composerPreparingAttachments.first)
+        #expect(warning.fileName == "clip.mp4")
+        #expect(warning.failure?.contains("left in this message") == true)
+        #expect(warning.retry == nil)
+        #expect(!model.composerPreparationAllowsSend)
+        #expect(model.send() == nil)
+        #expect(model.input == "Keep this caption")
+
+        // The accepted file pins the draft until removed. The rejection alone must not pin it.
+        model.removeAttachment(budgetAttachment.id)
+        #expect(!model.composerPreparationAllowsSend)
+        model.switchSession(to: second)
+        #expect(model.sessionKey == second)
+        #expect(model.composerPreparingAttachments.isEmpty)
+        #expect(model.composerPreparationAllowsSend)
+
+        let replacement = OpenClawChatViewModel(
+            sessionKey: first,
+            transport: IOSGatewayChatTransport(gateway: GatewayNodeSession()))
+        defer { replacement.detachTransport() }
+        replacement.inheritRejectedVideoTiles(from: model, keepsVisibleDraft: false)
+        #expect(replacement.composerPreparingAttachments.map(\.id) == [tile])
+
+        model.switchSession(to: first)
+        #expect(model.composerPreparingAttachments.map(\.id) == [tile])
+        #expect(!model.composerPreparationAllowsSend)
+        model.removeAttachment(tile)
+        #expect(model.composerPreparingAttachments.isEmpty)
+        #expect(model.composerPreparationAllowsSend)
+        #expect(model.input == "Keep this caption")
+    }
+
     @Test func `composer images keep small previews and original draft bytes`() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

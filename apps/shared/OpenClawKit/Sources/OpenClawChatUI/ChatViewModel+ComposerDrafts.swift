@@ -40,6 +40,26 @@ extension OpenClawChatViewModel {
         self.composerDraftKey ?? self.composerSessionKey(for: self.sessionKey)
     }
 
+    /// Before the default route resolves, this is the temporary key for the same draft.
+    var provisionalComposerKey: String? {
+        guard self.composerDraftKey == nil, self.durableComposerDraftKey == nil else { return nil }
+        return self.visibleComposerKey
+    }
+
+    func rekeyRejectedVideoTiles(from previousKey: String?) {
+        let key = self.visibleComposerKey
+        guard let previousKey, key != previousKey,
+              let tiles = self.rejectedVideoTilesByDraft.removeValue(forKey: previousKey)
+        else { return }
+        self.rejectedVideoTilesByDraft[key, default: []].append(contentsOf: tiles)
+    }
+
+    /// The presenter calls this only for models belonging to the same Gateway authority.
+    public func inheritRejectedVideoTiles(from previous: OpenClawChatViewModel, keepsVisibleDraft: Bool) {
+        self.rejectedVideoTilesByDraft = previous.rejectedVideoTilesByDraft
+        if keepsVisibleDraft { self.rekeyRejectedVideoTiles(from: previous.visibleComposerKey) }
+    }
+
     /// Tail of the installation-wide draft write chain.
     var composerDraftWrites: Task<Void, Never>? {
         self.composerDraftStore?.databases.composerDraftWrites.tail

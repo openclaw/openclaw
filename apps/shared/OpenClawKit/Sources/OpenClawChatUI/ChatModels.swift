@@ -1566,6 +1566,7 @@ public struct OpenClawPreparingAttachment: Identifiable {
     public let durationSeconds: Double?
     public internal(set) var failure: String?
     var failureIsTransient = false
+    var isRejectedVideo = false
     var reload: (@MainActor () -> Void)?
 
     /// Reads the source again after a failure a second read can fix, such as an iCloud download or a file
