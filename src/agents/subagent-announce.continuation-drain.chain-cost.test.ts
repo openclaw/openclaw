@@ -298,6 +298,7 @@ vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
 }));
 
 import { useContinuationCustodyTestState } from "../auto-reply/continuation/custody/custody.test-support.js";
+import { continuationFoldEventCohortId } from "../auto-reply/continuation/delegate-fold-payment.js";
 import { runSubagentAnnounceFlow } from "./subagents/announce/subagent-announce.js";
 
 const splitLintUse = [expectDefined];
@@ -799,7 +800,7 @@ describe("subagent-announce continuation drain (F7)", () => {
     expect(call?.dispatchQueuedRegardlessOfDelay).toBe(true);
   });
 
-  it("treats a no-op child token persist as failed and folds the run cost", async () => {
+  it("treats a no-op child token persist as failed, folds the run cost and charges it once at the drain", async () => {
     const childEntry = {
       sessionId: "session-child",
       updatedAt: Date.now(),
@@ -831,7 +832,13 @@ describe("subagent-announce continuation drain (F7)", () => {
       roundOneReply: "done",
     });
 
-    expect(childEntry.continuationChainTokens).toBe(5_000);
+    // The completion's own write was a no-op; its drain charges the cost once, with its receipt.
+    expect(childEntry).toMatchObject({
+      continuationChainTokens: 555_000,
+      continuationChainFoldReceipts: [
+        continuationFoldEventCohortId("agent:main:subagent:cost-child-noop", "run-cost-child-noop"),
+      ],
+    });
     expect(updateSessionEntryMock.mock.calls[1]?.[2]).toMatchObject({
       requireWriteSuccess: true,
     });
