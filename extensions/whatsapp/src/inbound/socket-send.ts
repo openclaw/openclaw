@@ -19,7 +19,7 @@ import {
   isWhatsAppSocketOperationTimeoutError,
   type WhatsAppSocketOperationAdapter,
 } from "../socket-timing.js";
-import { toWhatsappJid, toWhatsappJidWithLid } from "../targets-runtime.js";
+import { requireWhatsAppTargetFacts } from "../target-facts.js";
 
 const RECONNECT_IN_PROGRESS_ERROR = "no active socket - reconnection in progress";
 
@@ -171,9 +171,10 @@ export function createWhatsAppSocketSender(
     if (!currentSock) {
       throw new Error(RECONNECT_IN_PROGRESS_ERROR);
     }
-    const jid = options.authDir
-      ? toWhatsappJidWithLid(to, { authDir: options.authDir })
-      : toWhatsappJid(to);
+    const { jid } = requireWhatsAppTargetFacts({
+      target: to,
+      lidOptions: { authDir: options.authDir },
+    }).wireDelivery;
     await assertCanSendToJid(jid, currentSock, { rememberReady: true });
   };
 
