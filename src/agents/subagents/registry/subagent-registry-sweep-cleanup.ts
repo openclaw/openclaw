@@ -226,7 +226,10 @@ export function createSubagentSweepContext(
     }
     if (
       isSessionCleanupDeferred(entry) ||
-      (!entry.archiveAtMs && entry.cleanup === "keep" && entry.spawnMode !== "session")
+      (!entry.archiveAtMs &&
+        entry.cleanup === "keep" &&
+        entry.spawnMode !== "session" &&
+        entry.followupReceipt !== true)
     ) {
       return;
     }

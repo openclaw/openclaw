@@ -32,6 +32,11 @@ const mocks = vi.hoisted(() => ({
   profile: vi.fn(),
   release: vi.fn(),
   registerSubagentRun: vi.fn(async () => {}),
+  bindings: vi.fn(async (): Promise<unknown[]> => []),
+}));
+vi.mock("../../infra/outbound/session-binding-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/outbound/session-binding-service.js")>()),
+  listSessionBindingsBySessionAsync: mocks.bindings,
 }));
 // mock-isolation: capture the registration the follow-up producer emits; the prior-run lookup stays real.
 vi.mock("../subagents/registry/subagent-registry.js", async (importOriginal) => ({
@@ -266,17 +271,56 @@ describe("followup retained session authorization", () => {
   });
 
   it.each([
-    { prior: "run", expected: "run" },
-    { prior: "session", expected: "session" },
-    { prior: undefined, expected: "run" },
+    {
+      name: "hidden child with no prior row",
+      prior: undefined,
+      bound: false,
+      dashboard: false,
+      expected: "run",
+    },
+    {
+      name: "hidden child with a pre-fix session receipt",
+      prior: "session",
+      bound: false,
+      dashboard: false,
+      expected: "run",
+    },
+    {
+      name: "thread-bound child whose session row was swept",
+      prior: undefined,
+      bound: true,
+      dashboard: false,
+      expected: "session",
+    },
+    {
+      name: "visible dashboard child",
+      prior: undefined,
+      bound: false,
+      dashboard: true,
+      expected: "session",
+    },
   ] as const)(
-    "registers a $expected follow-up when the child's prior mode is $prior",
-    async ({ prior, expected }) => {
+    "registers a $expected follow-up receipt for a $name",
+    async ({ prior, bound, dashboard, expected }) => {
       await resetSubagentRegistryForTests({ persist: false });
+      const childKey = dashboard ? "agent:main:dashboard:child" : input.targetSessionKey;
+      mocks.bindings.mockResolvedValue(bound ? [{}] : []);
+      if (dashboard) {
+        const worker = facts.get(input.targetSessionKey)!;
+        facts.set(childKey, {
+          membership: new Set(worker.membership),
+          target: {
+            ...worker.target!,
+            canonicalKey: childKey,
+            storeKey: childKey,
+            storeKeys: [childKey],
+          },
+        });
+      }
       if (prior) {
         seedSubagentRunForReadTest({
           runId: "prior-child-run",
-          childSessionKey: input.targetSessionKey,
+          childSessionKey: childKey,
           childAgentId: "main",
           requesterSessionKey: input.requesterSessionKey,
           requesterDisplayKey: input.requesterSessionKey,
@@ -307,8 +351,8 @@ describe("followup retained session authorization", () => {
               throw new Error("Unexpected transport call");
             },
             runId: input.runId,
-            sessionKey: input.targetSessionKey,
-            sessionStoreTarget: storageTarget(input.targetSessionKey),
+            sessionKey: childKey,
+            sessionStoreTarget: storageTarget(childKey),
             sendParams: {
               agentId: "main",
               message: "followup",
@@ -341,7 +385,11 @@ describe("followup retained session authorization", () => {
         );
         expect(result.start.ok).toBe(true);
         expect(mocks.registerSubagentRun).toHaveBeenCalledWith(
-          expect.objectContaining({ runId: input.runId, spawnMode: expected }),
+          expect.objectContaining({
+            runId: input.runId,
+            spawnMode: expected,
+            followupReceipt: true,
+          }),
           expect.anything(),
         );
         result.completion?.close();

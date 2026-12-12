@@ -1,5 +1,6 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
+import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
+import { isCronRunSessionKey, isDashboardSessionKey } from "../../sessions/session-key-utils.js";
 import {
   mergeAcceptedSessionSpawnsForRun,
   type AcceptedSessionSpawn,
@@ -203,11 +204,11 @@ export async function dispatchSessionsSendFollowup(
             );
           }
         } else {
-          const priorRun = getLatestLiveSubagentRunByChildSessionKey(
-            childSessionKey,
-            undefined,
-            params.sessionStoreTarget.agentId,
-          );
+          const spawnMode =
+            isDashboardSessionKey(childSessionKey) ||
+            (await listSessionBindingsBySessionAsync(childSessionKey)).length > 0
+              ? "session"
+              : "run";
           await registerSubagentRun(
             {
               runId: start.runId,
@@ -224,7 +225,8 @@ export async function dispatchSessionsSendFollowup(
               // The completion receipt names the child as its session does.
               label: options.targetSession?.label,
               cleanup: "keep",
-              spawnMode: priorRun?.spawnMode ?? "run",
+              spawnMode,
+              followupReceipt: true,
               expectsCompletionMessage: Boolean(completionTurn),
               completionTarget: completionTurn ? "parent" : undefined,
               completionRequesterSessionId: replyContext.requesterSession?.sessionId,
