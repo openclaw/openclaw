@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-content.js";
 import type {
   SessionLifecycleRevisionExpectation,
   SessionTranscriptTurnExpectedState,
@@ -89,7 +90,10 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
   }
   const hasAppendedMessage = params.appendedMessages.some((message) => message.appended);
   const hasVisibleAppendedMessage = params.appendedMessages.some(
-    (append) => append.appended && asOptionalRecord(append.message)?.display !== false,
+    (append) =>
+      append.appended &&
+      asOptionalRecord(append.message)?.display !== false &&
+      !isSilentAssistantTranscriptMessage(append.message),
   );
   const acceptedMessage =
     hasAppendedMessage ||

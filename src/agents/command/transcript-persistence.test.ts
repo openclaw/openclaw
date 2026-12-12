@@ -75,41 +75,55 @@ it.each([
   expect(messages.every((message) => Reflect.get(message, "display") === false)).toBe(true);
 });
 
-it.each(["CLI", "ACP"] as const)(
-  "keeps %s private completions out of unread activity",
-  async (runtime) => {
-    const common = await createSession("Review the worker result");
-    const settled = Date.now() - 60_000;
-    const baseline = { ...common.sessionEntry, updatedAt: settled, lastActivityAt: settled };
-    await upsertSessionEntryCore({ ...common, sessionEntry: baseline }, baseline);
-    const read = () =>
-      loadSessionEntry({
-        agentId: common.agentId,
-        sessionKey: common.sessionKey,
-        storePath: common.storePath,
-        readConsistency: "latest",
-      });
-    await persist(
-      runtime,
-      {
-        ...common,
-        sessionEntry: baseline,
-        sessionStore: { [common.sessionKey]: baseline },
-        privateCompletion: true,
-        inputProvenance: {
-          kind: "inter_session",
-          sourceTool: "subagent_settle",
-          sourceRole: "subagent",
-        },
-      },
-      "Report received",
-      true,
-    );
-    // The append still touches the entry, but a hidden completion is not activity.
-    expect(read()?.updatedAt).toBeGreaterThan(settled);
-    expect(read()?.lastActivityAt).toBe(settled);
+it.each([
+  {
+    runtime: "CLI",
+    label: "CLI private completions",
+    finalText: "Report received",
+    privateTurn: true,
   },
-);
+  {
+    runtime: "ACP",
+    label: "ACP private completions",
+    finalText: "Report received",
+    privateTurn: true,
+  },
+  { runtime: "ACP", label: "silent ACP completions", finalText: "NO_REPLY", privateTurn: false },
+])("keeps $label out of unread activity", async ({ runtime, finalText, privateTurn }) => {
+  const common = await createSession(privateTurn ? "Review the worker result" : "");
+  const settled = Date.now() - 60_000;
+  const baseline = { ...common.sessionEntry, updatedAt: settled, lastActivityAt: settled };
+  await upsertSessionEntryCore({ ...common, sessionEntry: baseline }, baseline);
+  const read = () =>
+    loadSessionEntry({
+      agentId: common.agentId,
+      sessionKey: common.sessionKey,
+      storePath: common.storePath,
+      readConsistency: "latest",
+    });
+  await persist(
+    runtime,
+    {
+      ...common,
+      sessionEntry: baseline,
+      sessionStore: { [common.sessionKey]: baseline },
+      ...(privateTurn
+        ? {
+            privateCompletion: true as const,
+            inputProvenance: {
+              kind: "inter_session" as const,
+              sourceTool: "subagent_settle",
+              sourceRole: "subagent" as const,
+            },
+          }
+        : {}),
+    },
+    finalText,
+    privateTurn,
+  );
+  expect(read()?.updatedAt).toBeGreaterThan(settled);
+  expect(read()?.lastActivityAt).toBe(settled);
+});
 
 it.each(["CLI", "ACP"] as const)(
   "counts a visible %s transcript append as unread activity",
