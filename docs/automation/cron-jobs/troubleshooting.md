@@ -33,6 +33,9 @@ automation, choose **Edit**, and save your changes. This keeps the same job ID.
 An account listed in `commands.ownerAllowFrom` acts as the shared owner in chat,
 even when linked to a personal profile. It can pause or resume a job without
 using that profile’s sign-in to change what runs.
+You can still pause a job whose saved sign-in is out of date. Pausing does not
+renew it, so sign in with the authorizing account and save the job before
+resuming it.
 
 If an explicit tool policy disables automations in that chat, use **Edit** on the
 **Automations** page. If the job is not yours, ask its owner or creator.

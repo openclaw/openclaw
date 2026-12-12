@@ -214,6 +214,14 @@ export function reconcileCronOperatorSource(params: {
       (!previousJob?.requiresOperatorSource ||
         previous?.executionRevision !== resolveCronScriptCopyEditRevision(previousJob, job))
     ) {
+      if (
+        !job.enabled &&
+        previousJob &&
+        executionRevision === resolveCronOperatorExecutionRevision(previousJob)
+      ) {
+        job.operatorSource = previous;
+        return;
+      }
       throw new TypeError(
         "This automation needs current authenticated source authority for an executable edit.",
       );

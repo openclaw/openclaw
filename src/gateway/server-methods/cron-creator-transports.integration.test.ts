@@ -16,6 +16,7 @@ import {
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
@@ -479,6 +480,33 @@ it("edits the requester’s personal automations from any conversation without b
     scheduledToolPolicy: { mode: "account", ownerSessionKey: `agent:main:cron:${uiJob.id}` },
     payload: { message: "Edited dashboard watch" },
   });
+  const storePath = fixture.context.cronStorePath;
+  const staleStore = await loadCronStore(storePath);
+  const staleSource = expectDefined(
+    staleStore.jobs.find((job) => job.id === uiJob.id)?.operatorSource,
+    "dashboard sign-in",
+  );
+  staleSource.executionRevision = "retained-stale-execution";
+  await saveCronStore(storePath, staleStore);
+  await turn(alice, byBob, async (tools) => {
+    const update = (job: Record<string, unknown>) =>
+      tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId: uiJob.id, job });
+    await update({ enabled: false });
+    const paused = await fixture.read();
+    expect(paused.find((job) => job.id === uiJob.id)).toMatchObject({
+      enabled: false,
+      operatorSource: staleSource,
+    });
+    await expect(update({ enabled: true })).rejects.toThrow(/authenticated source authority/i);
+    expect(await fixture.read()).toEqual(paused);
+    await update({
+      enabled: true,
+      payload: { kind: "agentTurn", message: "Reauthorized dashboard watch", toolsAllow: [] },
+    });
+  });
+  const reauthorized = (await fixture.read()).find((job) => job.id === uiJob.id);
+  expect(reauthorized?.enabled).toBe(true);
+  expect(reauthorized?.operatorSource?.executionRevision).not.toBe(staleSource.executionRevision);
   // A transfer does not erase the creator or lend the new owner's credentials.
   await cronService.update(original.id, { ownerProfileId: bob });
   await turn(bob, byBob, async (tools) => {
