@@ -111,14 +111,14 @@ function createSessionContextReports(gateway: ApplicationGateway) {
     const controller = new AbortController();
     const requestScope = scope;
     const target = entry.target;
-    const current = () =>
-      entry.target === target &&
+    const ownsRequest = () =>
       entry.request?.controller === controller &&
       entries.get(key) === entry &&
       demanded(key) &&
       connection.isCurrent(receipt) &&
       canRead() &&
       gatewayPresentationScope(gateway).key === requestScope;
+    const current = () => entry.target === target && ownsRequest();
     // Usage accepts the stored key and agent separately; raw and literal rows can coexist.
     const sessionKey = target.sessionKey.trim();
     // One whole-history read serves the context breakdown and the session's total cost.
@@ -189,7 +189,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         return "ready";
       })
       .catch((error: unknown): SessionContextReportOutcome => {
-        if (!current()) {
+        if (!ownsRequest()) {
           return "retired";
         }
         const transient = isRetryableGatewayReadError(error, "sessions.usage");
