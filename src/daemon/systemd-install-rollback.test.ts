@@ -107,6 +107,37 @@ it.each([
   },
 );
 
+it.each([
+  ["/usr/bin/openclaw", "--profile", "other", "gateway"],
+  [
+    "/usr/bin/node",
+    "--max-http-header-size",
+    "32768",
+    "/srv/openclaw/dist/index.js",
+    "node",
+    "run",
+  ],
+])(
+  "does not adopt an unverified or foreign-profile legacy command %j",
+  async (...programArguments) => {
+    const { env, unit, installArgs } = await createInstallFixture();
+    const legacy = path.join(path.dirname(unit), "openclaw-work.service");
+    const original = "[Service]\nExecStart=/usr/bin/openclaw gateway\n";
+    await fs.writeFile(legacy, original, { mode: 0o600 });
+    native.read.mockResolvedValue({
+      programArguments,
+      environment: { OPENCLAW_SERVICE_KIND: "gateway", OPENCLAW_PROFILE: "work" },
+    });
+    await expect(
+      stageSystemdService({
+        ...installArgs,
+        env: { ...env, OPENCLAW_PROFILE: "work", OPENCLAW_SYSTEMD_UNIT: undefined },
+      }),
+    ).rejects.toThrow("Gateway service identity could not be verified");
+    expect(await fs.readFile(legacy, "utf8")).toBe(original);
+  },
+);
+
 it.each([false, true])(
   "retains generated input referenced by a concurrent unit edit (replacement=%s)",
   async (replacement) => {
