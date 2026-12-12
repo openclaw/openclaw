@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getRuntimeConfig } from "../../config/config.js";
+import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { prepareSessionTranscriptHydration } from "../../config/sessions/session-transcript-hydration.js";
 import { sessionMatchesExpectedTranscriptTurn } from "../../config/sessions/session-transcript-turn-state.js";
@@ -42,8 +43,15 @@ import {
   registerMediaGenerationOutputRetainer,
   type MediaGenerationOperation,
 } from "../media-generation-activity.js";
-import { deliverSubagentAnnouncement } from "../subagents/announce/subagent-announce-delivery.js";
-import { resolveGeneratedMediaSessionDeliveryRoute } from "../subagents/announce/subagent-announce-origin.js";
+import {
+  deliverSubagentAnnouncement,
+  isInternalAnnounceRequesterSession,
+} from "../subagents/announce/subagent-announce-delivery.js";
+import {
+  resolveGeneratedMediaSessionDeliveryRoute,
+  resolveSubagentCompletionOrigin,
+} from "../subagents/announce/subagent-announce-origin.js";
+import { getLatestSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
 import { MAX_IMAGE_INPUT_BYTES } from "../tool-images.js";
 
 const log = createSubsystemLogger("agents/tools/media-generate-background-completion");
@@ -542,6 +550,25 @@ async function wakeMediaGenerationTaskCompletionOnce(
     },
   ];
   const triggerMessage = formatAgentInternalEventsForPrompt(internalEvents);
+  const requesterIsSubagent = isInternalAnnounceRequesterSession(target.sessionKey);
+  const requesterRun = requesterIsSubagent
+    ? await getLatestSubagentRunByChildSessionKey(target.sessionKey, target.agentId)
+    : null;
+  const threadDirectOrigin =
+    requesterRun?.spawnMode === "session" &&
+    requesterRun.expectsCompletionMessage === false &&
+    matchesSessionGeneration({ ...target, exact: "transcript" }, requesterRun.childSessionIdentity)
+      ? await resolveSubagentCompletionOrigin({
+          childSessionKey: target.sessionKey,
+          requesterSessionKey: target.sessionKey,
+          requesterOrigin: handle.requesterOrigin,
+          childRunId: requesterRun.runId,
+          spawnMode: "session",
+          expectsCompletionMessage: false,
+          boundOnly: true,
+        })
+      : undefined;
+  const completionOrigin = threadDirectOrigin ?? handle.requesterOrigin;
   const delivery = await deliverSubagentAnnouncement({
     isSourceSessionAdmissionAllowed: isSourceCurrent,
     isSourceSessionEffectsAllowed: isSourceCurrent,
@@ -553,12 +580,12 @@ async function wakeMediaGenerationTaskCompletionOnce(
     triggerMessage,
     internalEvents,
     ...(inputAttachments.length ? { inputAttachments } : {}),
-    requesterSessionOrigin: handle.requesterOrigin,
-    completionDirectOrigin: handle.requesterOrigin,
-    directOrigin: handle.requesterOrigin,
+    requesterSessionOrigin: completionOrigin,
+    completionDirectOrigin: completionOrigin,
+    directOrigin: completionOrigin,
     sourceSessionKey: `${params.toolName}:${handle.taskId}`,
     sourceTool: params.toolName,
-    requesterIsSubagent: false,
+    requesterIsSubagent: requesterIsSubagent && !threadDirectOrigin,
     expectsCompletionMessage: true,
     bestEffortDeliver: true,
     directIdempotencyKey: announceId,

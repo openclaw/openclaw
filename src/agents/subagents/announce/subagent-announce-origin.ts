@@ -161,6 +161,7 @@ export async function resolveSubagentCompletionOrigin(params: {
   childRunId?: string;
   spawnMode?: SpawnSubagentMode;
   expectsCompletionMessage: boolean;
+  boundOnly?: boolean;
 }): Promise<DeliveryContext | undefined> {
   const requesterOrigin = normalizeDeliveryContext(params.requesterOrigin);
   const channel = requesterOrigin?.channel;
@@ -189,6 +190,9 @@ export async function resolveSubagentCompletionOrigin(params: {
     }
   }
 
+  if (params.boundOnly) {
+    return undefined;
+  }
   const hookRunner = getGlobalHookRunner();
   if (!hookRunner?.hasHooks("subagent_delivery_target")) {
     return requesterOrigin;
