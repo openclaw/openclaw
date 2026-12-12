@@ -48,6 +48,7 @@ import {
 } from "./audit-mcporter-registry.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
 import { collectElevatedFindings, collectNodeRuntimeSecurityFindings } from "./audit-runtime.js";
+import { collectGlobalAndAgentToolsBySenderFindings } from "./audit-tools-by-sender.js";
 import type {
   SecurityAuditFinding,
   SecurityAuditReport,
@@ -1063,6 +1064,7 @@ export async function runSecurityAuditCore(
   );
   findings.push(...(await collectPluginSecurityAuditFindings(context)));
   findings.push(...collectElevatedFindings(cfg));
+  findings.push(...collectGlobalAndAgentToolsBySenderFindings(cfg));
   findings.push(...collectExecRuntimeFindings(cfg, openInboundPolicies));
   findings.push(...(await collectAgentSkillMcpBoundaryFindings({ cfg, stateDir })));
   const hooksGatewayAuthCfg = shouldMaterializeHooksGatewayAuthRefs(cfg)
