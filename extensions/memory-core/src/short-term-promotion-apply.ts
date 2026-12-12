@@ -348,11 +348,7 @@ export async function applyShortTermPromotions(
       reject(candidate.key, "source rehydration", "source rehydration failed");
     } else if (
       isPromotionOriginBlocked(
-        withDailyFileQuarantine(
-          candidate,
-          dailyProvenanceByPath,
-          path.relative(workspaceDir, rehydrated.sourcePath),
-        ),
+        withDailyFileQuarantine(candidate, dailyProvenanceByPath, rehydrated.sourceRelativePath),
       )
     ) {
       reject(candidate.key, "origin", "origin filter (untrusted)");

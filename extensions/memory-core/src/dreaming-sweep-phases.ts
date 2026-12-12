@@ -131,7 +131,7 @@ export async function runDreamingSweepPhases(
         const prepared = await prepare(phaseParams);
         const publication = { workspaceDir: params.workspaceDir, phase, nowMs: sweepNowMs };
         operation = "writing the phase report";
-        await writeDailyDreamingPhaseBlock({
+        const report = await writeDailyDreamingPhaseBlock({
           ...publication,
           workspaceFileMode: params.workspaceFileMode,
           bodyLines: [
@@ -149,6 +149,9 @@ export async function runDreamingSweepPhases(
           storage: config.storage,
           onInvalidUtf8: sourceFiles.recordInvalidUtf8,
         });
+        if (report.inlinePath) {
+          sourceFiles.preparedCandidates.clear();
+        }
         operation = "recording phase signals";
         if (prepared.consideredKeys?.length) {
           await recordRemConsideredPhaseSignals({ ...publication, keys: prepared.consideredKeys });

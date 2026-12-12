@@ -57,13 +57,13 @@ async function writeFromTaintedTurn(workspaceDir: string, filePath: string, cont
   }
 }
 
-async function promoteDailySnippet(workspaceDir: string) {
+async function promoteDailySnippet(workspaceDir: string, sourcePath = dailyPath) {
   await recordShortTermRecalls({
     workspaceDir,
     query: "gateway host",
     results: [
       {
-        path: dailyPath,
+        path: sourcePath,
         startLine: 1,
         endLine: 1,
         score: 0.92,
@@ -106,6 +106,27 @@ it.each<[target: string, via: string]>([
     readMemoryArtifactProvenance({ workspaceDir, relativePath: target }),
   ).resolves.toMatchObject({ originClass: "untrusted" });
 });
+
+it.each(process.platform === "win32" ? [false] : [false, true])(
+  "does not promote a quarantined legacy fallback (symlink: %s)",
+  async (symlink) => {
+    const workspaceDir = await createWorkspace(`legacy-${symlink}`);
+    const alias = path.basename(dailyPath);
+    const taintedPath = symlink ? "memory/2026-04-02.md" : dailyPath;
+    await fs.mkdir(path.join(workspaceDir, alias));
+    await writeFromTaintedTurn(workspaceDir, taintedPath, `${snippet}\n`);
+    if (symlink) {
+      await fs.symlink(path.basename(taintedPath), path.join(workspaceDir, dailyPath));
+    }
+    const applied = await promoteDailySnippet(workspaceDir, alias);
+    expect(applied.applied).toBe(0);
+    expect(applied.rejectedCandidates[0]?.category).toBe("origin");
+    await expect(fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8")).rejects.toHaveProperty(
+      "code",
+      "ENOENT",
+    );
+  },
+);
 
 it("does not promote a trusted recall candidate from a quarantined daily file", async () => {
   const workspaceDir = await createWorkspace("daily");

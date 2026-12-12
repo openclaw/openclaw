@@ -371,6 +371,17 @@ describe("dreaming sweep diary publication", () => {
     expect(logText(sweep.logger.warn)).toContain("failed=0, degraded=1, narrativesPending=0");
   });
 
+  it("promotes today's note after inline reports update it", async () => {
+    const sweep = await createSweep({ promote: true, storageMode: "inline" });
+    expectHandled(await sweep.run());
+    const note = await fs.readFile(path.join(sweep.workspaceDir, "memory", `${DAY}.md`), "utf8");
+    expect(note).toContain("openclaw:dreaming:light:start");
+    expect(note).toContain("openclaw:dreaming:rem:start");
+    expect(await fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8")).toContain(
+      FRAGMENT,
+    );
+  });
+
   it("isolates malformed inline and recalled sources, then retries corrected files", async () => {
     const sweep = await createSweep({
       promote: true,
@@ -578,47 +589,6 @@ describe("dreaming sweep diary publication", () => {
       expect(modelInputs).not.toContain(primaryMatches ? FRAGMENT : legacySnippet);
     },
   );
-
-  it("keeps a matched legacy fallback inside file quarantine", async () => {
-    const sweep = await createSweep({
-      promote: true,
-      empty: true,
-      promotionLimit: 1,
-      phaseLimit: 0,
-    });
-    const alias = "2026-03-01.md";
-    const source = `memory/${alias}`;
-    await fs.mkdir(path.join(sweep.workspaceDir, alias));
-    await fs.writeFile(path.join(sweep.workspaceDir, source), `${FRAGMENT}\n`);
-    await recordShortTermRecalls({
-      workspaceDir: sweep.workspaceDir,
-      query: "legacy quarantine",
-      nowMs: NOW_MS,
-      results: [
-        {
-          path: alias,
-          startLine: 1,
-          endLine: 1,
-          score: 0.9,
-          snippet: FRAGMENT,
-          source: "memory",
-          provenance: { originClass: "agent", sessionKind: "interactive", observedAt: NOW_MS },
-        },
-      ],
-    });
-    vi.mocked(listMemoryArtifactProvenance).mockResolvedValue([
-      {
-        relativePath: source,
-        provenance: { fileHash: "quarantined", originClass: "untrusted", observedAt: NOW_MS },
-      },
-    ]);
-    expectHandled(await sweep.run());
-    await expect(
-      fs.readFile(path.join(sweep.workspaceDir, "MEMORY.md"), "utf8"),
-    ).rejects.toMatchObject({ code: "ENOENT" });
-    expect(sweep.consolidations).toHaveLength(0);
-    expect(await sweep.readReport("deep")).toContain("origin");
-  });
 
   it("keeps apply-time quarantine inside the nightly rank window and budget", async () => {
     const sweep = await createSweep({

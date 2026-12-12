@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
+import path from "node:path";
 import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { decodeWorkspaceText, readWorkspaceFile } from "./memory-workspace-files.js";
+import {
+  decodeWorkspaceText,
+  readWorkspaceFile,
+  resolveWorkspacePath,
+} from "./memory-workspace-files.js";
 import {
   resolveShortTermSourcePathCandidates,
   shortTermRecallSourceIsFile,
@@ -254,6 +259,7 @@ function lineRangeOverlapsDreamingFence(
 export type RehydratedPromotionCandidate = {
   range: Pick<PromotionCandidate, "startLine" | "endLine" | "snippet">;
   sourcePath: string;
+  sourceRelativePath: string;
   sourceFingerprint: string;
 };
 
@@ -284,11 +290,13 @@ export async function rehydratePromotionCandidate(
   for (const sourcePath of sourcePaths) {
     let rawSource: string;
     let sourceBytes: Buffer;
+    let physicalSourcePath: string;
     try {
       if (!(await shortTermRecallSourceIsFile(workspaceDir, sourcePath))) {
         continue;
       }
-      sourceBytes = await readWorkspaceFile(workspaceDir, sourcePath);
+      physicalSourcePath = await resolveWorkspacePath(workspaceDir, sourcePath);
+      sourceBytes = await readWorkspaceFile(workspaceDir, physicalSourcePath);
       rawSource = decodeWorkspaceText(sourceBytes, sourcePath);
     } catch (err) {
       if (extractErrorCode(err) === "ENOENT") {
@@ -316,6 +324,9 @@ export async function rehydratePromotionCandidate(
     return {
       range: relocated,
       sourcePath,
+      sourceRelativePath: path
+        .relative(await resolveWorkspacePath(workspaceDir, workspaceDir), physicalSourcePath)
+        .replaceAll(path.sep, "/"),
       sourceFingerprint: createHash("sha256").update(sourceBytes).digest("hex"),
     };
   }
