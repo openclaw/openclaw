@@ -7,6 +7,7 @@ import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../../routing/se
 import { MATERIALIZED_SANDBOX_SKILLS_WORKSPACE } from "../../shared/sandbox-workspace-paths.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../workspace-default.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
+import type { InspectedSandboxMount } from "./docker-mount-source.js";
 import { hashTextSha256 } from "./hash.js";
 import {
   getSandboxHostPathPolicyKey,
@@ -16,6 +17,7 @@ import type { SandboxMountPlan } from "./mount-plan.js";
 import type { SandboxConfig, SandboxIsolationSubject } from "./types.js";
 import {
   resolveMaterializedSandboxSkillsWorkspaceDir,
+  resolveReadOnlyWorkspaceSkillMountCandidates,
   resolveSandboxMountSelection,
   sandboxMountOptionsReadOnly,
 } from "./workspace-mounts.js";
@@ -112,10 +114,22 @@ export function resolveSandboxAgentId(scopeKey: string): string | undefined {
   return resolveAgentIdFromSessionKey(trimmed);
 }
 
-function hasWritableSkillsAlias(root: string, binds: readonly string[], workspaceDir?: string) {
-  const resolve = workspaceDir
-    ? resolveSandboxHostPathViaExistingAncestor
-    : getSandboxHostPathPolicyKey;
+function writableDockerSource(directory: string, namespace: readonly InspectedSandboxMount[]) {
+  const source = resolveSandboxHostPathViaExistingAncestor(directory);
+  const covering = namespace
+    .filter((entry) => isPathInside(entry.destination, source))
+    .toSorted((left, right) => right.destination.length - left.destination.length)[0];
+  return covering?.type === "bind" && covering.writable
+    ? path.posix.join(covering.source, path.posix.relative(covering.destination, source))
+    : undefined;
+}
+
+function hasWritableSkillsAlias(
+  root: string,
+  binds: readonly string[],
+  resolve: (source: string) => string,
+  workspaceDir?: string,
+) {
   const skills = resolve(root);
   const overlaps = (source: string) => {
     const host = resolve(source);
@@ -130,7 +144,11 @@ function hasWritableSkillsAlias(root: string, binds: readonly string[], workspac
   });
 }
 
-export function protectsTemporarySkills(plan: SandboxMountPlan, workdir: string) {
+export function protectsTemporarySkills(
+  plan: SandboxMountPlan,
+  workdir: string,
+  translated: boolean,
+) {
   const destination = path.posix.join(workdir, MATERIALIZED_SANDBOX_SKILLS_WORKSPACE, "skills");
   const skills = plan.binds
     .map((bind) => splitSandboxBindSpec(bind))
@@ -139,7 +157,11 @@ export function protectsTemporarySkills(plan: SandboxMountPlan, workdir: string)
     skills &&
     plan.protectedTargets.includes(destination) &&
     sandboxMountOptionsReadOnly(skills.options) &&
-    !hasWritableSkillsAlias(path.posix.dirname(skills.host), plan.binds),
+    !hasWritableSkillsAlias(
+      path.posix.dirname(skills.host),
+      plan.binds,
+      translated ? getSandboxHostPathPolicyKey : resolveSandboxHostPathViaExistingAncestor,
+    ),
   );
 }
 
@@ -150,7 +172,7 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
     docker?: Pick<SandboxConfig["docker"], "containerPrefix" | "workdir" | "binds" | "tmpfs">;
   };
   dockerDaemonId?: string;
-  translatedSources?: boolean;
+  dockerNamespace?: readonly InspectedSandboxMount[];
   rawSessionKey: string;
   agentId?: string;
   isolationSubject?: SandboxIsolationSubject;
@@ -201,26 +223,46 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
     const root = path.join(state, "sandbox", "skills-workspaces", "agent-exec", owner);
     const candidate = resolveMaterializedSandboxSkillsWorkspaceDir(root);
     const directory = path.join(candidate, "skills");
-    const binds =
-      params.translatedSources || !docker.binds?.length
-        ? []
-        : resolveSandboxMountSelection({
-            workspaceDir,
-            agentWorkspaceDir,
-            skillsWorkspaceDir: candidate,
-            workspaceAccess,
-            workdir: docker.workdir,
-            binds: docker.binds,
-          }).custom;
+    const mounts = {
+      workspaceDir,
+      agentWorkspaceDir,
+      skillsWorkspaceDir: candidate,
+      workspaceAccess,
+      workdir: docker.workdir,
+    };
+    const binds = docker.binds?.length
+      ? resolveSandboxMountSelection({
+          ...mounts,
+          binds: docker.binds,
+          readOnlyWorkspaceSkillMounts: resolveReadOnlyWorkspaceSkillMountCandidates(mounts),
+        }).custom
+      : [];
+    const namespace = params.dockerNamespace;
+    const workspace = namespace ? writableDockerSource(workspaceDir, namespace) : workspaceDir;
+    const resolve = namespace
+      ? getSandboxHostPathPolicyKey
+      : resolveSandboxHostPathViaExistingAncestor;
+    const canProtect = (source: string, localRoot: string) => {
+      const host = namespace ? writableDockerSource(source, namespace) : source;
+      if (!host || !workspace) {
+        return false;
+      }
+      return !hasWritableSkillsAlias(
+        namespace ? path.posix.dirname(host) : localRoot,
+        binds,
+        resolve,
+        workspace,
+      );
+    };
     if (
       resolveSandboxHostPathViaExistingAncestor(directory) === directory &&
-      !hasWritableSkillsAlias(root, binds, workspaceDir)
+      canProtect(directory, root)
     ) {
       skillsWorkspaceDir = candidate;
       reusableSkills = reusableRoot.lifetime;
-    } else if (hasWritableSkillsAlias(STATE_DIR, binds, workspaceDir)) {
+    } else if (!canProtect(path.join(privateSkillsWorkspaceDir, "skills"), STATE_DIR)) {
       throw new Error(
-        "Sandbox skills would be exposed by a writable mount. Use a separate --cwd or --state-dir.",
+        "Sandbox skills would be exposed by a writable mount or lack a writable host source. Use a separate --cwd or --state-dir.",
       );
     }
   }

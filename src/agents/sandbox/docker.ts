@@ -21,7 +21,7 @@ import {
   type ContainerSourceLease,
 } from "./container-lifecycle.js";
 import { handleHotSandboxConfigMismatch } from "./current-config.js";
-import type { InspectedSandboxMount } from "./docker-mount-source.js";
+import { resolveDockerSourceNamespace, type InspectedSandboxMount } from "./docker-mount-source.js";
 import { throwAfterPartialSandboxCleanup } from "./docker-partial-cleanup.js";
 import {
   dockerPersistentTargetFromEngineTarget,
@@ -242,7 +242,11 @@ async function ensureSandboxContainerLifecycle<T>(
   if (
     params.syncSkills &&
     params.skillsWorkspaceDir &&
-    !protectsTemporarySkills(mountPlan, params.cfg.docker.workdir)
+    !protectsTemporarySkills(
+      mountPlan,
+      params.cfg.docker.workdir,
+      Boolean(await resolveDockerSourceNamespace(engine)),
+    )
   ) {
     throw new Error("Docker cannot protect the temporary sandbox skills from writable mounts.");
   }

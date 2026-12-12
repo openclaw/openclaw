@@ -194,6 +194,12 @@ describe("agent exec command composition", () => {
             const binds = [`${root}:/data/:rw`, `${cwd}:/data:ro`];
             expect(skills("agent", { binds })).toBe(source);
             expect(skills("agent", { binds: binds.toReversed() })).toContain(privateRoot);
+            expect(
+              skills("agent", {
+                workdir: "/job",
+                binds: [`${root}:/job/.openclaw/sandbox-skills/skills:rw`],
+              }),
+            ).toBe(source);
             const alias = path.join(parent, "alias");
             await fs.symlink(root, alias, "junction");
             expect(skills("agent", { binds: [`${alias}:/data:ro,rw`] })).toContain(privateRoot);

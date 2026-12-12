@@ -61,7 +61,7 @@ export async function ensureSandboxWorkspaceLayout(
   const layout = resolveSandboxWorkspaceLayoutPaths({
     cfg,
     dockerDaemonId: params.dockerDaemonId,
-    translatedSources: Boolean(params.dockerNamespace),
+    dockerNamespace: params.dockerNamespace,
     rawSessionKey,
     agentId: runtime.agentId,
     isolationSubject:
@@ -113,7 +113,7 @@ export async function ensureSandboxWorkspaceLayout(
         assertCurrent,
         guard?.stateOwnerPath,
       );
-      return protectsTemporarySkills(plan, cfg.docker.workdir);
+      return protectsTemporarySkills(plan, cfg.docker.workdir, true);
     };
     if (!(await protectedOnHost(skillsWorkspaceDir))) {
       if (!reusableSkills || !(await protectedOnHost(temporarySkillsDir))) {

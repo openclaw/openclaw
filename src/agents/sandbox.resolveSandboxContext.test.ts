@@ -546,9 +546,10 @@ describe("resolveSandboxContext", () => {
     );
   }
 
-  it.each([true, false])(
-    "checks temporary paths on the Docker host (private alias %s)",
-    async (alias) => {
+  it.each(["private alias", "translated alias", "read-only parent"])(
+    "checks temporary paths on the Docker host (%s)",
+    async (scenario) => {
+      const alias = scenario === "private alias";
       const workspaceDir = await createSandboxFixtureDir("exec-workspace");
       const stateDir = alias
         ? path.join(workspaceDir, "state")
@@ -571,6 +572,16 @@ describe("resolveSandboxContext", () => {
           writable: true,
         });
       }
+      const parent = path.join(stateDir, "sandbox");
+      if (scenario === "read-only parent") {
+        await fs.mkdir(parent, { mode: 0o555 });
+        dockerNamespace.push({
+          type: "bind",
+          source: "/srv/jobs/state/sandbox",
+          destination: parent,
+          writable: false,
+        });
+      }
       await using lifetime = new AsyncDisposableStack();
       pinRuntimePaths({ ...process.env, OPENCLAW_STATE_DIR: scratch }, { stateDir, lifetime });
       try {
@@ -582,9 +593,15 @@ describe("resolveSandboxContext", () => {
           const result = await prepare;
           expect(result.skillsWorkspaceDir).toContain(scratch);
           expect(result.syncSkills).toBeDefined();
+          await expect(fs.stat(path.join(parent, "skills-workspaces"))).rejects.toMatchObject({
+            code: "ENOENT",
+          });
         }
         expect(syncSkillsToWorkspaceMock).not.toHaveBeenCalled();
       } finally {
+        if (scenario === "read-only parent") {
+          await fs.chmod(parent, 0o755);
+        }
         pinRuntimePaths();
       }
     },
