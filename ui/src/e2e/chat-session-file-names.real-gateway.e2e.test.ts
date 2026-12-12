@@ -1,5 +1,5 @@
 // Real Gateway uploads, managed reply media, transcript storage, and history; only inference is scripted.
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import type { Page } from "playwright";
@@ -32,6 +32,12 @@ import {
 
 const sessionKey = "agent:main:session-file-names-proof";
 const prompt = "Synthetic upload naming proof";
+function expectBlue(pixel: number[]) {
+  const [red = 0, green = 0, blue = 0] = pixel;
+  expect(blue).toBeGreaterThan(150);
+  expect(Math.max(red, green)).toBeLessThan(90);
+}
+
 const png = (red: number, green: number, blue: number) =>
   encodePngRgba(Buffer.from([red, green, blue, 255]), 1, 1);
 
@@ -286,19 +292,54 @@ suite.define(() => {
         await page.getByRole("menuitemradio", { name: "Default" }).click();
         await expect.poll(labels).toEqual(expected);
 
-        // The second paste opens its own pixels under its real name and downloads as image.png.
-        await rows.nth(1).click();
+        // The second paste opens and downloads its own (blue) pixels under its real name.
         const lightbox = page.locator("openclaw-image-lightbox");
-        await lightbox.getByRole("dialog", { name: "Image preview: image.png" }).waitFor();
+        const openSecondPaste = async () => {
+          await rows.nth(1).click();
+          await lightbox.getByRole("dialog", { name: "Image preview: image.png" }).waitFor();
+          const shown = await lightbox
+            .locator("img")
+            .first()
+            .evaluate(async (image: HTMLImageElement) => {
+              await image.decode();
+              const canvas = document.createElement("canvas");
+              canvas.width = 1;
+              canvas.height = 1;
+              const context = canvas.getContext("2d");
+              context?.drawImage(image, 0, 0, 1, 1);
+              return [...(context?.getImageData(0, 0, 1, 1).data.slice(0, 3) ?? [])];
+            });
+          expectBlue(shown);
+        };
+        await openSecondPaste();
         const [download] = await Promise.all([
           page.waitForEvent("download"),
           lightbox.getByRole("button", { name: "Download image", exact: true }).click(),
         ]);
         expect(download.suggestedFilename()).toBe("image.png");
+        const bytes = await readFile(await download.path());
+        expectBlue(
+          await page.evaluate(
+            async (source) => {
+              const image = new Image();
+              image.src = source;
+              await image.decode();
+              const canvas = document.createElement("canvas");
+              canvas.width = 1;
+              canvas.height = 1;
+              const context = canvas.getContext("2d");
+              context?.drawImage(image, 0, 0, 1, 1);
+              return [...(context?.getImageData(0, 0, 1, 1).data.slice(0, 3) ?? [])];
+            },
+            `data:image/png;base64,${bytes.toString("base64")}`,
+          ),
+        );
         await page.keyboard.press("Escape");
 
         await openFiles();
         expect(await labels()).toEqual(expected);
+        await openSecondPaste();
+        await page.keyboard.press("Escape");
         await capture("list-reloaded");
         await display.click();
         await page.getByRole("menuitemradio", { name: "Grid" }).click();

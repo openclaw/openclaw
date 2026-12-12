@@ -702,9 +702,9 @@ order followed by attachments in transcript order. Date puts the most recently
 modified files and most recently sent attachments first; entries without a
 recorded time, such as artifacts, follow in default order. Each image is named
 after its original filename, its description, or a readable file name from its
-source, or **Image** when it has none. When several entries share a name, each
-keeps that name and the list shows its position in transcript order, such as
-**2 of 3**.
+source, or **Image** when it has none. When several attachments from the chat
+share a name, each keeps that name and the list shows its position among them in
+the default order, such as **2 of 3**.
 The grid shows image previews once they load and large file icons for other
 files; unnamed images show their picture without a caption. The choice is
 remembered in this browser for every session's Files panel. The project tree

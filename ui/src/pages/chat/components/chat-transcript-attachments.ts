@@ -119,7 +119,7 @@ export function projectTranscriptAttachments(
       });
     }
   }
-  // Repeated names keep their real text; transcript order tells the rows apart.
+  // Repeated names keep their real text; default list order tells the rows apart.
   const counts = new Map<string, number>();
   for (const entry of entries) {
     counts.set(entry.label, (counts.get(entry.label) ?? 0) + 1);
