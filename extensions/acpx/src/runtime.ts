@@ -56,6 +56,7 @@ import {
   hashAcpxProcessCommand,
   readAcpxProcessLeaseIdentity,
   withAcpxLeaseArgs,
+  withoutAcpxLeaseArgs,
   type AcpxProcessLeaseStore,
 } from "./process-lease.js";
 import {
@@ -1270,12 +1271,19 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     if (!open || !this.managedToolsMcpBridgeEnabled || !bridge || bridge.native) {
       return undefined;
     }
-    const capabilities = await this.runWithOperationSnapshot(
+    const { capabilities, launchCommand } = await this.runWithOperationSnapshot(
       input.handle,
-      async ({ record }) => record?.agentCapabilities,
+      async ({ record, command }) => ({
+        capabilities: record?.agentCapabilities,
+        launchCommand: command,
+      }),
     );
     // Reattaching restarts the agent; without load or resume it would lose the conversation.
     if (!capabilities?.loadSession && !capabilities?.sessionCapabilities?.resume) {
+      return undefined;
+    }
+    // The OpenClaw ACP bridge discards supplied MCP servers.
+    if (!launchCommand || isOpenClawBridgeCommand(launchCommand)) {
       return undefined;
     }
     const http = capabilities.mcpCapabilities?.http === true;
@@ -1327,6 +1335,8 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       agentId: input.handle.agentId,
       persistedHandle: input.handle,
       agent: state.agent,
+      // Relaunch the recorded command so launch-time model and reasoning overrides survive.
+      agentCommand: withoutAcpxLeaseArgs(launchCommand),
       mode: state.mode,
       cwd: input.handle.cwd ?? state.cwd,
       bridgeSession: turnBridge,

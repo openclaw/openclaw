@@ -142,20 +142,32 @@ it.each([
   ["stdio", []],
   ["http", ["--http-mcp"]],
   ["no reload", ["--no-session-load"]],
+  ["openclaw bridge", []],
 ] as const)(
   "attaches each classic turn's own OpenClaw tool servers (%s)",
   async (transport, args) => {
     await withProcessRuntime(
       "acpx-turn-tools",
-      async ({ create }) => {
+      async ({ create, state, directory }) => {
         const runtime = create({
           pluginToolsMcpBridgeEnabled: true,
           openclawToolsMcpBridgeEnabled: true,
           mcpServers: mcpServers(),
         });
+        const wrapper = path.join(state.root, "openclaw.mjs");
+        await fs.writeFile(
+          wrapper,
+          `process.argv.splice(2, 1); await import(${JSON.stringify(new URL("../../../test/fixtures/acp/owner-agent.mjs", import.meta.url).href)});`,
+        );
+        // A launch-time override (such as a Codex model) lives only in the recorded command.
+        const agentCommand =
+          transport === "openclaw bridge"
+            ? [process.execPath, wrapper, "acp", directory, "--launch-override"]
+            : [process.execPath, peer, directory, ...args, "--launch-override"];
         const handle = await runtime.ensureSession({
           ...fixtureSession("turn-tools"),
           agentId: "main",
+          agentCommand,
         });
         const requested: string[] = [];
         const grant = (tools: string, turn: number) => `Bearer ${tools}-${turn}`;
@@ -207,9 +219,10 @@ it.each([
         try {
           const first = await turn("one", 1);
           const second = await turn("two", 2);
-          expect(first.mcpServers).toEqual(userServer);
+          expect(first.mcpServers).toEqual(transport === "openclaw bridge" ? [] : userServer);
           expect(second.history).toEqual(["one", "two"]);
-          if (transport === "no reload") {
+          expect(second.argv).toContain("--launch-override");
+          if (transport === "no reload" || transport === "openclaw bridge") {
             expect(requested).toEqual([]);
             expect(second.loadedMcpServers).toBeUndefined();
             return;

@@ -14,6 +14,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { formatErrorMessage } from "../infra/errors.js";
 import { readLoopbackStdioBridgeTarget } from "./loopback-stdio-bridge-config.js";
 
+const JSON_RPC_INTERNAL_ERROR = -32603;
+
 export async function serveLoopbackStdioBridge(
   argv: readonly string[] = process.argv,
   env: NodeJS.ProcessEnv = process.env,
@@ -27,15 +29,31 @@ export async function serveLoopbackStdioBridge(
   let closing: Promise<void> | undefined;
   const close = () =>
     (closing ??= Promise.allSettled([local.close(), upstream.close()]).then(() => undefined));
-  const report = (error: Error) =>
+  const report = (error: unknown) =>
     process.stderr.write(`openclaw loopback bridge: ${formatErrorMessage(error)}\n`);
   // The SDK transports expose callback properties rather than EventTarget listeners.
   // oxlint-disable-next-line unicorn/prefer-add-event-listener
   local.onmessage = (message: JSONRPCMessage) => {
-    if (isJSONRPCRequest(message) && message.method === "initialize") {
-      initializeIds.add(message.id);
+    const request = isJSONRPCRequest(message) ? message : undefined;
+    if (request?.method === "initialize") {
+      initializeIds.add(request.id);
     }
-    upstream.send(message).catch(report);
+    upstream.send(message).catch((error: unknown) => {
+      report(error);
+      if (!request) {
+        return;
+      }
+      initializeIds.delete(request.id);
+      const failed: JSONRPCMessage = {
+        jsonrpc: "2.0",
+        id: request.id,
+        error: {
+          code: JSON_RPC_INTERNAL_ERROR,
+          message: `OpenClaw tool request failed: ${formatErrorMessage(error)}`,
+        },
+      };
+      local.send(failed).catch(report);
+    });
   };
   // oxlint-disable-next-line unicorn/prefer-add-event-listener
   upstream.onmessage = (message: JSONRPCMessage) => {
