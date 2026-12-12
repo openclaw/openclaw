@@ -249,18 +249,14 @@ export function renderChatComposerView(
         const status = () => primaryComposerStatus() ?? initialStatus;
         const [expanded, setExpanded] = createSignal(false);
         const [clipped, setClipped] = createSignal(false);
-        let text: HTMLElement | undefined;
+        let text: HTMLSpanElement;
         createLayoutMeasurement(
-          () => (status().expandable && !expanded() ? status().text : undefined),
+          () => (status().expandable && !expanded() ? status().text : null),
           () => {
-            if (!text || !status().expandable || expanded()) {
-              return undefined;
-            }
-            const target = text;
-            const next = target.scrollWidth > target.clientWidth + 1;
+            const next = text.scrollWidth > text.clientWidth + 1;
             return () => setClipped(next);
           },
-          { targets: () => (text && status().expandable ? [text] : []), fonts: true },
+          { targets: (reason) => (reason ? [text] : []), fonts: true },
         );
         const expandable = () => Boolean(status().expandable) && (expanded() || clipped());
         return (
@@ -301,7 +297,11 @@ export function renderChatComposerView(
                   aria-expanded={expanded() ? "true" : "false"}
                   aria-label={t(expanded() ? "chat.messages.showLess" : "chat.messages.showMore")}
                 >
-                  <span class="chat-workspace-conflict-notice__chevron" aria-hidden="true">
+                  <span
+                    class="chat-workspace-conflict-notice__chevron"
+                    style={{ transform: expanded() ? "none" : "rotate(180deg)" }}
+                    aria-hidden="true"
+                  >
                     <Icon name="chevronUp" />
                   </span>
                 </button>
