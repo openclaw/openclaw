@@ -1,9 +1,8 @@
-import type { SkillsSearchParams } from "@openclaw/gateway-protocol";
+import type { SkillsSearchParams, SkillsSearchResult } from "@openclaw/gateway-protocol";
 import { sleepWithAbort } from "@openclaw/retry";
 import { createMemo, createSignal } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createPageRequest, type PageReadResult } from "../../lib/page-request.ts";
-import { searchClawHub } from "../../lib/skills/clawhub-search.ts";
 import type { SkillsState } from "../../lib/skills/index.ts";
 
 /** Retire debounce, transport, and cursor together when the discovery selection changes. */
@@ -24,7 +23,14 @@ export function createSkillsDiscoveryRequest(data: SkillsState) {
       if (debounce) {
         await sleepWithAbort(300, signal);
       }
-      return { page: await searchClawHub(client, params, signal), cursor: params.cursor };
+      return {
+        page: await client.request<SkillsSearchResult>(
+          "skills.search",
+          { ...params, query: params.query?.trim() || undefined, limit: 20 },
+          { signal },
+        ),
+        cursor: params.cursor,
+      };
     },
     onComplete: ({ page, cursor }) => {
       data.clawhubSearchResults = cursor
