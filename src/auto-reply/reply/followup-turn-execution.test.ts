@@ -102,6 +102,7 @@ describe("executeFollowupTurn", () => {
   it("consumes single-source history through its claim after preparation", async () => {
     const q = createQueueCase({ mode: "followup", debounceMs: 0 });
     let body = "Thursday";
+    let rowsAtClose: number | undefined;
     const entries = [
       { sender: "Ada", body: "Thursday" },
       { sender: "Lin", body: "Dock 3" },
@@ -115,7 +116,11 @@ describe("executeFollowupTurn", () => {
     const source = createTurn().queued;
     source.run.sessionKey = q.key;
     source.run.sessionId = q.key;
-    source.currentInboundContext = { text: "Thursday\nDock 3" };
+    const ownBlock = "Thursday\nDock 3";
+    source.currentInboundContext = {
+      text: ownBlock + "\n\nRetired goal",
+      injectedGoalContexts: ["Retired goal"],
+    };
     bindQueuedGroupHistory(source, {
       owner: Symbol("history"),
       key: "history",
@@ -127,8 +132,13 @@ describe("executeFollowupTurn", () => {
       })),
       carried: [],
       spare: 0,
-      ownBlock: source.currentInboundContext.text,
-      retainQueuedRows: () => readBody,
+      ownBlock,
+      retainQueuedRows: (pending, until) => {
+        until.addEventListener("abort", () => {
+          rowsAtClose = pending().length;
+        });
+        return readBody;
+      },
     });
     const execution = createDeferred();
     try {
@@ -154,7 +164,9 @@ describe("executeFollowupTurn", () => {
       expect(state.execute).toHaveBeenCalledOnce();
       const input = (state.execute.mock.calls[0]![0] as AgentTurnParams).followupRun;
       expect(readBody.mock.calls.map(([entry]) => entry)).toEqual(entries);
+      expect(rowsAtClose).toBe(0);
       expect(input.currentInboundContext?.text).toMatch(/^Friday\nDock 3[\s\S]+Late notice/);
+      expect(input.currentInboundContext?.text).not.toContain("Retired goal");
     } finally {
       clearFollowupQueue(q.key, "reset");
     }

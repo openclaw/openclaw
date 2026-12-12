@@ -21,7 +21,7 @@ import {
   createQueueTestRun as createRun,
   installQueueRuntimeErrorSilencer,
 } from "./queue.test-helpers.js";
-import { consumeCollectedInboundContext } from "./queue/delivery-context.js";
+import { consumePendingGroupHistory } from "./queue/ambient-context.js";
 import { handoffCompletedSourceReply } from "./queue/drain.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
@@ -97,7 +97,7 @@ it.each([false, true])("hands off bounded rows (editable=%s)", async (editable) 
     changes.set("newest", "changed B");
     const calls: FollowupRun[] = [];
     scheduleFollowupDrain(key, async (run) => {
-      consumeCollectedInboundContext([run]);
+      consumePendingGroupHistory(run);
       calls.push(run);
     });
     operation.complete();

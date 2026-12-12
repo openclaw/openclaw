@@ -27,6 +27,7 @@ import { resolveTurnCommentaryProgressOwner } from "./commentary-progress-owner.
 import { requiresDurableToolResultDelivery } from "./dispatch-from-config.payloads.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
+import { consumePendingGroupHistory } from "./queue/ambient-context.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
@@ -386,19 +387,24 @@ export async function executeFollowupTurn(params: {
       // A queued turn continues the session like an ordinary turn, so it adopts passive
       // notices queued after its prompt was prepared (for example drop:old evictions).
       // Producer-owned turns consume only their own occurrence, as in ordinary admission.
-      let eventsBlock: string | undefined;
       if (
         turn.session.kind === "session" &&
         !turn.preflightError &&
         !turn.queued.run.internalEventExecution
       ) {
-        eventsBlock = await drainFormattedSystemEvents({
+        const eventsBlock = await drainFormattedSystemEvents({
           cfg: turn.config,
           agentId: turn.queued.run.agentId,
           sessionKey: turn.session.key,
           isMainSession: false,
           isNewSession: false,
         });
+        if (eventsBlock) {
+          turn.queued.currentInboundContext = appendCurrentInboundContext(
+            turn.queued.currentInboundContext,
+            [{ kind: "conversation-data", text: eventsBlock }],
+          );
+        }
       }
       Object.assign(
         turn.queued.run,
@@ -424,15 +430,7 @@ export async function executeFollowupTurn(params: {
       if (gatewayOwnsCompletion) {
         turn.queued.run.mediaNormalizationOwner = "gateway";
       }
-      if (turn.consumePendingHistory) {
-        turn.queued.currentInboundContext = turn.consumePendingHistory();
-      }
-      if (eventsBlock) {
-        turn.queued.currentInboundContext = appendCurrentInboundContext(
-          turn.queued.currentInboundContext,
-          [{ kind: "conversation-data", text: eventsBlock }],
-        );
-      }
+      consumePendingGroupHistory(turn.queued);
       const execute = () =>
         executeAgentTurn({
           implicitChildSettlement: "turn-end",

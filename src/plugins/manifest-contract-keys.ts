@@ -10,6 +10,9 @@ export const PLUGIN_MANIFEST_CONTRACT_KEYS = [
   "embeddingProviders",
   "speechProviders",
   "realtimeTranscriptionProviders",
+  /** One owned realtime transcription provider to select on a fresh, approved install. */
+  "selectDictationOnInstall",
+  "downloadDictationModelOnInstall",
   "realtimeVoiceProviders",
   "mediaUnderstandingProviders",
   "transcriptSourceProviders",

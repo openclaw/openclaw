@@ -173,7 +173,7 @@ it("keeps linked-number and participant edits current without admitting outbound
       whatsapp: {
         groupPolicy: "allowlist",
         groupAllowFrom: ["+123", "+111", "+222"],
-        groups: { "*": { requireMention: true } },
+        groups: { "501@g.us": { requireMention: true }, "502@g.us": { requireMention: true } },
       },
     },
   };
@@ -188,6 +188,7 @@ it("keeps linked-number and participant edits current without admitting outbound
     replyLogger: getChildLogger({ module: "linked-group-edit-test" }),
     verbose: false,
     connectionId: "linked-group-edit",
+    loadConfig: () => current,
     maxMediaBytes: 1024,
     groupHistoryLimit: 10,
     groupHistories: new Map(),
@@ -212,6 +213,16 @@ it("keeps linked-number and participant edits current without admitting outbound
       if (msg.payload.body === "Denied") {
         expect(msg.admission.ingress.admission).toBe("dispatch");
         current = { channels: { whatsapp: { groupPolicy: "disabled" } } };
+      } else if (msg.payload.body === "Removed group") {
+        expect(msg.admission.senderAccess.allowed).toBe(true);
+        current = {
+          channels: {
+            whatsapp: {
+              ...cfg.channels!.whatsapp,
+              groups: { "501@g.us": { requireMention: true } },
+            },
+          },
+        };
       }
       try {
         await handler(msg);
@@ -287,6 +298,11 @@ it("keeps linked-number and participant edits current without admitting outbound
       });
       await waitForInboundWorkDrained();
       if (group === "502") {
+        await edit("Removed group");
+        expect([
+          read(),
+          lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "502@g.us", "original")?.body,
+        ]).toEqual(["The delivery is Friday.", "The delivery is Friday."]);
         await edit("Denied");
         await edit("Wrong sender", "222@s.whatsapp.net");
         expect(read()).toBe("The delivery is Friday.");
