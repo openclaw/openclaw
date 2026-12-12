@@ -67,6 +67,10 @@ final class DeepLinkHandler {
             await DashboardManager.shared.show(atPath: link.dashboardPath, search: link.dashboardSearch)
             return
         }
+        if let link = SessionNavigationDeepLink(url: url) {
+            AppNavigationActions.openChat(sessionKey: link.sessionKey)
+            return
+        }
         guard let route = DeepLinkParser.parse(url) else {
             deepLinkLogger.debug("ignored deep link \(Self.invalidRouteMetadata(url), privacy: .public)")
             return
@@ -179,11 +183,11 @@ final class DeepLinkHandler {
             .replacingOccurrences(of: "=", with: "")
     }
 
-    private func confirm(title: String, message: String) async -> Bool {
+    private func confirm(title: String, message: String, buttonTitle: String = "Run") async -> Bool {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
-        alert.addButton(withTitle: "Run")
+        alert.addButton(withTitle: buttonTitle)
         alert.addButton(withTitle: "Cancel")
         alert.alertStyle = .warning
         return await AppActivation.shared.response(to: alert) == .alertFirstButtonReturn

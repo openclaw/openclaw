@@ -432,3 +432,10 @@ There is no global default-sound toggle in the app; callers choose a sound (or n
 
 - [macOS app](/platforms/macos)
 - [Remote access](/gateway/remote)
+
+### Open a conversation from a shortcut
+
+Use `openclaw://session?sessionKey=<encoded-full-session-key>` to open an
+existing conversation on the primary Gateway. The app switches directly to that
+conversation without prompting. The link grants no session access, sends no
+message, and starts no agent run.
