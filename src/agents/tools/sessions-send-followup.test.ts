@@ -33,10 +33,14 @@ const mocks = vi.hoisted(() => ({
   release: vi.fn(),
   registerSubagentRun: vi.fn(async () => {}),
   bindings: vi.fn(async (): Promise<unknown[]> => []),
+  visible: vi.fn(async () => false),
 }));
 vi.mock("../../infra/outbound/session-binding-service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/outbound/session-binding-service.js")>()),
   listSessionBindingsBySessionAsync: mocks.bindings,
+}));
+vi.mock("../subagents/registry/subagent-child-visibility.js", () => ({
+  isSubagentChildVisible: mocks.visible,
 }));
 // mock-isolation: capture the registration the follow-up producer emits; the prior-run lookup stays real.
 vi.mock("../subagents/registry/subagent-registry.js", async (importOriginal) => ({
@@ -299,12 +303,23 @@ describe("followup retained session authorization", () => {
       dashboard: true,
       expected: "session",
     },
+    {
+      name: "child with only an inactive binding",
+      prior: undefined,
+      bound: false,
+      dashboard: false,
+      inactiveBinding: true,
+      expected: "run",
+    },
   ] as const)(
     "registers a $expected follow-up receipt for a $name",
-    async ({ prior, bound, dashboard, expected }) => {
+    async ({ prior, bound, dashboard, expected, inactiveBinding }) => {
       await resetSubagentRegistryForTests({ persist: false });
       const childKey = dashboard ? "agent:main:dashboard:child" : input.targetSessionKey;
-      mocks.bindings.mockResolvedValue(bound ? [{}] : []);
+      mocks.bindings.mockResolvedValue(
+        bound || inactiveBinding ? [{ status: inactiveBinding ? "ended" : "active" }] : [],
+      );
+      mocks.visible.mockResolvedValue(bound || dashboard);
       if (dashboard) {
         const worker = facts.get(input.targetSessionKey)!;
         facts.set(childKey, {

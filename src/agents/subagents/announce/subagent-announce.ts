@@ -448,7 +448,7 @@ async function runSubagentAnnounceFlowBound(
           });
     const childStatsAllowed = (await prepareChildSessionEffects()) && childSessionEffectsAllowed();
     const leftoverCommands = childStatsAllowed
-      ? describeEndedSubagentCommands(params.childSessionKey, params.childAgentId)
+      ? await describeEndedSubagentCommands(params.childSessionKey, params.childAgentId)
       : undefined;
     const statsLine =
       [

@@ -32,7 +32,7 @@ export function subagentSweepAt(entry: SubagentRunRecord): number {
   if (entry.archiveAtMs) {
     return entry.archiveAtMs;
   }
-  return entry.cleanup === "keep" && entry.spawnMode !== "session"
+  return entry.cleanup === "keep" && entry.spawnMode !== "session" && entry.followupReceipt !== true
     ? Infinity
     : (entry.cleanupCompletedAt ?? Infinity) + SUBAGENT_SESSION_RUN_TTL_MS + 1;
 }

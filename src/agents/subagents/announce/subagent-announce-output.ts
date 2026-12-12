@@ -410,11 +410,16 @@ export async function readChildCompletionFindings(
       "A child result changed while preparing the completion batch.",
     );
   }
+  const leftoverCommandsByChild = await Promise.all(
+    results.map(({ child }) =>
+      describeEndedSubagentCommands(child.childSessionKey, child.childAgentId),
+    ),
+  );
   const findings = prepareChildCompletionFindings(
-    results.map(({ child, text, turnTainted }) =>
+    results.map(({ child, text, turnTainted }, index) =>
       Object.assign({}, child, {
         announceResult: text,
-        leftoverCommands: describeEndedSubagentCommands(child.childSessionKey, child.childAgentId),
+        leftoverCommands: leftoverCommandsByChild[index],
         turnTainted,
       }),
     ),

@@ -1,12 +1,12 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
-import { isCronRunSessionKey, isDashboardSessionKey } from "../../sessions/session-key-utils.js";
+import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import {
   mergeAcceptedSessionSpawnsForRun,
   type AcceptedSessionSpawn,
 } from "../accepted-session-spawn.js";
 import { withFollowupRequest } from "../subagents/completion/session-followup-completion.js";
 import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
+import { isSubagentChildVisible } from "../subagents/registry/subagent-child-visibility.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
@@ -204,11 +204,12 @@ export async function dispatchSessionsSendFollowup(
             );
           }
         } else {
-          const spawnMode =
-            isDashboardSessionKey(childSessionKey) ||
-            (await listSessionBindingsBySessionAsync(childSessionKey)).length > 0
-              ? "session"
-              : "run";
+          const spawnMode = (await isSubagentChildVisible(
+            childSessionKey,
+            params.sessionStoreTarget.agentId,
+          ))
+            ? "session"
+            : "run";
           await registerSubagentRun(
             {
               runId: start.runId,

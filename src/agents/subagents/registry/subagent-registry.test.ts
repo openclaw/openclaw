@@ -1465,6 +1465,7 @@ describe("subagent registry seam flow", () => {
         requesterDisplayKey: "parent",
         spawnMode: "run",
         cleanup: "keep",
+        delivery: { status: "delivered" },
         ...(kind === "receipt" ? { followupReceipt: true as const } : {}),
         agentDir: `/tmp/agent-${kind}-retention`,
         workspaceDir: `/tmp/workspace-${kind}-retention`,
