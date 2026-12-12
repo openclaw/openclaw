@@ -53,6 +53,15 @@ export class CodexNativeSubagentHistoryRecovery {
     return response.thread.id === threadId && Boolean(readThreadParentThreadId(response.thread));
   }
 
+  /** Returns the thread's live rollout file, when native persists one. */
+  async readRolloutPath(threadId: string): Promise<string | undefined> {
+    const response = await this.requestThreadRead(threadId, false).catch(() => undefined);
+    const thread = isJsonObject(response?.thread) ? response.thread : undefined;
+    return thread && readString(thread, "id")?.trim() === threadId
+      ? normalizeOptionalString(readString(thread, "path"))
+      : undefined;
+  }
+
   async read(
     assignment: NativeSubagentAssignment,
     options: {

@@ -95,6 +95,10 @@ export class CodexNativeSubagentDeliveryReceipts {
     return this.track(runId, []);
   }
 
+  isReceived(runId: string): boolean {
+    return this.outcomes.get(runId)?.received === true;
+  }
+
   addAlias(threadId: string, agentPath: string): string[] {
     for (const outcome of this.outcomes.values()) {
       if (outcome.paths.has(threadId)) {
