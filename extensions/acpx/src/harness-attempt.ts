@@ -48,7 +48,11 @@ import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { ACPX_STALE_HANDLE, AcpRuntimeError, type AcpRuntimeTurnInput } from "../runtime-api.js";
-import { assertAgyDefaultMode, prepareAgyContainedLaunch } from "./agy-contained.js";
+import {
+  assertAgyDefaultMode,
+  buildAgyContainedToolGuidance,
+  prepareAgyContainedLaunch,
+} from "./agy-contained.js";
 import { lastRecordedRequestId, sendAcpCompact } from "./harness-compact.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
 import { createAcpToolCallProjection } from "./harness-tool-calls.js";
@@ -304,33 +308,6 @@ export async function runAcpHarnessAttempt(params: {
     ) {
       throw sessionChanged();
     }
-    if (supportsToolAttachment && !mcpServers) {
-      assertActive();
-      loopback = await input.hostCapabilities.openToolLoopback?.({
-        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
-        excludedTools: ["sessions_yield"],
-      });
-      assertActive();
-      mcpServers = loopback
-        ? [
-            {
-              type: "http" as const,
-              name: "openclaw",
-              url: loopback.url,
-              headers: Object.entries(loopback.headers).map(([name, value]) => ({ name, value })),
-            },
-          ]
-        : [];
-      await runtime.close({
-        handle,
-        reason: "native-tools-reattach",
-        discardPersistentState: false,
-      });
-      await abandonPreflight();
-      assertActive();
-      handle = await runtime.ensureSession(target());
-      assertActive();
-    }
     const status = await runtime.getStatus({ handle });
     assertActive();
     if (expected && lastRecordedRequestId(status.lastRequestId) !== expected.cursor) {
@@ -355,6 +332,7 @@ export async function runAcpHarnessAttempt(params: {
     const effort = input.requestedThinkLevel ?? inheritedEffort;
     if (effort !== undefined) {
       const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
+      assertActive();
       const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
       if (
         (selected.models?.currentModelId !== input.modelId || !option?.values.includes(effort)) &&
@@ -384,6 +362,32 @@ export async function runAcpHarnessAttempt(params: {
           );
         }
       }
+    }
+    if (supportsToolAttachment && !mcpServers) {
+      loopback = await input.hostCapabilities.openToolLoopback?.({
+        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
+        excludedTools: ["sessions_yield"],
+      });
+      assertActive();
+      mcpServers = loopback
+        ? [
+            {
+              type: "http" as const,
+              name: "openclaw",
+              url: loopback.url,
+              headers: Object.entries(loopback.headers).map(([name, value]) => ({ name, value })),
+            },
+          ]
+        : [];
+      await runtime.close({
+        handle,
+        reason: "native-tools-reattach",
+        discardPersistentState: false,
+      });
+      await abandonPreflight();
+      assertActive();
+      handle = await runtime.ensureSession(target());
+      assertActive();
     }
     return { handle, status, supportsToolAttachment };
   }
@@ -500,6 +504,7 @@ export async function runAcpHarnessAttempt(params: {
               messageToolFinalByDefault: input.messageToolFinalByDefault,
             })
           : undefined,
+        contained ? buildAgyContainedToolGuidance(Boolean(loopback?.toolNames.length)) : undefined,
         input.extraSystemPrompt,
       ]
         .filter(Boolean)

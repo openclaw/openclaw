@@ -51,11 +51,15 @@ When more than one item is available, use the visible previous/next buttons,
 Left/Right arrow keys, or touch swipes to browse; the counter shows your position.
 Older messages that have not been loaded are not fetched just to fill the viewer.
 
-Optional surfaces follow the permissions granted to the current connection.
-Session-only roles do not load the plugin UI catalog, Side Chat history, observer
-visibility, or remote session-link titles. Side Chat is hidden, and session links
-keep their locally available labels. MCP Apps discovery requires general write
-access. The Gateway continues to authorize every request.
+If you have session-only access, the Control UI loads the plugin catalog and
+browser assets. It hides features that list permissions you don’t have.
+Reading configuration and opening plugin tabs that use Gateway authentication
+require `operator.read`.
+
+Session-only roles don’t load Side Chat history, observer visibility, or remote
+session-link titles. Side Chat is hidden, and session links keep their locally
+available labels. MCP Apps discovery requires general write access. The Gateway
+continues to authorize every request.
 
 **Settings → Devices** displays the current device inventory while refreshing
 configuration separately. Binding controls keep their own loading and error
