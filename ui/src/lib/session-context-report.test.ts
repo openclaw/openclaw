@@ -415,7 +415,9 @@ const computingRow = (totalCost: number | null, computing: boolean) => ({
 
 it("refreshes a still-computing total while demanded without another token change", async () => {
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-  onTestFinished(() => vi.useRealTimers());
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const { request, store } = setup();
   request
     .mockResolvedValueOnce(computingRow(1.5, false))
@@ -437,7 +439,9 @@ it("refreshes a still-computing total while demanded without another token chang
 
 it("recovers a breakdown after a time-budget row without another token change", async () => {
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-  onTestFinished(() => vi.useRealTimers());
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const { request, store } = setup();
   const fresh = { ...report, systemPrompt: { ...report.systemPrompt, chars: 999 } };
   const withWeight = (contextWeight: unknown) => {
@@ -446,9 +450,11 @@ it("recovers a breakdown after a time-budget row without another token change", 
     return { ...body, sessions: [{ ...row, contextWeight }] };
   };
   const unhydrated = () => {
-    const body = withWeight(undefined);
-    const [{ contextWeight: _omitted, ...row }] = body.sessions;
-    return { ...body, partial: { reason: "time-budget" }, sessions: [row] };
+    const [row] = computingRow(1.5, false).sessions;
+    return {
+      partial: { reason: "time-budget" as const, message: "budget" },
+      sessions: [{ key: row?.key, sessionId: row?.sessionId, computing: false, usage: row?.usage }],
+    };
   };
   request
     .mockResolvedValueOnce(withWeight(report))
@@ -476,7 +482,9 @@ it("recovers a breakdown after a time-budget row without another token change", 
 
 it("keeps a refreshing summary provisional and recovers it without another token change", async () => {
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-  onTestFinished(() => vi.useRealTimers());
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const { request, store } = setup();
   const cacheStatus = (status: "fresh" | "refreshing") => ({
     status,
@@ -501,7 +509,9 @@ it("keeps a refreshing summary provisional and recovers it without another token
 
 it("keeps known values through a budget-expired empty response and clears on an authoritative one", async () => {
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-  onTestFinished(() => vi.useRealTimers());
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const { request, store } = setup();
   const expired = {
     sessions: [],
@@ -572,7 +582,9 @@ it("marks a shown cost provisional as soon as the token count moves", async () =
 
 it("lets a token change replace a pending still-computing poll", async () => {
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-  onTestFinished(() => vi.useRealTimers());
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const { request, store } = setup();
   request
     .mockResolvedValueOnce(computingRow(null, true))
