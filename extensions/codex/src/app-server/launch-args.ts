@@ -264,3 +264,29 @@ export function normalizeCodexAppServerArgs(
     ? rawArgs
     : normalized;
 }
+
+export function assertCodexAppServerArgsLaunchable(params: {
+  transport: string;
+  command: string;
+  args: readonly string[];
+  configPath: string;
+}): void {
+  const executable = params.command.split(/[\\/]/u).at(-1)?.toLowerCase() ?? "";
+  if (
+    params.transport !== "stdio" ||
+    !["codex", "codex.exe", "codex.cmd"].includes(executable) ||
+    params.args.length === 0
+  ) {
+    return;
+  }
+  const tokens = readCodexArgs(params.args);
+  const missingValue = tokens.find(
+    ({ name, value }) => CODEX_VALUE_OPTIONS.has(name) && value === undefined,
+  );
+  if (missingValue) {
+    throw new Error(`${params.configPath}: ${missingValue.name} requires a value`);
+  }
+  if (!tokens.some(({ name }) => name === "app-server")) {
+    throw new Error(`${params.configPath} must include the "app-server" subcommand`);
+  }
+}
