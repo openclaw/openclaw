@@ -1,4 +1,6 @@
+import Observation
 import OpenClawKit
+import Synchronization
 import XCTest
 @testable import OpenClaw
 @testable import OpenClawChatUI
@@ -29,6 +31,85 @@ final class ChatHistoryProjectionTests: XCTestCase {
             errorMessage: "Synthetic failure")
         XCTAssertTrue(failed.hasWorkReplyContent)
         XCTAssertEqual(ChatMessageVisibleText.visibleText(in: failed), "Synthetic failure")
+    }
+
+    func testForwardedSourceUsesProjectedSessionNotMessageText() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        func message(_ metadata: String) throws -> OpenClawChatMessage {
+            try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+            {"role":"assistant","content":"From Field notes","senderLabel":"Forwarded from main",\
+            \(metadata)}
+            """.utf8))
+        }
+        let ordinary = try message(#""stopReason":"stop""#)
+        XCTAssertNil(model.forwardedSource(for: ordinary))
+        let legacy = try message("""
+        "provenance":{"kind":"inter_session","sourceTool":"sessions_send"},\
+        "senderSession":{"sessionKey":"legacy-room","label":"Field notes"}
+        """)
+        XCTAssertEqual(model.forwardedSource(for: legacy), ChatForwardedSource(name: "Field notes", link: nil))
+        let unnamed = try message(#""provenance":{"kind":"inter_session","sourceTool":"sessions_send"}"#)
+        XCTAssertEqual(model.forwardedSource(for: unnamed), ChatForwardedSource(name: nil, link: nil))
+    }
+
+    func testForwardedSourceResolvesRosterTitleWithoutChangingTheLink() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let key = "agent:main:café"
+        let forwarded = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+        {"role":"assistant","content":"Update","provenance":{"kind":"inter_session","sourceTool":"sessions_send"},\
+        "senderSession":{"sessionKey":"\(key)","agentId":"main"}}
+        """.utf8))
+        let link = try XCTUnwrap(model.forwardedSource(for: forwarded)?.link)
+        XCTAssertEqual(link.reference, .key(key))
+        model.sessions = [OpenClawChatSessionEntry(key: key, displayName: "Field notes")]
+        XCTAssertEqual(model.forwardedSource(for: forwarded), ChatForwardedSource(name: "Field notes", link: link))
+    }
+
+    func testHistoryReplayOnlyPublishesChangedNarration() {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let runID = "replayed-run"
+        model.messages = [.init(
+            role: "assistant",
+            content: [.init(type: "text", text: "Saved")],
+            timestamp: 0,
+            transcriptRunID: runID,
+            phase: "commentary",
+            streamFallback: .init(source: "segment", itemId: "saved", runId: runID))]
+
+        func item(_ id: String, _ seq: Int, _ text: String) -> OpenClawAgentEventPayload {
+            .init(runId: runID, seq: seq, stream: "item", ts: seq, data: [
+                "kind": .init("preamble"), "itemId": .init(id), "phase": .init("end"), "progressText": .init(text),
+            ])
+        }
+        func replay(_ events: [OpenClawAgentEventPayload]) -> UInt64 {
+            let before = model.timelineRevision
+            model.applyInFlightRunSnapshot(.init(
+                sessionKey: "main",
+                sessionId: nil,
+                messages: [],
+                thinkingLevel: nil,
+                inFlightRun: .init(runId: runID, text: "", events: events)), for: model.beginHistoryRequest())
+            return model.timelineRevision - before
+        }
+
+        _ = replay([])
+        let first = item("live", 2, "First")
+        XCTAssertEqual(replay([first]), 1)
+        let rowIDs = model.transcriptMessages.map(\.id)
+        let narrationChanged = Mutex(false)
+        withObservationTracking { _ = model.narration } onChange: { narrationChanged.withLock { $0 = true } }
+        XCTAssertEqual(replay([item("saved", 7, "Older copy"), first, item("live", 1, "Stale")]), 0)
+        XCTAssertFalse(narrationChanged.withLock { $0 })
+        XCTAssertEqual(model.transcriptMessages.map(\.id), rowIDs)
+        XCTAssertEqual(model.transcriptMessages.map(\.rawText), ["Saved", "First"])
+
+        XCTAssertEqual(replay([item("live", 3, "")]), 1)
+        XCTAssertTrue(narrationChanged.withLock { $0 })
+        XCTAssertEqual(replay([first]), 0)
+        XCTAssertEqual(model.transcriptMessages.map(\.rawText), ["Saved"])
     }
 
     private typealias Projection = ChatTranscriptPresentation
@@ -169,12 +250,34 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(answer.workRunID, "route")
     }
 
+    func testNestedToolsGroupWithTheReplyAfterAProjectMove() async throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let wire = try CommandStretchFixture.openAI.history(finished: true)
+        let history = await OpenClawChatViewModel.decodeMessages(wire)
+        let request = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "Move and check")], timestamp: 1,
+            idempotencyKey: "move:user")
+        let move = OpenClawChatMessage(
+            role: "custom", content: [], timestamp: 2, details: .init(["projectName": "Juniper"]),
+            customType: "openclaw.project-move")
+        model.replaceMessages([request, move] + history.dropFirst())
+
+        let transcript = self.checked(self.inputs(model))
+        guard case let .completedWork(work)? = transcript.rows.dropFirst(2).first else {
+            return XCTFail("Expected one disclosure after the project move")
+        }
+        let answer = try XCTUnwrap(history.last)
+        XCTAssertEqual(transcript.rows.map(\.id), [request.id, move.id, work.id, answer.id])
+        XCTAssertEqual(transcript.toolItems(in: work.messages, live: []).count, 8)
+    }
+
     func testNestedToolStretchesStayGroupedWhenReplyTextStreams() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "nested-tool-stretches", withExtension: "json"))
         let wire = try JSONDecoder().decode([AnyCodable].self, from: Data(contentsOf: url))
         let model = self.model()
         defer { model.detachTransport() }
-        model.replaceMessages(await OpenClawChatViewModel.decodeMessages(wire))
+        await model.replaceMessages(OpenClawChatViewModel.decodeMessages(wire))
         model.adoptRun(runId: "sample-run", bufferedText: "Writing the summary.")
         XCTAssertEqual(model.streamingAssistantRunID, "sample-run")
         XCTAssertFalse(model.toolActivities.contains { !$0.isComplete })
@@ -186,12 +289,24 @@ final class ChatHistoryProjectionTests: XCTestCase {
         }
         let steps = groups.map { transcript.toolItems(in: $0.messages, live: model.toolActivities) }
         XCTAssertEqual(steps.map { $0.map(\.id) }, [
-            ["batch-a", "command-a", "file-1", "file-2", "file-3", "file-4", "chat-1", "chat-2", "chat-3",
-             "search-1", "search-2", "search-3"],
+            [
+                "batch-a",
+                "command-a",
+                "file-1",
+                "file-2",
+                "file-3",
+                "file-4",
+                "chat-1",
+                "chat-2",
+                "chat-3",
+                "search-1",
+                "search-2",
+                "search-3",
+            ],
             ["batch-b", "batch-c", "command-b"],
             ["batch-d", "lookup-1", "lookup-2", "command-c"],
         ])
-        XCTAssertEqual(steps.flatMap { $0 }.filter(\.isError).map(\.id), ["batch-b"])
+        XCTAssertEqual(steps.flatMap(\.self).filter(\.isError).map(\.id), ["batch-b"])
         XCTAssertEqual(transcript.rows.map { row in
             row.workMessage.map { ChatMessageVisibleText.visibleText(in: $0) } ?? "[activity]"
         }, [

@@ -44,13 +44,14 @@ type ArchiveReadResults = {
   "transcripts.get": TranscriptsGetResult;
   "transcripts.export": TranscriptsExportResult;
 };
+type LibraryOrigin = { selector: string; listParams: string; rowTop: number };
 // Cancellation settles presentation even when the retired RPC replies later.
 type Operation = {
   abort: AbortController;
   completion: ReturnType<typeof Promise.withResolvers<void>>;
 };
 // Requests stay synchronous; Solid observes the already-admitted completion.
-function createArchiveRead(run: (signal: AbortSignal, search?: string) => Promise<void>) {
+function createArchiveRead(load: (signal: AbortSignal, search?: string) => Promise<void>) {
   const [receipt, setReceipt] = createSignal<Promise<void> | null>(null, { ownedWrite: true });
   const read = createMemo(() => receipt());
   // Attribute consumers need a local fallback too, without suspending the page chrome.
@@ -59,12 +60,21 @@ function createArchiveRead(run: (signal: AbortSignal, search?: string) => Promis
     () => true,
   );
   const request = createPageRequest(() => {}, {
-    task: (search: string | undefined, { signal }) => run(signal, search),
+    task: (search: string | undefined, { signal }) => load(signal, search),
     onComplete: () => {},
     onError: (cause) => {
       throw cause;
     },
   });
+  let manualRefreshKey: string | undefined;
+  function run(search?: string, refreshKey?: string) {
+    manualRefreshKey = refreshKey;
+    const completion = request.run(search);
+    // Inactive tabs may not consume their read until later; the memo owns visible errors.
+    void completion.catch(() => {});
+    void setReceipt(completion);
+    return completion;
+  }
   const cancel = () => {
     request.reset();
     setReceipt(null);
@@ -77,12 +87,11 @@ function createArchiveRead(run: (signal: AbortSignal, search?: string) => Promis
     read,
     loading,
     abort: cancel,
-    run(search?: string) {
-      const completion = request.run(search);
-      // Inactive tabs may not consume their read until later; the memo owns visible errors.
-      void completion.catch(() => {});
-      void setReceipt(completion);
-      return completion;
+    run,
+    refresh(search: string, key: string) {
+      if (!request.pending || manualRefreshKey !== key) {
+        void run(search, key);
+      }
     },
   };
 }
@@ -129,6 +138,9 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     yield completion;
   });
   let focusSelection = false;
+  let libraryOrigin: LibraryOrigin | null = null;
+  let pendingLibraryReturn: LibraryOrigin | null = null;
+  const libraryRows = new Map<string, HTMLAnchorElement>();
   const focusTargets: Partial<Record<"search" | "reader-title" | "reader-error", HTMLElement>> = {};
   const focusCurrentTarget = () => {
     if (!active || !focusSelection) {
@@ -144,6 +156,25 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       focusSelection = false;
     }
   };
+
+  function finishLibraryReturn(origin: LibraryOrigin, loaded: boolean) {
+    if (!active || pendingLibraryReturn !== origin || selection().selector) {
+      return;
+    }
+    pendingLibraryReturn = null;
+    const row = loaded ? libraryRows.get(origin.selector) : undefined;
+    const pane = row?.closest("main");
+    if (pane && row?.isConnected) {
+      row.focus({ preventScroll: true });
+      pane.scrollBy({
+        top: row.getBoundingClientRect().top - pane.getBoundingClientRect().top - origin.rowTop,
+        behavior: "instant",
+      });
+    } else {
+      focusSelection = true;
+      focusCurrentTarget();
+    }
+  }
 
   const listTask = createArchiveRead(async (signal, search = routeSearch()) => {
     const client = requestClient();
@@ -330,6 +361,8 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   }
 
   function resetConnection() {
+    libraryOrigin = null;
+    pendingLibraryReturn = null;
     cancelSummaryGeneration();
     setList(null);
     setListDenial(null);
@@ -433,7 +466,24 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     return current() ? presentSummary(operation.completion.promise) : completed;
   }
 
-  function navigate(patch: Record<string, string | null>) {
+  function navigate(patch: Record<string, string | null>, originRow?: HTMLAnchorElement) {
+    const search = routeSearch();
+    if (originRow && patch.selector && !selection(search).selector) {
+      const params = transcriptListParams(search);
+      const pane = originRow.closest("main");
+      const searchField = focusTargets.search;
+      libraryOrigin = null;
+      if (params && (params.cursor || list()?.nextCursor) && pane && searchField) {
+        const paneTop = pane.getBoundingClientRect().top;
+        if (searchField.getBoundingClientRect().bottom <= paneTop) {
+          libraryOrigin = {
+            selector: patch.selector,
+            listParams: JSON.stringify(params),
+            rowTop: originRow.getBoundingClientRect().top - paneTop,
+          };
+        }
+      }
+    }
     // Clear/submit must also synchronize when the URL value was already equal.
     setDrafts((draft) => {
       for (const [key, value] of Object.entries(patch)) {
@@ -441,11 +491,12 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       }
     });
     context.navigate("meetings", {
-      search: transcriptRouteSearch(routeSearch(), patch),
+      search: transcriptRouteSearch(search, patch),
     });
   }
 
   function refresh() {
+    const search = routeSearch();
     cancelExport();
     // Refresh the selected speech page in place, as live updates do. A denied
     // reader has no accepted pages and must recover from its first page.
@@ -453,13 +504,14 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       resetReader();
     }
     // A refresh starts a new cursor snapshot, rather than reusing an old list page.
-    if (new URLSearchParams(routeSearch()).has("cursor")) {
+    if (new URLSearchParams(search).has("cursor")) {
       navigate({ cursor: null });
     } else {
       void listTask.run();
     }
-    void summaryTask.run();
-    void readerTask.run();
+    const { selector, query } = selection(search);
+    summaryTask.refresh(search, JSON.stringify([accessGeneration, selector]));
+    readerTask.refresh(search, JSON.stringify([accessGeneration, selector, query, readerCursor]));
   }
 
   function refreshLive(foreground = false) {
@@ -576,6 +628,19 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       const queryChanged = previous.get("find") !== next.get("find");
       const listParams = JSON.stringify(transcriptListParams(search));
       const filtersChanged = previousListParams !== listParams;
+      if (previousSearch !== search) {
+        pendingLibraryReturn = null;
+      }
+      const returning =
+        selectorChanged &&
+        !next.get("selector") &&
+        libraryOrigin?.selector === previous.get("selector") &&
+        libraryOrigin.listParams === listParams
+          ? libraryOrigin
+          : null;
+      if (filtersChanged || (selectorChanged && libraryOrigin?.selector !== next.get("selector"))) {
+        libraryOrigin = null;
+      }
       if (selectorChanged) {
         cancelSummaryGeneration();
         setSummary(null);
@@ -600,10 +665,31 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       if (selectorChanged || queryChanged) {
         resetReader();
         cancelExport();
-        focusSelection = previousSearch !== undefined;
+        focusSelection = previousSearch !== undefined && !returning;
+        if (returning) {
+          const focused = document.activeElement;
+          if (
+            focused === document.body ||
+            focused === libraryRows.get(returning.selector) ||
+            focused?.closest(".transcripts-reader")
+          ) {
+            pendingLibraryReturn = returning;
+          }
+        }
       }
       if (connectionChanged || authorizationChanged || filtersChanged || selectorChanged) {
-        void listTask.run(search);
+        const completion = listTask.run(search);
+        if (returning) {
+          const restore = (loaded: boolean) => {
+            onSettled(() => {
+              requestAnimationFrame(() => finishLibraryReturn(returning, loaded));
+            });
+          };
+          void completion.then(
+            () => restore(true),
+            () => restore(false),
+          );
+        }
       }
       if (connectionChanged || authorizationChanged || selectorChanged) {
         void summaryTask.run(search);
@@ -621,9 +707,15 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     const activate = () => refreshLive(true);
     const stopVisibility = listen(document, "visibilitychange", activate);
     const stopFocus = listen(globalThis, "focus", activate);
+    const stopFocusChange = listen(document, "focusin", (event) => {
+      if (pendingLibraryReturn && event.target !== libraryRows.get(pendingLibraryReturn.selector)) {
+        pendingLibraryReturn = null;
+      }
+    });
     return () => {
       stopVisibility();
       stopFocus();
+      stopFocusChange();
       active = false;
       gateway.dispose();
       cancelSummaryGeneration();
@@ -636,6 +728,14 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   return (
     <openclaw-meetings-page>
       <TranscriptsView
+        onLibraryRow={(selector, row) => {
+          libraryRows.set(selector, row);
+          return () => {
+            if (libraryRows.get(selector) === row) {
+              libraryRows.delete(selector);
+            }
+          };
+        }}
         onFocusTarget={(kind, element) => {
           focusTargets[kind] = element;
           focusCurrentTarget();

@@ -285,6 +285,11 @@ internal class GatewayRequestRejected(
   val gatewayError: ErrorShape,
 ) : GatewayRequestDefinitiveFailure("${gatewayError.code}: ${gatewayError.message}")
 
+internal class GatewayRequestTooLarge : GatewayRequestDefinitiveFailure("request too large to send")
+
+private const val GATEWAY_MAX_OUTGOING_FRAME_BYTES = 16L * 1024L * 1024L
+internal const val GATEWAY_FRAME_ATTACHMENT_BUDGET_BYTES = ((GATEWAY_MAX_OUTGOING_FRAME_BYTES - 256L * 1024L) * 3L) / 4L
+
 /** Request frame was sent, but no response proved whether the gateway applied it. */
 internal class GatewayRequestOutcomeUnknown(
   message: String,
@@ -1472,6 +1477,7 @@ class GatewaySession(
       withEnqueue: (() -> Unit) -> Unit = { it() },
     ) {
       val jsonString = obj.toString()
+      if (jsonString.utf8Size() > GATEWAY_MAX_OUTGOING_FRAME_BYTES) throw GatewayRequestTooLarge()
       writeLock.withLock {
         currentCoroutineContext().ensureActive()
         withEnqueue {
@@ -1849,8 +1855,12 @@ class GatewaySession(
           target.pendingDeviceTokenRetry = true
           target.deviceTokenRetryBudgetUsed = true
         } else if (
-          selectedAuth.authDeviceToken != null &&
-          error.details?.code == "AUTH_DEVICE_TOKEN_MISMATCH"
+          (selectedAuth.authDeviceToken != null && error.details?.code == "AUTH_DEVICE_TOKEN_MISMATCH") ||
+          (
+            !storedToken.isNullOrEmpty() &&
+              (selectedAuth.authDeviceToken == storedToken || selectedAuth.authToken == storedToken) &&
+              error.details?.code in setOf("AUTH_DEVICE_TOKEN_STALE", "AUTH_DEVICE_TOKEN_LEGACY")
+          )
         ) {
           deviceAuthStore.clearToken(target.endpoint.stableId, identity.deviceId, target.options.role, onlyIfToken = storedToken)
         }
@@ -2439,6 +2449,7 @@ class GatewaySession(
                     when (err.gatewayError.details?.code) {
                       "PAIRING_REQUIRED" -> "This phone is waiting for Gateway pairing approval."
                       "AUTH_BOOTSTRAP_TOKEN_INVALID" -> "The Gateway rejected this setup code. Request a new code."
+                      "AUTH_DEVICE_TOKEN_STALE", "AUTH_DEVICE_TOKEN_LEGACY" -> "Get a new setup code from the Gateway owner, then pair this device again."
                       "AUTH_SCOPE_MISMATCH" -> "The Gateway rejected the requested role or permissions."
                       "AUTH_VERIFIED_USER_REQUIRED" -> "The Gateway requires a verified user identity from its authenticated proxy or Tailscale. A setup code alone does not provide it."
                       else -> "The Gateway rejected login. Review its authentication and pairing requirements."
@@ -2692,6 +2703,8 @@ internal fun shouldPauseGatewayReconnectAfterAuthFailure(
     "AUTH_TOKEN_MISSING",
     "AUTH_TOKEN_NOT_CONFIGURED",
     "AUTH_DEVICE_TOKEN_MISMATCH",
+    "AUTH_DEVICE_TOKEN_STALE",
+    "AUTH_DEVICE_TOKEN_LEGACY",
     "AUTH_BOOTSTRAP_TOKEN_INVALID",
     "AUTH_PASSWORD_MISSING",
     "AUTH_PASSWORD_MISMATCH",

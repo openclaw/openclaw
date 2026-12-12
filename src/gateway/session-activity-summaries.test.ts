@@ -265,7 +265,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     vi.restoreAllMocks();
   });
 
-  it("finishes an admitted operator recap after model policy changes and refuses the next recap", async () => {
+  it("finishes an admitted operator recap across access and routing changes and refuses the next recap", async () => {
     const { profile, provider } = await operatorRecaps(["test/utility"]);
     const alias = await ensureCanonicalUserProfileForEmail("recap-alias@example.test");
     await assignSessionOwnerInWorker(scope, {
@@ -296,6 +296,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     await revoked.track(() => ensureRecap(target));
     await withinTest(started.promise, testSignal);
     cfg.gateway!.roles!.definitions.member!.modelPolicy = { allow: [] };
+    cfg.agents!.defaults!.utilityModel = "test/replacement";
     setRuntimeConfigSnapshot(cfg);
     preparation.resolve(prepared);
     await revoked.drain();
@@ -547,7 +548,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
   });
 
   it.each(["config", "catalog", "session override"] as const)(
-    "rejects an in-flight recap after a %s change and uses the current route next",
+    "finishes an in-flight recap after a %s change and uses the current route next",
     async (change) => {
       cfg.agents!.defaults!.model = "test/chat";
       cfg.agents!.defaults!.utilityModel = { fallbacks: ["test/small"] };
@@ -568,16 +569,14 @@ describe("Activity recap lifecycle with the canonical session store", () => {
         await patchSessionEntryCore(scope, () => ({ authProfileOverride: "test:alternate" }));
         expected = "test/small@test:alternate";
       }
-      expect(() => complete.mock.calls[0]![0].assertCurrent?.()).toThrow(
-        "Activity recap lifecycle or utility model changed",
-      );
-      completion.resolve(result("Stale route result."));
+      completion.resolve(result("Admitted route result."));
       await work.drain();
-      expect(read()?.activitySummary).toBeUndefined();
+      expect(read()?.activitySummary?.text).toBe("Admitted route result.");
+      await messages(1, 1);
 
       await awaitPublication(() => terminal(service));
       expect(prepare.mock.lastCall?.[0].modelRef).toBe(expected);
-      expect(read()?.activitySummary).toMatchObject(summary(1));
+      expect(read()?.activitySummary).toMatchObject(summary(2));
     },
   );
 
@@ -697,7 +696,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     },
   );
 
-  it.each(["initialization", "lifecycle", "utility-model", "visibility"] as const)(
+  it.each(["initialization", "lifecycle", "visibility"] as const)(
     "rejects a recap when %s changes while its write is queued",
     async (change) => {
       await messages(2);
@@ -719,20 +718,16 @@ describe("Activity recap lifecycle with the canonical session store", () => {
         writerScope,
         async () => {
           await releaseWriter.promise;
-          if (change === "utility-model") {
-            cfg = { agents: { defaults: { utilityModel: "test/replacement-utility" } } };
-          } else {
-            runOpenClawAgentWriteTransaction((current) => {
-              writeSessionEntry(current, target.key, {
-                ...before,
-                ...(change === "initialization"
-                  ? { initializationPending: true }
-                  : change === "visibility"
-                    ? { category: undefined }
-                    : { lifecycleRevision: "lifecycle-2" }),
-              });
-            }, writerScope);
-          }
+          runOpenClawAgentWriteTransaction((current) => {
+            writeSessionEntry(current, target.key, {
+              ...before,
+              ...(change === "initialization"
+                ? { initializationPending: true }
+                : change === "visibility"
+                  ? { category: undefined }
+                  : { lifecycleRevision: "lifecycle-2" }),
+            });
+          }, writerScope);
         },
         "session-entry.patch",
       );
@@ -748,10 +743,8 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       expect(read()?.activitySummary).toBeUndefined();
       expect(view()?.state).not.toBe("current");
       expect(complete).toHaveBeenCalledTimes(1);
-      if (change === "utility-model" || change === "initialization") {
-        if (change === "initialization") {
-          await patchSessionEntryCore(scope, () => ({ initializationPending: undefined }));
-        }
+      if (change === "initialization") {
+        await patchSessionEntryCore(scope, () => ({ initializationPending: undefined }));
         await awaitPublication(() => ensureRecap(target));
         expect(complete).toHaveBeenCalledTimes(2);
       }

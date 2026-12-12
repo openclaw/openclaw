@@ -126,6 +126,7 @@ export function createHookWakeDispatcher(
             ])
           : undefined;
         const result = await deferHookEvent(deferHookWake, {
+          hookAction: "wake",
           text: value.text,
           agentId: target.agentId,
           expectedTarget,
