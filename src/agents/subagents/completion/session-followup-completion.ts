@@ -228,10 +228,10 @@ export class SessionFollowupCompletion<
         if (--remaining !== 0) {
           return;
         }
-        void predecessor.settled.promise.then(() => {
+        void predecessor.settled.promise.then(async () => {
           if (wake.active && predecessor.yielded) {
             predecessor.execWake = undefined;
-            return owner.settleFinishedExecution(predecessor.runId, {
+            await owner.settleFinishedExecution(predecessor.runId, {
               status: "error",
               error:
                 "The command ended before the follow-up could resume. Use process to check its result before running it again.",
