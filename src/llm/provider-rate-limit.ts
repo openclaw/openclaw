@@ -8,6 +8,7 @@ import {
   hasSharedRateLimitEvidence,
   resolveRetryAfterMs,
 } from "../agents/failover/retry-evidence.js";
+import { resolveProviderManagesOwnAvailability } from "../plugins/provider-availability-policy.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -492,11 +493,19 @@ export function createProviderRateLimitRequest<T extends SimpleStreamOptions>(
       }
     },
     // Observation can outlive consumption; never capture request options or its signal.
-    observe: key && !inherited ? observeProviderRateLimit.bind(undefined, scope, key) : undefined,
+    observe:
+      key && !inherited
+        ? observeProviderRateLimit.bind(undefined, model.provider, scope, key)
+        : undefined,
   };
 }
 
-function observeProviderRateLimit(scope: string, key: string, message: AssistantMessage): void {
+function observeProviderRateLimit(
+  provider: string,
+  scope: string,
+  key: string,
+  message: AssistantMessage,
+): void {
   if (message.stopReason !== "error" || message.retryAfterMs === null) {
     return;
   }
@@ -518,9 +527,21 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
     message.retryAfterMs ??
     resolveRetryAfterMs(message.errorMessage, Date.now(), message.errorBody) ??
     1_000;
-  if (!Number.isFinite(delay) || (!sharedTpm && delay <= 60_000)) {
+  // A self-managed provider stores no cooldown, so this gate is its only floor for a
+  // short explicit shared limit.
+  if (
+    !Number.isFinite(delay) ||
+    (!sharedTpm && delay <= 60_000 && !(sharedScope && providerManagesOwnAvailability(provider)))
+  ) {
     return;
   }
+  // Upstream gateways that route across accounts own capacity recovery, so one account's
+  // reset window holds later requests for a minute at most. An explicit organization or
+  // provider-wide limit is shared by every routed request and keeps the full floor.
+  const hold =
+    !sharedScope && !sharedTpm && providerManagesOwnAvailability(provider)
+      ? Math.min(delay, DEFAULT_MAX_RETRY_DELAY_MS)
+      : delay;
   const org = message.errorMessage?.match(/\bin organization\s+(\S+)\s+on tokens per min/i)?.[1];
   const orgKey = org ? `${scope}:org:${sha256Hex(org)}` : undefined;
   const gate: Gate = existing ?? {
@@ -542,7 +563,7 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   if (sharedScope || orgKey) {
     gate.probe = "shared";
   }
-  gate.retryAt = Math.max(gate.retryAt, monotonicNow() + Math.max(0, delay));
+  gate.retryAt = Math.max(gate.retryAt, monotonicNow() + Math.max(0, hold));
   // Successful traffic must not perpetuate recovery pacing indefinitely.
   gate.expiresAt = gate.retryAt + 60_000;
   // A longer floor can remove waiters whose configured delay cap it exceeds.
@@ -550,4 +571,13 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
     notify(waiter);
   }
   schedule(gate);
+}
+
+function providerManagesOwnAvailability(provider: string): boolean {
+  try {
+    return resolveProviderManagesOwnAvailability(provider);
+  } catch {
+    // Without plugin metadata, keep the conservative shared gate.
+    return false;
+  }
 }
