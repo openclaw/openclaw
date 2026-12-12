@@ -522,6 +522,14 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         catalogState.status === "offline") &&
       activeModelOption?.disabled !== true &&
       modelOptions.some((option) => !option.disabled);
+    const showPendingSessionEffort =
+      !catalogState.hasSnapshot &&
+      !retired &&
+      (catalogState.status === "loading" || catalogState.status === "idle") &&
+      props.sessionRowCurrent &&
+      !props.modelSwitching &&
+      props.selectedSession?.thinkingLevels?.length &&
+      thinking.selection.kind === "anchored";
     const busy = props.sending || Boolean(props.activeRunId) || props.stream !== null;
     const modelControlsDisabled =
       !props.connected || props.modelSwitching || !props.gatewayAvailable;
@@ -670,7 +678,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
           props.onFastModeSelect?.(next, targetSessionKey),
         onThinkingSelect: async (next, targetSessionKey) =>
           props.onThinkingSelect?.(next, targetSessionKey),
-        reserved: !hasResolvableModel,
+        reserved: !hasResolvableModel && !showPendingSessionEffort,
       },
     };
   });
