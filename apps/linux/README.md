@@ -35,9 +35,11 @@ SSH targets accept a hostname or IPv4 address with an optional port, such as
 or brackets when including one: `operator@[2001:db8::beef]:2222`. Bracketed
 IPv6 without a port uses the SSH configuration's default, just like a hostname.
 
-The tray's **Stop Gateway** and **Restart Gateway** actions request graceful shutdown. Running work can delay completion; **Start Gateway** brings a stopped local Gateway back online.
-
-After a connection drops, the companion keeps reconnecting while the service state is unknown. **Start Gateway** remains available only for a confirmed stopped service.
+**Stop Gateway** and **Restart Gateway** request graceful shutdown. Running
+work can delay completion. **Start Gateway** requires a confirmed stopped
+service. On Linux, health and pairing checks use the native connection when
+available. After a disconnect, the companion keeps reconnecting and uses the
+CLI to inspect the service.
 
 The companion uses a unified title bar that blends into the dashboard. Drag the
 empty header space, a session title, or the thin strip below the top resize edge
