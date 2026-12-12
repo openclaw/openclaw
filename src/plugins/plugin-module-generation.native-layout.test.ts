@@ -23,8 +23,7 @@ it.each(["nested", "hoisted"])("retains %s native libraries on reload", async (l
         return fs.readFileSync(path.join(path.dirname(native),
           '../../${dependency}/lib/value.dat'), 'utf8');
       };`,
-    [`${addon}/${dependency}/package.json`]:
-      '{"name":"native-library","version":"1.0.0"}',
+    [`${addon}/${dependency}/package.json`]: '{"name":"native-library","version":"1.0.0"}',
     [library]: "before",
   });
   type Addon = { read(): string };
