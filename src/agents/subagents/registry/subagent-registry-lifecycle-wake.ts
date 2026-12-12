@@ -38,6 +38,7 @@ import {
   createRequesterWakeSettlement,
   hasPendingRequesterSettlement,
   pendingRequesterSettlements,
+  settleLastRequesterWake,
 } from "./subagent-registry-requester-wake-mutation.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import {
@@ -108,7 +109,7 @@ export async function retireSubagentObligationsInContext(
   const requesterNotified =
     options.requesterNotified === true || isRetiredByLiveRequesterTurn(entry);
   const workerContext = captureOpenClawStateWorkerContext();
-  await mutateSubagentRuns(
+  const retirement = await mutateSubagentRuns(
     [entry.runId],
     (rows) => {
       const current = rows.get(entry.runId);
@@ -181,6 +182,9 @@ export async function retireSubagentObligationsInContext(
       },
     },
   );
+  if (retirement && !retirement.keepsCohort) {
+    await settleLastRequesterWake([entry], retirement.wake, "aborted");
+  }
 }
 
 /** The requester's own running turn is the caller; it already knows what it stopped. */

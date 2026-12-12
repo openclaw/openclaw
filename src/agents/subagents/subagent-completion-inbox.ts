@@ -2,6 +2,7 @@ import {
   finishGoalContinuationSettlement,
   withGoalContinuationSettlement,
 } from "../../auto-reply/reply/goal-continuation-return.js";
+import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../../gateway/operator-run-recovery.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -117,7 +118,7 @@ function buildCompletionEvent(
       ? buildSubagentPrivateCompletionInstruction(directOrigin)
       : requesterIsSubagent
         ? `${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} Convert the reviewed outcome into a concise internal orchestration update for your parent agent in your own words. Keep this internal context private (don't mention system/log/stats/session details or announce type).`
-        : `A completed subagent task is ready for parent review. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} Otherwise send a truthful user-facing update unless this exact result is already visible to the user in this same turn. Keep this internal context private (don't mention system/log/stats/session details or announce type), and do not copy the internal event text verbatim.`;
+        : `A completed subagent task is ready for parent review. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} Otherwise send a truthful user-facing update unless this exact result is already visible to the user in this same turn.${payload.status === "ok" ? ` If the user's request was already answered and this result changes nothing they need to know (a duplicate or superseded child, for example), reply with exactly ${SILENT_REPLY_TOKEN}: that settles this completion quietly.` : ""} Keep this internal context private (don't mention system/log/stats/session details or announce type), and do not copy the internal event text verbatim.`;
   return {
     type: "task_completion",
     source: "subagent",

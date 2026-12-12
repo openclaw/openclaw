@@ -80,6 +80,9 @@ const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> =
     "The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
 };
 
+export const SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE =
+  "I couldn't start your request because the conversation changed. Please send your message again.";
+
 export const CONTEXT_OVERFLOW_REPLY_CAUSE =
   "Context overflow — prompt too large for this model. Try a shorter message or a larger-context model.";
 export const API_KEY_EXPIRED_ERROR_CODE = "api_key_expired";

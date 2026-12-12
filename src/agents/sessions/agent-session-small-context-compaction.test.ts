@@ -295,6 +295,45 @@ describe("AgentSession small-context compaction", () => {
     }
   });
 
+  it.each([
+    { route: "same route", override: {}, scales: true },
+    { route: "different provider", override: { provider: "previous-provider" }, scales: false },
+    { route: "different model", override: { id: "previous-model" }, scales: false },
+    { route: "different API", override: { api: "openai-completions" as const }, scales: false },
+  ])(
+    "uses cold checkpoint calibration only for the same route ($route)",
+    async ({ override, scales }) => {
+      const model = { ...testModel, contextWindow: 8_192, maxTokens: 1_024 };
+      const sessionManager = SessionManager.inMemory();
+      await sessionManager.appendMessageAsync(makeUserMessage("Earlier project requirements.", 1));
+      await sessionManager.appendMessageAsync(
+        createAssistant({ ...model, ...override }, "Earlier answer.", "stop", 7_000),
+      );
+      await sessionManager.appendMessageAsync(makeUserMessage("Latest request.", 3));
+      const { session } = await createTestSession({
+        model,
+        sessionManager,
+        settingsManager: smallSettings(),
+      });
+      streamMocks.streamSimple.mockImplementation((activeModel: Model) =>
+        createAssistantResultStream(
+          createAssistant(activeModel, [{ type: "text", text: checkpointText() }]),
+        ),
+      );
+
+      const compact = session.compact();
+
+      if (scales) {
+        await expect(compact).rejects.toThrow("leave no room for history in the context window");
+        expect(streamMocks.streamSimple).not.toHaveBeenCalled();
+        return;
+      }
+      await compact;
+      const request = streamMocks.streamSimple.mock.calls[0]?.[1];
+      expect(JSON.stringify(request?.messages[0])).toContain("Earlier project requirements.");
+    },
+  );
+
   it("fits a manual checkpoint's quotes to the model window", async () => {
     const model = { ...testModel, contextWindow: 8_192, maxTokens: 1_024 };
     const sessionManager = SessionManager.inMemory();

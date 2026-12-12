@@ -19,7 +19,7 @@ export type SubagentLifecycleOptions = {
   countPendingDescendantRuns(
     rootSessionKey: string,
     assertCurrent: () => void,
-    options?: { excludeSettledDelivery?: boolean },
+    options?: { excludeSettledDelivery?: boolean; childSessionKeys?: readonly string[] },
   ): Promise<number>;
   getLatestRunForChildSession(
     childSessionKey: string,
