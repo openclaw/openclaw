@@ -2,17 +2,16 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonExtractText } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
-  iterateSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
-import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
+import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { readTranscriptPayloadPage } from "./session-accessor.sqlite-export-slices.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import {
   assertCurrentSessionTranscriptHeader,
   findSessionTranscriptHeader,
 } from "./session-entry-codec.js";
+import { iterateTranscriptPayloadRows } from "./session-transcript-read-bytes.js";
 import {
   decodeSessionTranscriptReportFacts,
   projectSessionTranscriptReportFacts,
@@ -21,47 +20,21 @@ import {
 import { TranscriptReportNavigation } from "./session-transcript-report-policy.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
-function* readReportRows(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  sessionId: string,
-  beforeEventSeq?: number,
-) {
-  if (isPostgresSqlConnection(database.db)) {
-    const throughSeq = beforeEventSeq === undefined ? undefined : beforeEventSeq - 1;
-    let afterSeq: number | undefined;
-    do {
-      const page = readTranscriptPayloadPage(
-        database,
-        sessionId,
-        afterSeq,
-        throughSeq,
-        (seq, text) => ({ seq, event_json: text, report_json: null }),
-      );
-      yield* page.payloads;
-      afterSeq = page.resumeAfterSeq;
-    } while (afterSeq !== undefined);
-    return;
-  }
-  yield* iterateSqliteQuerySync(
-    database.db,
-    getSessionKysely(database.db)
-      .selectFrom("transcript_events")
-      .select((eb) => [
-        "seq",
-        "event_json",
-        jsonExtractText(database.db, eb.ref("navigation_json"), "report").as("report_json"),
-      ])
-      .where("session_id", "=", sessionId)
-      .$if(beforeEventSeq !== undefined, (query) => query.where("seq", "<", beforeEventSeq!))
-      .orderBy("seq", "asc"),
-  );
-}
-
 export function readTranscriptReportNavigation(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   beforeEventSeq?: number,
 ) {
+  const rows = iterateTranscriptPayloadRows(
+    database.db,
+    sessionId,
+    (page) =>
+      page.select((eb) => [
+        "event_json",
+        jsonExtractText(database.db, eb.ref("navigation_json"), "report").as("report_json"),
+      ]),
+    { throughSeq: beforeEventSeq === undefined ? undefined : beforeEventSeq - 1 },
+  );
   function compressedFacts(reportJson: string | null): SessionTranscriptReportFacts {
     const facts =
       reportJson === null ? undefined : decodeSessionTranscriptReportFacts(JSON.parse(reportJson));
@@ -74,7 +47,7 @@ export function readTranscriptReportNavigation(
   let header: ReturnType<typeof findSessionTranscriptHeader>;
   const navigation = new TranscriptReportNavigation(
     (function* () {
-      for (const row of readReportRows(database, sessionId, beforeEventSeq)) {
+      for (const row of rows) {
         hasRows = true;
         if (row.event_json === null) {
           yield { seq: row.seq, facts: compressedFacts(row.report_json) };

@@ -42,6 +42,7 @@ import { readTranscriptStatsFromDatabase } from "../../config/sessions/session-a
 import { replaceSqliteTranscriptEventsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { appendTranscriptMessage } from "../../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { discardSessionPendingInput } from "../../config/sessions/session-pending-input-withdrawal.js";
+import { prepareSessionTranscriptProjection } from "../../config/sessions/session-transcript-projection-rebuild.js";
 import { readTranscriptReportNavigation } from "../../config/sessions/session-transcript-report-read.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
@@ -519,9 +520,17 @@ conformance("transcript report navigation", (_fixture, engine) => {
       const branch = readTranscriptReportNavigation(database, scope.sessionId, 4).facts();
       expect(branch.path.map((entry) => entry.id)).toEqual(["root", "middle", "tail"]);
       if (query) {
-        expect(
-          query.mock.results.map((result) => result.type === "return" && result.value.rows.length),
-        ).toEqual([3, 1]);
+        const pageSizes = () =>
+          query.mock.results.map((result) =>
+            result.type === "return" ? result.value.rows.length : 0,
+          );
+        expect(pageSizes()).toEqual([3, 1]);
+        query.mockClear();
+        expect(prepareSessionTranscriptProjection(db, scope.sessionId)).toMatchObject({
+          activeMessageCount: 4,
+          leafEventId: "later",
+        });
+        expect(Math.max(...pageSizes())).toBeLessThan(5);
       }
     });
   });
