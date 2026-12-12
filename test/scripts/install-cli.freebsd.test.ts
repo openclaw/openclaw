@@ -167,10 +167,13 @@ describe("FreeBSD source-install admission", () => {
       arch_detect() { printf 'x64\\n'; }
       prepare_tmpdir() { :; }
       preflight_fresh_git_disk_space() { :; }
+      mkdir -p "$GIT_DIR/.git"
+      git() { :; }
+      log() { :; }
       install_node() { printf 'selected:%s:%s\\n' "$1" "$INSTALL_METHOD"; exit 73; }
       main ${args}
       `,
-      { OPENCLAW_INSTALL_METHOD: "git" },
+      { OPENCLAW_INSTALL_METHOD: "git", OPENCLAW_GIT_DIR: tempDirs.make("openclaw-route-") },
     );
     expect(result.status, result.stdout + result.stderr).toBe(73);
     expect(result.stdout.trim()).toBe(`selected:${os}:${args === "--git" ? "git" : "npm"}`);

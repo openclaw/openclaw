@@ -9,6 +9,7 @@ import type {
   SessionContextBudgetStatus,
   SessionSystemPromptReport,
 } from "../../config/sessions/types.js";
+import type { AccessProgramFallback } from "../../shared/access-program-notice.js";
 import type { AgentRunTerminalReceipt } from "../agent-run-terminal-receipt.js";
 import type { AgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.types.js";
 import type { AgentTerminalSnapshot } from "../agent-terminal-snapshot.js";
@@ -20,6 +21,12 @@ import type { NormalizedUsage } from "../usage.js";
 export type EmbeddedAgentMeta = {
   sessionId: string;
   requestedFastMode?: FastMode;
+  cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
+  cyberAccessProgramFallback?: AccessProgramFallback;
+  cyberAccessProgramRepair?: {
+    previous: "standard" | "daybreak_blue" | "daybreak_red";
+    program: "standard" | "daybreak_blue" | "daybreak_red";
+  };
   sessionFile?: string;
   provider: string;
   model: string;
