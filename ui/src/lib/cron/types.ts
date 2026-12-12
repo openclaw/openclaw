@@ -185,6 +185,6 @@ export type CronState<Row = CronJob> = CronJobsState<Row> & {
   cronMutations: Map<string | null, "command" | "toggle">;
   cronActionFeedback: Map<
     string,
-    { name: string; field: "cronError" | "cronNotice"; message: string }
+    { name: string; field: "cronError" | "cronNotice"; message: string; learnMoreUrl?: string }
   >;
 };

@@ -10,6 +10,7 @@ type OptionalViewProp =
   | "toggleSavingJobId"
   | "reads"
   | "statusError"
+  | "errorLearnMoreUrl"
   | "eventSource"
   | "channelLabels"
   | "channelMeta"

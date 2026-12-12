@@ -17,7 +17,7 @@ import {
   intersectOperatorScopes,
 } from "../shared/operator-scope-compat.js";
 import { isSameOpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
-import { operatorRefusalText } from "./operator-refusal.js";
+import { operatorRefusalText, operatorRefusalTypeError } from "./operator-refusal.js";
 import {
   hasAutomationAdminDelegation,
   decodeGatewayOperatorRecoverySource,
@@ -262,7 +262,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   }
   if (!controlOnly) {
     if (!fresh) {
-      throw new TypeError(operatorRefusalText("automation-edit-sign-in", "change this automation"));
+      throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
     }
     throw new TypeError(
       "Changing this automation's execution requires its original requester or explicit ownership reauthorization.",

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
-import { operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { operatorRefusalText, operatorRefusalTypeError } from "../../gateway/operator-refusal.js";
 import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -183,7 +183,7 @@ export function reconcileCronOperatorSource(params: {
       ? params.captured
       : undefined;
   if (params.captured && !captured) {
-    throw new TypeError(operatorRefusalText("automation-edit-sign-in", "change this automation"));
+    throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
   }
   const previous = previousJob?.operatorSource;
   if (
@@ -217,7 +217,7 @@ export function reconcileCronOperatorSource(params: {
       job.operatorSource = previous;
       return;
     }
-    throw new TypeError(operatorRefusalText("automation-edit-sign-in", "change this automation"));
+    throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
   }
   const retained =
     previous &&
@@ -227,7 +227,7 @@ export function reconcileCronOperatorSource(params: {
     previousExecutionRevision === resolveCronScriptCopyEditRevision(previousJob, job);
   if (source?.kind === "gateway") {
     if (!captured && !retained) {
-      throw new TypeError(operatorRefusalText("automation-edit-sign-in", "change this automation"));
+      throw operatorRefusalTypeError("automation-edit-sign-in", "change this automation");
     }
     if (tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== source.agentId) {
       throw new TypeError("The automation's authenticated source belongs to another agent.");

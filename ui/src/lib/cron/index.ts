@@ -49,6 +49,11 @@ export function isCronMutationBlocked(state: CronState, jobId: string | null): b
 
 type CronFeedbackField = "cronError" | "cronNotice";
 type CronFeedbackTarget = CronFeedbackField | ((message: string) => void);
+type ReportCronFeedback = (
+  message: string,
+  destination?: CronFeedbackTarget,
+  learnMoreUrl?: string,
+) => void;
 
 export function getCronFeedback(state: CronState, field: CronFeedbackField): string | null {
   const messages: string[] = [];
@@ -64,12 +69,18 @@ export function getCronFeedback(state: CronState, field: CronFeedbackField): str
   return messages.length ? messages.join("\n") : state[field];
 }
 
+export function getCronErrorLearnMoreUrl(state: CronState): string | undefined {
+  return Array.from(state.cronActionFeedback.values()).find(
+    (feedback) => feedback.field === "cronError" && feedback.learnMoreUrl,
+  )?.learnMoreUrl;
+}
+
 async function withCronBusy(
   state: CronState,
   job: Pick<CronJob, "id" | "name" | "displayName"> | undefined,
   run: (
     client: GatewayBrowserClient,
-    reportFeedback: (message: string, destination?: CronFeedbackTarget) => void,
+    reportFeedback: ReportCronFeedback,
     isCurrent: () => boolean,
   ) => Promise<void>,
   kind: "command" | "toggle" = "command",
@@ -91,7 +102,11 @@ async function withCronBusy(
   const pendingKey = kind === "toggle" ? jobId : null;
   pending.set(pendingKey, kind);
   const isCurrent = () => state.cronMutations === pending;
-  const reportFeedback = (message: string, destination: CronFeedbackTarget = "cronError") => {
+  const reportFeedback = (
+    message: string,
+    destination: CronFeedbackTarget = "cronError",
+    learnMoreUrl?: string,
+  ) => {
     if (!isCurrent()) {
       return undefined;
     }
@@ -107,7 +122,7 @@ async function withCronBusy(
       return message;
     }
     const name = target.displayName ?? target.name;
-    state.cronActionFeedback.set(target.id, { name, field: destination, message });
+    state.cronActionFeedback.set(target.id, { name, field: destination, message, learnMoreUrl });
     return state.cronEditingJob?.id === target.id ? message : `${name}: ${message}`;
   };
   retireCronStatusFeedback(state);
@@ -439,7 +454,7 @@ async function updateCronJobDefinition(
   patch: Record<string, unknown>,
   operation: "save" | "toggle",
   isCurrent: () => boolean,
-  reportFeedback: (message: string) => void,
+  reportFeedback: ReportCronFeedback,
 ): Promise<boolean> {
   const form = state.cronForm;
   const selectedJob = state.cronEditingJob;
@@ -470,6 +485,18 @@ async function updateCronJobDefinition(
       return false;
     }
     const details = isRecord(error) && isRecord(error.details) ? error.details : null;
+    if (details?.code === "automation-edit-sign-in" && (operation === "toggle" || ownsEditor())) {
+      reportFeedback(
+        t(
+          operation === "toggle" && patch.enabled === true
+            ? "cron.resumeSignInRequired"
+            : "cron.editSignInRequired",
+        ),
+        "cronError",
+        "https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat",
+      );
+      return false;
+    }
     if (
       details?.code === "CRON_JOB_CHANGED" &&
       operation === "toggle" &&

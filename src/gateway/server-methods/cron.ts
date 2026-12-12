@@ -550,7 +550,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();
-      respondInvalidCronParams(respond, "cron.update", formatErrorMessage(err));
+      respondInvalidCronParams(respond, "cron.update", err);
       return;
     }
     const commitGuard = resolveCronMutationCommitGuard(
@@ -720,7 +720,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       ) {
         throw err;
       }
-      respondInvalidCronParams(respond, "cron.update", formatErrorMessage(err));
+      respondInvalidCronParams(respond, "cron.update", err);
       return;
     } finally {
       operatorCapture?.disposeOperatorSource?.();

@@ -211,6 +211,7 @@ it("lets a channel owner resume and reschedule only a currently authorized job",
     };
     const edit = await update({ payload: { kind: "agentTurn", message: "Changed" } });
     expect.soft(edit[2]?.message).toMatch(/sign-in.*Automations/);
+    expect.soft(edit[2]?.details).toMatchObject({ code: "automation-edit-sign-in" });
     const schedule = { kind: "every", everyMs: 7_200_000 } as const;
     expect((await update({ schedule }))[0]).toBe(true);
     expect((await update({ enabled: true }))[0]).toBe(true);
@@ -221,7 +222,9 @@ it("lets a channel owner resume and reschedule only a currently authorized job",
     const source = expectDefined(paused.jobs[0]?.operatorSource, "saved sign-in");
     source.executionRevision = "retained-stale-execution";
     await saveCronStore(storePath, paused);
-    expect.soft((await update({ enabled: true }))[0]).toBe(false);
+    const resume = await update({ enabled: true });
+    expect.soft(resume[0]).toBe(false);
+    expect.soft(resume[2]?.details).toMatchObject({ code: "automation-edit-sign-in" });
     expect.soft((await update({ schedule }))[0]).toBe(false);
     await expect(
       service.update(

@@ -167,6 +167,10 @@ export function operatorRefusalText(cause: OperatorRefusalCause, action = "start
   return `I did not ${action}. ${why} ${nextStep}`;
 }
 
+export function operatorRefusalTypeError(cause: OperatorRefusalCause, action: string): TypeError {
+  return Object.assign(new TypeError(operatorRefusalText(cause, action)), { code: cause });
+}
+
 /**
  * The session's timeline line for runs stopped because their starter lost access. Every viewer
  * of the session sees it, so it names the person instead of addressing them.
