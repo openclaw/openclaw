@@ -198,6 +198,40 @@ describe("secrets audit", () => {
     await fs.rm(fixture.rootDir, { recursive: true, force: true });
   });
 
+  it("does not import a channel plugin selected only by a config backup", async () => {
+    const pluginDir = path.join(fixture.rootDir, "retired-plugin");
+    const marker = path.join(pluginDir, "imported");
+    await fs.mkdir(pluginDir);
+    await writeJsonFile(path.join(pluginDir, "package.json"), {
+      name: "backup-only-channel",
+      version: "1.0.0",
+      type: "commonjs",
+      openclaw: { extensions: ["./index.cjs"] },
+    });
+    await writeJsonFile(path.join(pluginDir, "openclaw.plugin.json"), {
+      id: "backup-only-channel",
+      channels: ["backup-only-channel"],
+      configSchema: { type: "object", properties: {} },
+    });
+    await fs.writeFile(path.join(pluginDir, "index.cjs"), "module.exports = {};\n");
+    await fs.writeFile(
+      path.join(pluginDir, "secret-contract-api.cjs"),
+      `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "imported");
+module.exports = { secretTargetRegistryEntries: [] };`,
+    );
+    await writeJsonFile(`${fixture.configPath}.bak`, {
+      plugins: {
+        load: { paths: [pluginDir] },
+        entries: { "backup-only-channel": { enabled: true } },
+      },
+      channels: { "backup-only-channel": { token: "synthetic-retired-token" } },
+    });
+
+    await audit();
+
+    await expectPathMissing(marker);
+  });
+
   it("finds backup plaintext without resolving historical refs", async () => {
     await writeConfig(modelsConfig(modelProvider()));
     const backupPath = `${fixture.configPath}.bak`;
@@ -253,6 +287,84 @@ describe("secrets audit", () => {
     });
   });
 
+  it.each([
+    {
+      path: "tts.providers.openai.apiKey",
+      backup: {
+        messages: { tts: { openai: { apiKey: "synthetic-retired-tts" } } },
+      },
+    },
+    {
+      path: "agents.entries.main.memory.search.remote.apiKey",
+      backup: {
+        agents: {
+          entries: { main: { memory: { search: { remote: { apiKey: ENV_REF } } } } },
+          list: [{ id: "main", memorySearch: { remote: { apiKey: "synthetic-residual-roster" } } }],
+        },
+      },
+    },
+    ...[
+      ["tools.web.x_search.apiKey", "plugins.entries.xai.config.webSearch.apiKey"],
+      ["tools.web.search.apiKey", "plugins.entries.brave.config.webSearch.apiKey"],
+      ["tools.web.search.brave.apiKey", "plugins.entries.brave.config.webSearch.apiKey"],
+      ["tools.web.search.gemini.apiKey", "plugins.entries.google.config.webSearch.apiKey"],
+      ["tools.web.search.grok.apiKey", "plugins.entries.xai.config.webSearch.apiKey"],
+      ["tools.web.search.kimi.apiKey", "plugins.entries.moonshot.config.webSearch.apiKey"],
+      ["tools.web.fetch.firecrawl.apiKey", "plugins.entries.firecrawl.config.webFetch.apiKey"],
+      ["tts.edge.apiKey", "tts.providers.microsoft.apiKey"],
+      ["messages.tts.providers.edge.apiKey", "tts.providers.microsoft.apiKey"],
+      ["skills.entries.nano-banana-pro.apiKey", "models.providers.google.apiKey"],
+      ["skills.entries.nano-banana-pro.env.GEMINI_API_KEY", "models.providers.google.apiKey"],
+      ["talk.apiKey", "talk.providers.elevenlabs.apiKey"],
+      [
+        "plugins.entries.voice-call.config.streaming.openaiApiKey",
+        "plugins.entries.voice-call.config.streaming.providers.openai.apiKey",
+      ],
+      ["models.providers.openai-codex.apiKey", "models.providers.openai.apiKey"],
+      ["channels.googlechat.serviceAccountRef", "channels.googlechat.serviceAccount"],
+    ].map(([source, target]) => ({
+      path: target!,
+      backup: source!.split(".").reduceRight<Record<string, unknown>>(
+        (value, key, index, segments) => ({
+          [key]: index === segments.length - 1 ? "synthetic-retired-credential" : value,
+        }),
+        {},
+      ),
+    })),
+    {
+      path: "models.providers.ollama-cloud.apiKey",
+      backup: {
+        models: {
+          providers: { ollama: { baseUrl: "https://ollama.com", apiKey: "synthetic-cloud-key" } },
+        },
+      },
+    },
+    {
+      path: "channels.discord.accounts.default.token",
+      backup: { channels: { discord: { token: "synthetic-discord-token", accounts: {} } } },
+    },
+  ])("reports retired backup plaintext at $path", async ({ path: jsonPath, backup }) => {
+    const file = `${fixture.configPath}.bak`;
+    await writeJsonFile(file, backup);
+    expectFinding(await audit(), { code: "PLAINTEXT_FOUND", file, jsonPath });
+  });
+
+  it("reports backup archives as not inspected instead of clean", async () => {
+    const file = `${fixture.configPath}.bak.tgz`;
+    const bytes = Buffer.from([0x1f, 0x8b, 0x08, 0x00]);
+    await fs.writeFile(file, bytes);
+    const report = await audit();
+    expect(report.status).toBe("unresolved");
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        file,
+        code: "REF_UNRESOLVED",
+        message: expect.stringMatching(/archive.*not inspected/i),
+      }),
+    );
+    expect(await fs.readFile(file)).toEqual(bytes);
+  });
+
   it("reports unreadable backups without exposing their contents", async () => {
     const malformed = `${fixture.configPath}.bak`;
     const oversized = `${fixture.configPath}.bak.1`;
@@ -269,6 +381,24 @@ describe("secrets audit", () => {
     for (const file of [malformed, oversized, invalidUtf8]) {
       expectFinding(report, { code: "REF_UNRESOLVED", file, jsonPath: "<root>" });
     }
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        file: malformed,
+        message: expect.stringMatching(/JSON.*[Rr]epair/),
+      }),
+    );
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        file: oversized,
+        message: expect.stringMatching(/size|large|16777216/i),
+      }),
+    );
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        file: invalidUtf8,
+        message: expect.stringMatching(/UTF-8/),
+      }),
+    );
     expect(JSON.stringify(report)).not.toContain("synthetic-private-value");
   });
 

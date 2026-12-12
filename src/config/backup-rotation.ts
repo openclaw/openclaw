@@ -6,12 +6,13 @@ import path from "node:path";
 import { tempFile } from "@openclaw/fs-safe/advanced";
 import { replaceFileAtomicSync, type ReplaceFileAtomicSyncOptions } from "@openclaw/fs-safe/atomic";
 import {
+  describeRootFileOpenFailure,
   isRootFileMissingFailure,
   openRootFileSync,
   readFileDescriptorBoundedSync,
 } from "../infra/boundary-file-read.js";
 import { hasErrnoCode } from "../infra/errors.js";
-import { decodeUtf8Input } from "../infra/utf8-input.js";
+import { decodeUtf8Input, Utf8InputError } from "../infra/utf8-input.js";
 import { ConfigMutationConflictError } from "./mutation-conflict.js";
 import { createConfigWriteAuthorityGuard } from "./write-authority.js";
 
@@ -35,6 +36,15 @@ export async function runWithConfigBackupTransform<T>(
 
 const MAX_CONFIG_BACKUP_BYTES = 16 * 1024 * 1024;
 
+export class ConfigBackupInspectionError extends Error {
+  constructor(
+    readonly check: "archive" | "read" | "parse" | "containment" | "precision",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 export function listConfigBackupPaths(configPath: string): string[] {
   const directory = path.dirname(configPath);
   const prefix = `${path.basename(configPath)}.bak`;
@@ -53,6 +63,12 @@ export function listConfigBackupPaths(configPath: string): string[] {
 }
 
 export function readConfigBackupFile(backupPath: string): string {
+  if (/\.(?:tgz|tar|gz|bz2|xz|zip|7z|zst)$/i.test(backupPath)) {
+    throw new ConfigBackupInspectionError(
+      "archive",
+      `Config backup archive ${backupPath} was preserved and not inspected. Inspect it separately for plaintext credentials before treating the migration as complete.`,
+    );
+  }
   const opened = openRootFileSync({
     absolutePath: backupPath,
     rootPath: path.dirname(backupPath),
@@ -62,12 +78,20 @@ export function readConfigBackupFile(backupPath: string): string {
     rejectSymlinks: true,
   });
   if (!opened.ok) {
-    throw new Error(`Cannot safely read config backup ${backupPath}`);
+    throw new ConfigBackupInspectionError(
+      "read",
+      `${describeRootFileOpenFailure({ failure: opened, subject: "Config backup", boundaryLabel: "config backup directory", filePath: backupPath })} (regular-file, alias and ${MAX_CONFIG_BACKUP_BYTES}-byte size checks). Restore access or repair the file boundary, then rerun secrets audit/apply.`,
+    );
   }
   try {
     return decodeUtf8Input(
       readFileDescriptorBoundedSync(opened.fd, MAX_CONFIG_BACKUP_BYTES),
       `Config backup ${backupPath}`,
+    );
+  } catch (error) {
+    throw new ConfigBackupInspectionError(
+      "read",
+      `Config backup ${backupPath} failed ${error instanceof Utf8InputError ? "UTF-8 decoding" : error instanceof RangeError ? `${MAX_CONFIG_BACKUP_BYTES}-byte size validation` : "descriptor reading"}. Repair or restore this file, then rerun secrets audit/apply.`,
     );
   } finally {
     fs.closeSync(opened.fd);
@@ -78,10 +102,20 @@ export function rewriteConfigBackups(
   configPath: string,
   transform: (raw: string, backupPath: string) => string,
   write: boolean,
+  warn?: (message: string) => void,
 ): string[] {
   const changed: string[] = [];
   for (const backupPath of listConfigBackupPaths(configPath)) {
-    const raw = readConfigBackupFile(backupPath);
+    let raw: string;
+    try {
+      raw = readConfigBackupFile(backupPath);
+    } catch (error) {
+      if (!(error instanceof ConfigBackupInspectionError) || error.check !== "archive" || !warn) {
+        throw error;
+      }
+      warn(error.message);
+      continue;
+    }
     const content = transform(raw, backupPath);
     if (content === raw) {
       continue;

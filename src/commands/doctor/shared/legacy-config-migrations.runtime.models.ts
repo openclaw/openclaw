@@ -108,7 +108,7 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_MODELS: LegacyConfigMigrationSpec[
         match: (value, root) => codex.hasAutoFixableLegacyOpenAICodexProvider(value, root),
       },
     ],
-    apply: codex.migrateLegacyOpenAICodexProvider,
+    apply: (raw, changes) => codex.migrateLegacyOpenAICodexProvider(raw, changes),
   },
   {
     id: "models.canonical-model-refs",

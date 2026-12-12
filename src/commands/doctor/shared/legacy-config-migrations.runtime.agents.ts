@@ -112,21 +112,6 @@ const LEGACY_MEMORY_SEARCH_ROOT_PATHS = [
   ["memorySearch"],
 ] as const;
 
-export function matchesLegacyMemorySearchApiKeySource(
-  sourcePrefix: readonly string[],
-  targetPath: readonly string[],
-): boolean {
-  const current = [...MEMORY_SEARCH_PATH, "remote", "apiKey"];
-  return (
-    targetPath.length === current.length &&
-    current.every((segment, index) => targetPath[index] === segment) &&
-    LEGACY_MEMORY_SEARCH_ROOT_PATHS.some((root) => {
-      const source = [...root, "remote", "apiKey"];
-      return sourcePrefix.every((segment, index) => source[index] === segment);
-    })
-  );
-}
-
 function mergeMemorySearch(
   target: Record<string, unknown>,
   source: Record<string, unknown>,

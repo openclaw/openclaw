@@ -437,6 +437,7 @@ function prepareLegacyCodexProviderForCanonicalMove(
 export function migrateLegacyOpenAICodexProvider(
   raw: Record<string, unknown>,
   changes: string[],
+  onMove?: (source: string[], target: string[]) => void,
 ): void {
   const models = getRecord(raw.models);
   const providers = getRecord(models?.providers);
@@ -509,6 +510,14 @@ export function migrateLegacyOpenAICodexProvider(
         );
       }
     }
+    onMove?.(
+      ["models", "providers", providerId],
+      [
+        "models",
+        "providers",
+        getCanonicalOpenAIProviderEntry(providers)?.key ?? OPENAI_PROVIDER_ID,
+      ],
+    );
     delete providers[providerId];
   }
 }

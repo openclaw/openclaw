@@ -1,22 +1,36 @@
 import path from "node:path";
+import { resolveDiscoveredChannelSetupPromotionSurface } from "../channels/plugins/setup-promotion-discovery.js";
 import {
-  matchesLegacyMemorySearchApiKeySource,
-  migrateLegacyMemorySearch,
-} from "../commands/doctor/shared/legacy-config-migrations.runtime.agents.js";
-import { migrateLegacyAgentEntries } from "../commands/doctor/shared/legacy-config-migrations.runtime.entries.js";
-import { rewriteConfigBackups } from "../config/backup-rotation.js";
+  normalizeLegacyNanoBananaSkill,
+  seedMissingDefaultAccountsFromSingleAccountBase,
+} from "../commands/doctor/shared/legacy-config-core-normalizers.js";
+import { migrateLegacyMemorySearch } from "../commands/doctor/shared/legacy-config-migrations.runtime.agents.js";
+import { migrateLegacyOpenAICodexProvider } from "../commands/doctor/shared/legacy-config-migrations.runtime.models.codex.js";
+import { listLegacyChannelCredentialMoves } from "../commands/doctor/shared/legacy-config-migrations.runtime.tier-eval.js";
+import { listLegacyTtsConfigMoves } from "../commands/doctor/shared/legacy-config-migrations.runtime.tts.js";
+import { listLegacyWebConfigMoves } from "../commands/doctor/shared/legacy-web-tools-migrate.js";
+import { planProviderRenames } from "../commands/doctor/shared/provider-rename.js";
+import { ConfigBackupInspectionError, rewriteConfigBackups } from "../config/backup-rotation.js";
 import { isInternalIncludeWriteTarget, resolveConfigIncludeWritePath } from "../config/includes.js";
+import { resolveConfigWidePluginManifestRegistry } from "../config/io.plugin-metadata.js";
+import { projectLegacyAgentRosterEntries } from "../config/legacy.roster.js";
 import { resolveIncludeRoots } from "../config/paths.js";
+import { resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.js";
-import { rejectConfigNonFiniteNumbers } from "../config/value-tree.js";
+import { rejectConfigNonFiniteNumbers, visitConfigValueTree } from "../config/value-tree.js";
 import { realpathViaExistingPrefixSync } from "../infra/path-containment.js";
-import { formatConcreteConfigPath } from "../shared/dot-path.js";
+import { normalizePluginsConfig } from "../plugins/config-state.js";
+import {
+  isManifestOwnerTrustedForInspection,
+  passesManifestOwnerBasePolicy,
+} from "../plugins/manifest-owner-policy.js";
+import { loadBundledPluginPublicArtifactModuleFromCandidatesSync } from "../plugins/public-surface-loader.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
-import { classifyConfigSecretTarget } from "./config-secret-target.js";
-import { deletePathStrict, getPath } from "./path-utils.js";
+import { deletePathStrict, getPath, setPathCreateStrict } from "./path-utils.js";
+import { hasConfiguredPlaintextSecretValue } from "./secret-value.js";
 import { isRecord } from "./shared.js";
 import type { DiscoveredConfigSecretTarget } from "./target-registry-types.js";
-import { discoverConfigSecretTargets, resolveConfigSecretTargetByPath } from "./target-registry.js";
+import { discoverConfigSecretTargets } from "./target-registry.js";
 
 type ConfigBackupSource = {
   path: string;
@@ -90,7 +104,10 @@ function parseSecretsConfigBackupSource(params: {
   try {
     value = parseJsonWithJson5Fallback(params.raw);
   } catch {
-    throw new Error(`Config backup is not valid JSON/JSON5: ${params.backupPath}`);
+    throw new ConfigBackupInspectionError(
+      "parse",
+      `Config backup is not valid JSON/JSON5: ${params.backupPath}. Repair or restore this file, then rerun secrets audit/apply.`,
+    );
   }
   for (let index = params.source.prefix.length - 1; index >= 0; index--) {
     const segment = params.source.prefix[index]!;
@@ -107,7 +124,10 @@ function parseSecretsConfigBackupSource(params: {
     }
   }
   if (!isRecord(value)) {
-    throw new Error(`Config backup must contain a config object: ${params.backupPath}`);
+    throw new ConfigBackupInspectionError(
+      "parse",
+      `Config backup must contain a config object: ${params.backupPath}. Repair or restore this file, then rerun secrets audit/apply.`,
+    );
   }
   return value;
 }
@@ -116,42 +136,123 @@ export function parseSecretsConfigBackup(
   params: Parameters<typeof parseSecretsConfigBackupSource>[0] & { env: NodeJS.ProcessEnv },
 ) {
   const original = parseSecretsConfigBackupSource(params);
-  const config: Record<string, unknown> = structuredClone(original);
-  const roster = migrateLegacyAgentEntries(config, [], {
-    authoredRaw: original,
-    resolvedRaw: original,
-    env: params.env,
-  });
-  const sourceIndexes = new Map(roster?.entries.map(({ id, sourceIndex }) => [id, sourceIndex]));
-  const sourcePath = (segments: string[]) => {
-    const index = sourceIndexes.get(segments[2] ?? "");
-    return segments[0] === "agents" && segments[1] === "entries" && index !== undefined
-      ? ["agents", "list", String(index), ...segments.slice(3)]
-      : segments;
-  };
-  const memorySources: { source: string[]; target: string[] }[] = [];
-  migrateLegacyMemorySearch(config, [], (source, target) => memorySources.push({ source, target }));
   const targets: (DiscoveredConfigSecretTarget & { sourcePath: string[] })[] = [];
-  for (const target of discoverConfigSecretTargets(config, { env: params.env })) {
-    const originalPath = sourcePath(target.pathSegments);
-    const value = getPath(original, originalPath);
-    if (value !== undefined) {
-      targets.push({ ...target, value, sourcePath: originalPath });
-    }
-  }
-  for (const memory of memorySources) {
-    const resolved = resolveConfigSecretTargetByPath(memory.target);
-    if (!resolved) {
-      throw new Error("Historical memory API key has no supported secret target.");
-    }
-    const originalPath = sourcePath(memory.source);
-    targets.push({
-      ...resolved,
-      path: formatConcreteConfigPath(resolved.pathTokens, config),
-      value: getPath(original, originalPath),
-      sourcePath: originalPath,
+  const liveConfig = params.snapshot.config;
+  const normalizedConfig = normalizePluginsConfig(liveConfig.plugins);
+  const registry = resolveConfigWidePluginManifestRegistry({ config: liveConfig, env: params.env });
+  const manifestRegistry = {
+    plugins: registry.plugins.filter(
+      (plugin) =>
+        plugin.origin === "bundled" ||
+        (passesManifestOwnerBasePolicy({ plugin, normalizedConfig }) &&
+          isManifestOwnerTrustedForInspection({
+            plugin,
+            normalizedConfig,
+            rootConfig: liveConfig,
+          })),
+    ),
+  };
+  const rawAgents = getPath(original, ["agents"]);
+  const agents = isRecord(rawAgents) ? rawAgents : undefined;
+  const roster = Array.isArray(agents?.list)
+    ? projectLegacyAgentRosterEntries(agents.list)
+    : undefined;
+  const configs: { config: Record<string, unknown>; roster?: typeof roster }[] = [
+    { config: original },
+  ];
+  if (roster) {
+    configs.push({
+      config: {
+        agents: {
+          entries: Object.fromEntries(roster.entries.map(({ id, config }) => [id, config])),
+        },
+      },
+      roster,
     });
   }
+  for (const { config, roster: projection } of configs) {
+    const sourceIndexes = new Map(
+      projection?.entries.map(({ id, sourceIndex }) => [id, sourceIndex]),
+    );
+    const sourcePath = (segments: string[]) => {
+      const index = sourceIndexes.get(segments[2] ?? "");
+      return segments[0] === "agents" && segments[1] === "entries" && index !== undefined
+        ? ["agents", "list", String(index), ...segments.slice(3)]
+        : segments;
+    };
+    const moves = [
+      ...listLegacyTtsConfigMoves(config),
+      ...listLegacyWebConfigMoves(config),
+      ...listLegacyChannelCredentialMoves(config),
+    ];
+    const onMove = (source: string[], target: string[]) => {
+      moves.push({ source, target });
+    };
+    const migrated = structuredClone(config);
+    migrateLegacyMemorySearch(migrated, [], onMove);
+    normalizeLegacyNanoBananaSkill(migrated, [], onMove);
+    migrateLegacyOpenAICodexProvider(migrated, [], onMove);
+    seedMissingDefaultAccountsFromSingleAccountBase(migrated, [], {
+      onMove,
+      resolveSurface: (key) =>
+        resolveDiscoveredChannelSetupPromotionSurface(key, liveConfig, manifestRegistry),
+    });
+    if (isRecord(config.talk)) {
+      const owner = loadBundledPluginPublicArtifactModuleFromCandidatesSync<
+        typeof import("../../extensions/elevenlabs/doctor-contract-api.js")
+      >({ dirName: "elevenlabs", artifactCandidates: ["doctor-contract-api.js"] });
+      owner?.migrateElevenLabsLegacyTalkConfig(config, onMove);
+    }
+    const voiceCallPath = ["plugins", "entries", "voice-call", "config"];
+    const voiceCall = getPath(config, voiceCallPath);
+    if (isRecord(voiceCall)) {
+      const owner = loadBundledPluginPublicArtifactModuleFromCandidatesSync<
+        typeof import("../../extensions/voice-call/doctor-contract-api.js")
+      >({ dirName: "voice-call", artifactCandidates: ["doctor-contract-api.js"] });
+      owner?.migrateVoiceCallLegacyConfigInput({
+        value: voiceCall,
+        onMove: (source, target) =>
+          onMove([...voiceCallPath, ...source], [...voiceCallPath, ...target]),
+      });
+    }
+    if (getPath(config, ["models", "providers", "ollama"])) {
+      const owner = loadBundledPluginPublicArtifactModuleFromCandidatesSync<
+        typeof import("../../extensions/ollama/doctor-contract-api.js")
+      >({ dirName: "ollama", artifactCandidates: ["doctor-contract-api.js"] });
+      for (const { from, to } of planProviderRenames(config, owner?.providerRenames ?? [])) {
+        onMove(["models", "providers", from], ["models", "providers", to]);
+      }
+    }
+    for (const target of discoverConfigSecretTargets(config, {
+      env: params.env,
+      manifestRegistry,
+    })) {
+      const originalPath = sourcePath(target.pathSegments);
+      const value = getPath(original, originalPath);
+      if (value !== undefined) {
+        targets.push({ ...target, value, sourcePath: originalPath });
+      }
+    }
+    for (const move of moves) {
+      const originalPath = sourcePath(move.source);
+      const value = getPath(original, originalPath);
+      if (value === undefined) {
+        continue;
+      }
+      const mapped = {};
+      setPathCreateStrict(mapped, move.target, value);
+      for (const target of discoverConfigSecretTargets(mapped, {
+        env: params.env,
+        manifestRegistry,
+      })) {
+        targets.push({
+          ...target,
+          sourcePath: [...originalPath, ...target.pathSegments.slice(move.target.length)],
+        });
+      }
+    }
+  }
+  const config = original;
   return { original, config, targets };
 }
 
@@ -160,25 +261,14 @@ type ConfigBackupSelection = {
   sources: readonly ConfigBackupSource[];
   targetPaths: readonly string[][];
   env: NodeJS.ProcessEnv;
+  warnings?: string[];
 };
-
-export function isSecretsConfigBackupSourceSelected(
-  source: ConfigBackupSource,
-  targetPaths: readonly string[][],
-): boolean {
-  return targetPaths.some(
-    (segments) =>
-      source.prefix.every((segment, index) => segments[index] === segment) ||
-      matchesLegacyMemorySearchApiKeySource(source.prefix, segments),
-  );
-}
 
 function scrubSecretsConfigBackupSource(
   params: ConfigBackupSelection & {
     source: ConfigBackupSource;
     raw: string;
     backupPath: string;
-    write: boolean;
   },
 ): string {
   const selectedPaths = new Set(params.targetPaths.map((segments) => JSON.stringify(segments)));
@@ -187,7 +277,13 @@ function scrubSecretsConfigBackupSource(
   for (const target of targets) {
     if (
       selectedPaths.has(JSON.stringify(target.pathSegments)) &&
-      classifyConfigSecretTarget(config, target).plaintext
+      resolveConfigSecretRef({
+        config,
+        path: target.path,
+        value: target.value,
+        defaults: config.secrets?.defaults,
+      }) === null &&
+      hasConfiguredPlaintextSecretValue(target.value, target.entry.expectedResolvedValue)
     ) {
       changed = deletePathStrict(original, target.sourcePath) || changed;
     }
@@ -197,17 +293,32 @@ function scrubSecretsConfigBackupSource(
   }
   if (
     !params.source.writable ||
-    (params.write &&
-      !isInternalIncludeWriteTarget({
-        configPath: params.snapshot.path,
-        includePath: params.backupPath,
-      }))
+    !isInternalIncludeWriteTarget({
+      configPath: params.snapshot.path,
+      includePath: params.backupPath,
+    })
   ) {
-    throw new Error(`Cannot scrub backups of external config include ${params.source.path}`);
+    throw new ConfigBackupInspectionError(
+      "containment",
+      `Cannot scrub backups of external config include ${params.source.path}: ${params.backupPath} failed the internal include write-target containment check. Migrate that file with its owner or securely move its backup outside this backup set, then rerun secrets apply.`,
+    );
   }
   const value =
     params.source.prefix.length === 0 ? original : getPath(original, [...params.source.prefix]);
   rejectConfigNonFiniteNumbers(value);
+  visitConfigValueTree(value, (candidate) => {
+    if (
+      typeof candidate === "number" &&
+      Number.isInteger(candidate) &&
+      !Number.isSafeInteger(candidate)
+    ) {
+      throw new ConfigBackupInspectionError(
+        "precision",
+        `Config backup ${params.backupPath} cannot be rewritten with lossless numeric precision. Convert large integer identifiers to strings with a lossless editor or securely move this backup outside the cleanup set, then rerun secrets apply.`,
+      );
+    }
+    return true;
+  });
   return `${JSON.stringify(value ?? null, null, 2)}\n`;
 }
 
@@ -224,7 +335,6 @@ export function createSecretsConfigBackupTransform(params: ConfigBackupSelection
         source,
         raw: scrubbed,
         backupPath: `${configPath}.bak`,
-        write: true,
       });
     }
     return scrubbed;
@@ -236,7 +346,7 @@ export function scrubSecretsConfigBackups(
 ): string[] {
   const changedFiles = new Set<string>();
   for (const source of params.sources) {
-    if (!isSecretsConfigBackupSourceSelected(source, params.targetPaths)) {
+    if (params.targetPaths.length === 0) {
       continue;
     }
     for (const backupBase of source.backupPaths) {
@@ -244,6 +354,11 @@ export function scrubSecretsConfigBackups(
         backupBase,
         (raw, backupPath) => scrubSecretsConfigBackupSource({ ...params, source, raw, backupPath }),
         params.write,
+        (message) => {
+          if (!params.warnings?.includes(message)) {
+            params.warnings?.push(message);
+          }
+        },
       )) {
         changedFiles.add(changedPath);
       }

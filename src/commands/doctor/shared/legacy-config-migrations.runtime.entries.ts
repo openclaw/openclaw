@@ -14,11 +14,11 @@ import {
 import { copyConfigResolutionFacts } from "../../../config/resolution-facts.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 
-export function migrateLegacyAgentEntries(
+function migrateLegacyAgentEntries(
   raw: Record<string, unknown>,
   changes: string[],
   context?: LegacyConfigMigrationContext,
-): ReturnType<typeof projectLegacyAgentRosterEntries> | undefined {
+): void {
   const agents = getRecord(raw.agents);
   if (
     !agents ||
@@ -45,7 +45,6 @@ export function migrateLegacyAgentEntries(
   delete agents.list;
   Object.assign(raw, applyImplicitAgentRosterDefaults(raw));
   changes.push("Moved agents.list → keyed agents.entries.");
-  return projected;
 }
 
 /** Writers preserve existing responsibilities; Doctor uses the retired marker's original owner. */

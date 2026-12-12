@@ -14,7 +14,11 @@ import {
   isSecretRefHeaderValueMarker,
 } from "../agents/model-auth-markers.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
-import { listConfigBackupPaths, readConfigBackupFile } from "../config/backup-rotation.js";
+import {
+  ConfigBackupInspectionError,
+  listConfigBackupPaths,
+  readConfigBackupFile,
+} from "../config/backup-rotation.js";
 import { resolveStateDir, type OpenClawConfig } from "../config/config.js";
 import { coerceSecretRef, resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
@@ -609,8 +613,7 @@ export async function runSecretsAudit(
         severity: "error",
         file: source.path,
         jsonPath: "<root>",
-        message:
-          "Cannot list config backups; plaintext audit is incomplete. Restore access to the config directory, then rerun secrets audit.",
+        message: `Cannot enumerate the config backup directory for ${source.path}; plaintext audit is incomplete. Restore directory read access, then rerun secrets audit.`,
       });
       continue;
     }
@@ -632,14 +635,16 @@ export async function runSecretsAudit(
           env,
           plaintextOnly: true,
         });
-      } catch {
+      } catch (error) {
         collector.findings.push({
           code: "REF_UNRESOLVED",
           severity: "error",
           file: backupPath,
           jsonPath: "<root>",
           message:
-            "Cannot safely read or parse config backup; plaintext audit is incomplete. Repair or restore the named backup, or securely move it outside the config backup set, then rerun secrets audit.",
+            error instanceof ConfigBackupInspectionError
+              ? `${error.message} Plaintext audit is incomplete.`
+              : `Config backup ${backupPath} failed secret-target inspection; plaintext audit is incomplete. Repair its credential configuration or securely move it outside the config backup set, then rerun secrets audit.`,
         });
       }
     }

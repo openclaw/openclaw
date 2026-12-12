@@ -45,7 +45,6 @@ import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { listAuthProfileStoreTargets, type AuthProfileStoreTarget } from "./auth-store-paths.js";
 import {
   createSecretsConfigBackupTransform,
-  isSecretsConfigBackupSourceSelected,
   listSecretsConfigBackupSources,
   scrubSecretsConfigBackups,
 } from "./config-backups.js";
@@ -438,6 +437,7 @@ async function projectPlanState(params: {
     targetPaths: configBackupTargetPaths,
     env: params.env,
     write: false,
+    warnings,
   })) {
     changedFiles.add(backupPath);
   }
@@ -714,15 +714,6 @@ export async function runSecretsApply(params: {
       snapshots.set(pathname, captureFileSnapshot(pathname));
     }
   };
-  for (const source of projected.configBackupSources) {
-    if (
-      source.writable &&
-      isSecretsConfigBackupSourceSelected(source, projected.configBackupTargetPaths)
-    ) {
-      capture(source.path);
-    }
-  }
-  capture(projected.configPath);
   for (const pathname of projected.envRawByPath.keys()) {
     capture(pathname);
   }
@@ -750,8 +741,28 @@ export async function runSecretsApply(params: {
         targetPaths: projected.configBackupTargetPaths,
         env,
         write: true,
+        warnings: projected.warnings,
       }),
     );
+    for (const [pathname, raw] of projected.envRawByPath.entries()) {
+      writeTextFileAtomic(pathname, raw, 0o600, env);
+    }
+    for (const snapshot of authStoreSnapshots) {
+      const { target } = snapshot;
+      const store = coercePersistedAuthProfileStore(snapshot.store);
+      if (store) {
+        const committed = saveAuthProfileStoreIfPersistenceSnapshotMatches({
+          store,
+          snapshot: snapshot.persistence,
+          agentDir: target.kind === "agent" ? target.agentDir : undefined,
+          ...(target.kind === "shared" ? { stateDir: target.stateDir } : {}),
+        });
+        snapshot.owned = committed.owned;
+        if (!committed.publishRuntimeSnapshots()) {
+          throw new Error(`auth profile runtime publication failed for ${target.path}`);
+        }
+      }
+    }
     if (projected.liveFilesChanged) {
       const transformBackup = createSecretsConfigBackupTransform({
         snapshot: projected.configSnapshot,
@@ -778,31 +789,8 @@ export async function runSecretsApply(params: {
           }),
       );
     }
-    for (const [pathname, raw] of projected.envRawByPath.entries()) {
-      writeTextFileAtomic(pathname, raw, 0o600, env);
-    }
-    for (const snapshot of authStoreSnapshots) {
-      const { target } = snapshot;
-      const store = coercePersistedAuthProfileStore(snapshot.store);
-      if (store) {
-        const committed = saveAuthProfileStoreIfPersistenceSnapshotMatches({
-          store,
-          snapshot: snapshot.persistence,
-          agentDir: target.kind === "agent" ? target.agentDir : undefined,
-          ...(target.kind === "shared" ? { stateDir: target.stateDir } : {}),
-        });
-        // Persisted rows commit before runtime publication. Record their exact
-        // ownership first so a publication failure can still roll them back.
-        snapshot.owned = committed.owned;
-        if (!committed.publishRuntimeSnapshots()) {
-          throw new Error(`auth profile runtime publication failed for ${target.path}`);
-        }
-      }
-    }
     result.changedFiles = [...new Set([...changedFiles, ...scrubbedBackups])].toSorted();
   } catch (err) {
-    // Apply can touch multiple files; restore captured snapshots so partial writes do not leave
-    // config/auth/env stores out of sync when a later write fails.
     for (const [pathname, snapshot] of snapshots.entries()) {
       try {
         restoreFileSnapshot(pathname, snapshot, env);

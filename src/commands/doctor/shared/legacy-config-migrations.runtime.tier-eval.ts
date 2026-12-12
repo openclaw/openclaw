@@ -153,6 +153,28 @@ function migrateSignalEndpoint(
   delete entry.httpPort;
 }
 
+export function* listLegacyChannelCredentialMoves(raw: Record<string, unknown>) {
+  const channel = getRecord(getRecord(raw.channels)?.googlechat);
+  const entries: [Record<string, unknown> | null, string[]][] = [
+    [channel, ["channels", "googlechat"]],
+    ...Object.entries(getRecord(channel?.accounts) ?? {}).map(
+      ([id, entry]): [Record<string, unknown> | null, string[]] => [
+        getRecord(entry),
+        ["channels", "googlechat", "accounts", id],
+      ],
+    ),
+  ];
+  for (const [entry, prefix] of entries) {
+    if (entry && Object.hasOwn(entry, "serviceAccountRef")) {
+      yield {
+        entry,
+        source: [...prefix, "serviceAccountRef"],
+        target: [...prefix, "serviceAccount"],
+      };
+    }
+  }
+}
+
 function migrateChannelAliases(raw: Record<string, unknown>, changes: string[]): void {
   const signal = getRecord(getRecord(raw.channels)?.signal);
   if (signal) {
@@ -165,10 +187,8 @@ function migrateChannelAliases(raw: Record<string, unknown>, changes: string[]):
       migrateSignalEndpoint(entry, path, changes, inherited);
     });
   }
-  visitChannelEntries(raw, "googlechat", (entry, path) => {
-    if (!Object.hasOwn(entry, "serviceAccountRef")) {
-      return;
-    }
+  for (const { entry, source } of listLegacyChannelCredentialMoves(raw)) {
+    const path = source.slice(0, -1).join(".");
     const hadServiceAccount = entry.serviceAccount !== undefined;
     entry.serviceAccount = entry.serviceAccountRef;
     delete entry.serviceAccountRef;
@@ -177,7 +197,7 @@ function migrateChannelAliases(raw: Record<string, unknown>, changes: string[]):
         ? `Moved ${path}.serviceAccountRef → ${path}.serviceAccount (SecretRef precedence preserved).`
         : `Moved ${path}.serviceAccountRef → ${path}.serviceAccount.`,
     );
-  });
+  }
 }
 
 const RESPONSE_PREFIX_CHANNELS = new Set([
