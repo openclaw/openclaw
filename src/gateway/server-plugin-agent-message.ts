@@ -113,6 +113,7 @@ export async function notifyPluginPage(
         client,
         { sessionKey, agentId },
         [profileId],
+        "notification",
       );
       if (!recipients.ok) {
         throw new Error(recipients.error.message);

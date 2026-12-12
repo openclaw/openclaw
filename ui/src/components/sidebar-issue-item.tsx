@@ -1,7 +1,7 @@
 import { For, Show, createMemo } from "solid-js";
 import type { MentionInboxItem } from "../../../packages/gateway-protocol/src/index.js";
 import type { NavigationRouteId } from "../app-navigation.ts";
-import { pathForRoute, pluginPageLocation } from "../app-route-paths.ts";
+import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import type { ExecApprovalDecision, ExecApprovalRequest } from "../app/exec-approval.ts";
 import { hasNativeUpdateBridge } from "../app/native-link-routing.ts";
@@ -14,6 +14,7 @@ import type { PresenceViewer } from "../lib/presence-users.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
+import { pluginPageLocation } from "../plugins/page-location.ts";
 import { SidebarApprovalRow } from "./exec-approval-card-solid.tsx";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 import { sidebarAttentionFocusRef } from "./sidebar-attention-focus.ts";

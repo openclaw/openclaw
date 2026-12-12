@@ -657,6 +657,7 @@ export function createHumanMentionPolicy(params: {
       input: UsersMentionableParams,
       profileIds: readonly string[],
       prepared?: { readTarget: () => MentionSharingTarget | null },
+      purpose: "mention" | "notification" = "mention",
     ): Result<readonly string[], ErrorShape> {
       if (profileIds.length === 0) {
         return ok([]);
@@ -669,7 +670,7 @@ export function createHumanMentionPolicy(params: {
       const { target, profile, canInvite } = context.value;
       const recipients = new Set<string>();
       for (const id of profileIds) {
-        const candidate = recipientProfile(id, target, cfg, canInvite);
+        const candidate = recipientProfile(id, target, cfg, canInvite && purpose === "mention");
         if (
           !candidate ||
           candidate.profileId === profile.profileId ||
@@ -678,7 +679,9 @@ export function createHumanMentionPolicy(params: {
           return err(
             errorShape(
               ErrorCodes.INVALID_REQUEST,
-              "One or more mentioned people are unavailable. Select the recipients again.",
+              purpose === "notification"
+                ? "Select someone who can already read this conversation."
+                : "One or more mentioned people are unavailable. Select the recipients again.",
             ),
           );
         }

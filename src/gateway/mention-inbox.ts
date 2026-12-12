@@ -608,12 +608,12 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
       warnMentionInboxDeprecation("validateRecipients");
       return readOperation(() => policy.validateRecipients(client, input, profileIds));
     },
-    async validateRecipientsAsync(client, input, profileIds) {
+    async validateRecipientsAsync(client, input, profileIds, purpose) {
       try {
         const prepared = await policy.prepareContext(input);
         try {
           return readOperation(() =>
-            policy.validateRecipients(client, input, profileIds, prepared),
+            policy.validateRecipients(client, input, profileIds, prepared, purpose),
           );
         } finally {
           prepared.release();

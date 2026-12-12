@@ -32,6 +32,10 @@ it("validates per-recipient mention grants while preserving legacy recipient eli
       },
     });
     const scope = { agentId: "main", sessionKey: SESSION_KEY };
+    const notify = (id: string) =>
+      f.inbox.validateRecipientsAsync(f.aliceClient, scope, [id], "notification");
+    expect(await notify(f.bob.id)).toMatchObject({ ok: false });
+    expect(await notify(f.carol.id)).toMatchObject({ ok: true });
     const target = { ...scope, entry: loadSessionEntry(scope)! };
     const prepare = (
       access?: "read" | "suggest" | "send",

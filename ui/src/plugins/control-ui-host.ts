@@ -8,7 +8,6 @@ import type {
 } from "../../../src/plugin-sdk/control-ui.js";
 import { isPluginInlineViewVersion } from "../../../src/shared/plugin-inline-view.js";
 import { serializeSidebarEntry } from "../app-navigation.ts";
-import { pluginPageLocation } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../app/operator-access.ts";
 import {
@@ -27,6 +26,7 @@ import { showToast } from "../lib/toast.ts";
 import { createControlUiComponents } from "./control-ui-components.ts";
 import { createPluginRecoveryStorage } from "./control-ui-recovery-storage.ts";
 import type { ControlUiPluginOwner, ControlUiPluginRuntime } from "./control-ui-runtime.ts";
+import { pluginPageLocation } from "./page-location.ts";
 
 export function createControlUiPluginHost(
   getContext: () => ApplicationContext,

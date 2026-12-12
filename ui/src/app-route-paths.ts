@@ -14,7 +14,6 @@ import {
   pluginCatalogIdFromRouteSuffix,
   pluginCatalogRouteSuffix,
 } from "../../packages/plugin-package-contract/src/catalog-route.ts";
-import type { ControlUiPageTarget } from "../../src/plugin-sdk/control-ui.js";
 import { DEFAULT_AGENT_PANEL, isAgentsPanel, type AgentsPanel } from "./lib/agents/panels.ts";
 import type { BoardFace } from "./lib/board/settings.ts";
 import { takeGraphemes } from "./lib/graphemes.ts";
@@ -215,37 +214,6 @@ export function pluginTabLocation(tab: PluginTab, basePath = ""): RouteLocation 
     pathname: slug ? `${normalizeBasePath(basePath)}/${slug}` : pathForRoute("plugin", basePath),
     search: slug ? "" : `?${new URLSearchParams({ plugin: tab.pluginId, id: tab.id })}`,
     hash: "",
-  };
-}
-
-export function pluginPageLocation(
-  tabs: readonly PluginTab[] | undefined,
-  pluginId: string,
-  target: ControlUiPageTarget,
-  basePath: string,
-  initialSearch = "",
-) {
-  const tab = tabs?.find((item) => item.pluginId === pluginId && item.id === target.id);
-  const route = tab?.placement?.startsWith("route:") ? tab.placement.slice("route:".length) : null;
-  const nativeRoute = route && isRouteId(route) ? route : null;
-  const tabLocation = pluginTabLocation(tab ?? { pluginId, id: target.id }, basePath);
-  const path = nativeRoute ? pathForRoute(nativeRoute, basePath) : tabLocation.pathname;
-  const suffix = nativeRoute ? target.path?.map(encodeURIComponent).join("/") : undefined;
-  const search = new URLSearchParams(initialSearch);
-  if (!nativeRoute) {
-    search.delete("plugin");
-    search.delete("id");
-    for (const [key, value] of new URLSearchParams(tabLocation.search)) {
-      search.set(key, value);
-    }
-  }
-  for (const [key, value] of Object.entries(target.params ?? {})) {
-    search.set(`p.${key}`, value);
-  }
-  return {
-    route: nativeRoute ?? ("plugin" as const),
-    pathname: suffix ? `${path}/${suffix}` : path,
-    search: search.size ? `?${search}` : "",
   };
 }
 
