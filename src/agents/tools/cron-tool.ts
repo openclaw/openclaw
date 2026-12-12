@@ -108,6 +108,21 @@ const CRON_RUN_ENQUEUE_TIMEOUT_MS = 60_000;
 
 const CRON_SELF_REMOVE_SCOPE_ERROR = "Automations tool is restricted to the current automation.";
 
+function buildCronSelfRemoveScopeError(capabilities: {
+  activeRun: boolean;
+  nextCheckEnabled: boolean;
+}): string {
+  const allowed = ["status", "list"];
+  if (capabilities.activeRun) {
+    allowed.push("scratch_get", "scratch_set", "record_result");
+  }
+  if (capabilities.nextCheckEnabled) {
+    allowed.push("next_check (check again later, e.g. in 8m)");
+  }
+  const scopeMessage = `${CRON_SELF_REMOVE_SCOPE_ERROR} Allowed here: ${allowed.join(", ")}`;
+  return `${scopeMessage}; get, remove, and runs only work on this automation.`;
+}
+
 function readCronSelfRemoveOnlyJobId(opts: CronToolOptions | undefined) {
   return opts?.selfRemoveOnlyJobId?.trim() || undefined;
 }
@@ -116,6 +131,7 @@ function assertCronSelfRemoveScope(
   opts: CronToolOptions | undefined,
   action: string,
   params: Record<string, unknown>,
+  capabilities: { activeRun: boolean; nextCheckEnabled: boolean },
 ) {
   const selfRemoveOnlyJobId = readCronSelfRemoveOnlyJobId(opts);
   if (!selfRemoveOnlyJobId || action === "status" || action === "list") {
@@ -130,7 +146,7 @@ function assertCronSelfRemoveScope(
       return;
     }
   }
-  throw new Error(CRON_SELF_REMOVE_SCOPE_ERROR);
+  throw new Error(buildCronSelfRemoveScopeError(capabilities));
 }
 
 export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
@@ -199,7 +215,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
           "This turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.",
         );
       }
-      assertCronSelfRemoveScope(opts, action, params);
+      assertCronSelfRemoveScope(opts, action, params, { activeRun, nextCheckEnabled });
       if (action === "plan") {
         return jsonResult(creationPlans.declare(params.slots, params.names));
       }
