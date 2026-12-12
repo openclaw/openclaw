@@ -129,7 +129,7 @@ export function createFollowupTyping(
   });
 }
 
-export function createFollowupAdmissionTyping(
+function createFollowupAdmissionTyping(
   defaults: FollowupRunnerParams,
 ): (turn?: AdmittedFollowupTurn) => Promise<void> {
   return async (turn) => {
