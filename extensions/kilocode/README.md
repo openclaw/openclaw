@@ -18,8 +18,9 @@ sign-in methods does not remove the other saved credential.
 
 ### Sign in to Kilo Gateway (OAuth)
 
-Choose **Sign in to Kilo Gateway** during setup. On a local machine, OpenClaw
-opens your browser for sign-in (PKCE loopback on `127.0.0.1`). You pick your
+Choose **Sign in to Kilo Gateway** during setup. OpenClaw shows
+`https://uts.kiloapps.io/device` and a one-time code; on a local machine it
+opens that page in your browser while displaying the code. You pick your
 Personal account or an organization on the Kilo consent screen; OpenClaw binds
 the sign-in to that choice and refreshes the short-lived access token
 automatically. No `X-KiloCode-OrganizationId` header is sent for OAuth
@@ -33,11 +34,10 @@ routes to `https://ai-gateway.kilo.ai/api/v1`; a model still configured with
 the legacy default `https://api.kilo.ai/api/gateway` is rewritten to the OAuth
 base URL at runtime. API-key routing is unchanged.
 
-On a remote, SSH, or headless host, OpenClaw shows
-`https://uts.kiloapps.io/device` and a one-time code instead. Open that page
-on any device, enter the code, and approve the sign-in. Never enter a code
-that a website or another person gave you. If Kilo rate-limits the code
-request (HTTP 429), wait for the interval shown and request a fresh code.
+Open that page on any device, enter the code, and approve the sign-in. Never
+enter a code that a website or another person gave you. If Kilo rate-limits
+the code request (HTTP 429), wait for the interval shown and request a fresh
+code.
 
 ### API key
 
@@ -57,14 +57,10 @@ Choose **Kilo Gateway API key**, pass `--kilocode-api-key`, or set
 ## Host compatibility
 
 - **OpenClaw `>=2026.12.10`:** API-key setup and inference never load the OAuth
-  module and work unchanged. On CLI hosts that provide `tryOpenUrl`, local
-  sign-in uses browser PKCE loopback and falls back automatically to device-code
-  sign-in when direct host browser launch fails. On hosted UIs that provide
-  `prompter.openUrl`, local sign-in uses browser PKCE loopback and keeps the
-  displayed browser link usable for manual sign-in instead of switching to
-  device code. On older `2026.12.10` CLI hosts without `tryOpenUrl`, OAuth
-  sign-in uses the device-code flow directly so it never waits for a callback
-  after a silent browser launch failure.
+  module and work unchanged. OAuth sign-in uses the device-code flow on every
+  host: OpenClaw shows `https://uts.kiloapps.io/device` and a one-time code,
+  and on a local machine it opens that page in your browser while displaying
+  the code.
 - **Disconnecting:** When the Kilo provider is loaded in the Gateway, Gateway
   Disconnect revokes the selected grant at Kilo (`https://uts.kiloapps.io/revoke`).
   Otherwise, local sign-out removes the profile and consent can be withdrawn at

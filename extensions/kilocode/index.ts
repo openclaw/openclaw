@@ -56,12 +56,12 @@ export default defineSingleProviderPluginEntry({
       {
         id: "oauth",
         label: "Sign in to Kilo Gateway",
-        hint: "Browser sign-in or a one-time code",
+        hint: "One-time code in your browser",
         kind: "oauth",
         wizard: {
           choiceId: "kilocode-oauth",
           choiceLabel: "Sign in to Kilo Gateway",
-          choiceHint: "Browser sign-in or a one-time code",
+          choiceHint: "One-time code in your browser",
           groupId: "kilocode",
           groupLabel: "Kilo Gateway",
           groupHint: "Sign in or use an API key",

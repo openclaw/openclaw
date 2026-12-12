@@ -10,14 +10,10 @@ import {
   providerAuthFailureFromOAuthError,
   type OAuthCredential,
 } from "openclaw/plugin-sdk/provider-auth";
-import { startProviderOAuthLoopbackCallbackServer } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { readResponseTextLimited } from "openclaw/plugin-sdk/provider-http";
 import {
   createOAuthRefreshError,
   createOAuthRefreshResponseError,
-  generateOAuthState,
-  generatePKCE,
-  oauthErrorHtml,
   throwIfOAuthLoginAborted,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { parseRetryAfterHeaderSeconds } from "openclaw/plugin-sdk/retry-runtime";
@@ -39,16 +35,13 @@ import {
 export { KILOCODE_OAUTH_CLIENT_ID, KILOCODE_OAUTH_ISSUER };
 
 const REVOKE_URL = "https://uts.kiloapps.io/revoke";
-const AUTHORIZE_URL = "https://uts.kiloapps.io/authorize";
 const DEVICE_VERIFICATION_URL = "https://uts.kiloapps.io/device";
 const PROFILE_URL = "https://ai-gateway.kilo.ai/api/v1/profile";
 const ACCOUNT_MANAGEMENT_URL = "https://uts.kiloapps.io/signin/apps";
 const INFERENCE_SCOPE = "kilo-gateway:inference";
 const PROFILE_SCOPE = "kilo-gateway:profile.read";
 const GATEWAY_AUDIENCE = "kilo-gateway";
-const RESOURCE = "https://ai-gateway.kilo.ai";
 const REQUEST_TIMEOUT_MS = 10_000;
-const LOOPBACK_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_BODY_BYTES = 64 * 1024;
 const ALLOWED_HOSTS: Record<string, true> = {
   "uts.kiloapps.io": true,
@@ -104,39 +97,6 @@ type HttpResult = {
   retryAfterMs: number;
   retryAfterSeconds?: number;
 };
-
-type LoopbackCallbackResult =
-  | { type: "authorization_code"; code: string; state: string; parameters: URLSearchParams }
-  | { type: "oauth_error"; error: string; errorDescription?: string };
-
-type LoopbackServer = {
-  redirectUrl: string;
-  waitForCallback: () => Promise<LoopbackCallbackResult>;
-  complete: (response: { body: string; contentType: string; status: number }) => Promise<void>;
-  close: () => Promise<void>;
-};
-
-class LoopbackUnavailableError extends Error {}
-
-function escapeHtml(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-function pendingAuthorizationHtml(message: string): string {
-  const safe = escapeHtml(message);
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Authorization received</title></head><body><main><h1>Authorization received</h1><p>${safe}</p></main></body></html>`;
-}
-
-function shouldUseDeviceCode(ctx: ProviderAuthContext): boolean {
-  return (
-    ctx.isRemote || Boolean(ctx.prompter.deviceCode) || (!ctx.prompter.openUrl && !ctx.tryOpenUrl)
-  );
-}
 
 function isUtsRefreshToken(value: string): boolean {
   return UTS_REFRESH_TOKEN_PATTERN.test(value);
@@ -461,158 +421,6 @@ async function postTokenForm(params: {
   });
 }
 
-async function loginLoopback(
-  ctx: ProviderAuthContext,
-  assertCurrent: AssertCurrent,
-): Promise<KilocodeOAuthLogin> {
-  assertCurrent();
-  throwIfOAuthLoginAborted(ctx.signal);
-  const { verifier, challenge } = await generatePKCE();
-  const state = generateOAuthState();
-  let server: LoopbackServer;
-  try {
-    server = await startProviderOAuthLoopbackCallbackServer({
-      redirectUrl: "http://127.0.0.1:0/callback",
-      expectedState: state,
-      bindOnlyHostname: "127.0.0.1",
-      timeoutMs: LOOPBACK_TIMEOUT_MS,
-      signal: ctx.signal,
-      deferResponse: true,
-      renderSuccess: () => ({
-        body: pendingAuthorizationHtml(
-          "Return to OpenClaw while it finishes connecting your account.",
-        ),
-        contentType: "text/html; charset=utf-8",
-      }),
-      renderError: (message) => ({
-        body: oauthErrorHtml(message),
-        contentType: "text/html; charset=utf-8",
-      }),
-    });
-  } catch (cause) {
-    assertCurrent();
-    throwIfOAuthLoginAborted(ctx.signal);
-    throw new LoopbackUnavailableError("Kilo Gateway loopback callback listener unavailable.", {
-      cause,
-    });
-  }
-  const redirectUrl = server.redirectUrl;
-  const authorize = new URL(AUTHORIZE_URL);
-  for (const [key, value] of Object.entries({
-    response_type: "code",
-    client_id: KILOCODE_OAUTH_CLIENT_ID,
-    redirect_uri: redirectUrl,
-    scope: KILOCODE_OAUTH_SCOPE,
-    resource: RESOURCE,
-    code_challenge: challenge,
-    code_challenge_method: "S256",
-    state,
-  })) {
-    authorize.searchParams.set(key, value);
-  }
-  const authorizeUrl = authorize.toString();
-  const progress = ctx.prompter.progress("Waiting for Kilo Gateway sign-in…");
-  let completed = false;
-  const completeWith = async (body: string, status: number) => {
-    try {
-      await server.complete({ body, contentType: "text/html; charset=utf-8", status });
-    } catch {
-      // The browser socket may already be gone; the sign-in outcome stands.
-    }
-  };
-  try {
-    assertCurrent();
-    await ctx.prompter.note(
-      `Open ${authorizeUrl} to sign in to Kilo Gateway.`,
-      "Kilo Gateway sign-in",
-    );
-    assertCurrent();
-    try {
-      if (!ctx.prompter.openUrl && ctx.tryOpenUrl) {
-        const opened = await ctx.tryOpenUrl(authorizeUrl);
-        if (!opened) {
-          assertCurrent();
-          throw new LoopbackUnavailableError(
-            "Kilo Gateway browser could not be opened for sign-in.",
-          );
-        }
-      } else {
-        await ctx.openUrl(authorizeUrl);
-      }
-    } catch (cause) {
-      if (cause instanceof LoopbackUnavailableError) {
-        throw cause;
-      }
-      assertCurrent();
-      if (!ctx.prompter.openUrl) {
-        throw new LoopbackUnavailableError(
-          "Kilo Gateway browser could not be opened for sign-in.",
-          { cause },
-        );
-      }
-      // A hosted UI owns opening the URL; the displayed URL remains usable.
-    }
-    assertCurrent();
-    const result = await server.waitForCallback();
-    assertCurrent();
-    const callbackErrorHtml = () =>
-      oauthErrorHtml("Kilo Gateway sign-in was not completed. Return to OpenClaw and sign in again.");
-    if (result.type !== "authorization_code") {
-      await completeWith(callbackErrorHtml(), 400);
-      throw providerAuthFailureFromOAuthError(result.error);
-    }
-    const issuers = result.parameters.getAll("iss");
-    if (issuers.length !== 1 || issuers[0] !== KILOCODE_OAUTH_ISSUER) {
-      await completeWith(callbackErrorHtml(), 400);
-      throw new Error("Kilo Gateway sign-in callback did not match this sign-in. Sign in again.");
-    }
-    let tokens: TokenSet;
-    try {
-      const exchanged = await postTokenForm({
-        form: {
-          grant_type: "authorization_code",
-          code: result.code,
-          redirect_uri: redirectUrl,
-          code_verifier: verifier,
-        },
-        signal: ctx.signal,
-        assertCurrent,
-      });
-      assertCurrent();
-      if (exchanged.status < 200 || exchanged.status >= 300 || !exchanged.record) {
-        throw new Error("Kilo Gateway sign-in was rejected. Sign in again.");
-      }
-      tokens = parseTokenSet(exchanged.record);
-    } catch (cause) {
-      assertCurrent();
-      await completeWith(callbackErrorHtml(), 400);
-      if (cause instanceof Error && cause.message.startsWith("Kilo Gateway OAuth returned")) {
-        throw cause;
-      }
-      throw new Error("Kilo Gateway sign-in was rejected. Sign in again.", { cause });
-    }
-    let login: KilocodeOAuthLogin;
-    try {
-      login = await finishLogin(tokens, ctx, assertCurrent);
-    } catch (cause) {
-      assertCurrent();
-      await completeWith(callbackErrorHtml(), 400);
-      throw cause;
-    }
-    await completeWith(
-      pendingAuthorizationHtml("Return to OpenClaw to finish connecting your account."),
-      200,
-    );
-    completed = true;
-    return login;
-  } finally {
-    progress.stop(
-      completed ? "Kilo Gateway authorization received" : "Kilo Gateway sign-in stopped",
-    );
-    await server.close();
-  }
-}
-
 type DevicePollResult =
   | { kind: "issued"; tokens: TokenSet }
   | { kind: "pending" }
@@ -847,18 +655,7 @@ export async function loginKilocodeOAuth(ctx: ProviderAuthContext): Promise<Kilo
     ctx.assertCurrent?.();
   };
   assertCurrent();
-  if (shouldUseDeviceCode(ctx)) {
-    return await loginDeviceCode(ctx, assertCurrent);
-  }
-  try {
-    return await loginLoopback(ctx, assertCurrent);
-  } catch (error) {
-    if (error instanceof LoopbackUnavailableError) {
-      assertCurrent();
-      return await loginDeviceCode(ctx, assertCurrent);
-    }
-    throw error;
-  }
+  return await loginDeviceCode(ctx, assertCurrent);
 }
 
 const REFRESH_COOLDOWNS_SYMBOL = Symbol.for("openclaw.kilocode.refreshCooldowns");
@@ -1164,7 +961,6 @@ export function assertKilocodeOAuthGatewayBase(baseUrl: string | undefined): str
 
 export async function prepareKilocodeRuntimeAuth(ctx: {
   apiKey: string;
-  authMode: string;
   model: { baseUrl?: string; headers?: Record<string, unknown> };
 }): Promise<
   | {
@@ -1174,9 +970,6 @@ export async function prepareKilocodeRuntimeAuth(ctx: {
     }
   | undefined
 > {
-  if (ctx.authMode !== "oauth") {
-    return undefined;
-  }
   const headers = ctx.model.headers;
   if (headers && Object.keys(headers).some((name) => name.trim().toLowerCase() === ORG_HEADER)) {
     throw new Error(

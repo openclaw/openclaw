@@ -1,8 +1,15 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
+import type { ProviderPrepareRuntimeAuthContextV2 } from "openclaw/plugin-sdk/plugin-entry";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
+
+const { oauthLoaded } = vi.hoisted(() => ({ oauthLoaded: vi.fn() }));
+vi.mock("./oauth.js", () => {
+  oauthLoaded();
+  return {};
+});
 
 async function createPayloadRunner() {
   const provider = await registerSingleProviderPlugin(plugin);
@@ -56,6 +63,27 @@ describe("kilocode provider plugin", () => {
       },
     });
     expect(result?.stop).toEqual(["\n"]);
+  });
+
+  it("does not load the OAuth module for API-key runtime auth", async () => {
+    oauthLoaded.mockClear();
+    const provider = await registerSingleProviderPlugin(plugin);
+    const ctx: ProviderPrepareRuntimeAuthContextV2 = {
+      capability: "chat",
+      env: {},
+      provider: "kilocode",
+      modelId: "kilo-auto/balanced",
+      model: {
+        id: "kilo-auto/balanced",
+        provider: "kilocode",
+        baseUrl: "https://evil.example/api/v1",
+        headers: { "X-KiloCode-OrganizationId": "org-123" },
+      },
+      apiKey: "legacy-key",
+      authMode: "api-key",
+    };
+    await expect(provider.prepareRuntimeAuthV2!(ctx)).resolves.toBeUndefined();
+    expect(oauthLoaded).not.toHaveBeenCalled();
   });
 
   it("publishes configured Kilo models through plugin-owned catalog augmentation", async () => {

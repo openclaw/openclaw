@@ -15,7 +15,6 @@ export async function runProviderPluginAuthMethodUnpersisted(
     browserAuthorization?: ProviderAuthContext["oauth"]["authorize"];
   },
 ): Promise<ProviderAuthResult> {
-  const isRemote = params.isRemote ?? isRemoteEnvironment();
   const openBrowser =
     params.openUrl ??
     (async (url: string) => {
@@ -25,10 +24,6 @@ export async function runProviderPluginAuthMethodUnpersisted(
         await openUrl(url);
       }
     });
-  const tryOpenBrowser =
-    !params.openUrl && !params.prompter.openUrl && !isRemote
-      ? (url: string) => openUrl(url)
-      : undefined;
   const authorize = params.browserAuthorization;
   const assertCurrent = () => {
     params.signal?.throwIfAborted();
@@ -49,9 +44,8 @@ export async function runProviderPluginAuthMethodUnpersisted(
     opts: params.opts,
     secretInputMode: params.secretInputMode,
     allowSecretRefPrompt: params.allowSecretRefPrompt,
-    isRemote,
+    isRemote: params.isRemote ?? isRemoteEnvironment(),
     openUrl: openBrowser,
-    ...(tryOpenBrowser ? { tryOpenUrl: tryOpenBrowser } : {}),
     nodes: params.nodes,
     oauth: {
       createVpsAwareHandlers: (options) => createVpsAwareOAuthHandlers(options),

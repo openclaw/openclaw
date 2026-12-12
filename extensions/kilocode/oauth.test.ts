@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
-import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  ProviderAuthContext,
+  ProviderPrepareRuntimeAuthContextV2,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { ProviderAuthFailure, type OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
-import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import {
@@ -29,6 +31,14 @@ const REFRESH_3 = "c".repeat(43);
 const FENCE_REFRESH = `openclaw-oauth-refresh-fence:v1:${"0".repeat(32)}:failed:refresh:${"d".repeat(64)}`;
 const FENCE_ACCESS = `openclaw-oauth-refresh-fence:v1:${"0".repeat(32)}:failed:access:${"e".repeat(64)}`;
 const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature";
+const DEVICE_PAYLOAD = {
+  device_code: "d".repeat(43),
+  user_code: "ABCD-EFGH",
+  verification_uri: "https://uts.kiloapps.io/device",
+  verification_uri_complete: "https://uts.kiloapps.io/device#user_code=ABCD-EFGH",
+  expires_in: 600,
+  interval: 0.1,
+};
 
 function jwtAccessToken(claims: Record<string, unknown>) {
   const encode = (value: Record<string, unknown>) =>
@@ -170,7 +180,6 @@ function authContext(overrides: Partial<ProviderAuthContext> = {}) {
     },
     isRemote: false,
     openUrl: vi.fn(async () => {}),
-    tryOpenUrl: vi.fn(async () => true),
     oauth: {
       createVpsAwareHandlers: () => {
         throw new Error("must not use VPS-aware handlers");
@@ -179,60 +188,6 @@ function authContext(overrides: Partial<ProviderAuthContext> = {}) {
     ...overrides,
   };
   return { ctx, progress };
-}
-
-type MockServer = {
-  complete: ReturnType<typeof vi.fn>;
-  close: ReturnType<typeof vi.fn>;
-};
-
-function mockLoopbackServer(
-  params: {
-    iss?: string;
-    duplicateIss?: boolean;
-    bindError?: boolean;
-    type?: "authorization_code" | "oauth_error";
-  } = {},
-): MockServer & { startParams: () => Record<string, unknown> } {
-  let startParams: Record<string, unknown> = {};
-  const complete = vi.fn(async () => {});
-  const close = vi.fn(async () => {});
-  vi.spyOn(providerAuthRuntime, "startProviderOAuthLoopbackCallbackServer").mockImplementation(
-    async (serverParams) => {
-      startParams = serverParams as Record<string, unknown>;
-      if (params.bindError) {
-        throw Object.assign(new Error("listen EACCES"), { code: "EACCES" });
-      }
-      const state = serverParams.expectedState;
-      return {
-        redirectUrl: "http://127.0.0.1:54321/callback",
-        waitForCallback: async () => {
-          if (params.type === "oauth_error") {
-            return { type: "oauth_error" as const, error: "access_denied" };
-          }
-          const parameters = new URLSearchParams();
-          const iss = params.iss === undefined ? ISSUER : params.iss;
-          if (iss) {
-            parameters.set("iss", iss);
-            if (params.duplicateIss) {
-              parameters.append("iss", iss);
-            }
-          }
-          parameters.append("code", "auth-code-123");
-          parameters.set("state", state);
-          return {
-            type: "authorization_code" as const,
-            code: "auth-code-123",
-            state,
-            parameters,
-          };
-        },
-        complete,
-        close,
-      } as never;
-    },
-  );
-  return { complete, close, startParams: () => startParams };
 }
 
 beforeEach(() => {
@@ -271,7 +226,7 @@ describe("manifest", () => {
       method: "oauth",
       choiceId: "kilocode-oauth",
       choiceLabel: "Sign in to Kilo Gateway",
-      choiceHint: "Browser sign-in or a one-time code",
+      choiceHint: "One-time code in your browser",
       groupId: "kilocode",
       groupLabel: "Kilo Gateway",
       groupHint: "Sign in or use an API key",
@@ -283,37 +238,24 @@ describe("manifest", () => {
   });
 });
 
-describe("loopback login", () => {
-  it("exchanges the code for the inference bearer and derives identity from the profile", async () => {
-    const server = mockLoopbackServer();
+describe("device code login identity", () => {
+  async function loginViaDevice(ctx: ProviderAuthContext) {
+    const pending = loginKilocodeOAuth(ctx);
+    void pending.catch(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    return await pending;
+  }
+
+  it("exchanges the device code for the inference bearer and derives identity from the profile", async () => {
+    reply(DEVICE_PAYLOAD);
     reply(issuedTokens());
     reply(profilePayload());
     const { ctx, progress } = authContext();
-    const login = await loginKilocodeOAuth(ctx);
+    const login = await loginViaDevice(ctx);
 
-    expect(server.startParams()).toMatchObject({
-      redirectUrl: "http://127.0.0.1:0/callback",
-      bindOnlyHostname: "127.0.0.1",
-      deferResponse: true,
-    });
-    const note = vi.mocked(ctx.prompter.note).mock.calls[0]![0] as string;
-    const authorize = new URL(note.match(/https:\/\/\S+/)![0]);
-    expect(authorize.origin + authorize.pathname).toBe("https://uts.kiloapps.io/authorize");
-    expect(authorize.searchParams.get("response_type")).toBe("code");
-    expect(authorize.searchParams.get("client_id")).toBe(CLIENT_ID);
-    expect(authorize.searchParams.get("redirect_uri")).toBe("http://127.0.0.1:54321/callback");
-    expect(authorize.searchParams.get("scope")).toBe(
-      "kilo-gateway:inference kilo-gateway:profile.read",
-    );
-    expect(authorize.searchParams.get("resource")).toBe("https://ai-gateway.kilo.ai");
-    expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
-    expect(authorize.searchParams.get("code_challenge")).toBeTruthy();
-    expect(authorize.searchParams.get("state")).toBeTruthy();
-    expect(ctx.tryOpenUrl).toHaveBeenCalledWith(authorize.toString());
-
-    expect(guardedFetch).toHaveBeenCalledTimes(2);
     expect(requestAt(0)).toMatchObject({
-      url: "https://uts.kiloapps.io/token",
+      url: "https://uts.kiloapps.io/device_authorization",
       requireHttps: true,
       maxRedirects: 0,
       capture: false,
@@ -321,18 +263,34 @@ describe("loopback login", () => {
     });
     expect(formAt(0)).toMatchObject({
       client_id: CLIENT_ID,
-      grant_type: "authorization_code",
-      code: "auth-code-123",
-      redirect_uri: "http://127.0.0.1:54321/callback",
+      scope: "kilo-gateway:inference kilo-gateway:profile.read",
     });
-    expect(formAt(0).code_verifier).toBeTruthy();
-    expect(formAt(0)).not.toHaveProperty("client_secret");
-    expect(formAt(0)).not.toHaveProperty("access_token");
-    expect(headersAt(0)).not.toHaveProperty("Authorization");
-    expect(headersAt(0)).not.toHaveProperty("DPoP");
-    expect(requestAt(1).url).toBe("https://ai-gateway.kilo.ai/api/v1/profile");
-    expect(headersAt(1).Authorization).toBe("Bearer profile-access");
-    expect(headersAt(1)).not.toHaveProperty("X-KiloCode-OrganizationId");
+    const note = vi.mocked(ctx.prompter.note).mock.calls[0]![0] as string;
+    expect(note).toContain("https://uts.kiloapps.io/device");
+    expect(note).toContain("ABCD-EFGH");
+    expect(note).not.toContain("#user_code");
+    expect(ctx.openUrl).toHaveBeenCalledWith("https://uts.kiloapps.io/device");
+
+    expect(guardedFetch).toHaveBeenCalledTimes(3);
+    expect(requestAt(1)).toMatchObject({
+      url: "https://uts.kiloapps.io/token",
+      requireHttps: true,
+      maxRedirects: 0,
+      capture: false,
+      policy: { hostnameAllowlist: ["uts.kiloapps.io"] },
+    });
+    expect(formAt(1)).toMatchObject({
+      client_id: CLIENT_ID,
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+      device_code: "d".repeat(43),
+    });
+    expect(formAt(1)).not.toHaveProperty("client_secret");
+    expect(formAt(1)).not.toHaveProperty("access_token");
+    expect(headersAt(1)).not.toHaveProperty("Authorization");
+    expect(headersAt(1)).not.toHaveProperty("DPoP");
+    expect(requestAt(2).url).toBe("https://ai-gateway.kilo.ai/api/v1/profile");
+    expect(headersAt(2).Authorization).toBe("Bearer profile-access");
+    expect(headersAt(2)).not.toHaveProperty("X-KiloCode-OrganizationId");
 
     expect(login.access).toBe("inference-access");
     expect(login.refresh).toBe(REFRESH_1);
@@ -345,38 +303,11 @@ describe("loopback login", () => {
     expect(login.profileName).toMatch(/^[a-f0-9]{32}$/u);
     expect(login).not.toHaveProperty("profileId");
     expect(login).not.toHaveProperty("profileAccess");
-    expect(server.complete).toHaveBeenCalledWith(expect.objectContaining({ status: 200 }));
-    expect(server.close).toHaveBeenCalled();
     expect(progress.stop).toHaveBeenCalledWith("Kilo Gateway authorization received");
-    expect(release).toHaveBeenCalledTimes(2);
-  });
-
-  it("refuses a callback without exactly one matching iss before exchange", async () => {
-    const server = mockLoopbackServer({ iss: "https://evil.example" });
-    const { ctx } = authContext();
-    await expect(loginKilocodeOAuth(ctx)).rejects.toThrow(/Sign in again/u);
-    expect(guardedFetch).not.toHaveBeenCalled();
-    expect(server.complete).toHaveBeenCalledWith(expect.objectContaining({ status: 400 }));
-    expect(server.close).toHaveBeenCalled();
-  });
-
-  it("refuses a callback with duplicate iss parameters before exchange", async () => {
-    mockLoopbackServer({ duplicateIss: true });
-    const { ctx } = authContext();
-    await expect(loginKilocodeOAuth(ctx)).rejects.toThrow(/callback did not match/u);
-    expect(guardedFetch).not.toHaveBeenCalled();
-  });
-
-  it("does not fall back to device code after a consent denial", async () => {
-    const server = mockLoopbackServer({ type: "oauth_error" });
-    const { ctx } = authContext();
-    await expect(loginKilocodeOAuth(ctx)).rejects.toThrow();
-    expect(guardedFetch).not.toHaveBeenCalled();
-    expect(server.complete).toHaveBeenCalledWith(expect.objectContaining({ status: 400 }));
+    expect(release).toHaveBeenCalledTimes(3);
   });
 
   it("keeps the inference sign-in when the profile read fails transiently", async () => {
-    mockLoopbackServer();
     const inferenceAccess = jwtAccessToken({ sub: "account-789", org: "org-999" });
     const payload = issuedTokens();
     payload.issued_tokens = payload.issued_tokens.map((entry) =>
@@ -384,10 +315,11 @@ describe("loopback login", () => {
         ? { ...entry, access_token: inferenceAccess }
         : entry,
     );
+    reply(DEVICE_PAYLOAD);
     reply(payload);
     reply({ error: "temporarily_unavailable" }, 503);
     const { ctx } = authContext();
-    const login = await loginKilocodeOAuth(ctx);
+    const login = await loginViaDevice(ctx);
     const digest = createHash("sha256").update("account-789\norg-999").digest("hex").slice(0, 32);
     expect(login.access).toBe(inferenceAccess);
     expect(login.profileName).toBe(digest);
@@ -399,7 +331,6 @@ describe("loopback login", () => {
   });
 
   it("derives the same profileId and accountId from profile success and JWT fallback", async () => {
-    mockLoopbackServer();
     const provider = await registerSingleProviderPlugin(plugin);
     const method = provider.auth!.find((entry) => entry.id === "oauth")!;
     const inferenceAccess = jwtAccessToken({ sub: "account-789", org: "org-999" });
@@ -409,6 +340,7 @@ describe("loopback login", () => {
         ? { ...entry, access_token: inferenceAccess }
         : entry,
     );
+    reply(DEVICE_PAYLOAD);
     reply(payload);
     reply(
       profilePayload({
@@ -416,11 +348,18 @@ describe("loopback login", () => {
         organization: { id: "org-999", name: "Acme" },
       }),
     );
-    const profileResult = await method.run(authContext({ credentialOnly: true }).ctx);
+    const profilePending = method.run(authContext({ credentialOnly: true }).ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const profileResult = await profilePending;
 
+    reply(DEVICE_PAYLOAD);
     reply(payload);
     reply({ error: "temporarily_unavailable" }, 503);
-    const jwtResult = await method.run(authContext({ credentialOnly: true }).ctx);
+    const jwtPending = method.run(authContext({ credentialOnly: true }).ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const jwtResult = await jwtPending;
 
     expect(jwtResult.profiles[0]!.profileId).toBe(profileResult.profiles[0]!.profileId);
     expect(jwtResult.profiles[0]!.credential.accountId).toBe(
@@ -434,26 +373,17 @@ describe("loopback login", () => {
   });
 
   it("rejects sign-in when the profile read fails and the access token is opaque", async () => {
-    const server = mockLoopbackServer();
+    reply(DEVICE_PAYLOAD);
     reply(issuedTokens());
     reply({ error: "temporarily_unavailable" }, 503);
     const { ctx } = authContext();
-    await expect(loginKilocodeOAuth(ctx)).rejects.toThrow(
+    await expect(loginViaDevice(ctx)).rejects.toThrow(
       /did not return a readable account identity/u,
     );
-    expect(server.complete).toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: 400,
-        body: expect.stringContaining(
-          "Kilo Gateway sign-in was not completed. Return to OpenClaw and sign in again.",
-        ),
-      }),
-    );
-    expect(server.close).toHaveBeenCalled();
   });
 
   it("uses Personal and a fallback label when profile name and email are null", async () => {
-    mockLoopbackServer();
+    reply(DEVICE_PAYLOAD);
     reply(issuedTokens());
     reply(
       profilePayload({
@@ -462,14 +392,14 @@ describe("loopback login", () => {
       }),
     );
     const { ctx } = authContext();
-    const login = await loginKilocodeOAuth(ctx);
+    const login = await loginViaDevice(ctx);
     expect(login.displayName).toBe("Kilo account (Personal)");
     expect(login.accountId).toBe(formatKilocodeAccountId("account-123", ""));
     expect(login.email).toBeUndefined();
   });
 
   it("rejects a token response that only carries a top-level access_token", async () => {
-    const server = mockLoopbackServer();
+    reply(DEVICE_PAYLOAD);
     reply({
       access_token: "top-level-access-must-not-win",
       token_type: "Bearer",
@@ -479,114 +409,19 @@ describe("loopback login", () => {
       refresh_token_expires_in: 2_592_000,
     });
     const { ctx } = authContext();
-    await expect(loginKilocodeOAuth(ctx)).rejects.toThrow(/invalid credentials/u);
-    expect(server.complete).toHaveBeenCalledWith(expect.objectContaining({ status: 400 }));
+    await expect(loginViaDevice(ctx)).rejects.toThrow(/invalid credentials/u);
   });
 
   it("rejects issued tokens for a foreign audience", async () => {
-    mockLoopbackServer();
     const payload = issuedTokens();
     payload.issued_tokens = payload.issued_tokens.map((entry) => ({
       ...entry,
       audience: "other-service",
     }));
+    reply(DEVICE_PAYLOAD);
     reply(payload);
     const { ctx } = authContext();
-    await expect(loginKilocodeOAuth(ctx)).rejects.toThrow(/invalid credentials/u);
-  });
-});
-
-describe("real loopback transport", () => {
-  it("completes a real HTTP callback round trip on 127.0.0.1", async () => {
-    vi.useRealTimers();
-    reply(issuedTokens());
-    reply(profilePayload());
-    const { ctx } = authContext();
-    let responsePromise: Promise<Response> | undefined;
-    ctx.tryOpenUrl = vi.fn(async (url: string) => {
-      const authorize = new URL(url);
-      const callback = new URL(authorize.searchParams.get("redirect_uri")!);
-      callback.searchParams.set("iss", ISSUER);
-      callback.searchParams.set("code", "real-loopback-code");
-      callback.searchParams.set("state", authorize.searchParams.get("state")!);
-      responsePromise = fetch(callback.toString());
-      return true;
-    });
-    const login = await loginKilocodeOAuth(ctx);
-    expect(login.access).toBe("inference-access");
-    expect(login.displayName).toBe("Ada Lovelace (Acme)");
-    const response = await responsePromise!;
-    expect(response.status).toBe(200);
-    const body = await response.text();
-    expect(body).toContain("Authorization received");
-    expect(body).not.toContain("You’re connected");
-    expect(formAt(0)).toMatchObject({ code: "real-loopback-code" });
-  });
-});
-
-describe("browser launch fallback", () => {
-  const devicePayload = {
-    device_code: "d".repeat(43),
-    user_code: "ABCD-EFGH",
-    verification_uri: "https://uts.kiloapps.io/device",
-    verification_uri_complete: "https://uts.kiloapps.io/device#user_code=ABCD-EFGH",
-    expires_in: 600,
-    interval: 0.1,
-  };
-
-  it("closes the loopback listener and falls back to device sign-in when tryOpenUrl throws", async () => {
-    const server = mockLoopbackServer();
-    reply(devicePayload);
-    reply(issuedTokens());
-    reply(profilePayload());
-    const { ctx } = authContext();
-    ctx.tryOpenUrl = vi.fn(async () => {
-      throw new Error("no browser available");
-    });
-    const pending = loginKilocodeOAuth(ctx);
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(100);
-    const login = await pending;
-    expect(login.access).toBe("inference-access");
-    expect(server.close).toHaveBeenCalled();
-    expect(ctx.tryOpenUrl).toHaveBeenCalledWith(
-      expect.stringContaining("https://uts.kiloapps.io/authorize"),
-    );
-    expect(requestAt(0).url).toBe("https://uts.kiloapps.io/device_authorization");
-  });
-
-  it("uses device sign-in automatically on older CLI hosts without tryOpenUrl", async () => {
-    const start = vi.spyOn(providerAuthRuntime, "startProviderOAuthLoopbackCallbackServer");
-    reply(devicePayload);
-    reply(issuedTokens());
-    reply(profilePayload());
-    const { ctx } = authContext({ tryOpenUrl: undefined });
-    const pending = loginKilocodeOAuth(ctx);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(start).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(100);
-    const login = await pending;
-    expect(login.access).toBe("inference-access");
-    expect(requestAt(0).url).toBe("https://uts.kiloapps.io/device_authorization");
-  });
-
-  it("closes the loopback listener and falls back to device sign-in when tryOpenUrl returns false", async () => {
-    const server = mockLoopbackServer();
-    reply(devicePayload);
-    reply(issuedTokens());
-    reply(profilePayload());
-    const { ctx } = authContext();
-    ctx.tryOpenUrl = vi.fn(async () => false);
-    const pending = loginKilocodeOAuth(ctx);
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(100);
-    const login = await pending;
-    expect(login.access).toBe("inference-access");
-    expect(server.close).toHaveBeenCalled();
-    expect(ctx.tryOpenUrl).toHaveBeenCalledWith(
-      expect.stringContaining("https://uts.kiloapps.io/authorize"),
-    );
-    expect(requestAt(0).url).toBe("https://uts.kiloapps.io/device_authorization");
+    await expect(loginViaDevice(ctx)).rejects.toThrow(/invalid credentials/u);
   });
 });
 
@@ -601,7 +436,6 @@ describe("device code login", () => {
   };
 
   it("shows the bare device URL and code, waits interval first, and slows after slow_down", async () => {
-    const start = vi.spyOn(providerAuthRuntime, "startProviderOAuthLoopbackCallbackServer");
     reply(devicePayload);
     reply({ error: "authorization_pending" }, 400);
     reply({ error: "slow_down" }, 400);
@@ -610,7 +444,6 @@ describe("device code login", () => {
     const { ctx, progress } = authContext({ isRemote: true });
     const pending = loginKilocodeOAuth(ctx);
     await vi.advanceTimersByTimeAsync(0);
-    expect(start).not.toHaveBeenCalled();
     const note = vi.mocked(ctx.prompter.note).mock.calls[0]![0] as string;
     expect(note).toContain("https://uts.kiloapps.io/device");
     expect(note).toContain("ABCD-EFGH");
@@ -636,7 +469,6 @@ describe("device code login", () => {
   });
 
   it("opens the bare device URL before publishing the code in the hosted flow", async () => {
-    const start = vi.spyOn(providerAuthRuntime, "startProviderOAuthLoopbackCallbackServer");
     reply(devicePayload);
     reply(issuedTokens());
     reply(profilePayload());
@@ -644,7 +476,6 @@ describe("device code login", () => {
     ctx.prompter.deviceCode = vi.fn(async () => {});
     const pending = loginKilocodeOAuth(ctx);
     await vi.advanceTimersByTimeAsync(0);
-    expect(start).not.toHaveBeenCalled();
     expect(ctx.openUrl).toHaveBeenCalledTimes(1);
     expect(ctx.openUrl).toHaveBeenCalledWith("https://uts.kiloapps.io/device");
     expect(ctx.openUrl).not.toHaveBeenCalledWith(expect.stringContaining("user_code"));
@@ -661,20 +492,6 @@ describe("device code login", () => {
     await vi.advanceTimersByTimeAsync(100);
     const login = await pending;
     expect(login.access).toBe("inference-access");
-  });
-
-  it("falls back to device code only when the loopback listener cannot bind", async () => {
-    mockLoopbackServer({ bindError: true });
-    reply(devicePayload);
-    reply(issuedTokens());
-    reply(profilePayload());
-    const { ctx } = authContext();
-    const pending = loginKilocodeOAuth(ctx);
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(100);
-    const login = await pending;
-    expect(login.access).toBe("inference-access");
-    expect(requestAt(0).url).toBe("https://uts.kiloapps.io/device_authorization");
   });
 
   it("rejects a device response whose verification URI is not the bare device page as provider_unavailable", async () => {
@@ -1060,7 +877,7 @@ describe("revoke", () => {
 
 describe("gateway guard", () => {
   it("allows only approved HTTPS gateway bases on the OAuth path", async () => {
-    const base = { apiKey: "inference-access", authMode: "oauth" };
+    const base = { apiKey: "inference-access" };
     await expect(
       prepareKilocodeRuntimeAuth({
         ...base,
@@ -1131,26 +948,6 @@ describe("gateway guard", () => {
       }),
     ).rejects.toThrow(/OrganizationId/u);
   });
-
-  it("leaves API-key runtime auth untouched", async () => {
-    await expect(
-      prepareKilocodeRuntimeAuth({
-        apiKey: "legacy-key",
-        authMode: "api-key",
-        model: {
-          baseUrl: "https://evil.example/api/v1",
-          headers: { "X-KiloCode-OrganizationId": "org-123" },
-        },
-      }),
-    ).resolves.toBeUndefined();
-    await expect(
-      prepareKilocodeRuntimeAuth({
-        apiKey: "legacy-key",
-        authMode: "api-key",
-        model: { baseUrl: "https://api.kilo.ai/api/gateway" },
-      }),
-    ).resolves.toBeUndefined();
-  });
 });
 
 describe("plugin wiring", () => {
@@ -1184,31 +981,35 @@ describe("plugin wiring", () => {
     ).resolves.toBeUndefined();
     expect(formAt(1)).toEqual({ token: REFRESH_1, client_id: CLIENT_ID });
 
-    await expect(
-      provider.prepareRuntimeAuthV2!({
-        capability: "chat",
-        env: {},
+    const runtimeCtx: ProviderPrepareRuntimeAuthContextV2 = {
+      capability: "chat",
+      env: {},
+      provider: "kilocode",
+      modelId: "kilo-auto/balanced",
+      model: {
+        id: "kilo-auto/balanced",
         provider: "kilocode",
-        modelId: "kilo-auto/balanced",
-        model: {
-          id: "kilo-auto/balanced",
-          provider: "kilocode",
-          baseUrl: "https://evil.example/api/v1",
-        },
-        apiKey: "inference-access",
-        authMode: "oauth",
-      } as never),
-    ).rejects.toThrow(/approved Kilo Gateway/u);
+        baseUrl: "https://evil.example/api/v1",
+      },
+      apiKey: "inference-access",
+      authMode: "oauth",
+    };
+    await expect(provider.prepareRuntimeAuthV2!(runtimeCtx)).rejects.toThrow(
+      /approved Kilo Gateway/u,
+    );
   });
 
   it("runs login through the registered method and persists registration metadata", async () => {
-    mockLoopbackServer();
+    reply(DEVICE_PAYLOAD);
     reply(issuedTokens());
     reply(profilePayload());
     const provider = await registerSingleProviderPlugin(plugin);
     const method = provider.auth!.find((entry) => entry.id === "oauth")!;
     const { ctx } = authContext({ credentialOnly: true });
-    const result = await method.run(ctx);
+    const pending = method.run(ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await pending;
     expect(result.profiles).toHaveLength(1);
     expect(result.profiles[0]).toMatchObject({
       credential: {
@@ -1231,13 +1032,16 @@ describe("plugin wiring", () => {
   });
 
   it("seeds the Kilo provider preset in replace mode during full OAuth onboarding", async () => {
-    mockLoopbackServer();
+    reply(DEVICE_PAYLOAD);
     reply(issuedTokens());
     reply(profilePayload());
     const provider = await registerSingleProviderPlugin(plugin);
     const method = provider.auth!.find((entry) => entry.id === "oauth")!;
     const { ctx } = authContext({ config: { models: { mode: "replace" } } });
-    const result = await method.run(ctx);
+    const pending = method.run(ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await pending;
     expect(result.profiles).toHaveLength(1);
     expect(
       result.configPatch?.models?.providers?.kilocode?.models?.map((entry) => entry.id),
@@ -1289,12 +1093,15 @@ describe("org-scoped accountId persistence", () => {
   it("emits documented keys only and keeps Personal vs Organization distinct after JSON round-trip", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     const method = provider.auth!.find((entry) => entry.id === "oauth")!;
-    mockLoopbackServer();
     const loginCredential = async (organization: unknown) => {
+      reply(DEVICE_PAYLOAD);
       reply(issuedTokens());
       reply(profilePayload({ organization }));
       const { ctx } = authContext({ credentialOnly: true });
-      const result = await method.run(ctx);
+      const pending = method.run(ctx);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(100);
+      const result = await pending;
       return result.profiles[0]!.credential;
     };
     const organizationCredential = await loginCredential({ id: "org-456", name: "Acme" });

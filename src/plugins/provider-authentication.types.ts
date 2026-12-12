@@ -122,11 +122,6 @@ export type ProviderAuthContext = {
   isRemote: boolean;
   openUrl: (url: string) => Promise<void>;
   /**
-   * Optional host browser opener returning whether launch succeeded.
-   * Provided when the runner owns opening a local host browser directly.
-   */
-  tryOpenUrl?: (url: string) => Promise<boolean>;
-  /**
    * Paired nodes, present only when sign-in runs inside the Gateway (absent in offline CLI login).
    * Invocations go through Gateway `node.invoke` policy with the sign-in caller's authority.
    */
