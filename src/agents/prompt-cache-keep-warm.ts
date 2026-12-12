@@ -41,7 +41,10 @@ import { resolveCompactionTimeoutMs } from "./embedded-agent-runner/compaction-s
 import { resolveExtraParams } from "./embedded-agent-runner/extra-params.js";
 import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
 import { resolveFastModeState } from "./fast-mode.js";
-import { matchesIdleCompactionHistory } from "./prompt-cache-idle-compaction.js";
+import {
+  isIdleSummaryDisabled,
+  matchesIdleCompactionHistory,
+} from "./prompt-cache-idle-compaction.js";
 import {
   MAX_WARM_TTL_MS,
   nextPromptCacheKeepWarmDueAtMs as nextDueAtMs,
@@ -658,7 +661,8 @@ async function processCandidate(
   });
   const heldForSelected =
     held && selected?.provider === held.route.provider && selected.model === held.route.model;
-  if (held && heldForSelected) {
+  // Turning idle summaries off retires one held for any route, not only the selected one.
+  if (held && (heldForSelected || isIdleSummaryDisabled(cfg))) {
     state.held.discard(key, held);
   }
   if (typeof plan === "string") {
@@ -743,6 +747,7 @@ async function processCandidate(
           requester,
           timeoutMs: PING_TIMEOUT_MS,
           cachePrewarm: true,
+          sourceTarget: target,
           abortSignal: signal,
           // A late wake must not pay to write a cache that already expired.
           assertCallerCurrent: () => {

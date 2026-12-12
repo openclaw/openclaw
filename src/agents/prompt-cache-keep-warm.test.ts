@@ -516,6 +516,15 @@ describe("keep-warm eligibility", () => {
       heldOther: true,
       slot: "ping",
     },
+    // Turning idle summaries off retires another model's summary too.
+    {
+      name: "a session switched away from its held summary's model with idle compaction off",
+      promptTokens: 100_000,
+      pings: 2,
+      heldOther: true,
+      idleOff: true,
+      slot: "ping",
+    },
     {
       name: "inputs appended through a store alias during generation and validation",
       promptTokens: 160_000,
@@ -882,7 +891,16 @@ describe("keep-warm eligibility", () => {
           row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
         );
         if ("heldOther" in row) {
-          expect(promptCacheKeepWarmState.held.get(key, target)?.route.provider).toBe("anthropic");
+          expect(promptCacheKeepWarmState.held.get(key, target)?.route.provider).toBe(
+            "idleOff" in row ? undefined : "anthropic",
+          );
+        }
+        if (row.slot === "ping") {
+          // The ping rebuilds the source's switch view, held summary included.
+          expect(forkSpy.mock.calls.at(-1)?.[0].sourceTarget).toMatchObject({
+            sessionKey,
+            sessionId: "slot-sid",
+          });
         }
         if (row.slot === "ping" && !("pending" in row)) {
           expect((await readSessionEntryReadOnlyInWorker(target))?.promptCacheExpiresAt).toBe(

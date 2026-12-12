@@ -24,6 +24,7 @@ import {
 } from "../../../shared/immutable-data.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
+import { promptCacheKeepWarmState } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
@@ -281,12 +282,23 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
     await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
     return fixture.agent.state.messages;
   };
-  // A prewarm sends the prefix the source session's switched turns cached.
-  const prewarm = await run({ sessionForkRequest: { cachePrewarm: true } });
+  // A prewarm sends the prefix the source session's switched turns cached, and looks up the
+  // held summary under the source's transcript binding.
+  const sourceTarget = {
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    sessionId: "parent-session",
+    storePath: "/tmp/s11-hierarchy/sessions.json",
+  };
+  const heldGet = vi.spyOn(promptCacheKeepWarmState.held, "get");
+  const prewarm = await run({ sessionForkRequest: { cachePrewarm: true, sourceTarget } });
   expect(JSON.stringify(prewarm[0])).toContain("Session agent:main:main.");
   expect(prewarm.length).toBeLessThan(81);
-  // Other detached forks keep their own history handling.
+  expect(heldGet).toHaveBeenCalledWith(expect.any(String), sourceTarget);
+  // An idle summary (cached reply) and other detached forks read the whole history.
+  expect(await run({ sessionForkRequest: { cachedReply: true } })).toHaveLength(81);
   expect(await run({})).toHaveLength(81);
+  heldGet.mockRestore();
 });
 
 it("reuses restored tool history fragments across turns without changing request bytes", async () => {

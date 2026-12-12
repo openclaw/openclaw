@@ -295,11 +295,9 @@ export async function prepareEmbeddedAttemptHistory(
     }
     // After a model switch (explicit or fallback), a large history becomes a bounded,
     // deterministic view; the transcript is unchanged. Context engines own their assembly.
-    // A fork that reads the session's cache (prewarm, cached reply) rebuilds the same view
-    // under its source session, so it sends the prefix the session's own turns cached.
-    const cacheReadFork = Boolean(
-      attempt.sessionForkRequest?.cachePrewarm || attempt.sessionForkRequest?.cachedReply,
-    );
+    // A prewarm rebuilds the same view under its source session, so it sends the prefix the
+    // session's own turns cached. Other forks, including an idle summary, read the history whole.
+    const cacheReadFork = attempt.sessionForkRequest?.cachePrewarm === true;
     const viewSessionKey = cacheReadFork ? attempt.sandboxSessionKey : attempt.sessionKey;
     if (
       !isSettledTurnFinalization &&
@@ -313,9 +311,12 @@ export async function prepareEmbeddedAttemptHistory(
         if (isIdleSummaryDisabled(attempt.config)) {
           return undefined;
         }
+        const viewTarget = cacheReadFork
+          ? attempt.sessionForkRequest?.sourceTarget
+          : sessionManager.getSessionTarget();
         const held = promptCacheKeepWarmState.held.get(
           promptCacheKeepWarmCandidateKey(sessionAgentId, sessionKey),
-          sessionManager.getSessionTarget(),
+          viewTarget,
         );
         return held &&
           !held.pendingAppend &&
@@ -323,7 +324,7 @@ export async function prepareEmbeddedAttemptHistory(
           held.result.firstKeptEntryId &&
           matchesIdleCompactionHistory(
             held,
-            sessionManager.getSessionTarget(),
+            viewTarget,
             sessionManager,
             sessionManager[sessionManagerReadTranscriptBranch](),
             true,

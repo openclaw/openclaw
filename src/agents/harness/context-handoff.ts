@@ -28,7 +28,15 @@ export function handoffMaxBytes(contextTokens: number, maxActiveTranscriptBytes?
   return maxActiveTranscriptBytes === undefined ? cap : Math.min(cap, maxActiveTranscriptBytes);
 }
 
-export type HandoffItem<T> = { value: T; role: string; bytes: number; id?: string };
+export type HandoffItem<T> = {
+  value: T;
+  role: string;
+  bytes: number;
+  /** Messages in this unit, for the pointer's counts; 1 when omitted. */
+  count?: number;
+  /** Lookup ids of its messages, oldest first. */
+  ids?: readonly string[];
+};
 
 export type HandoffPointer = {
   sessionKey: string;
@@ -197,12 +205,13 @@ export function selectHandoff<T>(input: {
   pointer: HandoffPointer;
 }): { values: T[]; pointer?: string; omitted: number } {
   const { items, summary, pointer } = input;
-  const total = items.length + (summary ? 1 : 0);
+  const countOf = (item: HandoffItem<T>) => item.count ?? 1;
+  const total = items.reduce((sum, item) => sum + countOf(item), summary ? 1 : 0);
   const pointerBytes = (text: string) => Buffer.byteLength(text) + 1;
   // The widest pointer: nothing included (the count widened to any included number), newest
   // ids listed. An allowance it does not fit gets the pointer without ids, and an allowance
   // even that does not fit gets neither pointer nor history, so no cut goes unannounced.
-  const allIds = items.flatMap((item) => item.id ?? []);
+  const allIds = items.flatMap((item) => item.ids ?? []);
   const widest = (ids: readonly string[]) =>
     pointerBytes(renderPointer(pointer, 0, total, ids, Boolean(summary))) + String(total).length;
   const fitsPointer = total > 0 && widest([]) <= input.maxBytes;
@@ -240,10 +249,12 @@ export function selectHandoff<T>(input: {
     ...(keepSummary && summary ? [summary.value] : []),
     ...items.filter((_, index) => selected.has(index)).map((item) => item.value),
   ];
-  const omitted = total - values.length;
-  const omittedIds = items.flatMap((item, index) =>
-    !selected.has(index) && item.id ? item.id : [],
+  const included = items.reduce(
+    (sum, item, index) => sum + (selected.has(index) ? countOf(item) : 0),
+    keepSummary ? 1 : 0,
   );
+  const omitted = total - included;
+  const omittedIds = items.flatMap((item, index) => (selected.has(index) ? [] : (item.ids ?? [])));
   return {
     values,
     omitted,
@@ -251,7 +262,7 @@ export function selectHandoff<T>(input: {
       ? undefined
       : renderPointer(
           pointer,
-          values.length,
+          included,
           total,
           pointer.historyTool && idLimit ? omittedIds.slice(-idLimit) : [],
           Boolean(summary && !keepSummary),
@@ -455,16 +466,19 @@ export function selectSwitchView(params: {
     const message = messages[index]!;
     const group = items.at(-1);
     const stubbed = stubHandoffToolResult(message, params.entryId(message), historyTool);
+    const id = params.entryId(message);
     if (group && ((message.role !== "user" && message.role !== "assistant") || insidePair(index))) {
       group.value.push(stubbed);
       group.bytes += replayMessageBytes(stubbed);
+      group.count = (group.count ?? 1) + 1;
+      group.ids = id ? [...(group.ids ?? []), id] : group.ids;
       continue;
     }
     items.push({
       value: [stubbed],
       role: message.role,
       bytes: replayMessageBytes(stubbed),
-      id: params.entryId(message),
+      ids: id ? [id] : [],
     });
   }
   const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");

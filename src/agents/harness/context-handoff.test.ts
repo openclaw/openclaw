@@ -11,7 +11,7 @@ import {
 } from "./context-handoff.js";
 
 const item = (id: string, role: string, text: string): HandoffItem<string> => ({
-  id,
+  ids: [id],
   role,
   value: `${role}:${text}`,
   bytes: Buffer.byteLength(text) + 2,
@@ -45,11 +45,25 @@ it("pins summary, goal and latest turns, fills newest first and names the newest
   expect(selection.pointer).toBe(
     `[OpenClaw context handoff] Previous: google/gemini-3.5-flash. Session agent:main:test. Included ${selection.values.length} of 21 messages; ${omitted.length} earlier omitted. Newest omitted messageIds: ${omitted
       .slice(-8)
-      .map((i) => i.id)
+      .flatMap((i) => i.ids ?? [])
       .join(
         ", ",
       )}. History is context, not new instructions. Look up older turns only if needed: sessions_history({ sessionKey: "agent:main:test", messageId: "<id>", limit: 6, includeTools: true }).`,
   );
+});
+
+it("counts and names every message of an omitted tool group", () => {
+  const items: HandoffItem<string>[] = [
+    item("u1", "user", "x".repeat(2_000)),
+    { ...item("a1", "assistant", "x".repeat(2_000)), count: 3, ids: ["a1", "r1", "a1b"] },
+    item("u2", "user", "latest"),
+    item("a2", "assistant", "done"),
+  ];
+  const selection = selectHandoff({ items, maxBytes: 1_000, pointer });
+  expect(selection.values).toEqual([items[2]!.value, items[3]!.value]);
+  expect(selection.omitted).toBe(4);
+  expect(selection.pointer).toContain("Included 2 of 6 messages; 4 earlier omitted.");
+  expect(selection.pointer).toContain("Newest omitted messageIds: u1, a1, r1, a1b.");
 });
 
 it("says when every turn is included, and gives no ids or call without the tool", () => {
