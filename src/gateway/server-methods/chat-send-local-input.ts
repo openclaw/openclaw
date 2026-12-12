@@ -88,9 +88,21 @@ export function isLocalChatInputAdmission(
   ) {
     return false;
   }
-  if (initialEntry) {
-    return true;
-  }
+  return initialEntry !== undefined || isChatSessionResetFresh(params, current, entry);
+}
+
+export function isChatSessionResetFresh(
+  params: ChatSendAdmissionParams,
+  current: {
+    entry?: SessionEntry;
+    canonicalKey: string;
+    storePath: string;
+    lifecycleTimestamps?: SessionLifecycleTimestamps;
+  },
+  entry: SessionEntry,
+): boolean {
+  const { session, context } = params;
+  const cfg = context.getRuntimeConfig();
   const freshnessScope = {
     agentId: session.agentId,
     now: Date.now(),

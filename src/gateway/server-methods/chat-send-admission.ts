@@ -60,6 +60,7 @@ import {
 import { prepareChatSendInterruptAdmission } from "./chat-send-interrupt-admission.js";
 import {
   isDirectChatSession,
+  isChatSessionResetFresh,
   isLocalChatInputAdmission,
   withChatPlacement,
   type PreparedChatPlacement,
@@ -401,6 +402,16 @@ export async function admitChatSend(
           throw new SessionGoalOperationError(
             "invalid",
             "Goals start only in a direct chat session. Send this as a normal message instead.",
+          );
+        }
+        if (
+          request.goalStart &&
+          latestEntry &&
+          !isChatSessionResetFresh(params, latestSession, latestEntry)
+        ) {
+          throw new SessionGoalOperationError(
+            "invalid",
+            "This session has reset. Send a message to start the new session, then start the goal.",
           );
         }
         const localInput = isLocalChatInputAdmission(

@@ -483,6 +483,33 @@ describe("Goal chat admission and continuation", () => {
     await expectNoDispatch();
   });
 
+  it("refuses a Goal start on a session that reset would replace", async () => {
+    const expiredAt = Date.now() - 120_000;
+    const previousSessionConfig = testState.sessionConfig;
+    testState.sessionConfig = { reset: { mode: "idle", idleMinutes: 1 } };
+    try {
+      await writeSessionStore({
+        entries: {
+          main: {
+            sessionId,
+            updatedAt: expiredAt,
+            sessionStartedAt: expiredAt,
+            lastInteractionAt: expiredAt,
+            status: "done",
+          },
+        },
+      });
+      await prepareGatewayReplyRuntimeForTest({ force: true });
+      const response = await rpc("chat.send", goalStart("Keep this Goal across the reset"));
+      expect(response.mock.calls[0]?.[0]).toBe(false);
+      expect(response.mock.calls[0]?.[2]).toMatchObject({ code: "INVALID_REQUEST" });
+      expect(loadSessionEntry(scope())?.goal).toBeUndefined();
+      await expectNoDispatch();
+    } finally {
+      testState.sessionConfig = previousSessionConfig;
+    }
+  });
+
   registerGoalChatOperationCollisionCases({
     scope,
     goalStart,
