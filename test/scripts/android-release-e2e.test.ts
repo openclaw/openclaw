@@ -120,6 +120,7 @@ it("rejects the candidate checkout as the stable client", async () => {
 it.each([
   "compatibility",
   "default",
+  "gradle-bootstrap-failure",
   "build-failure",
   "phone-review-v2026.12.9-build-failure",
   "phone-review-v2026.12.10-build-failure",
@@ -242,6 +243,15 @@ it.each([
       if (options.bin === "git") {
         emit(execFileSync("git", args, { cwd: options.cwd, encoding: "utf8" }));
       } else if (args.includes("scripts/run-android-gradle.mts")) {
+        if (args.includes("--version")) {
+          if (scenario === "gradle-bootstrap-failure") {
+            child.stderr.write(
+              "Could not download https://services.gradle.org/distributions/private-version",
+            );
+            return 1;
+          }
+          return 0;
+        }
         launchedFrom.push(options.cwd);
         helpersAtBuild.push(readFileSync(path.join(options.cwd, uiHelper), "utf8"));
         phoneTestsAtBuild.push(readFileSync(path.join(options.cwd, phoneTest), "utf8"));
@@ -395,6 +405,25 @@ it.each([
       expect(proof.status).toBe("failed");
       expect(proof.failure).toBe("gateway-install");
       expect(counters.size).toBe(0);
+    } else if (scenario === "gradle-bootstrap-failure") {
+      expect(proof).toMatchObject({
+        status: "failed",
+        failure: "gradle-bootstrap",
+        cleanupConfirmed: true,
+        phases: [],
+      });
+      expect(proof.diagnostics).toContainEqual({
+        stage: "gradle-bootstrap",
+        kind: "command",
+        details: expect.objectContaining({
+          buildFailure: "dependency-resolution",
+          buildRepositories: ["gradle-distribution"],
+          exitCode: 1,
+        }),
+      });
+      expect(JSON.stringify(proof)).not.toContain("private-version");
+      expect(launchedFrom).toEqual([]);
+      expect(mocks.gateway).not.toHaveBeenCalled();
     } else if (scenario.endsWith("build-failure")) {
       expect(proof).toMatchObject({ status: "failed", failure: "build", cleanupConfirmed: true });
       expect(launchedFrom).toEqual([client]);
@@ -421,6 +450,19 @@ it.each([
       const options = mocks.gateway.mock.calls[0]![0];
       expect(options.targetSha).toBe(targetSha);
       expect(options.candidateDir).toBe(scenario === "default" ? undefined : candidateRoot);
+    }
+    if (scenario === "compatibility") {
+      const [bootstrap, assemble] = mocks.command.mock.calls
+        .map(([options]) => options)
+        .filter(({ args }) => args.includes("scripts/run-android-gradle.mts"));
+      expect(bootstrap).toMatchObject({ cwd: client, args: expect.arrayContaining(["--version"]) });
+      expect(assemble).toMatchObject({
+        cwd: client,
+        args: expect.arrayContaining([":app:assemblePlayDebug", ":wear:assembleDebugAndroidTest"]),
+      });
+      const gradleHome = bootstrap.env.GRADLE_USER_HOME;
+      expect(gradleHome).toMatch(new RegExp(`^${root}/.*[/]gradle$`));
+      expect(assemble.env.GRADLE_USER_HOME).toBe(gradleHome);
     }
     expect(helpersAtBuild).toEqual(launchedFrom.map(() => "candidate"));
     expect(readFileSync(path.join(client, uiHelper), "utf8")).toBe("stable");
