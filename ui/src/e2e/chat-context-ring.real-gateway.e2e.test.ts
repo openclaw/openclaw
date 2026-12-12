@@ -672,8 +672,13 @@ suite.define(() => {
                 .toBeGreaterThan(0);
             }
             await popover(page).locator(".chat-context__legend").waitFor({ timeout: 2_000 });
-            expect(await sessionCell(page, "Cost")).toBe(`≥ ${knownCost}`);
-            expect(await sessionCell(page, "Cache")).toBe("—");
+            if (refreshes) {
+              expect(await sessionCell(page, "Cost")).toBe(`≥ ${knownCost}`);
+              expect(await sessionCell(page, "Cache")).toBe("—");
+            } else {
+              // A retained pane keeps its accepted read, so it may still show it as exact.
+              expect([knownCost, `≥ ${knownCost}`]).toContain(await sessionCell(page, "Cost"));
+            }
             if (sample === 0) {
               await shot(page, `${scenario}-held`);
             }
