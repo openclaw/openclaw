@@ -405,6 +405,29 @@ function sweepPluginSourceCaptureDirectories(stateDir: string): Promise<void> {
   return sweep;
 }
 
+function mkdirCapturePayload(directory: string, retryMissing = true): void {
+  try {
+    fs.mkdirSync(directory, { mode: 0o700 });
+  } catch (error) {
+    if (!hasErrnoCode(error, "EEXIST")) {
+      throw error;
+    }
+    const existing = retryMissing
+      ? fs.lstatSync(directory, { throwIfNoEntry: false })
+      : fs.lstatSync(directory);
+    if (!existing) {
+      return mkdirCapturePayload(directory, false);
+    }
+    if (
+      !existing.isDirectory() ||
+      (process.getuid && existing.uid !== process.getuid()) ||
+      (process.platform !== "win32" && (existing.mode & 0o077) !== 0)
+    ) {
+      throw error;
+    }
+  }
+}
+
 function createCaptureDirectory(instance: Instance, prefix: string, kind = "captures"): string {
   const { stateDir, placement } = instance.storage;
   if (instance.root) {
@@ -413,9 +436,27 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
       return mkdtempPluginCaptureSync(path.join(captures, prefix));
     } catch (error) {
       ignoreMissingPath(error);
-      // Repair only the payload directory; recreating its parent would lose native custody.
-      fs.mkdirSync(captures, { mode: 0o700 });
-      return mkdtempPluginCaptureSync(path.join(captures, prefix));
+      const root = fs.lstatSync(instance.root, { throwIfNoEntry: false });
+      if (root) {
+        if (!root.isDirectory()) {
+          throw error;
+        }
+        try {
+          mkdirCapturePayload(captures);
+          return mkdtempPluginCaptureSync(path.join(captures, prefix));
+        } catch (repairError) {
+          ignoreMissingPath(repairError);
+          if (fs.lstatSync(instance.root, { throwIfNoEntry: false })) {
+            throw repairError;
+          }
+        }
+      }
+      instance.token?.();
+      ownedRoots.delete(instance.root);
+      instance.pendingNative.clear();
+      instance.token = undefined;
+      instance.root = undefined;
+      instance.managedRoot = undefined;
     }
   }
   const prepare = (fallback: boolean): string => {

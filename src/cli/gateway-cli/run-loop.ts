@@ -1221,6 +1221,12 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
           canWaitForTailscaleServe: canWaitForTailscaleServe(err),
           startupFailureEndsLoop: () => startupFailureEndsLoop(err),
           ownsProcessLifecycle: params.ownsProcessLifecycle === true,
+          exitAfterDeclinedRecovery:
+            isRestartIteration &&
+            params.ownsProcessLifecycle === true &&
+            params.onRestartStartupFailure !== undefined &&
+            restartDecision.mode === "disabled" &&
+            restartDecision.reason === "no-respawn",
           cleanup,
           signals,
           startupOperations: iterationStartupOperations,
