@@ -341,23 +341,6 @@ it("rewrites a link chain when the outer link is visited before its inner hop", 
   expect(await fs.readFile(path.join(publishedOuter, "binding.node"), "utf8")).toBe("native-bytes");
 });
 
-it("keeps a link whose staging target was already absent before publish", async () => {
-  const dir = await prefix();
-  const stage = await allocateStaging({ id: "candidate" }, dir);
-  const linkParent = path.join(stage.releaseRoot, "dist", "extensions", "plugin", "node_modules");
-  await fs.mkdir(linkParent, { recursive: true });
-  const recorded = path.join(stage.releaseRoot, "node_modules", "absent");
-  await fs.symlink(recorded, path.join(linkParent, "dep"), "junction");
-
-  const releaseRoot = await publishStaging(stage);
-
-  expect(
-    await fs.readlink(
-      path.join(releaseRoot, "dist", "extensions", "plugin", "node_modules", "dep"),
-    ),
-  ).toBe(recorded);
-});
-
 it.each(["relative", "external", "dangling"] as const)(
   "leaves %s dist links verbatim across the publish rename",
   async (kind) => {

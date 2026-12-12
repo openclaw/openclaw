@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { Dirent, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
@@ -77,89 +76,36 @@ export async function allocateStaging(
 }
 
 export async function publishStaging(staging: Staging): Promise<string> {
-  const releasesDir = path.dirname(staging.path);
-  const destination = path.join(releasesDir, staging.id);
-  const links = await collectStagingLinks(staging.releaseRoot, staging.path);
+  const destination = path.join(path.dirname(staging.path), staging.id);
+  const links = await stagingLinks(staging);
   await fs.rename(staging.path, destination);
-  const releaseRoot = path.join(destination, path.relative(staging.path, staging.releaseRoot));
-  await rebaseStagingLinks(links, staging.path, destination);
-  await syncDirectoryIfSupported(path.dirname(destination));
-  return releaseRoot;
-}
-
-type StagingLink = { path: string; recorded: string; type: "junction" | "file" };
-
-async function collectStagingLinks(
-  releaseRoot: string,
-  stagingPath: string,
-): Promise<StagingLink[]> {
-  const links: StagingLink[] = [];
-  const seen = new Set<string>();
-  async function walk(dir: string): Promise<void> {
-    const real = await fs.realpath(dir);
-    if (seen.has(real)) {
-      return;
-    }
-    seen.add(real);
-    let entries: Dirent[];
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch (error) {
-      if (hasErrnoCode(error, "ENOENT")) {
-        return;
-      }
-      throw error;
-    }
-    for (const entry of entries) {
-      const entryPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        await walk(entryPath);
-        continue;
-      }
-      if (!entry.isSymbolicLink()) {
-        continue;
-      }
-      const raw = await fs.readlink(entryPath);
-      if (!path.isAbsolute(raw)) {
-        continue;
-      }
-      const recorded = path.resolve(path.dirname(entryPath), raw);
-      if (!isPathInside(stagingPath, recorded)) {
-        continue;
-      }
-      let target: Stats;
-      try {
-        target = await fs.stat(recorded);
-      } catch (error) {
-        if (hasErrnoCode(error, "ENOENT")) {
-          continue;
-        }
-        throw error;
-      }
-      links.push({
-        path: entryPath,
-        recorded,
-        type: target.isDirectory() ? "junction" : "file",
-      });
-    }
-  }
-  await walk(releaseRoot);
-  return links;
-}
-
-async function rebaseStagingLinks(
-  links: StagingLink[],
-  stagingPath: string,
-  destination: string,
-): Promise<void> {
+  const moved = (file: string) => path.join(destination, path.relative(staging.path, file));
   for (const link of links) {
-    await fs.unlink(path.join(destination, path.relative(stagingPath, link.path)));
-    await fs.symlink(
-      path.join(destination, path.relative(stagingPath, link.recorded)),
-      path.join(destination, path.relative(stagingPath, link.path)),
-      link.type,
-    );
+    await fs.unlink(moved(link.path));
+    await fs.symlink(moved(link.target), moved(link.path), link.type);
   }
+  await syncDirectoryIfSupported(path.dirname(destination));
+  return moved(staging.releaseRoot);
+}
+
+async function stagingLinks(staging: Staging) {
+  const links: Array<{ path: string; target: string; type: "junction" | "file" }> = [];
+  const entries = await fs.readdir(staging.releaseRoot, { recursive: true, withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isSymbolicLink()) {
+      continue;
+    }
+    const link = path.join(entry.parentPath, entry.name);
+    const target = await fs.readlink(link);
+    if (!path.isAbsolute(target) || !isPathInside(staging.path, target)) {
+      continue;
+    }
+    const stat = await fs.stat(target).catch(() => undefined);
+    if (stat) {
+      links.push({ path: link, target, type: stat.isDirectory() ? "junction" : "file" });
+    }
+  }
+  return links;
 }
 
 async function readJson<T>(file: string): Promise<T | null> {
