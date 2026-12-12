@@ -64,13 +64,21 @@ function redactObservationText(text: string | undefined): string | undefined {
 
 export function buildApiErrorObservationFields(
   rawError?: string,
-  opts?: { provider?: string; providerOwner?: PreparedProviderFailoverOwner; code?: string },
+  opts?: {
+    provider?: string;
+    providerOwner?: PreparedProviderFailoverOwner;
+    code?: string;
+    type?: string;
+  },
 ) {
   const trimmed = boundObservationInput(rawError);
-  if (!trimmed) {
-    return {};
-  }
   try {
+    if (!trimmed) {
+      return {
+        ...(opts?.code && { providerErrorCode: redactObservationText(opts.code) }),
+        ...(opts?.type && { providerErrorType: redactObservationText(opts.type) }),
+      };
+    }
     const parsed = parseApiErrorInfo(trimmed);
     const requestId =
       parsed?.requestId ?? normalizeOptionalString(trimmed.match(REQUEST_ID_RE)?.[1]);
@@ -113,7 +121,7 @@ export function buildApiErrorObservationFields(
         { providerPlugin: opts?.providerOwner ?? null },
       ),
       providerErrorCode: redactObservationText(opts?.code ?? parsed?.code),
-      providerErrorType: redactObservationText(parsed?.type),
+      providerErrorType: redactObservationText(opts?.type ?? parsed?.type),
       providerErrorMessagePreview: truncateForObservation(
         redactedProviderMessage,
         PROVIDER_ERROR_PREVIEW_MAX_CHARS,

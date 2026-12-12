@@ -130,6 +130,23 @@ describe("embedded lifecycle", () => {
       });
     },
   );
+  it.each(["Request refused", ""])("publishes separate provider labels for %j", async (message) => {
+    const { ctx, onAgentEvent } = errorContext(message, {
+      errorCode: "user_budget_exceeded",
+      errorType: "x-api-key: private-fixture-value",
+    });
+    await handleAgentEnd(ctx);
+    expect(onAgentEvent).toHaveBeenCalledWith({
+      stream: "lifecycle",
+      data: expect.objectContaining({
+        errorObservation: expect.objectContaining({
+          providerErrorCode: "user_budget_exceeded",
+          providerErrorType: "x-api-key: ***",
+        }),
+      }),
+    });
+  });
+
   it("sanitizes model and provider console control characters", async () => {
     const { ctx } = errorContext("connection refused", {
       provider: "anthropic\u009b\u001b]8;;https://evil.test\u0007",

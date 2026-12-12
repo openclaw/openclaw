@@ -408,10 +408,9 @@ export async function handleEmbeddedAssistantFailure(input: {
       ...details,
       ...(errorCopy?.providerAuthored
         ? { userMessage: errorCopy.text, providerAuthoredUserMessage: true }
-        : // Keep curated model-load and local-daemon copy through fallback aggregation;
-          // neither should be replaced by the generic route_unavailable notice.
+        : // Keep the specific sender-facing notice through fallback aggregation.
           errorCopy &&
-            (errorCopy.modelLoadFailure ||
+            (errorCopy.preserveUserMessage ||
               isRefusedProviderRoute(assistantFailoverReason, assistantSignal))
           ? { userMessage: errorCopy.text }
           : {}),

@@ -433,6 +433,10 @@ export type ProviderPlugin = ProviderModelProfilePolicy & {
   matchesContextOverflowError?: (ctx: ProviderFailoverErrorContext) => boolean | undefined;
   /** Opt in to matching the code from the primary API error envelope, independently of prose. */
   matchesPrimaryResponseContextOverflow?: (code: string) => boolean;
+  /** Match a typed HTTP 402 that rejects this request, not the shared credential. */
+  matchesRequestScopedPaymentError?: (
+    error: Pick<ProviderFailoverErrorContext, "code" | "errorType">,
+  ) => boolean;
   /**
    * Provider-owned failover error classification.
    *

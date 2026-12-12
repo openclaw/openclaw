@@ -340,7 +340,7 @@ function isRawAssistantErrorPassthrough(params: {
 export function formatUserFacingAssistantError(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
-): { text: string; providerAuthored?: true; modelLoadFailure?: true } {
+): { text: string; providerAuthored?: true; preserveUserMessage?: true } {
   const localFailure = msg.diagnostics?.find((entry) => entry.type === LOCAL_SERVICE_ERROR_CODE);
   if (localFailure?.error?.message) {
     // Display the bounded host diagnostic, never provider prose under a lookalike code.
@@ -370,7 +370,7 @@ export function formatUserFacingAssistantError(
     facts.storageFailure ? undefined : facts.reason,
   );
   if (modelLoadCopy) {
-    return { text: modelLoadCopy, modelLoadFailure: true };
+    return { text: modelLoadCopy, preserveUserMessage: true };
   }
   const rawError = msg.errorMessage?.trim();
   const approvalMessage = resolveExecutionApprovalFailureMessage(rawError);
@@ -410,6 +410,12 @@ export function formatUserFacingAssistantError(
     if (text) {
       return { text: redactSensitiveText(text, { mode: "tools" }), providerAuthored: true };
     }
+  }
+  if (facts.status === 402 && facts.reason === "format" && !facts.storageFailure) {
+    return {
+      text: "This request exceeds your usage allowance. Check how much you have left before trying again. You don’t need to sign in again.",
+      preserveUserMessage: true,
+    };
   }
   const friendlyError = formatAssistantErrorText(msg, opts, facts);
   const rawPassthrough = isRawAssistantErrorPassthrough({ friendlyError, rawError });
