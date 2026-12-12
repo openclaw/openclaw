@@ -55,6 +55,7 @@ type DeliveryRecoveryEntry = {
   retryCount: number;
   lastAttemptAt?: number;
   availableAt?: number;
+  connectionRetryAt?: number;
 };
 
 type DeliveryRecoveryScanOptions<T extends DeliveryRecoveryEntry> = {
@@ -84,8 +85,9 @@ export function isDeliveryRecoveryRetryEligible(
   entry: DeliveryRecoveryEntry,
   now: number,
 ): { eligible: true } | { eligible: false; remainingBackoffMs: number } {
-  if (entry.availableAt && now < entry.availableAt) {
-    return { eligible: false, remainingBackoffMs: entry.availableAt - now };
+  const availableAt = Math.max(entry.availableAt ?? 0, entry.connectionRetryAt ?? 0);
+  if (now < availableAt) {
+    return { eligible: false, remainingBackoffMs: availableAt - now };
   }
   const backoff = computeBackoffMs(entry.retryCount);
   if (backoff <= 0 || (entry.retryCount === 0 && entry.lastAttemptAt === undefined)) {

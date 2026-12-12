@@ -18,6 +18,8 @@ describe("outbound delivery recovery retry backoff", () => {
   });
 
   it("preserves the last attempt while disconnected and charges an ordinary failure", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const now = Date.now();
     const stateDir = tmpDir();
     const id = await enqueueDelivery(
       {
@@ -34,7 +36,7 @@ describe("outbound delivery recovery retry backoff", () => {
       lastAttemptAt: Date.now() - 60_000,
       lastError: "first failure",
     });
-    const before = await loadPendingDeliveries(stateDir);
+    const [before] = await loadPendingDeliveries(stateDir);
     const offline = new PlatformMessageNotDispatchedError("offline", {
       cause: undefined,
       retryable: "when_connected",
@@ -49,11 +51,17 @@ describe("outbound delivery recovery retry backoff", () => {
 
     expect(await recover()).toMatchObject({ failed: 0, recovered: 0 });
     expect(deliver).toHaveBeenCalledOnce();
-    expect(await loadPendingDeliveries(stateDir)).toEqual(before);
-    expect(await recover()).toMatchObject({ failed: 1 });
-    expect(await loadPendingDeliveries(stateDir)).toMatchObject([
-      { id, attemptCount: 2, retryCount: 2 },
+    expect(await loadPendingDeliveries(stateDir)).toEqual([
+      { ...before, connectionRetryAt: now + 30_000 },
     ]);
+    vi.setSystemTime(now + 29_999);
+    expect(await recover()).toMatchObject({ deferredBackoff: 1 });
+    expect(deliver).toHaveBeenCalledOnce();
+    vi.setSystemTime(now + 30_000);
+    expect(await recover()).toMatchObject({ failed: 1 });
+    const [failed] = await loadPendingDeliveries(stateDir);
+    expect(failed).toMatchObject({ id, attemptCount: 2, retryCount: 2 });
+    expect(failed).not.toHaveProperty("connectionRetryAt");
   });
 
   it("defers old SQLite entries until the backoff boundary, then replays through channel resolution", async () => {
