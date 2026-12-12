@@ -78,18 +78,10 @@ export function ChatContextReport(
           retained = false;
           reports.unwatch(owner);
         });
-        // Hidden token changes still reach the store, which invalidates without fetching.
-        const demand = createMemo(() => ({ ...target(), presented: props.presented !== false }), {
-          equals: (previous, next) =>
-            previous.used === next.used && previous.presented === next.presented,
-        });
+        const presented = () => props.presented !== false;
         const refresh = async () => {
           const outcome = await reports.refresh(target());
-          if (
-            retained &&
-            props.presented !== false &&
-            (outcome === "failed" || outcome === "offline")
-          ) {
+          if (retained && presented() && (outcome === "failed" || outcome === "offline")) {
             showToast({
               message: t(
                 outcome === "offline"
@@ -102,9 +94,12 @@ export function ChatContextReport(
         };
         return (
           <>
-            <Show when={demand()} keyed>
-              {(current) => {
-                onSettled(() => reports.watch(owner, current, current.presented));
+            {/* Hidden token changes still reach the store, which invalidates without fetching. */}
+            <Show when={`${props.used} ${presented()}`} keyed>
+              {() => {
+                const current = target();
+                const shown = presented();
+                onSettled(() => reports.watch(owner, current, shown));
                 return null;
               }}
             </Show>
