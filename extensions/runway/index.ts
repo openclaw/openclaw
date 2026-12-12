@@ -77,6 +77,10 @@ const VEO_CAPABILITIES = {
   generate: GENERATE_CAPABILITIES,
   imageToVideo: { ...GENERATE_CAPABILITIES, enabled: true, maxInputImages: 1 },
 };
+const GEN4_CAPABILITIES = {
+  generate: GENERATE_CAPABILITIES,
+  imageToVideo: { ...VEO_CAPABILITIES.imageToVideo, aspectRatios: RUNWAY_EDIT_ASPECT_RATIOS },
+};
 
 function isRunwayTaskComplete(payload: RunwayTaskDetailResponse): boolean {
   const status = normalizeOptionalString(payload.status);
@@ -298,19 +302,18 @@ export default definePluginEntry({
       catalogByModel: {
         [VIDEO_EDIT_MODEL]: { modes: ["videoToVideo"], capabilities: ALEPH_CAPABILITIES },
         ...Object.fromEntries(
-          Array.from(VEO_MODELS, (model) => [
+          IMAGE_MODELS.map((model) => [
             model,
-            { modes: ["generate", "imageToVideo"] as const, capabilities: VEO_CAPABILITIES },
+            {
+              modes: ["generate", "imageToVideo"] as const,
+              capabilities: VEO_MODELS.has(model) ? VEO_CAPABILITIES : GEN4_CAPABILITIES,
+            },
           ]),
         ),
       },
       resolveModelCapabilities: ({ model }) =>
         VEO_MODELS.has(model) ? VEO_CAPABILITIES : undefined,
-      capabilities: {
-        generate: GENERATE_CAPABILITIES,
-        imageToVideo: { ...VEO_CAPABILITIES.imageToVideo, aspectRatios: RUNWAY_EDIT_ASPECT_RATIOS },
-        ...ALEPH_CAPABILITIES,
-      },
+      capabilities: { ...GEN4_CAPABILITIES, ...ALEPH_CAPABILITIES },
       async generateVideo(req): Promise<VideoGenerationResult> {
         const fetchFn = fetch;
         const imageCount = req.inputImages?.length ?? 0;
