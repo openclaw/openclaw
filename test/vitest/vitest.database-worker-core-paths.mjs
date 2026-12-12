@@ -127,7 +127,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/infra/database-engine/pending-input-source.conformance.test.ts",
   "src/infra/database-engine/backup-runs.conformance.test.ts",
   "src/infra/database-engine/creation-receipts.conformance.test.ts",
-  "src/infra/database-engine/goal-receipts.conformance.test.ts",
+  "src/infra/database-engine/goal-operations.conformance.test.ts",
   "src/infra/database-engine/owner-fragments.conformance.test.ts",
   "src/infra/database-engine/profile-authority.conformance.test.ts",
   "src/infra/database-engine/schema-readers.conformance.test.ts",
