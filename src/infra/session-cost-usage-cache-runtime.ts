@@ -13,6 +13,7 @@ import { observeAgentRunActivity } from "./agent-run-activity.js";
 import { formatErrorMessage } from "./errors.js";
 import { LruCache } from "./lru-cache.js";
 import {
+  MissingUsageTranscriptsError,
   refreshCostUsageCacheForAgent,
   USAGE_COST_REFRESH_BATCH_SIZE,
 } from "./session-cost-usage-aggregation.js";
@@ -31,7 +32,6 @@ import type {
 } from "./session-cost-usage-overview-sql.worker.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import {
-  MissingUsageTranscriptsError,
   prepareUsageCostWorker,
   resolveUsageCostWorkerDayBucket,
   runUsageCostWorker,

@@ -224,17 +224,23 @@ function execute(
 it("identifies a transcript deleted after full refresh selection", async () => {
   const file = path.join(tempDirs.make("usage-disappeared-"), "gone.jsonl");
   fs.writeFileSync(file, "{}\n");
-  fixture.inventory.mockResolvedValue([reportFile(file, 1)]);
+  const corrupt = path.join(path.dirname(file), "bad.jsonl.zst");
+  fs.writeFileSync(corrupt, "invalid");
+  const bad = { ...reportFile(corrupt, 2), stats: fs.statSync(corrupt) };
+  fixture.inventory.mockResolvedValue([bad, reportFile(file, 1)]);
   const db = cacheDatabase();
   borrowDatabase(db);
   try {
     const result = await execute({ kind: "refresh", pricingFingerprint }, async (request) => {
-      if (isRecord(request) && request.kind === "refresh-session") {
+      if (isRecord(request) && request.kind === "refresh-session" && fs.existsSync(file)) {
         fs.unlinkSync(file);
       }
       return { input: undefined, consumed() {} };
     });
-    expect(result).toEqual({ kind: "missing-transcripts", sessionFiles: [file] });
+    expect(result).toMatchObject({
+      unreadableFiles: [{ sessionFile: corrupt }],
+      missingSessionFiles: [file],
+    });
   } finally {
     db.close();
   }
