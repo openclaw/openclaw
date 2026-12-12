@@ -276,6 +276,9 @@ function* createOpenClawToolsSteps(
   const optionalMediaTools =
     prepared.mediaTools ??
     resolveOptionalMediaToolFactoryPlan({
+      sandboxed: options?.sandboxed,
+      sandboxRoot: options?.sandboxRoot,
+      sandboxFsBridge: options?.sandboxFsBridge,
       config: availabilityConfig ?? resolvedConfig,
       workspaceDir,
       authStore: options?.authProfileStore,

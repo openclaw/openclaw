@@ -51,7 +51,7 @@ import {
 } from "./native-tool-deny-policy.js";
 import type { AgentHarness } from "./types.js";
 
-type AgentHarnessExecutionMetadata = Pick<
+export type AgentHarnessExecutionMetadata = Pick<
   AgentHarness,
   | "id"
   | "label"
@@ -59,7 +59,7 @@ type AgentHarnessExecutionMetadata = Pick<
   | "conversationToolPolicySupport"
   | "conversationToolPolicySafeDenyTools"
   | "conversationToolPolicyNativeTools"
->;
+> & { remoteExecutionSupported?: boolean };
 
 type ExecutionEnvironmentFacts = {
   sandboxed: boolean;
@@ -175,7 +175,7 @@ export function resolveAgentHarnessSessionExecutionRestriction(params: {
     workspaceOnly: resolveEffectiveToolFsWorkspaceOnly({ cfg, agentId }),
     permissionMode: entry.permissionMode,
     nativeRuntimeConsent,
-    remoteExecution: exec.host === "node",
+    remoteExecution: exec.host === "node" && !harness.remoteExecutionSupported,
     toolPolicyRestricted:
       nativeRuntimeConsent !== harness.id &&
       harness.conversationToolPolicySupport !== "exact" &&
@@ -348,7 +348,7 @@ function assertPreparedAgentHarnessExecutionEnvironment(
       nativeSource && params.permissionMode === "full" && entry?.sessionId === params.sessionId
         ? (entry.permissionMode ?? params.permissionMode)
         : params.permissionMode,
-    remoteExecution: exec.host === "node",
+    remoteExecution: exec.host === "node" && !harness.remoteExecutionSupported,
   });
   if (restriction) {
     throw new AgentHarnessPreflightError(restriction.message, {

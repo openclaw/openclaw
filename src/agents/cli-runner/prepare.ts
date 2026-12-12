@@ -70,6 +70,7 @@ import {
   cliBackendSupportsExactToolAvailability,
   resolveCliBackendConfig,
 } from "../cli-backends.js";
+import { cliRuntimeExecutionMetadata } from "../cli-runtime-execution.js";
 import { hashCliSessionText, resolveCliSessionReuse } from "../cli-session.js";
 import {
   claudeCliSessionTranscriptHasContent,
@@ -84,6 +85,7 @@ import {
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { AgentHarnessToolPolicyError } from "../harness/errors.js";
+import { assertAgentHarnessExecutionEnvironment } from "../harness/execution-environment.js";
 import {
   buildCurrentTurnInstructions,
   splitExtraSystemPrompt,
@@ -319,6 +321,13 @@ async function prepareCliRunContextWithinReadFence(
     throw new Error(`Unknown CLI backend: ${params.provider}`);
   }
   params = prepareCliRunModelAuthority(params);
+  await assertAgentHarnessExecutionEnvironment(cliRuntimeExecutionMetadata(backendResolved), {
+    ...params,
+    agentId: workspaceResolution.agentId,
+    sandboxSessionKey: policySessionKey,
+    sandboxAgentId: policyAgentId,
+    permissionMode: params.sessionEntry?.permissionMode,
+  });
   const backendAuthPolicy = resolveBundledCliBackendAuthPolicy(backendResolved.id);
   const canEnforceExactToolAvailability = cliBackendSupportsExactToolAvailability(backendResolved);
   using callerToolAuthorityResources = new DisposableStack();
@@ -800,6 +809,9 @@ async function prepareCliRunContextWithinReadFence(
         context: mcpContextBase,
         runtimeToolsAllowPolicy,
         defaultMediatedToolNames: hostOwnedTools,
+        resources: callerToolAuthorityResources,
+        policySessionKey,
+        policyAgentId,
         scope: {
           cfg: runConfig,
           ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
@@ -811,7 +823,7 @@ async function prepareCliRunContextWithinReadFence(
         resolvePolicyTools: resolveMcpLoopbackPolicyTools,
         resolveScopedTools: resolveMcpLoopbackScopedTools,
       })
-    : { params, tools: [], grantAudience: undefined };
+    : { params, tools: [], grantAudience: undefined, preparedSandbox: undefined };
   params = await retainPolicyAllowedManagedNativeTools(
     mcpProjection.params,
     managedNativeTools,
@@ -982,6 +994,7 @@ async function prepareCliRunContextWithinReadFence(
       {
         ...projection,
         sessionEventSourcePolicy,
+        preparedSandbox: mcpProjection.preparedSandbox,
         runtimeOwnerToken: runtime.ownerToken,
         bindQuestionAnswerAuthority: (assertActive) =>
           bindQuestionAnswerAuthorityForSession(projection.context.sessionKey, assertActive),
