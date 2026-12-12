@@ -616,7 +616,7 @@ function collectExecRuntimeFindings(
       title: "Interpreter allowlist entries are missing strictInlineEval hardening",
       detail: `Interpreter/runtime allowlist entries were found without strictInlineEval enabled:\n${interpreterAllowlistHits.map((entry) => `- ${entry}`).join("\n")}`,
       remediation:
-        "Set tools.exec.strictInlineEval=true (or per-agent tools.exec.strictInlineEval=true) when allowlisting interpreters like python, node, ruby, perl, php, lua, or osascript.",
+        "Set tools.exec.strictInlineEval=true globally or per agent to require approval for recognized inline commands in Git and interpreters such as Python and Node. Avoid broad executable allowlists when you need to review every command.",
     });
   }
 

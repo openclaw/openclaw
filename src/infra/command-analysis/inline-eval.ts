@@ -318,9 +318,66 @@ function isGitCommandConfig(value: string, fromEnv: boolean): boolean {
   }
   const key = normalizeLowercaseStringOrEmpty(value.slice(0, separator));
   return (
-    /^core\.(?:pager|sshcommand|editor|fsmonitor|hookspath)$/.test(key) ||
-    (key.startsWith("alias.") && key.length > 6 && (fromEnv || value[separator + 1] === "!"))
+    /^core\.(?:pager|sshcommand|editor|fsmonitor|hookspath|askpass|gitproxy)$/.test(key) ||
+    key === "sequence.editor" ||
+    key === "diff.external" ||
+    key === "gpg.program" ||
+    ((key === "credential.helper" || (key.startsWith("alias.") && key.length > 6)) &&
+      (fromEnv || value[separator + 1] === "!"))
   );
+}
+
+const GIT_GLOBAL_VALUE_OPTIONS = new Set([
+  "-C",
+  "-c",
+  "--config-env",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--attr-source",
+]);
+
+function matchGitSubcommand(argv: readonly string[]): string | null {
+  let command: string | undefined;
+  for (let index = 1; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === "--") {
+      break;
+    }
+    if (!token) {
+      continue;
+    }
+    if (!command) {
+      if (GIT_GLOBAL_VALUE_OPTIONS.has(token)) {
+        index += 1;
+      } else if (!token.startsWith("-")) {
+        command = token;
+      }
+      continue;
+    }
+    if (command === "submodule" || command === "bisect") {
+      if (token.startsWith("-")) {
+        continue;
+      }
+      return token === (command === "submodule" ? "foreach" : "run") ? "<command>" : null;
+    }
+    if (command === "clone" && token.startsWith("-u")) {
+      return "-u";
+    }
+    if ((command === "rebase" || command === "difftool") && token.startsWith("-x")) {
+      return "-x";
+    }
+    if (command === "difftool" && (token === "--extcmd" || token.startsWith("--extcmd="))) {
+      return "--extcmd";
+    }
+    if (
+      command === "filter-branch" &&
+      /^--(?:env|tree|index|parent|msg|commit|tag-name)-filter$/.test(token)
+    ) {
+      return token;
+    }
+  }
+  return null;
 }
 
 function matchValueFlag(
@@ -472,6 +529,11 @@ export function detectInterpreterInlineEvalArgv(
         return createInlineEvalHit(executable, argv, flag);
       }
     }
+  }
+
+  if (names.includes("git")) {
+    const flag = matchGitSubcommand(argv);
+    return flag ? createInlineEvalHit(executable, argv, flag) : null;
   }
 
   const positionalSpec = POSITIONAL_INTERPRETER_INLINE_EVAL_SPECS.find((entry) =>

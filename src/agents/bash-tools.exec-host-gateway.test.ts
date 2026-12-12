@@ -750,6 +750,10 @@ describe("processGatewayAllowlist", () => {
   it.runIf(process.platform !== "win32").each([
     ["git -c 'alias.probe=!printf probe' probe", true, true],
     ["git -c 'alias.probe=!printf probe' probe", false, false],
+    ["git rebase -x placeholder HEAD", true, true],
+    ["git -c diff.external=placeholder diff", true, true],
+    ["git bisect run placeholder", true, true],
+    ["git status -u", true, false],
     ["git -c user.name=x commit -m y", true, false],
   ] as const)(
     "checks path-allowlisted %s with strictInlineEval=%s",
