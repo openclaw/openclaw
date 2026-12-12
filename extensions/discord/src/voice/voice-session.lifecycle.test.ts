@@ -632,7 +632,9 @@ defineDiscordVoiceTests((h) => {
       await vi.waitFor(() => expect(sub).toHaveBeenCalledOnce());
       if (o === "overflow") {
         const next = new PassThrough({ objectMode: true });
-        onTestFinished(() => next.destroy());
+        onTestFinished(() => {
+          next.destroy();
+        });
         sub.mockReturnValueOnce(next);
         Array.from({ length: 12 }, () => stream.write(Buffer.from([1])));
         await vi.waitFor(() => expect(stream.destroyed).toBe(true));
