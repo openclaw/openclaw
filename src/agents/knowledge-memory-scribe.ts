@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { posix, relative, resolve, sep } from "node:path";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { memoryImportSourceForPath } from "../plugin-sdk/memory-host-markdown.js";
 import { AsyncContext } from "../shared/async-context.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
@@ -357,16 +358,6 @@ export function isWorkspaceReadTool(tool: AnyAgentTool): tool is AnyAgentTool<Re
   return tool.name === "read" && tool.outputSchema === readToolOutputSchema;
 }
 
-function isSelectedMemorySource(name: string, sources?: readonly MemoryScribeSource[]): boolean {
-  if (name === "MEMORY.md" || name === "DREAMS.md") {
-    return !sources || sources.includes(name === "MEMORY.md" ? "memory-md" : "dreams");
-  }
-  return (
-    (!sources || sources.includes("daily-notes")) &&
-    /^memory\/\d{4}-\d{2}-\d{2}(?:-[a-z0-9]+)*\.md$/u.test(name)
-  );
-}
-
 export function wrapReadSourceCapture(
   tool: AnyAgentTool<ReadToolDetails>,
   cwd: string,
@@ -394,7 +385,8 @@ export function wrapReadSourceCapture(
             const name = bridge
               ? posix.relative(root, file)
               : relative(root, file).split(sep).join("/");
-            if (!isSelectedMemorySource(name, sources)) {
+            const selected = memoryImportSourceForPath(name);
+            if (!selected || (sources && !sources.includes(selected))) {
               changed = true;
               return undefined;
             }
