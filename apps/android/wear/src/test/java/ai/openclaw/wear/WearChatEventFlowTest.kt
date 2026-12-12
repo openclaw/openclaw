@@ -260,6 +260,49 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  @Config(qualifiers = "en-rUS-w227dp-h227dp-round-xhdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun pickingPhoneAgentAfterReconnectLeavesNotificationChat() {
+    for (pickAgent in listOf(false, true)) {
+      withFlow { flow ->
+        val notification = "agent:main:notification"
+        val phoneChat = "agent:other:phone"
+        flow.offListSessionKey = notification
+        flow.phoneActiveChat = "other" to phoneChat
+        flow.sessionList = """[{"key":"$phoneChat","agentId":"other","displayName":"Phone chat"}]"""
+        val launch =
+          Intent()
+            .putExtra(EXTRA_SESSION_KEY, notification)
+            .putExtra(EXTRA_PHONE_NODE_ID, "phone-a")
+            .putExtra(EXTRA_GATEWAY_ROUTE, "gateway-a")
+        flow.observeMainActivity(WearLaunchTarget.Chat, launch)
+        flow.connection(false)
+        flow.connection(true)
+        flow.settleApp()
+        assertEquals(notification, flow.state.selectedSession?.key)
+        flow.scrollAppTo(4)
+        var phoneAgentSelected = false
+        if (pickAgent) {
+          flow.clickAppAction("Session: Current session")
+          flow.scrollAppTo(2)
+          flow.clickAppAction("AGENT")
+          flow.scrollAppTo(3)
+          flow.captureApp("picker")
+          phoneAgentSelected = flow.appAction("other").config[SemanticsProperties.Selected]
+          flow.clickAppAction("other")
+          flow.settleApp()
+          flow.scrollAppTo(4)
+          flow.captureApp("after-pick")
+        }
+        flow.submitFromApp("Hello")
+        assertEquals(listOf(if (pickAgent) phoneChat else notification), flow.sentSessionKeys)
+        assertFalse(phoneAgentSelected)
+        assertFalse(WearRpcMethod.AgentsSelect in flow.rpcs)
+      }
+    }
+  }
+
+  @Test
   fun notificationChatSurvivesReconnectUntilRefreshOrPhoneAgentChange() =
     withFlow { flow ->
       val originalKey = "agent:main:notification"
@@ -4053,7 +4096,7 @@ class WearChatEventFlowTest {
                 put("activeSessionKey", "agent:main:proof")
                 val capabilities =
                   buildJsonArray {
-                    if (rejectAgentSelection) add("agent-controls")
+                    if (rejectAgentSelection || phoneActiveChat != null) add("agent-controls")
                     if (sessionSearchList != null) add("session-search-pagination")
                     if (offListSessionKey != null) {
                       add("scoped-session-selection-lookup")
