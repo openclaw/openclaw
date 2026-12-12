@@ -284,7 +284,7 @@ async function retainReadyDependencyTemplate(
     backend: string;
     contentKey: (commit: string) => string;
   },
-  gitOptions: Parameters<typeof runGit>[2],
+  gitOptions: NonNullable<Parameters<typeof runGit>[2]>,
 ) {
   const { env, guard, source, baseCommit } = params;
   const { cacheKey, backend, contentKey } = selection;
