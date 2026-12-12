@@ -1,21 +1,37 @@
 // Proves the shipped Commander topology reaches each state-mutating channel owner.
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withTestChannelRegistry } from "../channels/message-access/host-ingress.test-support.js";
+import { createTestConfigSnapshot } from "../commands/test-runtime-config-helpers.js";
 import { defaultRuntime } from "../runtime.js";
+import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { registerChannelsCli } from "./channels-cli.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 
-const requireValidConfigForWrite = vi.hoisted(() => vi.fn(async () => null));
+const requireValidConfigForWrite = vi.hoisted(() =>
+  vi.fn<typeof import("../commands/config-validation.js").requireValidConfigForWrite>(
+    async () => null,
+  ),
+);
 
 vi.mock("../commands/config-validation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../commands/config-validation.js")>()),
   requireValidConfigForWrite,
 }));
 
-async function runChannelMutation(verb: string, account?: string) {
-  const args = ["channels", verb, "--channel", "telegram"];
-  if (account !== undefined) {
-    args.push("--account", account);
+async function runChannelMutation(
+  verb: string,
+  options: { channel?: string; account?: string; name?: string },
+) {
+  const args = ["channels", verb];
+  if (options.channel !== undefined) {
+    args.push("--channel", options.channel);
+  }
+  if (options.account !== undefined) {
+    args.push("--account", options.account);
+  }
+  if (options.name !== undefined) {
+    args.push("--name", options.name);
   }
   if (verb === "remove") {
     args.push("--delete");
@@ -41,17 +57,52 @@ describe.each(["add", "remove", "login", "logout"])("channels %s account selecti
   });
 
   it.each(["", "   "])("rejects an explicit blank before loading config", async (account) => {
-    const run = runChannelMutation(verb, account);
+    const run = runChannelMutation(verb, { channel: "telegram", account });
     await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
     await expect(run).rejects.toThrow("--account must not be blank");
     expect(requireValidConfigForWrite).not.toHaveBeenCalled();
   });
 
   it("keeps an omitted account on the default-selection path", async () => {
-    await runChannelMutation(verb);
+    await runChannelMutation(verb, { channel: "telegram" });
 
     expect(defaultRuntime.error).not.toHaveBeenCalled();
     expect(defaultRuntime.exit).not.toHaveBeenCalled();
     expect(requireValidConfigForWrite).toHaveBeenCalledTimes(1);
   });
 });
+
+it("rejects an explicit account that would fall back to default before channels add loads config", async () => {
+  const run = runChannelMutation("add", { channel: "whatsapp", account: "客服", name: "New" });
+
+  await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
+  await expect(run).rejects.toThrow("--account must be a valid account ID");
+  expect(requireValidConfigForWrite).not.toHaveBeenCalled();
+});
+
+it.each([undefined, "default", "Support", "Team Chat"])(
+  "passes the original channels add account %j to setup",
+  async (account) => {
+    requireValidConfigForWrite.mockResolvedValueOnce({
+      snapshot: createTestConfigSnapshot({}),
+      writeOptions: {},
+    });
+    const resolveAccountId = vi.fn(() => "default");
+    const applyAccountConfig = vi.fn(() => ({}));
+    const plugin = {
+      ...createChannelTestPluginBase({ id: "test-chat" }),
+      setup: {
+        resolveAccountId,
+        validateInput: () => "Stop before writing",
+        applyAccountConfig,
+      },
+    };
+    await expect(
+      withTestChannelRegistry(plugin, () =>
+        runChannelMutation("add", { channel: plugin.id, account, name: "New" }),
+      ),
+    ).rejects.toMatchObject({ code: 1 });
+    expect(applyAccountConfig).not.toHaveBeenCalled();
+    expect(resolveAccountId).toHaveBeenCalledWith(expect.objectContaining({ accountId: account }));
+  },
+);
