@@ -32,6 +32,7 @@ import {
   buildHandledBeforeAgentReplyPayloads,
   runBeforeAgentReplyForTurn,
 } from "../../plugins/before-agent-reply.js";
+import type { ReplyBackendQueueMessageOptions } from "../../sessions/session-controller.contracts.js";
 import {
   createReplyOperation,
   type ReplyOperation,
@@ -71,6 +72,7 @@ import {
 import { createQueueSettings, createQueueTestRun } from "./queue.test-helpers.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
 import { enqueueFollowupRun as enqueueQueuedFollowupRun } from "./queue/enqueue.js";
+import { bindQueuedGroupHistory } from "./queue/types.js";
 import { createReplyActorFixture } from "./reply-actor.test-support.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
 import {
@@ -1485,7 +1487,7 @@ describe("runReplyAgent active steering", () => {
     }
   });
 
-  it("admits an ordinary rejected steering turn after its predecessor clears", async () => {
+  it("admits a rejected steer with the latest group edit when the queue drains", async () => {
     const { sessionEntry, sessionStore, storePath } = await makeSessionFixture();
     const onAdopted = vi.fn();
     state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
@@ -1508,18 +1510,43 @@ describe("runReplyAgent active steering", () => {
       sessionKey: "main",
       storePath,
     });
+    const entry = { sender: "Ada", body: "Thursday" };
+    followupRun.currentInboundContext = { text: entry.body };
+    bindQueuedGroupHistory(followupRun, {
+      owner: Symbol(),
+      key: "group",
+      includesSender: () => true,
+      ownBlock: entry.body,
+      own: [{ senderIds: ["ada"], line: entry.body, editable: { entry, format: (body) => body } }],
+      carried: [],
+      spare: 0,
+      retainQueuedRows: () => (row) => row.body,
+    });
+    let submitted: string | undefined;
+    state.backendQueueMessageMock.mockImplementationOnce(
+      (_session, _prompt, options: ReplyBackendQueueMessageOptions) => {
+        entry.body = "Friday";
+        submitted = options.currentInboundContext?.consumeForSubmission?.().text;
+        return false;
+      },
+    );
 
     try {
       await expect(run()).resolves.toBeUndefined();
 
       expect(state.backendQueueMessageMock).toHaveBeenCalledOnce();
+      expect(submitted).toBe("Friday");
       expect(state.beforeAgentReplyRunMock).not.toHaveBeenCalled();
       expect(parkedSteer.fallback).toHaveBeenCalledOnce();
       expect(parkedSteer.consume).not.toHaveBeenCalled();
+      entry.body = "Saturday";
       active.complete();
       await requireScheduledFollowupRunner()(followupRun);
       expect(onAdopted).toHaveBeenCalledOnce();
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+      expect(state.runEmbeddedAgentMock.mock.calls[0]?.[0]).toMatchObject({
+        currentInboundContext: { text: expect.stringMatching(/^Saturday(?:\n|$)/) },
+      });
     } finally {
       active.complete();
     }

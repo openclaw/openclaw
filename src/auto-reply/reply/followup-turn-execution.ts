@@ -447,7 +447,7 @@ export async function executeFollowupTurn(params: {
       if (gatewayOwnsCompletion) {
         turn.queued.run.mediaNormalizationOwner = "gateway";
       }
-      consumePendingGroupHistory(turn.queued);
+      turn.queued.currentInboundContext = consumePendingGroupHistory(turn.queued);
       const execute = () =>
         executeAgentTurn({
           implicitChildSettlement: "turn-end",

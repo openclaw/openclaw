@@ -396,17 +396,15 @@ export async function runActiveReplySteer(
     const text = followupRun.prompt;
     const queueIdentity = resolveAcceptedSteerRunId(params);
     const steerNow = { target: injectionTarget, queueIdentity };
+    const context = followupRun.currentInboundContext;
     const injectionAttempt = await beginReplyMessageInjectionTarget(injectionTarget, text, {
       currentInboundContext:
-        followupRun.pendingGroupHistory?.active && followupRun.currentInboundContext
+        followupRun.pendingGroupHistory?.active && context
           ? {
-              ...followupRun.currentInboundContext,
-              consumeForSubmission: () => {
-                consumePendingGroupHistory(followupRun);
-                return followupRun.currentInboundContext!;
-              },
+              ...context,
+              consumeForSubmission: () => consumePendingGroupHistory(followupRun) ?? context,
             }
-          : followupRun.currentInboundContext,
+          : context,
       inboundAudio: followupRun.currentInboundAudio === true,
       assertCurrent: assertReadCurrent,
       toolAuthorityPreparation: bindPreparedToolAuthority(

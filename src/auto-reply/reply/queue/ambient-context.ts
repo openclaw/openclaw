@@ -158,17 +158,19 @@ function readHistoryBlocks(source: InternalFollowupRun) {
   }
 }
 
-export function consumePendingGroupHistory(run: InternalFollowupRun): void {
+export function consumePendingGroupHistory(
+  run: InternalFollowupRun,
+): CurrentInboundPromptContext | undefined {
   const current = run.currentInboundContext;
   const sources: readonly InternalFollowupRun[] = run.controllerClaim?.sources ?? [
     run.controllerInput?.source ?? run,
   ];
   if (!current || !sources.some((source) => source.pendingGroupHistory?.active)) {
-    return;
+    return current;
   }
   const edits = sources.map(readHistoryBlocks);
   if (!edits.some(Boolean)) {
-    return;
+    return current;
   }
 
   const sections =
@@ -206,7 +208,7 @@ export function consumePendingGroupHistory(run: InternalFollowupRun): void {
     });
     return { ...context, text: refreshBlocks(context.text), ...(fragments && { fragments }) };
   }
-  run.currentInboundContext = {
+  return {
     ...project(current),
     ...(current.resumableText !== undefined && {
       resumableText: refreshBlocks(current.resumableText),
