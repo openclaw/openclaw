@@ -85,7 +85,6 @@ it("applies the source quote mode to queued WhatsApp answers, never to a separat
           connectionId: "fixture",
           context: { Body: "Question", CommandAuthorized: false, ReplyToId: "older-bot-message" },
           conversationId: to,
-          maxMediaBytes: 1024,
           deliverReply: vi.fn(),
           replyLogger: getChildLogger(),
           replyPipeline: {},

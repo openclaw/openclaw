@@ -214,6 +214,7 @@ export async function prepareHostedSmsMedia(params: PrepareHostedSmsMediaParams)
       publicBaseUrl: route.publicBaseUrl,
       maxBytes: Math.min(
         resolveChannelMediaLimit({
+          // SAFETY: the runtime config is a full OpenClawConfig, read-only here.
           cfg: getSmsRuntime().config.current() as OpenClawConfig,
           channel: "sms",
           accountId: params.account.accountId,
@@ -413,6 +414,7 @@ export async function materializeSmsInboundMedia(params: {
           fallbackContentType: media.contentType,
           maxBytes: Math.min(
             resolveChannelMediaLimit({
+              // SAFETY: the runtime config is a full OpenClawConfig, read-only here.
               cfg: getSmsRuntime().config.current() as OpenClawConfig,
               channel: "sms",
               accountId: params.account.accountId,

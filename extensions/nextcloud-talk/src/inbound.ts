@@ -406,6 +406,7 @@ export async function handleNextcloudTalkInbound(params: {
       logMediaNonOutcome("media_hidden_download");
     } else if (message.attachment) {
       const { maxBytes: mediaMaxBytes } = resolveChannelMediaLimit({
+        // SAFETY: runtime ingress receives full OpenClawConfig; local CoreConfig is narrower.
         cfg: config as OpenClawConfig,
         channel: "nextcloud-talk",
         accountId: account.accountId,
