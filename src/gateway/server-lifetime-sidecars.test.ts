@@ -332,7 +332,11 @@ describe("gateway lifetime sidecars", () => {
     vi.spyOn(secretStore, "getSecretStoreExpiryDeadline").mockReturnValue(null);
     vi.spyOn(secretStore, "purgeExpiredSecretStoreEntries").mockResolvedValue(0);
 
-    await attach({ logWarning: warn, reconcileGitHubPublications });
+    const close = vi.fn(async () => {});
+    await attach({
+      logWarning: warn,
+      githubPublicationRuntime: { reconcilePublications: reconcileGitHubPublications, close },
+    });
     let scheduled: void | Promise<void> = undefined;
     let stopping: Promise<void> | undefined;
     try {
@@ -350,6 +354,7 @@ describe("gateway lifetime sidecars", () => {
       release.reject(new Error("synthetic publication recovery failure"));
       await Promise.all([scheduled, stopping]);
       expect(stopped).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledOnce();
       expect(warn).toHaveBeenCalledWith("GitHub publication recovery failed; will retry.");
 
       await clock.advanceBy(60_000);

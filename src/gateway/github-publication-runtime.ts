@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { githubPublicationReceipts } from "../state/github-publication-receipts.js";
 import { createGitHubPublicationWorkerScope } from "../state/github-publication-worker.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -139,8 +140,19 @@ export function createGitHubPublicationRuntime(params: {
     await coordinator.deferClaimPreparationAsync(claim);
     reconcileNeeded = true;
   };
-  const reconcilePublications = async (isStopping?: () => boolean) => {
-    const isPaused = () => isStopping?.() || isMemoryPressureHigh();
+  const shared = new AsyncWorkScope();
+  const deferRecovery = (error: unknown) => {
+    reconcileNeeded = true;
+    params.warn(`GitHub publication recovery deferred: ${formatErrorMessage(error)}`);
+  };
+  const scheduleShared = (run: (onFailure: (error: Error) => void) => Promise<void>) => {
+    void shared.track(() => run(deferRecovery)).catch(deferRecovery);
+  };
+  const reconcilePublications = async (
+    isStopping?: () => boolean,
+    mode: "scheduled" | "await" = "await",
+  ) => {
+    const isPaused = () => shared.isClosing || isStopping?.() || isMemoryPressureHigh();
     if (isPaused()) {
       return;
     }
@@ -160,11 +172,14 @@ export function createGitHubPublicationRuntime(params: {
       try {
         await coordinator.deferOrphanedRequestsAsync(isPendingEmpty);
         if (!isPaused()) {
-          await coordinator.resumeSessionRequests(isPaused, isPendingEmpty);
+          await coordinator.resumeSessionRequests(
+            isPaused,
+            isPendingEmpty,
+            mode === "scheduled" ? scheduleShared : undefined,
+          );
         }
       } catch (error) {
-        reconcileNeeded = true;
-        params.warn(`GitHub publication recovery deferred: ${formatErrorMessage(error)}`);
+        deferRecovery(error);
       }
       if (isPaused()) {
         reconcileNeeded = true;
@@ -190,7 +205,8 @@ export function createGitHubPublicationRuntime(params: {
   };
   return {
     ready,
-    close: () => {
+    close: async () => {
+      await shared.drain();
       stopFacts();
       return scope.close();
     },

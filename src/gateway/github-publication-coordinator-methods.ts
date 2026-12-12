@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type {
   GitHubPublicationPublisher,
   SessionGitHubPublicationResult,
@@ -6,6 +7,7 @@ import type {
   SessionGitHubStatusResult,
 } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { LruCache } from "../infra/lru-cache.js";
 import type { GitHubPublicationRow as PublicationRow } from "../state/github-publication-read.types.js";
 import { deriveGitHubPublicationTaskId } from "../state/github-publication-requester.js";
 import {
@@ -102,6 +104,10 @@ export function createGitHubPublicationCoordinatorMethods(params: {
   recordRequestingRun: (requestId: string, runId: string) => void;
 }) {
   const { processRow } = params;
+  const recoveryLimit = 2;
+  const recovering = new Map<string, Map<string, PublicationRow[]>>();
+  const warned = new LruCache<string>(128);
+  let scanning: Set<string> | undefined;
   const requestForSession = async (
     input: GitHubPublicationSessionRequestV2,
   ): Promise<SessionGitHubPublicationResult> => {
@@ -266,42 +272,91 @@ export function createGitHubPublicationCoordinatorMethods(params: {
     },
 
     /** Step 8: re-run pending rows from the identity check. Push and PR lookup are idempotent. */
-    async resumeSessionRequests(isStopping?: () => boolean, requestId?: string): Promise<void> {
-      const pendingRows = await listSharedGitHubPublicationsAsync({
-        claimNull: true,
-        pending: true,
-      });
-      const rows = requestId
-        ? pendingRows.filter((row) => row.request_id === requestId)
-        : pendingRows;
-      if (isStopping?.() || rows.length === 0) {
+    async resumeSessionRequests(
+      isStopping?: () => boolean,
+      onFailure?: (error: Error) => void,
+    ): Promise<void> {
+      const paused = () => params.signal.aborted || isStopping?.();
+      if (scanning || recovering.size >= recoveryLimit || paused()) {
         return;
       }
-      const awaitingResults = new Set(
-        (await params.placements.listPendingWorkspaceResultsAsync()).map(
-          (result) => result.sessionId,
-        ),
-      );
-      const placements = await params.placements.getManyAsync(rows.map((row) => row.session_id));
-      const failures: Error[] = [];
-      for (const row of rows) {
-        if (isStopping?.()) {
-          break;
+      const busy = new Set(recovering.keys());
+      scanning = busy;
+      const queues = new Map<string, PublicationRow[]>();
+      try {
+        const rows = await listSharedGitHubPublicationsAsync({
+          pending: true,
+        });
+        if (paused() || rows.length === 0) {
+          return;
         }
-        // Step 2: a running turn or an unaccepted worker result publishes later.
-        if (awaitingResults.has(row.session_id) || placements.get(row.session_id)?.turnClaim) {
-          continue;
+        const awaitingResults = new Set(
+          (await params.placements.listPendingWorkspaceResultsAsync()).map(
+            (result) => result.sessionId,
+          ),
+        );
+        const placements = await params.placements.getManyAsync(rows.map((row) => row.session_id));
+        for (const row of rows) {
+          if (
+            busy.has(row.worktree_id) ||
+            row.claim_id !== null ||
+            awaitingResults.has(row.session_id) ||
+            placements.get(row.session_id)?.turnClaim
+          ) {
+            // A session rollover can retain the worktree. Only drain its eligible prefix.
+            busy.add(row.worktree_id);
+            continue;
+          }
+          const queue = queues.get(row.worktree_id) ?? [];
+          queue.push(row);
+          queues.set(row.worktree_id, queue);
         }
-        try {
-          await processRow(row);
-        } catch (error) {
-          failures.push(
-            new Error(`Publication ${row.request_id}: ${formatErrorMessage(error)}`, {
-              cause: error,
-            }),
-          );
-        }
+      } finally {
+        scanning = undefined;
       }
+      const failures: Error[] = [];
+      const pending = queues.entries();
+      const drain = async () => {
+        for (const [worktree, queue] of pending) {
+          // Claim only at dispatch. Invalidate competing snapshots even if this
+          // queue finishes before an older iterator reaches the same worktree.
+          scanning?.add(worktree);
+          for (const other of recovering.values()) {
+            other.delete(worktree);
+          }
+          recovering.set(worktree, queues);
+          try {
+            for (const row of queue) {
+              if (paused()) {
+                return;
+              }
+              try {
+                await processRow(row);
+                warned.delete(row.request_id);
+              } catch (error) {
+                const failure = new Error(
+                  `Publication ${row.request_id}: ${formatErrorMessage(error)}`,
+                  { cause: error },
+                );
+                if (!onFailure) {
+                  failures.push(failure);
+                } else {
+                  // Scheduled sweeps may outlive a tick. Don't retain errors behind another lane.
+                  const digest = sha256Hex(failure.message);
+                  if (warned.get(row.request_id) !== digest) {
+                    warned.set(row.request_id, digest);
+                    onFailure(failure);
+                  }
+                }
+                break;
+              }
+            }
+          } finally {
+            recovering.delete(worktree);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: recoveryLimit - recovering.size }, drain));
       if (failures.length > 0) {
         throw new AggregateError(failures, failures.map((error) => error.message).join("; "));
       }

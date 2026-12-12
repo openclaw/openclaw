@@ -24,6 +24,36 @@ import { getSessionRowProjection } from "./session-row-projection-access.js";
 
 type GatewayChatMetadataLifecycle = Awaited<ReturnType<typeof createGatewayChatMetadataLifecycle>>;
 
+type PublicationRecovery = Pick<
+  ReturnType<typeof import("./github-publication-runtime.js").createGitHubPublicationRuntime>,
+  "reconcilePublications" | "close"
+>;
+
+export function scheduleGitHubPublicationRecovery(
+  scheduler: GatewayScheduler,
+  runtime: PublicationRecovery,
+  logWarning: (message: string) => void,
+) {
+  let stopped = false;
+  const job = scheduler.schedule({
+    id: "maintenance:github-publication",
+    atMs: scheduler.now(),
+    everyMs: 60_000,
+    run: () =>
+      runtime
+        .reconcilePublications(() => stopped, "scheduled")
+        .catch(() => logWarning("GitHub publication recovery failed; will retry.")),
+  });
+  return {
+    name: "github-publication-recovery",
+    stop: async () => {
+      stopped = true;
+      await job.stop();
+      await runtime.close();
+    },
+  };
+}
+
 export async function attachInitialGatewayLifetimeSidecars(params: {
   scheduler: GatewayScheduler;
   chatMetadataLifecycle: GatewayChatMetadataLifecycle;
@@ -32,7 +62,7 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
   minimalTestGateway: boolean;
   canStartUsageBackfill?: Promise<boolean>;
   logWarning: (message: string) => void;
-  reconcileGitHubPublications?: () => Promise<void>;
+  githubPublicationRuntime?: PublicationRecovery;
   publishSidecars: GatewaySidecarStopOwner["publish"];
 }): Promise<void> {
   // Kernel preparation precedes HTTP/internal dispatch. Incognito has no restart inventory.
@@ -152,20 +182,14 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
     params.publishSidecars({ name: "secret-expiry", stop: expiryScheduler.stop });
     scheduleExpiry(expiryScheduler.now());
   }
-  const reconcileGitHubPublications = params.reconcileGitHubPublications;
-  if (reconcileGitHubPublications) {
-    params.publishSidecars({
-      name: "github-publication-recovery",
-      ...params.scheduler.schedule({
-        id: "maintenance:github-publication",
-        atMs: params.scheduler.now(),
-        everyMs: 60_000,
-        run: () =>
-          reconcileGitHubPublications().catch(() =>
-            params.logWarning("GitHub publication recovery failed; will retry."),
-          ),
-      }),
-    });
+  if (params.githubPublicationRuntime) {
+    params.publishSidecars(
+      scheduleGitHubPublicationRecovery(
+        params.scheduler,
+        params.githubPublicationRuntime,
+        params.logWarning,
+      ),
+    );
   }
   attachSessionChangeEventLifetime(params.gatewayRequestContext, () =>
     params.publishSidecars({
