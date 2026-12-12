@@ -363,13 +363,20 @@ export function normalizeChatFastModeInput(raw: string): FastMode | undefined {
 }
 
 /** Plain-language reason a provider declined Fast for the session's model. */
+const FAST_MODE_DECLINED_KEYS: Readonly<Record<string, string>> = {
+  extra_usage_disabled: "chat.modelControls.fastDeclinedUsageCredits",
+  free: "chat.modelControls.fastDeclinedFree",
+  preference: "chat.modelControls.fastDeclinedPreference",
+  model_not_allowed: "chat.modelControls.fastDeclinedModelNotAllowed",
+  not_first_party: "chat.modelControls.fastDeclinedNotFirstParty",
+  disabled_by_env: "chat.modelControls.fastDeclinedDisabledByEnv",
+};
+
 function formatChatFastModeDeclined(reason: string, provider: string | null | undefined): string {
-  return t(
-    reason === "extra_usage_disabled"
-      ? "chat.modelControls.fastDeclinedUsageCredits"
-      : "chat.modelControls.fastDeclined",
-    { provider: provider === "anthropic" ? "Anthropic" : (provider ?? ""), reason },
-  );
+  return t(FAST_MODE_DECLINED_KEYS[reason] ?? "chat.modelControls.fastDeclined", {
+    provider: provider === "anthropic" ? "Anthropic" : (provider ?? ""),
+    reason,
+  });
 }
 
 export function resolveChatFastModeStatus(session: GatewaySessionRow | undefined): string {

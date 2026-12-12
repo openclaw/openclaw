@@ -767,7 +767,10 @@ export function buildCliRunResult(params: {
         usage: output.usage,
         ...(output.usage ? { lastCallUsage: output.usage } : {}),
         ...(output.diagnosticUsage ? { diagnosticUsage: output.diagnosticUsage } : {}),
-        ...(output.fastModeDeclinedReason
+        // Only a run launched with Fast can have it refused; every entry point settles here.
+        ...(output.fastModeDeclinedReason &&
+        runParams.fastMode !== undefined &&
+        runParams.fastMode !== false
           ? {
               fastModeDeclined: {
                 runtime: context.backendResolved.id,

@@ -34,6 +34,16 @@ const enModelControls = {
       fastDeclined: "{provider} declined Fast ({reason}). Choose Fast to try again.",
       fastDeclinedUsageCredits:
         "{provider} declined Fast: usage credits are turned off for this account. Choose Fast to try again.",
+      fastDeclinedFree:
+        "{provider} declined Fast: this account has no plan or usage credits that include Fast. Choose Fast to try again.",
+      fastDeclinedPreference:
+        "{provider} declined Fast: the organization has turned Fast off. Choose Fast to try again.",
+      fastDeclinedModelNotAllowed:
+        "{provider} declined Fast: Fast isn't allowed for this model. Choose Fast to try again.",
+      fastDeclinedNotFirstParty:
+        "{provider} declined Fast: this provider doesn't offer Fast. Choose Fast to try again.",
+      fastDeclinedDisabledByEnv:
+        "{provider} declined Fast: Fast is disabled in this environment. Choose Fast to try again.",
       switchTitle: "Switch to {new}?",
       switchWarning:
         "Switching re-sends the whole conversation to {new} with your next message, which uses more tokens. Long conversations may be summarized.",
