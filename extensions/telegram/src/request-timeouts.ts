@@ -11,8 +11,13 @@ export const TELEGRAM_GET_UPDATES_REQUEST_TIMEOUT_MS = 45_000;
 // as the attachment is large; the public API answers in milliseconds. Aborting
 // that healthy request at the table guard made the client retry and then skip the
 // attachment. Give a self-hosted server the same bounded deadline the download
-// path already tolerates (see TELEGRAM_DOWNLOAD_RESPONSE_HEADER_TIMEOUT_MS); the
-// media batch budget still bounds the whole update.
+// path already tolerates (see TELEGRAM_DOWNLOAD_RESPONSE_HEADER_TIMEOUT_MS).
+// Trade-off, accepted deliberately: this bound equals the 2 min media batch
+// budget (TELEGRAM_MEDIA_BATCH_BUDGET_MS), so one stalled attempt now uses the
+// whole budget and the retries the 30 s guard used to leave room for cannot run.
+// A request that answers between 30 s and the budget is delivered; one that
+// never answers still fails, 90 s later than before, and a half-open connection
+// whose retry would answer at once is no longer recovered.
 export const TELEGRAM_SELF_HOSTED_GET_FILE_TIMEOUT_MS = 120_000;
 
 const TELEGRAM_DEFAULT_REQUEST_TIMEOUT_MS = 60_000;

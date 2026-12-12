@@ -1,5 +1,6 @@
 // Telegram tests cover request timeouts plugin behavior.
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { asTelegramClientFetch, createTelegramClientFetch } from "./client-fetch.js";
 import { resolveTelegramRequestTimeoutMs } from "./request-timeouts.js";
 
 const MIB = 1024 * 1024;
@@ -56,5 +57,40 @@ describe("resolveTelegramRequestTimeoutMs", () => {
     expect(
       resolveTelegramRequestTimeoutMs("getfile", 300, undefined, { selfHostedBotApi: true }),
     ).toBe(300_000);
+  });
+});
+
+describe("createTelegramClientFetch getFile guard", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // The unit test above proves the resolver; this one proves the wiring. It fails
+  // if the client fetch decides the host on its own: "always self-hosted" makes
+  // the public case settle at 120 s, "never self-hosted" drops the loopback case
+  // back to 30 s.
+  it.each([
+    ["https://api.telegram.org/bot123:abc/getFile", 30_000],
+    ["http://127.0.0.1:8081/bot123:abc/getFile", 120_000],
+  ] as const)("arms %s at %i ms", async (url, deadline) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const held = (_input: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      });
+    const fetch = createTelegramClientFetch({ fetchImpl: asTelegramClientFetch(held) });
+    let rejected = false;
+    const pending = fetch(url, {});
+    pending.catch(() => {
+      rejected = true;
+    });
+    const settled = expect(pending).rejects.toThrow(
+      `Telegram getfile timed out after ${deadline}ms`,
+    );
+    await vi.advanceTimersByTimeAsync(deadline - 1);
+    expect(rejected).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(rejected).toBe(true);
+    await settled;
   });
 });
