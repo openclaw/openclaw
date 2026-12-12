@@ -70,7 +70,7 @@ import {
   normalizeEnvVarKey,
 } from "../../infra/host-env-security.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
-import { parseTcpPort } from "../../infra/tcp-port.js";
+import { parseTcpPort, parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { defaultRuntime } from "../../runtime.js";
 import { omitSecretEgressProxyEnvironment } from "../../secrets/egress-proxy/environment.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
@@ -316,7 +316,12 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     fail(formatInvalidPortOption("--port"));
     return;
   }
-  const port = portOverride ?? resolveGatewayPort(cfg);
+  const port =
+    portOverride ??
+    (opts.force || existingServiceCommand?.foreignServiceAccount
+      ? null
+      : parseTcpPortFromArgs(existingManagedCommand?.programArguments)) ??
+    resolveGatewayPort(cfg);
   if (!Number.isFinite(port) || port <= 0 || port > 65_535) {
     fail(formatInvalidConfigPort("gateway.port"));
     return;
@@ -482,7 +487,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       const autoRefreshEnv = process.env;
       const pinChanged = opts.runtime !== undefined || opts.runtimePath !== undefined;
       try {
-        const currentCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
+        const currentCommand = existingManagedCommand;
         if (!currentCommand) {
           return existingServiceCommand
             ? undefined

@@ -232,8 +232,10 @@ describe("runDaemonInstall integration", () => {
     expect(serviceMock.install).not.toHaveBeenCalled();
   });
 
-  it("repairs a non-executable Node in the Linux service definition", async () => {
+  it.each([false, true])("repairs a non-executable Linux Node (force=%s)", async (force) => {
     const { execPath: testNodeExecPath } = stubNodeRuntime();
+    process.env.OPENCLAW_GATEWAY_PORT = "";
+    process.env.OPENCLAW_PROFILE = "default";
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     const entry = path.join(tempHome, "dist", "index.js");
     await fs.mkdir(path.dirname(entry), { recursive: true });
@@ -255,7 +257,7 @@ describe("runDaemonInstall integration", () => {
     };
     await fs.writeFile(
       definitionPath,
-      buildSystemdUnit({ programArguments: [oldNode, entry, "gateway"] }),
+      buildSystemdUnit({ programArguments: [oldNode, entry, "gateway", "--port", "29789"] }),
     );
     serviceMock.isLoaded.mockResolvedValue(true);
     serviceMock.readCommand.mockImplementation(readDefinition);
@@ -269,7 +271,7 @@ describe("runDaemonInstall integration", () => {
       );
     });
     process.argv = [process.execPath, entry];
-    await runDaemonInstall({ json: true, force: true });
+    await runDaemonInstall({ json: true, force });
     expect(serviceMock.install).toHaveBeenCalledOnce();
     const repaired = await readDefinition();
     const nodePath = repaired.programArguments[0];
@@ -278,6 +280,7 @@ describe("runDaemonInstall integration", () => {
     }
     expect(await fs.realpath(nodePath)).toBe(await fs.realpath(testNodeExecPath));
     expect(repaired.programArguments).toContain(entry);
+    expect(repaired.programArguments.slice(-2)).toEqual(["--port", force ? "18789" : "29789"]);
     expect(await fs.readFile(definitionPath, "utf8")).not.toContain(oldNode);
     expect(runtimeLogs.join("\n")).toContain(`Replacing missing Gateway service Node (${oldNode})`);
   });

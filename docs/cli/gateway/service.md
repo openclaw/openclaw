@@ -20,6 +20,11 @@ openclaw gateway restart
 openclaw gateway uninstall
 ```
 
+Running `openclaw gateway install` again keeps the port recorded in the managed
+service command, even when the installer needs to refresh the runtime. To switch
+ports, use `openclaw gateway install --force --port 19789`. To apply a changed
+`gateway.port` setting, run `openclaw gateway install --force`.
+
 On Linux, the user service is written to `$XDG_CONFIG_HOME/systemd/user` when
 `XDG_CONFIG_HOME` is an absolute path; otherwise it uses `~/.config/systemd/user`.
 Run installation with the same `XDG_CONFIG_HOME` as your systemd user manager.
