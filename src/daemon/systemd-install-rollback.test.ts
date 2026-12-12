@@ -23,7 +23,10 @@ vi.mock("./systemd-exec.js", async (importOriginal) => ({
   execSystemctlUser: native.exec,
   isSystemdUnitActive: native.active,
 }));
-vi.mock("./systemd-scope.js", () => ({ assertNoSystemGatewayOwnership: async () => {} }));
+vi.mock("./systemd-scope.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./systemd-scope.js")>()),
+  assertNoSystemGatewayOwnership: async () => {},
+}));
 vi.mock("./systemd-service-files.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./systemd-service-files.js")>()),
   readSystemdServiceExecStart: native.read,
@@ -65,6 +68,21 @@ async function createInstallFixture() {
   };
   return { env, unit, environment, originals, installArgs };
 }
+
+it("does not replace a colliding legacy name whose effective command is a Node host", async () => {
+  const { env, unit, installArgs } = await createInstallFixture();
+  const legacy = path.join(path.dirname(unit), "openclaw-node-work.service");
+  const original = "[Service]\nExecStart=/usr/bin/openclaw node run\n";
+  await fs.writeFile(legacy, original, { mode: 0o600 });
+  native.read.mockResolvedValue({ programArguments: ["/usr/bin/openclaw", "node", "run"] });
+  await expect(
+    stageSystemdService({
+      ...installArgs,
+      env: { ...env, OPENCLAW_PROFILE: "node-work", OPENCLAW_SYSTEMD_UNIT: undefined },
+    }),
+  ).rejects.toThrow("Gateway service identity could not be verified");
+  expect(await fs.readFile(legacy, "utf8")).toBe(original);
+});
 
 it.each([false, true])(
   "retains generated input referenced by a concurrent unit edit (replacement=%s)",

@@ -18,12 +18,7 @@ vi.mock("./systemd-system.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./systemd-system.js")>()),
   assertNoSystemSystemdOwnership: systemOwnership,
 }));
-const readCommand = vi.hoisted(() => ({
-  refusal: undefined as Error | undefined,
-  command: undefined as
-    | Awaited<ReturnType<typeof import("./systemd-service-files.js").readSystemdServiceExecStart>>
-    | undefined,
-}));
+const readCommand = vi.hoisted(() => ({ refusal: undefined as Error | undefined }));
 vi.mock("./systemd-service-files.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("./systemd-service-files.js")>();
   return {
@@ -33,9 +28,7 @@ vi.mock("./systemd-service-files.js", async (importOriginal) => {
     ) =>
       readCommand.refusal
         ? Promise.reject(readCommand.refusal)
-        : readCommand.command !== undefined
-          ? Promise.resolve(readCommand.command)
-          : original.readSystemdServiceExecStart(...args),
+        : original.readSystemdServiceExecStart(...args),
   };
 });
 const HOME = "/tmp/openclaw-test-home";
@@ -65,7 +58,6 @@ function marker(name: string) {
 beforeEach(() => {
   systemOwnership.mockReset().mockResolvedValue(undefined);
   readCommand.refusal = undefined;
-  readCommand.command = undefined;
   files = [];
   findServices.mockReset().mockResolvedValue([]);
   vi.spyOn(fs, "access").mockImplementation(async (file) => {
@@ -133,10 +125,9 @@ it.each(selectionCases)(
       marker(name);
     }
     if (kind) {
-      readCommand.command = {
-        programArguments: ["/usr/bin/openclaw", kind, "run"],
-        environment: { OPENCLAW_SERVICE_KIND: kind },
-      };
+      vi.spyOn(fs, "readFile").mockResolvedValue(
+        `[Service]\nEnvironment=OPENCLAW_SERVICE_KIND=${kind}\n`,
+      );
     }
     const selected = {
       scope,
@@ -144,19 +135,6 @@ it.each(selectionCases)(
       unitPath,
     };
     await expect(findScope(profile, override)).resolves.toEqual(found !== false ? selected : null);
-  },
-);
-
-it.each(["gateway", "node"])(
-  "uses the effective %s command for an ambiguous legacy name",
-  async (kind) => {
-    files = [userPath(nodeName)];
-    readCommand.command = { programArguments: ["/usr/bin/openclaw", kind, "run"] };
-    await expect(findScope("node-work")).resolves.toEqual(
-      kind === "gateway"
-        ? { scope: "user", unitName: `${nodeName}.service`, unitPath: userPath(nodeName) }
-        : null,
-    );
   },
 );
 
