@@ -74,7 +74,6 @@ const snapshot = (
 const preview = (...args: Parameters<typeof snapshot>) => snapshot(...args)?.lastMessagePreview;
 
 it("keeps pending link preparation flat as unrelated dirty rows grow", async () => {
-  const measurements = [];
   for (const size of [8, 2_048]) {
     await withSessionRowProjectionState(async (create) => {
       const config = {
@@ -125,7 +124,11 @@ it("keeps pending link preparation flat as unrelated dirty rows grow", async () 
           expect(rows.map((row) => [row.key, row.childSessions])).toEqual([
             [query.key, [child.query.key]],
           ]);
-          const list = [calls, visits];
+          expect(calls).toBeGreaterThan(0);
+          expect(calls).toBeLessThanOrEqual(2);
+          expect(visits, `${size} unrelated dirty rows, sample ${sample + 1}`).toBeLessThanOrEqual(
+            calls * 3,
+          );
           calls = visits = 0;
           const respond = vi.fn();
           await requestSessionRow(
@@ -139,7 +142,7 @@ it("keeps pending link preparation flat as unrelated dirty rows grow", async () 
             true,
             expect.objectContaining({ session: expect.objectContaining({ key: query.key }) }),
           );
-          const exact = [calls, visits];
+          expect([calls, visits]).toEqual([0, 0]);
           calls = visits = 0;
           const published = vi.fn();
           await withPreparedEventRow(projection, query, published);
@@ -148,21 +151,10 @@ it("keeps pending link preparation flat as unrelated dirty rows grow", async () 
             [],
             expect.objectContaining({ key: query.key }),
           );
-          measurements.push({ size, list, exact, event: [calls, visits] });
+          expect([calls, visits]).toEqual([0, 0]);
         }
       });
     }, true);
-  }
-  for (const {
-    list: [calls, visits],
-    exact,
-    event,
-  } of measurements) {
-    expect(calls).toBeGreaterThan(0);
-    expect(calls).toBeLessThanOrEqual(2);
-    expect(visits, JSON.stringify(measurements)).toBeLessThanOrEqual(calls * 3);
-    expect(exact).toEqual([0, 0]);
-    expect(event).toEqual([0, 0]);
   }
 });
 

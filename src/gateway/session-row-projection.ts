@@ -237,15 +237,15 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     dirty.delete(id);
   }
   function put(row: records.Row) {
-    const id = records.identity(row);
-    const previous = rows.get(id);
+    const rowId = records.identity(row);
+    const previous = rows.get(rowId);
     restoredRuns.update(previous?.storedEntry, row.storedEntry);
     childRows.replace(row);
     creators.update(previous, row);
     if (previous && previous.generation !== row.generation) {
-      transcriptUpdates.remove(id);
+      transcriptUpdates.remove(rowId);
     }
-    rows.set(id, row);
+    rows.set(rowId, row);
     const sharing = row.sharingEntry;
     if (
       sharing &&
@@ -253,9 +253,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       (sharing.parentSessionKey !== row.storedEntry?.parentSessionKey ||
         sharing.spawnedBy !== row.storedEntry?.spawnedBy)
     ) {
-      pendingLinks.add(id);
+      pendingLinks.add(rowId);
     } else if (pendingLinks.size) {
-      pendingLinks.delete(id);
+      pendingLinks.delete(rowId);
     }
     rowFacts.track(row, row.unresolvedDatabaseFacts);
     rowIdentities.indexSessionRow(row, indexes, false, previous);
