@@ -51,25 +51,38 @@ it("does not flag trusted-proxy browser control, which gets a process-local pass
   ).toBeUndefined();
 });
 
-it.each<[string, string, string?]>([
-  ["http://example.com:9222", "remote_cdp_http", undefined],
-  [
-    "http://169.254.169.254:9222/json/version?token=supersecrettokenvalue1234567890",
-    "remote_cdp_private_host",
-    "token=supers…7890",
-  ],
-])("warns about remote CDP %s without exposing secrets", (cdpUrl, id, redacted) => {
+it.each([
+  ["ws", "203.0.113.10", true],
+  ["wss", "203.0.113.10", false],
+  ["http", "203.0.113.10", true],
+  ["https", "203.0.113.10", false],
+  ["ws", "127.0.0.1", false],
+])("flags unencrypted remote CDP over %s at %s: %s", (scheme, host, warns) => {
+  const cdpUrl = `${scheme}://${host}:9222/devtools/browser/abc`;
+  const result = finding({ browser: { profiles: { remote: { cdpUrl } } } }, "remote_cdp_http");
+  if (warns) {
+    expect(result).toMatchObject({
+      severity: "warn",
+      detail: expect.stringContaining(`uses ${scheme} CDP (${cdpUrl})`),
+    });
+  } else {
+    expect(result).toBeUndefined();
+  }
+});
+
+it("warns about a private CDP host without exposing secrets", () => {
+  const cdpUrl = "http://169.254.169.254:9222/json/version?token=supersecrettokenvalue1234567890";
   const result = finding(
     {
       browser: {
-        ...(redacted ? { ssrfPolicy: { dangerouslyAllowPrivateNetwork: true } } : {}),
-        profiles: { remote: { cdpUrl, color: "#0066CC" } },
+        ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
+        profiles: { remote: { cdpUrl } },
       },
     },
-    id,
+    "remote_cdp_private_host",
   );
   expect(result).toMatchObject({
     severity: "warn",
-    ...(redacted ? { detail: expect.stringContaining(redacted) } : {}),
+    detail: expect.stringContaining("token=supers…7890"),
   });
 });
