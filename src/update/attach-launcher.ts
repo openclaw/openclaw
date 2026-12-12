@@ -5,6 +5,7 @@ import path from "node:path";
 import { isReleaseLauncherPathEligible } from "../../release-launcher-forward.mjs";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { readRegularFile, root as fsRoot } from "../infra/fs-safe.js";
+import { requireGitCommand } from "../infra/git-exec.js";
 import { stageReleaseService } from "./convert-service.js";
 import { writeLauncher } from "./launcher.js";
 import { switchLink } from "./store.js";
@@ -76,11 +77,15 @@ export async function markForwarding(runningRoot: string, launcher: string, pref
   });
 }
 
-async function resolveForwardingMarker(runningRoot: string, launcher: string, prefix: string) {
+async function resolveForwardingMarker(
+  runningRoot: string,
+  launcher: string,
+  prefix: string,
+): Promise<string | undefined> {
   const canonicalRoot = await fs.realpath(runningRoot);
   const canonicalPrefix = await fs.realpath(prefix);
   if (canonicalRoot.startsWith(path.join(canonicalPrefix, "releases") + path.sep)) {
-    return;
+    return undefined;
   }
   const matchesExisting = async (marker: string) => {
     let cause: unknown;
@@ -113,15 +118,48 @@ async function resolveForwardingMarker(runningRoot: string, launcher: string, pr
   // a matching marker (which may be tracked or name this launcher through a path alias).
   const rootMarker = path.join(canonicalRoot, ".openclaw-launcher");
   if (await matchesExisting(rootMarker)) {
-    return;
+    return undefined;
   }
   // Main checkouts keep new markers inside `.git`; linked worktrees and packages do not.
   const gitDir = await fs.stat(path.join(canonicalRoot, ".git")).catch(ignoreMissingPath);
+  if (gitDir?.isDirectory() || gitDir?.isFile()) {
+    // Absence does not release Git ownership: the index retains sparse entries, while a
+    // staged deletion/rename retains the HEAD owner until that removal is committed.
+    for (const args of [
+      ["ls-files", "--cached", "-z"],
+      [
+        "diff",
+        "--cached",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--name-only",
+        "--diff-filter=D",
+        "-z",
+      ],
+    ]) {
+      if (
+        await requireGitCommand(canonicalRoot, [...args, "--", ".openclaw-launcher"], {
+          env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+          timeoutMs: 10_000,
+        })
+      ) {
+        throw new Error(
+          `The tracked forwarding marker at ${rootMarker} is missing and was preserved as deleted. Restore it or commit its removal before retrying the update.`,
+        );
+      }
+    }
+  }
   const marker = gitDir?.isDirectory()
     ? path.join(canonicalRoot, ".git", "openclaw-launcher")
     : rootMarker;
   if (marker !== rootMarker && (await matchesExisting(marker))) {
-    return;
+    return undefined;
+  }
+  if (!isReleaseLauncherPathEligible(launcher, await fs.realpath(launcher))) {
+    throw new Error(
+      `The release launcher at ${launcher} cannot be used by this account. Review its path, ownership and permissions before retrying the update.`,
+    );
   }
   return marker;
 }

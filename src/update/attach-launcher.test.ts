@@ -1,14 +1,37 @@
+import { execFileSync } from "node:child_process";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { markForwarding } from "./attach-launcher.js";
+import { attachLauncher, markForwarding } from "./attach-launcher.js";
+import * as serviceConversion from "./convert-service.js";
 
 let root: string;
 let frontend: string;
 let prefix: string;
 let launcher: string;
+
+function git(checkout: string, ...args: string[]) {
+  return execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
+}
+
+async function gitFrontend(kind: "main" | "linked", tracked = false) {
+  const checkout = kind === "main" ? frontend : path.join(root, "checkout");
+  await fs.mkdir(checkout, { recursive: true });
+  git(checkout, "init", "--initial-branch=main");
+  git(checkout, "config", "user.name", "OpenClaw Test");
+  git(checkout, "config", "user.email", "test@openclaw.invalid");
+  if (tracked) {
+    await fs.writeFile(path.join(checkout, ".openclaw-launcher"), `${launcher}\n`);
+    git(checkout, "add", ".openclaw-launcher");
+  }
+  git(checkout, "commit", "--allow-empty", "-m", "frontend fixture");
+  if (kind === "linked") {
+    git(checkout, "worktree", "add", "--detach", frontend);
+  }
+}
+
 beforeEach(async () => {
   // These fixtures run as the service account; root's stricter policy is exercised explicitly.
   if (process.geteuid) {
@@ -29,10 +52,8 @@ afterEach(async () => {
 });
 
 it.each(["main", "linked", "package"])("creates an absent %s marker exclusively", async (kind) => {
-  if (kind === "main") {
-    await fs.mkdir(path.join(frontend, ".git"));
-  } else if (kind === "linked") {
-    await fs.writeFile(path.join(frontend, ".git"), "gitdir: fixture\n");
+  if (kind === "main" || kind === "linked") {
+    await gitFrontend(kind);
   }
   const marker = path.join(
     frontend,
@@ -43,6 +64,62 @@ it.each(["main", "linked", "package"])("creates an absent %s marker exclusively"
   if (process.platform !== "win32") {
     expect((await fs.stat(marker)).mode & 0o777).toBe(0o666 & ~process.umask());
   }
+});
+
+it("creates an untracked marker in an unborn Git checkout", async () => {
+  git(frontend, "init", "--initial-branch=main");
+  await markForwarding(frontend, launcher, prefix);
+  expect(await fs.readFile(path.join(frontend, ".git", "openclaw-launcher"), "utf8")).toBe(
+    `${launcher}\n`,
+  );
+});
+
+it.each(
+  (["main", "linked"] as const).flatMap((kind) =>
+    (["unstaged", "staged", "renamed", "skip-worktree", "intent-to-add"] as const).map(
+      (deletion) => ({ kind, deletion }),
+    ),
+  ),
+)("preserves a $deletion deleted tracked marker in a $kind checkout", async ({ kind, deletion }) => {
+  await gitFrontend(kind, deletion !== "intent-to-add");
+  if (deletion === "staged") {
+    git(frontend, "rm", ".openclaw-launcher");
+  } else if (deletion === "renamed") {
+    git(frontend, "mv", ".openclaw-launcher", "saved-launcher");
+  } else {
+    if (deletion === "skip-worktree") {
+      git(frontend, "update-index", "--skip-worktree", ".openclaw-launcher");
+    } else if (deletion === "intent-to-add") {
+      await fs.writeFile(path.join(frontend, ".openclaw-launcher"), `${launcher}\n`);
+      git(frontend, "add", "--intent-to-add", ".openclaw-launcher");
+    }
+    await fs.rm(path.join(frontend, ".openclaw-launcher"));
+  }
+  const index = git(frontend, "rev-parse", "--path-format=absolute", "--git-path", "index");
+  const before = await fs.readFile(index);
+  const stageService = vi.spyOn(serviceConversion, "stageReleaseService");
+  await expect(
+    attachLauncher({ prefix, runningRoot: frontend, env: process.env }),
+  ).rejects.toThrow("tracked forwarding marker");
+  expect(await fs.readFile(index)).toEqual(before);
+  expect(stageService).not.toHaveBeenCalled();
+  await expect(fs.lstat(path.join(prefix, "openclaw"))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(fs.lstat(path.join(frontend, ".openclaw-launcher"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  if (kind === "main") {
+    await expect(fs.lstat(path.join(frontend, ".git", "openclaw-launcher"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  }
+});
+
+it("does not interpret failed Git ownership inspection as an untracked marker", async () => {
+  await fs.mkdir(path.join(frontend, ".git"));
+  await expect(markForwarding(frontend, launcher, prefix)).rejects.toBeInstanceOf(Error);
+  await expect(fs.lstat(path.join(frontend, ".git", "openclaw-launcher"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
 });
 
 it("preserves a root marker naming the same launcher through an alias", async () => {
@@ -69,8 +146,24 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "refuses an unusable new launcher before changing the slot, service or marker",
+  async () => {
+    vi.spyOn(process, "geteuid").mockReturnValue(0);
+    await fs.chmod(prefix, 0o777);
+    const stageService = vi.spyOn(serviceConversion, "stageReleaseService");
+    await expect(
+      attachLauncher({ prefix, runningRoot: frontend, env: process.env }),
+    ).rejects.toThrow("cannot be used by this account");
+    expect(stageService).not.toHaveBeenCalled();
+    for (const file of [path.join(prefix, "openclaw"), path.join(frontend, ".openclaw-launcher")]) {
+      await expect(fs.lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  },
+);
+
 it.each(["root", "git", "dangling", "empty"])("preserves a conflicting %s marker", async (kind) => {
-  await fs.mkdir(path.join(frontend, ".git"));
+  await gitFrontend("main");
   const marker = path.join(
     frontend,
     kind === "git" ? ".git/openclaw-launcher" : ".openclaw-launcher",

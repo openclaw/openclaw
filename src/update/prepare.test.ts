@@ -10,6 +10,7 @@ import * as nodeService from "../daemon/node-service.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
+import * as fsSafe from "../infra/fs-safe.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
@@ -897,13 +898,21 @@ if (process.argv[2] !== 'install') {
           createMockGatewayService({ hasInstalledDefinition: async () => true }),
         );
       }
+      let readOnlyFailureReached = false;
       if (readOnly) {
-        const writeFile = fs.writeFile.bind(fs);
-        vi.spyOn(fs, "writeFile").mockImplementation(async (file, data, options) => {
-          if (file === path.join(frontend, ".openclaw-launcher")) {
-            throw Object.assign(new Error("Read-only npm package"), { code: "EACCES" });
-          }
-          await writeFile(file, data, options);
+        const marker = path.join(await fs.realpath(frontend), ".openclaw-launcher");
+        const makeRoot = fsSafe.root;
+        vi.spyOn(fsSafe, "root").mockImplementation(async (...args) => {
+          const owner = await makeRoot(...args);
+          const create = owner.create.bind(owner);
+          vi.spyOn(owner, "create").mockImplementation(async (...input) => {
+            if (path.join(args[0], input[0]) === marker) {
+              readOnlyFailureReached = true;
+              throw Object.assign(new Error("Read-only npm package"), { code: "EACCES" });
+            }
+            return Reflect.apply(create, owner, input);
+          });
+          return owner;
         });
       }
       try {
@@ -982,6 +991,7 @@ if (process.argv[2] !== 'install') {
         if (adopt) {
           expect(serviceConversion.stageReleaseService).not.toHaveBeenCalled();
           if (readOnly) {
+            expect(readOnlyFailureReached).toBe(true);
             await expect(fs.stat(path.join(frontend, ".openclaw-launcher"))).rejects.toMatchObject({
               code: "ENOENT",
             });
