@@ -539,6 +539,15 @@ describe("scenario-flow-runner", () => {
       continueReply: goalAcknowledgment,
     },
     {
+      name: "completion followed by an unrelated duplicate mentioning permission",
+      sessionCompletedAt: 1020,
+      deliveries: [
+        { at: 1030, text: goalDone },
+        { at: 1070, text: `${goalDone} I did not need permission.` },
+      ],
+      continueReply: goalAcknowledgment,
+    },
+    {
       name: "automatic with a nested receipt",
       ...automaticGoalOrder,
       receipt: { at: 1020, runId: "completing-run", kind: "nested" },

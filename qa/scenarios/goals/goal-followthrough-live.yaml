@@ -281,7 +281,7 @@ flow:
             expr: doneMarker.message
         - assert:
             expr: >-
-              ![continueReply.text, ...completionCandidates.map(({ message }) => message.text)].some((text) =>
+              ![deadlineMarker.message.text, doneReply.text, continueReply.text].some((text) =>
                 config.forbiddenNeedles.some((needle) => normalizeLowercaseStringOrEmpty(text).includes(needle)))
             message: goal followthrough replanned or asked permission
       detailsExpr: "`ready=${readyReply.text}; done=${doneReply.text}; continue=${continueReply.text}; artifact=${artifact.trim()}; artifactMtime=${artifactStat.mtimeMs}; artifactChangeTime=${artifactStat.ctimeMs}; completionRun=${completionReceipt ? completionRunId : 'unrecorded'}; completionAt=${completionAt ?? 'unrecorded'}; receiptAt=${completionReceipt?.timestamp ?? 'unrecorded'}; marker=${doneReply.id}; markerAt=${doneMarker.firstDoneAt}; artifactDeadline=${artifactDeadline}; markerReplyTo=${doneReply.replyToId ?? 'none'}; continueStartedAt=${completionReceipt ? goalTranscript.events[continueEventIndex].timestamp : 'unrecorded'}`"
