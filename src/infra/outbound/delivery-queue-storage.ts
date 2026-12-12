@@ -121,6 +121,7 @@ function createQueuedDelivery(
     sessionGeneration: params.sessionGeneration,
     deliveryCompletion: params.deliveryCompletion,
     completionRetention: params.completionRetention,
+    cronRunReceipt: params.cronRunReceipt,
     ...(retainOnFailure ? { retainOnFailure: true as const } : {}),
     legacyUnknownSendReconciliation: params.legacyUnknownSendReconciliation,
     legacyPreparedContentUnavailable: params.legacyPreparedContentUnavailable,

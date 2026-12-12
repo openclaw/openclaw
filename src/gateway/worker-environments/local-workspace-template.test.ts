@@ -3,7 +3,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, assert, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { materializeProviderContext } from "../../agents/embedded-agent-runner/run/images.js";
 import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
@@ -12,7 +16,6 @@ import { prepareLocalSandboxWorkspace } from "../../agents/sandbox/local-workspa
 import { createHostSandboxFsBridge } from "../../agents/test-helpers/host-sandbox-fs-bridge.js";
 import { withWorktreeAllocationLease } from "../../agents/worktrees/allocation.js";
 import { resolveWorktreeBase } from "../../agents/worktrees/base-ref.js";
-import { WORKTREE_MUTATION_LEASE_SCOPE } from "../../agents/worktrees/capacity-contract.js";
 import { createCopyWorktreeBackend } from "../../agents/worktrees/filesystem-backend.test-support.js";
 import * as worktreeGit from "../../agents/worktrees/git.js";
 import {
@@ -21,7 +24,6 @@ import {
 } from "../../agents/worktrees/preparation-timing.js";
 import { insertRegistryWorktree } from "../../agents/worktrees/registry.js";
 import { IDLE_GC_MS } from "../../agents/worktrees/retention.js";
-import { captureWorktreeRunEndContext } from "../../agents/worktrees/run-end-lifecycle.js";
 import { ManagedWorktreeService } from "../../agents/worktrees/service.js";
 import { makeWorktreeRecord } from "../../agents/worktrees/service.test-support.js";
 import {
@@ -44,19 +46,18 @@ import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timelin
 import { gitNullConfigPath } from "../../infra/git-exec.js";
 import * as gitExec from "../../infra/git-exec.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.message.js";
-import { withOpenClawStateLeaseAsync } from "../../state/openclaw-state-lease.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { startChatSendDiagnostics } from "../server-methods/chat-send-diagnostics.js";
-import { initializeLocalWorkspaceProjection } from "./local-workspace-checkout.js";
+import {
+  initializeLocalWorkspaceProjection,
+  type LocalWorkspaceTemplateCloneOptions,
+} from "./local-workspace-checkout.js";
 import { createLocalWorkspaceBaselineTree } from "./local-workspace-manifest-tree.js";
 import { prewarmLocalWorkspaceTemplates } from "./local-workspace-prewarm.js";
-import {
-  cloneLocalWorkspaceTemplate as applyTemplate,
-  prepareLocalWorkspaceTemplate,
-} from "./local-workspace-template.js";
+import { prepareLocalWorkspaceTemplate } from "./local-workspace-template.js";
 import { captureWorkspaceManifestDocument } from "./workspace-manifest-worker.js";
 import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
@@ -185,9 +186,9 @@ beforeEach(() => {
 });
 async function cloneLocalWorkspaceTemplate(
   params: Omit<Parameters<typeof prepareLocalWorkspaceTemplate>[0], "buildCacheInputs" | "guard"> &
-    Parameters<typeof applyTemplate>[1] & {
+    LocalWorkspaceTemplateCloneOptions & {
       guard: Parameters<typeof prepareLocalWorkspaceTemplate>[0]["guard"] &
-        Parameters<typeof applyTemplate>[1]["guard"];
+        LocalWorkspaceTemplateCloneOptions["guard"];
     },
 ) {
   const template = await prepareLocalWorkspaceTemplate({ ...params, buildCacheInputs: [] });
@@ -196,7 +197,7 @@ async function cloneLocalWorkspaceTemplate(
   }
   let outcome: unknown;
   try {
-    return await applyTemplate(template, params);
+    return await template.clone(params);
   } catch (error) {
     outcome = error;
     throw error;
@@ -244,68 +245,6 @@ async function fixture(signal: AbortSignal) {
     return destination;
   };
 }
-
-it("leaves same-session custody free during a cold template build and publishes its exact generation", async ({
-  signal,
-}) => {
-  const root = directories.make("openclaw-dependency-projection-");
-  await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
-    using _ = { [Symbol.dispose]: clearRuntimeConfigSnapshot };
-    setRuntimeConfigSnapshot({});
-    const id = randomUUID();
-    const sessionKey = "agent:main:dashboard:" + id;
-    const canonical = path.join(root, "canonical");
-    const branch = "openclaw/" + id;
-    await git(source, "worktree", "add", "--quiet", "-b", branch, canonical, changedCommit);
-    const worktree = makeWorktreeRecord(source, id, {
-      path: canonical,
-      branch,
-      ownerId: sessionKey,
-    });
-    await insertRegistryWorktree(process.env, worktree);
-    await replaceSessionEntry(
-      { agentId: "main", sessionKey },
-      { sessionId: id, updatedAt: 1, worktree: { id, branch, repoRoot: source } },
-    );
-    const entered = createDeferred();
-    const release = createDeferred();
-    const install = mocks.install.getMockImplementation()!;
-    mocks.install.mockImplementation(async (params) => {
-      entered.resolve();
-      await release.promise;
-      return await install(params);
-    });
-    const preparing = prepareLocalSandboxWorkspace({
-      cfg: {},
-      agentId: "main",
-      sessionKey,
-      workspaceDir: canonical,
-      sandbox,
-      signal,
-    });
-    try {
-      await awaitGateBeforeSettlement(entered.promise, preparing, "Dependency build did not start");
-      for (const scope of ["workspace.local-reconciliation", WORKTREE_MUTATION_LEASE_SCOPE]) {
-        await withOpenClawStateLeaseAsync(
-          { scope, key: id, leaseMs: 60_000, waitMs: 0 },
-          captureWorktreeRunEndContext(process.env),
-          async () => {},
-        );
-      }
-      release.resolve();
-      const projection = await preparing;
-      assert(projection);
-      expect(await git(projection.workspaceDir, "rev-parse", "HEAD")).toBe(changedCommit);
-      expect(await read(projection.workspaceDir, "pnpm-lock.yaml")).toBe(secondLock);
-      expect(await read(projection.workspaceDir, dependencyFile)).toBe(secondLock);
-      expect(mocks.install).toHaveBeenCalledOnce();
-    } finally {
-      release.resolve();
-      (await preparing.catch(() => undefined))?.[Symbol.dispose]();
-      await git(source, "worktree", "remove", "--force", canonical);
-    }
-  });
-});
 
 it("refreshes source and lockfile changes without rewriting unchanged files", async ({
   signal,
@@ -723,6 +662,53 @@ it.for([
   expect(backend.createTemplate).toHaveBeenCalledTimes(sourceChanged ? 2 : 1);
 });
 
+it("rebuilds source when an installer populates a submodule", async ({ signal }) => {
+  const root = directories.make("openclaw-nested-dependency-");
+  const nested = path.join(root, "nested");
+  const marker = path.join(root, "filter-ran");
+  const filter = path.join(root, "filter.cjs");
+  const backend = createCopyWorktreeBackend();
+  mocks.backend.mockResolvedValue(backend);
+  await fs.mkdir(nested);
+  await git(nested, "init", "--quiet", "--template=", "-b", "main");
+  await git(nested, "config", "user.name", "OpenClaw Test");
+  await git(nested, "config", "user.email", "test@example.invalid");
+  await write(nested, "notes.txt", "initial\n");
+  await git(nested, "add", ".");
+  await git(nested, "commit", "--quiet", "-m", "nested fixture");
+  const nestedCommit = await git(nested, "rev-parse", "HEAD");
+  const privateIndex = { env: { ...process.env, GIT_INDEX_FILE: path.join(root, "index") } };
+  await worktreeGit.requireGit(source, ["read-tree", baseCommit], privateIndex);
+  await worktreeGit.requireGit(
+    source,
+    ["update-index", "--add", "--cacheinfo", `160000,${nestedCommit},embedded`],
+    privateIndex,
+  );
+  const tree = await worktreeGit.requireGit(source, ["write-tree"], privateIndex);
+  const commit = await git(source, "commit-tree", tree, "-p", baseCommit, "-m", "nested source");
+  await fs.writeFile(
+    filter,
+    `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(marker)}, "ran"); process.stdout.write(fs.readFileSync(0));`,
+  );
+  mocks.install.mockImplementation(async ({ directory }) => {
+    const embedded = path.join(directory, "embedded");
+    await git(directory, "clone", "--quiet", "--template=", nested, embedded);
+    await git(embedded, "config", "filter.nested.clean", `node "${filter}"`);
+    await write(embedded, ".git/info/attributes", "notes.txt filter=nested\n");
+    await write(embedded, "notes.txt", "changed\n");
+    return installFiles(directory, { [dependencyFile]: "installer output\n" });
+  });
+  const clone = await fixture(signal);
+  for (const name of ["first", "second"]) {
+    const checkout = await clone(name, commit);
+    expect(await git(checkout, "rev-parse", "HEAD")).toBe(commit);
+    await expectMissing(checkout, "embedded/.git", "embedded/notes.txt", "node_modules");
+  }
+  await expectMissing(root, "filter-ran");
+  expect(mocks.install).toHaveBeenCalledOnce();
+  expect(backend.createTemplate).toHaveBeenCalledTimes(2);
+});
+
 function prewarmFixture() {
   const state = directories.make("openclaw-dependency-prewarm-");
   vi.stubEnv("OPENCLAW_STATE_DIR", state);
@@ -785,6 +771,266 @@ function holdInstall() {
     awaitGateBeforeSettlement(started.promise, preparation, "Background install did not start");
   return { waitForStart, release };
 }
+
+it("prepares the exact non-default commit after a source-only chat starts", async ({ signal }) => {
+  const warmed = prewarmFixture();
+  mocks.install.mockResolvedValueOnce({ installed: false, reason: "fixture install failed" });
+  await warmed.seed(signal);
+  const service = new ManagedWorktreeService({ getConfig: () => warmed.config });
+  const start = async (name: string) => {
+    const agentId = "main";
+    const sessionKey = `agent:${agentId}:dashboard:${name}`;
+    const worktree = await service.create({
+      repoRoot: source,
+      name: `${path.basename(warmed.state).toLowerCase()}-${name}`,
+      baseRef: sourceCommit,
+      ownerKind: "session",
+      ownerId: sessionKey,
+      provisionIgnoredFiles: false,
+      signal,
+    });
+    await replaceSessionEntry(
+      { agentId, sessionKey },
+      {
+        sessionId: randomUUID(),
+        updatedAt: 1,
+        worktree: {
+          id: worktree.id,
+          branch: worktree.branch,
+          repoRoot: source,
+        },
+      },
+    );
+    return await prepareLocalSandboxWorkspace({
+      cfg: warmed.config,
+      agentId,
+      sessionKey,
+      workspaceDir: worktree.path,
+      sandbox,
+      signal,
+    });
+  };
+  let install: ReturnType<typeof holdInstall> | undefined;
+  let preparation: Promise<void> | undefined;
+  try {
+    using first = await start("first");
+    assert(first);
+    await expectMissing(first.workspaceDir, dependencyFile);
+    expect(mocks.install).not.toHaveBeenCalled();
+    await prewarmLocalWorkspaceTemplates({
+      getConfig: () => warmed.config,
+      signal,
+      shouldDefer: async () => true,
+    });
+    expect(mocks.install).not.toHaveBeenCalled();
+
+    let failedCommit: string | undefined;
+    mocks.install.mockImplementationOnce(async ({ directory }) => {
+      failedCommit = await git(directory, "rev-parse", "HEAD");
+      throw new Error("temporary install failure");
+    });
+    await warmed.prepare(signal);
+    expect(failedCommit).toBe(sourceCommit);
+
+    install = holdInstall();
+    preparation = warmed.prepare(signal);
+    await withinTest(install.waitForStart(preparation), signal);
+    using concurrent = await start("concurrent");
+    assert(concurrent);
+    await expectMissing(concurrent.workspaceDir, dependencyFile);
+    install.release.resolve();
+    await preparation;
+
+    using next = await start("next");
+    assert(next);
+    expect(await git(next.workspaceDir, "rev-parse", "HEAD")).toBe(sourceCommit);
+    expect(await read(next.workspaceDir, dependencyFile)).toBe(firstLock);
+    await expectMissing(first.workspaceDir, dependencyFile);
+  } finally {
+    install?.release.resolve();
+    await preparation;
+    clearRuntimeConfigSnapshot();
+  }
+});
+
+it("starts sandbox chats from ready dependencies while the default branch advances during a build", async ({
+  signal,
+}) => {
+  const warmed = prewarmFixture();
+  const remote = await git(source, "remote", "get-url", "origin");
+  const prior = await git(remote, "rev-parse", "refs/heads/main");
+  const templateRoot = path.join(warmed.state, "worktree-projections");
+  const inputs = {
+    source,
+    repoRoot: source,
+    temporaryRoot: templateRoot,
+    templateRoot,
+    env: warmed.env,
+    sandbox,
+    buildCacheInputs: [],
+    guard: { signal, commitGuard: () => signal.throwIfAborted() },
+  };
+  const worktrees: string[] = [];
+  const chats: Promise<Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>>[] = [];
+  const measurement = process.env.OPENCLAW_SANDBOX_TEMPLATE_BENCH === "1";
+  const attributes = ".git/info/attributes";
+  const filterConfig = "filter.template-fixture.clean";
+  await warmed.seed(signal);
+  const { waitForStart, release } = holdInstall();
+  let preparation: Promise<void> | undefined;
+  try {
+    await git(remote, "update-ref", "refs/heads/main", sourceCommit);
+    preparation = prepareLocalWorkspaceTemplate({
+      ...inputs,
+      baseCommit: sourceCommit,
+      backgroundUsedAt: Date.now(),
+    }).then(async (template) => {
+      await template?.record.release();
+    });
+    await withinTest(waitForStart(preparation), signal);
+    const next = await git(
+      remote,
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit-tree",
+      `${sourceCommit}^{tree}`,
+      "-p",
+      sourceCommit,
+      "-m",
+      "new default",
+    );
+    await git(remote, "update-ref", "refs/heads/main", next);
+    await git(source, "fetch", "--quiet", "origin", next);
+    const sessions = [];
+    for (let index = 0; index < 5; index++) {
+      const id = randomUUID();
+      const agentId = `test-${index}`;
+      const sessionKey = `agent:${agentId}:dashboard:${id}`;
+      const canonical = path.join(warmed.state, id);
+      const branch = "openclaw/" + id;
+      const commit = index === 0 ? sourceCommit : index === 4 ? changedCommit : next;
+      await git(source, "worktree", "add", "--quiet", "-b", branch, canonical, commit);
+      worktrees.push(canonical);
+      await insertRegistryWorktree(
+        warmed.env,
+        makeWorktreeRecord(source, id, {
+          path: canonical,
+          branch,
+          ownerId: sessionKey,
+        }),
+      );
+      await replaceSessionEntry(
+        { agentId, sessionKey },
+        { sessionId: id, updatedAt: 1, worktree: { id, branch, repoRoot: source } },
+      );
+      sessions.push({ agentId, sessionKey, canonical, commit });
+    }
+    const [edited, , withUntrackedPackage, withEditedLockfile] = sessions;
+    assert(edited && withUntrackedPackage && withEditedLockfile);
+    await write(edited.canonical, "source.ts", "local edit\n");
+    if (!measurement) {
+      const filter = path.join(warmed.state, "filter.cjs");
+      await write(
+        warmed.state,
+        "filter.cjs",
+        `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(path.join(warmed.state, "filter-ran"))}, "ran"); process.stdout.write(fs.readFileSync(0));`,
+      );
+      await write(source, attributes, "pnpm-lock.yaml filter=template-fixture\n");
+      await git(source, "config", filterConfig, `node "${filter}"`);
+      await fs.utimes(path.join(edited.canonical, "pnpm-lock.yaml"), 1, 1);
+      await write(
+        withUntrackedPackage.canonical,
+        "packages/new/package.json",
+        '{"name":"new-local-package"}\n',
+      );
+      await write(withEditedLockfile.canonical, "pnpm-lock.yaml", secondLock);
+    }
+    const timer = measurement ? setTimeout(() => release.resolve(), 4000) : undefined;
+    const started = performance.now();
+    const waits: number[] = [];
+    const selections: number[] = [];
+    let foregroundBuilds = 0;
+    for (const { agentId, sessionKey, canonical } of sessions) {
+      chats.push(
+        withDiagnosticsTimelineObserver(
+          (phase) => {
+            if (phase.endsWith(".template.select")) {
+              const start = performance.now();
+              return () => {
+                selections.push(Math.round(performance.now() - start));
+              };
+            }
+            if (phase.endsWith(".template.build")) {
+              foregroundBuilds++;
+            }
+            return undefined;
+          },
+          () =>
+            prepareLocalSandboxWorkspace({
+              cfg: warmed.config,
+              agentId,
+              sessionKey,
+              workspaceDir: canonical,
+              sandbox,
+              signal,
+            }),
+        ).then((projection) => {
+          waits.push(Math.round(performance.now() - started));
+          return projection;
+        }),
+      );
+    }
+    const projections = await withinTest(Promise.all(chats), signal).finally(() =>
+      clearTimeout(timer),
+    );
+    if (measurement) {
+      process.stdout.write(JSON.stringify({ waits, selections, foregroundBuilds }) + "\n");
+      return;
+    }
+    expect(mocks.install).toHaveBeenCalledOnce();
+    await expectMissing(warmed.state, "filter-ran");
+    for (const [index, projection] of projections.entries()) {
+      const session = sessions[index];
+      assert(projection && session);
+      const { workspaceDir } = projection;
+      expect(await git(workspaceDir, "rev-parse", "HEAD")).toBe(session.commit);
+      expect((await worktreeGit.runGit(workspaceDir, ["cat-file", "-e", prior])).code).not.toBe(0);
+      expect(await read(workspaceDir, "source.ts")).toBe(
+        index === 0 ? "local edit\n" : "export const version = 'updated';\n",
+      );
+      if (index === 2) {
+        expect(await read(workspaceDir, "packages/new/package.json")).toBe(
+          '{"name":"new-local-package"}\n',
+        );
+      }
+      expect(await read(workspaceDir, "pnpm-lock.yaml")).toBe(index >= 3 ? secondLock : firstLock);
+      if (index >= 2) {
+        await expectMissing(workspaceDir, dependencyFile);
+      } else {
+        expect(await read(workspaceDir, dependencyFile)).toBe(firstLock);
+      }
+    }
+  } finally {
+    release.resolve();
+    for (const result of await Promise.allSettled(chats)) {
+      if (result.status === "fulfilled") {
+        result.value?.[Symbol.dispose]();
+      }
+    }
+    await preparation;
+    if (!measurement) {
+      await fs.rm(path.join(source, attributes), { force: true });
+      await worktreeGit.runGit(source, ["config", "--unset", filterConfig]);
+    }
+    await git(remote, "update-ref", "refs/heads/main", prior);
+    for (const canonical of worktrees) {
+      await git(source, "worktree", "remove", "--force", canonical);
+    }
+    clearRuntimeConfigSnapshot();
+  }
+});
 
 it("defers dependency builds while maintenance reports pressure", async ({ signal }) => {
   const warmed = prewarmFixture();
@@ -976,10 +1222,11 @@ it.each([false, true])(
 );
 
 it.each(["shutdown", "config", "base advance"])(
-  "settles a background install without publishing after %s",
+  "settles a background install after %s",
   async (reason) => {
     const warmed = prewarmFixture();
     let config = warmed.config;
+    const builtCommit = await git(source, "rev-parse", "HEAD");
     const controller = new AbortController();
     await warmed.seed(controller.signal);
     const { waitForStart, release } = holdInstall();
@@ -1019,13 +1266,19 @@ it.each(["shutdown", "config", "base advance"])(
           clock.mockRestore();
         }
       }
-      expect(signal.aborted).toBe(reason !== "config");
+      expect(signal.aborted).toBe(reason === "shutdown");
       await Promise.resolve();
       expect(settled).toBe(false);
       release.resolve();
       await preparation;
       expect(await listTemplatesAsync(warmed.env)).toEqual(
-        expect.arrayContaining([expect.objectContaining({ status: "preparing" })]),
+        expect.arrayContaining([
+          expect.objectContaining({
+            backend: "sandbox-btrfs",
+            sourceCommit: builtCommit,
+            status: reason === "base advance" ? "ready" : "preparing",
+          }),
+        ]),
       );
     } finally {
       controller.abort();

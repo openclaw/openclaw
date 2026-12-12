@@ -404,6 +404,10 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         target: params.target,
         timeoutMs,
       };
+      if (isModelFallback && request.providerOverrides) {
+        const { model: _model, modelId: _modelId, ...rest } = request.providerOverrides;
+        request.providerOverrides = rest;
+      }
       const overrides = await resolvedProvider.provider.prepareSynthesis?.({ ...request });
       const prepared = {
         text: overrides?.text ?? request.text,

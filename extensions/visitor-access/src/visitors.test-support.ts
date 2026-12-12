@@ -167,6 +167,7 @@ function visitorProfileFixture(
     },
     readSessionFacts: unexpected,
     withSessionFacts: unexpected,
+    notifyPage: unexpected,
     appendAgentMessage: unexpected,
     openPluginPanel: unexpected,
     withUserProfileIdentity,

@@ -2077,7 +2077,7 @@ button.chat-pr__diff {
   background: var(--bg-hover);
 }
 
-.chat-ci__automation-options:disabled .chat-ci__automation-option {
+.chat-ci__automation-options:disabled:not([aria-busy]) > div > label {
   opacity: 0.6;
 }
 

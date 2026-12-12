@@ -36,6 +36,7 @@ import {
   findInstalledGatewayChildPid,
   findInstalledProcessPid,
   getSnapshotProcessId,
+  hasInstalledGatewayLauncher,
   isCompleteWindowsProcessSnapshot,
   isNodeHostArgv,
   matchesInstalledGatewayChildArguments,
@@ -51,6 +52,7 @@ import {
   type ScheduledTaskSettlement,
 } from "./schtasks-state-probe.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
+import { resolveServiceRuntimeArguments } from "./service-layout.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
 import type { GatewayServiceCommandConfig, GatewayServiceEnv } from "./service-types.js";
 import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js";
@@ -354,8 +356,11 @@ export async function readBoundedScheduledTaskProcess(
     return null;
   }
   const gateway = shouldManageGatewayListenerPort(env);
+  const runtimeArguments = gateway
+    ? resolveServiceRuntimeArguments(command.programArguments)
+    : command.programArguments;
   let pid = gateway
-    ? findInstalledGatewayChildPid(snapshot, port, command.programArguments)
+    ? findInstalledGatewayChildPid(snapshot, port, command.programArguments, runtimeArguments)
     : findInstalledProcessPid(snapshot, port, command.programArguments, isNodeHostArgv);
   if (pid === null && gateway && parseTcpPortFromArgs(command.programArguments) === null) {
     // Identical argv can serve different profiles/ports; an environment port needs its scoped owner.
@@ -366,7 +371,7 @@ export async function readBoundedScheduledTaskProcess(
       const argv = parseWindowsNativeCommandLine(entry.CommandLine ?? "");
       return (
         argv !== null &&
-        (matchesInstalledProgramArguments(argv, command.programArguments) ||
+        (matchesInstalledProgramArguments(argv, runtimeArguments) ||
           matchesInstalledGatewayChildArguments(argv, command.programArguments))
       );
     });
@@ -391,22 +396,7 @@ export async function readBoundedScheduledTaskProcess(
       }
     }
   }
-  if (
-    pid === null &&
-    gateway &&
-    snapshot.some((entry) => {
-      const argv = parseWindowsNativeCommandLine(entry.CommandLine ?? "");
-      return (
-        getSnapshotProcessId(entry) !== null &&
-        argv !== null &&
-        matchesInstalledProgramArguments(argv, [
-          ...command.programArguments,
-          WINDOWS_TASK_SUPERVISOR_FLAG,
-        ])
-      );
-    })
-  ) {
-    // A surviving supervisor can still create a child; neither state nor a free port proves absence.
+  if (pid === null && gateway && hasInstalledGatewayLauncher(snapshot, command.programArguments)) {
     return null;
   }
   // An exact match proves presence; only a complete snapshot can prove absence.

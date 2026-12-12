@@ -207,7 +207,10 @@ function renderRecentSessionRow(params: RecentSessionParams) {
   // Always reserve the lead so every title shares the section-label text line.
   let rowElement: HTMLDivElement;
   let previousFocus: Element | null;
-  onSettled(() => display()?.rowRef?.(rowElement, controls, previousFocus));
+  onSettled(() => {
+    host().sessionOrganizer.restorePromotionFocus?.(session(), controls);
+    return display()?.rowRef?.(rowElement, controls, previousFocus);
+  });
   const row = (
     <div
       ref={(element) => {

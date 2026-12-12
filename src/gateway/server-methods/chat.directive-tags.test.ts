@@ -70,6 +70,7 @@ import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { markChatAbortTerminalOutcome } from "../chat-abort-lifecycle-internal.js";
 import { consumeCronCreatorAuthorityGrant } from "../cron-creator-authority-grant.js";
 import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-grant.types.js";
 import { createChatRunState } from "../server-chat-state.js";
@@ -909,6 +910,18 @@ async function sendNewChatRequest(
   const fixture = createChatRequestFixture();
   const payload = await fixture.send(params);
   return { ...fixture, payload };
+}
+
+async function expectFailedChatReplay(request: { idempotencyKey: string; message: string }) {
+  const dispatches = dispatchInboundMessageMock.mock.calls.length;
+  const { respond } = await sendNewChatRequest({ ...request, waitFor: "none" });
+  expect(respond).toHaveBeenCalledExactlyOnceWith(
+    false,
+    expect.objectContaining({ runId: request.idempotencyKey, status: "error" }),
+    expect.objectContaining({ code: "UNAVAILABLE" }),
+    expect.objectContaining({ cached: true }),
+  );
+  expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatches);
 }
 
 async function createSqliteChatRequest(prefix: string) {
@@ -3278,11 +3291,8 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       }
       const { context, send } = createChatRequestFixture();
 
-      await send({
-        idempotencyKey: runId,
-        message: "please keep working",
-        waitFor: "none",
-      });
+      const request = { idempotencyKey: runId, message: "please keep working" };
+      await send({ ...request, waitFor: "none" });
       // Admission already owns a dedupe entry; observe the first terminal write, not key presence.
       await waitForAssertion(() => {
         expect(["ok", "error"]).toContain(
@@ -3341,6 +3351,10 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         expect(JSON.stringify(assistantEntries[0])).toContain("/api/chat/media/outgoing/");
         expect(JSON.stringify(assistantEntries[0]?.content)).not.toContain(mediaUrl);
         expect(fs.existsSync(mockState.transcriptPath)).toBe(false);
+      }
+      if (outcome === "failed") {
+        await waitForAssertion(() => expect(getSessionControllerWorkCount()).toBe(0));
+        await expectFailedChatReplay(request);
       }
       if (presentation === "error") {
         expectUserUpdateIdentity(findUserUpdate());
@@ -4735,7 +4749,30 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     });
   });
 
-  it("does not duplicate fallback user transcript rows when chat.send is replayed", async () => {
+  it("replays a delegated dispatch rejection after the runtime terminal", async () => {
+    await createSqliteTranscriptFixture("openclaw-chat-send-terminal-rejection-");
+    const runId = "delegated-terminal-rejection";
+    const request = { idempotencyKey: runId, message: "Keep working" };
+    mockState.agentRunId = runId;
+    mockState.triggerAgentRunStart = true;
+    mockState.onAfterAgentRunStart = () => {
+      const source = expectDefined(rpcSourceTesting.get(runId), "active chat source");
+      markChatAbortTerminalOutcome(source);
+      source.adapter.chatErrorDispatchOwned = true;
+    };
+    mockState.dispatchErrorAfterAgentRunStart = new Error("late dispatch rejection");
+    const { context } = await sendNewChatRequest({ ...request, waitFor: "dedupe" });
+    expect(context.dedupe.get(`chat:${runId}`)?.payload).toMatchObject({
+      status: "error",
+      summary: expect.stringContaining("late dispatch rejection"),
+    });
+    await waitForAssertion(() => expect(getSessionControllerWorkCount()).toBe(0));
+    mockState.dispatchErrorAfterAgentRunStart = null;
+    await expectFailedChatReplay(request);
+    expect(readPersistedUserMessages()).toHaveLength(1);
+  });
+
+  it("replays a failed chat.send as an error without repeating dispatch or the user row", async () => {
     await createSqliteTranscriptFixture("openclaw-chat-send-user-transcript-error-replay-");
     mockState.dispatchError = new Error("upstream unavailable");
 
@@ -4744,15 +4781,8 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       message: "hello from replayed failed dispatch",
     };
     await sendNewChatRequest({ ...request, expectBroadcast: false });
-    const dispatchCallsBeforeReplay = dispatchInboundMessageMock.mock.calls.length;
-    const { respond } = await sendNewChatRequest({ ...request, waitFor: "none" });
-    expect(respond).toHaveBeenCalledExactlyOnceWith(
-      true,
-      { runId: "idem-user-transcript-error-replay", status: "ok", messageSeq: 1 },
-      undefined,
-      { cached: true, runId: "idem-user-transcript-error-replay" },
-    );
-    expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatchCallsBeforeReplay);
+    mockState.dispatchError = null;
+    await expectFailedChatReplay(request);
 
     expect(readPersistedUserMessages()).toEqual([
       expect.objectContaining({

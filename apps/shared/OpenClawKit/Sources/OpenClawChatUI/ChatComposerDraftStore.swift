@@ -175,6 +175,18 @@ extension OpenClawChatSQLiteTranscriptCache {
         }
     }
 
+    func retireSubmittedDraftText(_ text: String, key: String, revision: UInt64) async {
+        await self.writeComposerDraft("retire submitted text") { db, gatewayID in
+            try db.execute(
+                sql: """
+                UPDATE composer_drafts SET text = '', updated_at = ?
+                WHERE gateway_id = ? AND draft_key = ? AND revision = ? AND text = ?
+                """,
+                arguments: [Date().timeIntervalSince1970, gatewayID, key, Int64(bitPattern: revision), text])
+            try Self.deleteEmptyComposerDraft(db, gatewayID: gatewayID, key: key)
+        }
+    }
+
     /// Frees the gateway budget by dropping attachments, never text, of the
     /// least recently updated other drafts. The edited draft is never evicted.
     func insertComposerDraftAttachment(

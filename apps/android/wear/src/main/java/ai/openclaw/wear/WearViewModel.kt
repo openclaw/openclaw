@@ -192,10 +192,13 @@ internal data class WearUiState(
   val agentPulseLoading: Boolean = false,
   val agentPulseFailure: WearConversationFailure? = null,
 ) {
+  val conversationAgentId: String?
+    get() = selectedSession?.agentId ?: activeAgentId
+
   val draftTarget: WearDraftTarget?
     get() {
       val session = selectedSession ?: return null
-      return WearDraftTarget(session.phoneNodeId, session.gatewayRoute, session.agentId ?: activeAgentId, session.key)
+      return WearDraftTarget(session.phoneNodeId, session.gatewayRoute, conversationAgentId, session.key)
     }
 
   val pendingAbortRunId: String?
@@ -475,7 +478,7 @@ internal class WearViewModel(
     fun current(): Boolean {
       val state = mutableState.value
       return generation == phoneRouteGeneration && state.connected && state.phoneNodeId == target.phoneNodeId && state.selectedSession?.key == target.sessionKey &&
-        (state.selectedSession.agentId ?: state.activeAgentId) == target.agentId &&
+        state.conversationAgentId == target.agentId &&
         (target.attemptId == null || state.realtimeTalk.attemptId == target.attemptId)
     }
     if (current()) {
@@ -764,9 +767,16 @@ internal class WearViewModel(
     }
   }
 
-  fun beginInput(displayed: WearUiState): Boolean {
+  fun beginInput(
+    displayed: WearUiState,
+    onExistingDraft: () -> Unit = {},
+  ): Boolean {
     val target = displayed.draftTarget ?: return false
-    if (!displayed.connected || target != state.value.draftTarget || target in drafts.value || savedState.get<WearDraftTarget>("inputTarget") != null) return false
+    if (!displayed.connected || target != state.value.draftTarget || savedState.get<WearDraftTarget>("inputTarget") != null) return false
+    if (!drafts.value[target]?.text.isNullOrEmpty()) {
+      onExistingDraft()
+      return false
+    }
     savedState["inputTarget"] = target
     return true
   }
@@ -1108,7 +1118,7 @@ internal class WearViewModel(
     val routeGeneration = phoneRouteGeneration
     if (
       current.contextChangeBusy ||
-      current.activeAgentId == agentId ||
+      current.conversationAgentId == agentId ||
       WearProxyCapability.AgentControls !in current.proxyCapabilities
     ) {
       return
@@ -1118,7 +1128,10 @@ internal class WearViewModel(
         pendingNotificationSession = null
         cancelLoad()
       }
-      repository.selectAgent(agentId, phoneNodeId, current.proxyCapabilities)
+      if (current.activeAgentId != agentId || repository.status(phoneNodeId).activeAgentId != agentId) {
+        if (!isCurrentControlRoute(phoneNodeId, routeGeneration)) return@launchControlAction
+        repository.selectAgent(agentId, phoneNodeId, current.proxyCapabilities)
+      }
       if (!isCurrentControlRoute(phoneNodeId, routeGeneration)) return@launchControlAction
       mutableState.update { state ->
         if (!isCurrentControlRoute(phoneNodeId, routeGeneration, state)) return@update state
@@ -1461,6 +1474,9 @@ internal class WearViewModel(
               if (terminal != null || transcript.activeRunId == prior.runId) confirmOriginalOfCopy(attempt, prior.runId, terminal)
             }
             if (transcript.terminalFor(attempt.idempotencyKey) != null) settleDraft(target, attempt.idempotencyKey, accepted = true)
+          }
+          if (transcript.sessionKey == session.key) {
+            app.processScope.launch { WearReplyNotifier(app).reconcileHistory(transcript, session.gatewayRoute) }
           }
           val retiredSend = sendAttemptTracker.reconcileTerminalHistory(transcript)
           val loadedSession =

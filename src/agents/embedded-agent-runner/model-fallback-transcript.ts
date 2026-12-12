@@ -1,18 +1,88 @@
 import { createHash } from "node:crypto";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { getActiveAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
 import { captureAgentRunTerminalPersistence } from "../../infra/agent-run-terminal-writes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import type { AccessProgramFallback } from "../../shared/access-program-notice.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import {
   MODEL_FALLBACK_NOTICE_KIND,
   type ModelFallbackNotice,
 } from "../../shared/model-fallback-notice.js";
+import { persistAccessProgramFallbackNotice } from "../access-program-notice.js";
 import type { FailoverReason } from "../failover/signal.js";
 import type { EmbeddedAgentRunEntryParams } from "./run-entry.types.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
 const log = createSubsystemLogger("model-fallback");
+
+function captureFallbackNoticeWrite(
+  params: EmbeddedAgentRunEntryParams<EmbeddedAgentRunResult>,
+  assertRunCurrent: () => void,
+) {
+  const { identity, preparedRunAdmission } = params;
+  const sessionKey = identity.sessionKey?.trim();
+  const sessionLifecycleRevision = identity.sessionLifecycleRevision;
+  if (
+    params.behavior.kind === "maintenance" ||
+    !sessionKey ||
+    !identity.sessionId ||
+    sessionLifecycleRevision === undefined ||
+    !identity.runId ||
+    identity.runId.length > 4096 ||
+    !preparedRunAdmission ||
+    preparedRunAdmission.operationalRunInstance.runId !== identity.runId ||
+    !getActiveAgentRunDelegatedAuthority(preparedRunAdmission.operationalRunInstance)
+  ) {
+    return undefined;
+  }
+  const { writeContext } = captureAgentRunTerminalPersistence(identity.runId);
+  if (!writeContext) {
+    return undefined;
+  }
+  const assertCurrent = composeSessionSourceAssertion(
+    [preparedRunAdmission.assertSourceCurrent, writeContext.assertCurrent],
+    (assertSource) => {
+      assertRunCurrent();
+      assertSource();
+    },
+  );
+  return { identity, sessionKey, sessionLifecycleRevision, writeContext, assertCurrent };
+}
+
+export async function persistAccessProgramTranscriptNotice(
+  params: EmbeddedAgentRunEntryParams<EmbeddedAgentRunResult>,
+  notice: AccessProgramFallback & { provider: string; model: string },
+  assertRunCurrent: () => void,
+): Promise<boolean> {
+  const owner = captureFallbackNoticeWrite(params, assertRunCurrent);
+  if (!owner) {
+    return false;
+  }
+  const { identity, sessionKey, sessionLifecycleRevision, writeContext, assertCurrent } = owner;
+  assertCurrent();
+  return writeContext.run(() =>
+    persistAccessProgramFallbackNotice({
+      scope: {
+        agentId: identity.agentId,
+        sessionId: identity.sessionId,
+        sessionKey,
+        storePath: resolveSessionStorePathCore(params.selection.cfg.session?.store, {
+          agentId: identity.agentId,
+        }),
+        expectedWriterRunId: identity.runId,
+        expectedOwner: {
+          lifecycleRevision: sessionLifecycleRevision ?? undefined,
+          activeWriterRunId: identity.runId,
+        },
+      },
+      fallback: { previous: notice.previous, program: notice.program },
+      noticeKey: `runtime:${notice.provider}/${notice.model}`,
+      assertCurrent,
+    }),
+  );
+}
 
 /** Record an operational fact through the existing run owner, never a provider input. */
 export async function persistModelFallbackTranscriptNotice(
@@ -27,39 +97,21 @@ export async function persistModelFallbackTranscriptNotice(
   },
   assertRunCurrent: () => void,
 ): Promise<boolean> {
-  const { identity, preparedRunAdmission } = params;
-  const sessionKey = identity.sessionKey?.trim();
-  const sessionLifecycleRevision = identity.sessionLifecycleRevision;
   const { from: fromModel, to: toModel, backup, reason } = notice;
   if (
-    params.behavior.kind === "maintenance" ||
-    !sessionKey ||
-    !identity.sessionId ||
-    sessionLifecycleRevision === undefined ||
-    !identity.runId ||
-    identity.runId.length > 4096 ||
     !fromModel ||
     fromModel.length > 512 ||
     !toModel ||
     toModel.length > 512 ||
-    (backup !== undefined && backup.length > 512) ||
-    !preparedRunAdmission ||
-    preparedRunAdmission.operationalRunInstance.runId !== identity.runId ||
-    !getActiveAgentRunDelegatedAuthority(preparedRunAdmission.operationalRunInstance)
+    (backup !== undefined && backup.length > 512)
   ) {
     return false;
   }
-  const { writeContext } = captureAgentRunTerminalPersistence(identity.runId);
-  if (!writeContext) {
+  const owner = captureFallbackNoticeWrite(params, assertRunCurrent);
+  if (!owner) {
     return false;
   }
-  const assertCurrent = composeSessionSourceAssertion(
-    [preparedRunAdmission.assertSourceCurrent, writeContext.assertCurrent],
-    (assertSource) => {
-      assertRunCurrent();
-      assertSource();
-    },
-  );
+  const { identity, sessionKey, sessionLifecycleRevision, writeContext, assertCurrent } = owner;
   try {
     assertCurrent();
     const { appendAssistantMessageToSessionTranscript } =

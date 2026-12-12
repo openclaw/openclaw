@@ -595,6 +595,7 @@ export function createAgentsPageState(
         ...configActions.tools,
       },
       pinnedAgentIds: navigation.read().pinnedAgentIds,
+      deletingAgent: selectedAgentId !== null && context.agents.isDeleting(selectedAgentId),
       onDeleteAgent: (agentId: string) => {
         const isSelected = () => active && state.agentsSelectedId === agentId;
         const agent = context.agents.state.agentsList?.agents.find((entry) => entry.id === agentId);

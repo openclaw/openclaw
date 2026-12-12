@@ -155,9 +155,11 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
     clientVersion: "acp",
     mode: GATEWAY_CLIENT_MODES.CLI,
     caps: [
+      GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
       GATEWAY_CLIENT_CAPS.EXEC_APPROVALS,
       GATEWAY_CLIENT_CAPS.TOOL_EVENTS,
       GATEWAY_CLIENT_CAPS.NO_QUESTION_INPUT,
+      GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS,
     ],
     onEvent: (evt) => {
       if (stopped) {
@@ -277,7 +279,10 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
     const sessionNewOrdering = new AcpSessionNewOrdering();
     // Store-owned reaping and eviction must retire ordering state, just like session/close.
     sessionStore = createInMemorySessionStore({
-      onSessionRemoved: (sessionId) => sessionNewOrdering.forget(sessionId),
+      onSessionRemoved: (sessionId) => {
+        sessionNewOrdering.forget(sessionId);
+        void agent?.releaseSessionMessages(sessionId);
+      },
     });
     const inbound = new TransformStream<AnyMessage, AnyMessage>({
       transform(message, controller) {

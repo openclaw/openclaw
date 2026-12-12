@@ -5,34 +5,23 @@ description: "Writing/changing/reviewing/sweeping tests: reject duplicate or imp
 
 # Test Audit
 
-- Audits: remove low-value proof in coherent owner batches; never chase deletion counts.
+- Review-only: report findings. With edit authority, remove low-value tests by owner, not by quota.
 - Whole-subsystem campaign: read [CAMPAIGN.md](CAMPAIGN.md) first.
 
 ## Authoring gate
 
-Before adding or changing a test, answer:
+A new function alone needs no new test. Name a credible failure existing coverage misses. Extend an existing test first. Skip runtime assertions that only repeat a type guarantee.
 
-1. Protected observable behavior, invariant, or independent contract?
-2. Credible regression that makes it fail?
-3. Can the existing suite catch this defect? If a helper still passes with the
-   caller broken, test through the caller. Extend rather than duplicate.
-4. Export, flag, wrapper, injection hook with no production caller needed?
-   Move proof to real boundary instead.
+If a helper passes with a broken caller, test the caller. If a test needs many internal mocks, try the next public interface or reconsider the design before adding scaffolding. Avoid test-only exports, flags, wrappers and injection hooks.
 
 - Use [boundary and cost guide](../../../docs/help/testing/writing-tests.md).
 - Regressions must fail pre-fix for intended reason, pass after repair; report
   unavailable baseline proof.
-- Behavior-preserving refactors should not break test.
+- If a refactor breaks a test, check for a real behavior change first. If the contract still holds, fix the test rather than preserving the old implementation.
 
 ## Junk patterns
 
-- Reject self-comparisons, copied inventories, source greps,
-  implementation/call-shape assertions, duplicate contracts, test-only seams,
-  subject-generated expected values, mocks supplying asserted behavior.
-- Fixtures must not fabricate owner receipts/order or claim persistence path
-  never writes.
-- Negative controls must fail at intended guard; names must match exercised behavior.
-- Auditing candidates: use [full checklist](references/audit.md#junk-patterns).
+Reject assertions that copy the subject, mocks or fixtures that supply the result, implementation coupling, duplicate proof and test-only seams. Check names and negative controls against the intended behavior. For audits use the [full checklist](references/audit.md#junk-patterns).
 
 ## Retention bar
 
@@ -49,6 +38,7 @@ Before adding or changing a test, answer:
   inspect full owners/callers/history; record remaining proof before deletion.
 - Delete obsolete production seams with their tests.
 - Follow [proof policy](../openclaw-testing/SKILL.md#proof-policy); preserve active
-  Vitest checkouts; run owner/sibling proof + changed checks; then autoreview.
+  Vitest checkouts; run owner/sibling proof and changed checks.
+- For publication, follow the [local review route](../../../docs/reference/pull-request-review-flow.md#local-review-before-a-pr).
 - Report causes, retained contracts, proof/cost, production versus test LOC,
   follow-ups. Commit/push/land only with task authority.

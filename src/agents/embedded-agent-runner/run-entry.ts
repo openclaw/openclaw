@@ -49,7 +49,10 @@ import {
   recordEmbeddedCyberFailoverTargetUnavailable,
   resolveEmbeddedCyberFailoverConfig,
 } from "./embedded-cyber-failover.js";
-import { persistModelFallbackTranscriptNotice } from "./model-fallback-transcript.js";
+import {
+  persistModelFallbackTranscriptNotice,
+  persistAccessProgramTranscriptNotice,
+} from "./model-fallback-transcript.js";
 import {
   classifyEmbeddedAgentRunResultForModelFallback,
   mergeEmbeddedAgentRunResultForModelFallbackExhaustion,
@@ -492,7 +495,12 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             return classified.value;
           };
           let attempted:
-            | { provider?: string; model?: string; requestedFastMode?: FastMode }
+            | {
+                provider?: string;
+                model?: string;
+                requestedFastMode?: FastMode;
+                cyberAccessProgramFallback?: EmbeddedAgentMeta["cyberAccessProgramFallback"];
+              }
             | undefined;
           try {
             const agentHarnessRuntimeOverride = resolveCandidateRuntime(provider, model);
@@ -571,6 +579,17 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           } finally {
             clearObservedModel();
             if (attempted?.provider && attempted.model) {
+              if (attempted.cyberAccessProgramFallback) {
+                await persistAccessProgramTranscriptNotice(
+                  params,
+                  {
+                    ...attempted.cyberAccessProgramFallback,
+                    provider: attempted.provider,
+                    model: attempted.model,
+                  },
+                  assertCurrent,
+                );
+              }
               const actual = modelKey(attempted.provider, attempted.model);
               const route = options.modelRoutingProvenance;
               if (route.stage === "fallback" && !runOptions.forceFallbackRetry) {

@@ -1902,7 +1902,7 @@ describe("runReplyAgent admission and cleanup", () => {
   );
 });
 
-registerReplyCompactionCases({ createMinimalRun, makeSessionFixture, tempDirs, state });
+registerReplyCompactionCases({ createMinimalRun, tempDirs, state });
 
 describe("runReplyAgent pending final delivery capture", () => {
   it("delivers an authenticated channel reply through the explicitly selected agent", async () => {

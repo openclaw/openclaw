@@ -1,3 +1,4 @@
+import { omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readRuntimeConfig as getRuntimeConfig } from "../config/runtime-snapshot.js";
@@ -204,24 +205,22 @@ export function captureGatewayCredentialAuthPolicy(
   const { generation, grantGeneration, role, authMethod, authModeOverride, verifiedIdentity } =
     policy;
   const browserOrigin = policy.browserOrigin;
-  return {
+  return omitUndefinedFields({
     generation,
     grantGeneration,
     role,
     authMethod,
     authModeOverride,
     verifiedIdentity,
-    ...(browserOrigin
-      ? {
-          browserOrigin: {
-            requestHost: browserOrigin.requestHost,
-            origin: browserOrigin.origin,
-            isLocalClient: browserOrigin.isLocalClient,
-            openclawIdTunnel: browserOrigin.openclawIdTunnel,
-          },
-        }
-      : {}),
-  };
+    browserOrigin:
+      browserOrigin &&
+      omitUndefinedFields({
+        requestHost: browserOrigin.requestHost,
+        origin: browserOrigin.origin,
+        isLocalClient: browserOrigin.isLocalClient,
+        openclawIdTunnel: browserOrigin.openclawIdTunnel,
+      }),
+  });
 }
 
 export function isGatewayAuthPolicyCurrent(

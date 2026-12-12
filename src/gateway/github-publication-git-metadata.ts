@@ -89,8 +89,6 @@ export async function assertGitHubPublicationIndexHasNoFilters(
   if (attributeFiles.some((result) => result.termination === "exit" && result.code === 129)) {
     throw new GitHubPublicationKnownFailure("GitHub publication needs Git 2.42 or newer.", {
       code: "unavailable",
-      nextAction:
-        "Upgrade Git on the Gateway host to 2.42 or newer, then request publication again. Nothing was published and the workspace is unchanged.",
     });
   }
   // Git reports disabled attribute paths as an empty, diagnostic-free exit 1.

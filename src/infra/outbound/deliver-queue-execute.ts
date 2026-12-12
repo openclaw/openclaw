@@ -30,6 +30,7 @@ import {
 } from "./deliver-queue-state.js";
 import {
   areOutboundPayloadsIntentionallySuppressed,
+  hasMissingDeliveryIdentity,
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
   isOutboundDeliveryAdmissionClosedError,
@@ -37,7 +38,7 @@ import {
   type OutboundPayloadDeliveryOutcome,
 } from "./deliver-types.js";
 import { runOutboundDeliveryCommitHooks } from "./delivery-commit-hooks.js";
-import { settleDurableDelivery } from "./delivery-completion.js";
+import { resolveConfirmedDeliveryEvidence, settleDurableDelivery } from "./delivery-completion.js";
 import { prepareOutboundDeliveryGeneration } from "./delivery-generation.js";
 import type { DeliveryProducerLease } from "./delivery-queue-lease.js";
 import {
@@ -131,6 +132,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         owner,
         queuePolicy,
         preserveBatch: Boolean(reusableProducerClaimId),
+        onPostSendMarkerError: (error) => params.onDeliveryBatch?.(false, error),
       },
       params.deliveryQueueStateContext,
     );
@@ -164,6 +166,22 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     await runOutboundDeliveryCommitHooks(deliveredResults);
   };
   const auditBatch = () => ({ payloadCount, results: deliveredResults, payloadOutcomes });
+  const batchDecision: {
+    decided: boolean;
+    proof: ReturnType<typeof resolveConfirmedDeliveryEvidence>;
+  } = { decided: false, proof: undefined };
+  const decideDeliveryBatch = (settled = false): void => {
+    if (
+      batchDecision.decided ||
+      (params.onDeliveryBatch === undefined && !(queueOwner && params.cronRunReceipt)) ||
+      (!settled && payloadOutcomes.length < payloadCount)
+    ) {
+      return;
+    }
+    batchDecision.decided = true;
+    batchDecision.proof = resolveConfirmedDeliveryEvidence(auditBatch(), params);
+    params.onDeliveryBatch?.(Boolean(batchDecision.proof));
+  };
   const failedTerminals = (failureStage: AuditMessageFailureStage) =>
     failedOutboundAuditTerminals({ ...auditBatch(), failureStage });
   const emitFailedTerminals = (failureStage: AuditMessageFailureStage) =>
@@ -301,7 +319,10 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       ) {
         outcome.sentBeforeError = true;
       }
-      payloadOutcomes.push(outcome);
+      payloadOutcomes.push(
+        outcome.status === "sent" ? { ...outcome, results: [...outcome.results] } : { ...outcome },
+      );
+      decideDeliveryBatch();
       params.onPayloadDeliveryOutcome?.(outcome);
     },
     onDeliveryResult: async (result) => {
@@ -355,9 +376,13 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       await params.onDeliveryAttempt?.();
       throwIfProducerLeaseLost();
     }
-    const results = await deliverOutboundPayloadsCore(wrappedParams);
-    // Core reconciles adapter progress objects with hook-bearing final results.
-    deliveredResults = results;
+    let results: OutboundDeliveryResult[];
+    try {
+      results = await deliverOutboundPayloadsCore(wrappedParams);
+      deliveredResults = results;
+    } finally {
+      decideDeliveryBatch(true);
+    }
     const failedOutcomes = payloadOutcomes.filter((outcome) => outcome.status === "failed");
     allPayloadsSuppressed =
       results.length === 0 && areOutboundPayloadsIntentionallySuppressed(payloadOutcomes);
@@ -369,10 +394,10 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       queueOwner &&
       reusableProducerClaimId &&
       results.length > 0 &&
-      payloadOutcomes.some(
-        (outcome) =>
-          outcome.status === "suppressed" && outcome.reason === "adapter_returned_no_identity",
-      )
+      (payloadOutcomes.some(hasMissingDeliveryIdentity) ||
+        ((params.cronRunReceipt !== undefined || params.onDeliveryBatch !== undefined) &&
+          failedOutcomes.length === 0 &&
+          !batchDecision.proof))
     ) {
       const error = "platform send returned no delivery identity for part of the delivery batch";
       await failAfterPlatformSend(queueOwner, error);
@@ -458,7 +483,9 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
               .ack(
                 results.length === 0 && typeof params.completionRetention === "object"
                   ? { suppressCompletionReceipt: true }
-                  : undefined,
+                  : params.cronRunReceipt && batchDecision.proof
+                    ? { confirmedDelivery: { ...batchDecision.proof, directDelivery: true } }
+                    : undefined,
               )
               .then(() => true)
               .catch(async (err: unknown) => {
@@ -486,6 +513,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
                 if (queuePolicy === "required") {
                   throw err;
                 }
+                params.onDeliveryBatch?.(Boolean(batchDecision.proof), err);
                 log.warn(
                   hasSendEvidence
                     ? `failed to ack queued delivery ${queueId}; preserved unknown-after-send state: ${formatErrorMessage(err)}`

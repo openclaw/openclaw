@@ -57,9 +57,10 @@ export type SessionEntryBookkeepingReducer =
           | "authProfileOverride"
           | "authProfileOverrideSource"
           | "liveModelSwitchPending"
+          | "cyberAccessProgram"
         >
       >;
-      next: Pick<SessionEntry, "modelProvider" | "model" | "agentHarnessId">;
+      next: Pick<SessionEntry, "modelProvider" | "model" | "agentHarnessId" | "cyberAccessProgram">;
       clearPending?: true;
     };
 

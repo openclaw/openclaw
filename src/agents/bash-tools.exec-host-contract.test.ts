@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { OpenClawConfig } from "../config/config.js";
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
@@ -9,6 +10,7 @@ import {
   createCodeModeTools,
 } from "./code-mode.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
+import { resolvePreparedSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import {
   createToolSearchCatalogRef,
   registerHeadlessToolSearchCatalog,
@@ -102,3 +104,30 @@ describe.each(["agent:main:main", "agent:main:subagent:child"])(
     );
   },
 );
+
+it("explains that non-main sandbox mode cannot run main-session sandbox exec", async () => {
+  const cfg: OpenClawConfig = {
+    tools: { exec: { host: "sandbox" } },
+    agents: { entries: { main: {} }, defaults: { sandbox: { mode: "non-main" } } },
+  };
+  const sessionKey = "agent:main:main";
+  const runtime = resolvePreparedSandboxRuntimeStatus({
+    cfg,
+    sessionKey,
+    preparedSessionEntry: null,
+  });
+  expect(runtime.sandboxed).toBe(false);
+  const exec = createExecTool({
+    host: cfg.tools?.exec?.host,
+    sessionKey,
+    sandbox: runtime.sandboxed ? sandbox : undefined,
+  });
+  const error = await exec
+    .execute("non-main-sandbox", { command: "exit 99" })
+    .catch((err: unknown) => err);
+  expect(error).toBeInstanceOf(Error);
+  expect(String(error)).toContain("This session is not sandboxed under the current sandbox mode");
+  expect(String(error)).toContain('agents.defaults.sandbox.mode="all"');
+  expect(String(error)).toContain('tools.exec.mode="ask"');
+  expect(String(error)).not.toContain('"non-main"');
+});

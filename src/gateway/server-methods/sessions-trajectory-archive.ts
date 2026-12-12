@@ -4,6 +4,7 @@ import { createSessionWorkerExecutionSource } from "../../config/sessions/sessio
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { resolveTrajectoryArchiveDatabase } from "../../trajectory/runtime-archive-scope.js";
+import { recordTrajectoryArchiveAcknowledgement } from "../../trajectory/runtime-retention.js";
 import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
@@ -60,9 +61,17 @@ function archiveRequest(acknowledge: boolean): GatewayRequestHandler {
         let result;
         if (acknowledge && typeof cursor === "number") {
           result = await runOpenClawAgentWorkerWrite(database, () =>
-            execution.runExisting(source, (worker) =>
-              worker.execute({ type: "trajectory.archive.ack", input: { cursor, now } }),
-            ),
+            execution.runExisting(source, async (worker) => {
+              const identity = execution.fileIdentity;
+              const status = await worker.execute({
+                type: "trajectory.archive.ack",
+                input: { cursor, now },
+              });
+              if (identity) {
+                recordTrajectoryArchiveAcknowledgement(identity, status.acknowledgedThrough);
+              }
+              return status;
+            }),
           );
         } else {
           for (let batch = 0; batch < 128; batch++) {

@@ -10,9 +10,9 @@ description: "Review, triage, repair, or land OpenClaw issues and pull requests 
 
 ## Maintainer authority
 
-- **Red `main` is an emergency, not an unrelated landing prerequisite.** Push proven red-`main` fixes directly to `main` within repair scope. For a scoped maintainer instruction to land despite unrelated/pre-existing CI, select the [inherited-failure exception](references/landing.md#authorized-pre-existing-failures); do not demand special wording, renewed approval, or repair/rerun unrelated main CI first. Human authorization, failure evidence, and the protected writer's execution capability are separate checks.
+- Push proven red-`main` fixes directly within repair scope. Never make unrelated repair or reruns a landing prerequisite. Use the [inherited-failure exception](references/landing.md#authorized-pre-existing-failures) only within its authorized scope. Check land authority, attribution and writer capability separately.
 - Repair-and-land authority covers internal scheduling, database admission, lifecycle design, risk, verification. In-task bug fixes (including compatible SDK fixes) and backed-up repairs removing only invalid or unreachable data need no renewed approval.
-- Bulk close/reopen above 50 items needs explicit count and scope.
+- Every close/reopen needs task authority. Above 50 items, require an explicit count and scope.
 - Advisory workflows need explicit security request.
 - Peter-instructed Team updates use the [release deployer](https://github.com/openclaw/maintainers/blob/main/.agents/skills/update-team-server/SKILL.md); never edit live state outside its owner. Notify Night Watch of every deploy/restart; it coordinates restart timing, not update approval.
 
@@ -46,7 +46,7 @@ ghx issue view <issue> --repo openclaw/openclaw \
 - **Real defect:** reproduce → repair owning invariant → prove path/siblings. Simplification over symptom guard; size/LOC ≠ correctness gate.
 - **Useful PR:** improve editable branch; unsafe → authorized credited replacement before closure. Replaced ancestry → maintainer-owned replacement, never squash contributor PR.
 - **Uncertain/product decision:** state gap; no speculative merge/automatic out-of-scope close.
-- Proof + source-trust/host route: `$openclaw-testing`, [landing](references/landing.md#red-main-and-inherited-failures). Focused proof → ready PR; PR CI = broad proof. Prefer bounded local proof on a qualified, available host. Deliberate remote proof can cover expensive checks or environment gaps; queues → stop task-owned allocation, use PR CI or a safe local scope, preserve uncovered requirements. Never execute untrusted source locally. Optional live gaps → meaningful boundary proof + limitation; explicit live, external API, authenticated-risk proof mandatory. Mocks/skips/old head ≠ live.
+- Follow `$openclaw-testing` for proof and isolation and [landing](references/landing.md#red-main-and-inherited-failures) for CI. Never run untrusted source locally. Optional live gap: prove the boundary and state the limitation. Explicit live, external API and authenticated-risk proof remain mandatory. Mocks, skips and old heads do not count.
 - Added or changed error, empty, or loading states: [state-by-state capture](references/media.md#error-empty-and-loading-states), including copy-only edits and real-channel notice/link forms.
 - Behavioral changes: [boundary-proof contract](../../../docs/help/testing/writing-tests.md#prove-behavior-at-the-owning-boundary) + `$test-audit`. Requested behavior and repo standards: check separately.
 
@@ -57,10 +57,9 @@ ghx issue view <issue> --repo openclaw/openclaw \
 
 ## Review and publish
 
-- Before opening your own PR or pushing substantial repairs, run [pr-simplify](../pr-simplify/SKILL.md) on the complete change; recheck the affected owners after later repairs. Follow the [simplification evidence contract](../../../docs/reference/pull-request-review-flow.md#simplification-before-publication) before declaring readiness through either native tooling or a managed publisher. Passing tests, ordinary review, loading a skill, or an unchecked worker/PR-body claim do not complete this pass.
-- The reviewer verifies the simplification result against the actual candidate before recording it. Native review artifacts require completed, current-head `simplification` evidence for READY; missing evidence remains unfinished, not an implicit no-change result.
-
-- Before committing or landing nontrivial code, use the [selected local review route](../../../docs/reference/pull-request-review-flow.md#local-review-before-a-pr). Resolve likely or high-impact findings unless the user opts out; explain declined low-risk findings in one line. Review-only: independent pass only when requested, no extra mandatory CLI pass.
+- Authors: follow [simplification before publication](../../../docs/reference/pull-request-review-flow.md#simplification-before-publication) for new PRs and substantial repairs.
+- Reviewers: verify the actual candidate before recording `simplification`. Native READY requires current-head evidence even after a patch-identical rebase.
+- After focused validation, follow the [local review route](../../../docs/reference/pull-request-review-flow.md#local-review-before-a-pr) on the final committed range before publication or landing. Resolve likely or high-impact findings unless the user opts out; explain declined low-risk findings in one line. Review-only: independent pass only when requested, no extra mandatory CLI pass.
 - If review times out without a report, continue the authorized work. For a tested, staged repair, commit and push to the authorized PR branch for CI rather than wait for another push instruction. A worker stopping its review does not end the parent’s task.
 - Reopen review for substantive changes/unresolved concerns, not patch-identical rebase/mechanical head change. Address real human/bot findings; explain rejections. Bot scores/Rank-up lists create no separate obligations. ClawSweeper advisory; never wait for comment to land.
 - Current PR template: plain problem/impact; inventories in diff/details. Keep risks, migrations, actions, proof, gaps, credit current; explain material tradeoffs. No invented internal-only user benefit or universal LOC/provenance/alternate-fix essays.
@@ -71,8 +70,5 @@ ghx issue view <issue> --repo openclaw/openclaw \
 
 ## Finalize and clean up
 
-- Never remove worktree holding live session cwd, including yours or subdirectories. Child `cd`/cwd override does not move parent. Retain until owner exits/releases cwd; report path.
-- Verified outcome → remove task logs, receipts, proof archives, `.crabbox`, scratch, finished worktrees via [native closeout](references/landing.md#recovery-and-closeout). No retention/archive/export/handoff just for removal.
-- Remove created worktrees once work/PR lands, unless immediately needed next; never remove a live-cwd worktree.
-- Every task: findings in chat/stdout; files only for deliverables/tool/proof/recovery needs, state purpose/reuse. Pre-merge proof mandatory; optional follow-ups never hold completion.
-- Preserve requested deliverables/retention, unfinished source + necessary recovery state, active/live/unknown owners, credentials, agent state, shared dependencies.
+- Report findings in chat/stdout. Keep files only for deliverables, tools, proof or recovery. State purpose and reuse. Finish required proof before merge, not optional follow-ups.
+- After verification, use [native closeout](references/landing.md#recovery-and-closeout) for task artifacts (including `.crabbox`) and finished worktrees unless immediately needed. Preserve requested deliverables, recovery state, active or unknown owners, credentials, agent state and shared dependencies. Retain live working directories, including your own, and report their paths. A child `cd` cannot release the parent.

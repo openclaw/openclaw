@@ -1,8 +1,5 @@
 # Basic turns
 
-Basic turns prove that a dedicated Telegram user can reach the OpenClaw bot and
-receive the deterministic provider response in the same chat.
-
 ## Sub-features
 
 - `turn-dm` sends an isolated direct-message turn.
@@ -17,10 +14,7 @@ receive the deterministic provider response in the same chat.
 
 ## Driving it with the Telegram userbot runner
 
-Preconditions:
-
-- Setup and strict readiness pass on the scenario's own credential lease.
-- The runner selects the SUT for DMs and prepares its test group for group paths.
+Follow [shared readiness and chat selection](../SKILL.md#3-check-readiness-and-run).
 
 - **Drive a DM.** Run:
 
@@ -72,7 +66,4 @@ Preconditions:
 
 ## Gotchas
 
-- Shared groups contain unrelated traffic. Prefer `--dm` unless group policy is the claim.
-- A normal group prompt needs `@{sut}`. A native group command needs `/status@{sut}`.
-- Model-request proof applies to normal turns. Native `/status` proves its fast path with no request.
-- Keep proof artifacts after the runner removes its scratch gateway state.
+Shared groups contain unrelated traffic. Prefer `--dm` unless testing group behavior. Retain proof after runner scratch cleanup.

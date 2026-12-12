@@ -19,6 +19,7 @@ import { resolveProviderContext } from "../provider-types.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
 import { buildCopilotDynamicHeaders } from "../providers/github-copilot-headers.js";
 import { finalizeOpenAICompletionsToolCalls } from "../providers/openai-completions-tool-calls.js";
+import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { mapOpenAIStopReason } from "../providers/openai-stop-reason.js";
 import { toOpenAIResponsesToolChoice } from "../providers/openai-tool-projection.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
@@ -220,6 +221,15 @@ function createDirectCompletionsEventStream(
   };
 }
 
+const nativeCompletionsPolicy = {
+  reasoningToolsViaResponses: true,
+  applyServiceTierPricing: applyResponsesServiceTierPricing,
+};
+
+function resolveCompletionsPolicy(endpoint: { provider?: string; baseUrl?: string }) {
+  return isNativeOpenAIEndpoint(endpoint) ? nativeCompletionsPolicy : undefined;
+}
+
 export function createOpenAICompletionsTransportStreamFn(): StreamFn {
   const streamResponses = createOpenAIResponsesTransportStreamFn();
   return (model, context, options) => {
@@ -230,7 +240,7 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
       model.reasoning &&
       context.tools?.length &&
       supportsModelTools(model) &&
-      isNativeOpenAIEndpoint(model)
+      resolveCompletionsPolicy(model)?.reasoningToolsViaResponses
     ) {
       const toolChoice = completionsOptions?.toolChoice;
       const responsesOptions: SimpleStreamOptions &
@@ -607,6 +617,8 @@ export function streamOpenAICompletionsRequest(
                   beforeContentBlock: directEvents.beforeContentBlock,
                 }
               : { mode: "managed" as const }),
+            applyServiceTierPricing: resolveCompletionsPolicy({ baseUrl: client.baseURL })
+              ?.applyServiceTierPricing,
             signal: discardCandidate ? undefined : options?.signal,
             emitReasoning,
             strictReasoningTags: reasoningTagTextPolicy.isStrict(options),

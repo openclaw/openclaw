@@ -186,7 +186,6 @@ export async function handleWhatsAppMessageAction(params: WhatsAppMessageActionP
   const targetsCurrentMessage =
     scopedContext?.currentMessageId != null && messageId === String(scopedContext.currentMessageId);
   const emoji = readStringParam(params.params, "emoji", { allowEmpty: true });
-  const remove = typeof params.params.remove === "boolean" ? params.params.remove : undefined;
   const explicitParticipant = readStringParam(params.params, "participant");
   const inferredParticipant =
     explicitParticipant ||
@@ -204,10 +203,10 @@ export async function handleWhatsAppMessageAction(params: WhatsAppMessageActionP
         readStringParam(params.params, "to", { required: true }),
       messageId,
       emoji,
-      remove,
+      remove: params.params.remove,
       participant: explicitParticipant ?? inferredParticipant,
       accountId: params.accountId ?? undefined,
-      fromMe: typeof params.params.fromMe === "boolean" ? params.params.fromMe : undefined,
+      fromMe: params.params.fromMe,
     },
     params.cfg,
   );

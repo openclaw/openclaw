@@ -530,17 +530,22 @@ suite.define(() => {
     await stopButton(page).waitFor();
   });
 
-  it("queues an exact-run Stop while offline and replays it after reconnecting", async () => {
+  it("replays the exact-run Stop and keeps the follow-up paused after reconnect", async () => {
     const page = await newPage({});
     const sessionKey = "agent:main:main";
     const gateway = await installMockGateway(page, { sessionKey });
 
+    await page.goto(suite.server.baseUrl + "settings/appearance");
+    await page.locator("[data-settings-follow-up-mode]").selectOption("queue");
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
     const runId = await sendPrompt(page, gateway, "keep this run stoppable");
     const stop = stopButton(page);
     await stop.waitFor({ state: "visible" });
     const composer = page.locator(".agent-chat__input textarea");
 
+    await composer.fill("wait for Resume");
+    await composer.press("Enter");
+    await page.locator(".chat-queue__item", { hasText: "wait for Resume" }).waitFor();
     await gateway.setOnline(false);
     await expect
       .poll(() => page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase))
@@ -556,7 +561,9 @@ suite.define(() => {
     await gateway.setOnline(true);
     const abort = await gateway.waitForRequest("chat.abort");
     expect(abort.params).toEqual({ runId, sessionKey, userInitiated: true });
+    await page.getByText("Queue paused", { exact: true }).waitFor();
     await stop.waitFor({ state: "detached" });
+    expect(await gateway.getRequests("chat.send")).toHaveLength(1);
     expect(await gateway.getRequests("chat.abort")).toHaveLength(1);
     expect(await composer.inputValue()).toBe("keep this draft");
   });

@@ -6,6 +6,7 @@ import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { prepareLiveModelSwitchAfterRun } from "../../agents/live-model-switch.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import { resolvePersistedOverrideModelRef } from "../../agents/model-selection-persisted.js";
+import { prepareSessionAccessProgramRepair } from "../../agents/session-access-program.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { SessionActorReducer } from "../../config/sessions/session-actor-contract.js";
@@ -447,6 +448,21 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     agentHarnessId: runResult.meta?.agentMeta?.agentHarnessId,
   } satisfies Parameters<typeof prepareSessionUsageUpdate>[0];
   if (completion) {
+    if (
+      !usageParams.preserveRuntimeModel &&
+      !preserveUserFacingSessionState &&
+      followupRun.run.scheduledAutomation?.job.cyberAccessProgram === undefined
+    ) {
+      const repair = prepareSessionAccessProgramRepair({
+        config: cfg,
+        agentId: followupRun.run.agentId,
+        entry: context.activeSessionEntry,
+        meta: runResult.meta?.agentMeta,
+      });
+      if (repair) {
+        completion.patch(repair);
+      }
+    }
     completion.patch((entry) => {
       try {
         const prepared = prepareSessionUsageUpdate(usageParams);
