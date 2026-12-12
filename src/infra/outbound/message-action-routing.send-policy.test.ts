@@ -264,6 +264,17 @@ describe("runMessageAction core send routing", () => {
       params: { target: undefined, threadId: "42", chatId: "-1009999999999" },
       denied: true,
     },
+    // The target can carry the topic, so a bare chatId of the same chat names one destination.
+    {
+      name: "a rename through the current topic target and its bare chatId",
+      action: "topic-edit",
+      params: { target: "-1001234567890:topic:42", threadId: "42", chatId: "-1001234567890" },
+    },
+    {
+      name: "a rename through the current topic target and its bare numeric chat_id",
+      action: "topic-edit",
+      params: { target: "-1001234567890:topic:42", threadId: "42", chat_id: -1001234567890 },
+    },
     {
       name: "a rename through the current topic target and the same chatId",
       action: "topic-edit",
