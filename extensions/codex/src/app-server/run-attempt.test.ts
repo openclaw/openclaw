@@ -2339,11 +2339,16 @@ describe("runCodexAppServerAttempt", () => {
       method === "thread/start"
         ? {
             ...threadStartResult(),
-            instructionSources: [path.join(workspaceDir, "AGENTS.override.md")],
+            instructionSources: ["/home/example/AGENTS.md", "/remote/workspace/AGENTS.override.md"],
           }
         : undefined,
     );
-    const result = await finishRun(runCodexAppServerAttempt(params), harness);
+    const result = await finishRun(
+      runCodexAppServerAttempt(params, {
+        pluginConfig: { appServer: { remoteWorkspaceRoot: "/remote/workspace" } },
+      }),
+      harness,
+    );
     const threadStart = getRequestParams(harness.requests, "thread/start");
     const threadDeveloperInstructions = threadStart?.developerInstructions ?? "";
     const collaborationInstructions =

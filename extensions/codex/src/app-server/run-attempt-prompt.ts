@@ -26,6 +26,7 @@ import {
 } from "./context-engine-projection.js";
 import { joinPresentSections, renderCodexThreadPolicy } from "./developer-instruction-sections.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
+import { mapCodexAppServerLocalWorkspacePath } from "./remote-workspace-path.js";
 import type { CodexAttemptContext } from "./run-attempt-context.js";
 import { estimateCodexAppServerProjectedTurnTokens } from "./run-attempt-lifecycle.js";
 import {
@@ -711,6 +712,19 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     adoptThreadBaseInstructions: (thread: CodexAppServerThreadLifecycleBinding) => {
       reportedOpenClawBaseInstructions = thread.preparedOpenClawBaseInstructions;
       instructionSources = thread.preparedInstructionSources;
+      if (appServer.remoteWorkspaceRoot) {
+        instructionSources = instructionSources?.flatMap((value) => {
+          try {
+            return mapCodexAppServerLocalWorkspacePath({
+              value,
+              localWorkspaceRoot: connection.resolvedWorkspace,
+              remoteWorkspaceRoot: appServer.remoteWorkspaceRoot,
+            });
+          } catch {
+            return [];
+          }
+        });
+      }
       baseInDeveloperCarrier = hasAuthoredCodexBaseInstructions({
         nativeConfig: thread.preparedEffectiveConfig,
       });
