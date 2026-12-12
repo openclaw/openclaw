@@ -13,19 +13,19 @@
 
 | Database | Object        | Total | Translated | Reported |
 | -------- | ------------- | ----: | ---------: | -------: |
-| state    | table         |   138 |        138 |        0 |
-| state    | column        |  1437 |       1435 |        2 |
-| state    | index         |   295 |        295 |        0 |
+| state    | table         |   139 |        139 |        0 |
+| state    | column        |  1450 |       1448 |        2 |
+| state    | index         |   297 |        297 |        0 |
 | state    | foreignKey    |    33 |         33 |        0 |
-| state    | check         |   300 |        300 |        0 |
+| state    | check         |   302 |        302 |        0 |
 | state    | trigger       |     0 |          0 |        0 |
 | state    | virtualTable  |     0 |          0 |        0 |
 | state    | internalTable |     1 |          0 |        1 |
-| agent    | table         |    49 |         49 |        0 |
-| agent    | column        |   449 |        413 |       36 |
-| agent    | index         |   109 |        105 |        4 |
-| agent    | foreignKey    |    30 |         30 |        0 |
-| agent    | check         |    76 |         76 |        0 |
+| agent    | table         |    51 |         51 |        0 |
+| agent    | column        |   461 |        425 |       36 |
+| agent    | index         |   113 |        109 |        4 |
+| agent    | foreignKey    |    31 |         31 |        0 |
+| agent    | check         |    78 |         78 |        0 |
 | agent    | trigger       |     8 |          4 |        4 |
 | agent    | virtualTable  |     2 |          0 |        2 |
 | agent    | internalTable |    10 |          0 |       10 |
@@ -42,6 +42,7 @@
 - meeting_transcript_utterances.final: 0/1 boolean candidate retained as bigint.
 - operator_approvals.requested_by_device_token_auth: 0/1 boolean candidate retained as bigint.
 - outbound_message_progress.sequence: rowid alias becomes identity; AUTOINCREMENT/sqlite_sequence never-reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
+- session_inbox.id: rowid alias becomes identity; AUTOINCREMENT/sqlite_sequence never-reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - session_repository_workspaces.run_setup_script: 0/1 boolean candidate retained as bigint.
 - session_state_events.sequence: rowid alias becomes identity; AUTOINCREMENT/sqlite_sequence never-reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - template_mcp_server_refs.independent_owner: 0/1 boolean candidate retained as bigint.
@@ -64,6 +65,8 @@
 - session_windows.session_entry_provenance: 0/1 boolean candidate retained as bigint.
 - session_windows.acp_owned: 0/1 boolean candidate retained as bigint.
 - standing_intents.intent_key: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
+- trajectory_archive_state.singleton: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
+- trajectory_archive_state.backfill_complete: 0/1 boolean candidate retained as bigint.
 - Voice indexes: the sole writer (src/talk/client-voice-session-store.ts) uses JSON.stringify; agentId/sessionKey are strings, origin is client/relay, status is open/closed. src/talk/client-voice-session-lookup.worker.ts compares strings only. Non-string members cannot match; no boolean/numeric coercion is needed. Duplicate-key JSON is unreachable from writers: SQLite resolves first-wins, PostgreSQL last-wins. P3-6 preflight must refuse duplicate-key voice rows before copying, with row evidence. Canonical JSON remains text.
 - virtualTable `session_transcript_fts.session_transcript_fts`: FTS5 is not translated; pendingCapability: search; FTS sync; tsvector + GIN; preserve tokenizer/ranking semantics separately. Source: `CREATE VIRTUAL TABLE session_transcript_fts USING fts5(   text,   session_id UNINDEXED,   message_id UNINDEXED,   role UNINDEXED,   timestamp UNINDEXED,   tokenize = 'unicode61 remove_diacritics 2' )`
 - column `session_transcript_fts.text`: Parent table omitted; pendingCapability: search. Source: ``

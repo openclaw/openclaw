@@ -55,6 +55,10 @@ export function projectOpenAIAccountModels(params: {
       return [];
     }
     if (catalogIds.has(model.id)) {
+      if (model.compat?.supportedReasoningEfforts !== undefined) {
+        const { supportedReasoningEfforts: _catalogEfforts, ...compat } = model.compat;
+        return [{ ...model, compat }];
+      }
       return [model];
     }
     if (

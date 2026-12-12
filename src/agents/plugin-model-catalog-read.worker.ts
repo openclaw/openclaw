@@ -14,8 +14,9 @@ import type {
   WorkerOperationHandlers,
   WorkerOperations,
 } from "../state/worker-operation-registry.js";
+import { legacyPluginModelCatalogWarning } from "./plugin-model-catalog-legacy-source.js";
 import type {
-  PluginModelCatalogReadInput,
+  PluginModelCatalogReadTask,
   PluginModelCatalogReadResult,
 } from "./plugin-model-catalog-read.types.js";
 import { stripPluginModelCatalogCredentials } from "./plugin-model-catalog-repair.js";
@@ -30,9 +31,14 @@ let startHostedWorker: HostedWorkerStart | undefined;
 if (parentPort && (workerData?.pluginCatalogRead === true || isSharedWorkerHostIsolate())) {
   startHostedWorker = serveOwnedWorkerTasks<
     PluginModelCatalogReadResult,
-    PluginModelCatalogReadInput
+    PluginModelCatalogReadTask
   >(
     async (input, channel) => {
+      if ("legacyAgentDir" in input) {
+        return {
+          legacyWarning: legacyPluginModelCatalogWarning(input.legacyAgentDir, input.directories),
+        };
+      }
       if (!channel) {
         throw new Error("Plugin catalog read requires a result channel");
       }

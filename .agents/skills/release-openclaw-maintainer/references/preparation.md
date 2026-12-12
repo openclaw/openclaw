@@ -5,7 +5,7 @@ releases, resolve patch versus feature lineage through the
 [owner lifecycle](release-owner.md#resolve-the-release-brief) before choosing a
 cut. Only a new beta feature train defaults to a fresh `origin/main` cut.
 Patches retain their selected release-line base; stable feature promotion uses
-the selected beta plus approved hotfixes. Pin the resolved base SHA once and
+the selected beta plus approved backports. Pin the resolved base SHA once and
 record its CI state. Use a clean worktree and the canonical
 `release/YYYY.M.PATCH` branch; reuse an existing owned branch without resetting
 it. A handoff adopts the recorded cut instead of choosing another. Never absorb
@@ -99,7 +99,7 @@ complete release notes, as **Code SHA**. If the notes are final, this is also
 **Release SHA**. After this point admit only confirmed
 product, package/provenance, security, or publication-blocking defects; defer
 adjacent improvements. Explicit operator-approved intake changes follow the
-[owner lifecycle](release-owner.md#prepare-and-admit-hotfixes) and invalidate
+[owner lifecycle](release-owner.md#prepare-and-admit-backports) and invalidate
 affected evidence. Validate that exact source and its publication bytes.
 
 ## Changelog and release notes

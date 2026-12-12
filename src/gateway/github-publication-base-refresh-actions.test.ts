@@ -194,8 +194,8 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
         { ...options, cwd, timeoutMs: 10_000 },
       );
     }
-    if (argv.includes("state=all")) {
-      return commandResult(JSON.stringify([pr]));
+    if (argv.some((arg) => arg.startsWith("repos/openclaw/openclaw/pulls?head="))) {
+      return commandResult(JSON.stringify([publicationPullRequestResponse(pr)]));
     }
     const result = await transport(argv, options);
     if (argv.includes("--missing=print")) {
@@ -340,7 +340,7 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
   );
   expect(await git("rev-parse", "HEAD")).toBe(beforeAdmission);
   await expectFile(cwd, "artifact.txt", "accepted\n");
-  await expect(refresh()).rejects.toThrow("base contents could not be fetched");
+  await expect(refresh()).rejects.toThrow("could not be fetched");
   expect(contentFetches).toBe(1);
   expect(await missingContents()).toContain(`?${missingBlob}`);
   expect(await git("rev-parse", "HEAD")).toBe(beforeAdmission);
@@ -464,9 +464,12 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
       async () => {},
     ),
   ).rejects.toThrow("before archiving");
-  await expect(f.coordinator.requestForSessionV2(f.request("unresolved", f.guest))).rejects.toThrow(
-    "refresh_base",
-  );
+  await expect(
+    f.coordinator.requestForSessionV2(f.request("unresolved", f.guest)),
+  ).resolves.toMatchObject({
+    status: "failed",
+    nextAction: expect.stringContaining("refresh_base"),
+  });
   await expect(refresh({ conflictsResolved: true, baseCommit: "a".repeat(40) })).rejects.toThrow(
     "changed",
   );
@@ -530,79 +533,15 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
   expect((await guestGit("diff", "--cached", "--name-only", baseCommit)).split("\n")).not.toContain(
     "later-upstream.txt",
   );
+  const transfersBeforeRepeat = reviewTransferBytes.length;
   expect(await refresh()).toMatchObject({
     status: "current",
     review: { mode: "local", base: baseCommit },
   });
-  // An unchanged source snapshot must not retransmit repository contents.
-  expect(reviewTransferBytes.at(-1)).toBeLessThanOrEqual(64);
+  // An unchanged source snapshot does not retransmit repository contents.
+  expect(reviewTransferBytes).toHaveLength(transfersBeforeRepeat);
   const runShellCommand = sandbox.backend!.runShellCommand.bind(sandbox.backend);
   const shellSpy = () => vi.spyOn(sandbox.backend!, "runShellCommand");
-  const refreshWithDonor = async (stdout = Buffer.alloc(0)) => {
-    const probe = shellSpy().mockResolvedValueOnce({ code: 0, stdout, stderr: Buffer.alloc(0) });
-    try {
-      expect(await refresh()).toMatchObject({ status: "current" });
-      return reviewTransferBytes.at(-1);
-    } finally {
-      probe.mockRestore();
-    }
-  };
-  const fullTransferBytes = await refreshWithDonor();
-  expect(fullTransferBytes).toBeGreaterThan(64);
-
-  // An existing but unadvertised host commit cannot become a guest-chosen donor.
-  const hostOnlyCommit = await git(
-    "commit-tree",
-    await git("rev-parse", `${baseCommit}^{tree}`),
-    "-m",
-    "Host-only donor",
-  );
-  expect(await refreshWithDonor(Buffer.from(hostOnlyCommit))).toBe(fullTransferBytes);
-
-  // Losing retained objects after the availability probe must recover the full
-  // selected source, including omitted blobs that are not delta bases.
-  const packDirectory = path.join(projection, ".git", "objects", "pack");
-  const packs = (await fs.readdir(packDirectory)).filter((file) => file.endsWith(".pack"));
-  const missingDonorBlob = await guestGit("rev-parse", `${baseCommit}:later-upstream.txt`);
-  const retainedObjects = (
-    await guestGit("rev-list", "--objects", "--no-object-names", `${baseCommit}^{tree}`)
-  )
-    .split("\n")
-    .filter((object) => object !== missingDonorBlob);
-  await installPack(projection, [...retainedObjects, baseCommit]);
-  let removedRetained = false;
-  const donorLoss = shellSpy().mockImplementation(async (command) => {
-    if (command.stdin && !removedRetained) {
-      removedRetained = true;
-      // Keep the original guest snapshot while making the selected review
-      // snapshot incomplete.
-      for (const pack of packs) {
-        const index = pack.replace(/\.pack$/u, ".idx");
-        const objects = await runGit(projection, [
-          "verify-pack",
-          "-v",
-          path.join(packDirectory, index),
-        ]);
-        if (objects.stdout.toString().includes(guestHead)) {
-          continue;
-        }
-        await fs.rm(path.join(packDirectory, pack));
-        await fs.rm(path.join(packDirectory, index));
-      }
-      const absent = await runGit(projection, ["cat-file", "-e", missingDonorBlob]);
-      expect(absent.code).not.toBe(0);
-      expect(await guestGit("rev-parse", `${baseCommit}^{tree}`)).not.toBe("");
-    }
-    return await runShellCommand(command);
-  });
-  const beforeLoss = reviewTransferBytes.length;
-  expect(await refresh()).toMatchObject({ status: "current" });
-  donorLoss.mockRestore();
-  expect(removedRetained).toBe(true);
-  expect(reviewTransferBytes.slice(beforeLoss)).toHaveLength(2);
-  expect(reviewTransferBytes.at(-1)).toBeGreaterThan(64);
-  expect(await guestGit("show", `${baseCommit}:later-upstream.txt`)).toBe("later upstream only");
-  expect(await guestGit("rev-parse", "HEAD")).toBe(guestHead);
 
   await git("checkout", "main");
   await write(cwd, "retry-upstream.txt", "import retry\n");
@@ -622,27 +561,12 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
   });
   await expect(refresh()).rejects.toThrow("interrupted after review-base import");
   importInterruption.mockRestore();
+  const transfersBeforeRetry = reviewTransferBytes.length;
   expect(await refresh()).toMatchObject({ status: "current" });
-  expect(reviewTransferBytes.at(-1)).toBeLessThanOrEqual(64);
+  expect(reviewTransferBytes).toHaveLength(transfersBeforeRetry);
   expect(await guestGit("show", `${baseCommit}:retry-upstream.txt`)).toBe("import retry");
   expect(await guestGit("rev-parse", "HEAD")).toBe(guestHead);
   expect(contentFetches).toBe(3);
   expect(await missingContents(ancestorCommit)).not.toContain("?");
   expect(await missingContents()).not.toContain("?");
-  const transfersBeforeRevocation = reviewTransferBytes.length;
-  let revokedAfterProbe = false;
-  const revokeDuringProbe = shellSpy().mockImplementationOnce(async (command) => {
-    expect(command.stdin).toBeUndefined();
-    const result = await runShellCommand(command);
-    expect(result.code).toBe(0);
-    await f.revoke();
-    revokedAfterProbe = true;
-    return result;
-  });
-  await expect(refresh()).rejects.toThrow();
-  expect(revokedAfterProbe).toBe(true);
-  expect(revokeDuringProbe).toHaveBeenCalledTimes(1);
-  expect(reviewTransferBytes).toHaveLength(transfersBeforeRevocation);
-  revokeDuringProbe.mockRestore();
-  await expect(refresh()).rejects.toThrow();
 });

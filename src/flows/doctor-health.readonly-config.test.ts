@@ -59,7 +59,9 @@ it.each([false, true])(
           await runDoctorHealthFlow(runtime, { repair: true, nonInteractive: true });
           expect(fs.readFileSync(state.configPath)).toEqual(original);
           expect(fs.existsSync(`${state.configPath}.bak`)).toBe(false);
-          expect(runtime.log.mock.calls.flat().join("\n")).toContain('"synthetic-filter": {}');
+          expect(runtime.log.mock.calls.flat().join("\n")).toMatch(
+            /"synthetic-filter": \{\s*"maxPositional": 0\s*\}/u,
+          );
           expect(
             (await readWorkspaceStateSnapshot(state.workspaceDir)).setup.setupCompletedAt,
           ).toBe("2026-07-15T00:00:00.000Z");

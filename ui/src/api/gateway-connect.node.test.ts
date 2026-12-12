@@ -1,6 +1,7 @@
 /** @vitest-environment node */
 import { webcrypto } from "node:crypto";
 import {
+  DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
   GATEWAY_CLIENT_CAPS,
   MIN_CLIENT_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
@@ -37,6 +38,35 @@ async function acceptConnect(
 
 describe("GatewayBrowserClient shared-auth handshake", () => {
   let client: GatewayBrowserClient;
+
+  it("retries after an error-only opening when native close throws", async () => {
+    const onClose = vi.fn();
+    const onReconnectScheduled = vi.fn();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    client = createClient({ onClose, onReconnectScheduled });
+    client.start();
+    const ws = getLatestWebSocket();
+    const close = vi.spyOn(ws, "close").mockImplementationOnce(() => {
+      throw new Error("native close failed");
+    });
+    for (const handler of ws.handlers.error) {
+      handler();
+    }
+
+    try {
+      await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
+    } finally {
+      close.mockRestore();
+    }
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onReconnectScheduled).toHaveBeenCalledExactlyOnceWith(800);
+    await vi.advanceTimersByTimeAsync(799);
+    expect(wsInstances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wsInstances).toHaveLength(2);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 
   it.each([
     ["access-record-inactive", false],
@@ -251,6 +281,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       GATEWAY_CLIENT_CAPS.TERMINAL_SESSION_METADATA,
       GATEWAY_CLIENT_CAPS.TERMINAL_UPLOAD_PATH_STYLE,
       GATEWAY_CLIENT_CAPS.TOOL_EVENTS,
+      GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS,
       GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
       GATEWAY_CLIENT_CAPS.CHAT_QUEUE_STATUS,
       GATEWAY_CLIENT_CAPS.HELLO_HEALTH_ON_DEMAND,
@@ -277,6 +308,33 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     expect(connectFrame.params?.scopes).toEqual([...CONTROL_UI_OPERATOR_SCOPES]);
   });
 
+  it("still receives full tool events from a Gateway that ignores the compact opt-in", async () => {
+    const onEvent = vi.fn();
+    const connection = await startConnect(createClient({ onEvent }));
+    expect(connection.connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
+    await acceptConnect(connection, { role: "operator", scopes: ["operator.read"] });
+    const frame = {
+      type: "event",
+      event: "agent",
+      seq: 1,
+      payload: {
+        sessionKey: "agent:main:main",
+        stream: "tool",
+        data: { phase: "update", partialResult: { text: "full output" } },
+      },
+    };
+    connection.ws.emitMessage(frame);
+    expect(onEvent).toHaveBeenCalledWith(frame);
+  });
+
+  it("does not advertise compact progress from browser-copilot", async () => {
+    const { connectFrame } = await startConnect(
+      createClient({ clientName: "openclaw-browser-copilot" }),
+    );
+    expect(connectFrame.params.client.id).toBe("openclaw-browser-copilot");
+    expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
+  });
+
   it.each(["ios", "android"])(
     "does not offer agent UI commands from native %s",
     async (platform) => {
@@ -285,6 +343,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       });
       const { connectFrame } = await startConnect(createClient({ token: "shared-auth-token" }));
 
+      expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
       expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.UI_COMMANDS);
       expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.UI_AGENT_GITHUB_SETTINGS);
     },
@@ -303,6 +362,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     });
     const { connectFrame } = await startConnect(client);
     expect(connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES);
+    expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_ROW_DELTAS);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS);
     expect(connectFrame.params.caps).not.toContain(

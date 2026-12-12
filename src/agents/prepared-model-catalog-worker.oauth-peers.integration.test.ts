@@ -648,7 +648,7 @@ type CatalogCredentialCase = [
   value: string,
   loader?: { authored: string; env?: NodeJS.ProcessEnv; pending?: boolean; resolved?: boolean },
 ];
-it.each<CatalogCredentialCase>([
+it.for<CatalogCredentialCase>([
   ["config", "synthetic-worker-config-key"],
   ["profile", "synthetic-worker-profile-key"],
   [
@@ -659,7 +659,7 @@ it.each<CatalogCredentialCase>([
   ["config", "$PENDING_KEY", { authored: "$PENDING_KEY", pending: true }],
 ])(
   "preserves %s credential %s (%j) through discovery and the writable plan",
-  async (owner, value, loader) => {
+  async ([owner, value, loader], { signal }) => {
     const provider = "worker-secret-fixture";
     const state = await createOpenClawTestState({ label: "catalog-worker-secrets" });
     async function loadConfig(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
@@ -800,7 +800,7 @@ module.exports = {
                 },
                 inspection: { provider, expectedCredential: expectedAuth, failCatalog },
               },
-              { timeoutMs: 30_000 },
+              { signal, onRequest: async () => ({ input: true, timeoutMs: 30_000 }) },
             );
             if (failCatalog) {
               expect(fs.readdirSync(captureDirectory)).toEqual([]);

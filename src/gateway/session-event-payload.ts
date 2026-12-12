@@ -177,6 +177,7 @@ export function buildGatewaySessionSnapshot(params: {
     contextTokens: sessionRow.contextTokens,
     contextBudgetStatus: sessionRow.contextBudgetStatus ?? null,
     estimatedCostUsd: sessionRow.estimatedCostUsd,
+    promptCacheExpiresAt: sessionRow.promptCacheExpiresAt ?? null,
     responseUsage: sessionRow.responseUsage,
     effectiveResponseUsage: sessionRow.effectiveResponseUsage,
     modelProvider: sessionRow.modelProvider,
@@ -195,6 +196,7 @@ export function buildGatewaySessionSnapshot(params: {
     hasAutomation: sessionRow.hasAutomation ?? false,
     backgroundProcessCount: sessionRow.backgroundProcessCount ?? null,
     waitingForBackgroundProcess: sessionRow.waitingForBackgroundProcess ?? null,
+    yieldWaitReasons: sessionRow.yieldWaitReasons ?? null,
     ...(params.activeRunState == null
       ? {}
       : {

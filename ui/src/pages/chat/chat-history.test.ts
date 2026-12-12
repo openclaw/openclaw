@@ -178,7 +178,7 @@ it.each([100, 101, 107])(
 
     await ready;
     await opening;
-    expect(subscription.mock.calls[0]?.[1]?.initialHistory?.limit).toBe(24);
+    expect(subscription.mock.calls[0]?.[1]?.initialHistory?.limit).toBe(8);
     expect(request.mock.calls.map(([method, params]) => ({ method, params }))).toMatchObject(
       openingStart === 100
         ? []
@@ -210,7 +210,8 @@ it("rewinds cached history and restores only valid composer attachments", async 
     editorText: "@Alex edit this",
     editorAttachments: [
       { mimeType: "image/png", data: "aW1hZ2U=" },
-      { mimeType: "application/pdf", data: "aW1hZ2U=" },
+      { mimeType: "application/pdf", data: "JVBERi0xLjQK", fileName: "report.pdf" },
+      { mimeType: "not a mime", data: "aW1hZ2U=" },
       { mimeType: "image/png", data: "not base64!!" },
       { mimeType: "image/png", data: "A" },
     ],
@@ -230,6 +231,12 @@ it("rewinds cached history and restores only valid composer attachments", async 
       id: expect.stringMatching(/^att-/),
       mimeType: "image/png",
       dataUrl: "data:image/png;base64,aW1hZ2U=",
+    },
+    {
+      id: expect.stringMatching(/^att-/),
+      mimeType: "application/pdf",
+      fileName: "report.pdf",
+      dataUrl: "data:application/pdf;base64,JVBERi0xLjQK",
     },
   ]);
   expect(state.chatMessages).toEqual([kept]);

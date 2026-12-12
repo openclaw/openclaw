@@ -164,8 +164,11 @@ export function turnStartResult(turnId = "turn-1", status = "inProgress") {
 }
 
 export function createFakeCodexAppServerClient(
-  requestImpl: (method: string, params?: unknown, options?: unknown) => unknown = async () =>
-    undefined,
+  requestImpl: (
+    method: string,
+    params?: unknown,
+    options?: NonNullable<Parameters<CodexAppServerClient["request"]>[2]>,
+  ) => unknown = async () => undefined,
 ) {
   const notificationHandlers = new Set<NotificationHandler>();
   const requestHandlers = new Set<ServerRequestHandler>();

@@ -75,6 +75,36 @@ it("prints calendar event previews", async () => {
   cli.expectText(output(), "meet events: 1", "* Project sync", MEET_URL);
 });
 
+it.each([
+  { name: "repeated token", responses: ["second", "second"], requests: [null, "second"] },
+  {
+    name: "token cycle",
+    responses: ["second", "third", "second"],
+    requests: [null, "second", "third"],
+  },
+])("reports a $name without requesting a Calendar page again", async ({ responses, requests }) => {
+  const requested: Array<string | null> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string) => {
+      requested.push(new URL(input).searchParams.get("pageToken"));
+      const nextPageToken = responses[requested.length - 1];
+      return nextPageToken
+        ? Response.json({ items: [], nextPageToken })
+        : new Response("fixture request limit reached", { status: 503 });
+    }),
+  );
+
+  const error = await runApiCommand("calendar-events", ["--event", "target", "--json"]).catch(
+    (failure: unknown) => (failure instanceof Error ? failure.message : String(failure)),
+  );
+  expect({ error, requested }).toEqual({
+    error: expect.stringContaining("Google Calendar events.list repeated nextPageToken"),
+    requested: requests,
+  });
+  expect(output()).toBe("");
+});
+
 function calendarListUrl(timeMin: Date, timeMax: Date, pageToken?: string) {
   const query = new URLSearchParams({
     maxResults: "50",

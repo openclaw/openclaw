@@ -2,10 +2,7 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { ModelRequestHeaders } from "openclaw/plugin-sdk/llm";
 import { getEnvApiKey, streamSimple } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
-import {
-  resolveProviderEndpoint,
-  supportsClaude1MContext,
-} from "openclaw/plugin-sdk/provider-model-shared";
+import { resolveProviderEndpoint } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   applyAnthropicPayloadPolicyToParams,
   composeProviderStreamWrappers,
@@ -290,9 +287,7 @@ export function resolveAnthropicServiceTier(
 export function wrapAnthropicProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
   const anthropicBetas = resolveAnthropicBetas(ctx.extraParams, ctx.modelId);
   const needsAnthropicBetaWrapper =
-    anthropicBetas !== undefined ||
-    hasConfiguredAnthropicBeta(ctx.extraParams) ||
-    (ctx.extraParams?.context1m === true && supportsClaude1MContext({ id: ctx.modelId }));
+    anthropicBetas !== undefined || hasConfiguredAnthropicBeta(ctx.extraParams);
   const serviceTier = resolveAnthropicServiceTier(ctx.extraParams);
   const hasFastModeParam =
     ctx.extraParams !== undefined &&

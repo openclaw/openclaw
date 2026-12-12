@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentIdentity } from "../../agents/identity.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
+import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import { scopeCommandTranscriptId } from "../../config/sessions/command-transcript.js";
 import { resolveSessionWorkStartError } from "../../config/sessions/lifecycle.js";
@@ -409,16 +410,28 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
               ...state.hookState.inboundClaimEvent,
               senderIsOwner: bindingAuthorization.senderIsOwner,
             };
-            const claim = state.runWithDispatchLifecycleAdmission(
-              async () =>
-                await hookRunner.runInboundClaimForPluginOutcome(
-                  pluginOwnedBinding.pluginId,
-                  authorizedInboundClaimEvent,
-                  withClaimingHookAdmission(
-                    { ...state.hookState.inboundClaimContext, pluginBinding: pluginOwnedBinding },
-                    { prepare: assertCurrentBindingRoute },
+            const signal = state.getPreDispatchAbortSignal();
+            const claim = state.runWithDispatchLifecycleAdmission(() =>
+              withGatewayToolCallerIdentity(
+                sessionKey
+                  ? {
+                      agentId: sessionAgentId,
+                      sessionKey,
+                      operatorAuthority: params.replyOptions?.operatorAuthority,
+                      receiptAuthority: assertRequestCurrent,
+                      ...(signal ? { approvalSignals: [signal] } : {}),
+                    }
+                  : undefined,
+                () =>
+                  hookRunner.runInboundClaimForPluginOutcome(
+                    pluginOwnedBinding.pluginId,
+                    authorizedInboundClaimEvent,
+                    withClaimingHookAdmission(
+                      { ...state.hookState.inboundClaimContext, pluginBinding: pluginOwnedBinding },
+                      { prepare: assertCurrentBindingRoute },
+                    ),
                   ),
-                ),
+              ),
             );
             state.trackDispatchLifecycleWork(claim);
             return await claim;

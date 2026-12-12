@@ -209,6 +209,7 @@ export async function processGatewayAllowlist(
   }
   const inlineEvalHit = inlineEvalFact(params, allowlistEval);
   const allowAlwaysPersistence = await resolveAllowAlwaysPersistenceDecision({
+    agentId: params.agentId,
     segments: allowlistEval.segments,
     cwd: params.workdir,
     env: params.env,

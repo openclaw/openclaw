@@ -13,6 +13,7 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { VERSION } from "../version.js";
 import { writeFixtureJsonSync } from "./cli-fixtures.test-support.js";
 import {
+  collectPluginsValidationResult,
   loadToolPlugin,
   runPluginsBuildCommand,
   runPluginsInitCommand,
@@ -23,6 +24,7 @@ import {
   buildToolPluginPackageManifest,
   validateToolPluginProject,
 } from "./plugins-authoring-metadata.js";
+import { runPluginsPackCommand } from "./plugins-feature-artifact.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -807,4 +809,65 @@ describe("plugin authoring commands", () => {
       "openclaw/clawhub/.github/workflows/package-publish.yml@9d49df109d4ad3dc8a6ecf05d26b39f46d294721",
     );
   });
+
+  it.each([
+    {
+      id: "native-channel",
+      manifest: { channels: ["native-channel"] },
+      source:
+        'export default { id: "native-channel", register(api) { new WeakSet().add(api); globalThis.__nativeRegistered = true; } };\n',
+    },
+    {
+      id: "native-memory",
+      manifest: { kind: "memory" },
+      source:
+        "export default function register(api) { new WeakSet().add(api); globalThis.__nativeRegistered = true; }\n",
+    },
+  ])(
+    "validates and packs native $id entries without registering",
+    async ({ id, manifest, source }) => {
+      const rootDir = tempDirs.make(`openclaw-${id}-`);
+      fs.mkdirSync(path.join(rootDir, "dist"));
+      fs.mkdirSync(path.join(rootDir, "node_modules"));
+      fs.symlinkSync(
+        path.resolve("node_modules/esbuild"),
+        path.join(rootDir, "node_modules/esbuild"),
+        "dir",
+      );
+      writeJsonFile(path.join(rootDir, "package.json"), {
+        name: id,
+        version: "1.0.0",
+        type: "module",
+        openclaw: { extensions: ["./dist/index.js"] },
+      });
+      writeJsonFile(path.join(rootDir, "openclaw.plugin.json"), {
+        id,
+        configSchema: { type: "object", additionalProperties: false, properties: {} },
+        ...manifest,
+      });
+      fs.writeFileSync(path.join(rootDir, "dist/index.js"), source);
+
+      expect(await collectPluginsValidationResult({ root: rootDir })).toEqual({
+        valid: true,
+        pluginId: id,
+        errors: [],
+      });
+      const out = path.join(tempDirs.make(`openclaw-${id}-out-`), `${id}.tgz`);
+      const writeJson = silenceRuntime("writeJson");
+      await runPluginsPackCommand({ root: rootDir, out, json: true });
+      expect(writeJson).toHaveBeenCalledWith(expect.objectContaining({ pluginId: id, path: out }));
+      expect(Reflect.get(globalThis, "__nativeRegistered")).toBeUndefined();
+
+      writeJsonFile(path.join(rootDir, "openclaw.plugin.json"), {
+        id: "renamed",
+        configSchema: { type: "object", additionalProperties: false, properties: {} },
+        ...manifest,
+      });
+      expect((await collectPluginsValidationResult({ root: rootDir })).errors).toEqual(
+        id === "native-channel"
+          ? ["openclaw.plugin.json id (renamed) must match entry id (native-channel)"]
+          : [],
+      );
+    },
+  );
 });

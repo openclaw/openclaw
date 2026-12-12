@@ -8,6 +8,7 @@ import type {
   SessionsListResult,
 } from "../../api/types.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
@@ -325,12 +326,13 @@ export function reconcileChatAccessProgram(
   if (!entry?.availableAccessPrograms || entry.available === false) {
     return undefined;
   }
+  const current = row.cyberAccessProgram ?? entry.cyberAccessProgramDefault;
   const program = resolveDaybreakModelSwitch(
     entry.availableAccessPrograms.cyber,
-    row.cyberAccessProgram,
+    current,
     row.cyberAccessProgram,
   );
-  return program === undefined
+  return program === undefined || program === current
     ? undefined
     : switchChatSetting(host, { kind: "cyberAccessProgram", value: program }, sessionKey);
 }
@@ -473,7 +475,9 @@ export async function switchChatModel(
         return role === "user" || role === "assistant";
       });
       if (nextValue && nextValue !== currentValue && nextRuntime?.local !== true && hasHistory) {
-        const { showConfirmDialog } = await import("../../components/confirm-dialog.ts");
+        const { showConfirmDialog } = await retryControlUiImport(
+          () => import("../../components/confirm-dialog.ts"),
+        );
         const nextLabel =
           nextEntry?.name.trim() ||
           formatCatalogChatModelDisplayFromLookup(
@@ -511,7 +515,9 @@ export async function switchChatModel(
         return false;
       }
       try {
-        const { recoverChatModelSwitch } = await import("./chat-model-recovery.runtime.ts");
+        const { recoverChatModelSwitch } = await retryControlUiImport(
+          () => import("./chat-model-recovery.runtime.ts"),
+        );
         return await recoverChatModelSwitch(host, err, targetSessionKey, patch, selection);
       } catch (error) {
         if (ownsSelection()) {

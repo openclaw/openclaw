@@ -886,6 +886,7 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
         .mockImplementation(async (method, params) => {
           let response: unknown;
           await restartHandlers[method]!({
+            req: { type: "req", id: "owner-only-restart", method, params },
             params,
             context: { getRuntimeConfig: () => getRuntimeConfigSnapshot()! },
             respond: (ok, value, error) => {

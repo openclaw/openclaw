@@ -2,6 +2,7 @@
 // The Gateway's run ledger owns every fact here; durations are derived, never stored.
 import { createMemo, createSignal, Errored, For, Loading, Show } from "solid-js";
 import { UPDATE_RUN_PHASES } from "../../../../packages/gateway-protocol/src/update-run-vocabulary.js";
+import { formatSharedInstallGatewayFailure } from "../../../../src/infra/update-failure-facts-format.ts";
 import {
   isUpdateRepairRun,
   type UpdateRunPhase,
@@ -120,6 +121,7 @@ function versionLabel(run: UpdateRunRecord) {
 
 /** What went wrong and where that left the install, in the reader's words. */
 export function describeUpdateFailure(run: UpdateRunRecord) {
+  const sharedGatewayBlocker = formatSharedInstallGatewayFailure(run);
   const cause = run.origin.cause && run.origin.cause !== "none" ? run.origin.cause : "unknown";
   const plugin = run.steps.flatMap((step) => step.failureFacts ?? []).find((fact) => fact.pluginId);
   const activated = run.steps.some(
@@ -132,9 +134,10 @@ export function describeUpdateFailure(run: UpdateRunRecord) {
     cause,
     plugin: plugin?.pluginId,
     summary: [
-      cause === "plugin-failed" && plugin?.pluginId
-        ? t("updates.history.cause.pluginNamed", { plugin: plugin.pluginId })
-        : t(`updates.history.cause.${cause}`),
+      sharedGatewayBlocker ||
+        (cause === "plugin-failed" && plugin?.pluginId
+          ? t("updates.history.cause.pluginNamed", { plugin: plugin.pluginId })
+          : t(`updates.history.cause.${cause}`)),
       rolledBack && version
         ? t(activated ? "updates.history.wentBack" : "updates.history.wentBackEarly", { version })
         : !activated && run.status !== "running"
@@ -143,15 +146,16 @@ export function describeUpdateFailure(run: UpdateRunRecord) {
     ]
       .filter(Boolean)
       .join(" "),
-    next:
-      run.origin.nextAction ??
-      t(
-        cause === "plugin-failed"
-          ? "updates.history.next.plugin"
-          : cause === "network" || cause === "interrupted"
-            ? "updates.history.next.retry"
-            : "updates.history.next.other",
-      ),
+    next: sharedGatewayBlocker
+      ? undefined
+      : (run.origin.nextAction ??
+        t(
+          cause === "plugin-failed"
+            ? "updates.history.next.plugin"
+            : cause === "network" || cause === "interrupted"
+              ? "updates.history.next.retry"
+              : "updates.history.next.other",
+        )),
   };
 }
 

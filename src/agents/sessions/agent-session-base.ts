@@ -73,6 +73,7 @@ export abstract class AgentSessionBase {
 
   protected compactionAbortController: AbortController | undefined = undefined;
   protected autoCompactionAbortController: AbortController | undefined = undefined;
+  readonly preserveSignedThinkingBeforeCompaction: boolean;
   protected resolveCompactionThinkingLevel?: AgentSessionConfig["resolveCompactionThinkingLevel"];
 
   private extensionModifiedToolResultIds = new Set<string>();
@@ -119,6 +120,8 @@ export abstract class AgentSessionBase {
     this.extensionRunnerRef = config.extensionRunnerRef;
     this.allowedToolNames = new Set(config.allowedToolNames);
     this.withExternalSessionWriteSettlement = config.withSessionWriteSettlement;
+    this.preserveSignedThinkingBeforeCompaction =
+      config.preserveSignedThinkingBeforeCompaction ?? false;
     this.resolveCompactionThinkingLevel = config.resolveCompactionThinkingLevel;
   }
 

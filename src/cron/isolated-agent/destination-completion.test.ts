@@ -5,6 +5,8 @@ import { makeZeroUsageSnapshot } from "../../agents/usage.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import { initSessionState } from "../../auto-reply/reply/session.js";
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
+import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
 import {
   deleteSessionEntryLifecycle,
   loadSessionEntryReadOnly,
@@ -17,11 +19,17 @@ import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
+import * as deliveryQueueStorage from "../../infra/outbound/delivery-queue-storage.js";
 import type { ChannelOutboundSessionRouteParams } from "../../plugin-sdk/core.js";
 import {
   buildChannelOutboundSessionRoute,
   buildThreadAwareOutboundSessionRoute,
 } from "../../plugin-sdk/core.js";
+import * as globalHooks from "../../plugins/hook-runner-global.js";
+import type { PluginHookHandlerMap } from "../../plugins/hook-types.js";
+import { createHookRunner } from "../../plugins/hooks.js";
+import { addTestHook } from "../../plugins/hooks.test-helpers.js";
+import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import * as backgroundResults from "../../sessions/background-session-result.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
@@ -225,6 +233,86 @@ it("inherits required sandbox policy from the exact execution source for a new d
     expect(await readConversationMessages(destination)).toHaveLength(1);
     expect(await fixture.messages()).toEqual([]);
   }, "isolated"));
+
+it.each(["complete", "best-effort", "incomplete aggregate", "post-send marker"] as const)(
+  "preserves only confirmed provider delivery after bookkeeping failure: %s",
+  (kind) =>
+    withCompletionFixture(async (fixture) => {
+      const { params } = fixture;
+      const sendText = vi.fn<NonNullable<ChannelOutboundAdapter["sendText"]>>(
+        async ({ onPlatformSendDispatch }) => {
+          await onPlatformSendDispatch?.();
+          const result = { channel: "telegram" as const, messageId: "confirmed-report" };
+          return {
+            ...result,
+            target: { kind: "chat", id: "12345" },
+            receipt:
+              kind === "incomplete aggregate"
+                ? createMessageReceiptFromOutboundResults({
+                    results: [result, { channel: "telegram", messageId: "" }],
+                  })
+                : undefined,
+          };
+        },
+      );
+      installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
+      params.deliveryBestEffort = kind === "best-effort";
+      usePerPeerSessions(params);
+      await prepareDelivery(fixture, { mode: "announce", channel: "telegram", to: "12345" });
+      setReport(fixture, "ACK report");
+      const route = params.resolvedDelivery.ok && params.resolvedDelivery.sessionRoute;
+      assert(route);
+      const execution = { ...fixture.scope, sessionKey: route.sessionKey };
+      await replaceSessionEntry(execution, {
+        sessionId: params.sessionId,
+        lifecycleRevision: params.lifecycleRevision,
+        updatedAt: 1,
+      });
+      params.agentSessionKey = route.sessionKey;
+      params.runSessionKey = route.sessionKey;
+      fixture.job.sessionTarget = `session:${route.sessionKey}`;
+      params.deliveryPayloads.unshift({ text: "Hidden canceled payload" });
+      const registry = getActivePluginRegistry();
+      assert(registry);
+      const cancelHidden: PluginHookHandlerMap["message_sending"] = (event) =>
+        event.content.includes("Hidden canceled payload") ? { cancel: true } : undefined;
+      addTestHook({
+        registry,
+        pluginId: "telegram",
+        hookName: "message_sending",
+        handler: cancelHidden,
+      });
+      const hooks = vi
+        .spyOn(globalHooks, "getGlobalHookRunner")
+        .mockReturnValue(createHookRunner(registry));
+      const warning =
+        kind === "post-send marker"
+          ? "queue post-send marker unavailable"
+          : "queue acknowledgment unavailable";
+      const ack = vi
+        .spyOn(
+          deliveryQueueStorage,
+          kind === "post-send marker" ? "markDeliveryPlatformOutcomeUnknown" : "ackDelivery",
+        )
+        .mockRejectedValueOnce(new Error(warning));
+      try {
+        const result = await dispatchCronDelivery(params);
+        expect(sendText).toHaveBeenCalledOnce();
+        if (kind !== "incomplete aggregate") {
+          expect(ack).toHaveBeenCalledOnce();
+          expectDeliveryWarning(result, expect.stringContaining(warning));
+          expect(result.deliveryState.status).toBe("delivered");
+          await expectReport(execution, "ACK report");
+        } else {
+          expect(result.delivered).not.toBe(true);
+          expect(result.deliveryState.status).toBe("unknown");
+        }
+      } finally {
+        ack.mockRestore();
+        hooks.mockRestore();
+      }
+    }, "isolated"),
+);
 
 it.each(["rejected", "uncertain"] as const)(
   "does not rebind remembered main coordinates when the recipient is %s",

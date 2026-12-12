@@ -28,7 +28,7 @@ import {
 import { resolveSessionGitCoauthorPrompt } from "../../git-coauthor-prompt.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
 import * as harnessHost from "../../harness/host-capability.js";
-import { registerAgentHarness } from "../../harness/registry.js";
+import { getRegisteredAgentHarness, registerAgentHarness } from "../../harness/registry.js";
 import type { AgentHarness, AgentHarnessAttemptParamsV2 } from "../../harness/types.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../../model-auth-markers.js";
 import {
@@ -68,7 +68,8 @@ beforeEach(() => {
   vi.mocked(resolveSessionGitCoauthorPrompt).mockReset();
 });
 
-vi.mock("../../runtime-plan/build.js", () => ({
+vi.mock("../../runtime-plan/build.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../runtime-plan/build.js")>()),
   buildAgentRuntimePlan: ({
     provider,
     modelId,
@@ -77,7 +78,11 @@ vi.mock("../../runtime-plan/build.js", () => ({
     provider: string;
     modelId: string;
     preparedAuthPlan: unknown;
-  }) => ({ resolvedRef: { provider, modelId }, auth: preparedAuthPlan }),
+  }) => ({
+    resolvedRef: { provider, modelId },
+    auth: preparedAuthPlan,
+    transport: { extraParams: {} },
+  }),
 }));
 
 afterEach(() => setActivePluginRegistry(createEmptyPluginRegistry()));
@@ -91,8 +96,11 @@ async function writeRetrySettings(directory: string, maxRetries: number, maxRetr
 }
 
 it.each(dispatchCases)(
-  "dispatches the generic harness for $agentId/global with policy $sandboxSessionKey, $skillCatalog skills, remote skills $remoteSkills, one-shot $oneShotCliRun, real managed workspace $realManagedWorkspace, explicit cwd $explicitCwd, host media $hostMedia, retired placement $retirePlacement, baseline $diffBaseline, cancelled trajectory $cancelTrajectory, prepared auth $preparedAuth, access $cyberAccessProgram, transcript target $transcriptTargetInvalidation/$targetField",
+  "dispatches the generic harness for $agentId/global with policy $sandboxSessionKey, $skillCatalog skills, remote skills $remoteSkills, one-shot $oneShotCliRun, real managed workspace $realManagedWorkspace, explicit cwd $explicitCwd, host media $hostMedia, retired placement $retirePlacement, baseline $diffBaseline, cancelled trajectory $cancelTrajectory, prepared auth $preparedAuth, access $cyberAccessProgram, native access $nativeAccess, preliminary $preliminaryProvider, final $nativeResultProvider, transcript target $transcriptTargetInvalidation/$targetField",
   async ({
+    nativeAccess,
+    preliminaryProvider,
+    nativeResultProvider,
     cyberAccessProgram,
     agentId = "work",
     sandboxSessionKey,
@@ -231,7 +239,8 @@ it.each(dispatchCases)(
         localBackend,
       );
       const runId = `dispatch-${agentId}`;
-      const harnessId = cancelTrajectory ? "codex" : "owner-fixture";
+      const harnessId = cancelTrajectory || nativeAccess ? "codex" : "owner-fixture";
+      const provider = preliminaryProvider ?? (nativeAccess ? "openai" : "fixture");
       let promptSessionId = `${agentId}-global`;
       const cancellation = new AbortController();
       const cancellationError = new Error("session aborted");
@@ -296,7 +305,11 @@ it.each(dispatchCases)(
       const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async (params) => {
         // Daybreak is OpenAI-only: the fixture provider dispatches a saved choice as Standard.
         expect(params.cyberAccessProgram).toBe(
-          cyberAccessProgram === undefined ? undefined : "standard",
+          nativeAccess
+            ? "daybreak_blue"
+            : cyberAccessProgram === undefined
+              ? undefined
+              : "standard",
         );
         (checkRetiredDuringSuccessor ? successorSourceTurn : sourceTurn).expectBinding(params);
         if (checkRetiredDuringSuccessor) {
@@ -370,6 +383,16 @@ it.each(dispatchCases)(
           replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
           providerRetryMaxRetries: legacyRetryCount,
           providerRetryMaxDelayMs: legacyRetryDelayMs,
+          ...(nativeAccess
+            ? {
+                cyberAccessProgram:
+                  nativeResultProvider === "anthropic" ? "standard" : "daybreak_blue",
+                runtimeModelSelection: {
+                  provider: nativeResultProvider ?? "openai",
+                  model: "synthetic-native-final",
+                },
+              }
+            : {}),
         });
       });
       if (cancelTrajectory) {
@@ -387,14 +410,18 @@ it.each(dispatchCases)(
           throw cancellationError;
         });
       }
-      registerAgentHarness({
+      const harness: AgentHarness = {
         id: harnessId,
         label: "Owner fixture",
         supports: () => ({ supported: true }),
         conversationToolPolicySupport: "exact",
         contextEngineHostCapabilities: CODEX_APP_SERVER_CONTEXT_ENGINE_HOST.capabilities,
+        ...(nativeAccess ? { nativeModelPolicySupport: "exact" as const } : {}),
         runAttempt,
-      });
+      };
+      registerAgentHarness(harness);
+      const registeredHarness = getRegisteredAgentHarness(harnessId)?.harness;
+      assert(registeredHarness);
       const runtimePluginToolGrant = { pluginId: "owner-tools", toolNames: ["owner_only"] };
       const skillsSnapshot =
         skillCatalog === "none"
@@ -505,7 +532,7 @@ it.each(dispatchCases)(
         contextEngine,
         runInput: {
           runParams: params,
-          provider: "fixture",
+          provider,
           modelId: "fixture-model",
           workspaceResolution: { agentId, workspaceDir },
           workspaceDir,
@@ -518,6 +545,32 @@ it.each(dispatchCases)(
           emitStartupStageSummary: vi.fn(),
           lifecycleGeneration,
           laneController,
+          ...(nativeAccess
+            ? {
+                preparedModelRuntime: {
+                  isCurrent: () => true,
+                  modelCatalog: {
+                    entries: [],
+                    routeVariants: [],
+                    nativeProviderOutcomes: {
+                      codex: [
+                        {
+                          provider: "openai",
+                          status: "ready",
+                          modelAccessPrograms: [
+                            {
+                              modelId: "fixture-model",
+                              runtimeId: "codex",
+                              cyber: ["standard"],
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                },
+              }
+            : {}),
           progressController: {
             resolveAttemptFastModeParam: () => false,
             maybeAnnounceFastModeAutoOff: vi.fn(),
@@ -526,10 +579,19 @@ it.each(dispatchCases)(
           },
         },
         preparedRuntime: {
-          provider: "fixture",
+          provider,
           modelId: "fixture-model",
           requestedModelId: "fixture-model",
           nativeModelOwned: true,
+          ...(nativeAccess
+            ? {
+                nativeSessionRuntime: {
+                  auth: "native",
+                  harness: registeredHarness,
+                  assertCurrent: async () => {},
+                },
+              }
+            : {}),
           attemptAuthProfileStore: authProfileStore,
           resolveRunAttemptAuthProfileStore: () => authProfileStore,
           snapshot: () => ({
@@ -537,7 +599,7 @@ it.each(dispatchCases)(
             pluginHarnessOwnsTransport: true,
             effectiveModel: {
               id: "fixture-model",
-              provider: "fixture",
+              provider,
               api: preparedAuth ? "openai-completions" : "openai-responses",
               input: imagePath ? ["text", "image"] : ["text"],
               ...(preparedAuth
@@ -558,10 +620,11 @@ it.each(dispatchCases)(
                 }
               : null,
             activePreparedAuthPlan: {
-              providerForAuth: "fixture",
-              authProfileProviderForAuth: "fixture",
+              providerForAuth: provider,
+              authProfileProviderForAuth: provider,
+              ...(nativeAccess ? { selectedAuthMode: "native-command" } : {}),
             },
-            providerRuntimeHandle: { provider: "fixture" },
+            providerRuntimeHandle: { provider },
           }),
         },
         sessionPromptState: {
@@ -856,6 +919,20 @@ it.each(dispatchCases)(
         sourceTurn.expectPrepared(result.preparedAttempt);
         const dispatched = runAttempt.mock.calls[0]?.[0];
         expect(result.rawAttempt.terminal).toEqual({ kind: "ok" });
+        if (cyberAccessProgram === "daybreak_blue" && !nativeAccess) {
+          expect(result.rawAttempt.cyberAccessProgramFallback).toEqual({
+            previous: "daybreak_blue",
+            program: "standard",
+          });
+          expect(result.rawAttempt.cyberAccessProgramRepair).toBeUndefined();
+        }
+        if (nativeAccess) {
+          expect(result.rawAttempt.cyberAccessProgramRepair).toBeUndefined();
+          expect(result.rawAttempt.runtimeModelSelection).toEqual({
+            provider: nativeResultProvider ?? "openai",
+            model: "synthetic-native-final",
+          });
+        }
         expect(result.rawAttempt.assistantTexts).toEqual([`${agentId} answered`]);
         expect(result.rawAttempt.providerRetryMaxRetries).toBe(
           retryPreparation === "omit" ? legacyRetryCount : (retryCount ?? legacyRetryCount),

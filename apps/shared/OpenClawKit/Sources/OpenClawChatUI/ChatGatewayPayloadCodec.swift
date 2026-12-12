@@ -191,32 +191,55 @@ public enum OpenClawChatGatewayPayloadCodec {
         return try JSONDecoder().decode(AnsweredQuestion.self, from: data).answers
     }
 
-    private struct AgentWaitResponse: Decodable {
-        var status: String?
-        var endedAt: Double?
-        var error: String?
-        var stopReason: String?
-        var livenessState: String?
-        var yielded: Bool?
-        var pendingError: Bool?
-        var timeoutPhase: String?
-        var providerStarted: Bool?
-        var aborted: Bool?
+    public struct AgentWaitResponse: Decodable, Sendable {
+        private struct Payload: Decodable, Sendable {
+            struct BTW: Decodable, Sendable {
+                let question: String?
+            }
+
+            let btw: BTW?
+            let text: String?
+            let isError: Bool?
+        }
+
+        private let runId: String?
+        private let payloads: [Payload]?
+        private let status: String?
+        private let endedAt: Double?
+        private let error: String?
+        private let stopReason: String?
+        private let livenessState: String?
+        private let yielded: Bool?
+        private let pendingError: Bool?
+        private let timeoutPhase: String?
+        private let providerStarted: Bool?
+        private let aborted: Bool?
+
+        public var observation: OpenClawChatRunObservation {
+            .fromWaitResponse(
+                status: self.status,
+                endedAt: self.endedAt,
+                error: self.error,
+                stopReason: self.stopReason,
+                livenessState: self.livenessState,
+                yielded: self.yielded,
+                pendingError: self.pendingError,
+                timeoutPhase: self.timeoutPhase,
+                providerStarted: self.providerStarted,
+                aborted: self.aborted)
+        }
+
+        public func sideReply(for runID: String) -> (text: String, isError: Bool)? {
+            guard self.status == "ok", self.runId?.utf8.elementsEqual(runID.utf8) == true,
+                  let payload = self.payloads?.first(where: { $0.btw?.question?.trimmedNonEmpty != nil }),
+                  let text = payload.text?.trimmedNonEmpty
+            else { return nil }
+            return (text, payload.isError == true)
+        }
     }
 
     public static func decodeAgentWaitObservation(_ data: Data) throws -> OpenClawChatRunObservation {
-        let decoded = try JSONDecoder().decode(AgentWaitResponse.self, from: data)
-        return OpenClawChatRunObservation.fromWaitResponse(
-            status: decoded.status,
-            endedAt: decoded.endedAt,
-            error: decoded.error,
-            stopReason: decoded.stopReason,
-            livenessState: decoded.livenessState,
-            yielded: decoded.yielded,
-            pendingError: decoded.pendingError,
-            timeoutPhase: decoded.timeoutPhase,
-            providerStarted: decoded.providerStarted,
-            aborted: decoded.aborted)
+        try JSONDecoder().decode(AgentWaitResponse.self, from: data).observation
     }
 
     public static func decodeModelChoices(_ data: Data) throws -> [OpenClawChatModelChoice] {
@@ -299,6 +322,17 @@ public enum OpenClawChatGatewayPayloadCodec {
     }
 
     private struct PreferencesChangedPayload: Decodable { let keys: [String] }
+    #if os(iOS)
+    private struct ConfigChangedPayload: Decodable { let changedPaths: [String] }
+
+    private static func configChangeEvent(_ payload: ConfigChangedPayload?) -> OpenClawChatTransportEvent? {
+        // Both native Chat and Usage can keep their catalogs after a verbosity-only change.
+        guard let paths = payload?.changedPaths, !paths.isEmpty,
+              paths.allSatisfy({ $0 == "logging.level" || $0 == "logging.consoleLevel" })
+        else { return .modelSelectionChanged }
+        return nil
+    }
+    #endif
 
     private struct ApprovalPhase: Decodable { let phase: String }
 
@@ -360,7 +394,11 @@ public enum OpenClawChatGatewayPayloadCodec {
             return decode(PreferencesChangedPayload.self)?.keys
                 .contains("ui.railShortcuts") == true ? .personalPinsChanged : nil
         case .configChanged:
+            #if os(iOS)
+            return self.configChangeEvent(decode(ConfigChangedPayload.self))
+            #else
             return .modelSelectionChanged
+            #endif
         case .sessionsChanged:
             return decode(OpenClawChatSessionsChangedEvent.self).map(OpenClawChatTransportEvent.sessionsChanged)
         case .sessionReaction:

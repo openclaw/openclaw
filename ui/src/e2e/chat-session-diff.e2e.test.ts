@@ -426,8 +426,68 @@ suite.define(() => {
 
     await expect
       .poll(() => page.locator(".session-diff .session-diff__note").textContent())
-      .toContain("isn’t a Git checkout");
+      .toBe("OpenClaw couldn’t find or read a Git repository for this workspace.");
     expect(await gateway.getRequests("sessions.files.list")).toHaveLength(0);
+    expect(await reviewReads(gateway)).toEqual([allChanges]);
+  });
+
+  it("returns to All changes when the selected commit is unavailable", async () => {
+    const commit = { sha: "abc1234", subject: "Earlier review change" };
+    const { page, gateway } = await openDiff({
+      "sessions.diff": {
+        cases: [
+          {
+            match: { scope: "all" },
+            response: diffResponse([APP_FILE], { commits: [commit] }),
+          },
+          {
+            match: { scope: "commit", commit: commit.sha },
+            response: diffResponse([], { unavailableReason: "unknown_commit" }),
+          },
+        ],
+      },
+    });
+    await activateChatHeaderPanelAction(page, "Show session changes");
+    const review = page.locator(".session-diff");
+    const scope = review.getByRole("button", { name: "Choose change scope", exact: true });
+    await expect.poll(() => scope.textContent()).toBe("All changes");
+    await scope.click();
+    await page.getByRole("menuitem", { name: "Commits", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "abc1234 Earlier review change" }).click();
+    await text(review, ".session-diff__note").toBe(
+      "OpenClaw can’t show this commit here. Choose All changes.",
+    );
+    await scope.click();
+    await page.getByRole("menuitemradio", { name: "All changes", exact: true }).click();
+    await text(review, ".session-diff__filename").toBe("app.ts");
+    expect(await reviewReads(gateway)).toEqual([
+      allChanges,
+      { ...allChanges, scope: "commit", commit: commit.sha },
+      allChanges,
+    ]);
+  });
+
+  it("explains when a changed file has no preview", async () => {
+    const { page, gateway } = await openDiff({
+      "sessions.diff": diffResponse([
+        APP_FILE,
+        {
+          path: "large-report.txt",
+          status: "modified",
+          additions: 1,
+          deletions: 1,
+          truncated: true,
+        },
+      ]),
+    });
+    await activateChatHeaderPanelAction(page, "Show session changes");
+    const file = page.locator(".session-diff__file").filter({
+      has: page.getByText("large-report.txt", { exact: true }),
+    });
+    await file.locator(".session-diff__file-toggle").click();
+    await text(file, ".session-diff__file-body .session-diff__note").toBe(
+      "There’s no change preview for this file.",
+    );
     expect(await reviewReads(gateway)).toEqual([allChanges]);
   });
 
@@ -729,7 +789,9 @@ suite.define(() => {
     expect(await gateway.getRequests("sessions.files.list")).toHaveLength(0);
     expect(await reviewReads(gateway)).toEqual([]);
     await activateChatHeaderPanelAction(page, "Show session changes");
-    await text(page, ".session-diff .session-diff__note").toContain("isn’t a Git checkout");
+    await text(page, ".session-diff .session-diff__note").toBe(
+      "OpenClaw couldn’t find or read a Git repository for this workspace.",
+    );
     const startupReads = await gateway.getRequests("sessions.diff");
     expect(reviewPatches(startupReads)).toEqual([allChanges]);
 

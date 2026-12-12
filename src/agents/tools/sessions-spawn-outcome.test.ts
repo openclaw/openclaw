@@ -148,7 +148,7 @@ describe("sessions_spawn terminal effects", () => {
     const error = await tool
       .execute("spawn", {
         ...task,
-        thinking: "low",
+        lightContext: true,
       })
       .catch((reason: unknown) => reason);
     expect(error).toBeInstanceOf(Error);
