@@ -206,7 +206,6 @@ enum ChatMarkdownBlockSegmenter {
     static let maxDisclosureDepth = 32
     static let maxQuoteDepth = 6
 
-    /// Retains only the prefix through a parser-confirmed top-level ATX heading.
     struct Streaming {
         private var checkpoint: (source: Substring, blocks: [ChatMarkdownBlock])?
         private(set) var reusedPrefixCount = 0
@@ -1257,13 +1256,18 @@ extension ChatMarkdownBlockSegmenter {
             switch extraction.content {
             case let .block(block):
                 unfolded.append(.block(block))
-                if findingCheckpoint, case .heading = block, extraction.lineRange.count == 1,
-                   extraction.lineRange.upperBound < source.lines.count
-                {
-                    // Setext source ranges can absorb the next line in cmark. Only a
-                    // single-line heading with a terminator is a stable cut.
-                    boundary = CheckpointBoundary(
-                        lineEnd: extraction.lineRange.upperBound, blockCount: unfolded.count)
+                let end = extraction.lineRange.upperBound
+                if findingCheckpoint, end < source.lines.count {
+                    switch block {
+                    case .heading where extraction.lineRange.count == 1:
+                        boundary = CheckpointBoundary(lineEnd: end, blockCount: unfolded.count)
+                    case .code, .table:
+                        if end + 1 < source.lines.count, source.lines[end].isEmpty {
+                            boundary = CheckpointBoundary(lineEnd: end + 1, blockCount: unfolded.count)
+                        }
+                    default:
+                        break
+                    }
                 }
             case let .html(html):
                 unfolded.append(contentsOf: disclosureTokenizer.tokenize(
