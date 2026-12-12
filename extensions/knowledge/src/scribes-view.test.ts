@@ -654,6 +654,143 @@ it("reports a skipped run that could not complete as failed", async () => {
   expect(view.querySelector(".scribe-run .scribe-chip-warn")?.textContent).toBe("Failing");
 });
 
+const reviewAt = reviewJob.state.lastRunAtMs;
+const nextReview = reviewAt + 200;
+const reviewReceipt = (runAtMs = reviewAt) => ({
+  ts: runAtMs + 100,
+  runAtMs,
+  status: "ok",
+  summary: "Scribe status: on — 9 claims written",
+});
+const childRun = (at = reviewAt) => ({
+  ...reviewReceipt(at),
+  sessionKey: `agent:main:cron:job-review:run:sid-${at}`,
+  sessionId: `sid-${at}`,
+  runId: String(at),
+});
+const statusText = (view: HTMLElement) => view.querySelector(".scribe-status")?.textContent;
+
+function reviewHistory(runs: unknown[], history?: Record<string, unknown[]>) {
+  const job = { ...reviewJob, sessionTarget: "current", sessionKey: "s-review" };
+  const page = fixture({ sessions: reviewSession, jobs: [job], runs, history });
+  page.ui.s.scribe = "claim-consolidation";
+  return { job, ...page };
+}
+
+it("keeps an edited automation’s transcript failure in the tally and row after a success", async () => {
+  const runs = [{ ...childRun(), summary: "Scribe status: no_change" }];
+  const { job, render, calls, invoke } = reviewHistory(runs, {
+    [reviewAt]: [
+      { ...userText("Check the source and end with a Scribe status line."), timestamp: reviewAt },
+      { ...statusLine("failed", "could not read"), timestamp: reviewAt + 50 },
+    ],
+  });
+  const view = await render();
+  expect(statusText(view)).toContain("Failing · Recent runs: 1 of 1 failed");
+  expect(view.querySelector(".scribe-run")?.textContent).toContain("could not read");
+  expect(calls.filter(([method]) => method === "cron.runs")).toHaveLength(1);
+  invoke.mockResolvedValue({ items: [], nextBefore: null });
+  runs.unshift(childRun(nextReview));
+  job.state = { ...job.state, lastRunAtMs: nextReview };
+  const newer = await render();
+  expect(statusText(newer)).toMatch(/^On.*No saves found for this run.*1 of 2 recent runs failed/);
+  expect(newer.querySelectorAll(".scribe-run")[1]?.textContent).toContain("could not read");
+  runs.pop();
+  job.state = { ...job.state, lastRunStatus: "error" };
+  expect(statusText(await render())).toMatch(/^On.*all succeeded/);
+});
+
+const reviewClaim = (offset: number) => ({
+  at: new Date(reviewAt + offset).toISOString(),
+  id: String(offset),
+  kind: "claim",
+});
+const scheduledReply = () => [
+  { ...userText("Scheduled run of the Knowledge scribe"), timestamp: reviewAt + 10 },
+  { ...statusLine("on", "Filed"), timestamp: reviewAt + 50 },
+];
+
+it.each(["delivery failure", "in-place upgrade", "retargeting", "chat reset"])(
+  "keeps the completed run's confirmed saves after %s",
+  async (scenario) => {
+    const failed = scenario === "delivery failure";
+    const run = {
+      ...childRun(),
+      summary: "Truncated",
+      sessionKey: scenario === "retargeting" || failed ? "s-old" : "s-review",
+      completionStatus: failed ? "failed" : "succeeded",
+    };
+    const { render, invoke } = reviewHistory([run], {
+      [scenario === "in-place upgrade" ? "s-review" : run.runId]: [
+        ...scheduledReply(),
+        ...(failed ? [] : [{ ...statusLine("failed", "Another run"), timestamp: nextReview }]),
+      ],
+    });
+    invoke.mockResolvedValue({
+      items: [5, 40, 60].map(reviewClaim),
+      nextBefore: null,
+    });
+    expect(statusText(await render())).toContain(
+      failed ? "Failing · 1 claim saved" : "On · 1 claim saved",
+    );
+  },
+);
+
+it("counts only the scheduled turn in a shared chat even with a complete summary", async () => {
+  const run = { ...childRun(), sessionKey: "s-review" };
+  const messages = scheduledReply();
+  const { render, invoke } = reviewHistory([run], { "s-review": messages });
+  invoke.mockResolvedValue({ items: [5, 60].map(reviewClaim), nextBefore: null });
+  const view = await render();
+  expect(statusText(view)).toContain("No saves found for this run");
+  expect(view.textContent).toContain("Scribe reported: 9 claims written");
+  messages.length = 0;
+  expect(statusText(await render())).toContain("Couldn’t check what was saved");
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
+it("ignores an ordinary reply while a run in the former conversation waited to start", async () => {
+  const run = { ...childRun(), sessionKey: "s-old", summary: "Checked" };
+  const { render } = reviewHistory([run], {
+    [run.runId]: [
+      { ...userText("Check manually"), timestamp: reviewAt - 10 },
+      { ...statusLine("failed", "Manual check"), timestamp: reviewAt + 5 },
+      scheduledReply()[0],
+      { role: "assistant", content: "Checked", timestamp: reviewAt + 50 },
+    ],
+  });
+  expect(statusText(await render())).toMatch(/^On.*all succeeded/);
+});
+
+it("counts only confirmed saves from the settled run across a cancellation and a skip", async () => {
+  const { job, render, invoke } = reviewHistory([
+    { ts: nextReview + 100, runAtMs: nextReview, status: "skipped", completionStatus: "failed" },
+    { ...childRun(), usage: { total_tokens: 7000 } },
+  ]);
+  invoke.mockResolvedValue({ items: [-1, 50, 101].map(reviewClaim), nextBefore: null });
+  const view = await render();
+  expect(statusText(view)).toMatch(/^On.*1 claim saved.*1 of 2 recent runs failed/);
+  expect(view.querySelectorAll(".scribe-run")).toHaveLength(2);
+  expect(view.textContent).toContain("Scribe reported: 9 claims written");
+  expect(view.textContent).toContain("7k tokens");
+  job.state = { ...job.state, lastRunAtMs: nextReview, lastRunStatus: "skipped" };
+  expect((await render()).textContent).not.toMatch(/1 claim saved|7k tokens/);
+  expect(invoke).toHaveBeenCalledTimes(1);
+});
+
+it("shows a failed delivery in both views for an in-session scribe", async () => {
+  const { ui, render } = fixture({
+    canAdmin: false,
+    sessions: reviewSession,
+    jobs: [reviewJob],
+    runs: [{ ...reviewReceipt(), completionStatus: "failed" }],
+  });
+  const list = await render();
+  expect(list.querySelector(".scribe-row .scribe-chip-warn")?.textContent).toBe("Failing");
+  ui.s.scribe = "claim-consolidation";
+  expect(statusText(await render())).toContain("Failing");
+});
+
 it("counts a finished run whose reply reports a failure as failed", async () => {
   const { render, ui } = fixture({
     sessions: reviewSession,
@@ -889,7 +1026,21 @@ it.each([
 });
 
 it("keeps failed run-history reads distinct from an empty history and recovers on reopen", async () => {
-  const { render, ui, request, calls } = fixture({ sessions: reviewSession, jobs: [reviewJob] });
+  const job = { ...reviewJob, state: { ...reviewJob.state, lastDurationMs: 100 } };
+  const { render, ui, request, calls, invoke } = fixture({
+    sessions: { review: { key: "s-review", displayName: "Review", sessionId: "sid" } },
+    jobs: [job],
+    history: {
+      "s-review": [
+        ...scheduledReply(),
+        { ...statusLine("failed", "Another run"), timestamp: nextReview },
+      ],
+    },
+  });
+  invoke.mockResolvedValue({
+    items: [40, 60].map(reviewClaim),
+    nextBefore: null,
+  });
   ui.s.scribe = "claim-consolidation";
   const original = request.getMockImplementation()!;
   request.mockImplementation(async (method, params) => {
@@ -905,10 +1056,21 @@ it("keeps failed run-history reads distinct from an empty history and recovers o
   expect(failed.querySelector(".scribe-history")?.textContent).not.toContain(
     "No recent runs to show.",
   );
+  expect(statusText(failed)).toContain("On · 1 claim saved");
+  job.state.lastRunAtMs = nextReview;
+  expect(statusText(await render())).not.toContain("claim saved");
+  job.state.lastRunAtMs = reviewAt;
+  job.state.lastRunStatus = "skipped";
+  expect(statusText(await render())).not.toContain("claim saved");
+  job.state.lastRunStatus = "ok";
+  Object.assign(job, { sessionTarget: "current", sessionKey: "s-review" });
+  expect(statusText(await render())).toContain("On · 1 claim saved");
   request.mockImplementation(original);
-  expect((await render()).querySelector(".scribe-history")?.textContent).toContain(
+  const reopened = await render();
+  expect(reopened.querySelector(".scribe-history")?.textContent).toContain(
     "9 filed · 2 pages created",
   );
+  expect(statusText(reopened)).toContain("On · 1 claim saved");
   expect(calls.some(([method]) => method === "cron.run")).toBe(false);
 });
 

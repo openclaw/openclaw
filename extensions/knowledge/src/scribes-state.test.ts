@@ -14,7 +14,7 @@ import {
   setupIdempotencyKey,
   setupPrompt,
 } from "./scribes-catalog.js";
-import { detectSources, loadScribes, statusFromText, type ScribeJob } from "./scribes-state.js";
+import { detectSources, loadScribes, type ScribeJob } from "./scribes-state.js";
 
 const job = (overrides: Partial<ScribeJob> = {}): ScribeJob => ({
   id: "job-review",
@@ -424,8 +424,10 @@ describe("scribes catalog", () => {
       ),
     ).toEqual({ state: "custom" });
   });
+});
 
-  it("reads a status line tolerantly", () => {
+describe("scribes state", () => {
+  it("reads a status line tolerantly", async () => {
     const cases: [string, string?, string?][] = [
       ["Filed.\nScribe status: on — 9 filed, 2 left", "on", "9 filed, 2 left"],
       [
@@ -443,12 +445,11 @@ describe("scribes catalog", () => {
       ["All done."],
     ];
     for (const [text, state, summary] of cases) {
-      expect(statusFromText(text), text).toEqual(state ? { state, summary } : undefined);
+      const snapshot = await conversationsScribe({ session, messages: [assistant(text)] });
+      expect(snapshot.result, text).toEqual(state ? { state, summary } : undefined);
     }
   });
-});
 
-describe("scribes state", () => {
   // One conversations scribe loaded through fake Gateway reads.
   async function conversationsScribe(world: {
     session?: { key: string; displayName: string; archived?: boolean; status?: string };
@@ -639,7 +640,11 @@ describe("scribes state", () => {
     const load = async (conversation: unknown[]) => {
       const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
         if (method === "cron.list") {
-          const current = { sessionTarget: "current", sessionKey: "s-owner" };
+          const current = {
+            sessionTarget: "current",
+            sessionKey: "s-owner",
+            state: { lastRunAtMs: 1_000 },
+          };
           return { jobs: [{ ...job(current), declarationKey: "knowledge:scribe:conversations" }] };
         }
         if (method === "sessions.describe") {
@@ -651,7 +656,12 @@ describe("scribes state", () => {
           return { sessions: [] };
         }
         if (method === "cron.runs") {
-          const run = { ts: 2_000, runAtMs: 1_000, runId: "r1", sessionKey: "s-run" };
+          const run = {
+            ts: 2_000,
+            runAtMs: 1_000,
+            runId: "r1",
+            sessionKey: "agent:main:cron:job-review:run:r1",
+          };
           return { entries: [run] };
         }
         // The run's transcript, kept after its session is cleaned up.
