@@ -41,7 +41,9 @@ configured item registry.
 - Each `op` call runs with a minimal environment that disables 1Password
   desktop-app integration (`OP_LOAD_DESKTOP_APP_SETTINGS=false`,
   `OP_BIOMETRIC_UNLOCK_ENABLED=false`), so a 1Password app installed on the
-  Gateway host never triggers biometric or macOS permission dialogs.
+  Gateway host never triggers biometric or macOS permission dialogs. On POSIX,
+  `USER` is derived from the OS account rather than inherited from the environment,
+  allowing CLI builds without native user lookup to work with NSS-provided accounts.
 
 Give the service account read access only to the vaults and items used by
 registered SecretRefs and agent-tool slugs.

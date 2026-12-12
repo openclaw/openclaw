@@ -202,6 +202,8 @@ export class OpClient {
         env: {
           OP_SERVICE_ACCOUNT_TOKEN: token,
           HOME: this.home,
+          // Pure-Go op builds need USER when the OS account is provided by NSS.
+          ...(process.platform !== "win32" ? { USER: os.userInfo().username } : {}),
           // Force the pure service-account path. Without both overrides, op
           // 2.35 on macOS still reads the 1Password desktop app's settings and
           // can block on a per-PID App Data Protection dialog until a human

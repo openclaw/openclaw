@@ -12,6 +12,7 @@ import {
 import {
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
+  resolveTestNodeExecPath,
   withinTest,
   type FixtureReceiptChannel,
 } from "openclaw/plugin-sdk/test-fixtures";
@@ -155,17 +156,22 @@ function runResolver(params: {
     writeToken(stateDir, params.token ?? serviceToken);
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [params.resolverExecutablePath ?? resolverPath], {
-      ...(params.cwd ? { cwd: params.cwd } : {}),
-      stdio: ["pipe", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        OP_SERVICE_ACCOUNT_TOKEN: "",
-        CLAW_1PASSWORD_OP: "",
-        OPENCLAW_STATE_DIR: stateDir,
-        ...params.env,
+    // The managed SecretRef preset runs under Node, even when Vitest runs under Bun.
+    const child = spawn(
+      resolveTestNodeExecPath(),
+      [params.resolverExecutablePath ?? resolverPath],
+      {
+        ...(params.cwd ? { cwd: params.cwd } : {}),
+        stdio: ["pipe", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          OP_SERVICE_ACCOUNT_TOKEN: "",
+          CLAW_1PASSWORD_OP: "",
+          OPENCLAW_STATE_DIR: stateDir,
+          ...params.env,
+        },
       },
-    });
+    );
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");
@@ -473,6 +479,7 @@ fs.writeFileSync(${JSON.stringify(logPath)}, JSON.stringify({
   biometric: process.env.OP_BIOMETRIC_UNLOCK_ENABLED,
   loadDesktopSettings: process.env.OP_LOAD_DESKTOP_APP_SETTINGS,
   account: process.env.OP_ACCOUNT,
+  user: process.env.USER,
   serviceAccount: process.env.OP_SERVICE_ACCOUNT_TOKEN === "not-a-real-service-account-token",
 }));
 process.stdout.write("not-a-real-value \\t");
@@ -480,6 +487,7 @@ process.stdout.write("not-a-real-value \\t");
         {
           env: {
             OP_ACCOUNT: "should-not-reach-op",
+            USER: "not-the-os-user",
           },
         },
       );
@@ -497,6 +505,7 @@ process.stdout.write("not-a-real-value \\t");
         biometric: "false",
         loadDesktopSettings: "false",
         serviceAccount: true,
+        user: os.userInfo().username,
       });
     });
 
