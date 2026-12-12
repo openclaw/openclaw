@@ -109,6 +109,9 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
         },
       });
       expect(http.texts()).toEqual([prefix + finalText, prefix + "Separate status."]);
+      for (const send of sends()) {
+        expect(send.fields).not.toHaveProperty("disable_notification");
+      }
     },
   );
 
