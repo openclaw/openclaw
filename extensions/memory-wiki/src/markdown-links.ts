@@ -114,7 +114,12 @@ export function extractWikiLinks(markdown: string, sourceRelativePath: string): 
     // Reference links remain outside the wiki's supported inline-link syntax.
     if (node.type === "link" || node.type === "image") {
       const rawTarget = node.url?.trim();
-      if (rawTarget && !rawTarget.startsWith("#") && !/^[a-z]+:/i.test(rawTarget)) {
+      if (
+        rawTarget &&
+        !rawTarget.startsWith("#") &&
+        !rawTarget.startsWith("//") &&
+        !/^[a-z][a-z0-9+.-]*:/i.test(rawTarget)
+      ) {
         const target = decodeMarkdownLinkPath(rawTarget.split("#")[0]?.split("?")[0] ?? "")
           .replace(/\\/g, "/")
           .trim();
