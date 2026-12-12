@@ -145,10 +145,15 @@ export function withWorktreeRegistryPublication(
       }
       throw error;
     }
-    observeSqliteWorkerAdmissionFinish(owner.admission, () => {
-      pending.finish(owner.admission.settlement?.kind === "completed");
+    const { admission } = owner;
+    observeSqliteWorkerAdmissionFinish(admission, () => {
+      const confirmed = admission.settlement?.kind === "completed";
+      pending.finish(
+        confirmed,
+        confirmed && !admission.committed && admission.failureSource !== "protocol",
+      );
     });
-    observeSqliteWorkerCommittedFacts(owner.admission, ({ facts }) => {
+    observeSqliteWorkerCommittedFacts(admission, ({ facts }) => {
       const committed = readWorkerReceiptEnvelope(facts);
       if (!committed) {
         throw new Error("Worktree registry receipt is invalid");
