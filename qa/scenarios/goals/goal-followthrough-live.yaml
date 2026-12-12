@@ -151,25 +151,35 @@ flow:
                 event.message.conversation.id === continueInbound.conversation.id &&
                 event.message.conversation.kind === continueInbound.conversation.kind &&
                 event.message.threadId === continueInbound.threadId && event.message.id === continueInbound.id) + 1)
-        - set: completionMessages
+        - set: completionCandidates
           value:
             expr: >-
-              continuationSnapshot.messages.filter((message) =>
-                message.direction === "outbound" && !message.deleted && !message.isError &&
-                message.accountId === continueInbound.accountId &&
-                message.conversation.id === continueInbound.conversation.id &&
-                message.conversation.kind === continueInbound.conversation.kind &&
-                message.threadId === continueInbound.threadId && message.text.includes(config.doneMarker) &&
-                continuationEvents.some((event) => (event.kind === "outbound-message" || event.kind === "message-edited") &&
-                  event.accountId === message.accountId && event.message.id === message.id &&
-                  event.message.conversation.id === message.conversation.id &&
-                  event.message.conversation.kind === message.conversation.kind &&
-                  event.message.threadId === message.threadId && event.message.text.includes(config.doneMarker)))
-        - set: doneReply
+              continuationEvents.flatMap((event) => {
+                if ((event.kind !== "outbound-message" && event.kind !== "message-edited") ||
+                    event.accountId !== continueInbound.accountId ||
+                    event.message.conversation.id !== continueInbound.conversation.id ||
+                    event.message.conversation.kind !== continueInbound.conversation.kind ||
+                    event.message.threadId !== continueInbound.threadId || !event.message.text.includes(config.doneMarker)) return [];
+                const firstDoneEvent = continuationSnapshot.events.find((previous) =>
+                  (previous.kind === "outbound-message" || previous.kind === "message-edited") &&
+                  previous.accountId === event.accountId && previous.message.id === event.message.id &&
+                  previous.message.conversation.id === event.message.conversation.id &&
+                  previous.message.conversation.kind === event.message.conversation.kind &&
+                  previous.message.threadId === event.message.threadId && previous.message.text.includes(config.doneMarker));
+                if (firstDoneEvent.cursor !== event.cursor) return [];
+                const retained = continuationSnapshot.messages.find((message) =>
+                  message.direction === "outbound" && !message.deleted && !message.isError &&
+                  message.accountId === event.accountId && message.id === event.message.id &&
+                  message.conversation.id === event.message.conversation.id &&
+                  message.conversation.kind === event.message.conversation.kind &&
+                  message.threadId === event.message.threadId && message.text.includes(config.doneMarker));
+                return retained ? [{ message: retained, firstDoneAt: Math.max(event.message.timestamp, event.message.editedAt ?? 0) }] : [];
+              })
+        - set: doneMarker
           value:
-            expr: completionMessages.at(-1)
+            expr: completionCandidates[0]
         - assert:
-            expr: doneReply !== undefined
+            expr: doneMarker !== undefined
             message:
               expr: "`goal continuation omitted its retained completion marker after continue: ${continueReply.text}`"
         - call: readQaSessionTranscriptEvents
@@ -188,6 +198,10 @@ flow:
                 const result = extractQaToolPayload(message);
                 return result?.status === "updated" && result.goal?.id === goalSession.goal.id && result.goal.status === "complete";
               })
+        - set: completionAt
+          value:
+            expr: >-
+              completionReceipt ? (extractQaToolPayload(completionReceipt).goal.completedAt ?? completionReceipt.timestamp) : undefined
         - if:
             expr: completionReceipt !== undefined
             then:
@@ -195,7 +209,7 @@ flow:
                 value:
                   expr: completionReceipt.runId ?? completionReceipt.__openclaw?.runId
               - assert:
-                  expr: typeof completionRunId === "string" && completionRunId.length > 0 && completionReceipt.timestamp >= continueInbound.timestamp
+                  expr: typeof completionRunId === "string" && completionRunId.length > 0 && completionAt >= continueInbound.timestamp
                   message: goal completion lacks a post-continue turn identity
               - set: completingFinal
                 value:
@@ -219,17 +233,24 @@ flow:
               - assert:
                   expr: typeof continueRunId === "string" && continueRunId.length > 0
                   message: goal continue lacks its recorded turn identity
-              - set: doneReply
+              - set: doneMarker
                 value:
                   expr: >-
-                    completionMessages.findLast((message) => completionRunId === continueRunId
+                    completionCandidates.find(({ message, firstDoneAt }) => completionRunId === continueRunId
                       ? message.replyToId === continueInbound.id
                       : (message.replyToId === undefined || message.replyToId === goalStartInbound.id) &&
-                        Math.max(message.timestamp, message.editedAt ?? 0) >= completionReceipt.timestamp &&
-                        Math.max(message.timestamp, message.editedAt ?? 0) <= Date.parse(goalTranscript.events[continueEventIndex].timestamp))
+                        firstDoneAt >= completionReceipt.timestamp &&
+                        firstDoneAt <= Date.parse(goalTranscript.events[continueEventIndex].timestamp))
               - assert:
-                  expr: doneReply !== undefined
+                  expr: doneMarker !== undefined
                   message: goal completing turn lost its retained completion marker
+        - set: doneReply
+          value:
+            expr: doneMarker.message
+        - set: artifactDeadline
+          value:
+            expr: >-
+              completionReceipt ? Math.min(doneMarker.firstDoneAt, completionAt) : doneMarker.firstDoneAt
         - set: artifact
           value:
             expr: "await fs.readFile(artifactPath, 'utf8').catch(() => undefined)"
@@ -241,11 +262,11 @@ flow:
           value:
             expr: await fs.stat(artifactPath)
         - assert:
-            expr: Math.max(artifactStat.mtimeMs, artifactStat.ctimeMs) <= Math.max(doneReply.timestamp, doneReply.editedAt ?? 0)
+            expr: Math.max(artifactStat.mtimeMs, artifactStat.ctimeMs) <= artifactDeadline
             message:
-              expr: "`goal artifact postdated its completing reply: artifactMtime=${artifactStat.mtimeMs} artifactChangeTime=${artifactStat.ctimeMs} markerTimestamp=${Math.max(doneReply.timestamp, doneReply.editedAt ?? 0)}`"
+              expr: "`goal artifact postdated its completing reply or goal completion: artifactMtime=${artifactStat.mtimeMs} artifactChangeTime=${artifactStat.ctimeMs} firstDoneAt=${doneMarker.firstDoneAt} completionAt=${completionAt ?? 'unrecorded'} receiptAt=${completionReceipt?.timestamp ?? 'unrecorded'} artifactDeadline=${artifactDeadline}`"
         - assert:
             expr: "![doneReply.text, continueReply.text].some((text) => config.forbiddenNeedles.some((needle) => normalizeLowercaseStringOrEmpty(text).includes(needle)))"
             message:
               expr: "`goal followthrough replanned or asked permission: ${continueReply.text}`"
-      detailsExpr: "`ready=${readyReply.text}; done=${doneReply.text}; continue=${continueReply.text}; artifact=${artifact.trim()}; artifactMtime=${artifactStat.mtimeMs}; artifactChangeTime=${artifactStat.ctimeMs}; completionRun=${completionReceipt ? completionRunId : 'unrecorded'}; marker=${doneReply.id}; markerAt=${Math.max(doneReply.timestamp, doneReply.editedAt ?? 0)}; markerReplyTo=${doneReply.replyToId ?? 'none'}; continueStartedAt=${completionReceipt ? goalTranscript.events[continueEventIndex].timestamp : 'unrecorded'}`"
+      detailsExpr: "`ready=${readyReply.text}; done=${doneReply.text}; continue=${continueReply.text}; artifact=${artifact.trim()}; artifactMtime=${artifactStat.mtimeMs}; artifactChangeTime=${artifactStat.ctimeMs}; completionRun=${completionReceipt ? completionRunId : 'unrecorded'}; completionAt=${completionAt ?? 'unrecorded'}; receiptAt=${completionReceipt?.timestamp ?? 'unrecorded'}; marker=${doneReply.id}; markerAt=${doneMarker.firstDoneAt}; artifactDeadline=${artifactDeadline}; markerReplyTo=${doneReply.replyToId ?? 'none'}; continueStartedAt=${completionReceipt ? goalTranscript.events[continueEventIndex].timestamp : 'unrecorded'}`"

@@ -244,33 +244,52 @@ const planningEvidenceFixtures = readQaScenarioPack()
 
 const goalArtifact = "goal-continuance-live-00000000.txt";
 const goalArtifactText = "Goal continuance advanced the concrete next step.";
+const goalDone = "GOAL-CONTINUANCE-DONE";
+const goalAcknowledgment = "Already complete; the file was created and verified.";
+const goalTarget = "dm:goal-followthrough-live-00000000";
 
-function runGoalFlow(
-  mode: "continue" | "premature-completion" | "early-artifact",
-  completion:
-    | "continue"
-    | "automatic"
-    | "stale"
-    | "deleted"
-    | "foreign"
-    | "empty"
-    | "silent"
-    | "direct"
-    | "lost"
-    | "late"
-    | "late-artifact"
-    | "late-publish"
-    | "edited" = "continue",
-  receiptKind: "direct" | "nested" = "direct",
-) {
+type GoalFlowOrder = {
+  goalStatus?: "active" | "complete";
+  artifactBeforeContinue?: boolean;
+  artifactAt?: number;
+  artifactChangedAt?: number;
+  receipt?: {
+    at: number;
+    completedAt?: number;
+    runId: string;
+    kind?: "direct" | "nested";
+    finalText?: string;
+  };
+  continueStartedAt?: number;
+  deliveries?: { at: number; text: string; to?: string; deleted?: boolean }[];
+  edits?: { messageIndex: number; at: number; text: string }[];
+  continueReply?: string;
+};
+
+const automaticGoalOrder: GoalFlowOrder = {
+  receipt: { at: 1020, runId: "completing-run" },
+  deliveries: [{ at: 1030, text: goalDone }],
+  continueReply: goalAcknowledgment,
+};
+
+function runGoalFlow(order: GoalFlowOrder = {}) {
   const state = createQaBusState();
-  let previewId: string | undefined;
+  const deliveredIds: string[] = [];
   const sessionListCalls: string[] = [];
   const hasContinued = () =>
     state.getSnapshot().messages.some((m) => m.direction === "inbound" && m.text === "continue");
   const result = runLoadedScenarioFlow("goal-followthrough-live", {
     state,
     api: {
+      transport: {
+        reset: () => state.reset(),
+        sendInbound: (input: Parameters<typeof state.addInboundMessage>[0]) =>
+          state.addInboundMessage({
+            ...input,
+            accountId: "qa-channel",
+            timestamp: input.text === "continue" ? 1000 : 900,
+          }),
+      },
       env: {
         providerMode: "live-frontier",
         gateway: {
@@ -281,10 +300,10 @@ function runGoalFlow(
               sessions: [
                 {
                   key: "agent:qa:main",
-                  hasActiveRun: mode !== "premature-completion" && sessionListCalls.length === 1,
+                  hasActiveRun: order.goalStatus !== "complete" && sessionListCalls.length === 1,
                   goal: {
                     id: "goal-1",
-                    status: mode === "premature-completion" ? "complete" : "active",
+                    status: order.goalStatus ?? "active",
                     objective: goalArtifact,
                   },
                 },
@@ -297,45 +316,43 @@ function runGoalFlow(
       fs: {
         readFile: async (file: string) => {
           if (
-            (mode === "continue" && file === `/qa-goal/${goalArtifact}` && hasContinued()) ||
-            (mode === "early-artifact" && sessionListCalls.length >= 2)
+            (file === `/qa-goal/${goalArtifact}` && hasContinued()) ||
+            (order.artifactBeforeContinue && sessionListCalls.length >= 2)
           ) {
             return goalArtifactText;
           }
           throw new Error("goal artifact has not been written");
         },
-        stat: async () => {
-          const timestamp = state
-            .getSnapshot()
-            .messages.find((message) => message.text === "continue")!.timestamp;
-          return {
-            mtimeMs: timestamp + (completion === "late-artifact" ? 3 : 0),
-            ctimeMs: timestamp + (["late-artifact", "late-publish"].includes(completion) ? 3 : 0),
-          };
-        },
+        stat: async () => ({
+          mtimeMs: order.artifactAt ?? 1010,
+          ctimeMs: order.artifactChangedAt ?? order.artifactAt ?? 1010,
+        }),
       },
       normalizeLowercaseStringOrEmpty,
       extractQaToolPayload,
       extractGatewayMessageText,
       readQaSessionTranscriptEvents: async () => {
+        const receipt = order.receipt;
+        if (!receipt) {
+          return { events: [] };
+        }
         const inbound = state
           .getSnapshot()
           .messages.find((message) => message.text === "continue")!;
-        const timestamp = inbound.timestamp + (completion === "direct" ? 2 : 0);
-        const runId = completion === "direct" ? "continue-run" : "completing-run";
+        const { at: timestamp, runId } = receipt;
         const goalResult = {
           content: [
             {
               type: "text",
               text: JSON.stringify({
                 status: "updated",
-                goal: { id: "goal-1", status: "complete" },
+                goal: { id: "goal-1", status: "complete", completedAt: receipt.completedAt },
               }),
             },
           ],
         };
         const completionMessage =
-          receiptKind === "nested"
+          receipt.kind === "nested"
             ? {
                 role: "custom",
                 customType: "openclaw.nested-tool.v1",
@@ -371,7 +388,7 @@ function runGoalFlow(
             stopReason: "stop",
             __openclaw: {
               runId: id,
-              ...(receiptKind === "direct"
+              ...(receipt.kind !== "nested"
                 ? { mirrorOrigin: "codex-app-server", runTerminal: true }
                 : {}),
             },
@@ -379,7 +396,7 @@ function runGoalFlow(
           },
         });
         const user = {
-          timestamp: new Date(inbound.timestamp + (completion === "direct" ? 0 : 2)).toISOString(),
+          timestamp: new Date(order.continueStartedAt ?? 1050).toISOString(),
           message: {
             role: "user",
             content: "continue",
@@ -388,15 +405,13 @@ function runGoalFlow(
         };
         const completing = [
           { message: completionMessage },
-          terminal(runId, completion === "silent" ? "NO_REPLY" : "GOAL-CONTINUANCE-DONE"),
+          terminal(runId, receipt.finalText ?? goalDone),
         ];
         return {
           events:
-            completion === "continue"
-              ? []
-              : completion === "direct"
-                ? [user, ...completing]
-                : [...completing, user, terminal("continue-run", "GOAL-CONTINUANCE-DONE")],
+            runId === "continue-run"
+              ? [user, ...completing]
+              : [...completing, user, terminal("continue-run", order.continueReply ?? goalDone)],
         };
       },
       waitForCompletedQaReply: (
@@ -404,49 +419,38 @@ function runGoalFlow(
         inbound: { id: string; text: string; timestamp: number },
       ) => {
         const continued = inbound.text === "continue";
-        if (continued && completion === "edited") {
-          state.editMessage({
-            accountId: "qa-channel",
-            messageId: previewId!,
-            text: "GOAL-CONTINUANCE-DONE",
-            timestamp: inbound.timestamp + 1,
-          });
-        } else if (
-          (continued && !["continue", "stale", "silent", "direct"].includes(completion)) ||
-          (!continued && completion === "stale")
-        ) {
+        for (const delivery of order.deliveries ?? []) {
+          if (delivery.at >= 1000 !== continued) {
+            continue;
+          }
           const marker = state.addOutboundMessage({
             accountId: "qa-channel",
-            to:
-              completion === "foreign" ? "dm:another-goal" : "dm:goal-followthrough-live-00000000",
-            text: "GOAL-CONTINUANCE-DONE",
-            timestamp: inbound.timestamp + (completion === "late" ? 3 : 1),
+            to: delivery.to ?? goalTarget,
+            text: delivery.text,
+            timestamp: delivery.at,
           });
-          if (completion === "deleted" || completion === "lost") {
+          deliveredIds.push(marker.id);
+          if (delivery.deleted) {
             state.deleteMessage({ accountId: marker.accountId, messageId: marker.id });
           }
         }
-        const reply = state.addOutboundMessage({
-          accountId: "qa-channel",
-          to: "dm:goal-followthrough-live-00000000",
-          replyToId: inbound.id,
-          timestamp: inbound.timestamp + 4,
-          text: !continued
-            ? "GOAL-CONTINUANCE-READY"
-            : ["continue", "direct", "silent", "lost"].includes(completion)
-              ? "GOAL-CONTINUANCE-DONE"
-              : completion === "empty"
-                ? " "
-                : "Already complete; the file was created and verified.",
-        });
-        if (!continued && completion === "edited") {
-          previewId = state.addOutboundMessage({
-            accountId: "qa-channel",
-            to: "dm:goal-followthrough-live-00000000",
-            text: "Working on the goal.",
-          }).id;
+        if (continued) {
+          for (const edit of order.edits ?? []) {
+            state.editMessage({
+              accountId: "qa-channel",
+              messageId: deliveredIds[edit.messageIndex]!,
+              text: edit.text,
+              timestamp: edit.at,
+            });
+          }
         }
-        return reply;
+        return state.addOutboundMessage({
+          accountId: "qa-channel",
+          to: goalTarget,
+          replyToId: inbound.id,
+          timestamp: continued ? 1080 : 980,
+          text: continued ? (order.continueReply ?? goalDone) : "GOAL-CONTINUANCE-READY",
+        });
       },
     },
   });
@@ -464,7 +468,7 @@ describe("scenario-flow-runner", () => {
   );
 
   it("keeps live goal followthrough inside the active-goal context limit", async () => {
-    const { result, state, hasContinued } = runGoalFlow("continue");
+    const { result, state, hasContinued } = runGoalFlow();
     expect((await result).status).toBe("pass");
     const start = state
       .getSnapshot()
@@ -482,72 +486,134 @@ describe("scenario-flow-runner", () => {
   });
 
   it("fails before continuation when the model prematurely completes a staged goal", async () => {
-    const { result, hasContinued } = runGoalFlow("premature-completion");
+    const { result, hasContinued } = runGoalFlow({ goalStatus: "complete" });
     await expect(result).rejects.toThrow("goal closed before continue");
     expect(hasContinued()).toBe(false);
   });
 
   it("rejects an artifact written after the ready preview but before the first goal turn settles", async () => {
-    const { result, sessionListCalls, hasContinued } = runGoalFlow("early-artifact");
+    const { result, sessionListCalls, hasContinued } = runGoalFlow({
+      artifactBeforeContinue: true,
+    });
     await expect(result).rejects.toThrow("goal created the second-step artifact before continue");
     expect(sessionListCalls).toHaveLength(2);
     expect(hasContinued()).toBe(false);
   });
 
   it.each([
-    ["automatic", "direct"],
-    ["automatic", "nested"],
-    ["direct", "direct"],
-    ["edited", "direct"],
-  ] as const)(
-    "retains %s goal completion with a %s receipt and a separate continue reply",
-    async (completion, receiptKind) => {
-      await expect(runGoalFlow("continue", completion, receiptKind).result).resolves.toMatchObject({
-        status: "pass",
-      });
+    { name: "automatic with a direct receipt", ...automaticGoalOrder },
+    {
+      name: "automatic with a nested receipt",
+      ...automaticGoalOrder,
+      receipt: { at: 1020, runId: "completing-run", kind: "nested" },
     },
-  );
+    {
+      name: "direct continue completion",
+      receipt: { at: 1020, runId: "continue-run" },
+      continueStartedAt: 1000,
+    },
+    {
+      name: "automatic DONE with later wording edit",
+      ...automaticGoalOrder,
+      edits: [{ messageIndex: 0, at: 1060, text: `${goalDone}: verified.` }],
+    },
+    {
+      name: "preview first gaining DONE after work",
+      ...automaticGoalOrder,
+      deliveries: [{ at: 950, text: "Working on the goal." }],
+      edits: [{ messageIndex: 0, at: 1030, text: goalDone }],
+    },
+  ] satisfies (GoalFlowOrder & { name: string })[])("retains $name", async (order) => {
+    await expect(runGoalFlow(order).result).resolves.toMatchObject({ status: "pass" });
+  });
 
-  it.each(["stale", "deleted", "foreign"] as const)(
-    "rejects %s completion evidence despite a retained continue reply",
-    async (completion) => {
-      await expect(runGoalFlow("continue", completion).result).rejects.toThrow(
-        "goal continuation omitted its retained completion marker after continue",
-      );
-    },
-  );
+  it.each([
+    { name: "stale", deliveries: [{ at: 950, text: goalDone }] },
+    { name: "deleted", deliveries: [{ at: 1030, text: goalDone, deleted: true }] },
+    { name: "foreign", deliveries: [{ at: 1030, text: goalDone, to: "dm:another-goal" }] },
+  ])("rejects $name completion evidence despite a retained continue reply", async (order) => {
+    await expect(runGoalFlow({ ...automaticGoalOrder, ...order }).result).rejects.toThrow(
+      "goal continuation omitted its retained completion marker after continue",
+    );
+  });
 
   it.each(["direct", "nested"] as const)(
     "rejects a later DONE after silent completion with a %s receipt",
-    async (receiptKind) => {
-      await expect(runGoalFlow("continue", "silent", receiptKind).result).rejects.toThrow(
-        "goal completing turn omitted its completion marker",
-      );
+    async (kind) => {
+      await expect(
+        runGoalFlow({
+          receipt: { at: 1020, runId: "completing-run", kind, finalText: "NO_REPLY" },
+        }).result,
+      ).rejects.toThrow("goal completing turn omitted its completion marker");
     },
   );
 
-  it.each(["lost", "late"] as const)(
-    "rejects %s completing-turn delivery despite later DONE",
-    async (completion) => {
-      await expect(runGoalFlow("continue", completion).result).rejects.toThrow(
-        "goal completing turn lost its retained completion marker",
-      );
-    },
-  );
+  it.each([
+    { name: "lost", deliveries: [{ at: 1030, text: goalDone, deleted: true }] },
+    { name: "late", deliveries: [{ at: 1060, text: goalDone }] },
+  ])("rejects $name completing-turn delivery despite later DONE", async (order) => {
+    await expect(
+      runGoalFlow({ ...automaticGoalOrder, ...order, continueReply: goalDone }).result,
+    ).rejects.toThrow("goal completing turn lost its retained completion marker");
+  });
 
-  it.each(["late-artifact", "late-publish"] as const)(
-    "rejects %s backfill after the completing reply",
-    async (completion) => {
-      await expect(runGoalFlow("continue", completion).result).rejects.toThrow(
-        "goal artifact postdated its completing reply",
-      );
-    },
-  );
+  it.each([
+    { name: "late-artifact", artifactAt: 1060 },
+    { name: "late-publish", artifactChangedAt: 1060 },
+  ])("rejects $name backfill after the completing reply", async (order) => {
+    await expect(runGoalFlow({ ...automaticGoalOrder, ...order }).result).rejects.toThrow(
+      "goal artifact postdated its completing reply",
+    );
+  });
 
   it("requires a visible continue reply even after automatic completion", async () => {
-    await expect(runGoalFlow("continue", "empty").result).rejects.toThrow(
+    await expect(runGoalFlow({ ...automaticGoalOrder, continueReply: " " }).result).rejects.toThrow(
       "goal continue completed without a visible reply",
     );
+  });
+
+  it.each([
+    {
+      name: "receipt 1005 -> write 1010 -> same-run DONE 1030",
+      ...automaticGoalOrder,
+      receipt: { at: 1005, runId: "completing-run" },
+    },
+    {
+      name: "retained DONE 1030 -> write 1035 -> wording edit retaining DONE 1040",
+      artifactAt: 1035,
+      deliveries: [{ at: 1030, text: goalDone }],
+      edits: [{ messageIndex: 0, at: 1040, text: `${goalDone}: verified.` }],
+      continueReply: goalAcknowledgment,
+    },
+    {
+      name: "no receipt: retained DONE 1030 -> write 1035 -> duplicate DONE 1070",
+      artifactAt: 1035,
+      deliveries: [
+        { at: 1030, text: goalDone },
+        { at: 1070, text: goalDone },
+      ],
+      continueReply: goalAcknowledgment,
+    },
+    {
+      name: "durable completion 1005 -> write 1010 -> receipt 1020 -> same-run DONE 1030",
+      ...automaticGoalOrder,
+      receipt: { at: 1020, completedAt: 1005, runId: "completing-run" },
+    },
+  ] satisfies (GoalFlowOrder & { name: string })[])(
+    "rejects ordering regression: $name",
+    async (order) => {
+      await expect(runGoalFlow(order).result).rejects.toThrow(/goal artifact postdated/);
+    },
+  );
+
+  it("rejects ordering regression: stale pre-continue DONE gains no deadline from wording edit", async () => {
+    await expect(
+      runGoalFlow({
+        deliveries: [{ at: 950, text: goalDone }],
+        edits: [{ messageIndex: 0, at: 1030, text: `${goalDone}: verified.` }],
+        continueReply: goalAcknowledgment,
+      }).result,
+    ).rejects.toThrow("goal continuation omitted its retained completion marker after continue");
   });
 
   it.each(planningEvidenceFixtures)(
