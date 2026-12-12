@@ -87,7 +87,6 @@ struct StaleGatewayServiceReplacement {
         return Self.replacing(previous, with: runtime, profile: profile)
     }
 
-    /// Service custody is checked once, before this build changes the service definition.
     static func replacing(
         _ previous: GatewayLaunchAgentManager.InstalledServiceCLI,
         with runtime: BundledRuntime,
@@ -101,18 +100,35 @@ struct StaleGatewayServiceReplacement {
                     throw GatewayHostingError(message: error)
                 }
                 try await runtime.publishServiceBun()
-                // The same environment as the app's service commands: publication stages launchd.
-                let result = await ShellExecutor.runDetailed(
-                    command: profile.localCLICommand(
-                        prefix: runtime.cliCommand,
-                        arguments: ["update", "publish-app", "--service-runtime", runtime.serviceBun.path, "--json"]),
-                    cwd: runtime.packageRoot.path,
-                    env: GatewayLaunchAgentManager.daemonEnvironment(runtime: runtime, profile: profile),
-                    timeout: CLIInstaller.managedUpdateTimeout)
-                guard result.success, !result.timedOut, result.exitCode == 0 else {
-                    let detail = [result.preflightError, result.stderr, result.errorMessage]
-                        .compactMap { $0?.nonEmpty }.first ?? "The updated Gateway could not be published."
-                    throw GatewayHostingError(message: String(detail.suffix(4000)))
+                func run(_ arguments: [String]) async throws {
+                    try Task.checkCancellation()
+                    let result = await ShellExecutor.runDetailed(
+                        command: profile.localCLICommand(prefix: runtime.cliCommand, arguments: arguments + ["--json"]),
+                        cwd: runtime.packageRoot.path,
+                        env: GatewayLaunchAgentManager.daemonEnvironment(runtime: runtime, profile: profile),
+                        timeout: CLIInstaller.managedUpdateTimeout)
+                    guard result.success, !result.timedOut, result.exitCode == 0 else {
+                        let detail = [result.preflightError, result.stderr, result.errorMessage]
+                            .compactMap { $0?.nonEmpty }.first ?? "The updated Gateway could not be published."
+                        throw GatewayHostingError(message: String(detail.suffix(4000)))
+                    }
+                }
+                func staged() -> Bool {
+                    guard let saved = GatewayLaunchAgentManager.installedServiceCLI() else { return false }
+                    return saved.selectsRelease &&
+                        saved.prefix.first == runtime.serviceBun.resolvingSymlinksInPath().path
+                }
+                let bun = runtime.serviceBun.path
+                try await run(["update", "publish-app", "--service-runtime", bun])
+                if staged() { return }
+                if let error = GatewayLaunchAgentManager.serviceUpdateAuthorityError(for: previous) {
+                    throw GatewayHostingError(message: error)
+                }
+                try await run([
+                    "gateway", "install", "--stage-only", "--force", "--runtime", "bun", "--runtime-path", bun,
+                ])
+                guard staged() else {
+                    throw GatewayHostingError(message: "The updated Gateway could not be published.")
                 }
             },
             // The CLI reloads the staged launchd definition; a bare kickstart reuses the loaded one.

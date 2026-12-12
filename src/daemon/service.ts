@@ -1,3 +1,4 @@
+import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { captureStalledGatewayStartup } from "../infra/gateway-startup-owner.js";
 import { assertGatewayServiceMutationAllowed } from "../infra/gateway-supervision.js";
@@ -16,6 +17,7 @@ import {
   stopLaunchAgent,
   uninstallLaunchAgent,
 } from "./launchd.js";
+import { resolveGatewayStateDir } from "./paths.js";
 import {
   assertDaemonRuntimePinCurrent,
   assertDaemonRuntimePinDefinition,
@@ -378,7 +380,15 @@ export async function restoreAppGatewayLauncher(
   return true;
 }
 
-export const stageGatewayBunLaunchAgent = guardGatewayServiceMutation(
+export function stageGatewayBunLaunchAgent(args: Parameters<typeof stageLaunchAgentBunRuntime>[0]) {
+  const { env, runtimePath } = args;
+  if (runtimePath === path.join(resolveGatewayStateDir(env), "runtime", "service", "bun")) {
+    return restoreAppGatewayLauncher(env, { serviceRuntime: runtimePath });
+  }
+  return stageBunLaunchAgent(args);
+}
+
+const stageBunLaunchAgent = guardGatewayServiceMutation(
   "gateway",
   "refresh the Gateway runtime",
   true,

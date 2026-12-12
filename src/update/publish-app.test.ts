@@ -19,6 +19,7 @@ import {
   readDaemonRuntimePin,
   withDaemonRuntimePinMigration,
 } from "../daemon/runtime-pin-state.js";
+import { stageGatewayBunLaunchAgent } from "../daemon/service.js";
 import * as supervision from "../infra/gateway-supervision.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { SqliteWorkerBroker } from "../infra/sqlite-worker-broker.js";
@@ -318,9 +319,9 @@ it.runIf(process.platform === "darwin").each(["service", "shell"] as const)(
     if (pinOwner === "shell") {
       await fs.symlink(installedNode, pin.path);
     }
-    await expect(
-      publishAppRelease(env, path.join(stateDir, "runtime", "service", "bun")),
-    ).resolves.toEqual(trial);
+    const runtimePath = path.join(stateDir, "runtime", "service", "bun");
+    await expect(publishAppRelease(env, runtimePath)).resolves.toEqual(trial);
+    await expect(stageGatewayBunLaunchAgent({ env, runtimePath })).resolves.toBe(true);
     expect(await readTrial(prefix)).toEqual(trial);
     const saved = await readLaunchAgentProgramArgumentsFromFile(plistPath);
     expect(saved).toMatchObject({
@@ -378,7 +379,10 @@ it.runIf(process.platform === "darwin").each(["pending", "committed"] as const)(
         { programArguments },
       );
     });
+    const open = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
     await expect(publishAppRelease(env, stable)).resolves.toEqual(receipt);
+    expect(open).not.toHaveBeenCalled();
+    await expect(stageGatewayBunLaunchAgent({ env, runtimePath: stable })).resolves.toBe(true);
     expect(await readTrial(prefix)).toEqual(receipt);
     await fs.access(launcher);
     const saved = await readLaunchAgentProgramArgumentsFromFile(plistPath);

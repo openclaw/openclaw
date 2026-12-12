@@ -3,7 +3,7 @@ import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
-import { resolveGatewayService, restoreAppGatewayLauncher } from "../daemon/service.js";
+import { resolveGatewayService } from "../daemon/service.js";
 import { isMissingPathError } from "../infra/errno.js";
 import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
 import { readInstallOwner } from "../infra/install-owner.js";
@@ -45,19 +45,6 @@ export async function publishAppRelease(
     let release = path.join(prefix, "releases", buildId, "openclaw");
     const target = path.relative(prefix, release);
     const inFlight = await readTrial(prefix);
-    const restoreLauncher = async () => {
-      if (owner !== "macos-app") {
-        return;
-      }
-      const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
-      const needsLauncher = await fs
-        .lstat(launcher)
-        .then((file) => file.isFile() && file.size === 0, isMissingPathError);
-      if (needsLauncher) {
-        await writeLauncher(prefix);
-      }
-      await restoreAppGatewayLauncher(env, { serviceRuntime });
-    };
     const slot = path.join(prefix, "openclaw");
     if (
       inFlight?.target === target &&
@@ -66,7 +53,15 @@ export async function publishAppRelease(
           inFlight.phase === "committed" &&
           readPackageReleaseSlotSync(slot)?.releaseId === buildId))
     ) {
-      await restoreLauncher();
+      if (owner === "macos-app") {
+        const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
+        const missingOrEmpty = await fs
+          .lstat(launcher)
+          .then((file) => file.isFile() && file.size === 0, isMissingPathError);
+        if (missingOrEmpty) {
+          await writeLauncher(prefix);
+        }
+      }
       return inFlight;
     }
     if (inFlight?.phase === "trial" || inFlight?.phase === "restoring") {
@@ -91,7 +86,6 @@ export async function publishAppRelease(
     if (!verdict.ok) {
       throw new Error(`The new version failed its checks: ${verdict.reason ?? verdict.detail}`);
     }
-    await restoreLauncher();
     const { previous } = await attachLauncher({
       prefix,
       runningRoot: serving,
