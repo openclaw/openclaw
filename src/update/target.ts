@@ -34,6 +34,7 @@ import {
   replayLocalCommits,
 } from "../infra/update-runner-git-replay.js";
 import {
+  assertGitRemoteTargetSnapshot,
   fetchGitUpdateTarget,
   readGitRemoteChannelTarget,
   readGitTagSnapshot,
@@ -376,6 +377,12 @@ export async function resolveTarget(params: {
             timeoutMs: Math.max(1, deadline - Date.now()),
           })
         : undefined;
+    if (release) {
+      await assertGitRemoteTargetSnapshot(
+        { root: checkout, runCommand: runner, timeoutMs: Math.max(1, deadline - Date.now()) },
+        release,
+      );
+    }
     selectedTag = release?.tag;
     const ref =
       explicit ??

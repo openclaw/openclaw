@@ -365,6 +365,9 @@ export async function selectGitInspectionTarget(
   if (params.channel !== "dev" && !target) {
     return { status: "error" as const, reason: "no-release-tag" };
   }
+  if (target) {
+    await assertGitRemoteTargetSnapshot({ ...params, root: params.gitRoot }, target);
+  }
   return runGitCandidatePreflight({ ...params, targetRevision: target?.sha });
 }
 
@@ -1039,21 +1042,33 @@ export async function readGitRemoteChannelTarget(params: {
   if (!tag || !revision) {
     return undefined;
   }
+  return {
+    channel: params.channel,
+    tag,
+    objectId: revision.objectId,
+    sha: await readGitTargetCommit({ ...params, sha: revision.sha }),
+  };
+}
+
+/** Acquisition requires the fetched ref and peel; a read-only preview needs only cached commit data. */
+export async function assertGitRemoteTargetSnapshot(
+  params: { root: string; runCommand: CommandRunner; timeoutMs: number; signal?: AbortSignal },
+  target: PreferredGitChannelTarget & { objectId: string },
+): Promise<void> {
   const snapshot = await readGitTagSnapshot(params);
-  if (snapshot.get(`refs/tags/${tag}`) !== revision.objectId) {
+  if (snapshot.get(`refs/tags/${target.tag}`) !== target.objectId) {
     throw new UpdatePreMutationError(
       "git-target-lookup-failed",
       "The advertised release tag changed during inspection. Retry the update to select a consistent release.",
     );
   }
-  const sha = await readGitTargetCommit({ ...params, sha: revision.objectId });
-  if (sha !== revision.sha) {
+  const sha = await readGitTargetCommit({ ...params, sha: target.objectId });
+  if (sha !== target.sha) {
     throw new UpdatePreMutationError(
       "git-target-lookup-failed",
       "The advertised release tag does not match its commit. Retry the update to select a consistent release.",
     );
   }
-  return { channel: params.channel, tag, objectId: revision.objectId, sha };
 }
 
 /** Observe the preferred release without entering candidate admission or changing installed refs. */
@@ -1161,6 +1176,7 @@ export async function readPreferredGitChannelTarget(params: {
       if (!candidate) {
         return undefined;
       }
+      await assertGitRemoteTargetSnapshot({ ...params, root, runCommand }, candidate);
       // Only the root tree and package manifest may hydrate, into this private
       // repository. Other promised history stays untouched by status inspection.
       const requireObject = async (oid: string, type: "tree" | "blob") => {

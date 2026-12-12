@@ -301,6 +301,40 @@ it.each(["tag", "stable", "beta"] as const)(
   },
 );
 
+it.each(
+  (["stable", "beta"] as const).flatMap((channel) =>
+    (["absent", "divergent"] as const).map((localTag) => ({ channel, localTag })),
+  ),
+)(
+  "previews cached $channel commit with $localTag local release tag without fetching",
+  async ({ channel, localTag }) => {
+    const { checkout, source } = createGitFixture(tempDirs.make("cached-release-preview-"));
+    const sha = git(source, "rev-parse", "HEAD");
+    const version = JSON.parse(fs.readFileSync(path.join(source, "package.json"), "utf8")).version;
+    git(source, "tag", "-a", "v2026.9.1", "-m", "remote release");
+    git(source, "push", "origin", "refs/tags/v2026.9.1");
+    if (localTag === "divergent") {
+      git(checkout, "config", "user.name", "OpenClaw Test");
+      git(checkout, "config", "user.email", "test@openclaw.invalid");
+      commitFile(checkout, "other.txt", "local commit");
+      git(checkout, "tag", "v2026.9.1");
+    }
+    const refs = git(checkout, "show-ref");
+    const actual = processExec.runCommandWithTimeout;
+    const commands = vi
+      .spyOn(processExec, "runCommandWithTimeout")
+      .mockImplementation((argv, options) => {
+        expect(argv).not.toContain("fetch");
+        return actual(argv, options);
+      });
+    await expect(
+      inspectGitDryRunTargetSchemaVersions({ root: checkout, channel, timeoutMs: 5000 }),
+    ).resolves.toMatchObject({ sha, version });
+    expect(commands).toHaveBeenCalled();
+    expect(git(checkout, "show-ref")).toBe(refs);
+  },
+);
+
 it("distinguishes a stale cached ref from an unreachable remote during a dry-run", async () => {
   const { checkout, source } = createGitFixture(tempDirs.make("update-git-dry-run-"));
   const cachedBefore = git(checkout, "rev-parse", "origin/main");
