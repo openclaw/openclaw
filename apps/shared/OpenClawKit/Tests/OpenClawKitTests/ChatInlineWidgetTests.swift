@@ -16,6 +16,60 @@ struct ChatInlineWidgetTests {
         #expect(ChatInlineWidgetExport.filename(title: nil) == "widget.png")
     }
 
+    @Test @MainActor func `hosted references render only in assistant prose and keep structured previews`() throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        let id = "cv_1234567890abcdef1234567890abcdef"
+        let path = "/__openclaw__/canvas/documents/\(id)/index.html"
+        let tag = #"[embed ref="\#(id)" /]"#
+        func render(_ text: String, role: String = "assistant", extra: [OpenClawChatMessageContent] = [])
+            throws -> OpenClawChatMessage
+        {
+            let message = OpenClawChatMessage(
+                role: role,
+                content: [.init(type: "text", text: text)] + extra,
+                timestamp: nil)
+            let projection = ChatTranscriptPresentation.Inputs(
+                [message],
+                model: model,
+                displayOptions: [],
+                searchActive: false,
+                collapsesWork: true,
+                streamingTextRunID: nil).project()
+            return try #require(projection.rows.first?.workMessage)
+        }
+
+        let reply = try render("Status 🟢 \(tag)", extra: [.init(type: "text", text: "\(tag) Done")])
+        #expect(reply.rawText == "Status 🟢 \n Done")
+        #expect(reply.content.compactMap(\.preview).map(\.inlineWidgetPath) == [path])
+        #expect(reply.content.last?.preview?.sandbox == "strict")
+        #expect(try render(tag).content.last?.preview?.inlineWidgetPath == path)
+
+        let widget = OpenClawChatCanvasPreview(
+            kind: "canvas",
+            surface: "assistant_message",
+            render: "url",
+            title: "Original",
+            preferredHeight: 240,
+            url: path,
+            viewId: id,
+            sandbox: "scripts")
+        let both = try render(tag, extra: [.init(type: "canvas", preview: widget)])
+        #expect(both.rawText.isEmpty)
+        #expect(both.content.compactMap(\.preview) == [widget])
+
+        let literal = """
+        `\(tag)`
+        ~~~
+        \(tag)
+        ~~~
+        [embed ref="../outside" /] [embed ref="\(id)" url="https://example.org" /]
+        """
+        #expect(try render(literal).content.map(\.text) == [literal])
+        #expect(try render(tag, role: "user").content.map(\.text) == [tag])
+        #expect(try render("Shown <think>\(tag)</think>").content.compactMap(\.preview).isEmpty)
+    }
+
     @Test func `decodes projected canvas widget block`() throws {
         let data = Data(#"""
         {

@@ -35,7 +35,7 @@ enum ChatMarkdownPreprocessor {
 
     /// Maps swift-markdown's 1-based UTF-8 source locations back into the
     /// original String without normalizing line endings or Unicode first.
-    private struct MarkdownSourceMap {
+    struct MarkdownSourceMap {
         private let markdown: String
         private let lineStarts: [String.Index]
 
