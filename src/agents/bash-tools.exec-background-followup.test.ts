@@ -89,6 +89,7 @@ let config: OpenClawConfig;
 const receipts: sessionEvents.SessionEventReceipt[] = [];
 const cronInvocation = () => new Map([["nightly", { nextCheckEnabled: false }]]);
 const enqueue = sessionEvents.enqueueSessionEventForHost;
+const WAKE_WAIT = { timeout: 5_000 };
 
 beforeAll(async () => {
   const { default: autoreview } = await loadBundledPluginFacade<{
@@ -133,6 +134,7 @@ afterEach(async () => {
   }
   await Promise.all(receipts.map((receipt) => receipt.settled));
   receipts.length = 0;
+  checkedReceipts = 0;
   vi.restoreAllMocks();
   resetProcessRegistryForTests();
   resetSystemEventsForTest();
@@ -154,7 +156,12 @@ async function seedOrigin(sessionKey: string, spawnedBy?: string) {
   );
 }
 
+let checkedReceipts = 0;
+
 async function completion(signal: AbortSignal) {
+  // A completion waits about a second for others to share its turn.
+  await vi.waitFor(() => expect(receipts.length).toBeGreaterThan(checkedReceipts), WAKE_WAIT);
+  checkedReceipts = receipts.length;
   const receipt = expectDefined(receipts.at(-1), "ordinary completion receipt");
   expect(await withinTest(receipt.accepted, signal)).toEqual({ ok: true });
   const outcome = await withinTest(receipt.settled, signal);
@@ -676,14 +683,31 @@ test("tells a woken conversation to end its wait and names its other running com
     // A second waiter in the same turn sees the first; the turn-start snapshot cannot.
     const second = runningSession((await exec("second-waiter", waitForRelease(release))).details);
     expect(second.followUp).toContain(`Also running in this conversation: ${first.sessionId} (`);
-    const idle = await createProcessTool({ scopeKey: sessionKey }).execute("idle-poll", {
-      action: "poll",
-      sessionId: first.sessionId,
-    });
-    expect(idle.content).toContainEqual({
-      type: "text",
-      text: expect.stringContaining("end this turn instead of polling."),
-    });
+    const processTool = createProcessTool({ scopeKey: sessionKey });
+    const idlePollText = async (sessionId: string) => {
+      const result = await processTool.execute("idle-poll", { action: "poll", sessionId });
+      return result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    };
+    const idle = await idlePollText(first.sessionId);
+    expect(idle).toContain("end this turn instead of polling.");
+    expect(idle).not.toContain("in a row");
+    // A second empty poll of the same command is the agent waiting by polling.
+    expect(await idlePollText(first.sessionId)).toContain(
+      "Process still running. Nothing new in 2 polls in a row. Its exit wakes this conversation with the result, silent success included. If only waiting remains, end this turn now instead of polling; further polls of this command return nothing new until it prints or exits.",
+    );
+    // Without an exit wake, polling is the way to wait.
+    const manual = runningSession(
+      (
+        await backgroundExec(sessionKey, { agentId: "main", notifyOnExit: false })(
+          "manual-waiter",
+          waitForRelease(release),
+        )
+      ).details,
+    );
+    await idlePollText(manual.sessionId);
+    const manualIdle = await idlePollText(manual.sessionId);
+    expect(manualIdle).toContain("Process still running.");
+    expect(manualIdle).not.toContain("in a row");
   } finally {
     await fs.writeFile(release, "release");
     await withinTest(waitForExecScope(sessionKey), signal);
@@ -770,7 +794,7 @@ test("wakes a reset conversation by its key", async ({ signal }) => {
   const calls = wakes.mock.calls.length;
   await fs.writeFile(release, "release");
   await withinTest(waitForExecScope(sessionKey), signal);
-  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1));
+  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1), WAKE_WAIT);
 });
 
 test("notices a quiet background command once, and its exit still wakes the chat", async ({
@@ -816,7 +840,7 @@ test("notices a quiet background command once, and its exit still wakes the chat
     rescheduled.mockRestore();
     clock.mockRestore();
   }
-  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1));
+  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1), WAKE_WAIT);
   expect(String(wakes.mock.calls.at(-1)?.[0])).toMatch(
     new RegExp(
       `^Exec still running with no output for 1[56]m.*\\(${processId}, running .*\\nNo output yet\\.\\nNothing was stopped\\. Inspect: process poll ${processId}\\. Stop: process kill ${processId}\\.`,
@@ -826,7 +850,7 @@ test("notices a quiet background command once, and its exit still wakes the chat
   await completion(signal);
   await fs.writeFile(release, "release");
   await withinTest(waitForExecScope(sessionKey), signal);
-  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 2));
+  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 2), WAKE_WAIT);
   expect(String(wakes.mock.calls.at(-1)?.[0])).toMatch(/^Exec completed /);
 });
 
@@ -869,7 +893,7 @@ test("keeps an emoji whole when the quiet-command notice caps its command and ou
   } finally {
     clock.mockRestore();
   }
-  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1));
+  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1), WAKE_WAIT);
   const notice = String(wakes.mock.calls.at(-1)?.[0]);
   // A capped astral character is dropped whole instead of reaching the model as half of it.
   expect(notice).not.toMatch(
@@ -898,8 +922,9 @@ test("does not promise a hidden subagent without sessions_yield an exit wake", a
       sessionId: started.sessionId,
     });
     expect(idle.details).toMatchObject({
-      followUp: expect.stringContaining("poll with a timeout"),
+      output: expect.stringContaining("poll with a timeout"),
     });
+    expect(idle.details).not.toHaveProperty("followUp");
   } finally {
     await fs.writeFile(release, "release");
     await withinTest(waitForExecScope(sessionKey), signal);
@@ -934,9 +959,13 @@ test("resumes a hidden subagent on exit only after sessions_yield awaits the com
     await fs.writeFile(release, "release");
     await withinTest(waitForExecScope(sessionKey), signal);
     // A run that ended without yielding gets a passive notice; a yielded run gets a wake turn.
-    expect(
-      wakes.mock.calls.filter(([, options]) => options.sessionKey === sessionKey),
-    ).toHaveLength(yielded ? 1 : 0);
+    await vi.waitFor(
+      () =>
+        expect(
+          wakes.mock.calls.filter(([, options]) => options.sessionKey === sessionKey),
+        ).toHaveLength(yielded ? 1 : 0),
+      WAKE_WAIT,
+    );
   }
   expect(wakes.mock.calls.at(-1)?.[1]).toMatchObject({ source: "exec", sourceRunId: "hidden-run" });
   expect(wakes.mock.calls.at(-1)?.[0]).toMatch(/^Exec completed \([^)]*\):\nWAITER_DONE$/);
@@ -1020,12 +1049,11 @@ test("reports manual collection after destination capture fails, then recovers o
           sessionId: handle.sessionId,
         });
         if (!recovered) {
-          const expected = {
-            sessionId: handle.sessionId,
-            followUp: expect.stringContaining("before ending the turn"),
-          };
+          const guidance = expect.stringContaining("before ending the turn");
           expect(running.details).toMatchObject(
-            action === "list" ? { sessions: [expected] } : expected,
+            action === "list"
+              ? { sessions: [{ sessionId: handle.sessionId, followUp: guidance }] }
+              : { sessionId: handle.sessionId, output: guidance },
           );
         }
       }

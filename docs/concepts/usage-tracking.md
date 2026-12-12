@@ -71,7 +71,9 @@ Session usage refreshes as its background projection publishes progress. Until a
 cold cache has any usage data, the page shows a loading placeholder instead of
 zero totals. Session rows without a usage summary show **—**, not zero; measured
 zero values remain visible as zero. Available partial totals stay visible; if a
-refresh fails, select **Refresh** to try again.
+refresh fails, select **Refresh** to try again. A refresh that exhausts worker
+memory leaves the affected totals incomplete and waits five minutes before
+accepting another refresh for the same sessions.
 
 In a selected session's conversation details, search ignores case and matches
 canonically equivalent composed and decomposed Unicode text. Filtering does not
@@ -81,6 +83,8 @@ Detailed report batches share one short wait per agent for pending usage updates
 Session reports have a 15-second data-read budget. If it expires, completed
 batches remain visible as a partial report, with a hint to narrow the date
 range or select a session. Partial totals are not complete billing totals.
+If OpenClaw reaches its memory limit while reading usage, narrow the date range
+or select one session and try again.
 Disconnecting still cancels the request without publishing a response. The
 `usage.cost` method has the same 15-second budget; when no summary is available
 in time, it returns an unavailable error rather than zero totals. Its
@@ -118,21 +122,23 @@ a draft or its visibility was never recorded; invited viewers do not see it, bec
 Roles that see every shared session do not see other operators' draft sessions in
 Usage.
 
-On SQLite agent databases, the report's turn latency p95 (`aggregates.latency.p95Ms`
-in the `sessions.usage` reply) is the p95 of 10,000 timed turns from the most recently
-active sessions in the range: sessions newest first, each session's newest turns first.
-When the range has 10,000 or fewer timed turns, it is exact. A session selection narrows
-it to the selected sessions; other filters do not. With more than one agent, the report
-shows the highest per-agent p95. Each session row's p95 is exact for its turns in the range.
-Like spend, p95 leaves out history a fork copied from its source session and rewritten
-copies of a turn.
+On SQLite agent databases, the detail report's turn latency p95 (`aggregates.latency.p95Ms`
+in a `sessions.usage` reply without `projection: "overview"`) is the p95 of 10,000 timed
+turns from the most recently active sessions in the range: sessions newest first, each
+session's newest turns first. When the range has 10,000 or fewer timed turns, it is exact.
+A session selection narrows it to the selected sessions; other filters do not. With more
+than one agent, the report shows the highest per-agent p95. Each session row's p95 is
+exact for its turns in the range. Like spend, p95 leaves out history a fork copied from
+its source session and rewritten copies of a turn.
 Turns of deleted or cold-stored sessions have no transcript to read and are outside p95;
 the count, average, minimum and maximum still include them. When none of a range's (or
 a session row's) timed turns has a transcript, the p95 is the largest stored
 per-quarter p95, as before. Turns recorded as each turn is saved store no p95, so a
 range whose timed turns are all cold-stored and were recorded that way reports 0.
-Daily latency entries no longer carry `p95Ms`. Agent databases on PostgreSQL keep the
-stored per-quarter value.
+The Usage overview (`projection: "overview"`) reads only the usage tables, never a
+transcript: its p95, for the report and for each row, is the largest stored per-quarter
+p95. Daily latency entries no longer carry `p95Ms`. Agent databases on PostgreSQL keep
+the stored per-quarter value.
 
 A recorded zero-dollar cost is valid cost data. If the selected usage has no
 known price, the cost total and the cost per minute under **Throughput** show
@@ -440,10 +446,13 @@ Pipe a value through verbs left to right; a non-verb segment is the fallback.
 | `num`           | compact count                         | `272000 -> 272k`                  |
 | `fixed:N`       | N decimals (`0..100`, default 2)      | `0.0377`                          |
 | `dur`           | seconds to duration                   | `14820 -> 4h07m`                  |
+| `durms`         | milliseconds to duration              | `45000 -> 45s`                    |
 | `pct`           | append `%`                            | `96 -> 96%`                       |
 | `inv`           | `100 - x`                             | for used to remaining             |
 | `alias:TABLE`   | lookup in `aliases`, echo if unlisted | `medium -> 🌗`                    |
 | `meter:W:SCALE` | W-cell glyph bar over a 0-100 value   | `[⣿⣿⠐⠐⠐]` (`meter:1` = one glyph) |
+
+Use `{timing.duration_ms|durms}` to show response time in a custom footer.
 
 `fixed:N` accepts only a complete decimal integer from 0 through 100. Invalid
 precision arguments make that interpolation empty.

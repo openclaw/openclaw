@@ -14,11 +14,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -68,11 +68,6 @@ if (!values["native-owner"]) {
     const fixturePath = join(scratch, "fixture.mjs");
     const nativeOwner = join(scratch, "request.mjs");
     writeFileSync(fixturePath, fixtureSource);
-    symlinkSync(
-      resolve("extensions/codex/node_modules"),
-      join(scratch, "node_modules"),
-      process.platform === "win32" ? "junction" : "dir",
-    );
     await build({
       stdin: {
         contents: source,
@@ -82,7 +77,6 @@ if (!values["native-owner"]) {
       },
       outfile: nativeOwner,
       bundle: true,
-      packages: "external",
       platform: "node",
       format: "esm",
       plugins: [
@@ -123,6 +117,20 @@ if (!values["native-owner"]) {
                 ),
               ),
             }));
+            // Resolve external packages from their importing workspace, before moving the bundle.
+            builder.onResolve({ filter: /^[\w@]/ }, async (args) => {
+              if (args.pluginData || args.path.startsWith("node:")) {
+                return undefined;
+              }
+              const { path } = await builder.resolve(args.path, {
+                kind: args.kind,
+                resolveDir: args.resolveDir,
+                pluginData: true,
+              });
+              return path.includes(`${sep}node_modules${sep}`)
+                ? { path: pathToFileURL(path).href, external: true }
+                : undefined;
+            });
           },
         },
       ],

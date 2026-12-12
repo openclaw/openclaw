@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawChatUI
 import OpenClawProtocol
 import Testing
 @testable import OpenClaw
@@ -6,6 +7,35 @@ import Testing
 
 @MainActor
 struct RootEventSubscriptionTests {
+    @Test func logVerbosityChangesKeepModelCatalogs() throws {
+        let cases: [(String, Bool)] = [
+            (#"{"changedPaths":["logging.level"]}"#, false),
+            (#"{"changedPaths":["logging.consoleLevel"]}"#, false),
+            (#"{"changedPaths":["logging.level","logging.consoleLevel"]}"#, false),
+            (#"{"changedPaths":["models.providers","auth.profiles"]}"#, true),
+            (#"{"changedPaths":["logging.level","models.providers"]}"#, true),
+            (#"{"changedPaths":["logging"]}"#, true),
+            (#"{"changedPaths":[]}"#, true),
+            (#"{"changedPaths":["logging.level",42]}"#, true),
+            (#"{}"#, true),
+            ("null", true),
+        ]
+        for (payload, shouldRefresh) in cases {
+            let json = #"{"type":"event","event":"config.changed","payload":\#(payload)}"#
+            let frame = try JSONDecoder().decode(EventFrame.self, from: Data(json.utf8))
+            let event = OpenClawChatGatewayPayloadCodec.event(from: frame)
+            if shouldRefresh {
+                guard case .modelSelectionChanged = event else {
+                    Issue.record("Expected model refresh for \(payload)")
+                    continue
+                }
+                #expect(event?.refreshesModelCatalog(forAgentID: nil) == true)
+            } else {
+                #expect(event == nil, "Unexpected model refresh for \(payload)")
+            }
+        }
+    }
+
     @Test(arguments: [false, true])
     func `root event subscriptions keep owner events through unrelated chat bursts`(operatorEvents: Bool) async {
         let gateway = GatewayNodeSession()

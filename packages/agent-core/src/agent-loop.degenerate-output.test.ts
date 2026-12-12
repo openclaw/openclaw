@@ -150,3 +150,58 @@ describe("degenerate tool-call arguments through Chat Completions", () => {
     expect(calls).toEqual([{ code }]);
   });
 });
+
+describe("whitespace-only text and reasoning through Chat Completions", () => {
+  it.each([
+    { block: "text", delta: (text: string) => ({ content: text }) },
+    { block: "reasoning", delta: (text: string) => ({ reasoning_content: text }) },
+  ])("stops a $block block that only grows whitespace", async ({ delta }) => {
+    let whitespaceSent = 0;
+    let requests = 0;
+    const closed = Promise.withResolvers<void>();
+    let streaming = Promise.resolve();
+    await withServer(
+      (_req, res) => {
+        requests += 1;
+        startSse(res);
+        res.on("close", () => closed.resolve());
+        writeSse(
+          res,
+          makeCompletionsChunk({ role: "assistant", ...delta("Checking the status.") }),
+        );
+        streaming = (async () => {
+          for (let index = 0; whitespaceSent < 20_000 && !res.destroyed; index += 1) {
+            writeSse(res, makeCompletionsChunk(delta(index % 2 ? "    " : "\n")));
+            whitespaceSent += index % 2 ? 4 : 1;
+            await setImmediate();
+          }
+          if (!res.destroyed) {
+            writeSse(res, makeCompletionsChunk({}, "stop"));
+          }
+          res.end("data: [DONE]\n\n");
+        })();
+      },
+      async (baseUrl) => {
+        const { run } = fixtures.captureToolLoop({
+          tools: [],
+          config: {
+            model: makeCompletionsModel({ baseUrl, reasoning: true }),
+            apiKey: "synthetic-test-key",
+          },
+          streamFn: createOpenAICompletionsTransportStreamFn(),
+        });
+        const messages = await run;
+        await closed.promise;
+        await streaming;
+        expect(messages.at(-1)).toMatchObject({
+          role: "assistant",
+          stopReason: "error",
+          errorCode: "openclaw_repetitive_output",
+          content: [{ type: "text", text: "[Repetitive output stopped]" }],
+        });
+      },
+    );
+    expect(requests).toBe(1);
+    expect(whitespaceSent).toBeLessThan(8_000);
+  });
+});

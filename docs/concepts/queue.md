@@ -46,7 +46,7 @@ Same-conversation collaborative steering is enabled by default on other inbound 
 
 `/queue` controls what normal inbound messages do while a session already has an active run:
 
-- `steer`: inject messages into the active runtime, including while it is executing tools. OpenClaw lets the first executable call of an assistant message start before steering can skip its unstarted sequential tail. Running tools finish, and parallel batches never skip calls for steering. After each batch settles, OpenClaw checks steering before stop hooks and makes it visible after the tool results, before the next model decision. Codex app-server receives one batched `turn/steer` and applies it at the next model boundary. If steering is unavailable, OpenClaw waits until the active run ends before starting the prompt.
+- `steer`: inject messages into the active runtime, including while it is executing tools. OpenClaw lets the first executable call of an assistant message start before steering can skip its unstarted sequential tail. Running tools finish. A parallel batch that launched before the steer arrived is never skipped; a batch that would launch while a steer is already waiting runs sequentially, so only its first executable call starts. After each batch settles, OpenClaw checks steering before stop hooks and makes it visible after the tool results, before the next model decision. Codex app-server receives one batched `turn/steer` and applies it at the next model boundary. If steering is unavailable, OpenClaw waits until the active run ends before starting the prompt.
 - `followup`: do not steer. Enqueue each message for a later agent turn after the current run ends.
 - `collect`: do not steer. Coalesce compatible queued messages into a **single** followup turn after the quiet window. Messages must share routing, authorization, and execution settings and must not have distinct exclusive admission lifecycles.
 - `interrupt`: abort the active run for that session, then run the newest message. This cancellation does not resume the old turn through Gateway restart recovery.
@@ -240,7 +240,7 @@ access cancels the collected turn and blocks further effects.
   do not own active-run timeout semantics; only the active phase does.
 - A queued request that expires or is cancelled before execution settles only
   that request. Its saved input stays marked cancelled; it does not end the
-  active turn, pause its goal, or add an active-run failure to the conversation.
+  active turn or add an active-run failure to the conversation.
 - Removing a specific queued message in Control UI also hides that pending
   prompt and its attachments. The cancellation record prevents replay after
   reconnect. Stop and timeout cancellations keep their recovery messages.
@@ -311,6 +311,15 @@ Queued channel input is adopted only after the session owner accepts durable
 input and recovery custody. Preparation failures before acceptance keep ingress retryable;
 failures after acceptance produce a terminal error reply without replaying the
 input. Entering the session controller alone does not complete ingress.
+One exception covers a busy native thread: when the agent harness certifies that it
+refused before sending a native turn because another run still holds the session's
+thread, and no attempt in the run has reached native work, the same run waits and
+retries (2 seconds, doubling up to 60 seconds, for at most 10 minutes). The input is
+then answered once the thread frees. Stop ends the wait. If the thread stays busy,
+the reply says the message was not processed so the sender can send it again.
+Only harnesses that certify the busy refusal get this wait; the bundled Codex
+harness does. Other refusals still end the run at once, while a certified busy
+refusal can take up to 10 minutes to reach its final reply.
 Repeated preparation errors stop renewing the waiting heartbeat, allowing the
 existing ingress watchdog to apply its retry and dead-letter policy. Normal
 capacity waits keep their heartbeat.
@@ -345,7 +354,7 @@ The Control UI **System busyness** overlay and `diagnostics.lanes` report plugin
 
 - If commands seem stuck, enable verbose logs and look for "queued for ...ms" lines to confirm the queue is draining.
 - In `lane wait exceeded`, `activeAhead` counts active tasks when the entry was queued; `activeNow` counts them immediately before it starts. `activeAhead=1 activeNow=0` can mean the preceding task just finished, even after a long wait. It does not establish a leaked slot. Admission failures and completed tasks release their slots and drain queued successors even when diagnostics throw; `lane task diagnostics failed after settlement` identifies a task whose completion logging failed after its caller settled.
-- The operation-owned watchdog observes native progress and real wait deadlines independently of diagnostic logging. A stalled turn requests cancellation of its captured native attempt; unresolved cleanup continues to fence the next turn.
+- The operation-owned watchdog observes native progress and real wait deadlines independently of diagnostic logging. A tool that settles counts as progress whether it succeeded or failed, so a long command that times out or is killed does not leave the turn past its stall deadline while a context engine prepares the next model request; an aborted tool does not count. A stalled turn requests cancellation of its captured native attempt; unresolved cleanup continues to fence the next turn.
 - When diagnostics are enabled, sessions that remain in `processing` past the built-in warning threshold with no observed reply, tool, status, block, or ACP progress are classified by current activity:
   - Completing a message dispatch does not make an active run idle. A steer handed to a running tool leaves the session `processing`; the tool remains visible as `activeWorkKind=tool_call` until it finishes.
   - Active work with recent progress logs as `session.long_running`. Owned silent model calls also stay `session.long_running` until the built-in abort threshold so slow or non-streaming providers are not reported as stalled too early.

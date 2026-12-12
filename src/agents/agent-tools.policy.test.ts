@@ -12,6 +12,7 @@ import {
   resolveInheritedToolPolicyForSession,
   resolveSubagentToolPolicyForSession,
 } from "./agent-tools.policy.js";
+import { resolveRequesterConversationToolPolicy } from "./requester-tool-policy.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { isToolAllowedByPolicyName } from "./tool-policy-match.js";
 
@@ -88,18 +89,43 @@ describe("resolveGroupToolPolicy group context validation", () => {
     }),
     tools: { allow: ["read"] },
   };
-  function groupPolicy(params: Omit<Parameters<typeof resolveGroupToolPolicy>[0], "config">) {
-    return resolveGroupToolPolicy({ config, messageProvider: "whatsapp", ...params });
+  function requesterPolicy(params: {
+    sessionKey: string;
+    groupId: string;
+    spawnedBy?: string;
+    admitted: boolean;
+  }) {
+    const facts = {
+      messageProvider: "whatsapp",
+      chatType: "group" as const,
+      groupId: params.groupId,
+    };
+    return resolveRequesterConversationToolPolicy({
+      config,
+      sessionKey: params.sessionKey,
+      spawnedBy: params.spawnedBy,
+      ...(params.admitted
+        ? { requesterOrigin: { sessionKey: params.sessionKey, ...facts } }
+        : facts),
+    });
   }
 
   it.each([
-    ["forged groupId", "main", "trusted-group", undefined, undefined],
-    ["session overrides caller", "whatsapp:group:safe-room", "trusted-group", undefined, ["read"]],
+    ["forged groupId", "main", "trusted-group", undefined, false, undefined],
+    [
+      "session overrides caller",
+      "whatsapp:group:safe-room",
+      "trusted-group",
+      undefined,
+      false,
+      ["read"],
+    ],
     [
       "spawnedBy group",
       "main",
       "trusted-group",
       "agent:main:whatsapp:group:trusted-group",
+      false,
       ["exec", "read", "write", "edit"],
     ],
     [
@@ -107,12 +133,23 @@ describe("resolveGroupToolPolicy group context validation", () => {
       "whatsapp:group:room:sender:alice",
       "room",
       undefined,
+      false,
       ["read"],
     ],
-  ] as const)("%s", (_name, session, groupId, spawnedBy, allow) => {
-    expect(groupPolicy({ sessionKey: `agent:main:${session}`, groupId, spawnedBy })).toEqual(
-      allow ? { allow } : undefined,
-    );
+    ["admitted group in a forked session", "fork:7a0f6c7e", "safe-room", undefined, true, ["read"]],
+    ["admitted group in the main session", "main", "safe-room", undefined, true, ["read"]],
+    [
+      "session group before admitted group",
+      "whatsapp:group:safe-room",
+      "trusted-group",
+      undefined,
+      true,
+      ["read"],
+    ],
+  ] as const)("%s", (_name, session, groupId, spawnedBy, admitted, allow) => {
+    expect(
+      requesterPolicy({ sessionKey: `agent:main:${session}`, groupId, spawnedBy, admitted }),
+    ).toEqual(allow ? { allow } : undefined);
   });
 
   it("prefers the topic policy over the base group for a topic-sender session", () => {

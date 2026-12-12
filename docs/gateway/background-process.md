@@ -50,7 +50,8 @@ Behavior:
 - A completion wake lets the agent continue outstanding work; it does not require a new chat message. The agent is instructed to report requested results not yet delivered, meaningful outcome changes, or new actionable failures, and stay silent for routine, duplicate, superseded, or already-recovered results. A completion without captured output, such as a command that redirected its output to a file, continues the same way, so the agent can read that file and report. This is a model instruction, not a rule-based notification filter, and it does not disable the completion turn. A silent completion turn is valid in every conversation, including Control UI chats; subagent runs still require a final result, so their wake asks for a short visible result instead of offering silence.
 - Raw exec completion notices stay in the agent's transcript but are hidden from the Control UI's chat history and live message updates. The agent's user-facing reply remains visible.
 - A host command started in a chat conversation completes through ordinary execution in that conversation: the completion turn runs with its session history, and any reply goes back to the captured account, chat, and topic. It waits behind existing work in that session, independently of heartbeat cadence, active hours, and delivery settings. A command started in an automatically silent run keeps that restriction for its completion. Current session permissions and tool restrictions can tighten the captured permissions before execution.
-- Completions that arrive while an earlier completion turn in the same conversation is still queued or running wait for it, plus about one second for close stragglers, then share one turn: the agent gets every waiting result (each with its process ID, status, exit code, duration and output tail) in one message instead of one turn per command. One shared turn carries at most about 8,000 characters of results; later results start the next turn. Only completions of commands started by the same request and the same agent run share a turn: a request Stop retires the whole shared turn, and the turn's input provenance names one launching run. A completion with no earlier completion turn in flight starts at once, as before. A waiting completion can start after a human message queued in `followup` or `collect` mode.
+- A completion waits about one second, or until an earlier completion turn in the same conversation settles and about one second more, then every completion waiting by then shares one turn: the agent gets every waiting result (each with its process ID, status, exit code, duration and output tail) in one message instead of one turn per command. One shared turn carries at most about 8,000 characters of results; later results start the next turn. Only completions of commands started by the same request and the same agent run share a turn: a request Stop retires the whole shared turn, and the turn's input provenance names one launching run. A waiting completion can start after a human message queued in `followup` or `collect` mode.
+- After 20 completion turns since the last human message in a conversation, later completions do not start a turn: the conversation gets one notice that automatic follow-ups are paused, and each later completion shows as not run. This stops a command whose completion turn starts another command from waking the conversation forever. The next human message resets the count; `process log` keeps each command's output.
 - Before a Gateway restart, when a channel owner started the command, its completion turn keeps that owner's owner-only tools, such as `openclaw` and `gateway`, so the agent can finish the task without a new message. OpenClaw rechecks owner status against the current config each time; if the sender is no longer an owner, the tools stay unavailable. Commands started by other senders do not inherit those owner-only tools. After restart, durable outcomes run as the requester who started the command, as described below.
 - Isolated cron exec completions stay on the originating run's session, including jobs with `delivery.mode: "announce"`. They never wake the agent main session. A completion accepted while that run is active waits for it to finish before starting a follow-up turn. Completions not yet accepted when the originating run ends cannot start another turn; retained output remains available through `process poll` or `process log`. Jobs with `delivery.mode: "none"` keep automatic completion wakes disabled. The cron job's normal announcement delivery is unchanged.
 - A failed background command wakes its originating session even when other sessions or automations are busy. If that session is still running, the completion waits until it is free. This also applies when a watcher exits before the work it was watching finishes.
@@ -60,9 +61,10 @@ Behavior:
 - Timeouts also wake the session when the command produced no output. The completion includes retry-safety guidance: verify any external side effects before retrying.
 - Manually canceled commands do not trigger completion notifications, even when they produced output. Retained output remains available through `process poll` or `process log`. Cleanup failures from `process kill` still notify; request Stop reports cleanup failures through its error response without starting a completion turn.
 - Request Stop also retires the ordinary command's queued or running completion turn, including after its retained process output expires. A stopped continuation cannot deliver a late reply or retry itself. Unrelated queued events and later human requests remain eligible to run.
+- In the Control UI, a chat that yields to wait for a background command is marked as waiting while the command runs. Detached commands the chat did not yield for do not show this status. The waiting indicator is not restored after a Gateway restart, even when a durable command continues running.
 - If automatic completion wake is unavailable, or `tools.exec.notifyOnExitEmptySuccess=false` keeps silent successes quiet, poll with `process`.
-- Hidden subagent runs and isolated cron runs end with their final reply, so their running results say to call `sessions_yield` if only waiting remains. `sessions_yield` awaits the wake-armed commands this run started, bounded by each command's `timeoutSeconds`, and the first exit resumes the same run with the exit result. Without that yield, the subagent's final reply ends its task and OpenClaw stops the command. Visible spawned sessions are woken like other sessions.
-- A quiet foreground command with an unexpired execution allowance is reported as long-running. Once that allowance expires, stalled-session recovery can abort the owning run; elapsed idle time alone is not progress. `process poll` and `process log` are exempt from [loop detection](/tools/loop-detection); when a command's exit will wake the agent, a poll with no new output says to end the turn (or call `sessions_yield`) instead of polling.
+- Hidden subagent runs and isolated cron runs end with their final reply, so their running results say to call `sessions_yield` if only waiting remains. `sessions_yield` awaits the wake-armed commands this run started, bounded by each command's `timeoutSeconds`, and the first exit resumes the same run with the exit result. If a hidden subagent's command already exited and nothing else runs, `sessions_yield` returns that command's result instead, and the turn continues. Without that yield, the subagent's final reply ends its task and OpenClaw stops the command. Visible spawned sessions are woken like other sessions.
+- A quiet foreground command with an unexpired execution allowance is reported as long-running. Once that allowance expires, stalled-session recovery can abort the owning run; elapsed idle time alone is not progress. `process poll` and `process log` are exempt from [loop detection](/tools/loop-detection); when a command's exit will wake the agent, a poll with no new output says to end the turn (or call `sessions_yield`) instead of polling, and from the second consecutive empty poll it also says that further polls return nothing new until the command prints or exits.
 - Don't emulate saved reminders, recurring work or cross-session follow-ups with `sleep` loops or repeated polling; use cron for those. A one-time wait in the current conversation is one background command.
 
 ### Env overrides
@@ -220,9 +222,9 @@ existing restart and suspension behavior.
 so while the proxy is enabled every service runs as an ordinary background process and
 keeps its proxy access; no grant or binding is persisted. A
 [managed GitHub identity](/gateway/config-tools/github-identity) remains available to
-durable commands: its direct credential and Git author environment are bound at launch.
-Running commands retain that token without refresh, so a very long process can outlive a
-short-lived credential.
+durable commands. OpenClaw sets the credential and Git author environment at launch.
+On Linux and macOS, `gh` and `git` invoked through `PATH` automatically pick up credential
+refreshes while the command runs. The command's own `$GH_TOKEN` keeps its launch value.
 
 Stdout and stderr append to a per-process log under
 `$OPENCLAW_STATE_DIR/processes/`. A small ownership row in the
@@ -230,8 +232,10 @@ Stdout and stderr append to a per-process log under
 records the process, owning agent and session generation, unit identity, cwd, log
 path, start time, notification policy, terminal outcome, and the requester's saved
 source (the same record a queued message keeps; never a grant). It contains no
-environment values, credentials, command arguments, or output. After restart, the
-displayed command is a generic summary rather than the original command text.
+environment values, credentials, command arguments, or output. The Processes panel
+keeps the title supplied at launch across restarts. Without a usable title, it
+shows a recognized executable name and the process ID, or a generic label and
+the ID. Older records without a saved title keep their generic name.
 Logs are named local artifacts and can contain whatever the command prints. The
 in-memory output caps do not limit a running command's log file size.
 
@@ -489,6 +493,39 @@ For `action: "log"`, `output` contains the requested log page, including paging,
 retention, and input-recovery hints. Invalid actions and unknown session IDs include
 an `error` message alongside `status: "failed"`. Terminal process failures retain
 their exit facts, including `finalizationFailed: true` when cleanup failed.
+
+## Preserving diagnostic output
+
+For a build or service startup that you may need to investigate later, redirect
+stdout and stderr to a file before starting it. `process log` can only read the
+retained in-memory output; increasing the TTL does not preserve it across a
+Gateway restart.
+
+Use the project's directory as `exec.workdir`. For a POSIX shell:
+
+```bash
+mkdir -p .dev-runtime && npm run build > .dev-runtime/build.log 2>&1
+```
+
+For PowerShell on Windows:
+
+```powershell
+New-Item -ItemType Directory -Force .dev-runtime -ErrorAction Stop | Out-Null
+npm.cmd run build > .dev-runtime/build.log 2>&1
+exit $LASTEXITCODE
+```
+
+The Windows example uses `npm.cmd` and preserves its exit code so a failed build
+still reports failure. These examples overwrite `build.log`; choose a distinct
+filename for each run you want to keep. Redirection follows the existing
+[exec approval policy](/tools/exec-approvals) and may require approval.
+
+Use `yieldMs` for ordinary long-running work, then collect the returned process
+handle when needed. Redirected commands can be quiet while running. Read the log
+file to investigate a failure and include its path with the result. On a persistent
+Gateway workspace, the file remains after process-result expiry or a Gateway
+restart; sandbox or worker workspace cleanup can still remove it. Log files are
+user-managed and can contain sensitive output: remove them when no longer needed.
 
 ## Examples
 

@@ -243,6 +243,7 @@ async function ensureFinalTag(ctx: ReleaseContext): Promise<void> {
     }
     return;
   }
+  await ctx.run("node", ["scripts/check-release-notes-range.mts", state.tag, sha, state.repo]);
   const tagged = await ctx.run(
     "git",
     ["tag", "-s", state.tag, sha, "-m", `OpenClaw ${state.release}`],

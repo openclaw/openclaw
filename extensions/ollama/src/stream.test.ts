@@ -817,13 +817,12 @@ describe("native Ollama reasoning", () => {
   });
 });
 
-it("sends a request for a separate endpoint without the chat server's credentials", async () => {
-  const baseUrl = "http://127.0.0.1:11435";
+it.each([STREAM_MODEL.baseUrl, "http://127.0.0.1:11435"])("vision auth at %s", async (baseUrl) => {
   const model = { ...STREAM_MODEL, headers: { "x-chat-key": "chat-only" } };
   const options = {
     apiKey: "chat-only",
     headers: model.headers,
-    requestEndpoint: { baseUrl, headers: { Authorization: "Bearer vision-only" } },
+    requestEndpoint: { baseUrl, headers: { authorization: "Bearer vision-only" } },
   };
   await successfulRequest(
     model,
@@ -834,7 +833,7 @@ it("sends a request for a separate endpoint without the chat server's credential
   const request = fetchWithSsrFGuardMock.mock.calls[0]?.[0];
   expect(request.url).toBe(baseUrl + "/api/chat");
   expect(new Headers(request.init.headers).get("authorization")).toBe("Bearer vision-only");
-  expect(new Headers(request.init.headers).has("x-chat-key")).toBe(false);
+  expect(new Headers(request.init.headers).has("x-chat-key")).toBe(baseUrl === model.baseUrl);
 });
 
 async function sentThinking(

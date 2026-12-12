@@ -108,10 +108,11 @@ function dispatch(
   dispatcherOptions: Partial<
     Parameters<typeof dispatchInboundMessageWithBufferedDispatcher>[0]["dispatcherOptions"]
   > = {},
+  cfg: Parameters<typeof dispatchInboundMessageWithBufferedDispatcher>[0]["cfg"] = {},
 ) {
   return dispatchInboundMessageWithBufferedDispatcher({
     ctx: typeof message === "string" ? buildForegroundCtx(message) : message,
-    cfg: {},
+    cfg,
     dispatcherOptions: {
       ...dispatcherOptions,
       deliver:
@@ -396,4 +397,68 @@ describe("foreground reply delivery order", () => {
       }
     },
   );
+
+  it("delivers unmarked authorized /login cancel immediately while keeping unmarked unauthorized turns fenced", async () => {
+    const deliveries: Delivery[] = [];
+    const older = pause();
+    const unauthorizedStarted = createDeferred();
+    const pending: Promise<unknown>[] = [];
+    mockReplies({
+      "login-turn": finalReply("login ended", older.wait),
+      "cancel-authorized": finalReply("Provider login cancelled for this chat."),
+      "cancel-unauthorized": finalReply(
+        "unauthorized reply",
+        undefined,
+        unauthorizedStarted.resolve,
+      ),
+    });
+    const ircCtx = (messageId: string, overrides: Partial<MsgContext> = {}) =>
+      buildForegroundCtx(messageId, {
+        SessionKey: "agent:main:irc:direct:owner",
+        Provider: "irc",
+        Surface: "irc",
+        OriginatingChannel: "irc",
+        OriginatingTo: "irc:owner",
+        ...overrides,
+      });
+    const unmarkedCancel = (messageId: string, authorized: boolean) =>
+      ircCtx(messageId, {
+        Body: "/login cancel",
+        RawBody: "/login cancel",
+        CommandBody: "/login cancel",
+        CommandSource: undefined,
+        CommandAuthorized: authorized,
+        CommandTurn: {
+          kind: "normal",
+          source: "message",
+          authorized: false,
+          commandName: "login",
+          body: "/login cancel",
+        },
+      });
+    try {
+      const loginDispatch = dispatch(ircCtx("login-turn"), deliveries);
+      pending.push(loginDispatch);
+      await older.started;
+
+      const cancelDispatch = dispatch(unmarkedCancel("cancel-authorized", true), deliveries);
+      pending.push(cancelDispatch);
+      await expect(cancelDispatch).resolves.toEqual(settledFinalResult());
+      expect(deliveries).toEqual(finals("Provider login cancelled for this chat."));
+
+      const deniedDispatch = dispatch(unmarkedCancel("cancel-unauthorized", false), deliveries);
+      pending.push(deniedDispatch);
+      await unauthorizedStarted.promise;
+      expect(deliveries).toEqual(finals("Provider login cancelled for this chat."));
+
+      older.release();
+      await Promise.all([loginDispatch, deniedDispatch]);
+      expect(deliveries).toEqual(
+        finals("Provider login cancelled for this chat.", "login ended", "unauthorized reply"),
+      );
+    } finally {
+      older.release();
+      await Promise.allSettled(pending);
+    }
+  });
 });

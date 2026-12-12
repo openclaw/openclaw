@@ -1,11 +1,24 @@
+import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { NODE_WORKER_BUNDLE_INSTALL_COMMAND } from "../../infra/node-commands.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+import type { NodeWorkerPreparedWorkspaceInput } from "../../worker/node-workspace-prepared-protocol.js";
+import { NODE_WORKSPACE_EMPTY_MANIFEST_REF } from "../../worker/node-workspace-transfer-protocol.js";
+import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
+import { createGatewayNodeWorkerBundleInstaller } from "./node-worker-bundle-installer.js";
+import { createNodeWorkerBundleTransferService } from "./node-worker-bundle-transfer-service.js";
+import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-support.js";
+import { createNodeWorkerPreparedWorkspaceTransport } from "./node-worker-prepared-workspace-transport.js";
+import { createNodeWorkspaceTransferService } from "./node-workspace-transfer-service.js";
 import { createWorkerNodeProvisioning } from "./provider-node-provisioning.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.useRealTimers());
 
-function fixture() {
+function fixture(checkpointUpload = false) {
   const artifact = {
     install: "bundle",
     tarballSha256: "b".repeat(64),
@@ -22,7 +35,19 @@ function fixture() {
     profileSnapshot: {
       settings: {},
       project: {
-        root: "/synthetic/repository",
+        ...(checkpointUpload
+          ? {
+              source: {
+                kind: "repository",
+                url: "https://github.com/acme/project.git",
+                repositoryId: "123",
+                owner: {
+                  agent: { agentId: "main", provenance: null },
+                  identity: { source: "anonymous" },
+                },
+              },
+            }
+          : { root: "/synthetic/repository" }),
         key: "a".repeat(64),
         baseCommit: "a".repeat(40),
         preparation: {
@@ -89,6 +114,7 @@ function fixture() {
     saveError: async () => record,
     commitReady,
     failBootstrap,
+    inspectLease: async () => ({ status: "active", sharedHost: false }),
   };
   const lease = {
     leaseId: "synthetic-lease",
@@ -112,8 +138,119 @@ function fixture() {
       undefined,
       workspace,
     );
-  return { options, finish, commitReady, failBootstrap };
+  return { options, finish, commitReady, failBootstrap, record, workspace, artifact };
 }
+
+it.each([false, true])(
+  "reaches READY after both provisioning operations lose the enrolled connection (checkpoint upload=%s)",
+  async (checkpointUpload) => {
+    const f = fixture(checkpointUpload);
+    const uploadClaims: boolean[] = [];
+    const first = createNodeWorkerBundleTestNode({ nodeId: "synthetic-node" });
+    const replacement = { ...first, connId: "reconnected" };
+    const reconnected = createDeferredCore();
+    const seen = new Map<string, number>();
+    const inspectLease = vi.fn(f.options.inspectLease);
+    f.options.inspectLease = inspectLease;
+    let current = first;
+    const transport: NodeWorkerSupervisorTransport = {
+      getCurrentNode: async (_nodeId, reconnect) => {
+        if (reconnect?.afterConnId) {
+          await reconnected.promise;
+        }
+        return current;
+      },
+      listCurrentNodes: async () => [current],
+      hasCurrentRunner: () => true,
+      isCurrent: (node) => node === current,
+      invoke: async ({ command, node, params, isDispatchAuthorized }) => {
+        if (command !== NODE_WORKER_BUNDLE_INSTALL_COMMAND) {
+          const input = params as NodeWorkerPreparedWorkspaceInput;
+          if (input.action === "register" && input.initialCheckpointCapture) {
+            const tokens = input.initialCheckpointCapture;
+            uploadClaims.push(
+              (
+                [
+                  [tokens.checkpointToken, input.sourceManifestRef],
+                  [tokens.publicationToken, NODE_WORKSPACE_EMPTY_MANIFEST_REF],
+                ] as const
+              ).every(([token, baseManifestRef]) =>
+                Boolean(
+                  workspaceTransfer.authorize({
+                    token,
+                    route: {
+                      kind: "reconcile",
+                      direction: "upload",
+                      environmentId: f.record.environmentId,
+                      baseManifestRef,
+                    },
+                  }),
+                ),
+              ),
+            );
+          }
+        }
+        seen.set(command, (seen.get(command) ?? 0) + 1);
+        if (node === first) {
+          if (seen.size === 2) {
+            current = replacement;
+            reconnected.resolve();
+          }
+          return { ok: false, error: { code: "DISCONNECTED", message: "node disconnected" } };
+        }
+        expect(isDispatchAuthorized()).toBe(true);
+        return {
+          ok: true,
+          payload:
+            command === NODE_WORKER_BUNDLE_INSTALL_COMMAND
+              ? {
+                  bundleHash: f.artifact.bundleHash,
+                  openclawVersion: f.artifact.openclawVersion,
+                  protocolFeatures: f.artifact.protocolFeatures,
+                }
+              : {
+                  gatewayNamespace: "gateway",
+                  environmentId: f.record.environmentId,
+                  ...f.workspace,
+                },
+        };
+      },
+    };
+    const transfer = createNodeWorkerBundleTransferService();
+    const workspaceTransfer = createNodeWorkspaceTransferService({
+      temporaryRoot: path.join(tempDirs.make("provisioning-reconnect-"), "transfers"),
+      getOwner: () => ({ environment: f.record, credential: undefined }),
+    });
+    f.options.ensureNodeWorkerBundle = createGatewayNodeWorkerBundleInstaller({
+      gatewayNamespace: "gateway",
+      getTransport: () => transport,
+      transfer,
+      log: { info: () => {}, warn: () => {} },
+    });
+    f.options.registerPreparedWorkspace = createNodeWorkerPreparedWorkspaceTransport({
+      store: { get: () => f.record, getCredential: () => undefined },
+      placementStore: { get: () => undefined, getAsync: async () => undefined },
+      gatewayNamespace: "gateway",
+      getNodeTransport: () => transport,
+      workspaceTransfer,
+    }).registerPreparedWorkspace;
+    try {
+      await f.finish();
+      expect(f.commitReady).toHaveBeenCalledOnce();
+      expect(f.failBootstrap).not.toHaveBeenCalled();
+      expect(inspectLease).toHaveBeenCalledOnce();
+      expect(seen.get(NODE_WORKER_BUNDLE_INSTALL_COMMAND)).toBe(2);
+      if (checkpointUpload) {
+        expect(uploadClaims).toEqual([true, true]);
+      } else {
+        expect([...seen.values()]).toEqual([2, 2]);
+      }
+    } finally {
+      transfer.closeAll();
+      await workspaceTransfer.closeAll();
+    }
+  },
+);
 
 it("overlaps worker installation and repository registration with recorded snapshot-fork timings", async () => {
   vi.useFakeTimers();

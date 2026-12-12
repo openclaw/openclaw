@@ -11,7 +11,10 @@ import type { ApplicationContext } from "../../../app/context.ts";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import { copyMarkdownLabel, handleCopyButton } from "../../../components/copy-button-state.ts";
 import type { MarkdownFileLinkTarget } from "../../../components/markdown-file-links.ts";
-import { selectedRenderedMathParts } from "../../../components/markdown-math-element.ts";
+import {
+  selectedMathHtml,
+  selectedRenderedMathParts,
+} from "../../../components/markdown-math-element.ts";
 import type { SessionLinkTarget } from "../../../components/markdown-session-links.ts";
 import { releaseMarkdownTables } from "../../../components/markdown-tables.ts";
 import type { PersonActivityRouting } from "../../../components/person-activity-link.ts";
@@ -85,6 +88,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
       | "onOpenSubagent"
       | "onOpenSubagents"
       | "onRetryQueuedMessage"
+      | "onDiscardQueuedMessage"
       | "onSteerNow"
       | "onRewindMessage"
       | "onFocusComposer"
@@ -188,6 +192,11 @@ export type ChatThreadProps = Omit<
     startupLabel?: string;
     retryAt?: number;
     onRetryRun?: (runId: string) => void;
+    retryTimer?: {
+      runId?: string;
+      schedule: (runId: string, resetAt: number, retry: () => void) => void;
+      cancel: () => void;
+    };
     onStartNewSession?: (runId: string, summary: string) => void;
     failureActionsRunId?: string;
     onDismissPendingInput?: (inputId: string) => void;
@@ -235,7 +244,7 @@ export type ChatThreadProps = Omit<
     ) => void;
     resolveHomeAgentSelection?: (
       sourceNode?: Node | null,
-    ) => ((selection: ChatSelectionSource) => void) | undefined;
+    ) => ((selection: ChatSelectionSource, anchorRect: DOMRect) => void) | undefined;
     onCompanionSelection?: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
     onNewSessionSelection?: (selection: ChatSelectionSource) => void;
     /** Shows one of the session's subagents. */
@@ -556,6 +565,36 @@ export function transcriptRewindOptions(
       entryId && props.onRewindMessage ? () => rewindTranscriptMessage(props, entryId) : undefined,
     rewindDisabled: Boolean(props.runActive || props.runWorking),
   };
+}
+
+export function handleTranscriptCopy(event: ClipboardEvent) {
+  if (
+    event.defaultPrevented ||
+    !event.clipboardData ||
+    event
+      .composedPath()
+      .some(
+        (target) =>
+          target instanceof HTMLElement &&
+          (target.isContentEditable || target.matches("input, textarea, select")),
+      )
+  ) {
+    return;
+  }
+  const selection = window.getSelection();
+  if (
+    !(event.currentTarget instanceof Element) ||
+    !selectionIntersectsElement(selection, event.currentTarget)
+  ) {
+    return;
+  }
+  const parts = selectedRenderedMathParts(selection);
+  if (parts) {
+    const text = parts.join("");
+    event.clipboardData.setData("text/plain", text);
+    event.clipboardData.setData("text/html", selectedMathHtml(selection.getRangeAt(0), text));
+    event.preventDefault();
+  }
 }
 
 export function handleTranscriptContextMenu(

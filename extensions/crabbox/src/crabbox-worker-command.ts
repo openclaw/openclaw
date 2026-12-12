@@ -75,55 +75,22 @@ export async function runCrabboxCommand(params: {
   const deadline = performance.now() + params.timeoutMs;
   const json = params.args.includes("--json");
   const maxStdoutBytes = json ? MAX_JSON_OUTPUT_BYTES : MAX_OUTPUT_BYTES;
-  const idIndex = params.args.indexOf("--id");
-  const leaseId = params.args[0] === "run" && idIndex >= 0 ? params.args[idIndex + 1] : undefined;
-  const claimChanged = leaseId ? `lease ${leaseId} claim changed; retry` : undefined;
-  let attemptTimeoutMs = params.timeoutMs;
   let result: SpawnResult;
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      result = await runCrabboxProcess([params.binary, ...params.args], {
-        timeoutMs: attemptTimeoutMs,
-        maxOutputBytes: { stdout: maxStdoutBytes, stderr: MAX_OUTPUT_BYTES },
-        killProcessTree: true,
-        ...(params.killGraceMs === undefined ? {} : { killGraceMs: params.killGraceMs }),
-        ...(params.env === undefined ? {} : { env: params.env }),
-        ...(params.input === undefined ? {} : { input: params.input }),
-        ...(params.signal ? { signal: params.signal } : {}),
-      });
-    } catch (error) {
-      params.signal?.throwIfAborted();
-      throw crabboxExecutionError(params.action, error);
-    }
-    // The runner owns child/tree settlement; cancellation must not release that custody early.
+  try {
+    result = await runCrabboxProcess([params.binary, ...params.args], {
+      timeoutMs: params.timeoutMs,
+      maxOutputBytes: { stdout: maxStdoutBytes, stderr: MAX_OUTPUT_BYTES },
+      killProcessTree: true,
+      ...(params.killGraceMs === undefined ? {} : { killGraceMs: params.killGraceMs }),
+      ...(params.env === undefined ? {} : { env: params.env }),
+      ...(params.input === undefined ? {} : { input: params.input }),
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+  } catch (error) {
     params.signal?.throwIfAborted();
-    // Crabbox v0.83.2 claim.go:1026 refuses run admission before script execution.
-    // Remote exit-2 errors end with "remote command exited 2", not this diagnostic.
-    const diagnostic = result.stderr.trimEnd();
-    if (
-      !claimChanged ||
-      result.termination !== "exit" ||
-      result.code !== 2 ||
-      result.stdout.trim() !== "" ||
-      !(diagnostic === claimChanged || diagnostic.endsWith(`\n${claimChanged}`)) ||
-      attempt === 3
-    ) {
-      break;
-    }
-    const backoffMs = 100 + Math.floor(Math.random() * 100);
-    if (deadline - performance.now() <= backoffMs) {
-      break;
-    }
-    createSubsystemLogger("gateway/worker-environments").info(
-      `Crabbox ${params.action}: retrying lease ${leaseId} admission after a claim conflict (${attempt}/2)`,
-    );
-    await delay(backoffMs, undefined, { signal: params.signal });
-    params.signal?.throwIfAborted();
-    attemptTimeoutMs = Math.floor(deadline - performance.now());
-    if (attemptTimeoutMs <= 0) {
-      break;
-    }
+    throw crabboxExecutionError(params.action, error);
   }
+  params.signal?.throwIfAborted();
   if (json && result.stdoutTruncatedBytes) {
     throw new Error(
       `Crabbox ${params.action} output was truncated at ${maxStdoutBytes} bytes. Run the Crabbox command directly to inspect the complete output.`,

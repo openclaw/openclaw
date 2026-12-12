@@ -141,9 +141,9 @@ export async function connectGatewayClient(params: {
       onClose: params.onClose,
     },
     {
-      // The Gateway answers or closes an unfinished handshake at its preauth deadline.
-      // Wait past that verdict instead of racing it with a shorter fixture timer.
-      timeoutMs: params.timeoutMs ?? resolvePreauthHandshakeTimeoutMs() + 5_000,
+      timeoutMs:
+        params.timeoutMs ??
+        (params.signal ? undefined : resolvePreauthHandshakeTimeoutMs() + 5_000),
       timeoutMessage: params.timeoutMessage ?? "gateway connect timeout",
       closeMessage: "gateway closed during connect",
       unrefTimeout: true,
@@ -168,7 +168,7 @@ export async function waitForTestChatRun(
     const result = await client.request<{ runId: string; status: string; error?: string }>(
       "agent.wait",
       { runId, timeoutMs: 30_000 },
-      { timeoutMs: 35_000, signal },
+      { timeoutMs: null, signal },
     );
     if (!isDeepStrictEqual(result, { runId, status: "timeout" })) {
       return result;
@@ -334,6 +334,7 @@ export async function startGatewayWithClient(
     caps?: string[];
     onEvent?: (evt: { event?: string; payload?: unknown }) => void;
     beforeConnect?: (server: GatewayServer) => void | Promise<void>;
+    connectSignal?: AbortSignal;
     sidecarStartup?: GatewayServerOptions["sidecarStartup"];
     hotReloadRecovery?: GatewayServerOptions["hotReloadRecovery"];
     channelAutostartSuppression?: GatewayServerOptions["channelAutostartSuppression"];
@@ -390,6 +391,7 @@ export async function startGatewayWithClient(
       scopes: params.scopes,
       caps: params.caps,
       onEvent: params.onEvent,
+      signal: params.connectSignal,
     });
 
     return {
