@@ -1834,9 +1834,8 @@ function terminalChildPass(child, policy) {
 }
 
 export function planReleaseChildRerun({ childKey, jobs }) {
-  const failed = evaluateReleaseChildPolicy({ child: { key: childKey, jobs } })
-    .blockingJobs.map((job) => job.name)
-    .toSorted();
+  const { blockingJobs } = evaluateReleaseChildPolicy({ child: { key: childKey, jobs } });
+  const failed = blockingJobs.map((job) => job.name).toSorted();
   if (failed.length === 0) {
     throw new Error(`${childKey} has no blocking failed job to rerun`);
   }
@@ -1859,6 +1858,26 @@ export function planReleaseChildRerun({ childKey, jobs }) {
   if (failed.length === 1 && failed[0] === FULL_RELEASE_CHILD_EVIDENCE_JOB) {
     return { failed, mode: "receipt", producer: FULL_RELEASE_CHILD_EVIDENCE_JOB };
   }
+  // openclaw-npm-preflight.yml seals source evidence after all matrix stages;
+  // full-release-artifacts.yml then seals the producer receipt after npm. One
+  // worker retry reruns both dependents without rebuilding the prepared package.
+  const artifactSeal = "Seal artifact producer receipt";
+  if (
+    childKey === "artifact:npm" &&
+    failed.length === 3 &&
+    ["Prepare npm artifacts / Check npm release source", artifactSeal].every((name) =>
+      blockingJobs.some((job) => job.name === name && job.conclusion === "failure"),
+    )
+  ) {
+    const worker = failed.find((name) =>
+      /^Prepare npm artifacts \/ Check npm source \((?:guards|types|lint-core|lint-extensions|lintformat)\)$/u.test(
+        name,
+      ),
+    );
+    if (worker) {
+      return { failed, jobName: worker, mode: "single-job" };
+    }
+  }
   // The artifact seal depends on the entire npm stage. Retrying its one failed
   // leaf also reruns the seal; neither failure is waived or posted separately.
   const npmLeaf = failed.filter((name) => name.startsWith("Prepare npm artifacts / "));
@@ -1866,7 +1885,7 @@ export function planReleaseChildRerun({ childKey, jobs }) {
     childKey === "artifact:npm" &&
     failed.length === 2 &&
     npmLeaf.length === 1 &&
-    failed.includes("Seal artifact producer receipt")
+    failed.includes(artifactSeal)
   ) {
     return { failed, jobName: npmLeaf[0], mode: "single-job" };
   }

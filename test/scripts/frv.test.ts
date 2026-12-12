@@ -843,58 +843,66 @@ describe("FRV continuation preflight", () => {
     },
   );
 
-  it("retries one npm qualification leaf and its dependent seal without replacing prepared bytes", async () => {
-    const fixture = artifactFixture("npm");
-    fixture.producer.conclusion = "failure";
-    const preparation = {
-      ...job("Prepare npm artifacts / Prepare publishable npm package"),
-      id: 901,
-      run_attempt: 1,
-    };
-    fixture.client.getAttemptJobs = async (runId: string, attempt: number) =>
-      runId !== "81"
-        ? [{ ...job("test"), id: Number(runId) }]
-        : [
-            preparation,
-            {
-              ...job(
-                "Prepare npm artifacts / Check npm dependencies",
-                attempt === 1 ? "failure" : "success",
+  it.each([
+    ["qualification leaf", "Check npm dependencies", false],
+    ["source matrix worker", "Check npm source (lint-core)", true],
+  ])(
+    "retries one npm %s and its dependent seals without replacing prepared bytes",
+    async (_kind, leaf, sourceCascade) => {
+      const fixture = artifactFixture("npm");
+      fixture.producer.conclusion = "failure";
+      const preparation = {
+        ...job("Prepare npm artifacts / Prepare publishable npm package"),
+        id: 901,
+        run_attempt: 1,
+      };
+      const retryJobs = [
+        `Prepare npm artifacts / ${leaf}`,
+        "Seal artifact producer receipt",
+        ...(sourceCascade ? ["Prepare npm artifacts / Check npm release source"] : []),
+      ];
+      fixture.client.getAttemptJobs = async (runId: string, attempt: number) =>
+        runId !== "81"
+          ? [{ ...job("test"), id: Number(runId) }]
+          : [
+              preparation,
+              ...retryJobs.map((name, index) =>
+                Object.assign(job(name, attempt === 1 ? "failure" : "success"), {
+                  id: 902 + index,
+                  run_attempt: attempt,
+                }),
               ),
-              id: 902,
-              run_attempt: attempt,
-            },
-            {
-              ...job("Seal artifact producer receipt", attempt === 1 ? "failure" : "success"),
-              id: 903,
-              run_attempt: attempt,
-            },
-          ];
-    let parentAttempt = 1;
-    const read = fixture.client.getRun.getMockImplementation()!;
-    fixture.client.getRun.mockImplementation(async (id) =>
-      id === "77"
-        ? rootRun(parentAttempt, parentAttempt === 1 ? "failure" : "success")
-        : structuredClone(await read(id)),
-    );
-    const rerunJob = vi.fn(async (jobId: number) => {
-      expect(jobId).toBe(902);
-      fixture.producer.run_attempt = 2;
-      fixture.producer.conclusion = "success";
-    });
-    fixture.client.rerunJob = rerunJob;
-    fixture.client.rerunParent.mockImplementation(async () => {
-      parentAttempt = 2;
-    });
-    const verify = vi.fn();
-    const recoveryPlan = { ...fixture.plan, candidate: { producer: { runId: "606" } } };
-    await expect(
-      continueFailed(recoveryPlan, "77", { ...fixture.client, verify }),
-    ).resolves.toMatchObject({ action: "reran-parent" });
-    expect(rerunJob).toHaveBeenCalledExactlyOnceWith(902);
-    expect(fixture.client.rerunFailed).not.toHaveBeenCalled();
-    expect(verify).toHaveBeenCalledOnce();
-  });
+            ];
+      let parentAttempt = 1;
+      const read = fixture.client.getRun.getMockImplementation()!;
+      fixture.client.getRun.mockImplementation(async (id) =>
+        id === "77"
+          ? rootRun(parentAttempt, parentAttempt === 1 ? "failure" : "success")
+          : structuredClone(await read(id)),
+      );
+      const rerunJob = vi.fn(async (jobId: number) => {
+        expect(jobId).toBe(902);
+        fixture.producer.run_attempt = 2;
+        fixture.producer.conclusion = "success";
+      });
+      fixture.client.rerunJob = rerunJob;
+      fixture.client.rerunParent.mockImplementation(async () => {
+        parentAttempt = 2;
+      });
+      const verify = vi.fn();
+      const recoveryPlan = { ...fixture.plan, candidate: { producer: { runId: "606" } } };
+      await expect(
+        continueFailed(recoveryPlan, "77", { ...fixture.client, verify }),
+      ).resolves.toMatchObject({ action: "reran-parent" });
+      expect(rerunJob).toHaveBeenCalledExactlyOnceWith(902);
+      expect(fixture.client.rerunFailed).not.toHaveBeenCalled();
+      expect(fixture.client.rerunParent).toHaveBeenCalledExactlyOnceWith("77");
+      expect(verify).toHaveBeenCalledExactlyOnceWith("77", recoveryPlan, expect.anything(), {
+        "77": 2,
+        "101": 1,
+      });
+    },
+  );
 
   it("still refuses multiple independent npm failures plus their seal", () => {
     expect(() =>
@@ -904,6 +912,87 @@ describe("FRV continuation preflight", () => {
           job("Prepare npm artifacts / Check npm dependencies", "failure"),
           job("Prepare npm artifacts / Check npm package contents", "failure"),
           job("Seal artifact producer receipt", "failure"),
+        ],
+      }),
+    ).toThrow("refusing a multi-job rerun");
+  });
+
+  const npmSourceWorker = "Prepare npm artifacts / Check npm source (lint-core)";
+  const npmSourceSeal = "Prepare npm artifacts / Check npm release source";
+  const artifactSeal = "Seal artifact producer receipt";
+  it.each(["guards", "types", "lint-core", "lint-extensions", "lintformat"])(
+    "retries the exact %s npm source worker in the failure cascade",
+    (stage) => {
+      const worker = `Prepare npm artifacts / Check npm source (${stage})`;
+      const names = [worker, npmSourceSeal, artifactSeal];
+      expect(
+        planReleaseChildRerun({
+          childKey: "artifact:npm",
+          jobs: names.map((name) => job(name, "failure")),
+        }),
+      ).toEqual({ failed: names.toSorted(), jobName: worker, mode: "single-job" });
+    },
+  );
+
+  it.each([
+    [
+      "unknown worker",
+      ["Prepare npm artifacts / Check npm source (unknown)", npmSourceSeal, artifactSeal],
+    ],
+    [
+      "worker with a guards suffix",
+      ["Prepare npm artifacts / Check npm source (guards-extra)", npmSourceSeal, artifactSeal],
+    ],
+    [
+      "job containing types",
+      ["Prepare npm artifacts / Check package prototypes", npmSourceSeal, artifactSeal],
+    ],
+    [
+      "job containing lint-core",
+      ["Prepare npm artifacts / Check npm package (lint-core compat)", npmSourceSeal, artifactSeal],
+    ],
+    [
+      "job containing lint-extensions",
+      [
+        "Prepare npm artifacts / Check npm source (pre-lint-extensions)",
+        npmSourceSeal,
+        artifactSeal,
+      ],
+    ],
+    [
+      "worker with a lintformat prefix",
+      ["Prepare npm artifacts / Check npm source (pre-lintformat)", npmSourceSeal, artifactSeal],
+    ],
+    [
+      "different dependent",
+      [npmSourceWorker, "Prepare npm artifacts / Check npm dependencies", artifactSeal],
+    ],
+    [
+      "second worker",
+      [
+        npmSourceWorker,
+        npmSourceSeal,
+        artifactSeal,
+        "Prepare npm artifacts / Check npm source (types)",
+      ],
+    ],
+  ])("refuses the npm source cascade: %s", (_label, names) => {
+    expect(() =>
+      planReleaseChildRerun({
+        childKey: "artifact:npm",
+        jobs: names.map((name) => job(name, "failure")),
+      }),
+    ).toThrow("refusing a multi-job rerun");
+  });
+
+  it("does not treat a cancelled source seal as the npm failure cascade", () => {
+    expect(() =>
+      planReleaseChildRerun({
+        childKey: "artifact:npm",
+        jobs: [
+          job(npmSourceWorker, "failure"),
+          job(npmSourceSeal, "cancelled"),
+          job(artifactSeal, "failure"),
         ],
       }),
     ).toThrow("refusing a multi-job rerun");
