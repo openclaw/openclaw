@@ -145,13 +145,15 @@ If you save a plan instead of applying during `configure`, apply that saved plan
   <Accordion title="secrets audit">
     Findings include:
 
-    - Plaintext values at rest (`openclaw.json`, SQLite auth-profile rows, `.env`, and generated `agents/*/agent/models.json`).
+    - Plaintext values at rest (`openclaw.json`, SQLite auth-profile rows, `.env`, managed LaunchAgent service-env files, and generated `agents/*/agent/models.json`).
     - Plaintext sensitive provider header residues in generated `models.json` entries.
     - Unresolved refs.
     - Precedence shadowing (SQLite auth profiles taking priority over `openclaw.json` refs).
     - Store residue (a stored name still has an equivalent plaintext value in config).
 
     Initially missing generated `models.json` files are skipped. When reading an existing file, audit enforces a 5 MiB limit and reports leaf symlinks, non-regular files, and read or parse failures as `REF_UNRESOLVED`. Parse diagnostics identify the file without echoing its contents.
+
+    Managed LaunchAgent files are checked read-only for the selected service state directory and profile: canonical gateway/node labels plus an explicit `OPENCLAW_LAUNCHD_LABEL`. The scan does not depend on an installed plist and never evaluates shell code. Known secret keys left in these files prevent a clean audit after SecretRef migration. Missing files are skipped; files that cannot be safely read or parsed produce `REF_UNRESOLVED` without exposing their contents. See [audit scope and exclusions](/cli/secrets#audit). Service-env repair and OAuth-profile deletion remain separate from audit.
 
     Exec note: by default, audit skips exec SecretRef resolvability checks to avoid command side effects. Use `openclaw secrets audit --allow-exec` to execute exec providers during audit.
 
