@@ -4,6 +4,7 @@ import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import type { RunCliAgentParams } from "../cli-runner/types.js";
 import { classifyEmbeddedAgentRunResultForModelFallback as classifyFallback } from "../embedded-agent-runner/result-fallback-classifier.js";
 import { FailoverError } from "../failover-error.js";
+import { MISSING_REPLY_NOTICE_TEXT } from "../reply-completion.js";
 import { INTER_SESSION_REPLY_POLICY_CASES } from "./attempt-execution.announce.test-support.js";
 import {
   makeSessionEntry,
@@ -84,7 +85,15 @@ export function registerCommandReplyPolicyTests({
           },
         });
         if (cli && resultRequired) {
-          await expect(attempt).rejects.toThrow("CLI backend returned an empty response.");
+          const result = await attempt;
+          expect(result.meta.error).toMatchObject({
+            kind: "incomplete_turn",
+            message: MISSING_REPLY_NOTICE_TEXT,
+            fallbackSafe: false,
+          });
+          expect(result.meta.terminalReply).toEqual({ disposition: "empty" });
+          expect(result.payloads).toBeUndefined();
+          expect(classifyFallback({ result, provider, model: "opus" })).toBeNull();
         } else {
           const result = await attempt;
           if (cli) {

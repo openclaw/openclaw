@@ -490,7 +490,7 @@ async function runPreparedCliAgentOwned(
       ((replyExpectation === "result-required" &&
         !params.controlOperation &&
         !(isolatedCompletion && params.outputTextPolicy === "strict-visible") &&
-        preparedReply.terminalReply.disposition !== "visible" &&
+        preparedReply.terminalReply.disposition === "empty" &&
         !completedFinalSource) ||
         (isRequiredReplyExpectation(replyExpectation) &&
           !output.text.trim() &&

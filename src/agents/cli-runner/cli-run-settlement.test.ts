@@ -647,6 +647,7 @@ it.each([
   },
   {
     name: "narration in the NO_REPLY result stays silent",
+    expectation: "required" as const,
     output: { text: "Checking now\nNO_REPLY", rawFinalText: "NO_REPLY" },
     delivered: [],
   },
