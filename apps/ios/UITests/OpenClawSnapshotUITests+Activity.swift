@@ -526,9 +526,18 @@ extension OpenClawSnapshotUITests {
         let surface = app.otherElements["chat-composer-surface"]
         XCTAssertTrue(surface.exists)
         XCTAssertLessThanOrEqual(progress.frame.maxY, surface.frame.minY)
+        let leading = surface.frame.minX
+        XCTAssertEqual(subagents.frame.minX, leading, accuracy: 1)
         assertMinimumTouchTarget(goal)
         // The old wide bar is gone above the composer.
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Plan, ")).firstMatch.exists)
+
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            self.chatMessageInput(in: app).tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+            XCTAssertEqual(surface.frame.minX, leading, accuracy: 1)
+            XCTAssertEqual(subagents.frame.minX, leading, accuracy: 1)
+        }
     }
 
     func testActivityPillsOpenTheirSheetsAndKeepTheDraft() throws {
