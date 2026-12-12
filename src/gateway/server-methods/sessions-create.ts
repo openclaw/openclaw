@@ -617,6 +617,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           source,
         ),
       onCreatedSessionCommitted: (committed) => {
+        toolRequester?.onSessionCommitted?.();
         holdCreatedDashboardSessionTitle(
           naming,
           committed,

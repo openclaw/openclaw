@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { assert, expect, it } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
@@ -65,6 +65,58 @@ it("keeps only contained creation available after steering", async ({ signal }) 
   expect(child).toMatchObject({ createdVia: "spawn", parentSessionKey: sessionKey });
   expect(JSON.stringify(required)).toContain("Ask for a session with this chat's limits");
 }, 60_000);
+
+it.each([true, false])(
+  "delivers the committed brief after source Stop (asUser=%s)",
+  async (asUser) => {
+    const marker = `PROVENANCE_SOURCE_stop_${asUser}`;
+    const sessionKey = `agent:research:dashboard:stop-${asUser}`;
+    const brief = `${marker}_BRIEF`;
+    const reply = `${marker}_REPLY`;
+    registerProofModelScript(marker, ({ prompt, tools, output }) => {
+      if (!tools.length || output !== undefined) {
+        return { text: "Done" };
+      }
+      return prompt.includes(brief)
+        ? { text: reply }
+        : { tool: { name: "sessions_create", args: { asUser, agentId: "main", message: brief } } };
+    });
+    await gateway.client.request("sessions.create", { key: sessionKey, agentId: "research" });
+    const writer = await import("./session-create-service.js");
+    const create = writer.createGatewaySession;
+    let stopped: unknown;
+    using creation = vi.spyOn(writer, "createGatewaySession").mockImplementationOnce((params) =>
+      create({
+        ...params,
+        afterCreate: async (session) => {
+          stopped = await gateway.client.request("chat.abort", { sessionKey });
+          await params.afterCreate?.(session);
+        },
+      }),
+    );
+    const { runId } = await gateway.client.request<{ runId: string }>("chat.send", {
+      sessionKey,
+      message: marker,
+      idempotencyKey: randomUUID(),
+    });
+    await waitForProofRun(runId);
+    const result = creation.mock.results[0];
+    assert(result?.type === "return");
+    const saved = await result.value;
+    expect(stopped).toMatchObject({ aborted: true });
+    assert(saved.ok);
+    expect(saved.entry.createdVia).toBe(asUser ? "operator" : "spawn");
+    expect(saved.postCommit).toEqual({ status: "completed" });
+    await expectProofIdle();
+    const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+      sessionKey: saved.key,
+    });
+    expect(
+      history.messages.filter((message) => JSON.stringify(message).includes(reply)),
+    ).toHaveLength(1);
+  },
+  60_000,
+);
 
 it("lets only a direct owner turn create a top-level worker as the user and exchange messages", async () => {
   const marker = "PROVENANCE_SOURCE_orchestrator";
