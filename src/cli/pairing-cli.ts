@@ -198,9 +198,13 @@ export function registerPairingCli(program: Command) {
           accountId: approved.entry.meta?.accountId ?? accountId,
           id: approved.id,
         });
-        if (ownerBootstrap.status === "configured" && ownerBootstrap.ownerEntry) {
+        if (ownerBootstrap.status === "configured") {
           defaultRuntime.log(
             `${theme.success("Command owner configured")} ${theme.command(terminalText`${ownerBootstrap.ownerEntry}`)} ${theme.muted("(commands.ownerAllowFrom was empty).")}`,
+          );
+        } else if (ownerBootstrap.status === "already-configured") {
+          defaultRuntime.log(
+            terminalText`No command owner added because one is already configured. ${ownerBootstrap.hint}`,
           );
         }
       } else if (!hasConfiguredCommandOwners(await captureRuntimeConfigAsyncReader()())) {

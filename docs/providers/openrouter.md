@@ -711,3 +711,11 @@ does **not** inject those OpenRouter-specific headers or prompt-cache markers.
     Shared music tool parameters and provider selection.
   </Card>
 </CardGroup>
+
+## Routing variants
+
+Routing suffixes `:nitro`, `:floor`, `:exacto`, and `:online` (alone or combined)
+reuse the base model's catalog capabilities, such as image input, reasoning, and
+token limits. OpenClaw still sends the model ID you chose. Catalog variants such as
+`:free` and `:thinking` have their own catalog entries and keep them. See
+[OpenRouter model variants](https://openrouter.ai/docs/guides/routing/model-variants/overview).
