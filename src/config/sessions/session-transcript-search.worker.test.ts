@@ -15,6 +15,7 @@ import * as processRole from "../../infra/database-engine/admission-scope.js";
 import { initializeGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
+import { refreshCostUsageCacheForAgent } from "../../infra/session-cost-usage-aggregation.js";
 import * as sqliteWorkerStore from "../../infra/sqlite-worker-store.js";
 import * as workerCpu from "../../infra/worker-cpu.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
@@ -28,6 +29,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { formatSqliteSessionFileMarker } from "./legacy-sqlite-marker.js";
 import { replaceSqliteTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { captureSessionStoreReadCandidate } from "./session-store-read-candidates.js";
@@ -689,11 +691,11 @@ it.for([false, true])(
   },
 );
 
-it("keeps a lean lane's read open while an idle sibling lane of the shared host retires", async ({
+it("keeps a lean search open through sibling retirement and a missing usage transcript", async ({
   signal,
 }) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const { database, request } = await searchFixture(
+    const { database, request, scope } = await searchFixture(
       state,
       "hosted-lanes",
       "hosted-needle",
@@ -737,11 +739,23 @@ it("keeps a lean lane's read open while an idle sibling lane of the shared host 
       search.catch(() => undefined);
       await withinTest(entered.promise, signal);
       await sibling.rotate();
+      const refresh = (sessionId: string) =>
+        refreshCostUsageCacheForAgent({
+          ...scope,
+          databasePath: database.path,
+          background: true,
+          sessionFiles: [formatSqliteSessionFileMarker({ ...scope, sessionId })],
+        });
+      await expect(refresh("deleted")).rejects.toMatchObject({
+        code: "unavailable",
+        message: "Chat history for the requested usage is unavailable",
+      });
       release.resolve();
       await expect(withinTest(search, signal)).resolves.toMatchObject({
         ok: true,
         value: { result: { hits: [{ messageId: "hosted-needle" }] } },
       });
+      await expect(refresh("hosted-lanes")).resolves.toBe("refreshed");
     } finally {
       release.resolve();
       await Promise.allSettled([reading.close(), sibling.close()]);

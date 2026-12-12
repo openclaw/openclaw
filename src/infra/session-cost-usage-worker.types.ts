@@ -169,8 +169,10 @@ export class UsageCostWorkerReplyError extends Error {
   }
 }
 
+export type UsageCostWorkerOutcome = UsageCostWorkerResult | { kind: "missing-transcript" };
+
 export type UsageCostWorkerReply =
-  | { ok: true; value: UsageCostWorkerResult; closedDatabases: UsageCostWorkerDatabase[] }
+  | { ok: true; value: UsageCostWorkerOutcome; closedDatabases: UsageCostWorkerDatabase[] }
   | { ok: false; error: UsageCostWorkerFailure };
 
 type UsageCostPreparedRollup = {
