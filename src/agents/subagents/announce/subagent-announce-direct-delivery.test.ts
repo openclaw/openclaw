@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { buffer } from "node:stream/consumers";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
+import type { ChannelPlugin } from "../../../channels/plugins/types.public.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { createLifecycleTypingManager } from "../../../gateway/lifecycle-typing.js";
@@ -8,6 +10,7 @@ import { registerGatewayLifecycleRuntime } from "../../../gateway/server-lifecyc
 import type { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "../../../gateway/server-plugin-runtime-client.js";
 import type { sendMessage } from "../../../infra/outbound/message.js";
+import { withServer } from "../../../plugin-sdk/test-helpers/http-test-server.js";
 import { createOwnedTestInstance } from "../../../plugins/plugin-instance.test-support.js";
 import { PluginInvocationScope } from "../../../plugins/plugin-invocation-scope.js";
 import {
@@ -31,6 +34,8 @@ import {
 } from "../../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
+import { createTestRegistry } from "../../../test-utils/channel-plugins.js";
 import type { AdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
 import { taskCompletionEvents } from "../../subagent-test-fixtures.test-helpers.js";
@@ -55,7 +60,11 @@ const queued = {
 const sessionKey = "agent:main:requester-settle";
 const sourceRunId = "announce-requester-settle";
 
-function setup(sourceTool = "subagent_settle", requesterKey = sessionKey) {
+function setup(
+  sourceTool = "subagent_settle",
+  requesterKey = sessionKey,
+  extraCfg?: Partial<OpenClawConfig>,
+) {
   const controller = new AbortController();
   let ownedDelivery: ReturnType<typeof deliverSubagentAnnouncement> | undefined;
   const dispatchEntered = createDeferredCore();
@@ -72,7 +81,7 @@ function setup(sourceTool = "subagent_settle", requesterKey = sessionKey) {
     active: false,
   };
   const storePath = "/synthetic/requester-completion/sessions.json";
-  const cfg: OpenClawConfig = { session: { store: storePath } };
+  const cfg: OpenClawConfig = { session: { store: storePath }, ...extraCfg };
   const target = captureSessionTarget({
     storeScope: storePath,
     sessionKey: requesterKey,
@@ -681,4 +690,144 @@ it("reports queue custody for a pending settle response without replay", async (
   fixture.dispatchDone.resolve({ status: "accepted", runId: "pending-requester" });
   expect(await fixture.startDelivery()).toMatchObject({ ...queued, path: "queued" });
   expectNoReplay(fixture);
+});
+
+it("credits verified Slack DM receipts, guards mismatches, and respects abort/revocation", async () => {
+  const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
+    pluginId: "slack",
+    artifactBasename: "api.ts",
+  });
+  const snap = captureActivePluginRegistrySnapshot();
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "slack", source: "test", plugin: slackPlugin }]),
+  );
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+    restoreActivePluginRegistrySnapshot(snap);
+  });
+  const th = "1700000000.000001";
+  const origin = { channel: "slack", to: "user:U000000001", accountId: "default", threadId: th };
+  const dm = {
+    provider: "slack",
+    to: "D000000001",
+    accountId: "default",
+    threadId: th,
+    sourceReplyFinal: true,
+  };
+  const okFinal = { delivered: true, path: "direct", requesterVisibleFinalDelivered: true };
+  const chans: Record<string, Record<string, unknown>> = {
+    D000000001: { id: "D000000001", is_im: true, user: "U000000001" },
+    D000000002: { id: "D000000002", is_im: true, user: "U000000002" },
+    C000000001: { id: "C000000001", is_channel: true },
+  };
+  let seq = 0;
+  const run = async (
+    targets: Array<Record<string, unknown>>,
+    opts?: {
+      origin?: typeof origin;
+      completionTarget?: "parent";
+      didSend?: boolean;
+      onLookup?: (ch: string, f: ReturnType<typeof setup>) => Promise<void> | void;
+    },
+  ) => {
+    const id = ++seq;
+    const lookups: string[] = [];
+    const work = { enabled: true, botToken: `xoxb-w-${id}` };
+    const slack = { enabled: true, botToken: `xoxb-d-${id}`, accounts: { work } };
+    const f = setup("subagent_announce", "agent:main:slack:direct:u000000001", {
+      channels: { slack },
+    });
+    f.params.directOrigin = opts?.origin ?? origin;
+    f.params.completionTarget = opts?.completionTarget;
+    f.dispatchDone.resolve({
+      status: "ok",
+      inputProcessingCompleted: true,
+      result: {
+        payloads: [{ text: "NO_REPLY" }],
+        meta: { stopReason: "end_turn" },
+        didSendViaMessagingTool: opts?.didSend ?? true,
+        messagingToolSentTargets: targets,
+      },
+    });
+    let delivery!: Awaited<ReturnType<typeof deliverSubagentAnnouncement>>;
+    await withServer(
+      (req, res) => {
+        void buffer(req).then(async (raw) => {
+          const u = new URL(req.url!, "http://fixture.invalid");
+          const ch =
+            new URLSearchParams(raw.toString("utf8")).get("channel") ??
+            u.searchParams.get("channel") ??
+            "";
+          lookups.push(ch);
+          await opts?.onLookup?.(ch, f);
+          const info = chans[ch];
+          res.setHeader("content-type", "application/json");
+          res.end(
+            JSON.stringify(
+              info ? { ok: true, channel: info } : { ok: false, error: "channel_not_found" },
+            ),
+          );
+        });
+      },
+      async (baseUrl) => {
+        vi.stubEnv("SLACK_API_URL", `${baseUrl}/api/`);
+        delivery = await f.startDelivery();
+      },
+    );
+    expectNoReplay(f);
+    return { delivery, lookups };
+  };
+  const pos: Array<[string, "parent"?]> = [
+    ["D000000001"],
+    ["channel:d000000001"],
+    ["D000000001", "parent"],
+  ];
+  for (const [to, completionTarget] of pos) {
+    const r = await run([{ ...dm, to }], { completionTarget });
+    expect([r.delivery, r.lookups]).toMatchObject([okFinal, ["D000000001"]]);
+  }
+  const neg: Array<[Record<string, unknown> | null, typeof origin | undefined, number]> = [
+    [{ to: "D000000002" }, undefined, 1],
+    [{ to: "C000000001" }, undefined, 0],
+    [{ to: "D999999999" }, undefined, 1],
+    [{ accountId: "work" }, undefined, 0],
+    [{ accountId: undefined }, { ...origin, accountId: "work" }, 0],
+    [{ threadId: "1700000000.000002" }, undefined, 0],
+    [{ provider: "discord" }, undefined, 0],
+    [{ sourceReplyFinal: false }, undefined, 1],
+    [null, undefined, 0],
+  ];
+  for (const [patch, dir, n] of neg) {
+    const r = await run(patch ? [{ ...dm, ...patch }] : [], {
+      origin: dir,
+      didSend: patch !== null,
+    });
+    expect([r.delivery.requesterVisibleFinalDelivered, r.lookups.length]).toEqual([undefined, n]);
+  }
+  const stalled = createDeferredCore();
+  const aborted = await run([dm], {
+    onLookup: async (_ch, f) => {
+      f.controller.abort(new Error("cancelled"));
+      await stalled.promise;
+    },
+  }).finally(() => stalled.resolve());
+  expect(aborted.delivery).toMatchObject({ delivered: false, path: "none" });
+  const revoked = await run([dm], {
+    onLookup: (_ch, f) => {
+      f.state.allowed = false;
+    },
+  });
+  expect(revoked.delivery).toMatchObject({
+    delivered: false,
+    path: "none",
+    reason: "source_owner_changed",
+  });
+  const sc = await run([dm, { ...dm, to: "D000000002" }], {
+    onLookup: (ch) => {
+      if (ch === "D000000002") {
+        throw new Error("unexpected lookup");
+      }
+    },
+  });
+  expect([sc.delivery, sc.lookups]).toMatchObject([okFinal, ["D000000001"]]);
 });

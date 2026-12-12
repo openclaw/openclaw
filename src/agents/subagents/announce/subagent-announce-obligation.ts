@@ -66,6 +66,7 @@ export type DirectAnnounceResponseContext = {
   subagentDirectMessageCompletionRequiresMessageTool: boolean;
   effectiveDirectOrigin: DeliveryContext | undefined;
   requesterSessionOrigin: DeliveryContext | undefined;
+  equivalentSourceTargets?: ReadonlySet<unknown>;
 };
 
 export type AnnounceResponseDecision =
@@ -100,6 +101,7 @@ export function resolveDirectAnnounceResponse(
     const delivery = resolvePrivateCompletionDeliveryResult(
       asOptionalRecord(directAnnounceResponse),
       params.requesterIsSubagent ? undefined : effectiveDirectOrigin,
+      context.equivalentSourceTargets,
     );
     if (delivery.delivered && context.boundReview) {
       delivery.requesterReview = readAnnounceResponseFacts(
@@ -339,6 +341,7 @@ export function isGatewayAgentRunPending(response: unknown): boolean {
 export function resolvePrivateCompletionDeliveryResult(
   response: Record<string, unknown> | undefined,
   origin?: DeliveryContext,
+  equivalentTargets?: ReadonlySet<unknown>,
 ): SubagentAnnounceDeliveryResult {
   const outcome = buildAgentRunTerminalOutcomeFromWaitResult(response);
   if (outcome?.reason === "cancelled" && outcome.stopReason !== "restart") {
@@ -368,7 +371,10 @@ export function resolvePrivateCompletionDeliveryResult(
     result &&
     result.meta?.yielded !== true &&
     result.meta?.continuationPending !== true &&
-    hasMessagingToolDeliveryToSource(result, origin, { requireFinalReply: true })
+    hasMessagingToolDeliveryToSource(result, origin, {
+      requireFinalReply: true,
+      equivalentTargets,
+    })
   ) {
     delivery.requesterVisibleFinalDelivered = true;
   }
@@ -487,10 +493,14 @@ function readAnnounceResponseFacts(
     directAnnounceResult &&
     hasMessagingToolDeliveryToSource(directAnnounceResult, deliveryTarget, {
       requireFinalReply: true,
+      equivalentTargets: context.equivalentSourceTargets,
     }),
   );
   const hasMessagingToolDelivery = Boolean(
-    directAnnounceResult && hasMessagingToolDeliveryToSource(directAnnounceResult, deliveryTarget),
+    directAnnounceResult &&
+    hasMessagingToolDeliveryToSource(directAnnounceResult, deliveryTarget, {
+      equivalentTargets: context.equivalentSourceTargets,
+    }),
   );
   const terminalReply = normalizeAgentRunTerminalReplySnapshot(
     directAnnounceResult?.meta?.terminalReply,
@@ -698,7 +708,7 @@ function hasMessagingToolDeliveryToSource(
     messagingToolSourceReplyPayloads?: unknown;
   },
   deliveryTarget: Parameters<typeof sourceDeliveryTargetsMatch>[1],
-  options?: { requireFinalReply?: boolean },
+  options?: { requireFinalReply?: boolean; equivalentTargets?: ReadonlySet<unknown> },
 ): boolean {
   const targets = Array.isArray(result.messagingToolSentTargets)
     ? result.messagingToolSentTargets
@@ -720,7 +730,10 @@ function hasMessagingToolDeliveryToSource(
       typeof record.to === "string" && record.to.trim()
         ? record
         : { ...record, to: deliveryTarget.to };
-    return sourceDeliveryTargetsMatch(sourceTarget, deliveryTarget);
+    return (
+      sourceDeliveryTargetsMatch(sourceTarget, deliveryTarget) ||
+      Boolean(options?.equivalentTargets?.has(target))
+    );
   });
   if (options?.requireFinalReply) {
     const hasCommittedSourceDelivery =
