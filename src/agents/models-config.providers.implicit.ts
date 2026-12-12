@@ -45,7 +45,11 @@ import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
 import { MODEL_RUNTIME_PROVIDER_DISCOVERY_TIMEOUT_MS } from "./model-catalog-timeouts.js";
-import { mergeProviderModels, type SourceModelFields } from "./models-config.merge.js";
+import {
+  mergeProviderModels,
+  normalizeProviderMapKeys,
+  type SourceModelFields,
+} from "./models-config.merge.js";
 import {
   buildPluginCatalogConfig,
   prepareProviderCatalogRun,
@@ -674,8 +678,10 @@ export async function resolveImplicitProviders(
     discoveryAuthEnv,
   ] as const;
   const metadata = params.pluginMetadataSnapshot;
+  const explicitProviders = normalizeProviderMapKeys(params.explicitProviders);
   const context: ImplicitProviderContext = {
     ...params,
+    explicitProviders,
     normalizeProviderForScope:
       discoveryScope && metadata
         ? createPreparedModelCatalogProviderNormalizer(
@@ -704,7 +710,7 @@ export async function resolveImplicitProviders(
   );
   if (!params.providerDiscoveryEntriesOnly && params.onProviderCatalogOutcome) {
     for (const id of unownedProviderIds) {
-      const provider = findNormalizedProviderValue(params.explicitProviders ?? undefined, id);
+      const provider = explicitProviders[id];
       if (
         !provider ||
         !needsServingContextDiscovery(provider) ||
@@ -726,7 +732,7 @@ export async function resolveImplicitProviders(
               configuredProvider: {
                 config: ctx.config,
                 id,
-                catalogDeclaration: findNormalizedProviderValue(ctx.config.models?.providers, id),
+                catalogDeclaration: ctx.config.models?.providers?.[id],
               },
               timeoutMs: resolveProviderCatalogDiscoveryTimeoutMs(
                 id,

@@ -1,7 +1,4 @@
-import {
-  findNormalizedProviderValue,
-  normalizeProviderId,
-} from "@openclaw/model-catalog-core/provider-id";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -29,6 +26,7 @@ import {
 import { resolveRegisteredAgentIdForDir } from "./agent-dir-registry.js";
 import { buildOAuthRefreshFailureLoginCommand } from "./auth-profiles/oauth-refresh-failure.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { normalizeProviderMapKeys } from "./models-config.merge.js";
 import type { ProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
 import type {
   ProviderAuthResolver,
@@ -49,15 +47,16 @@ export function buildPluginCatalogConfig(
   ctx: CatalogContext,
   provider: ProviderPlugin,
 ): OpenClawConfig {
-  const providers = { ...ctx.config?.models?.providers, ...ctx.explicitProviders };
+  const providers = normalizeProviderMapKeys({
+    ...ctx.config?.models?.providers,
+    ...ctx.explicitProviders,
+  });
   if (Object.keys(providers).length === 0) {
     return ctx.config ?? {};
   }
+  const prepared = normalizeProviderMapKeys(ctx.discoveryAuthConfig?.models?.providers);
   for (const [providerId, source] of Object.entries(providers)) {
-    const runtime = findNormalizedProviderValue(
-      ctx.discoveryAuthConfig?.models?.providers,
-      providerId,
-    );
+    const runtime = prepared[providerId];
     if (runtime && matchesProviderPluginRef(provider, providerId)) {
       // Keep source auth selection and other providers private; only this hook's
       // request surfaces consume the matching materialized runtime values.

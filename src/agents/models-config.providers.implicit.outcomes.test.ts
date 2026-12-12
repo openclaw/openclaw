@@ -50,13 +50,18 @@ it("scopes a custom provider rejection to the catalog and uses its prepared requ
       release: async () => undefined,
     });
     const outcomes: ProviderCatalogOutcome[] = [];
+    const alias = {
+      ...custom,
+      baseUrl: "http://127.0.0.1:8081/v1",
+      models: [modelDefinition("old")],
+    };
     const resolved = { ...custom, headers: { "x-fixture": "prepared" } };
-    await resolveImplicitProviders({
+    const providers = await resolveImplicitProviders({
       ...discovery(),
       agentDir: state.agentDir(),
       env: state.env,
-      explicitProviders: { custom },
-      discoveryAuthConfig: { models: { providers: { custom: resolved } } },
+      explicitProviders: { Custom: alias, custom },
+      discoveryAuthConfig: { models: { providers: { Custom: alias, custom: resolved } } },
       providerDiscoveryProviderIds: ["custom"],
       onProviderCatalogOutcome: (outcome) => outcomes.push(outcome),
     });
@@ -64,6 +69,8 @@ it("scopes a custom provider rejection to the catalog and uses its prepared requ
       { provider: "custom", status: "auth-rejected", rejectionScope: "catalog" },
     ]);
     const [sent] = send.mock.calls[0]!;
+    expect.soft(sent.url).toBe(custom.baseUrl + "/models");
+    expect.soft(providers?.custom?.models.map((model) => model.id)).toEqual(["local"]);
     expect.soft(sent.timeoutMs).toBe(10_000);
     expect(new Headers(sent.init?.headers).get("x-fixture")).toBe("prepared");
   });
