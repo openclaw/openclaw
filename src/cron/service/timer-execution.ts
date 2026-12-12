@@ -191,7 +191,8 @@ export async function executeJobCore(
         sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget),
       });
       if (target?.agentId && target.sessionKey) {
-        const { runningAtMs, nextRunAtMs } = job.state;
+        const { runningAtMs } = job.state;
+        const nextRunAtMs = state.durableNextRunAtMsByJobId.get(job.id) ?? job.state.nextRunAtMs;
         const earlyRun =
           job.pacing &&
           runningAtMs !== undefined &&

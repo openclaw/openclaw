@@ -11,10 +11,8 @@ import {
   cronTestJob,
 } from "../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../cron/service.js";
-import { applyJobResultAndDrainNotifications } from "../cron/service/notification.test-helpers.js";
 import { createCronServiceState } from "../cron/service/state.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
-import { wake } from "../cron/service/wake.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
@@ -99,44 +97,53 @@ it("delivers a deferred webhook to the unconditional turn after a condition chec
   }
 });
 
-it("delivers a webhook received during a run at its next paced check, not an early manual run", async () => {
+it("keeps a webhook received during a run for its next paced check, not an early forced run", async () => {
   const adapter = gateway();
-  const start = Date.now();
-  const job = cronTestJob({
-    ...receiver,
-    id: "paced",
-    schedule: { kind: "every", everyMs: 86_400_000 },
-    pacing: { min: "1m", max: "1h" },
-    state: { nextRunAtMs: start, runningAtMs: start },
-  });
-  const state = createCronServiceState(
+  const expectedTarget = await captureSessionEventTargetForHost("main", SESSION);
+  const turns: string[][] = [];
+  let now = Date.now();
+  const cron = new CronService(
     cronTestDeps({
-      storePath: "unused",
+      storePath: resolveDefaultCronStorePath(process.env),
       ...adapter,
       resolveSessionEventTarget: adapter.resolveCronTarget,
+      nowMs: () => now,
+      runSessionEvent: async ({ sessionPreparation }) => {
+        const notices = sessionPreparation!.notices;
+        turns.push(notices.events.map((event) => event.text));
+        notices.start();
+        if (turns.length === 1) {
+          await cron.deferHookWake({
+            agentId: "main",
+            expectedTarget,
+            commitGuard: () => {},
+            hookAction: "wake",
+            text: "Ready",
+          });
+          return { status: "ok", nextCheck: { delayMs: 300_000 } };
+        }
+        return { status: "ok" };
+      },
     }),
   );
-  state.store = { version: 1, jobs: [job] };
-  const expectedTarget = await captureSessionEventTargetForHost("main", SESSION);
-  expect(
-    await wake(state, {
-      mode: "next-heartbeat",
-      hookAction: "wake",
-      text: "Ready",
-      expectedTarget,
-    }),
-  ).toEqual({ ok: true });
-  await applyJobResultAndDrainNotifications(state, job, {
-    status: "ok",
-    startedAt: start,
-    endedAt: start + 30_000,
-    nextCheck: { delayMs: 300_000 },
-  });
-  const check = job.state.nextRunAtMs!;
-  expect(await occurrenceNotices(job, check - 1, true, adapter)).toEqual([]);
-  expect(await occurrenceNotices(job, check, true, adapter)).toEqual(["Ready"]);
-  resetSystemEventsForTest();
-  expect(await occurrenceNotices(job, start + 86_400_000)).toEqual([]);
+  try {
+    const job = await cron.add(
+      cronTestInput({
+        ...receiver,
+        pacing: { min: "1m", max: "1h" },
+        schedule: { kind: "every", everyMs: 86_400_000 },
+      }),
+    );
+    now = job.state.nextRunAtMs!;
+    await cron.run(job.id, "due");
+    now += 120_000;
+    await cron.run(job.id, "force");
+    now += 180_000;
+    await cron.run(job.id, "due");
+    expect(turns).toEqual([[], [], ["Ready"]]);
+  } finally {
+    cron.stop();
+  }
 });
 
 it("retains the notice until adoption, not preparation, and never replays it after restart", async () => {
