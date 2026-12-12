@@ -1,7 +1,8 @@
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { JSDOM } from "jsdom";
+import pLimit from "p-limit";
 import { expect, onTestFinished, test, vi } from "vitest";
 import type { WebSocket } from "ws";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
@@ -14,7 +15,11 @@ import {
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
-import { registerAgentRunContext, sweepStaleRunContexts } from "../infra/agent-run-registry.js";
+import {
+  clearAgentRunContext,
+  registerAgentRunContext,
+  sweepStaleRunContexts,
+} from "../infra/agent-run-registry.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import {
   captureGatewayRootWorkReleaseObserver,
@@ -211,6 +216,32 @@ test.each([
     for (const { sessionKey } of runs) {
       expect(sidebarRow(sessionKey)?.hasActiveRun).toBe(true);
     }
+    const exact = await harness.openClient({ caps });
+    onTestFinished(() => closeSessionRowSocket(exact.ws));
+    const quiet = expectDefined(runs.at(-1), "quiet run");
+    await request(exact.ws, "sessions.messages.subscribe", { key: quiet.sessionKey });
+    let toolReceipt: Promise<unknown> | undefined;
+    const { sessionEntry } = await persistSessionTranscriptTurn(
+      await sessionTarget(quiet.sessionKey),
+      {
+        runId: quiet.runId,
+        touchSessionEntry: true,
+        messages: [
+          transcriptEvent(
+            `${quiet.runId}:tool`,
+            "toolResult",
+            textContent("Synthetic final tool receipt"),
+            { toolCallId: "quiet-tool", toolName: "read", isError: false },
+          ),
+        ],
+        onMessageCommitted: ({ messageId }) => {
+          toolReceipt = onceMessage(exact.ws, (frame) => frame.payload?.messageId === messageId);
+          void toolReceipt.catch(() => undefined);
+        },
+      },
+    );
+    await expectDefined(toolReceipt, "exact tool receipt");
+    await drainSessionEventPublications(projection);
     const before = listReads;
     if (orphaned) {
       expect(sweepStaleRunContexts()).toBeGreaterThan(0);
@@ -265,6 +296,9 @@ test.each([
         }
       },
       { timeout: 7_000 },
+    );
+    expect(sidebarRow(quiet.sessionKey)?.updatedAt).toBeGreaterThanOrEqual(
+      expectDefined(sessionEntry, "committed tool row").updatedAt,
     );
     expect(listReads - before).toBe(1);
   },
@@ -375,11 +409,9 @@ test("capable and legacy sockets produce identical session payloads and consumer
       for (const [depth, childKey] of keys.entries()) {
         if (depth === 2) {
           await drain();
-          expect(rosterFrames.filter((frame) => frame.event === "session.message")).toHaveLength(
-            13,
-          );
+          expect(streams[1]?.filter((frame) => frame.event === "session.message")).toHaveLength(13);
           await request(roster.ws, "sessions.subscribe", { includeMessageBodies: true });
-          fullBodiesFrom = rosterFrames.length;
+          fullBodiesFrom = expectDefined(streams[1], "legacy stream").length;
           // A regular roster subscription must not reset the plugin preference.
           await request(roster.ws, "sessions.subscribe");
         }
@@ -431,7 +463,7 @@ test("capable and legacy sockets produce identical session payloads and consumer
               messages: [message],
               onMessageCommitted: ({ messageId }) => {
                 received = onceMessage(
-                  roster.ws,
+                  legacy.ws,
                   (frame) =>
                     frame.event === "session.message" && frame.payload?.messageId === messageId,
                 );
@@ -522,7 +554,7 @@ test("capable and legacy sockets produce identical session payloads and consumer
   const rosterDecoder = new GatewayChatEvents(reconnect);
   let omittedRosterMessages = 0;
   let completeRosterMessages = 0;
-  expect(rosterFrames).toHaveLength(baseline.length);
+  let rosterIndex = 0;
   const disposeDom = installRosterDom();
   let disposeConsumers = () => {};
   onTestFinished(() => {
@@ -549,7 +581,20 @@ test("capable and legacy sockets produce identical session payloads and consumer
     expect(withoutAncestorRevisions(decoded.payload), `frame ${index} ${frame.event}`).toEqual(
       resolvedBaseline[index]?.payload,
     );
-    const rosterFrame = expectDefined(rosterFrames[index], "corresponding roster frame");
+    const body = asOptionalRecord(asOptionalRecord(original.payload)?.message);
+    const row = asOptionalRecord(asOptionalRecord(decoded.payload)?.session);
+    if (
+      index < fullBodiesFrom &&
+      frame.event === "session.message" &&
+      row?.hasActiveRun === true &&
+      (body?.role === "custom" || body?.role === "toolResult")
+    ) {
+      consumers[0]?.apply(decoded);
+      consumers[1]?.apply(original);
+      expect(consumers[0]?.snapshot()).toEqual(consumers[1]?.snapshot());
+      continue;
+    }
+    const rosterFrame = expectDefined(rosterFrames[rosterIndex++], "corresponding roster frame");
     const rosterDecoded = decodeFrame(rosterDecoder, rosterFrame);
     const expectedPayload = { ...(decoded.payload as Record<string, unknown>) };
     if (frame.event === "session.message") {
@@ -582,6 +627,7 @@ test("capable and legacy sockets produce identical session payloads and consumer
     );
   }
   expect(omittedRosterMessages).toBeGreaterThan(0);
+  expect(rosterFrames).toHaveLength(rosterIndex);
   expect(completeRosterMessages).toBeGreaterThan(0);
   expect(patches).toBeGreaterThan(10);
   expect(reconnect).not.toHaveBeenCalled();
@@ -643,3 +689,196 @@ test("capable and legacy sockets produce identical session payloads and consumer
     expect(await readRetention()).toEqual({ entries: 0, estimatedBytes: 0 }),
   );
 });
+test("skips off-chat tool receipts on a 60-client roster and delivers every terminal row", async () => {
+  const keys = Array.from({ length: 20 }, (_, i) => `agent:main:roster-work-count-${i}`);
+  const caps = ["roster-message-bodies-optional"];
+  const exact = await Promise.all(keys.map(() => harness.openClient({ caps })));
+  const legacy = await Promise.all(Array.from({ length: 5 }, () => harness.openClient()));
+  const full = await harness.openClient({ caps });
+  const roster = await Promise.all(Array.from({ length: 34 }, () => harness.openClient({ caps })));
+  const clients = [...exact, ...legacy, full, ...roster];
+  onTestFinished(async () => {
+    await Promise.all(clients.map(({ ws }) => closeSessionRowSocket(ws)));
+  });
+  for (const key of keys) {
+    await request(exact[0]!.ws, "sessions.create", { key });
+  }
+  const targets = await Promise.all(keys.map(sessionTarget));
+  await Promise.all([
+    ...exact.map(({ ws }, i) => request(ws, "sessions.messages.subscribe", { key: keys[i] })),
+    ...[...legacy, ...roster].map(({ ws }) => request(ws, "sessions.subscribe")),
+    request(full.ws, "sessions.subscribe", { includeMessageBodies: true }),
+  ]);
+  const captured = clients.map(({ ws }) => {
+    const raw: string[] = [];
+    const frames = collectSessionRowFrames(ws, raw);
+    const seenAt = new Map<string, number>();
+    let previous: EventFrame | undefined;
+    ws.on("message", () => {
+      const frame = frames.at(-1);
+      if (frame !== previous && frame && isRecord(frame.payload)) {
+        const id =
+          frame.payload.phase === "end" ? frame.payload.sessionKey : frame.payload.messageId;
+        if (typeof id === "string") {
+          seenAt.set(id, performance.now());
+        }
+      }
+      previous = frame;
+    });
+    return { frames, raw, seenAt };
+  });
+  const runIds = keys.map((_, i) => `roster-work-count-run-${i}`);
+  onTestFinished(() => runIds.forEach((id) => clearAgentRunContext(id)));
+  targets.forEach((target, i) => {
+    registerAgentRunContext(runIds[i]!, {
+      sessionKey: target.sessionKey,
+      agentId: target.agentId,
+      sessionId: target.sessionId,
+      projectSessionActive: true,
+    });
+  });
+  const cpuStart = process.threadCpuUsage();
+  const receipts = await pLimit(4).map(targets, async (target, i) => {
+    const commits: { id: string; at: number; hidden: boolean }[] = [];
+    const runId = runIds[i]!;
+    const ws = exact[i]!.ws;
+    const emit = async (
+      entry: Parameters<typeof persistSessionTranscriptTurn>[1]["messages"][number],
+      hidden = false,
+      waitForReceipt = true,
+    ) => {
+      let seen: Promise<unknown> | undefined;
+      const { sessionEntry } = await persistSessionTranscriptTurn(target, {
+        runId,
+        touchSessionEntry: true,
+        messages: [entry],
+        onMessageCommitted: ({ messageId }) => {
+          commits.push({ id: messageId, at: performance.now(), hidden });
+          if (waitForReceipt) {
+            const observer = hidden ? legacy[i % legacy.length]!.ws : ws;
+            seen = onceMessage(observer, (frame) => frame.payload?.messageId === messageId);
+            void seen.catch(() => undefined);
+          }
+        },
+      });
+      if (waitForReceipt) {
+        await expectDefined(seen, "committed transcript update");
+      }
+      return expectDefined(sessionEntry, "committed session row").updatedAt;
+    };
+    await emit(transcriptEvent(`user-${i}`, "user", textContent("Check the synthetic fixtures")));
+    await emit(
+      transcriptEvent(`call-${i}`, "assistant", [
+        { type: "toolCall", id: `tool-${i}`, name: "read", arguments: { path: "fixture.txt" } },
+      ]),
+    );
+    let updatedAt = 0;
+    for (let step = 0; step < 6; step++) {
+      const content = textContent(`Fixture output ${i}/${step}. `.repeat(100));
+      const hidden = (step === 3 || step === 5) && i % 2 === 0;
+      updatedAt = await emit(
+        step % 2 === 0 || hidden
+          ? transcriptEvent(`result-${i}-${step}`, "toolResult", content, {
+              toolName: "read",
+              toolCallId: `tool-${i}`,
+              isError: false,
+              ...(hidden ? { display: false } : {}),
+            })
+          : {
+              eventId: `nested-${i}-${step}`,
+              message: createNestedToolActivity({
+                runId,
+                scopeId: `scope-${i}`,
+                startOrder: step,
+                afterEntryId: null,
+                parentToolCallId: `tool-${i}`,
+                toolCallId: `nested-${i}-${step}`,
+                toolName: "read",
+                input: { path: "fixture.txt" },
+                result: { content },
+                isError: false,
+                startedAt: Date.now(),
+                timestamp: Date.now(),
+              }),
+            },
+        hidden,
+        step === 5,
+      );
+    }
+    emitAgentEvent({
+      runId,
+      sessionKey: target.sessionKey,
+      agentId: target.agentId,
+      stream: "lifecycle",
+      data: { phase: "end", endedAt: Date.now() },
+    });
+    return { commits, updatedAt };
+  });
+  const rosterObservers = captured.slice(-roster.length);
+  await vi.waitFor(
+    () => {
+      for (const observer of rosterObservers) {
+        for (const key of keys) {
+          expect(observer.seenAt.has(key)).toBe(true);
+        }
+      }
+    },
+    { interval: 10, timeout: 4_000 },
+  );
+  const cpu = process.threadCpuUsage(cpuStart);
+  const rosterFrames = rosterObservers.flatMap(({ frames }) => frames);
+  const rosterChangeFrames = rosterFrames.filter(({ event }) => event === "sessions.changed");
+  const maxSidebarStalenessMs = Math.max(
+    ...rosterObservers.flatMap(({ seenAt }) =>
+      receipts.flatMap(({ commits }, index) => {
+        let next = expectDefined(seenAt.get(keys[index]!), "terminal receipt");
+        return commits.toReversed().map(({ id, at }) => {
+          next = seenAt.get(id) ?? next;
+          return next - at;
+        });
+      }),
+    ),
+  );
+  console.info("roster-work-count", {
+    frames: captured.reduce((count, stream) => count + stream.raw.length, 0),
+    jsonBytes: captured.reduce(
+      (count, stream) =>
+        count + stream.raw.reduce((bytes, raw) => bytes + Buffer.byteLength(raw), 0),
+      0,
+    ),
+    rosterMessageFrames: rosterFrames.filter(({ event }) => event === "session.message").length,
+    rosterChangeFrames: rosterChangeFrames.length,
+    threadCpuMs: (cpu.user + cpu.system) / 1_000,
+    maxSidebarStalenessMs,
+  });
+  const messageIds = (stream: (typeof captured)[number], key: string) =>
+    stream.frames.flatMap((frame) =>
+      isRecord(frame.payload) &&
+      frame.payload.sessionKey === key &&
+      typeof frame.payload.messageId === "string"
+        ? [frame.payload.messageId]
+        : [],
+    );
+  for (const [i, key] of keys.entries()) {
+    const { commits, updatedAt } = receipts[i]!;
+    for (const { frames } of rosterObservers) {
+      const final = frames.find(
+        ({ payload }) => isRecord(payload) && payload.sessionKey === key && payload.phase === "end",
+      );
+      expect(final?.payload).toMatchObject({ session: { key, updatedAt: expect.any(Number) } });
+      expect(
+        Number(asOptionalRecord(asOptionalRecord(final?.payload)?.session)?.updatedAt),
+      ).toBeGreaterThanOrEqual(updatedAt);
+    }
+    expect(messageIds(captured[i]!, key)).toEqual(
+      commits.filter(({ hidden }) => !hidden).map(({ id }) => id),
+    );
+    for (const stream of captured.slice(exact.length, exact.length + legacy.length + 1)) {
+      expect(messageIds(stream, key)).toEqual(commits.map(({ id }) => id));
+    }
+  }
+  expect(rosterFrames.filter(({ event }) => event === "session.message")).toHaveLength(
+    roster.length * keys.length * 2,
+  );
+  expect(rosterChangeFrames).toHaveLength(roster.length * keys.length);
+}, 45_000);
