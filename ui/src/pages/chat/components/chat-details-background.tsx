@@ -20,6 +20,7 @@ import {
   ChatDetailsDesktopSection,
   createDetailsDesktopReveal,
 } from "./chat-details-desktop-section.tsx";
+import { ChatDetailsMore } from "./chat-details-more.tsx";
 import { ChatDetailsProcessRow } from "./chat-details-process-row.tsx";
 import { createDetailsProcessesPresentation } from "./chat-details-processes-presentation.ts";
 import { ChatDetailsSubagents, type ChatDetailsSubagentsProps } from "./chat-details-subagents.tsx";
@@ -53,29 +54,6 @@ const ORDER: Record<State, number> = { running: 0, queued: 1, failed: 2, stopped
 
 const subagentState = (row: ChatSubagentActivityRow): State =>
   row.status === "waiting" ? "running" : row.status;
-
-function BackgroundMore(props: {
-  hidden: number;
-  expanded: boolean;
-  onExpandedChange: (expanded: boolean) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <Show when={props.hidden > 0}>
-      <button
-        type="button"
-        class="chat-details__more"
-        disabled={props.disabled}
-        aria-expanded={props.expanded ? "true" : "false"}
-        onClick={() => props.onExpandedChange(!props.expanded)}
-      >
-        {props.expanded
-          ? t("chat.sessionDetails.showLess")
-          : t("chat.sessionDetails.showMore", { count: String(props.hidden) })}
-      </button>
-    </Show>
-  );
-}
 
 /**
  * One collapsible kind of background work. The heading keeps the observed counts
@@ -124,7 +102,7 @@ function BackgroundGroup(props: {
   const content = () => (
     <>
       {props.children}
-      <BackgroundMore
+      <ChatDetailsMore
         hidden={props.total - PREVIEW_ROWS}
         expanded={props.expanded}
         onExpandedChange={props.onExpandedChange}

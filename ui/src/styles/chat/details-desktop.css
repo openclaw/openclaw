@@ -508,7 +508,18 @@
   height: var(--details-row-icon-size);
 }
 
-.chat-details .chat-details-desktop-body .chat-details-processes__view-all {
+.chat-details .chat-details-desktop-body .chat-prs .chat-details__more {
+  width: 100%;
+  min-height: var(--details-row-height);
+  margin-inline: 0;
+  padding: var(--details-row-padding-block) var(--details-row-padding);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-details
+  .chat-details-desktop-body
+  :is(.chat-details-processes__view-all, .chat-prs .chat-details__more) {
   padding-inline-start: calc(var(--details-row-icon-slot) + var(--details-row-gap));
 }
 

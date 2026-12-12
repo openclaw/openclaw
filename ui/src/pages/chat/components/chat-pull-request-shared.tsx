@@ -32,6 +32,7 @@ export type ChatPullRequestsProps = {
   publication?: GitHubPublicationView;
   /** Compact row in the user-opened Details surface; actions keep their owners. */
   compact?: boolean;
+  previewLimit?: number;
   /** Keep publication work in Environment; only completed receipts and PRs belong here. */
   publishedOnly?: boolean;
 };

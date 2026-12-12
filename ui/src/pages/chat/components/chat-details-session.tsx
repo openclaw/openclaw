@@ -536,6 +536,7 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                               <ChatPullRequests
                                 {...requests()}
                                 pullRequests={publishedRequests()}
+                                previewLimit={5}
                                 publishedOnly
                               />
                             </ChatDetailsDesktopSection>

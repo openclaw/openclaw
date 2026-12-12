@@ -175,6 +175,37 @@ it("hides only the authenticated viewer's complete self-only desktop People sect
   publish({ ...gateway.snapshot, selfUser: null });
   await waitForSolid(() => expect(section()).not.toBeNull());
 });
+it("previews five ordered pull requests only in desktop Details", async () => {
+  const pullRequests = [1, 2, 3, 4, 5, 6].map((number) =>
+    pullRequest({
+      number,
+      state: number === 1 ? "closed" : "open",
+      url: `https://github.com/openclaw/openclaw/pull/${number}`,
+    }),
+  );
+  const element = await mount({ pullRequests });
+  await vi.dynamicImportSettled();
+  const links = () =>
+    [...element.querySelectorAll<HTMLAnchorElement>(".chat-pr__link")].map((link) => link.href);
+  const preview = pullRequests.slice(1).map((pr) => pr.url);
+  const all = [...preview, pullRequests[0]!.url];
+  expect(links()).toEqual(all);
+  element.desktop = true;
+  await element.updateComplete;
+  await vi.dynamicImportSettled();
+  expect(links()).toEqual(preview);
+  const more = element.querySelector<HTMLButtonElement>(".chat-details__more")!;
+  expect(more.textContent).toBe("Show 1 more");
+  more.click();
+  flush();
+  expect(links()).toEqual(all);
+  expect(more.textContent).toBe("Show less");
+  more.click();
+  flush();
+  expect(links()).toEqual(preview);
+  await updateDetails(element, { pullRequests: pullRequests.slice(1) });
+  expect(element.querySelector(".chat-details__more")).toBeNull();
+});
 it("omits empty linked-work disclosures and opens arriving pull requests", async () => {
   const element = await mount();
   const linkedWork = () =>
