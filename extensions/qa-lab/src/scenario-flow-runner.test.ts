@@ -508,6 +508,19 @@ describe("scenario-flow-runner", () => {
     ).rejects.toThrow("goal lacks a retained completion marker");
   });
 
+  it("checks the reply that confirms recorded completion even after an earlier DONE", async () => {
+    await expect(
+      runGoalFlow({
+        sessionCompletedAt: 1050,
+        deliveries: [
+          { at: 1030, text: goalDone },
+          { at: 1070, text: `${goalDone} Can you approve?` },
+        ],
+        continueReply: goalAcknowledgment,
+      }).result,
+    ).rejects.toThrow("goal followthrough replanned or asked permission");
+  });
+
   it("rejects an artifact written after the ready preview but before the first goal turn settles", async () => {
     const { result, sessionListCalls, hasContinued } = runGoalFlow({
       artifactBeforeContinue: true,

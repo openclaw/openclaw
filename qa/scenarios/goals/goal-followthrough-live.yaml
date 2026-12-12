@@ -176,11 +176,11 @@ flow:
                   message.threadId === event.message.threadId && message.text.includes(config.doneMarker));
                 return retained ? [{ message: retained, firstDoneAt: Math.max(event.message.timestamp, event.message.editedAt ?? 0) }] : [];
               })
-        - set: doneMarker
+        - set: deadlineMarker
           value:
             expr: completionCandidates[0]
         - assert:
-            expr: doneMarker !== undefined
+            expr: deadlineMarker !== undefined
             message:
               expr: "`goal continuation omitted its retained completion marker after continue: ${continueReply.text}`"
         - call: readQaSessionTranscriptEvents
@@ -241,7 +241,7 @@ flow:
               - assert:
                   expr: typeof continueRunId === "string" && continueRunId.length > 0
                   message: goal continue lacks its recorded turn identity
-              - set: doneMarker
+              - set: deadlineMarker
                 value:
                   expr: >-
                     completionCandidates.find(({ message, firstDoneAt }) => completionRunId === continueRunId
@@ -250,14 +250,11 @@ flow:
                         firstDoneAt >= completionReceipt.timestamp &&
                         firstDoneAt <= Date.parse(goalTranscript.events[continueEventIndex].timestamp))
               - assert:
-                  expr: doneMarker !== undefined
+                  expr: deadlineMarker !== undefined
                   message: goal completing turn lost its retained completion marker
-        - set: doneReply
-          value:
-            expr: doneMarker.message
         - set: artifactDeadline
           value:
-            expr: Math.min(doneMarker.firstDoneAt, completionAt)
+            expr: Math.min(deadlineMarker.firstDoneAt, completionAt)
         - set: artifact
           value:
             expr: "await fs.readFile(artifactPath, 'utf8').catch(() => undefined)"
@@ -271,14 +268,18 @@ flow:
         - assert:
             expr: Math.max(artifactStat.mtimeMs, artifactStat.ctimeMs) <= artifactDeadline
             message:
-              expr: "`goal artifact postdated its completing reply or goal completion: artifactMtime=${artifactStat.mtimeMs} artifactChangeTime=${artifactStat.ctimeMs} firstDoneAt=${doneMarker.firstDoneAt} completionAt=${completionAt ?? 'unrecorded'} receiptAt=${completionReceipt?.timestamp ?? 'unrecorded'} artifactDeadline=${artifactDeadline}`"
-        - assert:
+              expr: "`goal artifact postdated its completing reply or goal completion: artifactMtime=${artifactStat.mtimeMs} artifactChangeTime=${artifactStat.ctimeMs} firstDoneAt=${deadlineMarker.firstDoneAt} completionAt=${completionAt ?? 'unrecorded'} receiptAt=${completionReceipt?.timestamp ?? 'unrecorded'} artifactDeadline=${artifactDeadline}`"
+        - set: doneMarker
+          value:
             expr: >-
-              completionReceipt !== undefined ||
-              completionCandidates.some(({ firstDoneAt }) => firstDoneAt >= completionAt)
+              completionReceipt ? deadlineMarker : completionCandidates.find(({ firstDoneAt }) => firstDoneAt >= completionAt)
+        - assert:
+            expr: doneMarker !== undefined
             message: goal lacks a retained completion marker at or after recorded completion
+        - set: doneReply
+          value:
+            expr: doneMarker.message
         - assert:
             expr: "![doneReply.text, continueReply.text].some((text) => config.forbiddenNeedles.some((needle) => normalizeLowercaseStringOrEmpty(text).includes(needle)))"
-            message:
-              expr: "`goal followthrough replanned or asked permission: ${continueReply.text}`"
+            message: goal followthrough replanned or asked permission
       detailsExpr: "`ready=${readyReply.text}; done=${doneReply.text}; continue=${continueReply.text}; artifact=${artifact.trim()}; artifactMtime=${artifactStat.mtimeMs}; artifactChangeTime=${artifactStat.ctimeMs}; completionRun=${completionReceipt ? completionRunId : 'unrecorded'}; completionAt=${completionAt ?? 'unrecorded'}; receiptAt=${completionReceipt?.timestamp ?? 'unrecorded'}; marker=${doneReply.id}; markerAt=${doneMarker.firstDoneAt}; artifactDeadline=${artifactDeadline}; markerReplyTo=${doneReply.replyToId ?? 'none'}; continueStartedAt=${completionReceipt ? goalTranscript.events[continueEventIndex].timestamp : 'unrecorded'}`"
