@@ -73,7 +73,7 @@ async function mountPanel({
         scope: global ? "global" : "per-sender",
         agents: [
           { id: "main", model: { primary: "openai/gpt-5.5" } },
-          { id: "research" },
+          { id: "research", name: "Scout" },
           { id: "care", kind: "system" },
         ],
       },
@@ -260,11 +260,12 @@ describe("assistant panel", () => {
     context.agentSelection.state.selectedId = "research";
     await update(panel, { pageSessionKey: "agent:research:other-task" });
     expect(home(panel)).toMatchObject({ sessionKey: "agent:research:home", agentId: "research" });
-    expect(dom.query(".assistant-panel-title")?.textContent?.trim()).toBe("Research notebook");
-    expect(dom.query(".assistant-panel-session-link")?.getAttribute("href")).toBe("/chat/research");
-    expect(dom.query(".assistant-panel-session-link")?.getAttribute("aria-label")).toBe(
-      "Open Research notebook chat",
-    );
+    // Home's header names the selected agent, not its conversation.
+    const identity = dom.query(".assistant-panel-identity");
+    expect(identity?.querySelector(".identity-avatar--agent")).not.toBeNull();
+    expect(identity?.querySelector(".assistant-panel-identity__name")?.textContent).toBe("Scout");
+    expect(identity?.getAttribute("href")).toBe("/chat/research");
+    expect(identity?.getAttribute("aria-label")).toBe("Open Scout chat");
     expect(panel.assistantPanelOpen).toBe(true);
     expect(context.assistantDock.homeOpen).toBe(true);
 

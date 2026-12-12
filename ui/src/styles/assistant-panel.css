@@ -104,21 +104,102 @@ openclaw-assistant-panel {
   font-weight: 600;
 }
 
-.assistant-panel-session-link {
-  margin-inline: -6px;
-  padding: calc((var(--rail-header-action-size) - 1lh) / 2) 6px;
-  border-radius: var(--radius-md);
-  text-decoration: none;
-  transition: background var(--duration-fast) var(--ease-out);
-}
+/* The Home sidebar floats its agent over the conversation: avatar centered at
+   the top, name beneath it. Messages scroll under a fade, and the header row
+   keeps its drag area and actions where they were. */
+.assistant-panel--home {
+  --assistant-panel-identity-avatar: 44px;
+  --assistant-panel-identity-top: 6px;
+  --assistant-panel-identity-clearance: calc(
+    var(--assistant-panel-identity-top) + var(--assistant-panel-identity-avatar) + 16px
+  );
+  /* Both sides reserve the actions' width so a long name stays centered and clear. */
+  --assistant-panel-identity-inset: calc(
+    2 * var(--rail-header-action-size) + var(--rail-header-action-gap) +
+      var(--rail-header-padding-end) + 8px
+  );
 
-.assistant-panel-session-link:hover {
-  background: var(--surface-hover);
-  text-decoration: none;
-}
+  & > .assistant-panel-header {
+    position: absolute;
+    z-index: 1;
+    inset: 0 0 auto;
+    justify-content: flex-end;
+    border-bottom: 0;
+    background: none;
+  }
 
-.assistant-panel-session-link:focus-visible {
-  outline-offset: 1px;
+  & > .assistant-panel-header::before {
+    position: absolute;
+    z-index: -1;
+    inset: 0 0 auto;
+    height: calc(var(--assistant-panel-identity-clearance) + 18px);
+    background: linear-gradient(
+      var(--bg) calc(var(--assistant-panel-identity-clearance) - 6px),
+      transparent
+    );
+    content: "";
+    pointer-events: none;
+  }
+
+  & .assistant-panel-title {
+    position: absolute;
+    top: var(--assistant-panel-identity-top);
+    right: var(--assistant-panel-identity-inset);
+    left: var(--assistant-panel-identity-inset);
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  & .assistant-panel-identity {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    max-width: 100%;
+    border-radius: var(--radius-md);
+    color: var(--text);
+    text-decoration: none;
+    pointer-events: auto;
+  }
+
+  & .assistant-panel-identity:focus-visible {
+    outline-offset: 2px;
+  }
+
+  & .assistant-panel-identity__avatar {
+    z-index: 1;
+    width: var(--assistant-panel-identity-avatar);
+    height: var(--assistant-panel-identity-avatar);
+    box-shadow: 0 0 0 2px var(--bg);
+  }
+
+  & .assistant-panel-identity__name {
+    max-width: 100%;
+    margin-top: -5px;
+    padding: 3px 10px 2px;
+    overflow: hidden;
+    border-radius: var(--radius-full);
+    background: var(--bg-hover);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: background var(--duration-fast) var(--ease-out);
+  }
+
+  & .assistant-panel-identity:hover > .assistant-panel-identity__name {
+    background: linear-gradient(var(--surface-hover), var(--surface-hover)), var(--bg-hover);
+  }
+
+  & .chat-thread-viewport,
+  & .chat-thread {
+    --chat-thread-padding-top: calc(var(--assistant-panel-identity-clearance) + 12px);
+  }
+
+  & .assistant-panel-context,
+  & .assistant-panel-loading {
+    margin-top: var(--assistant-panel-identity-clearance);
+  }
 }
 
 .assistant-panel[hidden] {
