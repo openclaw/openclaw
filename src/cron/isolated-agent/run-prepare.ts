@@ -540,6 +540,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           agentId,
           existingSnapshot: cronSession.sessionEntry.skillsSnapshot,
           librarySelections: cronSession.sessionEntry.skillLibrarySelections,
+          isExternalHook,
           isFastTestEnv: params.isFastTestEnv,
         });
         if (!params.isFastTestEnv && skillsSnapshot !== cronSession.sessionEntry.skillsSnapshot) {
