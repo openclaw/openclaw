@@ -209,7 +209,10 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
     !snapshot().lastErrorAuthReason &&
     (snapshot().reconnectAt !== undefined ||
       (snapshot().phase === "connecting" &&
-        (snapshot().lastErrorCode === null || snapshot().lastErrorCode === "GATEWAY_BUSY")));
+        (snapshot().lastErrorCode === null ||
+          snapshot().lastErrorCode === "GATEWAY_BUSY" ||
+          snapshot().lastErrorCode === "UNAVAILABLE" ||
+          snapshot().lastErrorCode === "AUTHENTICATED_PROFILE_UNAVAILABLE")));
   const showLoginGate = () => {
     const browserSignInRecovery =
       connectionRoute() && (context.gateway.hasStoredDeviceToken?.() ?? false);

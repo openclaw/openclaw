@@ -448,6 +448,25 @@ describe("warm boot app root", () => {
     expectSurface(["openclaw-login-gate"], ["openclaw-app-shell"]);
   });
 
+  it.each(["UNAVAILABLE", "AUTHENTICATED_PROFILE_UNAVAILABLE"])(
+    "keeps %s failures in the shell while the next handshake is pending",
+    async (lastErrorCode) => {
+      const { container, draw } = await createWarmSurface(false);
+      const shell = container.querySelector("openclaw-app-shell");
+      expect(shell).not.toBeNull();
+      await draw({
+        phase: "connecting",
+        lastError: "Temporarily unavailable",
+        lastErrorCode,
+        reconnectAt: Date.now() + 1000,
+      });
+      expect(container.querySelector("openclaw-app-shell")).toBe(shell);
+      await draw({ reconnectAt: undefined });
+      expect(container.querySelector("openclaw-app-shell")).toBe(shell);
+      expect(container.querySelector("openclaw-login-gate")).toBeNull();
+    },
+  );
+
   it("pins a manual login attempt and releases it only after connection admission", async () => {
     const { snapshot, container, publish, draw } = await createOfflineSurface(true);
     const connect = vi.spyOn(runtime!.context.gateway, "connect").mockImplementation(() => {
