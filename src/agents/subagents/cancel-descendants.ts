@@ -27,6 +27,7 @@ export async function abortControlledSubagents(params: {
   sessionOrigin?: SubagentRequestSessionOrigin;
   assertCurrent?: () => void;
   beforeKill?: Parameters<typeof killAllControlledSubagentRuns>[0]["beforeKill"];
+  onStopAccepted?: () => void;
   /** Accepted parent effects retain cleanup reporting after a later guard rejects. */
   parentStopAccepted?: () => boolean;
   /** Explicit Stop callers opt in; administrative cleanup does not announce a Stop. */
@@ -131,6 +132,7 @@ export async function abortControlledSubagents(params: {
         return false;
       }
       accepted = true;
+      params.onStopAccepted?.();
       const sessionId = params.sessionId ?? sessionOrigin?.target.sessionId;
       yieldedRequesters = sessionId
         ? requestSelection.runs.flatMap((entry) => {

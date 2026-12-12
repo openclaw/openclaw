@@ -172,6 +172,7 @@ type SessionStopRequestBase = {
   /** Exact external parents may decline the child cancellation they provisionally captured. */
   continueChildStop?: () => boolean;
   onCancelled?: (target: SessionControllerInput | ReplyOperation) => void;
+  onInputCancelPrepared?: (input: SessionControllerInput) => void;
   /** Publishes only a matched run receipt; runless cancellation remains an owner fact. */
   onEffectCancelled?: (effect: SessionControllerStopRunEffect) => void;
   onError?: (
@@ -228,6 +229,7 @@ function applySessionControllerStop(
     | "cancelOperation"
     | "afterQueued"
     | "onCancelled"
+    | "onInputCancelPrepared"
     | "onEffectCancelled"
     | "onError"
   > & {
@@ -333,6 +335,7 @@ function applySessionControllerStop(
               : createCausedAbortError(sourceCause)),
           assertCurrent,
           params.source === "access-loss",
+          () => params.onInputCancelPrepared?.(input),
         ),
       () =>
         (!hadResult && operation?.result?.kind === "aborted") ||

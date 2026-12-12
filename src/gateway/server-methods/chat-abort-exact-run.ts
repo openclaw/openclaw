@@ -92,6 +92,15 @@ export async function stopExactClientRun(params: {
       hookContext: { ...params.hookContext, sessionKey, sessionId },
       afterParent: params.afterParent,
       continueChildStop: () => result.aborted,
+      onInputCancelPrepared: (input) => {
+        if (input === active.input && params.stoppedSession) {
+          notifySessionRunStopped({
+            source: "client-run",
+            sessions: [params.stoppedSession],
+            runIds: [runId],
+          });
+        }
+      },
       onCancelled: (target) => {
         if (target === active.input) {
           markAborted();
@@ -113,18 +122,7 @@ export async function stopExactClientRun(params: {
             active.input.phase === "injecting"
               ? "user-stop"
               : undefined,
-          onAbortPrepared: () => {
-            // Announce before the run commits cancellation, so consumers act before its own
-            // completion arrives. The notification never fails Stop.
-            if (params.stoppedSession) {
-              notifySessionRunStopped({
-                source: "client-run",
-                sessions: [params.stoppedSession],
-                runIds: [runId],
-              });
-            }
-            return params.onAbortPrepared?.();
-          },
+          onAbortPrepared: params.onAbortPrepared,
           onAbortCommitted: markAborted,
         }).aborted,
       stopChildren: async (applyParentStop) => {

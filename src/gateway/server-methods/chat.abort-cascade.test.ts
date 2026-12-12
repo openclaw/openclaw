@@ -5,7 +5,7 @@ import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { openFixtureReceiptChannel } from "../../../test/helpers/fixture-receipts.js";
 import {
   awaitGateBeforeSettlement,
@@ -28,6 +28,7 @@ import { releaseSwarmRun } from "../../agents/subagents/swarm/swarm-scheduler.js
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
 import {
   captureExecRequestCustody,
   captureExecRequestOwners,
@@ -41,6 +42,11 @@ import {
   peekSystemEventEntries,
   peekSystemEvents,
 } from "../../infra/system-events.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { chatRef } from "../../sessions/chat-ref.js";
@@ -572,6 +578,163 @@ describe("descendant cascade ownership", () => {
       );
     },
   );
+
+  it("announces an exec-only Stop only once its command cancellation is accepted", async () => {
+    const sessionKey = "agent:main:command-stop";
+    await writeSession(sessionKey, "command-session");
+    const identity: ExecRequestIdentity = {
+      ...mainIdentity,
+      runId: "command-run",
+      sessionKey,
+      sessionId: "command-session",
+      ownerConnId: "command-owner",
+    };
+    let hooksCompleted = 0;
+    let owner: { signal: AbortSignal } | undefined;
+    const runStopped = vi.fn(() => ({ hooksCompleted, aborted: owner?.signal.aborted }));
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "run_stopped", handler: runStopped }]),
+    );
+    onTestFinished(resetGlobalHookRunner);
+    const commandStop = vi.fn(async () => {
+      await Promise.resolve();
+      hooksCompleted++;
+    });
+    registerInternalHook("command:stop", commandStop);
+    onTestFinished(() => unregisterInternalHook("command:stop", commandStop));
+    await withExecRequestTurn({ identity }, async () => {
+      owner = expectDefined(captureExecRequestOwners(identity)?.[0], "command owner");
+      const context = createChatAbortContext();
+      const request = { sessionKey, runId: "command-run" };
+      const client = { connId: "command-owner", connect: { scopes: ["operator.write"] } };
+      expect(requireLastRespondCall(await stop({ context, request, client }))).toMatchObject([
+        true,
+        { ok: true, aborted: true, runIds: ["command-run"] },
+      ]);
+      expect(commandStop).toHaveBeenCalledOnce();
+      expect(owner.signal.aborted).toBe(true);
+      expect(runStopped.mock.results).toEqual([
+        { type: "return", value: { hooksCompleted: 1, aborted: false } },
+      ]);
+    });
+  });
+
+  it("announces overlapping exact Stops of one exec-only run once, for the Stop that cancels", async () => {
+    const sessionKey = "agent:main:command-stop-twice";
+    await writeSession(sessionKey, "command-twice-session");
+    const identity: ExecRequestIdentity = {
+      ...mainIdentity,
+      runId: "command-twice-run",
+      sessionKey,
+      sessionId: "command-twice-session",
+      ownerConnId: "command-twice-owner",
+    };
+    let owner: { signal: AbortSignal } | undefined;
+    const runStopped = vi.fn(() => owner?.signal.aborted);
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "run_stopped", handler: runStopped }]),
+    );
+    onTestFinished(resetGlobalHookRunner);
+    const bothHeld = Promise.withResolvers<void>();
+    const hooks = Promise.withResolvers<void>();
+    let held = 0;
+    const commandStop = vi.fn(() => {
+      if (++held === 2) {
+        bothHeld.resolve();
+      }
+      return hooks.promise;
+    });
+    registerInternalHook("command:stop", commandStop);
+    onTestFinished(() => unregisterInternalHook("command:stop", commandStop));
+    await withExecRequestTurn({ identity }, async () => {
+      owner = expectDefined(captureExecRequestOwners(identity)?.[0], "command owner");
+      const context = createChatAbortContext();
+      const request = { sessionKey, runId: "command-twice-run" };
+      const client = { connId: "command-twice-owner", connect: { scopes: ["operator.write"] } };
+      const stops = [stop({ context, request, client }), stop({ context, request, client })];
+      await bothHeld.promise;
+      hooks.resolve();
+      const replies = (await Promise.all(stops)).map((respond) => requireLastRespondCall(respond));
+      expect(replies).toEqual(
+        expect.arrayContaining([
+          [true, { ok: true, aborted: true, runIds: ["command-twice-run"] }],
+          [true, { ok: true, aborted: false, runIds: [] }],
+        ]),
+      );
+      expect(runStopped.mock.results).toEqual([{ type: "return", value: false }]);
+    });
+  });
+
+  it("announces an invited member's exact Stop of their own reserved turn and cancels its children", async () => {
+    await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
+    const runStopped = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "run_stopped", handler: runStopped }]),
+    );
+    onTestFinished(resetGlobalHookRunner);
+    const { id: memberId } = ensureProfileForEmail("reserved-member@example.test");
+    const reserved = createActiveRun(mainIdentity.sessionKey, {
+      ...mainIdentity,
+      runId: "member-turn",
+      owner: { connId: "member-conn" },
+    });
+    reserved.adapter.initiatingPersonalOperator = createTestOperatorAuthority({
+      profileId: memberId,
+      scopes: ["operator.write"],
+    });
+    const childKey = "agent:main:subagent:child-of-member-turn";
+    await writeSession(childKey, "member-turn-child");
+    await registerDescendant("member-turn-child", childKey, { requesterTurnRunId: "member-turn" });
+    const respond = await stop({
+      context: createChatAbortContext(),
+      request: { sessionKey: mainIdentity.sessionKey, runId: "member-turn" },
+      client: {
+        connId: "member-conn-2",
+        connect: { role: "operator", scopes: ["operator.write"] },
+        authenticatedUserProfile: { profileId: memberId },
+        internal: { authenticatedOperator: true },
+      } as never,
+      handler: (options) =>
+        handleChatAbortRequestWithLifecycle({
+          ...options,
+          sessionMutationAuthorization: {
+            participationCeiling: {
+              kind: "send",
+              profileId: memberId,
+              sessionKey: mainIdentity.sessionKey,
+              tools: [],
+              permission: "workspace",
+            },
+            admittedTarget: mainIdentity,
+            assertCurrent: () => {},
+            assertTargetCurrent: () => {},
+          } as never,
+        }),
+    });
+
+    expect(requireLastRespondCall(respond)).toMatchObject([
+      true,
+      { aborted: true, runIds: ["member-turn"] },
+    ]);
+    expect(reserved.input.abortSignal.aborted).toBe(true);
+    expect(await getSubagentRunByChildSessionKey(childKey)).toMatchObject({
+      endedReason: "subagent-killed",
+    });
+    expect(runStopped.mock.calls).toEqual([
+      [
+        {
+          source: "client",
+          sessions: [{ agentId: "main", sessionKey: mainIdentity.sessionKey }],
+          runIds: ["member-turn"],
+        },
+        { agentId: "main", sessionKey: mainIdentity.sessionKey },
+      ],
+    ]);
+    consumeSelectedSystemEventEntries(
+      mainIdentity.sessionKey,
+      peekSystemEventEntries(mainIdentity.sessionKey),
+    );
+  });
 
   it("keeps foreign, protected, and side-run native work during session-wide Stop", async () => {
     const sessionKey = "agent:main:main";
