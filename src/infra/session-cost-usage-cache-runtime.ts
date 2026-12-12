@@ -8,7 +8,6 @@ import { monotonicNow } from "../shared/monotonic-time.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { isAbortError } from "./abort-signal.js";
 import { observeAgentRunActivity } from "./agent-run-activity.js";
 import { formatErrorMessage } from "./errors.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
@@ -21,6 +20,10 @@ import {
   type UsageOverviewLoad,
 } from "./session-cost-usage-overview-load.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
+import {
+  finishUsageCostReaders,
+  settleUsageCostReadersAfterInterruption,
+} from "./session-cost-usage-refresh-readers.js";
 import {
   prepareUsageCostWorker,
   resolveUsageCostWorkerDayBucket,
@@ -708,7 +711,10 @@ async function runQueuedUsageCostRefresh(
           busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
         }
       } catch (error) {
-        if (signal?.aborted && !(error instanceof AggregateError) && isAbortError(error)) {
+        if (
+          signal?.aborted &&
+          settleUsageCostReadersAfterInterruption(state.readingSessionFiles, signal, error)
+        ) {
           return;
         }
         logger.warn(`background refresh failed: ${formatErrorMessage(error)}`, { error });
@@ -726,11 +732,7 @@ async function runQueuedUsageCostRefresh(
     } while (state.fullRefreshRequested || state.pendingSessionFiles.size > 0);
   } finally {
     offActivity();
-    for (const completion of state.readingSessionFiles.values()) {
-      completion.reject(
-        new Error("Usage refresh ended before the requested session was refreshed"),
-      );
-    }
+    finishUsageCostReaders(state.readingSessionFiles, signal?.aborted === true);
     // Remove synchronously with completion; a late request must enqueue a new owner.
     refreshes.delete(state.queueKey);
     if (refreshes.size === 0) {
