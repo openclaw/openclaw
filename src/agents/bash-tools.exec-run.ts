@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
+import { isTurnHandoffAbort } from "../../packages/agent-core/src/turn-interruption.js";
 import type { ShellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { captureDiagnosticToolExecutionAwaiting } from "../infra/diagnostic-tool-execution-liveness.js";
@@ -683,8 +684,10 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         if (yielded || run.session.backgrounded) {
           return;
         }
-        // A new message ends the wait, not the command: it keeps running and wakes on exit.
-        if (signal?.reason instanceof ToolInterruptedByUser) {
+        if (
+          signal?.reason instanceof ToolInterruptedByUser ||
+          (allowBackground && isTurnHandoffAbort(signal))
+        ) {
           onYieldNow();
           return;
         }
