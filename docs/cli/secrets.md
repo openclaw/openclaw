@@ -268,7 +268,9 @@ Plan contract details (allowed target paths, validation rules, failure semantics
 
 OpenClaw keeps five recovery generations. `secrets apply` cleans the managed backups before saving the config and cleans the new backup before rotating it. At selected settings that accept a SecretRef, it replaces plaintext with the plan’s reference. It clears obsolete plaintext at retired locations without migrating unrelated settings. During recovery, the referenced secret must still be available.
 
-Reapplying the plan cleans managed backups even when the live config already uses references. Dry runs check the same write boundaries. If cleanup fails, apply stops. Changes already made to backups stay in place. Changed JSON5 backups become JSON and lose comments and formatting. If a large integer would lose precision, apply refuses the rewrite. Use a lossless editor to convert the identifier to a string before retrying.
+Dry runs check the recovery copy that the next write would create. If a managed config backup lacks a required named provider, apply copies its definition from the plan or the current config. If that name already has a different definition, apply stops before cleanup. Choose a distinct provider name or reconcile the settings before retrying.
+
+Reapplying the plan cleans managed backups even when the live config already uses references. If cleanup fails, apply stops. Changes already made to backups stay in place. Changed JSON5 backups become JSON and lose comments and formatting. If a large integer would lose precision, apply refuses the rewrite. Use a lossless editor to convert the identifier to a string before retrying.
 
 `secrets audit` also checks manual and dated `.bak*` copies, which apply leaves untouched. Audit counts each stored credential once, even when Doctor recognizes it under a newer name. It skips historical reference resolution and uses only bundled plugins or plugins trusted by the live config. Apply honors explicit selections even when audit would skip a header name.
 

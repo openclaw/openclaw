@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { listLegacyTtsConfigMoves } from "../commands/doctor/shared/legacy-config-migrations.runtime.tts.js";
 import { listLegacyWebConfigMoves } from "../commands/doctor/shared/legacy-web-tools-migrate.js";
 import { ConfigBackupInspectionError, rewriteConfigBackups } from "../config/backup-rotation.js";
@@ -23,6 +24,7 @@ import {
   setPathCreateStrict,
   setPathExistingStrict,
 } from "./path-utils.js";
+import { isBuiltInDefaultSecretProviderRef } from "./ref-contract.js";
 import { hasConfiguredPlaintextSecretValue } from "./secret-value.js";
 import { isRecord } from "./shared.js";
 import type { DiscoveredConfigSecretTarget } from "./target-registry-types.js";
@@ -267,10 +269,25 @@ function scrubSecretsConfigBackupSource(
         continue;
       }
       changed = setPathExistingStrict(config, target.sourcePath, ref) || changed;
-      const provider = params.providerUpserts?.[ref.provider];
-      if (provider && params.source.prefix.length === 0) {
-        setPathCreateStrict(config, ["secrets", "providers", ref.provider], provider);
+      const root = params.source.prefix.length === 0;
+      const authored = params.snapshot.authoredConfig;
+      const restored = root ? config : (authored ?? params.snapshot.config);
+      const existing = restored.secrets?.providers?.[ref.provider];
+      const provider =
+        params.providerUpserts?.[ref.provider] ?? authored?.secrets?.providers?.[ref.provider];
+      if (
+        isBuiltInDefaultSecretProviderRef(restored, ref) ||
+        (provider && isDeepStrictEqual(existing, provider))
+      ) {
+        continue;
       }
+      if (root && provider?.source === ref.source && existing === undefined) {
+        setPathCreateStrict(config, ["secrets", "providers", ref.provider], provider);
+        continue;
+      }
+      throw new ConfigBackupInspectionError(
+        `Cannot preserve recovery provider "${ref.provider}" in ${params.backupPath}. Choose a distinct provider name or reconcile the backup's provider settings before applying this plan.`,
+      );
     }
   }
   if (!changed) {

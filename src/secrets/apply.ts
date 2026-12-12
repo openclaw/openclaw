@@ -25,6 +25,11 @@ import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-gu
 import { replaceConfigFile, resolveStateDir, type OpenClawConfig } from "../config/config.js";
 import { captureConfigRootWriteTarget } from "../config/io.write-safety.js";
 import {
+  readRootBoundFileRawIfExists,
+  resolveExpectedRootBoundIncludeFile,
+} from "../config/mutate.include-io.js";
+import { resolveIncludeOwnedWriteCandidate } from "../config/mutate.js";
+import {
   collectEnvSecretRefIds,
   copyConfigResolutionFactsThroughRewrite,
 } from "../config/resolution-facts.js";
@@ -438,6 +443,30 @@ async function projectPlanState(params: {
     changedFiles,
     warnings,
   };
+  if (liveFilesChanged && backupRefs.size) {
+    const transform = createSecretsConfigBackupTransform(configBackups);
+    const include = snapshot.includeProvenance?.length
+      ? resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig, writeOptions, io })
+      : null;
+    if (include) {
+      const expectedAbsolutePath = writeOptions.includeFileTargetsForWrite?.[include.includePath];
+      if (!expectedAbsolutePath) {
+        throw new Error("Cannot verify the config include for backup. Read the config again.");
+      }
+      const file = await resolveExpectedRootBoundIncludeFile({
+        configPath: snapshot.path,
+        includePath: include.includePath,
+        allowedRoots: [],
+        expectedAbsolutePath,
+      });
+      const raw = await readRootBoundFileRawIfExists(file);
+      if (raw !== null) {
+        transform(raw, file.absolutePath);
+      }
+    } else if (snapshot.raw !== null) {
+      transform(snapshot.raw, configBackups.sources[0]!.path);
+    }
+  }
   scrubSecretsConfigBackups(configBackups, false);
   if (params.write && changedFiles.size > 0) {
     assertConfigWriteAllowedInCurrentMode({ configPath, env: params.env });

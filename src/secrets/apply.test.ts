@@ -302,41 +302,84 @@ describe("secrets apply", () => {
     expect(restored).toHaveProperty(target.path, target.ref);
   });
 
-  it("restores required GitHub App and PostgreSQL settings from managed backups", async () => {
-    const app = {
-      appId: 1,
-      installationId: 2,
-      accountId: 3,
-      repositories: [{ id: 4, fullName: "example/project" }],
-      permissions: { contents: "read" },
-      keyVersion: "v1",
-      privateKey: "synthetic-old-key",
-    };
-    const github = { kind: "app-installation", profileId: `ghp_${"0".repeat(32)}`, app };
-    await writeConfig({ tools: { github } });
-    const backup = `${fixture.configPath}.bak`;
+  it.each(["existing", "upserted"])(
+    "restores required GitHub App and PostgreSQL settings with an %s provider",
+    async (mode) => {
+      const app = {
+        appId: 1,
+        installationId: 2,
+        accountId: 3,
+        repositories: [{ id: 4, fullName: "example/project" }],
+        permissions: { contents: "read" },
+        keyVersion: "v1",
+        privateKey: "synthetic-old-key",
+      };
+      const github = { kind: "app-installation", profileId: `ghp_${"0".repeat(32)}`, app };
+      const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "recovery", id: "TEST_DATABASE_DSN" };
+      const providers = { recovery: { source: "env" as const, allowlist: [ref.id] } };
+      await writeConfig({
+        tools: { github },
+        secrets: mode === "existing" ? { providers } : undefined,
+      });
+      const backup = `${fixture.configPath}.bak`;
+      await writeJsonFile(backup, {
+        database: { engine: "postgres", postgres: { connection: "postgresql://localhost/old" } },
+      });
+      fixture.env.TEST_DATABASE_DSN = "postgresql://localhost/new";
+      await apply({
+        ...targetPlan(selectedKey("tools.github.app.privateKey"), {
+          ...selectedKey("database.postgres.connection"),
+          ref,
+        }),
+        providerUpserts: mode === "upserted" ? providers : undefined,
+      });
+      const staged = await readJsonFile(backup);
+      const previous = await readJsonFile(`${backup}.1`);
+      expect.soft(staged).toHaveProperty("tools.github.app.privateKey", OPENAI_API_KEY_ENV_REF);
+      expect.soft(validateConfigObjectRaw(staged).ok).toBe(true);
+      expect.soft(previous).toHaveProperty("database.postgres.connection", ref);
+      expect(previous).toHaveProperty("secrets.providers.recovery.allowlist", [ref.id]);
+      await expect(resolveDatabaseEngineInput(previous, fixture.env)).resolves.toMatchObject({
+        connection: fixture.env.TEST_DATABASE_DSN,
+      });
+    },
+  );
+
+  it("refuses to replace a provider used by another recovery setting", async () => {
+    const backup = fixture.configPath + ".bak";
+    const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "recovery" };
     await writeJsonFile(backup, {
-      database: { engine: "postgres", postgres: { connection: "postgresql://localhost/old" } },
+      ...providerConfig("old"),
+      memory: { search: { remote: { apiKey: { ...ref, id: "OTHER_KEY" } } } },
+      secrets: { providers: { recovery: { source: "env", allowlist: ["OTHER_KEY"] } } },
     });
-    const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "recovery", id: "TEST_DATABASE_DSN" };
-    fixture.env.TEST_DATABASE_DSN = "postgresql://localhost/new";
-    await apply({
-      ...targetPlan(selectedKey("tools.github.app.privateKey"), {
-        ...selectedKey("database.postgres.connection"),
-        ref,
-      }),
+    await expectRefused([fixture.configPath, backup], "recovery provider", {
+      ...targetPlan(createOpenAiProviderTarget({ ref })),
       providerUpserts: { recovery: { source: "env", allowlist: [ref.id] } },
     });
-    const staged = await readJsonFile(backup);
-    const previous = await readJsonFile(`${backup}.1`);
-    expect.soft(staged).toHaveProperty("tools.github.app.privateKey", OPENAI_API_KEY_ENV_REF);
-    expect.soft(validateConfigObjectRaw(staged).ok).toBe(true);
-    expect.soft(previous).toHaveProperty("database.postgres.connection", ref);
-    expect(previous).toHaveProperty("secrets.providers.recovery.allowlist", [ref.id]);
-    await expect(resolveDatabaseEngineInput(previous, fixture.env)).resolves.toMatchObject({
-      connection: fixture.env.TEST_DATABASE_DSN,
-    });
   });
+
+  it.each([false, true])(
+    "preflights the prospective recovery bytes (include: %s)",
+    async (included) => {
+      const file = included ? path.join(fixture.stateDir, "defaults.json") : fixture.configPath;
+      const defaults = { params: { externalId: "LARGE" } };
+      if (included) {
+        await writeConfig({ agents: { defaults: { $include: "defaults.json" } } });
+      }
+      const config = included
+        ? { ...defaults, sandbox: { ssh: { identityData: "old" } } }
+        : { ...providerConfig("old"), agents: { defaults } };
+      await fs.writeFile(file, JSON.stringify(config).replace('"LARGE"', "9007199254740993"));
+      const plan = included
+        ? targetPlan(selectedKey("agents.defaults.sandbox.ssh.identityData"))
+        : providerPlan();
+      const older = file + ".bak.1";
+      await writeJsonFile(older, config);
+      await expectRefused([file, older], "lossless", plan);
+      await expect(fs.stat(file + ".bak")).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
 
   it("cleans retired memory and TTS keys without migrating unrelated settings", async () => {
     const ref = OPENAI_API_KEY_ENV_REF;
@@ -528,10 +571,10 @@ describe("secrets apply", () => {
     expect((await fs.lstat(alias)).isSymbolicLink()).toBe(true);
   });
 
-  async function expectRefused(files: string[], reason: string) {
+  async function expectRefused(files: string[], reason: string, plan = providerPlan()) {
     const before = await contents(files);
     for (const write of [false, true]) {
-      await expect(apply(providerPlan(), write)).rejects.toThrow(reason);
+      await expect(apply(plan, write)).rejects.toThrow(reason);
     }
     expect(await contents(files)).toEqual(before);
   }
