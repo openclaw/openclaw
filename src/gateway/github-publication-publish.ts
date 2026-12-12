@@ -117,6 +117,8 @@ export async function publishGitHubWorktree(params: {
    * parent and this tree is its content. Missing objects are fetched on demand as the publisher.
    */
   materialized?: { sourceHeadCommit: string; workspaceTree: string };
+  /** Throws once the request was cancelled; checked before each remote write. */
+  assertCurrent?: () => void;
   /** Refuses continuing a found PR the requester may not write to. */
   assertPullRequestReuse?: (url: string) => Promise<void>;
   /** Runs once the session branch holds the head, before the pull request step. */
@@ -339,6 +341,7 @@ export async function publishGitHubWorktree(params: {
   }
   // Step 5: push HEAD to the session branch.
 
+  params.assertCurrent?.();
   if (published !== headCommit) {
     const lease = published && !fastForward ? (params.lastPublishedHead ?? "") : published;
     await run(
@@ -368,6 +371,7 @@ export async function publishGitHubWorktree(params: {
   if (existing) {
     return { url: existing, headCommit };
   }
+  params.assertCurrent?.();
   const created = await api(`repos/${target.repository}/pulls`, {
     title: content.title,
     body: content.pullRequestBody(),

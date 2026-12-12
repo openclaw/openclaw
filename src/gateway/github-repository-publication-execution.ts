@@ -152,14 +152,25 @@ async function materializeRepositoryCheckpoint(params: {
       : snapshot.baseCommit;
   await git(["update-ref", "HEAD", parent]);
   // Earlier publishers merged a moved base into the branch: merge(accepted checkpoint, base).
-  // Keep that upstream content and apply only what changed since the accepted checkpoint.
-  const [, accepted, upstream] = (await git(["rev-list", "--parents", "-n", "1", parent])).split(
-    " ",
-  );
-  if (parent === snapshot.baseCommit || !upstream) {
+  // Worker checkpoints never contain that upstream content, so every later publication on this
+  // branch reapplies what the newest such merge added on top of its accepted checkpoint.
+  const integrated =
+    parent === snapshot.baseCommit
+      ? ""
+      : await git([
+          "rev-list",
+          "--first-parent",
+          "--merges",
+          "-n",
+          "1",
+          parent,
+          `^${snapshot.baseCommit}`,
+        ]);
+  if (!integrated) {
     return { sourceHeadCommit: parent, workspaceTree };
   }
-  const checkpoint = await git(["commit-tree", workspaceTree, "-p", accepted!], {
+  const accepted = await git(["rev-parse", `${integrated}^1`]);
+  const checkpoint = await git(["commit-tree", workspaceTree, "-p", accepted], {
     input: "OpenClaw checkpoint\n",
   });
   const merged = await runPublicationCommand(
@@ -168,7 +179,7 @@ async function materializeRepositoryCheckpoint(params: {
       "merge-tree",
       "--write-tree",
       `--merge-base=${accepted}`,
-      parent,
+      integrated,
       checkpoint,
     ],
     { cwd: dir, env, timeoutMs: 180_000 },
@@ -362,6 +373,7 @@ export function createRepositoryGitHubPublicationExecution(params: {
               assertWorkflowChangesAllowed: bound
                 ? assertExecution
                 : () => assertGitHubPublicationWorkflowChangesAllowed(getRequester()),
+              assertCurrent: assertExecution,
               assertPullRequestReuse: action
                 ? undefined
                 : (url) => assertParticipantPullRequestReuse(getRequester(), url, assertExecution),

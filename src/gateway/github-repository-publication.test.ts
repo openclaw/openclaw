@@ -342,6 +342,11 @@ it("keeps upstream content an earlier publisher merged into the session branch",
   expect(f.remoteGit(["rev-parse", `${f.runtime.head}^`])).toBe(integrated);
   expect(f.remoteGit(["show", `${f.runtime.head}:upstream.txt`])).toBe("upstream change");
   expect(f.remoteGit(["show", `${f.runtime.head}:counter.txt`])).toBe("after integration");
+  // Later continuations have one parent; the merged upstream content must still survive.
+  await f.capture("second continuation\n", "second-continuation");
+  expect((await f.publish("second-continuation")).status).toBe("published");
+  expect(f.remoteGit(["show", `${f.runtime.head}:upstream.txt`])).toBe("upstream change");
+  expect(f.remoteGit(["show", `${f.runtime.head}:counter.txt`])).toBe("second continuation");
 });
 
 it("starts a deleted session branch again from the base", async () => {
