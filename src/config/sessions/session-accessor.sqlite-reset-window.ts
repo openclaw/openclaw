@@ -590,13 +590,14 @@ export function* iterateRecentVisibleMessagesByRole(
   projection: CurrentTranscriptProjection,
   roles: readonly string[],
   maxBytes: number,
-  end: number,
+  endExclusive: number,
 ) {
   const { database, resolved } = projection;
   const validity = transcriptPredicateSql(database.db, "navigation_valid", "event");
   const role = transcriptPredicateSql(database.db, "message_role", "event");
-  while (end > 0) {
-    const start = Math.max(0, end - 64);
+  const pageSize = 64;
+  for (let end = endExclusive; end > 0; end -= pageSize) {
+    const start = Math.max(0, end - pageSize);
     for (const range of selectVisibleMessageRanges(projection, start, end).toReversed()) {
       const rows = selectMessageRows(database, resolved.sessionId, range)
         .where((eb) => eb.or([eb(role, "in", roles), eb(validity, "=", 0)]))
@@ -613,7 +614,6 @@ export function* iterateRecentVisibleMessagesByRole(
         };
       }
     }
-    end = start;
   }
 }
 
