@@ -313,6 +313,26 @@ struct ChatViewModelReactionsTests {
         #expect(unchanged.withLock { $0 } == 0)
     }
 
+    @Test func `a saved reaction ignores unrelated changes to session defaults`() async throws {
+        let reaction = self.summary("👍", identity: "someone")
+        let fixture = ReactionViewModelFixture(transport: .init(initial: [reaction]))
+        defer { fixture.close() }
+        await fixture.load()
+        let model = fixture.model
+        let prompt = try #require(model.messages.first)
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = model.messageReactions(for: prompt)
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+
+        model.sessionDefaults = .init(model: "other", contextTokens: nil)
+        #expect(!changed.withLock { $0 })
+        model.handleTransportEvent(.sessionReaction(self.event(reactions: [])))
+        #expect(changed.withLock { $0 })
+    }
+
     @Test func `list snapshots preserve later events and ignore other session identities`() async throws {
         let gate = ReactionRequestGate()
         let old = self.summary("👍", identity: "someone")
