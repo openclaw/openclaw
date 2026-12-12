@@ -86,4 +86,32 @@ describe("getRealtimePlivoParams", () => {
       getRealtimePlivoParams(ctx({ flow: "answer" }, "CallUUID=uuid-1&CallStatus=completed")),
     ).toBeNull();
   });
+
+  it("accepts an inbound answer request sent to the plain webhook URL", () => {
+    const form = getRealtimePlivoParams(
+      ctx({}, "CallUUID=uuid-2&CallStatus=ringing&Direction=inbound&Event=StartApp"),
+    );
+    expect(form?.get("CallUUID")).toBe("uuid-2");
+  });
+
+  it("keeps flow-less hangup, outbound and digit requests on the classic path", () => {
+    expect(
+      getRealtimePlivoParams(
+        ctx({}, "CallUUID=uuid-2&CallStatus=completed&Direction=inbound&Event=Hangup"),
+      ),
+    ).toBeNull();
+    expect(
+      getRealtimePlivoParams(
+        ctx({}, "CallUUID=uuid-2&CallStatus=in-progress&Direction=outbound&Event=StartApp"),
+      ),
+    ).toBeNull();
+    expect(
+      getRealtimePlivoParams(ctx({}, "CallUUID=uuid-2&Direction=inbound&Event=StartApp&Digits=1")),
+    ).toBeNull();
+    expect(
+      getRealtimePlivoParams(
+        ctx({}, "CallUUID=uuid-2&CallStatus=completed&Direction=inbound&Event=StartApp"),
+      ),
+    ).toBeNull();
+  });
 });
