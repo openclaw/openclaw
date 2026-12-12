@@ -443,14 +443,18 @@ export function registerCliMcpPreparationTests({
     const activateCapture = vi.fn(() => ({ captureNativeToolAuthority: () => true }));
     const deactivateCapture = vi.fn(() => true);
     const transferGrant = vi.fn(() => true);
+    let scopedArgs: unknown;
     const { mint, revoke, revokeMinted } = mockCliMcpPreparation({
       activateMcpLoopbackClientGrantCapture: activateCapture,
       deactivateMcpLoopbackClientGrantCapture: deactivateCapture,
       transferMcpLoopbackClientGrant: transferGrant,
-      resolveMcpLoopbackScopedTools: () => ({
-        agentId: "main",
-        tools: [createCliMcpTool("message", "Message", "Send a message")],
-      }),
+      resolveMcpLoopbackScopedTools: (args: unknown) => {
+        scopedArgs = args;
+        return {
+          agentId: "main",
+          tools: [createCliMcpTool("message", "Message", "Send a message")],
+        };
+      },
     });
     setRawCliBackendForPrepareTest({
       id: "native-cli",
@@ -519,6 +523,7 @@ export function registerCliMcpPreparationTests({
       OPENCLAW_MCP_CLI_CAPTURE_KEY: "",
     });
     expect(JSON.stringify(preparedBackend.env)).not.toContain(messageActionTurnCapability);
+    expect(scopedArgs).toMatchObject({ messageActionTurnCapability });
     const settings = { permissionMode: undefined, toolOverrides: undefined };
     expect(mint).toHaveBeenCalledWith({
       context: {
