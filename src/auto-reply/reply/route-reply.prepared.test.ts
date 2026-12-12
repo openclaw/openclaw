@@ -250,7 +250,7 @@ describe("prepared reply routing", () => {
           registry,
           pluginId: "control",
           hookName: "reply_payload_sending",
-          handler: () => ({ payload: { text: caption, mediaUrls: [...files].reverse() } }),
+          handler: () => ({ payload: { text: caption, mediaUrls: files.toReversed() } }),
         });
         initializeGlobalHookRunner(registry);
       }
@@ -270,7 +270,7 @@ describe("prepared reply routing", () => {
         const skipText = shouldSkipReplyPart(evidence, destination);
         const skipFiles = files.map((_, i) => shouldSkipReplyPart(evidence, destination, i));
         if (reordered) {
-          expect(sent).toEqual([...files].reverse());
+          expect(sent).toEqual(files.toReversed());
         }
         if (mode === "text-progress") {
           expect(skipText).toBe(false);
