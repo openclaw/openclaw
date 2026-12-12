@@ -511,6 +511,7 @@ describe("Browser panel streaming", () => {
       if (request.path === "/control") {
         return request.method === "GET" ? preview : review.promise;
       }
+      return undefined;
     });
     host.sessionKey = "chat";
     controller.setState("login", { sourceTargetId: "tab-a", privateTargetId: "form" });
