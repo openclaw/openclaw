@@ -19,6 +19,12 @@ export function needsSubagentActivation(entry: SubagentRunRecord): boolean {
   );
 }
 
+export function isKeepRunRetained(entry: SubagentRunRecord): boolean {
+  return (
+    entry.cleanup === "keep" && entry.spawnMode !== "session" && entry.followupReceipt !== true
+  );
+}
+
 export function subagentSweepAt(entry: SubagentRunRecord): number {
   if (
     needsSubagentActivation(entry) ||
@@ -32,7 +38,7 @@ export function subagentSweepAt(entry: SubagentRunRecord): number {
   if (entry.archiveAtMs) {
     return entry.archiveAtMs;
   }
-  return entry.cleanup === "keep" && entry.spawnMode !== "session" && entry.followupReceipt !== true
+  return isKeepRunRetained(entry)
     ? Infinity
     : (entry.cleanupCompletedAt ?? Infinity) + SUBAGENT_SESSION_RUN_TTL_MS + 1;
 }

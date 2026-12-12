@@ -204,12 +204,17 @@ export async function dispatchSessionsSendFollowup(
             );
           }
         } else {
-          const spawnMode = (await isSubagentChildVisible(
-            childSessionKey,
-            params.sessionStoreTarget.agentId,
-          ))
-            ? "session"
-            : "run";
+          let childVisible = false;
+          try {
+            childVisible = await isSubagentChildVisible(
+              childSessionKey,
+              params.sessionStoreTarget.agentId,
+            );
+          } catch {
+            // Binding lookup failure must not lose the accepted turn's receipt.
+            // Default to run mode: the follow-up is treated as hidden until proven otherwise.
+          }
+          const spawnMode = childVisible ? "session" : "run";
           await registerSubagentRun(
             {
               runId: start.runId,

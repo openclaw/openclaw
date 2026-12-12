@@ -187,7 +187,11 @@ async function isEndedSubagentTaskVisible(childSessionKey: string, childAgentId?
   if (isDashboardSessionKey(childSessionKey)) {
     return true;
   }
-  return isSubagentChildVisible(childSessionKey, childAgentId);
+  try {
+    return await isSubagentChildVisible(childSessionKey, childAgentId);
+  } catch {
+    return false;
+  }
 }
 
 /**
