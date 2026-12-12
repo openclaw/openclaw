@@ -598,12 +598,11 @@ export function completePromptCacheObservation(
   // A cold write is reusable by the next request even though its own read was zero.
   // Multi-iteration responses report cumulative cache totals, larger than their final prompt or
   // beside an unreadable final iteration; they do not say which prefix the next request can reuse.
-  // Explicit cache telemetry stays exact when only the context totals are incomplete.
+  // Only Anthropic Messages reports iterations; other APIs keep exact counts without context totals.
   const contextUsage = params.usage?.contextUsage;
   const reusable = cacheRead + tracker.lastCacheWrite;
   tracker.lastReusable =
-    (contextUsage?.state === "unavailable" &&
-      params.usage?.cacheTelemetry?.state !== "available") ||
+    (contextUsage?.state === "unavailable" && tracker.snapshot.modelApi === "anthropic-messages") ||
     (contextUsage?.state === "available" &&
       contextUsage.promptTokens < (params.usage?.input ?? 0) + reusable)
       ? null

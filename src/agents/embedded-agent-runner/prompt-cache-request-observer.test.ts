@@ -339,6 +339,11 @@ describe("prompt cache request observer", () => {
       [false, true, false, false],
     ],
     [
+      "omitted cache read is unmeasured, explicit zero is a miss",
+      [used(50, 9_000, 0), { input: 9_050 }, used(9_050, 0, 0)],
+      [false, false, true],
+    ],
+    [
       "baseline kept across a report without cache telemetry",
       [used(50, 0, 6_000), noTelemetry, used(0, 0, 6_000)],
       [false, false, true],
@@ -371,46 +376,43 @@ describe("prompt cache request observer", () => {
     });
   });
 
-  it("keeps the baseline unknown when a response's final context is unavailable", async () => {
-    const observer = createObserver(scopedKey("context-unavailable"));
-    const observe = async (usage: Parameters<Observer["onModelUsage"]>[0]) => {
-      await requestContext(observer);
-      observer.onModelUsage(usage);
-      return observer.getObservation();
-    };
-    await observe({ input: 50, cacheRead: 9_000, cacheWrite: 0 });
-    // A malformed final iteration keeps cumulative billing totals beside unavailable context.
-    await observe({
-      input: 50,
-      cacheRead: 6_000,
-      cacheWrite: 6_000,
-      contextUsage: { state: "unavailable" },
-    });
-    expect((await observe({ input: 50, cacheRead: 6_000, cacheWrite: 0 }))?.broke).toBe(false);
-    expect(await observe({ input: 6_050, cacheRead: 0, cacheWrite: 0 })).toMatchObject({
-      broke: true,
-      previousReusable: 6_000,
-    });
-  });
-
-  it("keeps explicitly reported cache counts when only the context totals are unavailable", async () => {
-    // OpenAI-compatible streams can omit total_tokens while reporting exact cached tokens.
-    const observer = createObserver(scopedKey("telemetry-available"));
-    const observe = async (input: number, cacheRead: number) => {
-      await requestContext(observer);
-      observer.onModelUsage({
-        input,
-        cacheRead,
+  it.each([
+    // Anthropic Messages: an unreadable final iteration keeps cumulative billing totals.
+    ["anthropic-messages", {}, false],
+    // OpenAI Responses: exact cached tokens without total or output counts.
+    ["openai-responses", {}, true],
+    // OpenAI-compatible completions: explicit cache telemetry without total_tokens.
+    ["openai-completions", { cacheTelemetry: { state: "available" as const } }, true],
+  ] as const)(
+    "with unavailable context totals on %s, keeps a baseline only for exact counts",
+    async (api, telemetry, keepsBaseline) => {
+      const observer = createObserver(scopedKey(`context-unavailable-${api}`));
+      const observe = async (usage: Parameters<Observer["onModelUsage"]>[0]) => {
+        await observer.onModelRequest(
+          { ...model, api },
+          { systemPrompt: "original system", messages: [] },
+        );
+        observer.onModelUsage(usage);
+        return observer.getObservation();
+      };
+      await observe({
+        input: 50,
+        cacheRead: 9_000,
         cacheWrite: 0,
-        cacheTelemetry: { state: "available" },
+        ...telemetry,
         contextUsage: { state: "unavailable" },
       });
-      return observer.getObservation();
-    };
-    await observe(50, 9_000);
-    expect(await observe(9_050, 0)).toMatchObject({ broke: true, previousReusable: 9_000 });
-    expect((await observe(50, 9_000))?.broke).toBe(false);
-  });
+      expect((await observe({ input: 9_050, cacheRead: 0, cacheWrite: 0 }))?.broke).toBe(
+        keepsBaseline,
+      );
+      await observe({ input: 50, cacheRead: 0, cacheWrite: 9_000 });
+      // Comparison resumes after the next measured request on every API.
+      expect(await observe({ input: 9_050, cacheRead: 0, cacheWrite: 0 })).toMatchObject({
+        broke: true,
+        previousReusable: 9_000,
+      });
+    },
+  );
 
   it("attributes a drop after a declared compaction to compaction", async () => {
     const sessionId = scopedKey("compaction");
