@@ -19,6 +19,7 @@ import { readTrajectoryArchiveAcknowledgedThrough } from "./runtime-archive.sqli
 import type {
   TrajectoryRuntimeRetentionInput,
   TrajectoryRuntimeRetentionPlan,
+  TrajectoryRuntimeRetentionPolicy,
 } from "./runtime-retention.contract.js";
 
 const RETENTION_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1_000;
@@ -26,7 +27,15 @@ const GLOBAL_MAX_BYTES = 512 * 1024 * 1024;
 const SWEEP_INTERVAL_MS = 60 * 60 * 1_000;
 const DELETE_RUN_BATCH_SIZE = 16;
 type Run = TrajectoryRuntimeRetentionPlan["runs"][number];
-type RetentionState = { sweptAt?: number; retryAt?: number; pending?: Promise<void> };
+type RetentionState = {
+  sweptAt?: number;
+  retryAt?: number;
+  archiveRetryAt?: number;
+  sweptPolicy?: TrajectoryRuntimeRetentionPolicy;
+  archiveAcknowledgedThrough?: number;
+  sweptAcknowledgedThrough?: number;
+  pending?: Promise<void>;
+};
 type RetentionOwner = OpenClawAgentDatabase | AgentDatabaseExecutionFileIdentity;
 const states = new WeakMap<RetentionOwner, RetentionState>();
 type Sweep = {
