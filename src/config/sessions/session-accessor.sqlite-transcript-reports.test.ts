@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it as baseIt, onTestFinished, vi } from "vitest";
 import { expectBytesEqual } from "../../../test/helpers/file-snapshots.js";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { persistAccessProgramFallbackNotice } from "../../agents/access-program-notice.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
@@ -40,7 +40,10 @@ import {
 } from "./session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "./session-accessor.sqlite-entry-cache-publication-state.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
-import { appendAbortedSessionTranscriptPartial } from "./session-accessor.sqlite-transcript-reports.js";
+import {
+  appendAbortedSessionTranscriptPartial,
+  readLatestSessionTranscriptReport,
+} from "./session-accessor.sqlite-transcript-reports.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { createRetainedSkillsSnapshotFixture } from "./session-skills-snapshot.test-support.js";
 import { readSessionTranscriptAnchorsAsync } from "./session-transcript-anchor-read.js";
@@ -51,6 +54,7 @@ import {
   createTranscriptPayloadUpdater,
   prepareTranscriptPayload,
 } from "./transcript-payload.js";
+import { withSessionTranscriptWriteAssertion } from "./transcript-write-context.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "./types.js";
 import { CURRENT_SESSION_VERSION } from "./version.js";
 
@@ -206,6 +210,59 @@ it("records an Access fallback once outside model context and fences a replaced 
 });
 
 describe("SQLite report payload selection", () => {
+  it("reads the active report without waiting for the physical writer and rejects a replaced lifecycle", async ({
+    signal,
+  }) => {
+    const db = await seedReports();
+    const before = transcriptSnapshot(db);
+    const entry = loadSessionEntry(scope);
+    if (!entry) {
+      throw new Error("Missing seeded session");
+    }
+    const target = {
+      ...scope,
+      expectedOwner: {
+        lifecycleRevision: entry.lifecycleRevision,
+        activeWriterRunId: entry.activeWriterRunId,
+      },
+    };
+    const { release, blocker } = await blockWriter();
+    try {
+      expect(
+        await withinTest(readLatestSessionTranscriptReport(target, ["status"]), signal),
+      ).toMatchObject({
+        ok: true,
+        value: selected,
+      });
+      expect(
+        await withinTest(readLatestSessionTranscriptReport(target, ["absent"]), signal),
+      ).toEqual({
+        ok: true,
+        value: undefined,
+      });
+      expect(transcriptSnapshot(db)).toEqual(before);
+    } finally {
+      release.resolve();
+      await blocker;
+    }
+    await upsertSessionEntryCore(scope, { lifecycleRevision: "replacement" });
+    expect(await readLatestSessionTranscriptReport(target, ["status"])).toMatchObject({
+      ok: false,
+      error: { code: "session-rebound" },
+    });
+    const storePath = agentDatabase().path;
+    await withSessionTranscriptWriteAssertion(
+      { ...scope, storePath, expectedOwner: { lifecycleRevision: "replacement" } },
+      () => {},
+      async () => {
+        await expect(
+          readLatestSessionTranscriptReport({ ...target, storePath }, ["status"]),
+        ).rejects.toThrow("writer claim changed");
+      },
+    );
+    expect(transcriptSnapshot(db)).toEqual(before);
+  });
+
   it("reuses the compiled payload read across sessions and sequences", async () => {
     const db = await seedReports();
     using compile = vi.spyOn(getSessionKysely(db).getExecutor(), "compileQuery");
@@ -270,10 +327,12 @@ describe("SQLite report payload selection", () => {
     const rejected = expect(report).rejects.toThrow(/target changed|identity|physical file/i);
     try {
       await awaitGateBeforeSettlement(queued.promise, report, "Report settled before queueing");
+      const lookup = readLatestSessionTranscriptReport(scope, ["status"]);
+      const staleRead = expect(lookup).rejects.toThrow(/target changed|identity|physical file/i);
       renameSync(databasePath, retired);
       renameSync(replacement, databasePath);
       release.resolve();
-      await Promise.all([blocker, rejected]);
+      await Promise.all([blocker, rejected, staleRead]);
       expect(selectReport).not.toHaveBeenCalled();
       expectBytesEqual(readFileSync(databasePath), readFileSync(retired), "replacement database");
     } finally {

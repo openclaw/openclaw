@@ -243,7 +243,7 @@ export async function proveSharedSandboxCheckpoints(
   using first = await prepareSandboxCheckpointFixture(owner);
   using second = await prepareSandboxCheckpointFixture(owner);
   const withStore = workspaceStore.withLocalWorkspaceStore;
-  let scans = 0;
+  const scans: string[] = [];
   let beforeRun: (() => Promise<void>) | undefined;
   let afterScan: (() => Promise<void>) | undefined;
   vi.spyOn(workspaceStore, "withLocalWorkspaceStore").mockImplementation((params, run) =>
@@ -254,11 +254,10 @@ export async function proveSharedSandboxCheckpoints(
         manifest: async (row, action) => {
           const result = await store.manifest(row, action);
           if (
-            (action.kind === "scan" || (action.kind === "probe" && result.kind === "scan")) &&
-            !action.prehash &&
+            (action.kind === "scan" || action.kind === "probe") &&
             action.target === "canonical"
           ) {
-            scans++;
+            scans.push(action.prehash ? "live" : action.kind);
             await afterScan?.();
           }
           return result;
@@ -277,7 +276,7 @@ export async function proveSharedSandboxCheckpoints(
     };
     beforeRun = phase !== "captured" ? pause : undefined;
     afterScan = phase === "captured" ? pause : undefined;
-    scans = 0;
+    scans.length = 0;
     if (phase === "waiting") {
       await writeText(first.workspaceDir, "source.txt", "shared checkpoint\n");
     }
@@ -299,7 +298,7 @@ export async function proveSharedSandboxCheckpoints(
     }
     expect(results[0]).toEqual({ status: "fulfilled", value: undefined });
     expect(results[1]).toEqual({ status: "fulfilled", value: undefined });
-    expect.soft(scans).toBe(phase === "captured" || phase === "known mutation" ? 2 : 1);
+    expect.soft(scans).toEqual(phase === "waiting" ? ["live", "scan"] : ["live", "live", "scan"]);
     await expectText(owner.worktree.path, "source.txt", "shared checkpoint\n");
     if (phase === "captured") {
       await expectText(owner.worktree.path, "late.txt", "write after capture\n");

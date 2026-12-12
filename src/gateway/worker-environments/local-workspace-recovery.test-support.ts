@@ -1,10 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, vi } from "vitest";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { requireGit } from "../../agents/worktrees/git.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { sha256File } from "../../infra/directory-durability.js";
 import { stagedInputDirectory, STAGED_INPUT_GITIGNORE } from "../../media/staged-inputs.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
@@ -14,8 +17,26 @@ import {
   checkpointLocalWorkspace,
   withLocalWorkspaceProjection,
 } from "./local-workspace-projection.js";
+import { withLocalWorkspaceStore } from "./local-workspace-store.js";
 import { readLocalWorkspaceProjection } from "./local-workspace-store.test-support.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
+import { WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE } from "./workspace-conflicts.js";
+import { workerWorkspaceResultRef } from "./workspace-result-staging.js";
+
+type WorkspaceRecoveryFixture = {
+  owner: LocalWorkspaceOwner;
+  canonical: string;
+  stateRoot: string;
+};
+
+const oversizedBytes = 64 * 1024 * 1024 + 1;
+
+async function writeOversizedFile(file: string, content: string) {
+  await fs.writeFile(file, content);
+  await fs.truncate(file, oversizedBytes);
+}
+
+const fileDigest = async (file: string) => (await sha256File(file)).digest;
 
 const writeText = (root: string, relative: string, data: string) =>
   fs.writeFile(path.join(root, relative), data);
@@ -115,34 +136,31 @@ export async function proveRejectedWorkspaceCheckpoint(
   ).toBe(true);
 }
 
-export async function proveOversizedWorkspaceRecovery({
-  owner,
-  canonical,
-  stateRoot,
-}: {
-  owner: LocalWorkspaceOwner;
-  canonical: string;
-  stateRoot: string;
-}) {
+async function prepareRecoverySandbox({ owner, canonical, stateRoot }: WorkspaceRecoveryFixture) {
   const { prepareLocalSandboxWorkspace } = await import("../../agents/sandbox/local-workspace.js");
   const { resolveSandboxConfigForAgent } = await import("../../agents/sandbox/config.js");
-  const { replaceSessionEntry } = await import("../../config/sessions/session-accessor.js");
+  const { replaceSessionEntry, readLatestSessionTranscriptReport } =
+    await import("../../config/sessions/session-accessor.js");
   const cfg = {
     worktreeAcceleration: false,
     session: { store: path.join(stateRoot, "sessions.json") },
   };
-  await replaceSessionEntry(
-    { agentId: owner.agentId, sessionKey: owner.sessionKey, storePath: cfg.session.store },
-    {
-      sessionId: owner.sessionId,
-      updatedAt: 1,
-      worktree: {
-        id: owner.worktree.id,
-        branch: owner.worktree.branch,
-        repoRoot: owner.worktree.repoRoot,
-      },
+  setRuntimeConfigSnapshot(cfg);
+  const scope = {
+    agentId: owner.agentId,
+    sessionKey: owner.sessionKey,
+    sessionId: owner.sessionId,
+    storePath: cfg.session.store,
+  };
+  await replaceSessionEntry(scope, {
+    sessionId: owner.sessionId,
+    updatedAt: 1,
+    worktree: {
+      id: owner.worktree.id,
+      branch: owner.worktree.branch,
+      repoRoot: owner.worktree.repoRoot,
     },
-  );
+  });
   const prepareSandbox = () =>
     prepareLocalSandboxWorkspace({
       cfg,
@@ -151,37 +169,312 @@ export async function proveOversizedWorkspaceRecovery({
       workspaceDir: canonical,
       sandbox: resolveSandboxConfigForAgent(cfg, owner.agentId),
     });
-  const first = await prepareSandbox();
+  const readNotice = () =>
+    readLatestSessionTranscriptReport(scope, [WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE]);
+  return { cfg, scope, prepareSandbox, readNotice };
+}
+
+const guestSourceText = "guest source remains recoverable\n";
+const artifactPath = ".artifacts/beta's build/package.tgz";
+
+async function prepareOversizedArtifact(fixture: WorkspaceRecoveryFixture) {
+  const sandbox = await prepareRecoverySandbox(fixture);
+  const first = await sandbox.prepareSandbox();
   expect(first).toBeDefined();
   const projection = first!.workspaceDir;
-  const sourceText = "guest source remains recoverable\n";
-  const oversizedBytes = 64 * 1024 * 1024 + 1;
-  const readProjection = () => readLocalWorkspaceProjection(owner.worktree.id);
-  const relativePath = ".artifacts/beta's build/package.tgz";
-  const artifact = path.join(projection, relativePath);
-  const guidance =
-    `Pending workspace changes were preserved. Ask a Gateway administrator to run:\n` +
-    `openclaw sandbox recover --session '${owner.sessionKey}' --path '.artifacts/beta'"'"'s build/package.tgz'`;
+  const artifact = path.join(projection, artifactPath);
   await fs.mkdir(path.dirname(artifact), { recursive: true });
-  await fs.writeFile(artifact, "retained binary contents\n");
-  await fs.truncate(artifact, oversizedBytes);
-  await fs.writeFile(path.join(projection, "source.txt"), sourceText);
-  const failures: unknown[] = [await first!.checkpoint().catch((error: unknown) => error)];
+  await writeOversizedFile(artifact, "retained binary contents\n");
+  const readProjection = () => readLocalWorkspaceProjection(fixture.owner.worktree.id);
+  return { ...sandbox, first, projection, artifact, readProjection };
+}
+
+export async function proveOversizedWorkspaceOmission(fixture: WorkspaceRecoveryFixture) {
+  const { owner, canonical } = fixture;
+  const { cfg, prepareSandbox, readNotice, first, projection, artifact, readProjection } =
+    await prepareOversizedArtifact(fixture);
+  const originalHash = await fileDigest(artifact);
+  const eligible = path.join(projection, "exact-limit.bin");
+  await fs.writeFile(eligible, "at the limit");
+  await fs.truncate(eligible, oversizedBytes - 1);
+  await first!.checkpoint();
+  expect(await readProjection()).toMatchObject({ pending_ref: null, pending_target: null });
+  expect(await fileDigest(path.join(canonical, "exact-limit.bin"))).toBe(
+    await fileDigest(eligible),
+  );
+  const onlyFileNotice = await readNotice();
+  expect(onlyFileNotice.ok && onlyFileNotice.value?.content).toContain(artifactPath);
+  expect(onlyFileNotice.ok && onlyFileNotice.value?.content).toContain("64 MiB");
+  const quiescence = await import("../../agents/sandbox/local-workspace-quiescence.js");
+  using pause = vi.spyOn(quiescence, "quiesceLocalWorkspace");
+  using reused = await prepareSandbox();
+  expect(reused?.workspaceDir).toBe(projection);
+  expect(pause).not.toHaveBeenCalled();
+  const retire = vi.fn();
+  await expect(
+    withLocalWorkspaceProjection(owner, (state) => state.expire(retire)),
+  ).rejects.toThrow("unaccepted edits");
+  expect(retire).not.toHaveBeenCalled();
+  await expect(
+    withLocalWorkspaceProjection(owner, (state) => state.archiveSnapshot("HEAD")),
+  ).rejects.toThrow("changed before archive");
+  expect(await fileDigest(artifact)).toBe(originalHash);
+  const { recoverLocalWorkspaceFile } = await import("./local-workspace-recovery.js");
+  await fs.truncate(eligible, oversizedBytes);
+  await expect(
+    recoverLocalWorkspaceFile({
+      cfg,
+      sessionKey: owner.sessionKey,
+      path: "exact-limit.bin",
+      recoveryId: randomUUID(),
+      assertCurrent: owner.assertCurrent,
+    }),
+  ).rejects.toThrow("already admitted");
+  await fs.unlink(eligible);
+  await writeText(projection, "source.txt", guestSourceText);
+  const baseline = await withLocalWorkspaceProjection(owner, (state) => state.baselineDocument());
+  await withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, (store) =>
+    store.update(store.get()!, {
+      baseline_json: baseline.rawManifest,
+      baseline_ref: baseline.manifestRef,
+      tree_root_digest: null,
+      pending_ref: workerWorkspaceResultRef(randomUUID()),
+      pending_target: "canonical",
+    }),
+  );
   first![Symbol.dispose]();
-  const pending = await readProjection();
-  expect(pending).toMatchObject({ pending_target: "canonical" });
-  expect(pending!.pending_ref).toBeTruthy();
-  for (let attempt = 0; attempt < 2; attempt++) {
-    failures.push(await prepareSandbox().catch((error: unknown) => error));
-    expect((await readProjection())!.pending_ref).toBe(pending!.pending_ref);
-  }
+  using resumed = await prepareSandbox();
+  expect(resumed).toBeDefined();
+  await expectMissing(canonical, "exact-limit.bin");
+  await expectText(canonical, "source.txt", guestSourceText);
   expect((await fs.stat(artifact)).size).toBe(oversizedBytes);
-  expect(await fs.readFile(path.join(canonical, "source.txt"), "utf8")).toBe("original\n");
+  await expectMissing(canonical, artifactPath);
+  expect(await readProjection()).toMatchObject({ pending_ref: null, pending_target: null });
+  const source = path.join(projection, "source.txt");
+  await fs.truncate(source, oversizedBytes);
+  const sourceHash = await fileDigest(source);
+  await writeText(projection, "next.txt", "next command\n");
+  await resumed!.checkpoint();
+  await expectText(canonical, "source.txt", guestSourceText);
+  await expectText(canonical, "next.txt", "next command\n");
+  expect(await fileDigest(source)).toBe(sourceHash);
+  expect(await fileDigest(artifact)).toBe(originalHash);
+  const notice = await readNotice();
+  expect(notice.ok && notice.value?.content).toContain("source.txt");
+  expect(notice.ok && notice.value?.content).toContain(artifactPath);
+  await fs.writeFile(source, "small again\n");
+  await fs.writeFile(artifact, "small artifact\n");
+  await resumed!.checkpoint();
+  await expectText(canonical, "source.txt", "small again\n");
+  await expectText(canonical, artifactPath, "small artifact\n");
+  expect(await readProjection()).toMatchObject({ pending_ref: null, pending_target: null });
+  await fs.truncate(source, oversizedBytes);
+  await resumed!.checkpoint();
+  await writeText(canonical, "source.txt", "concurrent canonical edit\n");
+  await expect(prepareSandbox()).rejects.toThrow("conflict");
+  expect((await fs.stat(source)).size).toBe(oversizedBytes);
+  await expectText(canonical, "source.txt", "concurrent canonical edit\n");
+  await fs.writeFile(source, "concurrent canonical edit\n");
+  using resolved = await prepareSandbox();
+  expect(resolved).toBeDefined();
+  expect(await readProjection()).toMatchObject({ pending_ref: null, pending_target: null });
+}
+
+export async function provePublicationWorkspaceOmission(fixture: WorkspaceRecoveryFixture) {
+  const { owner, canonical } = fixture;
+  const { prepareSandbox } = await prepareRecoverySandbox(fixture);
+  using prepared = await prepareSandbox();
+  const projection = prepared!.workspaceDir;
+  await requireGit(owner.worktree.repoRoot, ["config", "--unset-all", "credential.helper"]);
+  const artifact = path.join(projection, "new-large.bin");
+  await writeOversizedFile(artifact, "retained publication output");
+  const source = path.join(projection, "source.txt");
+  await fs.truncate(source, oversizedBytes);
+  const digest = await fileDigest(source);
+  await writeText(projection, "small-sibling.txt", "publication sibling\n");
+  const { captureGitHubPublicationWorkspaceSnapshot } =
+    await import("../github-publication-git-transport.js");
+  await expect(
+    captureGitHubPublicationWorkspaceSnapshot({
+      cwd: canonical,
+      assertCurrent: owner.assertCurrent,
+    }),
+  ).rejects.toThrow("64 MiB");
+  await expectText(canonical, "source.txt", "original\n");
+  await expectMissing(canonical, "small-sibling.txt");
+  await expectMissing(canonical, "new-large.bin");
+  expect(await fileDigest(source)).toBe(digest);
+  const { withSettledLocalWorkspace } = await import("./local-workspace-projection.js");
+  const archive = vi.fn(async () => true);
+  await expect(
+    withSettledLocalWorkspace(
+      { worktree: owner.worktree, assertCurrent: owner.assertCurrent, retireRuntime: "archive" },
+      archive,
+    ),
+  ).rejects.toThrow("64 MiB");
+  expect(archive).not.toHaveBeenCalled();
+  expect(await fileDigest(source)).toBe(digest);
+  await fs.writeFile(source, "small again\n");
+  await fs.writeFile(artifact, "small artifact\n");
+  await prepared!.checkpoint();
+}
+
+export async function proveRecurrentWorkspaceOmission(
+  fixture: WorkspaceRecoveryFixture,
+  signal: AbortSignal,
+) {
+  const { scope, prepareSandbox } = await prepareRecoverySandbox(fixture);
+  const { loadTranscriptEvents } = await import("../../config/sessions/session-accessor.js");
+  const { isRecord } = await import("@openclaw/normalization-core/record-coerce");
+  const readNotices = async () =>
+    (await loadTranscriptEvents(scope)).filter(
+      (event) =>
+        isRecord(event) &&
+        event.type === "custom_message" &&
+        event.customType === WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE &&
+        event.display === true,
+    );
+  const first = await prepareSandbox();
+  const projection = first!.workspaceDir;
+  const source = path.join(projection, "source.txt");
+  const original = await fs.readFile(source);
+  await fs.truncate(source, oversizedBytes);
+  const reportNote = vi
+    .fn<NonNullable<LocalWorkspaceOwner["reportNote"]>>()
+    .mockRejectedValue(new Error("notice unavailable"));
+  await writeText(projection, "saved.txt", "saved");
+  await checkpointLocalWorkspace({ ...fixture.owner, reportNote });
+  expect(reportNote).toHaveBeenCalledOnce();
+  await expectText(fixture.canonical, "saved.txt", "saved");
+  await first!.checkpoint();
+  const firstNotices = await readNotices();
+  expect(firstNotices).toMatchObject([{ content: expect.stringContaining("source.txt") }]);
+  first![Symbol.dispose]();
+  using prepared = await prepareSandbox();
+  expect(await readNotices()).toEqual(firstNotices);
+  const writes = await import("../../config/sessions/session-accessor.sqlite-scope.js");
+  const { prepareSqliteScope, runExclusiveSqliteSessionWrite } = writes;
+  const entered = createDeferred();
+  const release = createDeferred();
+  const queued = createDeferred();
+  const holder = runExclusiveSqliteSessionWrite(
+    await prepareSqliteScope(scope),
+    async () => {
+      entered.resolve();
+      await release.promise;
+    },
+    "session.transcript.batch",
+  );
+  let checkpoint: Promise<void> | undefined;
+  try {
+    await withinTest(entered.promise, signal);
+    await withinTest(prepared!.checkpoint(), signal);
+    await fs.writeFile(source, original);
+    await withinTest(prepared!.checkpoint(), signal);
+    expect(await readNotices()).toEqual(firstNotices);
+    await fs.truncate(source, oversizedBytes);
+    await writeText(projection, "saved.txt", "second edit");
+    using writer = vi.spyOn(writes, "runExclusiveSqliteSessionWrite");
+    writer.mockImplementation((...args) => {
+      const result = runExclusiveSqliteSessionWrite(...args);
+      if (args[2] === "session.transcript.report") {
+        queued.resolve();
+      }
+      return result;
+    });
+    checkpoint = prepared!.checkpoint();
+    await withinTest(queued.promise, signal);
+    await withLocalWorkspaceStore(
+      { worktreeId: fixture.owner.worktree.id, signal },
+      async (store) => {
+        expect(store.get()?.pending_ref).toBeNull();
+        await expectText(fixture.canonical, "saved.txt", "second edit");
+      },
+    );
+  } finally {
+    release.resolve();
+    await holder;
+    await checkpoint;
+  }
+  const recurrentNotices = await readNotices();
+  expect(recurrentNotices).toMatchObject([
+    ...firstNotices,
+    { content: expect.stringContaining("source.txt") },
+  ]);
+}
+
+export async function proveHostWorkspaceOmission(fixture: WorkspaceRecoveryFixture) {
+  const { canonical } = fixture;
+  const { prepareSandbox } = await prepareRecoverySandbox(fixture);
+  await writeText(canonical, "out", "accepted ancestor");
+  await requireGit(canonical, ["add", "out"]);
+  const initial = await prepareSandbox();
+  const projection = initial!.workspaceDir;
+  initial![Symbol.dispose]();
+  await fs.rm(path.join(canonical, "out"));
+  await fs.mkdir(path.join(canonical, "out"));
+  const large = path.join(canonical, "out/image.bin");
+  await writeOversizedFile(large, "host retained");
+  const digest = await fileDigest(large);
+  await requireGit(canonical, ["add", "out"]);
+  await writeText(canonical, "source.txt", "eligible host edit");
+  await requireGit(canonical, ["add", "source.txt"]);
+  await expect(prepareSandbox()).rejects.toThrow("64 MiB");
+  await expectText(projection, "out", "accepted ancestor");
+  await expectText(projection, "source.txt", "original\n");
+  expect(await fileDigest(large)).toBe(digest);
+  await fs.rm(path.join(canonical, "out"), { recursive: true });
+  await writeText(canonical, "out", "accepted ancestor");
+  await requireGit(canonical, ["add", "out"]);
+  using prepared = await prepareSandbox();
+  await expectText(projection, "source.txt", "eligible host edit");
+  await fs.rm(path.join(projection, "out"));
+  await fs.mkdir(path.join(projection, "out"));
+  await writeOversizedFile(path.join(projection, "out/image.bin"), "guest retained");
+  await fs.mkdir(path.join(projection, "empty-sibling"), { recursive: true });
+  await writeText(projection, "eligible-sibling.txt", "independent guest change");
+  await prepared!.checkpoint();
+  await expectText(canonical, "out", "accepted ancestor");
+  await expectText(canonical, "eligible-sibling.txt", "independent guest change");
+  expect((await fs.stat(path.join(canonical, "empty-sibling"))).isDirectory()).toBe(true);
+  await fs.mkdir(path.join(projection, "out/empty"));
+  await prepared!.checkpoint();
+  expect((await fs.stat(path.join(canonical, "out/empty"))).isDirectory()).toBe(true);
+  await expectMissing(canonical, "out/image.bin");
+  await fs.rm(path.join(projection, "out"), { recursive: true });
+  await writeOversizedFile(path.join(projection, "out"), "oversized replacement");
+  await prepared!.checkpoint();
+  expect((await fs.stat(path.join(canonical, "out/empty"))).isDirectory()).toBe(true);
+  expect((await fs.stat(path.join(projection, "out"))).size).toBe(oversizedBytes);
+}
+
+export async function proveOversizedWorkspaceRecovery(
+  fixture: WorkspaceRecoveryFixture & { settled: boolean },
+) {
+  const { owner, canonical, stateRoot, settled } = fixture;
+  const { cfg, prepareSandbox, first, projection, artifact, readProjection } =
+    await prepareOversizedArtifact(fixture);
+  await writeText(projection, "source.txt", guestSourceText);
+  if (settled) {
+    await first!.checkpoint();
+    expect(await readProjection()).toMatchObject({ pending_ref: null, pending_target: null });
+    await expectMissing(canonical, artifactPath);
+  } else {
+    await withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, (store) =>
+      store.update(store.get()!, {
+        pending_ref: workerWorkspaceResultRef(randomUUID()),
+        pending_target: "canonical",
+      }),
+    );
+  }
+  first![Symbol.dispose]();
+  expect((await fs.stat(artifact)).size).toBe(oversizedBytes);
+  await expectText(canonical, "source.txt", settled ? guestSourceText : "original\n");
   const { recoverLocalWorkspaceFile } = await import("./local-workspace-recovery.js");
   const recovery = {
     cfg,
     sessionKey: owner.sessionKey,
-    path: relativePath,
+    path: artifactPath,
     recoveryId: randomUUID(),
     assertCurrent: owner.assertCurrent,
   };
@@ -194,21 +487,58 @@ export async function proveOversizedWorkspaceRecovery({
   await fs.unlink(path.join(projection, "alias"));
   await fs.link(artifact, path.join(projection, "hardlink"));
   await expect(recover()).rejects.toThrow();
-  const linkedFailure = await prepareSandbox().catch((error: unknown) => error);
-  expect(linkedFailure).toBeInstanceOf(Error);
-  expect(String(linkedFailure)).not.toContain("openclaw sandbox recover");
   await fs.unlink(path.join(projection, "hardlink"));
-  const recovered = await recover();
-  expect(recovered).toEqual({
-    path: path.join(
+  const destination = path.join(
+    stateRoot,
+    "workspace-recovery",
+    owner.worktree.id,
+    recovery.recoveryId,
+    artifactPath,
+  );
+  {
+    await writeText(projection, ".gitignore", "dist/\n");
+    const ignoredPath = "dist/cache.bin";
+    const ignored = path.join(projection, ignoredPath);
+    await fs.mkdir(path.dirname(ignored), { recursive: true });
+    await writeOversizedFile(ignored, "excluded build bytes\n");
+    const ignoredHash = await fileDigest(ignored);
+    await expect(recover(ignoredPath)).rejects.toThrow("currently left out");
+    expect(await fileDigest(ignored)).toBe(ignoredHash);
+    await expectMissing(
       stateRoot,
-      "workspace-recovery",
-      owner.worktree.id,
-      recovery.recoveryId,
-      relativePath,
-    ),
-    bytes: oversizedBytes,
+      path.join("workspace-recovery", owner.worktree.id, recovery.recoveryId, ignoredPath),
+    );
+  }
+  if (settled) {
+    await writeText(projection, "small-new.txt", "small");
+    await expect(recover("small-new.txt")).rejects.toThrow("does not exceed");
+    await withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, (store) =>
+      store.update(store.get()!, {
+        pending_ref: workerWorkspaceResultRef(randomUUID()),
+        pending_target: null,
+      }),
+    );
+    await expect(recover()).rejects.toThrow("existing receipts were preserved");
+    await expectMissing(stateRoot, path.relative(stateRoot, destination));
+    await withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, (store) =>
+      store.update(store.get()!, { pending_ref: null }),
+    );
+  }
+  const { openOpenClawStateDatabase } = await import("../../state/openclaw-state-db.js");
+  const { createWorkerSessionPlacementStore } = await import("./placement-store.js");
+  const database = openOpenClawStateDatabase();
+  const placements = createWorkerSessionPlacementStore({ database });
+  const claim = await placements.claimTurn({
+    agentId: owner.agentId,
+    sessionKey: owner.sessionKey,
+    sessionId: owner.sessionId,
+    owner: { kind: "local" },
+    claimId: randomUUID(),
+    runId: randomUUID(),
   });
+  const recovered = await recover();
+  await placements.releaseTurn(claim);
+  expect(recovered).toEqual({ path: destination, bytes: oversizedBytes });
   const originalBytes = Buffer.alloc(oversizedBytes);
   originalBytes.write("retained binary contents\n");
   expect((await fs.readFile(recovered.path)).equals(originalBytes)).toBe(true);
@@ -217,7 +547,7 @@ export async function proveOversizedWorkspaceRecovery({
   await expect(fs.stat(artifact)).rejects.toMatchObject({ code: "ENOENT" });
   using resumed = await prepareSandbox();
   expect(resumed).toBeDefined();
-  expect(await fs.readFile(path.join(canonical, "source.txt"), "utf8")).toBe(sourceText);
+  await expectText(canonical, "source.txt", guestSourceText);
   expect((await fs.stat(relocated)).size).toBe(oversizedBytes);
   {
     await using recoveredFile = await fs.open(relocated, "r");
@@ -229,60 +559,38 @@ export async function proveOversizedWorkspaceRecovery({
     pending_ref: null,
     pending_target: null,
   });
-  // Existing source must not be advertised as eligible for artifact relocation.
-  const source = path.join(projection, "source.txt");
-  await fs.truncate(source, oversizedBytes);
-  const sourceFailure = await resumed!.checkpoint().catch((error: unknown) => error);
-  await fs.writeFile(source, sourceText);
-  await resumed!.checkpoint();
-  expect(sourceFailure).toBeInstanceOf(Error);
-  expect(String(sourceFailure)).toContain("Cloud workspace result is too large: source.txt");
-  expect(String(sourceFailure)).toContain("The file limit is 64 MiB");
-  expect(String(sourceFailure)).toContain("Move this file outside the workspace");
-  expect(String(sourceFailure)).not.toContain("openclaw sandbox recover");
-  for (const failure of failures) {
-    expect(failure).toBeInstanceOf(Error);
-    expect(String(failure)).toContain(guidance);
+  if (settled) {
+    await writeOversizedFile(artifact, "retained local bytes during remote placement");
+    await resumed!.checkpoint();
+    const { advancePlacementFixtureToActive } = await import("./placement-test-fixtures.js");
+    await advancePlacementFixtureToActive(
+      placements,
+      database,
+      {
+        agentId: owner.agentId,
+        sessionKey: owner.sessionKey,
+        sessionId: owner.sessionId,
+        executionMode: "remote-exec",
+      },
+      { environmentId: randomUUID() },
+    );
+    const remoteRecovery = { ...recovery, recoveryId: randomUUID() };
+    await expect(recoverLocalWorkspaceFile(remoteRecovery)).rejects.toThrow("placement");
+    expect((await fs.stat(artifact)).size).toBe(oversizedBytes);
+    await expectMissing(
+      stateRoot,
+      path.join("workspace-recovery", owner.worktree.id, remoteRecovery.recoveryId),
+    );
+    expect(await fileDigest(relocated)).toBe(
+      createHash("sha256").update(originalBytes).digest("hex"),
+    );
   }
 }
 
-export async function proveAggregateWorkspaceRecovery({
-  owner,
-  canonical,
-  stateRoot,
-}: {
-  owner: LocalWorkspaceOwner;
-  canonical: string;
-  stateRoot: string;
-}) {
-  const { prepareLocalSandboxWorkspace } = await import("../../agents/sandbox/local-workspace.js");
-  const { resolveSandboxConfigForAgent } = await import("../../agents/sandbox/config.js");
-  const { replaceSessionEntry } = await import("../../config/sessions/session-accessor.js");
+export async function proveAggregateWorkspaceRecovery(fixture: WorkspaceRecoveryFixture) {
+  const { owner, canonical } = fixture;
+  const { cfg, prepareSandbox } = await prepareRecoverySandbox(fixture);
   const { recoverLocalWorkspaceFile } = await import("./local-workspace-recovery.js");
-  const cfg = {
-    worktreeAcceleration: false,
-    session: { store: path.join(stateRoot, "sessions.json") },
-  };
-  await replaceSessionEntry(
-    { agentId: owner.agentId, sessionKey: owner.sessionKey, storePath: cfg.session.store },
-    {
-      sessionId: owner.sessionId,
-      updatedAt: 1,
-      worktree: {
-        id: owner.worktree.id,
-        branch: owner.worktree.branch,
-        repoRoot: owner.worktree.repoRoot,
-      },
-    },
-  );
-  const prepareSandbox = () =>
-    prepareLocalSandboxWorkspace({
-      cfg,
-      agentId: owner.agentId,
-      sessionKey: owner.sessionKey,
-      workspaceDir: canonical,
-      sandbox: resolveSandboxConfigForAgent(cfg, owner.agentId),
-    });
   const admitted = "src/Existing/bin/input.txt";
   await fs.mkdir(path.join(canonical, "src/Existing/bin"), { recursive: true });
   await fs.writeFile(path.join(canonical, admitted), "original admitted input\n");
@@ -312,6 +620,8 @@ export async function proveAggregateWorkspaceRecovery({
   await fs.mkdir(path.join(projection, "bin"));
   await fs.writeFile(path.join(projection, "bin/authored-script"), "authored executable\n");
   await fs.writeFile(path.join(projection, "src/App/bin/authored-tool"), "authored project tool\n");
+  const omitted = path.join(projection, "unrelated-large.bin");
+  await writeOversizedFile(omitted, "uncopied file\n");
   const failure = await first!.checkpoint().catch((error: unknown) => error);
   first![Symbol.dispose]();
   expect(failure).toBeInstanceOf(Error);
@@ -338,6 +648,13 @@ export async function proveAggregateWorkspaceRecovery({
   await expect(recoverLocalWorkspaceFile({ ...recovery, path: admitted })).rejects.toThrow(
     "already admitted",
   );
+  await writeText(projection, ".gitignore", "dist/\n");
+  await fs.mkdir(path.join(projection, "dist"));
+  await writeText(projection, "dist/cache.bin", "excluded");
+  await expect(recoverLocalWorkspaceFile({ ...recovery, path: "dist/cache.bin" })).rejects.toThrow(
+    "no aggregate overflow",
+  );
+  await expectText(projection, "dist/cache.bin", "excluded");
   const recovered = await recoverLocalWorkspaceFile(recovery).catch((error: unknown) => {
     throw new Error("Aggregate file relocation failed", { cause: error });
   });
@@ -368,6 +685,8 @@ export async function proveAggregateWorkspaceRecovery({
   for (const relative of artifacts.slice(1)) {
     expect((await fs.stat(path.join(canonical, relative))).size).toBe(artifactBytes);
   }
+  expect((await fs.stat(omitted)).size).toBe(oversizedBytes);
+  await expectMissing(canonical, "unrelated-large.bin");
   expect((await fs.stat(recovered.path)).size).toBe(artifactBytes);
   const originalBytes = Buffer.alloc(artifactBytes);
   originalBytes.write("synthetic build output\n");
@@ -564,4 +883,55 @@ export async function proveUnsafePathWorkspaceCollision(owner: LocalWorkspaceOwn
     await fs.rm(path.join(canonical, "notes.txt"), { force: true });
     await synchronize();
   }
+}
+
+export async function proveLocalWorkspaceNoteOwner(fixture: WorkspaceRecoveryFixture) {
+  const { owner, canonical } = fixture;
+  const { cfg, scope, readNotice } = await prepareRecoverySandbox(fixture);
+  const { resolveLocalWorkspaceOwner } = await import("./local-workspace-projection.js");
+  const { loadTranscriptEvents, patchSessionEntryCore } =
+    await import("../../config/sessions/session-accessor.js");
+  const { withSessionTranscriptWriteAssertion } =
+    await import("../../config/sessions/transcript-write-context.js");
+  const resolveOwner = () =>
+    resolveLocalWorkspaceOwner({
+      cfg,
+      agentId: owner.agentId,
+      sessionKey: owner.sessionKey,
+      workspaceDir: canonical,
+    });
+  using selected = await resolveOwner();
+  expect(selected).toBeDefined();
+  const secret = ["sk", "proj-recovery-abcdefghijklmnopqrstuvwxyz"].join("-");
+  await selected!.reportNote!(
+    `Skipped files:\n- downloads/${secret}\n- outputs/visible.bin`,
+    "first",
+  );
+  const report = await readNotice();
+  expect(report.ok).toBe(true);
+  expect(JSON.stringify(report)).not.toContain(secret);
+  expect(report.ok && report.value?.content).toContain("\n- outputs/visible.bin");
+  await patchSessionEntryCore(scope, () => ({ activeWriterRunId: "replacement-writer" }));
+  const before = await loadTranscriptEvents(scope);
+  await expect(
+    withSessionTranscriptWriteAssertion(
+      {
+        ...scope,
+        expectedWriterRunId: "replacement-writer",
+        expectedOwner: {
+          lifecycleRevision: undefined,
+          activeWriterRunId: "replacement-writer",
+        },
+      },
+      () => {},
+      () => selected!.reportNote!("stale writer must not append", "stale"),
+    ),
+  ).rejects.toThrow("writer claim changed");
+  expect(await loadTranscriptEvents(scope)).toEqual(before);
+  using current = await resolveOwner();
+  await current!.reportNote!("current writer may append", "current");
+  expect(await readNotice()).toMatchObject({
+    ok: true,
+    value: { content: "current writer may append" },
+  });
 }

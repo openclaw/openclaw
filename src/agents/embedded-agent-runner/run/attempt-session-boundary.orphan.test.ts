@@ -24,6 +24,7 @@ import {
   SessionTranscriptWriterClaimReboundError,
   withOwnedSessionTranscriptWrites,
 } from "../../../config/sessions/transcript-write-context.js";
+import { createWorkerWorkspaceConflictTranscriptHandlers } from "../../../gateway/worker-workspace-conflict-transcript.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
@@ -45,6 +46,7 @@ import {
   createSessionManager,
 } from "./attempt-session-boundary.test-support.js";
 import { prepareEmbeddedAttemptSessionBoundary } from "./attempt-session-prepare.js";
+import { preparePersistedCurrentUserTurn } from "./pre-persisted-user-turn.js";
 
 // mock-isolation: Observe the real transcript worker's ownership and handoff ordering.
 vi.mock("node:worker_threads", async () =>
@@ -274,6 +276,46 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
       );
     },
   );
+
+  it("keeps an unanswered turn current across a skipped-file notice until a reply", async () => {
+    await withPersistedOrphanBoundary(
+      { parent: false, metadata: false, idempotencyKey: "workspace:user", selectedOwner: true },
+      async ({ manager, orphanId, target }) => {
+        const entry = manager.getEntry(orphanId);
+        assert(entry?.type === "message" && entry.message.role === "user");
+        const message = entry.message;
+        const recorder = createUserTurnTranscriptRecorder({
+          target: { ...target, sessionEntry: undefined },
+          message,
+        });
+        const { reportNote } = createWorkerWorkspaceConflictTranscriptHandlers(target, () => {});
+        const prepare = () =>
+          preparePersistedCurrentUserTurn({
+            sessionManager: manager,
+            message,
+            recorder,
+            runId: "workspace",
+          });
+        await reportNote("Skipped large.bin", "first");
+        const replay = await prepare();
+        assert(typeof replay === "function");
+        const admit = await replay();
+        assert.isDefined(admit);
+        const admitted = vi.fn();
+        await admit(admitted);
+        expect(admitted).toHaveBeenCalledOnce();
+        await manager.appendMessageAsync(
+          makeAssistantMessageFixture({
+            stopReason: "stop",
+            errorMessage: undefined,
+            content: [{ type: "text", text: "The command ran." }],
+          }),
+        );
+        await reportNote("Skipped another.bin", "second");
+        expect(await prepare()).toBe("already-delivered");
+      },
+    );
+  });
 
   it.each(["tail", "before-metadata", "before-later-orphan"] as const)(
     "keeps an excluded recovery notice visible through later turns: %s",
