@@ -13,7 +13,7 @@ import {
   appendNarrativeEntry,
   clampDreamDiaryContextEntry,
   FALLBACK_NARRATIVE,
-  hasScheduledRemEntry,
+  hasScheduledDiaryEntry,
 } from "./dreaming-dreams-file.js";
 import type { NarrativePhaseData, PreparedDreamNarrative } from "./dreaming-phase-types.js";
 import type { WorkspaceFileMode } from "./workspace-file-mode.js";
@@ -70,7 +70,7 @@ function formatFallbackWriteFailure(err: unknown): string {
   );
 }
 
-export async function appendFallbackNarrativeEntry(params: {
+async function appendFallbackNarrativeEntry(params: {
   workspaceDir: string;
   workspaceFileMode?: WorkspaceFileMode;
   data: NarrativePhaseData;
@@ -78,9 +78,9 @@ export async function appendFallbackNarrativeEntry(params: {
   timezone?: string;
   logger: Logger;
   reason: string;
-  scheduledRemDay?: string;
+  scheduledDay?: string;
   signal?: AbortSignal;
-}): Promise<boolean> {
+}): Promise<"completed" | "skipped" | "degraded"> {
   try {
     const written = await appendNarrativeEntry({
       workspaceDir: params.workspaceDir,
@@ -88,23 +88,23 @@ export async function appendFallbackNarrativeEntry(params: {
       // Raw snippets and promotions are pre-processing memory staging fragments.
       // Keep fallback diary text generic so DREAMS.md never leaks staging content.
       narrative: FALLBACK_NARRATIVE,
-      scheduledRemDay: params.scheduledRemDay,
+      scheduledDay: params.scheduledDay,
       signal: params.signal,
       nowMs: params.nowMs,
       timezone: params.timezone,
     });
     if (!written) {
-      return false;
+      return "skipped";
     }
     params.logger.info(
       `memory-core: narrative generation used fallback for ${params.data.phase} phase because ${params.reason}.`,
     );
-    return true;
+    return "completed";
   } catch (fallbackErr) {
     params.logger.warn(
       `memory-core: narrative fallback failed for ${params.data.phase} phase (${formatFallbackWriteFailure(fallbackErr)})`,
     );
-    return false;
+    return "degraded";
   }
 }
 
@@ -198,14 +198,20 @@ export type DreamNarrativeOutcome = {
 };
 
 async function generateAndAppendDreamNarrative(
-  params: DreamNarrativeRequest & { signal?: AbortSignal; scheduledRemDay?: string; nowMs: number },
+  params: DreamNarrativeRequest & { signal?: AbortSignal; scheduledDay?: string; nowMs: number },
 ): Promise<DreamNarrativeOutcome> {
   const { nowMs, signal } = params;
+  const fallback = async (reason: string): Promise<DreamNarrativeOutcome> => ({
+    status:
+      (await appendFallbackNarrativeEntry({ ...params, reason })) === "skipped"
+        ? "skipped"
+        : "degraded",
+  });
   try {
     // The writer checks again under the workspace lock if another sweep publishes during inference.
     if (
-      params.scheduledRemDay &&
-      (await hasScheduledRemEntry(params.workspaceDir, params.scheduledRemDay))
+      params.scheduledDay &&
+      (await hasScheduledDiaryEntry(params.workspaceDir, params.scheduledDay))
     ) {
       return { status: "skipped" };
     }
@@ -239,18 +245,13 @@ async function generateAndAppendDreamNarrative(
       params.logger.warn(
         `memory-core: narrative generation produced no text for ${params.data.phase} phase; writing fallback diary entry.`,
       );
-      const written = await appendFallbackNarrativeEntry({
-        ...params,
-        nowMs,
-        reason: "the narrative run produced no text",
-      });
-      return { status: written ? "degraded" : "skipped" };
+      return await fallback("the narrative run produced no text");
     }
     const dreamsPath = await appendNarrativeEntry({
       workspaceDir: params.workspaceDir,
       workspaceFileMode: params.workspaceFileMode,
       narrative,
-      scheduledRemDay: params.scheduledRemDay,
+      scheduledDay: params.scheduledDay,
       signal,
       nowMs,
       timezone: params.timezone,
@@ -276,20 +277,17 @@ async function generateAndAppendDreamNarrative(
         `memory-core: narrative generation failed for ${params.data.phase} phase: ${formatErrorMessage(error)}`,
       );
     }
-    const written = await appendFallbackNarrativeEntry({
-      ...params,
-      nowMs,
-      reason: requestScoped
+    return await fallback(
+      requestScoped
         ? "subagent runtime is request-scoped"
         : `the narrative run failed (${formatErrorMessage(error)})`,
-    });
-    return { status: written ? "degraded" : "skipped" };
+    );
   }
   return { status: "completed" };
 }
 
 // Each registered dreaming service has its own background dispatcher and pending completions.
-const pendingRem = new WeakMap<
+const pendingSweeps = new WeakMap<
   NonNullable<DreamNarrativeRequest["runInBackground"]>,
   Map<string, AbortController>
 >();
@@ -299,9 +297,12 @@ const pendingRem = new WeakMap<
  * publication until settlement. Heartbeat callers await the same work.
  */
 export async function runDreamNarrative(
-  params: Omit<DreamNarrativeRequest, "agentId"> & { agentId?: string },
+  params: Omit<DreamNarrativeRequest, "agentId" | "subagent"> & {
+    agentId?: string;
+    subagent?: DreamingCompletion;
+  },
 ): Promise<DreamNarrativeOutcome> {
-  const { agentId, runInBackground, ...rest } = params;
+  const { agentId, subagent, runInBackground, ...rest } = params;
   // Nothing to narrate is a no-op on every path; checking ownership first would let an
   // ownerless empty sweep append a diary entry for material that never existed.
   if (rest.data.snippets.length === 0 && !rest.data.promotions?.length) {
@@ -312,11 +313,10 @@ export async function runDreamNarrative(
   // keep it on the same dispatch so a detached cron sweep never awaits a diary write.
   const nowMs =
     typeof rest.nowMs === "number" && Number.isFinite(rest.nowMs) ? rest.nowMs : Date.now();
-  const scheduledRemDay =
-    runInBackground && rest.data.phase === "rem"
-      ? formatMemoryDreamingDay(nowMs, rest.timezone)
-      : undefined;
-  const job = async (retrySignal?: AbortSignal): Promise<DreamNarrativeOutcome> => {
+  const job = async (
+    scheduledDay?: string,
+    retrySignal?: AbortSignal,
+  ): Promise<DreamNarrativeOutcome> => {
     // Look up the owner after dispatch: normal cron return must not cancel detached work.
     const owner = getAsyncWorkSignal();
     const signal =
@@ -324,29 +324,30 @@ export async function runDreamNarrative(
     if (signal?.aborted) {
       return { status: "skipped" };
     }
-    const request = { ...rest, nowMs, scheduledRemDay, signal };
-    if (agentId) {
-      return await generateAndAppendDreamNarrative({ ...request, agentId });
+    const request = { ...rest, nowMs, scheduledDay, signal };
+    if (agentId && subagent) {
+      return await generateAndAppendDreamNarrative({ ...request, agentId, subagent });
     }
-    const written = await appendFallbackNarrativeEntry({
-      ...request,
-      reason: "the dreaming sweep has no owning agent id",
-    });
-    return { status: written ? "completed" : "skipped" };
+    return {
+      status: await appendFallbackNarrativeEntry({
+        ...request,
+        reason: subagent
+          ? "the dreaming sweep has no owning agent id"
+          : "subagent runtime is unavailable",
+      }),
+    };
   };
   if (runInBackground) {
     void runInBackground(async () => {
-      if (!scheduledRemDay) {
-        return await job();
-      }
-      const pending = pendingRem.get(runInBackground) ?? new Map<string, AbortController>();
-      pendingRem.set(runInBackground, pending);
-      const key = JSON.stringify([path.resolve(rest.workspaceDir), scheduledRemDay]);
+      const scheduledDay = formatMemoryDreamingDay(nowMs, rest.timezone);
+      const pending = pendingSweeps.get(runInBackground) ?? new Map<string, AbortController>();
+      pendingSweeps.set(runInBackground, pending);
+      const key = JSON.stringify([path.resolve(rest.workspaceDir), scheduledDay]);
       pending.get(key)?.abort();
       const current = new AbortController();
       pending.set(key, current);
       try {
-        return await job(current.signal);
+        return await job(scheduledDay, current.signal);
       } finally {
         if (pending.get(key) === current) {
           pending.delete(key);

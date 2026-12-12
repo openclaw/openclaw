@@ -150,7 +150,7 @@ memory framing in the Generative Agents research.
 
 Dreaming keeps a narrative **Dream Diary** in `DREAMS.md`. Each sweep with useful material combines its Light, REM, and successfully promoted Deep inputs into one short diary entry, including when nothing qualifies for durable promotion. The tool-free background completion uses the workspace agent's default model unless `dreaming.model` is configured. If the configured model is unavailable, the diary run retries once with that agent's default model. Trust or allowlist failures are not retried.
 
-Scheduled REM diary entries are recorded once per workspace and local dreaming day. A retry keeps the recorded entry; if the previous REM completion is still pending in the same service, the retry cancels and replaces it. Older unmarked entries, manual entries, and backfills are left alone.
+Scheduled sweeps record one diary entry per workspace and local dreaming day, even when the contributing phases change between attempts. A retry keeps the recorded entry (including a fallback); if the previous completion is still pending in the same service, the retry cancels and replaces it. Heartbeats and backfills do not reserve a scheduled day. Dedupe keeps the scheduled marker when identical entries collapse into one.
 
 Diary updates require valid UTF-8 and leave malformed `DREAMS.md` files unchanged.
 Preserve the original and convert a copy to UTF-8 before retrying. A malformed

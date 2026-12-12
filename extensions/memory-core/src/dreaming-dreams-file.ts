@@ -308,15 +308,16 @@ function joinDiaryBlocks(blocks: string[]): string {
   return blocks.map((block) => `---\n\n${block.trim()}\n`).join("\n");
 }
 
-function dedupeDiaryBlocks(blocks: string[], seen = new Set<string>()): string[] {
-  return blocks.filter((block) => {
-    const fingerprint = normalizeDiaryBlockFingerprint(block);
-    if (seen.has(fingerprint)) {
-      return false;
+function dedupeDiaryBlocks(blocks: string[], preserved?: Set<string>): string[] {
+  const unique = new Map<string, string>();
+  for (const block of blocks) {
+    const key = normalizeDiaryBlockFingerprint(block);
+    // Keep insertion order, but retain the published day's identity on a collision.
+    if (!preserved?.has(key) && (!unique.has(key) || recordedSweepDay(block))) {
+      unique.set(key, block);
     }
-    seen.add(fingerprint);
-    return true;
-  });
+  }
+  return [...unique.values()];
 }
 
 function filterDiaryContent(existing: string, filter: (blocks: string[]) => string[]) {
@@ -444,24 +445,25 @@ export async function dedupeDreamDiaryEntries(params: {
   });
 }
 
-function scheduledRemMarker(day: string): string {
-  return `<!-- openclaw:dreaming:scheduled-rem day=${day} -->`;
+// The on-disk spelling predates support for combined REM/Deep sweeps.
+function recordedSweepDay(block: string): string | undefined {
+  return /^<!-- openclaw:dreaming:scheduled-rem day=(\d{4}-\d{2}-\d{2}) -->$/m.exec(block)?.[1];
 }
 
-function hasDiaryMarker(existing: string, marker: string): boolean {
-  return readDiaryBlocks(existing)?.some((block) => block.split(/\r?\n/).includes(marker)) ?? false;
+function hasScheduledDay(existing: string, day: string): boolean {
+  return readDiaryBlocks(existing)?.some((block) => recordedSweepDay(block) === day) ?? false;
 }
 
-export async function hasScheduledRemEntry(workspaceDir: string, day: string): Promise<boolean> {
+export async function hasScheduledDiaryEntry(workspaceDir: string, day: string): Promise<boolean> {
   const dreamsPath = await resolveDreamsPath(workspaceDir);
-  return hasDiaryMarker(await readDreamsFile(dreamsPath, workspaceDir), scheduledRemMarker(day));
+  return hasScheduledDay(await readDreamsFile(dreamsPath, workspaceDir), day);
 }
 
 export async function appendNarrativeEntry(params: {
   workspaceDir: string;
   workspaceFileMode?: WorkspaceFileMode;
   narrative: string;
-  scheduledRemDay?: string;
+  scheduledDay?: string;
   signal?: AbortSignal;
   nowMs: number;
   timezone?: string;
@@ -472,14 +474,19 @@ export async function appendNarrativeEntry(params: {
     return undefined;
   }
   const dateStr = formatNarrativeDate(params.nowMs, params.timezone);
-  const marker = params.scheduledRemDay ? scheduledRemMarker(params.scheduledRemDay) : undefined;
+  const marker = params.scheduledDay
+    ? `<!-- openclaw:dreaming:scheduled-rem day=${params.scheduledDay} -->`
+    : undefined;
   const entry = `\n---\n\n*${dateStr}*\n\n${marker ? `${marker}\n\n` : ""}${params.narrative}\n`;
   return await updateDreamsFile<string | undefined>({
     workspaceDir: params.workspaceDir,
     workspaceFileMode: params.workspaceFileMode,
     updater: async (existing, dreamsPath) => {
       // Only a tagged scheduled entry owns the day, not a manual or backfilled entry.
-      if (params.signal?.aborted || (marker && hasDiaryMarker(existing, marker))) {
+      if (
+        params.signal?.aborted ||
+        (params.scheduledDay && hasScheduledDay(existing, params.scheduledDay))
+      ) {
         return { content: existing, result: undefined, shouldWrite: false };
       }
       const sourceKeys = params.sourceEntryKeys ?? [];

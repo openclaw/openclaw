@@ -69,6 +69,7 @@ async function createSweep(
     promote?: boolean;
     empty?: boolean;
     narrativeError?: Error;
+    narrativeText?: string;
     failDeepReport?: boolean;
     failRemReport?: boolean;
     narrativeGate?: Promise<void>;
@@ -154,7 +155,9 @@ async function createSweep(
       throw options.narrativeError;
     }
     // Different replies make duplicate publications observable even without exact-text dedupe.
-    return { text: `The archive glowed softly, entry ${narratives.length}.` };
+    return {
+      text: options.narrativeText ?? `The archive glowed softly, entry ${narratives.length}.`,
+    };
   });
 
   const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -341,6 +344,15 @@ describe("dreaming sweep diary publication", () => {
     expect(diaryEntryCount(dreams)).toBe(1);
     expect(dreams).toContain("A memory trace surfaced, but details were unavailable in this run.");
     expect(dreams).not.toContain(FRAGMENT);
+    expect(logText(sweep.logger.warn)).toContain("failed=0, degraded=1, narrativesPending=0");
+  });
+
+  it("reports a degraded heartbeat when an empty completion cannot write its fallback", async () => {
+    const sweep = await createSweep({ narrativeText: "" });
+    await fs.mkdir(path.join(sweep.workspaceDir, "DREAMS.md"));
+    expectHandled(await sweep.run(), "degraded");
+    expect(sweep.narratives).toHaveLength(1);
+    expect(logText(sweep.logger.warn)).toContain("narrative fallback failed");
     expect(logText(sweep.logger.warn)).toContain("failed=0, degraded=1, narrativesPending=0");
   });
 
