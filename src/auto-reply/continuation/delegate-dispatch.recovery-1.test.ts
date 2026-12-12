@@ -166,11 +166,18 @@ import {
 import { CONTINUATION_SPAWN_INTERRUPTED_NOTICE_TAG } from "./custody/spawn-interrupted-notice.js";
 import { recoverPendingContinuationDelegates } from "./delegate-dispatch-recovery.js";
 import { resetDelegateDispatchHedgesForTests } from "./delegate-dispatch.js";
-import { enqueuePendingDelegate, resetDelegateStoreForTests } from "./delegate-store.js";
+import {
+  annotateQueuedDelegatesChainTokensFold,
+  enqueuePendingDelegate,
+  resetDelegateStoreForTests,
+} from "./delegate-store.js";
 import { captureContinuationQueueContext } from "./queue-context.js";
 import { hasLiveContinuationTimerRefs, resetContinuationStateForTests } from "./state.js";
 
 useContinuationCustodyTestState();
+
+// One completion's chain cost, annotated onto every queued row in its scope.
+const SHARED_FOLD = "continuation-fold-shared";
 
 function findPersistedRecoveryEntry(sessionKey: string): Record<string, unknown> | undefined {
   for (const store of recoveryStoreByPath.values()) {
@@ -848,14 +855,9 @@ describe("recoverPendingContinuationDelegates", () => {
 
   it("does not reapply a shared fold after a later recovered row persist fails", async () => {
     const sessionKey = "agent:main:subagent:shared-fold-partial-persist";
-    const first = await enqueuePendingDelegate(sessionKey, {
-      task: "first shared fold",
-      chainTokensFold: 50_000,
-    });
-    const second = await enqueuePendingDelegate(sessionKey, {
-      task: "second shared fold",
-      chainTokensFold: 50_000,
-    });
+    const first = await enqueuePendingDelegate(sessionKey, { task: "first shared fold" });
+    const second = await enqueuePendingDelegate(sessionKey, { task: "second shared fold" });
+    await annotateQueuedDelegatesChainTokensFold(sessionKey, 50_000, {}, SHARED_FOLD);
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
@@ -864,7 +866,8 @@ describe("recoverPendingContinuationDelegates", () => {
         continuationChainTokens: 100_000,
       },
     });
-    updateSessionStoreForRecoveryThrowOnRequiredWriteCall = 2;
+    // Write 1 charges the shared fold with its receipt; write 3 is the second row's persist.
+    updateSessionStoreForRecoveryThrowOnRequiredWriteCall = 3;
 
     const firstPass = await recoverPendingContinuationDelegates({});
 
@@ -902,22 +905,23 @@ describe("recoverPendingContinuationDelegates", () => {
     const sessionKey = "agent:main:subagent:recovery-fold-scope";
     const bootCutoff = Date.now();
     const recovered = [
-      await enqueuePendingDelegate(sessionKey, {
-        task: "recovered fold one",
-        chainTokensFold: 50_000,
-      }),
-      await enqueuePendingDelegate(sessionKey, {
-        task: "recovered fold two",
-        chainTokensFold: 50_000,
-      }),
+      await enqueuePendingDelegate(sessionKey, { task: "recovered fold one" }),
+      await enqueuePendingDelegate(sessionKey, { task: "recovered fold two" }),
     ];
+    await annotateQueuedDelegatesChainTokensFold(sessionKey, 50_000, {}, SHARED_FOLD);
     vi.setSystemTime(bootCutoff + 1);
-    const later = await enqueuePendingDelegate(sessionKey, {
+    await enqueuePendingDelegate(sessionKey, {
       task: "later run's work",
       delayMs: 60_000,
       originRunId: "run-later",
-      chainTokensFold: 77,
     });
+    const [laterId] = await annotateQueuedDelegatesChainTokensFold(
+      sessionKey,
+      77,
+      { queuedCreatedAtOrBefore: 0, queuedOriginRunIds: ["run-later"] },
+      "continuation-fold-later-run",
+    );
+    const later = await readRecord(expectDefined(laterId, "later row"));
     loadSessionStoreForRecoveryMock.mockReturnValue({
       [sessionKey]: {
         sessionId: "session-child",
@@ -926,7 +930,7 @@ describe("recoverPendingContinuationDelegates", () => {
         continuationChainTokens: 100_000,
       },
     });
-    updateSessionStoreForRecoveryThrowOnRequiredWriteCall = failSecondPersist ? 2 : undefined;
+    updateSessionStoreForRecoveryThrowOnRequiredWriteCall = failSecondPersist ? 3 : undefined;
 
     await recoverPendingContinuationDelegates({
       queuedCreatedAtOrBefore: bootCutoff,
