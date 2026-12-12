@@ -51,6 +51,7 @@ import {
 import { resolveBrowserConfig, resolveProfile } from "./browser/config.js";
 import { getBrowserProfileCapabilities } from "./browser/profile-capabilities.js";
 import { completedPageReads, withBrowserRequestScope } from "./browser/request-scope.js";
+import { resolveBrowserSessionKey } from "./browser/session-tab-identity.js";
 import {
   touchSessionBrowserTab,
   trackSessionBrowserTab,
@@ -664,12 +665,20 @@ export function createBrowserTool(
         });
       const dashboardTarget = browserDashboard;
       const observed = { read: false, startedOrOpened: false };
+      const requestSessionKey = resolveBrowserSessionKey(opts?.agentSessionKey, opts?.agentId);
       let result: AgentToolResult<unknown>;
       try {
         result = await withBrowserRequestScope(
           {
             allowLocalLoopback: opts?.allowLocalLoopback === true && !baseUrl && !proxyRequest,
             assertLocalLoopbackCurrent,
+            ...(requestSessionKey
+              ? {
+                  sessionKey: requestSessionKey,
+                  trackImplicitOpenedTab: (tab, closeTab) =>
+                    sessionTabs.trackOpened(tab, (targetId) => closeTab(targetId)),
+                }
+              : {}),
             observed,
             ...(assertInvocationCurrent
               ? {

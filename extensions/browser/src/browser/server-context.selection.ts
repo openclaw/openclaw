@@ -9,7 +9,7 @@ import type { ResolvedBrowserProfile } from "./config.js";
 import { BrowserError, BrowserTabNotFoundError } from "./errors.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
 import { getPwAiModule } from "./pw-ai-module.js";
-import { noteBrowserPageAccess } from "./request-scope.js";
+import { getBrowserRequestScope, noteBrowserPageAccess } from "./request-scope.js";
 import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
@@ -17,6 +17,13 @@ import {
   OPEN_TAB_DISCOVERY_WINDOW_MS,
 } from "./server-context.constants.js";
 import { getProfileLifecycle } from "./server-context.lifecycle.js";
+import {
+  getStickyTargetId,
+  listOtherSessionStickyTargetIds,
+  resolveSelectionSessionKey,
+  retireStickyTargetId,
+  setStickyTargetId,
+} from "./server-context.sticky.js";
 import type {
   BrowserTab,
   BrowserOperationOptions,
@@ -26,6 +33,7 @@ import type {
   ProfileRuntimeState,
 } from "./server-context.types.js";
 import { dispatchBrowserTabClose } from "./session-tab-store.js";
+import { readTrackedBrowserTabOwnersForProfile } from "./session-tab-tracking.js";
 import { resolveBrowserTabOrThrow, resolveTargetIdFromTabs } from "./target-id.js";
 
 type SelectionDeps = {
@@ -77,6 +85,37 @@ export function createProfileSelectionOps({
     options?: EnsureTabAvailableOptions,
   ): Promise<BrowserTab> => {
     options?.signal?.throwIfAborted();
+    const sessionKey = resolveSelectionSessionKey(options?.sessionKey);
+    const currentStickyTargetId = () => getStickyTargetId(runtime, sessionKey);
+    const ownSessionTargetIds = new Set<string>();
+    const trackedOtherSessionTargetIds = new Set<string>();
+    if (sessionKey && targetId === undefined && !currentStickyTargetId()) {
+      const trackedOwners = await readTrackedBrowserTabOwnersForProfile(profile.name);
+      options?.signal?.throwIfAborted();
+      for (const [trackedTargetId, owners] of trackedOwners.entries()) {
+        if (owners.has(sessionKey)) {
+          ownSessionTargetIds.add(trackedTargetId);
+        } else if (owners.size > 0) {
+          trackedOtherSessionTargetIds.add(trackedTargetId);
+        }
+      }
+    }
+    const eligibleSessionTabs = (tabs: BrowserTab[]) => {
+      if (!sessionKey || targetId !== undefined || currentStickyTargetId()) {
+        return tabs;
+      }
+      const otherStickyTargetIds = listOtherSessionStickyTargetIds(runtime, sessionKey);
+      if (trackedOtherSessionTargetIds.size === 0 && otherStickyTargetIds.size === 0) {
+        return tabs;
+      }
+      return tabs.filter(
+        (tab) =>
+          ownSessionTargetIds.has(tab.targetId) ||
+          (!trackedOtherSessionTargetIds.has(tab.targetId) &&
+            !otherStickyTargetIds.has(tab.targetId)),
+      );
+    };
+
     let lastNonEmptyTabs: BrowserTab[] = [];
     let lastListError: unknown;
     let sawSuccessfulList = false;
@@ -98,22 +137,44 @@ export function createProfileSelectionOps({
       }
     };
 
+    const openImplicitTab = async (): Promise<BrowserTab> => {
+      noteBrowserPageAccess("startedOrOpened");
+      const opened = await openTab("about:blank", options);
+      const trackImplicitOpenedTab = getBrowserRequestScope()?.trackImplicitOpenedTab;
+      if (trackImplicitOpenedTab && sessionKey) {
+        await trackImplicitOpenedTab(
+          { ...opened, resolvedProfile: profile.name },
+          async (openedTargetId) => {
+            await closeTab(openedTargetId, { timeoutMs: options?.timeoutMs });
+          },
+        );
+      }
+      return opened;
+    };
+
     const openWhenConfirmedEmpty = async (tabs: BrowserTab[]): Promise<void> => {
-      if (targetId !== undefined) {
+      if (targetId !== undefined || currentStickyTargetId()) {
         return;
       }
-      if (!openedTab && sawSuccessfulList && lastNonEmptyTabs.length === 0 && tabs.length === 0) {
-        noteBrowserPageAccess("startedOrOpened");
-        openedTab = await openTab("about:blank", options);
+      const eligibleCurrent = eligibleSessionTabs(tabs);
+      const eligibleObserved = eligibleSessionTabs(lastNonEmptyTabs);
+      if (
+        !openedTab &&
+        sawSuccessfulList &&
+        eligibleObserved.length === 0 &&
+        eligibleCurrent.length === 0
+      ) {
+        openedTab = await openImplicitTab();
       }
     };
 
     const candidateTabs = (tabs: BrowserTab[]) =>
       capabilities.supportsPerTabWs ? tabs.filter((tab) => Boolean(tab.wsUrl)) : tabs;
     const canResolveSelection = (tabs: BrowserTab[]) => {
-      const desiredTargetId = targetId ?? openedTab?.targetId ?? runtime.lastTargetId ?? undefined;
+      const desiredTargetId =
+        targetId ?? openedTab?.targetId ?? currentStickyTargetId() ?? undefined;
       if (!desiredTargetId) {
-        return tabs.length > 0;
+        return eligibleSessionTabs(tabs).length > 0;
       }
       if (targetId === undefined) {
         return tabs.some((tab) => tab.targetId === desiredTargetId);
@@ -170,24 +231,54 @@ export function createProfileSelectionOps({
         : new Error(formatErrorMessage(lastListError));
     }
 
-    const stickyTargetId = runtime.lastTargetId ?? undefined;
+    // Re-read sticky state after discovery so confident alias migrations performed
+    // during listTabs() remain continuous while unmigrated vanished targets still fail.
+    const effectiveStickyTargetId = currentStickyTargetId() ?? openedTab?.targetId;
+    const selectableCandidates = eligibleSessionTabs(candidates);
+    const selectImplicitTab = () => {
+      if (ownSessionTargetIds.size > 0) {
+        const ownTab =
+          selectableCandidates.find(
+            (tab) => ownSessionTargetIds.has(tab.targetId) && (tab.type ?? "page") === "page",
+          ) ?? selectableCandidates.find((tab) => ownSessionTargetIds.has(tab.targetId));
+        if (ownTab) {
+          return ownTab;
+        }
+      }
+      return (
+        selectableCandidates.find((tab) => (tab.type ?? "page") === "page") ??
+        selectableCandidates.at(0)
+      );
+    };
     // Sticky selection is an identity promise: a missing target requires a fresh
-    // explicit choice. Without one, prefer page tabs over background targets.
-    const chosen = targetId
+    // explicit choice. Without one, prefer the session's own or unowned page tabs.
+    let chosen = targetId
       ? resolveBrowserTabOrThrow(targetId, candidates)
-      : stickyTargetId
-        ? candidates.find((tab) => tab.targetId === stickyTargetId)
-        : (candidates.find((tab) => (tab.type ?? "page") === "page") ?? candidates.at(0));
+      : effectiveStickyTargetId
+        ? candidates.find((tab) => tab.targetId === effectiveStickyTargetId)
+        : selectImplicitTab();
+
+    // If a sibling session claimed the last unowned candidate while this first-use
+    // call awaited discovery, open a separate page instead of adopting that tab.
+    if (
+      !chosen &&
+      targetId === undefined &&
+      sessionKey &&
+      !effectiveStickyTargetId &&
+      sawSuccessfulList
+    ) {
+      chosen = await openImplicitTab();
+    }
 
     if (!chosen) {
-      throw new BrowserTabNotFoundError({ input: targetId ?? stickyTargetId });
+      throw new BrowserTabNotFoundError({ input: targetId ?? effectiveStickyTargetId });
     }
     // Operator-only pages never become the implicit tab for agent calls without a targetId.
     if (
       !isOperatorOnlyBrowserPageUrl(chosen.url) &&
       !(options?.preserveWarmup && getProfileLifecycle(runtime).addressWarmupOnly)
     ) {
-      runtime.lastTargetId = chosen.targetId;
+      setStickyTargetId(runtime, chosen.targetId, sessionKey);
     }
     return chosen;
   };
@@ -290,7 +381,7 @@ export function createProfileSelectionOps({
     options?.signal?.throwIfAborted();
     await focus();
     if (!isOperatorOnlyBrowserPageUrl(tab.url)) {
-      runtime.lastTargetId = tab.targetId;
+      setStickyTargetId(runtime, tab.targetId, resolveSelectionSessionKey(options?.sessionKey));
     }
   };
 
@@ -303,11 +394,9 @@ export function createProfileSelectionOps({
       return close();
     });
 
-    if (runtime.lastTargetId === resolvedTargetId) {
-      // Retire only the closed sticky identity; otherwise an unprovable session
-      // handle can block every later targetless action.
-      runtime.lastTargetId = null;
-    }
+    // Retire only the closed sticky identity; otherwise an unprovable session
+    // handle can block every later targetless action.
+    retireStickyTargetId(runtime, resolvedTargetId);
     return resolvedTargetId;
   };
 

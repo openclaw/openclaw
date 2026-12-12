@@ -14,6 +14,7 @@ import {
 import type { CloseTrackedCdpTargetResult } from "./cdp.helpers.js";
 import type { ResolvedBrowserConfig } from "./config.js";
 import { BROWSER_TAB_UNREACHABLE_RETIRE_MS } from "./constants.js";
+import { retireStickyTargetId } from "./server-context.sticky.js";
 import type { BrowserSessionTabRoute } from "./session-tab-route.js";
 import {
   type BrowserSessionTabRecord,
@@ -321,5 +322,21 @@ export async function closeDurableTab(
     params.onWarn?.(`retired tracked browser tab ${tab.nativeTargetId}: ownership mismatch`);
   }
   await deleteClaimedTab(tab, authority, params.onWarn);
+  if (outcome.status === "closed") {
+    try {
+      const { getBrowserControlState } = await import("../browser-control-state.js");
+      const state = getBrowserControlState();
+      if (state) {
+        const targetProfile = tab.profile.toLowerCase();
+        for (const [profileName, runtime] of state.profiles.entries()) {
+          if (profileName.toLowerCase() === targetProfile) {
+            retireStickyTargetId(runtime, tab.nativeTargetId);
+          }
+        }
+      }
+    } catch {
+      // Best-effort sticky retirement; never initialize Browser control on empty state.
+    }
+  }
   return outcome.status === "closed" ? 1 : 0;
 }

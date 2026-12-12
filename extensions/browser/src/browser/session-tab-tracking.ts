@@ -210,6 +210,44 @@ export function resolveVolatile(
   return { tab, tabKey: target.tabKey, isExact: Boolean(exactMatch.target) };
 }
 
+/** Reads current session owners for tracked tabs on a profile without mutating state. */
+export async function readTrackedBrowserTabOwnersForProfile(
+  profileName: string,
+): Promise<Map<string, Set<string>>> {
+  const owners = new Map<string, Set<string>>();
+  const profile = normalizeOptionalLowercaseString(profileName);
+  if (!profile) {
+    return owners;
+  }
+  const addOwner = (targetId: string | undefined, sessionKey: string | undefined) => {
+    const trimmedTarget = targetId?.trim();
+    const canonicalSession = resolveBrowserSessionKey(sessionKey);
+    if (!trimmedTarget || !canonicalSession) {
+      return;
+    }
+    const existing = owners.get(trimmedTarget) ?? new Set<string>();
+    existing.add(canonicalSession);
+    owners.set(trimmedTarget, existing);
+  };
+  for (const [sessionKey, tabs] of volatileTabsBySession().entries()) {
+    for (const tab of tabs.values()) {
+      if (tab.profile === profile) {
+        addOwner(tab.targetId, sessionKey);
+      }
+    }
+  }
+  try {
+    for (const record of await readDurableTabs(undefined, {}, { readOnly: true })) {
+      if (record.profile === profile || record.profileAliases?.includes(profile)) {
+        addOwner(record.nativeTargetId, record.sessionKey);
+      }
+    }
+  } catch {
+    // Best-effort read-only lookup; uninitialized or retiring stores contribute no durable owners.
+  }
+  return owners;
+}
+
 /** Reads session membership without changing activity, aliases, or cleanup state. */
 export async function filterTrackedSessionBrowserTabs<
   T extends { targetId: string; tabId?: string },
