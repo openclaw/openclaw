@@ -3,9 +3,14 @@ import {
   normalizeOptionalThreadValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType, type ChatType } from "../channels/chat-type.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { ReplyToMode } from "../config/types.base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { McpCurrentConversationOrigin } from "../gateway/mcp-grant-store.js";
+import {
+  loadFacadeModuleAtLocationSync,
+  resolveBundledPublicSurfaceLocation,
+} from "../plugin-sdk/facade-loader.js";
 import { resolveFirstBoundAccountId } from "../routing/bound-account-read.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 
@@ -30,7 +35,6 @@ const KIND_PREFIX_TO_CHAT_TYPE: ReadonlyMap<string, ChatType> = new Map([
 
 // Matches one leading `<alpha-token>:` wrapper at a time.
 const GENERIC_PREFIX_PATTERN = /^[a-z][a-z0-9_-]*:/i;
-const TELEGRAM_TARGET_PATTERN = /^(-?[1-9]\d*)(?::(?:(direct-topic|topic):)?([1-9]\d*))?$/i;
 
 function inferPeerKindFromBareId(value: string): ChatType | undefined {
   if (value.startsWith("@")) {
@@ -82,28 +86,60 @@ function extractRequesterPeer(
   return { peerId: value || undefined, peerKind: inferredKind };
 }
 
-function isTelegramPrivateTopic(
-  target: string | undefined,
-  threadId: string | number | undefined,
-  chatType: ChatType | undefined,
-): boolean {
-  const value =
-    target
-      ?.trim()
-      .replace(/^(?:telegram|tg):/i, "")
-      .trim() ?? "";
-  const prefix = GENERIC_PREFIX_PATTERN.exec(value)?.[0].toLowerCase();
-  const kind = prefix ? KIND_PREFIX_TO_CHAT_TYPE.get(prefix) : undefined;
-  const match = TELEGRAM_TARGET_PATTERN.exec(
-    prefix && kind ? value.slice(prefix.length).trim() : value,
-  );
-  if (match?.[1]?.startsWith("-") || (kind && kind !== "direct")) {
+type TelegramTarget = {
+  chatId: string;
+  messageThreadId?: number;
+  directMessagesTopicId?: number;
+  chatType: "direct" | "group" | "unknown";
+};
+
+function isTelegramPrivateTopic(params: {
+  requesterTo?: string;
+  requesterThreadId?: string | number;
+  requesterChatType?: ChatType;
+  requesterSessionEntry?: Pick<SessionEntry, "chatType" | "delivery">;
+}): boolean {
+  const loc = resolveBundledPublicSurfaceLocation({
+    dirName: "telegram",
+    artifactBasename: "session-key-api.js",
+  });
+  const api = loc
+    ? loadFacadeModuleAtLocationSync<{
+        normalizeTelegramOutboundTarget?: (v: string) => string;
+        parseTelegramTarget?: (v: string) => TelegramTarget;
+      }>({ location: loc })
+    : undefined;
+  const parse = (raw?: string) =>
+    raw?.trim() && api?.parseTelegramTarget
+      ? api.parseTelegramTarget(api.normalizeTelegramOutboundTarget?.(raw) ?? raw)
+      : undefined;
+  const parsed = parse(params.requesterTo);
+  const tid = params.requesterThreadId;
+  if (
+    parsed?.directMessagesTopicId !== undefined ||
+    (typeof tid === "string" && /^\s*direct-topic:/i.test(tid)) ||
+    (normalizeOptionalThreadValue(tid) === undefined && parsed?.messageThreadId === undefined)
+  ) {
     return false;
   }
-  const embedded = Boolean(match?.[3] && match[2]?.toLowerCase() !== "direct-topic");
+  const resolved =
+    parsed && parsed.chatType !== "unknown"
+      ? parsed.chatType
+      : normalizeChatType(params.requesterChatType);
+  if (resolved) {
+    return resolved === "direct";
+  }
+  const entry = params.requesterSessionEntry;
+  const ext = entry?.delivery?.kind === "external" ? entry.delivery : undefined;
+  if ((ext?.context.channel ?? ext?.origin.provider)?.trim().toLowerCase() !== "telegram") {
+    return false;
+  }
+  const session = parse(ext?.context.to ?? ext?.origin.to);
   return (
-    (normalizeOptionalThreadValue(threadId) !== undefined || embedded) &&
-    (kind ?? normalizeChatType(chatType) ?? (match ? "direct" : undefined)) === "direct"
+    (!parsed || session?.chatId.toLowerCase() === parsed.chatId.toLowerCase()) &&
+    (!parsed && session && session.chatType !== "unknown"
+      ? session.chatType
+      : normalizeChatType(entry?.chatType ?? ext?.origin.chatType)) === "direct"
   );
 }
 
@@ -116,6 +152,7 @@ export function resolveRequesterOriginForChild(params: {
   requesterTo?: string;
   requesterThreadId?: string | number;
   requesterChatType?: ChatType;
+  requesterSessionEntry?: Pick<SessionEntry, "chatType" | "delivery">;
   requesterGroupSpace?: string | null;
   requesterMemberRoleIds?: string[];
 }) {
@@ -126,7 +163,7 @@ export function resolveRequesterOriginForChild(params: {
   const preserveRequesterAccount =
     params.requesterChannel?.trim().toLowerCase() === "telegram" &&
     Boolean(normalizeOptionalString(params.requesterAccountId)) &&
-    isTelegramPrivateTopic(params.requesterTo, params.requesterThreadId, params.requesterChatType);
+    isTelegramPrivateTopic(params);
   const rawPeerIdAlias = params.requesterTo?.trim();
   // Same-agent spawns must keep the caller's active inbound account, not
   // re-resolve via bindings that may select a different account for the same

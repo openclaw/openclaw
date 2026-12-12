@@ -300,7 +300,7 @@ export async function spawnAcpDirect(
     requestThreadBinding,
     streamToParentRequested,
     ctx,
-    requesterChatType: requesterEntry?.chatType,
+    requesterEntry,
     assertActive: ctx.assertActive,
   });
   ctx.assertActive?.();

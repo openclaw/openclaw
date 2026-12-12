@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentBindingMatch } from "../config/types.agents.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { resolveRequesterOriginForChild } from "./spawn-requester-origin.js";
 
 type Request = Parameters<typeof resolveRequesterOriginForChild>[0];
@@ -128,54 +129,37 @@ describe("resolveRequesterOriginForChild", () => {
   });
 
   it.each([
-    ["telegram", "telegram:5550001", "42", undefined, "bot-beta", "bot-beta"],
-    ["telegram", "tg:5550001", 42, "direct", "bot-beta", "bot-beta"],
-    ["telegram", "telegram:5550001:TOPIC:42", undefined, undefined, "bot-beta", "bot-beta"],
-    ["telegram", "telegram:5550001:direct-topic:42", undefined, undefined, "bot-beta", "bot-alpha"],
-    ["telegram", "telegram:5550001", "42", "group", "bot-beta", "bot-alpha"],
-    ["telegram", "telegram:@alice", "42", "direct", "bot-beta", "bot-beta"],
-    ["telegram", "telegram:5550001", "42", "direct", "  ", "bot-alpha"],
-    ["telegram", "telegram:-1001234567890", "42", "direct", "bot-beta", "bot-alpha"],
-    ["telegram", "telegram:group:5550001", "42", undefined, "bot-beta", "bot-alpha"],
-    ["telegram", "tg:group:5550001", "42", "direct", "bot-beta", "bot-alpha"],
-    ["telegram", "telegram:@publicforum", "42", undefined, "bot-beta", "bot-alpha"],
-    ["telegram", "telegram:5550001", undefined, "direct", "bot-beta", "bot-alpha"],
-    ["discord", "user:5550001", "42", "direct", "bot-beta", "bot-alpha"],
-  ] as const)(
-    "resolves %s %s (thread=%s, chatType=%s, acct=%s) to %s",
-    (ch, to, tid, ct, acct, exp) => {
-      const origin = resolve({
-        cfg: { bindings: [binding(ch, "bot-alpha")] },
-        requesterChannel: ch,
-        requesterAccountId: acct,
-        requesterTo: to,
-        requesterThreadId: tid,
-        requesterChatType: ct,
-      });
-      expect([origin?.accountId, origin?.threadId]).toEqual([exp, tid]);
-    },
-  );
-
-  it.each([
-    ["slack", "conv-a", "conv-a"],
-    ["matrix", "matrix:channel:@alice:example.org", "@alice:example.org"],
-  ])("keeps the existing %s account lookup for %s", (channel, to, id) => {
-    expectOrigin(
-      {
-        cfg: { bindings: [binding(channel, "bot-alpha", peer(id, "direct"))] },
-        requesterChannel: channel,
-        requesterTo: to,
-        requesterChatType: "group",
-      },
-      "bot-alpha",
-    );
+    ["telegram:5550001", "42", undefined, undefined, "bot-beta"],
+    ["tg:5550001", 42, "direct", undefined, "bot-beta"],
+    ["telegram:5550001:topic:42", undefined, undefined, undefined, "bot-beta"],
+    ["telegram:5550001:direct-topic:42", undefined, undefined, undefined, "bot-alpha"],
+    ["telegram:5550001", "42", "group", undefined, "bot-beta"],
+    ["telegram:tg:-1001234567890", "42", "direct", undefined, "bot-alpha"],
+    ["group:-1001234567890", "42", "direct", undefined, "bot-alpha"],
+    ["telegram:@alice", "42", "direct", undefined, "bot-beta"],
+    ["tg:@alice", "42", undefined, "telegram:@alice", "bot-beta"],
+    ["telegram:@otherchat", "42", undefined, "telegram:5550001", "bot-alpha"],
+    ["telegram:@publicforum", "42", undefined, undefined, "bot-alpha"],
+    ["telegram:5550001", undefined, "direct", undefined, "bot-alpha"],
+  ] as const)("classifies telegram %s (%s, %s, %s -> %s)", (requesterTo, tid, ct, sTo, exp) => {
+    const cfg = { bindings: [binding("telegram", "bot-alpha")] };
+    const delivery =
+      sTo && normalizeSessionDeliveryState({ context: { channel: "telegram", to: sTo } });
+    const requesterSessionEntry = delivery ? { chatType: "direct" as const, delivery } : undefined;
+    const base = { cfg, requesterChannel: "telegram", requesterTo, requesterThreadId: tid };
+    const origin = resolve({ ...base, requesterChatType: ct, requesterSessionEntry });
+    expect([origin?.accountId, origin?.threadId]).toEqual([exp, tid]);
   });
 
-  it("keeps explicit dm: prefix peerKind over stale requesterChatType", () => {
-    const cfg = { bindings: [binding("slack", "bot-alpha", peer("conv-a", "direct"))] };
-    expectOrigin(
-      { cfg, requesterChannel: "slack", requesterTo: "dm:conv-a", requesterChatType: "group" },
-      "bot-alpha",
-    );
+  it.each([
+    ["telegram", "telegram:5550001", "  ", undefined],
+    ["discord", "user:5550001", "bot-beta", undefined],
+    ["slack", "conv-a", "bot-beta", "conv-a"],
+    ["slack", "dm:conv-a", "bot-beta", "conv-a"],
+    ["matrix", "matrix:channel:@alice:example.org", "bot-beta", "@alice:example.org"],
+  ] as const)("keeps bound lookup for %s %s", (ch, to, acct, id) => {
+    const cfg = { bindings: [binding(ch, "bot-alpha", id ? peer(id, "direct") : undefined)] };
+    const base = { cfg, requesterChannel: ch, requesterAccountId: acct, requesterTo: to };
+    expectOrigin({ ...base, requesterThreadId: "42", requesterChatType: "group" }, "bot-alpha");
   });
 });
