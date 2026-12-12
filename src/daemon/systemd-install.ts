@@ -202,10 +202,10 @@ export async function refreshLegacySystemdServiceMetadata(
 
 async function writeSystemdUnit(
   {
-    env,
+    env: invocationEnv,
     programArguments,
     workingDirectory,
-    environment,
+    environment: plannedEnvironment,
     environmentValueSources,
     description,
     definitionTransaction,
@@ -218,6 +218,8 @@ async function writeSystemdUnit(
     beforeAction?: (action: string) => void,
   ) => Promise<void>,
 ): Promise<{ unitPath: string; backedUp: boolean }> {
+  let env = invocationEnv;
+  let environment = plannedEnvironment;
   await withGatewayServiceInstallationRecovery(
     async () => {
       await assertSystemdAvailable(env);
