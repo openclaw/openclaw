@@ -1,16 +1,15 @@
 ---
-summary: "Exa AI search -- neural and keyword search with content extraction"
+summary: "Exa web search with query-relevant highlights"
 read_when:
   - You want to use Exa for web_search
   - You need an EXA_API_KEY
-  - You want neural search or content extraction
+  - You want search highlights or content extraction
 title: "Exa search"
 ---
 
-[Exa AI](https://exa.ai/) is a `web_search` provider. It offers the `auto`,
-`neural`, `fast`, `deep`, `deep-reasoning`, and `instant` search modes described
-in [Search modes](#search-modes). It also has built-in content extraction
-(highlights, text, summaries).
+[Exa](https://exa.ai/) provides agent-optimized search with query-relevant
+highlights. The [Exa Search API](https://exa.ai/docs/reference/search) also
+supports people and company search.
 
 ## Install plugin
 
@@ -86,7 +85,7 @@ Search query.
 Results to return (1-100, subject to Exa search-type limits).
 </ParamField>
 
-<ParamField path="type" type="'auto' | 'neural' | 'fast' | 'deep' | 'deep-reasoning' | 'instant'">
+<ParamField path="type" type="'auto' | 'lite' | 'deep-lite' | 'deep' | 'fast' | 'instant' | 'deep-reasoning'" default="auto">
 Search mode.
 </ParamField>
 
@@ -104,6 +103,7 @@ Results before this date (`YYYY-MM-DD`).
 
 <ParamField path="contents" type="object">
 Content extraction options (see below).
+Omit `contents.summary` when using `lite`.
 </ParamField>
 
 ### Content extraction
@@ -113,7 +113,7 @@ Pass a `contents` object to control extracted content in results:
 ```javascript
 await web_search({
   query: "transformer architecture explained",
-  type: "neural",
+  type: "auto",
   contents: {
     text: true, // full page text
     highlights: { numSentences: 3 }, // key sentences
@@ -136,14 +136,15 @@ response when available.
 
 ### Search modes
 
-| Mode             | Description                       |
-| ---------------- | --------------------------------- |
-| `auto`           | Exa picks the best mode (default) |
-| `neural`         | Semantic/meaning-based search     |
-| `fast`           | Quick keyword search              |
-| `deep`           | Thorough deep search              |
-| `deep-reasoning` | Deep search with reasoning        |
-| `instant`        | Fastest results                   |
+| Mode        | Description                                                  |
+| ----------- | ------------------------------------------------------------ |
+| `auto`      | Balances quality and speed (default)                         |
+| `lite`      | Low-latency search with text and highlights from Exa's index |
+| `deep-lite` | Lightweight research with synthesized results                |
+| `deep`      | Multi-step research with synthesis                           |
+
+Existing requests can still use the legacy modes `fast`, `instant`, and
+`deep-reasoning`.
 
 ## Notes
 

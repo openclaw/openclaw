@@ -72,6 +72,32 @@ it("caps returned and cached results when Exa exceeds the requested count", asyn
   });
 });
 
+it.each(["lite", "deep-lite", "fast", "instant", "deep-reasoning"])(
+  "sends Exa search mode %s",
+  async (type) => {
+    respondWith([]);
+    await requireExaTool().execute({ query: "Exa search mode", type });
+    expect(requestBody()).toHaveProperty("type", type);
+  },
+);
+
+it.each([true, false, { query: "key facts" }])(
+  "rejects lite with contents.summary set to %j before making a request",
+  async (summary) => {
+    respondWith([]);
+    const result = await requireExaTool().execute({
+      query: "Exa lite summary",
+      type: "lite",
+      contents: { summary },
+    });
+    expect(result).toMatchObject({
+      error: "invalid_contents",
+      message: expect.stringContaining("Omit contents.summary"),
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  },
+);
+
 it("shares cached answers only with the same resolved credential", async () => {
   fetchMock.mockImplementation(async (_url, init) => {
     const account = new Headers(init?.headers).get("x-api-key") === "fixture-exa-a" ? "a" : "b";

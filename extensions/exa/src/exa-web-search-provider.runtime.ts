@@ -30,9 +30,9 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { EXA_SEARCH_TYPES } from "./exa-web-search-types.js";
 
 const EXA_SEARCH_ENDPOINT = "https://api.exa.ai/search";
-const EXA_SEARCH_TYPES = ["auto", "neural", "fast", "deep", "deep-reasoning", "instant"] as const;
 const EXA_FRESHNESS_VALUES = ["day", "week", "month", "year"] as const;
 const EXA_MAX_SEARCH_COUNT = 100;
 const EXA_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
@@ -233,6 +233,11 @@ export async function executeExaWebSearchProviderTool(
     }
   }
   const contents = Object.keys(parsedContents).length > 0 ? parsedContents : undefined;
+  if (type === "lite" && contents?.summary !== undefined) {
+    return invalidContentsPayload(
+      'Omit contents.summary with type "lite", or choose another search mode to request summaries.',
+    );
+  }
 
   const resolvedCount = Math.min(
     EXA_MAX_SEARCH_COUNT,
