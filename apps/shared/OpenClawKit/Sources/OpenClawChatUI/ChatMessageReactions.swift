@@ -243,16 +243,24 @@ struct ChatMessageReactionError: View {
 
 enum ChatReactionNames {
     static func label(_ reaction: OpenClawChatReactionSummary, viewerID: String?) -> String {
-        let own = reaction.identities.filter { $0.id == viewerID }
-        let others = reaction.identities.filter { $0.id != viewerID }
-        let names = (own + others).map {
-            $0.id == viewerID ? String(localized: "You") : ($0.label ?? $0.id)
+        var names: [String] = []
+        if let viewerID, reaction.identities.contains(where: { $0.id == viewerID }) {
+            names.append(String(localized: "You"))
         }
-        let shown = names.prefix(3).joined(separator: ", ")
-        let label = names.count > 3
-            ? String(format: String(localized: "%@ and %lld others"), shown, names.count - 3)
+        for identity in reaction.identities where identity.id != viewerID {
+            names.append(identity.label ?? identity.id)
+            if names.count == 3 { break }
+        }
+        let shown = names.joined(separator: ", ")
+        let format = String(localized: "%@ reacted with %@")
+        if reaction.count > reaction.identities.count {
+            let total = String(format: format, reaction.count.formatted(), reaction.emoji)
+            return shown.isEmpty ? total : "\(total) (\(shown))"
+        }
+        let label = reaction.identities.count > 3
+            ? String(format: String(localized: "%@ and %lld others"), shown, reaction.identities.count - 3)
             : shown
-        return String(format: String(localized: "%@ reacted with %@"), label, reaction.emoji)
+        return String(format: format, label, reaction.emoji)
     }
 }
 
