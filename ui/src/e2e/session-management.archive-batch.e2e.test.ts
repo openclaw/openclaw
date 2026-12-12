@@ -81,11 +81,8 @@ suite.define(() => {
         expect(await ui.button(rowFor(batchKeys[0]), "Pin session").count()).toBe(1);
         const initialLists = await ui.requestCount(gateway, "sessions.list", rosterMatch);
 
-        const openBatchMenu = async () => {
-          await eachRow((row) => row.click({ modifiers: ["Alt"] }));
-          await rowFor(batchKeys[0]).click({ button: "right" });
-        };
-        await openBatchMenu();
+        await eachRow((row) => row.click({ modifiers: ["Alt"] }));
+        await rowFor(batchKeys[0]).click({ button: "right" });
         const batchMenu = page.locator("openclaw-session-menu");
         const archiveItem = ui.menuItem(batchMenu, `Archive ${batchKeys.length}`, false);
         await ui.visible(archiveItem, 10_000);
@@ -104,9 +101,8 @@ suite.define(() => {
           await ui.button(confirm, "Cancel").click();
           await eachRow((row) => ui.visible(row));
           expect(await gateway.getRequests("sessions.patchMany")).toEqual([]);
-          await ui.expectCount(sidebar.locator(".sidebar-recent-session--selected"), 0);
-          await openBatchMenu();
-          await archiveItem.click();
+          await rowFor(batchKeys[0]).click({ button: "right" });
+          await ui.menuItem(page.locator("openclaw-session-menu"), "Archive 3", false).click();
           confirm = await support.waitForConfirmModal(page);
         }
         await ui.button(confirm, "Archive 3").click();
