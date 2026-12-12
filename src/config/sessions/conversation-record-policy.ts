@@ -1,4 +1,16 @@
+import { resolveDeliveryConversationKind, type ConversationKind } from "./conversation-identity.js";
 import type { ConversationRecord } from "./conversation-registry.types.js";
+
+export function isBindableConversationAddress<
+  Row extends { kind: string; channel: string; delivery_target: string },
+>(row: Row): row is Row & { kind: ConversationKind } {
+  return (
+    row.kind === "group" ||
+    row.kind === "channel" ||
+    (row.kind === "direct" &&
+      resolveDeliveryConversationKind(row.kind, row.channel, row.delivery_target) === "direct")
+  );
+}
 
 /** Shared Home retains reply addresses even when ingress never observed that participant. */
 export function isUnobservedDirectParticipant(record: ConversationRecord): boolean {
