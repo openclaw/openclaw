@@ -16,7 +16,8 @@ it("leads with when to ask and distinguishes decisions from manual steps", () =>
     true,
   );
   expect(description).toContain("sensible defaults");
-  expect(description).toContain("only the user can complete while the run waits");
+  expect(description).toContain("action only they can perform");
+  expect(description).not.toMatch(/ask_user|requiredAction/);
 });
 
 it("distinguishes secret config references from egress permission without offering plaintext", () => {

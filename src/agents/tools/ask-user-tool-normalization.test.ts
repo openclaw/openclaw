@@ -48,9 +48,15 @@ it("normalizes headers, forces free text, and clamps timeout", () => {
 });
 
 it("explains selectable choices and automatic free text in the model-visible schema", () => {
-  const options = AskUserToolSchema.properties.questions.items.properties.options;
+  const { questions, requiredAction } = AskUserToolSchema.properties;
+  expect(questions).toHaveProperty("description", expect.stringContaining("one question"));
+  expect(requiredAction).toHaveProperty(
+    "description",
+    expect.stringContaining("Verify the result"),
+  );
+  const options = questions.items.properties.options;
   expect(options).toHaveProperty("description", expect.stringContaining("(Recommended)"));
-  expect(options).toHaveProperty("description", expect.stringContaining("Free text is automatic"));
+  expect(options).toHaveProperty("description", expect.stringContaining("Free-text answers"));
 });
 
 it.each([

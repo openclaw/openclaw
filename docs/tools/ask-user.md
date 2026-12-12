@@ -274,15 +274,18 @@ question.
 
 ## Model guidance
 
-Use `ask_user` whenever you need an answer from the user to continue or complete
-their request. Use your judgment and sensible defaults for decisions you can
-make. Ask only about choices that belong to the user.
+Use `ask_user` when progress requires an answer or an action only the user can
+perform. Use your judgment and sensible defaults for decisions you can make
+independently. The run waits for the user's response before continuing.
 
-Ask one question at a time unless the answers are needed together. List 2–4
-choices in `options`, put the recommended option first and suffix its label
-with `(Recommended)`. Set `multiSelect` only when several selections are valid.
-The run waits for the response and resumes with the answer. For an ordinary
-question that returns `no_answer`, continue with your best judgment.
+Ask one question at a time unless the answers are needed together. Put the
+recommended option first and suffix its label with `(Recommended)`. Free-text
+answers are available automatically. Set `multiSelect` when several selections
+are valid. For an ordinary question that returns `no_answer`, continue with your
+best judgment.
+
+For a manual step such as signing in, use `requiredAction` only if the user can
+complete it while the run waits. Verify the result before resuming dependent work.
 
 ## Related
 

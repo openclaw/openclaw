@@ -215,10 +215,9 @@ export function describeRequiredHumanActionTool(callableName: string): string {
 /** Decisions and required manual steps share the attributed human wait. */
 export function describeAskUserTool(): string {
   return [
-    "Use this tool whenever you need an answer from the user to continue or complete their request.",
-    "Use your judgment and sensible defaults for decisions you can make. Ask only about choices that belong to the user.",
-    "Ask one question at a time unless the answers are needed together. The run waits for the response, then resumes with the answer.",
-    describeRequiredHumanActionTool("ask_user"),
+    "Use this tool whenever you need an answer from the user to continue or complete their request, or when progress requires an action only they can perform.",
+    "Use your judgment and sensible defaults for decisions you can make independently.",
+    "The run waits for the user's response before continuing.",
   ].join(" ");
 }
 

@@ -127,11 +127,11 @@ const AskUserQuestionSchema = Type.Object(
       minItems: 2,
       maxItems: 4,
       description:
-        "List 2–4 choices. Put the recommended option first and suffix its label with `(Recommended)`. Free text is automatic; omit Other.",
+        "Put the recommended option first and suffix its label with `(Recommended)`. Free-text answers are automatically available.",
     }),
     multiSelect: Type.Optional({
       ...QuestionRequestQuestionSchema.properties.multiSelect,
-      description: "Allow multiple selections.",
+      description: "Allow the user to select multiple options.",
     }),
   },
   { additionalProperties: false },
@@ -139,7 +139,13 @@ const AskUserQuestionSchema = Type.Object(
 
 export const AskUserToolSchema = Type.Object(
   {
-    questions: Type.Optional(Type.Array(AskUserQuestionSchema, { minItems: 1, maxItems: 3 })),
+    questions: Type.Optional(
+      Type.Array(AskUserQuestionSchema, {
+        minItems: 1,
+        maxItems: 3,
+        description: "Ask one question at a time unless the answers are needed together.",
+      }),
+    ),
     requiredAction: Type.Optional(
       Type.Object(
         {
@@ -158,12 +164,17 @@ export const AskUserToolSchema = Type.Object(
             description: "Verified HTTP(S) link to the step.",
           }),
         },
-        { additionalProperties: false },
+        {
+          additionalProperties: false,
+          description:
+            "A necessary external action only the user can complete while the run waits, such as signing in. Verify the result before resuming dependent work.",
+        },
       ),
     ),
     timeoutSeconds: Type.Optional(
       Type.Integer({
-        description: "Seconds to wait for a response (default 900, clamped to 30–3600).",
+        description:
+          "Maximum time to wait for a response in seconds. Defaults to 900, clamped to 30–3600.",
       }),
     ),
   },
