@@ -74,3 +74,9 @@ export function reserveRightDock(dock: RightDock, visible: boolean) {
   }
   fitDocks(dock);
 }
+
+// Browser, Desktop and Link Reader unmount on session routes. Only these
+// shell docks can still need the space gained by auto-collapsing navigation.
+export function hasSessionRightDock() {
+  return [...openDocks].some(({ prefix }) => prefix === "terminal" || prefix === "assistant");
+}

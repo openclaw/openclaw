@@ -8,7 +8,6 @@ import "../components/assistant-panel-solid.tsx";
 import type { AppSidebarElement } from "../components/app-sidebar.tsx";
 import "../components/resizable-divider.ts";
 import type { CommandPaletteTargetDetail } from "../components/command-palette-contract.ts";
-import { browserPanelLayout } from "../components/dock-panel-layout.ts";
 import { askBrandLabel } from "../components/theme-brand-label.ts";
 import { normalizeAgentLabel } from "../lib/agents/display.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
@@ -82,13 +81,12 @@ export class ShellOwner
       .concat(this.routeOutlet?.renderedElements?.(tag) ?? []);
   }
   readonly elements: ShellOwnedElements = {};
-  browserRestore: ReturnType<typeof browserPanelLayout.load> | undefined =
-    browserPanelLayout.load(Infinity);
+  get browserRestoreWidth() {
+    return this.shellChrome.panels.browserRestoreWidth;
+  }
   readonly finishBrowserRestore = () => {
-    if (this.browserRestore) {
-      this.browserRestore = undefined;
-      this.invalidate();
-    }
+    this.shellChrome.panels.finishBrowserRestore();
+    this.invalidate();
   };
   commandPaletteTarget: CommandPaletteTargetDetail | undefined;
   navDrawerTrigger: HTMLElement | null = null;
@@ -443,7 +441,7 @@ export class ShellOwner
     queueMicrotask(() => {
       if (this.isConnected && element.isConnected) {
         if (element === this.elements.browserPanel) {
-          this.browserRestore = undefined;
+          this.shellChrome.panels.finishBrowserRestore();
         }
         this.invalidate();
         this.readiness?.invalidate();

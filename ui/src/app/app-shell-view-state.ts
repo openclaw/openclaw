@@ -6,11 +6,11 @@ import {
   pluginTabRefFromSearch,
 } from "../app-route-paths.ts";
 import { APP_ROUTE_IDS } from "../app-routes.ts";
-import { browserPanelLayout } from "../components/dock-panel-layout.ts";
 import type { GatewayStatusProps } from "../components/gateway-status.ts";
 import type { SettingsSidebarFallbackProps } from "../components/settings-sidebar-lazy.tsx";
 import { resolveGatewayStatus } from "../lib/gateway-status.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { hasSessionRightDock } from "../lib/right-dock-width.ts";
 import { sectionListsItems } from "../lib/section-navigation.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
@@ -81,7 +81,7 @@ export interface ShellViewHost extends ShellLazyOverlayHost, ShellNavigationElem
   settingsSearchQuery: string;
   readonly storedOutboxes: ReturnType<OutboxStoreRuntime["read"]> | undefined;
   readonly viewCallbacks: ShellViewCallbacks;
-  readonly browserRestore?: { open: boolean; dock: string; width: number };
+  readonly browserRestoreWidth: number;
   readonly finishBrowserRestore: () => void;
   readonly workspaceChromeVisible: boolean;
   closeNavDrawer(options?: NavDrawerCloseOptions): void;
@@ -222,16 +222,13 @@ export function readShellView(host: ShellViewHost) {
     !settingsTakeover &&
     (pageSidebar === undefined ||
       (pageSidebar === "automations" && !sectionListsItems("automations")));
-  const restored = host.browserRestore;
   const browserRestoreWidth =
-    restored?.open &&
-    restored.dock === "right" &&
     !sessionRoute &&
     !nativeEmbed &&
     host.workspaceChromeVisible &&
     ((!gatewayConnected && !gatewaySnapshot.offlineStable && !presentationScope.readyOnce) ||
       isBrowserPanelSurfaceAvailable(gatewaySnapshot))
-      ? Math.min(restored.width, browserPanelLayout.maxWidth())
+      ? host.browserRestoreWidth
       : 0;
   const autoCollapsed =
     browserRestoreWidth && !mobileNavLayout
@@ -243,7 +240,7 @@ export function readShellView(host: ShellViewHost) {
             browserRestoreWidth,
           navigationSnapshot.navCollapsed,
         ).collapsed
-      : host.navigationAutoCollapse.collapsed;
+      : host.navigationAutoCollapse.collapsed && (!sessionRoute || hasSessionRightDock());
   const navCollapsed = () =>
     !nativeEmbed &&
     (navigationSnapshot.navCollapsed || autoCollapsed || navPageHidden) &&

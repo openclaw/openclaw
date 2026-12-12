@@ -66,3 +66,26 @@ it("reserves the restored width immediately until the Browser publishes its own 
   shell.style.setProperty("--oc-browser-reserve-right", "648px");
   expect(content.clientWidth).toBe(580);
 });
+
+it("keeps the drawer layout's main frame anchored as Chat takes over the topbar", () => {
+  const style = document.createElement("style");
+  style.textContent = layoutStyles;
+  const shell = document.createElement("div");
+  shell.className = "shell shell--mobile-nav shell--chat";
+  shell.style.cssText =
+    "width:820px;--shell-content-height:930px;--shell-nav-width:0px;--shell-topbar-height:58px;--oc-browser-reserve-right:380px";
+  const content = document.createElement("main");
+  content.className = "content content--chat content--new-session";
+  shell.append(content);
+  document.body.append(style, shell);
+  const before = content.getBoundingClientRect();
+  expect(content.clientHeight).toBe(872);
+  expect(content.clientWidth).toBe(440);
+  shell.classList.add("shell--session", "shell--merged-chat-chrome");
+  content.classList.remove("content--new-session");
+  shell.style.setProperty("--shell-topbar-height", "0px");
+  shell.style.setProperty("--oc-browser-reserve-right", "0px");
+  expect(content.clientHeight).toBe(930);
+  expect(content.clientWidth).toBe(820);
+  expect(content.getBoundingClientRect().top).toBe(before.top);
+});
