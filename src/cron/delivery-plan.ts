@@ -26,7 +26,7 @@ export type CronDeliveryPlan = Pick<
   requested: boolean;
 };
 
-export function resolveAnnounceChannel(params: {
+function resolveAnnounceChannel(params: {
   channel?: CronMessageChannel;
   to?: string;
 }): CronMessageChannel {
@@ -105,6 +105,14 @@ export function resolveCronDeliveryPlan(
     source: "delivery",
     requested: resolvedMode === "announce",
   };
+}
+
+export function resolveCronDeliveryAccountRoute(job: Pick<CronJob, "delivery">) {
+  if (!hasCanonicalCronDeliveryMode(job.delivery)) {
+    return null;
+  }
+  const plan = resolveCronDeliveryPlan(job);
+  return { channel: plan.mode === "none" ? resolveAnnounceChannel(plan) : plan.channel };
 }
 
 /** Normalized destination for notifying about cron execution failures. */

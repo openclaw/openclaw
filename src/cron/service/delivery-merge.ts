@@ -5,7 +5,6 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionConversation } from "../../channels/plugins/session-conversation.js";
 import { stripNormalizedTargetProviderPrefixes as stripPrefixes } from "../../infra/outbound/target-normalization.js";
-import { resolveAnnounceChannel } from "../delivery-plan.js";
 import type {
   CronDelivery,
   CronDeliveryPatch,
@@ -13,31 +12,23 @@ import type {
   CronFailureAlertPatch,
 } from "../types.js";
 
-type DeliveryRoute = Partial<Pick<CronDelivery, "mode" | "channel" | "to">>;
-
-function accountChannel(route: DeliveryRoute | null) {
-  return route?.mode === "none" ? resolveAnnounceChannel(route) : route?.channel;
-}
-
 export function clearRetargetedCronDeliveryAccount(
   delivery: CronDelivery | CronFailureAlert | false | undefined,
   patch: CronDeliveryPatch | CronFailureAlertPatch | false | null | undefined,
-  before: DeliveryRoute | null,
-  after: DeliveryRoute | null,
+  before: Pick<CronDelivery, "channel"> | null,
+  after: Pick<CronDelivery, "channel"> | null,
 ): boolean {
-  const previous = accountChannel(before);
-  const next = accountChannel(after);
   if (
     delivery &&
     delivery.accountId &&
     patch &&
     !("accountId" in patch) &&
     ("channel" in patch || "to" in patch) &&
-    previous &&
-    previous !== "last" &&
-    next &&
-    next !== "last" &&
-    previous !== next
+    before?.channel &&
+    before.channel !== "last" &&
+    after?.channel &&
+    after.channel !== "last" &&
+    before.channel !== after.channel
   ) {
     delete delivery.accountId;
     return true;
