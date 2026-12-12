@@ -34,7 +34,8 @@
       "acp-copilot",
       "acp-grok-build",
       "acp-qoder",
-      "acp-antigravity"
+      "acp-antigravity",
+      "acp-vibe"
     ]
   },
   "enabledByDefault": true,
@@ -164,7 +165,8 @@
           "copilot": { "type": "boolean" },
           "grok-build": { "type": "boolean" },
           "qoder": { "type": "boolean" },
-          "antigravity": { "type": "boolean" }
+          "antigravity": { "type": "boolean" },
+          "vibe": { "type": "boolean" }
         }
       },
       "agents": {

@@ -3,6 +3,7 @@ import path from "node:path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { createAcpxAgentRegistry, listAcpxNativeAgents } from "./native-agents.js";
+import { withNativeCliLaunches } from "./native-cli-launch.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const antigravity = [
@@ -79,4 +80,22 @@ it.skipIf(process.platform === "win32")("keeps a configured Antigravity command"
   const [agent] = listAcpxNativeAgents(rawConfig, antigravity);
   expect(agent).toMatchObject({ installation: "installed" });
   expect(agent).not.toHaveProperty("signInCommand");
+});
+
+it.skipIf(process.platform === "win32")("uses vibe-acp unless the operator replaces it", () => {
+  const dir = hostPath({ "vibe-acp": agyBody, custom: agyBody });
+  expect(createAcpxAgentRegistry({}).inspect("vibe")?.launch).toEqual({
+    kind: "installed",
+    argv: [path.join(dir, "vibe-acp")],
+  });
+  const config = { agents: { vibe: { command: "custom", args: ["--acp"] } } };
+  expect(createAcpxAgentRegistry(config).inspect("vibe")?.launch).toEqual({
+    kind: "installed",
+    argv: [path.join(dir, "custom"), "--acp"],
+  });
+});
+
+it("leaves the classic vibe command alone unless configured", () => {
+  expect(withNativeCliLaunches({})).not.toHaveProperty("vibe");
+  expect(withNativeCliLaunches({ vibe: ["custom", "--acp"] }).vibe).toEqual(["custom", "--acp"]);
 });

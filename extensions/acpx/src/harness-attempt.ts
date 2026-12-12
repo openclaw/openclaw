@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { win32 } from "node:path";
 import type {
   AcpPermissionHandler,
   AcpRuntimeOptions,
@@ -284,6 +285,31 @@ export async function runAcpHarnessAttempt(params: {
     contained: Awaited<ReturnType<typeof prepareAgyContainedLaunch>> | undefined,
     expected?: { supportsToolAttachment: boolean; cursor?: string },
   ) {
+    async function attachTools() {
+      loopback = await input.hostCapabilities.openToolLoopback?.({
+        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
+        excludedTools: ["sessions_yield"],
+      });
+      assertActive();
+      mcpServers = loopback
+        ? [
+            {
+              type: "http" as const,
+              name: "openclaw",
+              url: loopback.url,
+              headers: Object.entries(loopback.headers).map(([name, value]) => ({ name, value })),
+            },
+          ]
+        : [];
+    }
+    // Vibe cannot reload empty history. Offer tools at creation, including for pinned paths.
+    const stockVibe =
+      params.agent === "vibe" &&
+      /^vibe-acp(?:\.exe)?$/i.test(win32.basename(params.command[0] ?? ""));
+    if (stockVibe && !mcpServers) {
+      await attachTools();
+      assertActive();
+    }
     const harnessSessionKey = `agent:${agentId}:harness:${params.harnessId}:${input.sessionId}`;
     const target = () => ({
       onPreflightRelease(release: () => Promise<void>) {
@@ -367,22 +393,11 @@ export async function runAcpHarnessAttempt(params: {
         }
       }
     }
-    if (supportsToolAttachment && !mcpServers) {
-      loopback = await input.hostCapabilities.openToolLoopback?.({
-        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
-        excludedTools: ["sessions_yield"],
-      });
-      assertActive();
-      mcpServers = loopback
-        ? [
-            {
-              type: "http" as const,
-              name: "openclaw",
-              url: loopback.url,
-              headers: Object.entries(loopback.headers).map(([name, value]) => ({ name, value })),
-            },
-          ]
-        : [];
+    // A connected ACP client retains the previous turn’s expired tool grant until reattached.
+    if (supportsToolAttachment && (!mcpServers || (stockVibe && status.lastRequestId))) {
+      if (!mcpServers) {
+        await attachTools();
+      }
       await runtime.close({
         handle,
         reason: "native-tools-reattach",

@@ -34,7 +34,8 @@ provider account in OpenClaw.
    app listed in **Settings → Models → Installed agents**. Use the app’s guide:
    [GitHub Copilot CLI](#github-copilot-cli-in-native-chat),
    [Google Antigravity](#google-antigravity-in-native-chat), [Grok Build](#grok-build-in-native-chat),
-   [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli), [OpenCode](https://opencode.ai/docs/),
+   [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli), [Mistral Vibe](#mistral-vibe-in-native-chat),
+   [OpenCode](https://opencode.ai/docs/),
    [Pi](https://github.com/earendil-works/pi) with its [ACP adapter](https://github.com/svkozak/pi-acp),
    [Qoder CLI](#qoder-cli-in-native-chat), or [Qwen Code](https://github.com/QwenLM/qwen-code).
 2. Open the app as the OS user that runs OpenClaw and complete its sign-in or
@@ -150,6 +151,21 @@ to retry it. Native chat permission and sandbox boundaries below still apply.
 To prevent new native Grok turns and catalog discovery, set
 `plugins.entries.acpx.config.nativeAgents.grok-build` to `false`. Classic
 `/acp spawn grok-build` sessions and `acp.allowedAgents` remain separate.
+
+## Mistral Vibe in native chat
+
+Install [Mistral Vibe](https://github.com/mistralai/mistral-vibe) on the Gateway
+host and run `vibe` as the Gateway user to complete setup. Make sure the Gateway
+can find `vibe-acp` on its `PATH`. In **Settings → Models → Installed agents**,
+select **Check again**, then choose an `acp-vibe/<model-id>` entry in chat.
+
+Vibe manages its own credentials, tools, and model menu. Configuring the
+direct Mistral provider in OpenClaw does not sign you in to Vibe. Review
+Vibe's local shell, file, web, and subagent permissions before use.
+
+Set `plugins.entries.acpx.config.nativeAgents.vibe` to `false` to stop native
+discovery and new native turns. An explicit `agents.vibe` command overrides
+the default launcher.
 
 ## Qoder CLI in native chat
 
