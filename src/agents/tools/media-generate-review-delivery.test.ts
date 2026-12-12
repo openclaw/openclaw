@@ -19,9 +19,9 @@ import * as managedMedia from "../../gateway/managed-image-attachments.js";
 import { deliverQueuedSessionDelivery } from "../../gateway/server-restart-sentinel.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { computeBackoffMs } from "../../infra/delivery-recovery.shared.js";
-import * as bindingRouter from "../../infra/outbound/bound-delivery-router.js";
 import { pruneOrphanedDeliveryQueueMedia } from "../../infra/outbound/delivery-queue-media-spool.js";
 import type { sendMessage as runtimeSendMessage } from "../../infra/outbound/message.js";
+import * as bindings from "../../infra/outbound/session-binding-service.js";
 import {
   drainPendingSessionDelivery,
   recoverPendingSessionDeliveries,
@@ -29,7 +29,6 @@ import {
 import * as queue from "../../infra/session-delivery-queue-storage.js";
 import { observeSessionDeliveryPublications } from "../../infra/session-delivery-queue.test-helpers.js";
 import { cleanOldMedia } from "../../media/store.js";
-import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db.js";
@@ -107,6 +106,7 @@ it.each([
   ["external", true, false],
   ["run", false, false],
   ["bound-session", true, false],
+  ["swept-session", true, false],
   ["unbound-session", false, false],
   ["replaced-session", false, false],
   ["bound-session", true, true],
@@ -129,35 +129,37 @@ it.each([
       const entry = { sessionId: "media-reviewer", lifecycleRevision: "original", updatedAt: 1 };
       await replaceSessionEntry(scope, entry);
       const origin = { channel: "discord", to: "dm:reviewer", accountId: "default" };
-      const durable = mode.endsWith("session");
+      const bound = mode === "bound-session" || mode === "swept-session";
       vi.spyOn(registryRead, "getLatestSubagentRunByChildSessionKey").mockResolvedValue(
-        mode === "external"
+        mode === "external" || mode === "swept-session"
           ? null
           : createSubagentRunRecord({
               runId: "reviewer-spawn",
               childSessionKey: reviewerKey,
               childSessionIdentity:
                 mode === "replaced-session" ? { ...entry, sessionId: "old-reviewer" } : entry,
-              spawnMode: durable ? "session" : "run",
-              expectsCompletionMessage: !durable,
+              spawnMode: mode === "run" ? "run" : "session",
+              expectsCompletionMessage: mode === "run",
             }),
       );
-      vi.spyOn(bindingRouter, "resolveBoundDeliveryDestination").mockResolvedValue(
-        mode === "bound-session" || mode === "replaced-session"
-          ? {
-              bindingId: "review-thread",
-              targetSessionKey: reviewerKey,
-              targetKind: "subagent",
-              conversation: {
-                channel: "discord",
-                accountId: "default",
-                conversationId: "review-thread",
-                parentConversationId: "reviewer",
+      vi.spyOn(bindings, "listSessionBindingsBySessionAsync").mockImplementation(async (key) =>
+        key === reviewerKey && mode !== "unbound-session"
+          ? [
+              {
+                bindingId: "review-thread",
+                targetSessionKey: reviewerKey,
+                targetKind: "subagent",
+                conversation: {
+                  channel: "discord",
+                  accountId: "default",
+                  conversationId: "review-thread",
+                  parentConversationId: "reviewer",
+                },
+                status: "active",
+                boundAt: 1,
               },
-              status: "active",
-              boundAt: 1,
-            }
-          : null,
+            ]
+          : [],
       );
       const callGateway = vi.fn<typeof runtimeCallGateway>().mockResolvedValue({
         status: "ok",
@@ -169,28 +171,7 @@ it.each([
       const sendMessage = vi.fn<typeof runtimeSendMessage>(async () => {
         throw new Error("Unexpected external send");
       });
-      setSubagentAnnounceDeliveryDepsForTest({
-        getRuntimeConfig: () => config,
-        callGateway,
-        sendMessage,
-        loadRequesterSessionEntry: (key) => ({
-          cfg: config,
-          canonicalKey: key,
-          agentId: "main",
-          storePath: scope.storePath,
-          entry,
-        }),
-        getRequesterSessionActivity: () => ({
-          sessionId: entry.sessionId,
-          isActive: false,
-          target: captureSessionTarget({
-            storeScope: scope.storePath,
-            sessionKey: reviewerKey,
-            incarnation: entry.sessionId,
-            agentId: "main",
-          }),
-        }),
-      });
+      setSubagentAnnounceDeliveryDepsForTest({ callGateway, sendMessage });
       const handle = await lifecycle.createTaskRun({
         sessionKey: reviewerKey,
         requesterAgentId: "main",
@@ -221,10 +202,8 @@ it.each([
         inputProvenance: { sourceTool: "image_generate" },
       });
       expect(request.channel).toBe(visible ? "discord" : undefined);
-      expect(request.to).toBe(
-        mode === "bound-session" ? "channel:review-thread" : visible ? "dm:reviewer" : undefined,
-      );
-      expect(request.threadId).toBe(mode === "bound-session" ? "review-thread" : undefined);
+      expect(request.to).toBe(bound ? "channel:review-thread" : visible ? origin.to : undefined);
+      expect(request.threadId).toBe(bound ? "review-thread" : undefined);
       expect(sendMessage).not.toHaveBeenCalled();
       if (!failure) {
         const reviewed = await createImageGenerateReviewActionResult({

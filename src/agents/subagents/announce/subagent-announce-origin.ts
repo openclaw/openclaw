@@ -153,17 +153,10 @@ function resolveBoundConversationOrigin(params: {
   };
 }
 
-/** Resolve the bound or hook-provided external origin for a completed subagent. */
-export async function resolveSubagentCompletionOrigin(params: {
-  childSessionKey: string;
-  requesterSessionKey: string;
-  requesterOrigin?: DeliveryContext;
-  childRunId?: string;
-  spawnMode?: SpawnSubagentMode;
-  expectsCompletionMessage: boolean;
-  boundOnly?: boolean;
-}): Promise<DeliveryContext | undefined> {
-  const requesterOrigin = normalizeDeliveryContext(params.requesterOrigin);
+export async function resolveBoundCompletionOrigin(
+  targetSessionKeys: readonly string[],
+  requesterOrigin?: DeliveryContext,
+): Promise<DeliveryContext | undefined> {
   const channel = requesterOrigin?.channel;
   const to = requesterOrigin?.to;
   const accountId = normalizeAccountId(requesterOrigin?.accountId);
@@ -173,7 +166,7 @@ export async function resolveSubagentCompletionOrigin(params: {
     "";
   const requesterConversation: ConversationRef | undefined =
     channel && conversationId ? { channel, accountId, conversationId } : undefined;
-  for (const targetSessionKey of [params.requesterSessionKey, params.childSessionKey]) {
+  for (const targetSessionKey of targetSessionKeys) {
     const binding = await resolveBoundDeliveryDestination({
       targetSessionKey,
       requester: requesterConversation,
@@ -189,9 +182,25 @@ export async function resolveSubagentCompletionOrigin(params: {
       );
     }
   }
+  return undefined;
+}
 
-  if (params.boundOnly) {
-    return undefined;
+/** Resolve the bound or hook-provided external origin for a completed subagent. */
+export async function resolveSubagentCompletionOrigin(params: {
+  childSessionKey: string;
+  requesterSessionKey: string;
+  requesterOrigin?: DeliveryContext;
+  childRunId?: string;
+  spawnMode?: SpawnSubagentMode;
+  expectsCompletionMessage: boolean;
+}): Promise<DeliveryContext | undefined> {
+  const requesterOrigin = normalizeDeliveryContext(params.requesterOrigin);
+  const boundOrigin = await resolveBoundCompletionOrigin(
+    [params.requesterSessionKey, params.childSessionKey],
+    requesterOrigin,
+  );
+  if (boundOrigin) {
+    return boundOrigin;
   }
   const hookRunner = getGlobalHookRunner();
   if (!hookRunner?.hasHooks("subagent_delivery_target")) {

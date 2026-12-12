@@ -51,10 +51,7 @@ const sessionMocks = vi.hoisted(() => ({
   loadSessionEntry: vi.fn<() => SessionEntry | undefined>(() => undefined),
 }));
 
-vi.mock("../subagents/announce/subagent-announce-delivery.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../subagents/announce/subagent-announce-delivery.js")>()),
-  ...subagentAnnounceDeliveryMocks,
-}));
+vi.mock("../subagents/announce/subagent-announce-delivery.js", () => subagentAnnounceDeliveryMocks);
 // mock-isolation: Keep requester routing fixtures outside the session database.
 vi.mock("../../config/sessions/session-entry-read-runtime.js", () => ({
   readSessionEntryReadOnlyInWorker: async (_scope: unknown, assertCurrent: () => void) => {

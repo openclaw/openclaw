@@ -43,15 +43,13 @@ import {
   registerMediaGenerationOutputRetainer,
   type MediaGenerationOperation,
 } from "../media-generation-activity.js";
+import { deliverSubagentAnnouncement } from "../subagents/announce/subagent-announce-delivery.js";
 import {
-  deliverSubagentAnnouncement,
-  isInternalAnnounceRequesterSession,
-} from "../subagents/announce/subagent-announce-delivery.js";
-import {
+  resolveBoundCompletionOrigin,
   resolveGeneratedMediaSessionDeliveryRoute,
-  resolveSubagentCompletionOrigin,
 } from "../subagents/announce/subagent-announce-origin.js";
 import { getLatestSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
+import { isSubagentSessionFromEntry } from "../subagents/spawn/subagent-depth-policy.js";
 import { MAX_IMAGE_INPUT_BYTES } from "../tool-images.js";
 
 const log = createSubsystemLogger("agents/tools/media-generate-background-completion");
@@ -550,25 +548,23 @@ async function wakeMediaGenerationTaskCompletionOnce(
     },
   ];
   const triggerMessage = formatAgentInternalEventsForPrompt(internalEvents);
-  const requesterIsSubagent = isInternalAnnounceRequesterSession(target.sessionKey);
-  const requesterRun = requesterIsSubagent
-    ? await getLatestSubagentRunByChildSessionKey(target.sessionKey, target.agentId)
-    : null;
-  const threadDirectOrigin =
-    requesterRun?.spawnMode === "session" &&
-    requesterRun.expectsCompletionMessage === false &&
-    matchesSessionGeneration({ ...target, exact: "transcript" }, requesterRun.childSessionIdentity)
-      ? await resolveSubagentCompletionOrigin({
-          childSessionKey: target.sessionKey,
-          requesterSessionKey: target.sessionKey,
-          requesterOrigin: handle.requesterOrigin,
-          childRunId: requesterRun.runId,
-          spawnMode: "session",
-          expectsCompletionMessage: false,
-          boundOnly: true,
-        })
-      : undefined;
-  const completionOrigin = threadDirectOrigin ?? handle.requesterOrigin;
+  const requesterIsSubagent = isSubagentSessionFromEntry(target.sessionKey, requesterEntry);
+  let threadOrigin: DeliveryContext | undefined;
+  if (requesterIsSubagent) {
+    const run = await getLatestSubagentRunByChildSessionKey(target.sessionKey, target.agentId);
+    if (
+      !run ||
+      (run.spawnMode === "session" &&
+        run.expectsCompletionMessage === false &&
+        matchesSessionGeneration({ ...target, exact: "transcript" }, run.childSessionIdentity))
+    ) {
+      threadOrigin = await resolveBoundCompletionOrigin(
+        [target.sessionKey],
+        handle.requesterOrigin,
+      );
+    }
+  }
+  const completionOrigin = threadOrigin ?? handle.requesterOrigin;
   const delivery = await deliverSubagentAnnouncement({
     isSourceSessionAdmissionAllowed: isSourceCurrent,
     isSourceSessionEffectsAllowed: isSourceCurrent,
@@ -585,7 +581,7 @@ async function wakeMediaGenerationTaskCompletionOnce(
     directOrigin: completionOrigin,
     sourceSessionKey: `${params.toolName}:${handle.taskId}`,
     sourceTool: params.toolName,
-    requesterIsSubagent: requesterIsSubagent && !threadDirectOrigin,
+    requesterIsSubagent: requesterIsSubagent && !threadOrigin,
     expectsCompletionMessage: true,
     bestEffortDeliver: true,
     directIdempotencyKey: announceId,
