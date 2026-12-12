@@ -10,6 +10,7 @@ import {
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
+import type { MentionCommittedInput } from "./mention-inbox-input.js";
 import type { MentionInbox } from "./mention-inbox.types.js";
 import { normalizeChatHumanMentions } from "./server-methods/chat-human-mentions.js";
 import {
@@ -39,6 +40,7 @@ export async function injectAssistantMessageWithHumanMentions(
     /** Exact displayed Markdown; mention spans are UTF-16 offsets into it. */
     text: string;
     mentions: readonly HumanMention[];
+    pluginPage?: MentionCommittedInput["pluginPage"];
     /** Human profile the Inbox names as sender, for example the session owner. */
     onBehalfOfProfileId: string;
     /** Stable caller key; a retry replays the same transcript row and Inbox source. */
@@ -108,6 +110,7 @@ export async function injectAssistantMessageWithHumanMentions(
       senderProfileId: params.onBehalfOfProfileId,
       recipientProfileIds: mentions.map((mention) => mention.profileId),
       excerpt: params.text,
+      pluginPage: params.pluginPage,
     });
   }
   return injected;

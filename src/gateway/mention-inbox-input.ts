@@ -1,4 +1,5 @@
 import { MAX_HUMAN_MENTIONS } from "../../packages/gateway-protocol/src/index.js";
+import type { MentionPluginPage } from "../../packages/gateway-protocol/src/schema/human-mentions.js";
 
 export type MentionCommittedInput = {
   sourceId: string;
@@ -10,6 +11,7 @@ export type MentionCommittedInput = {
   senderProfileId: string;
   recipientProfileIds: readonly string[];
   excerpt?: string;
+  pluginPage?: MentionPluginPage;
 };
 
 export function hasValidMentionReferences(input: MentionCommittedInput): boolean {

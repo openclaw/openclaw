@@ -115,6 +115,7 @@ export function createMentionInputRecorder(params: {
         messageId: input.messageId,
         createdAt: now,
         ...(excerpt ? { excerpt } : {}),
+        ...(input.pluginPage ? { pluginPage: input.pluginPage } : {}),
       },
     };
     const created: StoredMention[] = [];

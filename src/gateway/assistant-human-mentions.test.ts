@@ -59,7 +59,8 @@ async function assistantRows() {
 it("records one Inbox mention and involvement for a Gateway-authored assistant message", () =>
   withMentionInbox(async (f) => {
     const text = `${TEXT} Please test [[audio_as_voice]] replies.`;
-    const first = insert(f, { text });
+    const pluginPage = { pluginId: "notes", id: "detail", params: { record: "garden" } };
+    const first = insert(f, { text, pluginPage });
     const inserted = await first.result;
     expect(inserted).toMatchObject({ ok: true, value: { messageId: expect.any(String) } });
     expect(first.context.broadcast).toHaveBeenCalledWith(
@@ -85,6 +86,7 @@ it("records one Inbox mention and involvement for a Gateway-authored assistant m
         sessionKey: SESSION_KEY,
         messageId: inserted.ok ? inserted.value.messageId : "",
         excerpt: text,
+        pluginPage,
       },
     ]);
     expect(loadSessionEntry(scope)?.profileInvolvement?.profiles[f.bob.id]).toMatchObject({
@@ -94,11 +96,11 @@ it("records one Inbox mention and involvement for a Gateway-authored assistant m
     expect(f.push).toHaveBeenCalledOnce();
 
     // A retry after success, or after an interrupted delivery, replays the same row.
-    const retry = insert(f, { text });
+    const retry = insert(f, { text, pluginPage });
     expect(await retry.result).toMatchObject({ ok: true, value: { replayed: true } });
     expect(retry.context.broadcast).not.toHaveBeenCalled();
     expect(await assistantRows()).toHaveLength(1);
-    expect(await f.items()).toEqual(items);
+    expect(await f.items(f.bobClient, f.openInbox())).toEqual(items);
     expect(f.push).toHaveBeenCalledOnce();
   }));
 
