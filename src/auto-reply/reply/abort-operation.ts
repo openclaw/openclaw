@@ -420,6 +420,7 @@ export async function stopSubagentsForRequester(params: {
     requestSelection,
     assertCurrent: params.assertCurrent,
     suppressTaskDelivery: true,
+    deferInertRoots: true,
     beforeKill: params.beforeKill,
   });
   if (result.status === "error") {
