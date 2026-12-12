@@ -468,8 +468,8 @@ export function planCronJobUpdatePatch(params: {
     payload &&
     payload.toolsAllowExact === undefined &&
     (explicitPayloadKind === undefined || explicitPayloadKind === "agentTurn") &&
-    Array.isArray(payload.toolsAllow) &&
-    payload.toolsAllow.length > 0
+    payload.toolsAllow !== undefined &&
+    (!Array.isArray(payload.toolsAllow) || payload.toolsAllow.length > 0)
   ) {
     if (!params.currentJob) {
       return { kind: "needs-current-job" };

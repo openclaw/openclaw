@@ -34,7 +34,9 @@ it.each(["add", "update"] as const)(
     setRuntimeConfigSnapshot({ cron: { defaultTools: ["read", "read"] } });
     const input = { action, id: "routine", job: job() };
     const original = structuredClone(input);
-    if (action === "update") callGatewayMock.mockResolvedValueOnce(savedJob);
+    if (action === "update") {
+      callGatewayMock.mockResolvedValueOnce(savedJob);
+    }
     await executeCron(input, creator);
     expect(input).toEqual(original);
     const request = readGatewayCall(action === "update" ? 1 : 0);
@@ -54,7 +56,9 @@ it.each([
 ])("preserves the explicit restriction %j", async ({ action, mode, toolsAllow }) => {
   setRuntimeConfigSnapshot({ cron: { defaultTools: ["read"] } });
   const readsJob = action === "update" && toolsAllow.length > 0;
-  if (readsJob) callGatewayMock.mockResolvedValueOnce(savedJob);
+  if (readsJob) {
+    callGatewayMock.mockResolvedValueOnce(savedJob);
+  }
   await executeCron({ action, id: "routine", toolsAllowMode: mode, job: job(toolsAllow) }, creator);
   const request = readGatewayCall(readsJob ? 1 : 0);
   const shape = action === "add" ? request.params : request.params?.patch;
@@ -68,7 +72,9 @@ it.each(["add", "update"] as const)(
     setRuntimeConfigSnapshot({ cron: { defaultTools: ["read"] } });
     const input = { action, id: "routine", toolsAllowMode: "exact", ...job() };
     const original = structuredClone(input);
-    if (action === "update") callGatewayMock.mockResolvedValueOnce(savedJob);
+    if (action === "update") {
+      callGatewayMock.mockResolvedValueOnce(savedJob);
+    }
     await executeCron(input, creator);
     const request = readGatewayCall(action === "update" ? 1 : 0);
     const shape = action === "add" ? request.params : request.params?.patch;

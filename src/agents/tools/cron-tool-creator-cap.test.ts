@@ -153,7 +153,7 @@ describe("cron tool creator cap", () => {
     const currentJob = {
       payload: { ...agentPayload, toolsAllow: ["read"], toolsAllowExact: true },
     };
-    const edit = (toolsAllow: string[]) =>
+    const edit = (toolsAllow: string[] | null) =>
       readyPatch({
         patch: { payload: { kind: "agentTurn", toolsAllow } },
         currentJob,
@@ -162,6 +162,7 @@ describe("cron tool creator cap", () => {
     expect(edit(["Write"]).payload).toMatchObject({ toolsAllow: ["write"] });
     expect(() => edit(["bash"])).toThrow("cannot be carried");
     expect(() => edit(["*"])).toThrow("cannot be carried");
+    expect(() => edit(null)).toThrow("requires toolsAllow");
   });
 
   it("keeps the saved exact grant when adding a condition", () => {
