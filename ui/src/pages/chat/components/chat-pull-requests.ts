@@ -4,7 +4,7 @@ import type {
   ControlUiSessionPullRequest,
 } from "../../../../../src/gateway/control-ui-contract.js";
 import { parseGitHubItemPath } from "../../../components/github-link-target.ts";
-import type { GitHubPublicationView } from "../../../lib/sessions/session-github-publication.ts";
+import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
 import { getSafeLocalStorage } from "../../../local-storage.ts";
 import type { ChatPullRequestsProps } from "./chat-pull-request-shared.tsx";
 

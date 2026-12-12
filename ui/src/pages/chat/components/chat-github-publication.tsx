@@ -6,7 +6,7 @@ import { t } from "../../../lib/reactive/i18n.ts";
 import {
   publicationChoices,
   type GitHubPublicationView,
-} from "../../../lib/sessions/session-github-publication.ts";
+} from "../../../lib/sessions/github-publication-owner.ts";
 
 registerGitHubEnglish();
 

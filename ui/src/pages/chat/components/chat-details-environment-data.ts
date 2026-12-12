@@ -1,4 +1,4 @@
-import { publicationPending } from "../../../lib/sessions/session-github-publication.ts";
+import { publicationPending } from "../../../lib/sessions/github-publication-owner.ts";
 import { hasDesktopDetailsMachine } from "./chat-details-content-presence.ts";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import type { ChatPullRequestsProps } from "./chat-pull-request-shared.tsx";

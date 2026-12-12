@@ -6,7 +6,7 @@ import type {
 import type { GatewaySessionRow, SessionGoal } from "../../../api/types.ts";
 import type { ChatGoalPending } from "../../../lib/chat/chat-types.ts";
 import type { SessionProgressCardRefreshState } from "../../../lib/session-progress-cards.ts";
-import type { GitHubPublicationView } from "../../../lib/sessions/session-github-publication.ts";
+import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
 import type { SubagentRoster } from "../chat-spawned-subagent.ts";
 import type { ChatSubagentActivity } from "../chat-subagent-wait.ts";
 import type { ComposerActivityLayout } from "./chat-transcript-layout-owner.ts";

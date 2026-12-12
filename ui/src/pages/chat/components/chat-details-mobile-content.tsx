@@ -10,7 +10,7 @@ import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-cha
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { createSessionAutomationSchedule } from "../../../lib/cron/session-automation-schedule-loader.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import type { GitHubPublicationView } from "../../../lib/sessions/session-github-publication.ts";
+import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
 import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import { listSubagents } from "../chat-subagent-wait.ts";
 import {

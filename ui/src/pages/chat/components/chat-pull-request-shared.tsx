@@ -11,7 +11,7 @@ import "../../../components/tooltip.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { SessionDisplayPullRequest } from "../../../lib/session-pull-request-presentation.ts";
-import type { GitHubPublicationView } from "../../../lib/sessions/session-github-publication.ts";
+import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
 import type { createPullRequestCopy } from "./chat-pull-request-copy.ts";
 registerGitHubEnglish();
 

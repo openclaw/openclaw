@@ -5,7 +5,7 @@ import type {
 } from "../../../../../src/gateway/control-ui-contract.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
-import type { GitHubPublicationView } from "../../../lib/sessions/session-github-publication.ts";
+import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
 import { GitHubPublication } from "./chat-github-publication.tsx";
 import { StatusWarning } from "./chat-pull-request-shared.tsx";
 import "./chat-pull-request-presenters.css";

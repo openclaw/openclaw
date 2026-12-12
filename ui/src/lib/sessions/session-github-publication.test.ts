@@ -1,6 +1,7 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { createGitHubPublicationOwner } from "./github-publication-owner.ts";
 import { sessionRequest } from "./hydration-family.test-support.ts";
 import {
   createGatewayHarness,
@@ -56,7 +57,7 @@ function setup(replies: Record<string, (params?: unknown) => unknown>) {
   });
   const harness = createGatewayHarness(createTestGatewayClient(request));
   const sessions = createTestSessionCapability(harness.gateway);
-  const binding = sessions.githubPublication.attach(row)!;
+  const binding = sessions.githubPublication.attach(row, createGitHubPublicationOwner)!;
   onTestFinished(() => binding.detach());
   binding.sync({ canPublishShared: true, canPublishPersonal: true, personalReady: true });
   const settled = async () => {

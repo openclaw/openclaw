@@ -2,7 +2,7 @@ import type {
   ControlUiSessionBranch,
   ControlUiSessionPullRequest,
 } from "../../../../../src/gateway/control-ui-contract.js";
-import type { GitHubPublicationView } from "../../../lib/sessions/session-github-publication.ts";
+import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import type { ChatPullRequestsProps } from "./chat-pull-request-shared.tsx";
 import { ChatPullRequestsContent } from "./chat-pull-requests-content.tsx";
