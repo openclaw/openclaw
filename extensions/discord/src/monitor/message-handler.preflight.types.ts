@@ -81,7 +81,6 @@ export type DiscordMessagePreflightContext = DiscordMessagePreflightSharedFields
   commandBody: string;
   messageText: string;
   preflightAudioTranscript?: string;
-  preflightAudioAttachmentIndex?: number;
   // Keep one required receipt-time snapshot: queued processing must never
   // fall back to Discord's expiring attachment URLs.
   preparedMedia: DiscordMediaInfo[];

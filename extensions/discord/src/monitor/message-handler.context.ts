@@ -93,7 +93,6 @@ export async function buildDiscordMessageProcessContext(params: {
     commandSource,
     commandBody,
     preflightAudioTranscript,
-    preflightAudioAttachmentIndex,
     threadChannel,
     threadParentId,
     threadParentName,
@@ -341,13 +340,9 @@ export async function buildDiscordMessageProcessContext(params: {
   const preflightAudioIndex =
     preflightAudioTranscript === undefined
       ? -1
-      : typeof preflightAudioAttachmentIndex === "number" &&
-          preflightAudioAttachmentIndex >= 0 &&
-          preflightAudioAttachmentIndex < mediaList.length
-        ? preflightAudioAttachmentIndex
-        : mediaList.findIndex(
-            (media) => media.kind === "audio" || media.contentType?.startsWith("audio/"),
-          );
+      : mediaList.findIndex(
+          (media) => media.kind === "audio" || media.contentType?.startsWith("audio/"),
+        );
   const threadKeys = resolveThreadSessionKeys({
     baseSessionKey,
     threadId: threadChannel ? messageChannelId : undefined,

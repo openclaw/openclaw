@@ -55,11 +55,7 @@ describe("resolveDiscordPreflightAudioMentionContext", () => {
       cfg,
       agentDir: undefined,
     });
-    expect(result).toEqual({
-      hasTypedText: false,
-      transcript: "hello from dm",
-      attachmentIndex: 0,
-    });
+    expect(result).toEqual({ hasTypedText: false, transcript: "hello from dm" });
   });
 
   it.each([
@@ -113,7 +109,7 @@ describe("resolveDiscordPreflightAudioMentionContext", () => {
     });
   });
 
-  it("defers echo without mutating config and keeps attachment index", async () => {
+  it("defers echo without mutating config", async () => {
     const c = { tools: { media: { audio: { echoTranscript: true } } } };
     transcribeFirstAudioMock.mockResolvedValue("hello from dm");
     const attachments = [
@@ -123,7 +119,6 @@ describe("resolveDiscordPreflightAudioMentionContext", () => {
     expect(await preflight({ attachments }, c)).toEqual({
       hasTypedText: false,
       transcript: "hello from dm",
-      attachmentIndex: 1,
     });
     expect(
       transcribeFirstAudioMock.mock.calls[0]?.[0]?.cfg?.tools?.media?.audio?.echoTranscript,

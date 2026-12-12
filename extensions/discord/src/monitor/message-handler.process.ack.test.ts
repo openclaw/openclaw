@@ -415,7 +415,6 @@ it.each([
       baseText: "",
       messageText: "",
       preflightAudioTranscript: transcript,
-      preflightAudioAttachmentIndex: isVoice ? 1 : 0,
       preparedMedia,
       message: {
         ...message("m-voice-echo", "", channelId),

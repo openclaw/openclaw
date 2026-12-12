@@ -1293,8 +1293,7 @@ describe("preflightDiscordMessage", () => {
       transcribeFirstAudioMock.mock.calls[0]?.[0]?.cfg?.tools?.media?.audio?.echoTranscript,
       cfg.tools.media.audio.echoTranscript,
       res?.preflightAudioTranscript ?? null,
-      res?.preflightAudioAttachmentIndex ?? null,
-    ]).toEqual([false, true, ok ? transcript : null, ok ? 0 : null]);
+    ]).toEqual([false, true, ok ? transcript : null]);
   });
 });
 
