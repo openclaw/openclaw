@@ -17,6 +17,7 @@ import {
   normalizeAcceptedSessionSpawnResult,
 } from "../accepted-session-spawn.js";
 import { resolveAgentConfig } from "../agent-scope.js";
+import { canDelegateToolAllowlist } from "../delegated-tool-policy.js";
 import {
   findAcpUnsupportedInheritedToolAllow,
   findAcpUnsupportedInheritedToolDeny,
@@ -183,10 +184,10 @@ export function createSessionsSpawnTool(
       ? PLACED_SESSIONS_SPAWN_DESCRIPTION
       : describeSessionsSpawnTool({
           independent: opts?.independent,
-          hasToolDelegationTargets: Boolean(
-            requesterAgentId &&
-            resolveAgentConfig(effectiveConfig, requesterAgentId)?.subagents?.delegateToolsTo
-              ?.length,
+          delegateToolAllowlist: canDelegateToolAllowlist(
+            requesterAgentId
+              ? resolveAgentConfig(effectiveConfig, requesterAgentId)?.subagents
+              : undefined,
           ),
           acpAvailable,
           threadAvailable,

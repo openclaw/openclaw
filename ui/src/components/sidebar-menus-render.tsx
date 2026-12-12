@@ -357,6 +357,7 @@ function renderSidebarMenus(
     <Show when={projected.sessionMenu} keyed>
       {(menu) => {
         const context = () => view.sessionDataContext;
+        const trigger = projected.triggers.get("session") ?? null;
         const pluginActionSignal = () => projected.pluginActionLifetime.signal;
         const currentSession = () => view.findSidebarMenuSessionByKey(menu.session.key);
         // Read again at dispatch: session updates can arrive before the menu rerenders.
@@ -487,7 +488,7 @@ function renderSidebarMenus(
             selectionCount={rows().length}
             compact={isMobileNavLayout()}
             anchor={menu}
-            trigger={projected.triggers.get("session") ?? null}
+            trigger={trigger}
             disabled={false}
             actionDisabledReasons={actionDisabledReasons()}
             navigationAllowed={Boolean(context())}
@@ -599,7 +600,7 @@ function renderSidebarMenus(
                   }
                   break;
                 default:
-                  void runSessionAction(view.sessionOrganizer, session(), action);
+                  void runSessionAction(view.sessionOrganizer, session(), action, trigger);
               }
             }}
           />

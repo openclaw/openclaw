@@ -138,7 +138,7 @@ export const SESSIONS_SPAWN_COLLECTOR_GUIDANCE =
 /** Describes the sessions_spawn tool for model-facing instructions. */
 export function describeSessionsSpawnTool(options?: {
   independent?: boolean;
-  hasToolDelegationTargets?: boolean;
+  delegateToolAllowlist?: boolean;
   acpAvailable?: boolean;
   threadAvailable?: boolean;
   subagentThreadAvailable?: boolean;
@@ -148,7 +148,7 @@ export function describeSessionsSpawnTool(options?: {
   /** Requester-specific target guidance; tool descriptions survive Codex schema compaction. */
   agentIdGuidance?: string;
 }): string {
-  const delegation = options?.hasToolDelegationTargets;
+  const delegation = options?.delegateToolAllowlist;
   const grant =
     "Only native workers named in the caller’s delegateToolsTo grant can use tools beyond its local allow or deny list. Other allowed workers inherit the caller’s limits. A restrictive profile or independent allowlist blocks the granted handoff.";
   if (options?.independent) {

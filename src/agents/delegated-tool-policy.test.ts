@@ -151,6 +151,11 @@ it("keeps legacy completion allowlists under the original deny-only grant", () =
 
 it("waives only the requester’s local tool lists for an admitted worker", () => {
   const cfg = config({ deny: ["write"] }, ["sessions_spawn"]);
+  const grants = cfg.agents!.entries!.front!.subagents!;
+  expect(prepareFloor(profile(cfg))).toBeUndefined();
+  grants.delegateToolsWithoutOwnAllowlist = false;
+  expect(prepareFloor(profile(cfg))).toBeUndefined();
+  grants.delegateToolsWithoutOwnAllowlist = true;
   const floor = prepareFloor(profile(cfg));
   const row = {
     ...entry(),
@@ -329,6 +334,7 @@ describe("native tool delegation", () => {
     const front = cfg.agents!.entries!.front!;
     front.tools = { allow: ["sessions_spawn", "write"] };
     front.subagents!.allowAgents = ["worker", "other"];
+    front.subagents!.delegateToolsWithoutOwnAllowlist = true;
     cfg.agents!.entries!.other = {};
     const allow = ["stale-tool"];
     const capture: NonNullable<InternalCodingToolsOptions["childToolPolicyCapture"]> = {};
@@ -401,6 +407,7 @@ describe("native tool delegation", () => {
       expect(prepareFloor(profile(cfg, extra))).toBeUndefined();
       const withAllow = structuredClone(cfg);
       withAllow.agents!.entries!.front!.tools = { allow: ["sessions_spawn"] };
+      withAllow.agents!.entries!.front!.subagents!.delegateToolsWithoutOwnAllowlist = true;
       expect(prepareFloor(profile(withAllow, extra))).toBeUndefined();
     },
   );

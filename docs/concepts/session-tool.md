@@ -93,7 +93,8 @@ turn from a sender without a linked operator profile. The new session records th
 requesting session as its parent and inherits its sandbox requirement and permission
 mode. By default it also inherits the requester's tool limits. For a different
 configured agent, a [native target grant](/tools/subagents/tool-policy#delegate-tools-to-a-coding-agent)
-can waive the requester's local allowlist or deny list. The worker's rules and
+can waive the requester's deny list. Waiving its local allowlist also requires
+`delegateToolsWithoutOwnAllowlist: true`. The worker's rules and
 all independent limits still apply. Agent targets, spawn depth, and child limits follow the same
 `subagents` admission rules. Unlike a visible spawn, the session is not registered
 as a supervised run. Its `sessions_send` reports are visible updates, not private

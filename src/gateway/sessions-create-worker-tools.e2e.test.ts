@@ -18,7 +18,7 @@ import {
 } from "./gateway.sessions-send-provenance.provider-test-support.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
-it.each(["independent profile", "named", "ordinary", "helper completion"])(
+it.each(["default off", "independent profile", "named", "ordinary", "helper completion"])(
   "enforces independent worker tool limits with %s",
   { timeout: 90_000 },
   async (mode) =>
@@ -56,6 +56,7 @@ it.each(["independent profile", "named", "ordinary", "helper completion"])(
                   subagents: {
                     allowAgents: ["worker", "other"],
                     delegateToolsTo: [mode === "ordinary" ? "other" : "worker"],
+                    ...(mode !== "default off" && { delegateToolsWithoutOwnAllowlist: true }),
                   },
                 },
                 other: {},
@@ -128,7 +129,7 @@ it.each(["independent profile", "named", "ordinary", "helper completion"])(
             await fixture.start();
             await fixture.client.request("sessions.create", { agentId: "main", key: parent });
             await sendChatAndWait(fixture.client, parent, request);
-            if (mode === "independent profile") {
+            if (mode === "default off" || mode === "independent profile") {
               expect(JSON.stringify(creationOutput)).toMatch(
                 /profile or another tool restriction prevents this handoff/,
               );
@@ -183,7 +184,7 @@ it.each(["independent profile", "named", "ordinary", "helper completion"])(
                 });
               };
               expect(await available()).toEqual(["read", "ls"]);
-              cfg.agents!.entries!.main!.subagents!.delegateToolsTo = [];
+              cfg.agents!.entries!.main!.subagents!.delegateToolsWithoutOwnAllowlist = false;
               expect(await available()).toEqual(["ls"]);
             }
             const [, read, write] = workerResults;

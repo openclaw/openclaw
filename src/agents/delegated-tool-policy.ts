@@ -1,6 +1,7 @@
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { AgentConfig } from "../config/types.agents.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { listAgentIds, resolveAgentConfig } from "./agent-scope.js";
@@ -38,10 +39,20 @@ export type DelegatedToolDenyFloor = null | {
   continuation?: Pick<DelegatedToolPolicy, "requesterSessionKey" | "targetAgentId">;
 };
 
+export function canDelegateToolAllowlist(subagents: AgentConfig["subagents"]): boolean {
+  return (
+    subagents?.delegateToolsWithoutOwnAllowlist === true &&
+    Boolean(subagents.delegateToolsTo?.length)
+  );
+}
+
 function hasCurrentDelegationGrant(
   config: OpenClawConfig,
-  requesterSessionKey: string,
-  targetAgentId: string,
+  {
+    requesterSessionKey,
+    targetAgentId,
+    allow,
+  }: Pick<DelegatedToolPolicy, "requesterSessionKey" | "targetAgentId" | "allow">,
 ): boolean {
   const requesterAgentId = parseAgentSessionKey(requesterSessionKey)?.agentId;
   if (!requesterAgentId || requesterAgentId === targetAgentId) {
@@ -49,7 +60,10 @@ function hasCurrentDelegationGrant(
   }
   const requester = resolveAgentConfig(config, requesterAgentId)?.subagents;
   // This exact per-agent grant has no wildcard or global-default fallback.
-  if (!requester?.delegateToolsTo?.includes(targetAgentId)) {
+  if (
+    !requester?.delegateToolsTo?.includes(targetAgentId) ||
+    (allow !== undefined && !canDelegateToolAllowlist(requester))
+  ) {
     return false;
   }
   return resolveSubagentTargetPolicy({
@@ -71,9 +85,7 @@ export function captureDelegatedToolPolicyAssertion(
     return undefined;
   }
   return () => {
-    if (
-      !hasCurrentDelegationGrant(readConfig(), policy.requesterSessionKey, policy.targetAgentId)
-    ) {
+    if (!hasCurrentDelegationGrant(readConfig(), policy)) {
       throw new Error("Delegated tool target authorization changed.");
     }
   };
@@ -97,7 +109,11 @@ export function selectDelegatedToolPolicy(params: {
     (continuation &&
       (params.requesterAgentId !== continuation.targetAgentId ||
         params.targetAgentId !== continuation.targetAgentId)) ||
-    !hasCurrentDelegationGrant(params.config, requesterSessionKey, params.targetAgentId)
+    !hasCurrentDelegationGrant(params.config, {
+      requesterSessionKey,
+      targetAgentId: params.targetAgentId,
+      allow: params.floor?.allow,
+    })
   ) {
     return undefined;
   }
@@ -238,7 +254,7 @@ export function resolveDelegatedExecutionToolPolicy(params: {
     !child ||
     !(child.rest.startsWith("subagent:") || child.rest.startsWith("dashboard:")) ||
     child.agentId !== floor.targetAgentId ||
-    !hasCurrentDelegationGrant(params.config, floor.requesterSessionKey, floor.targetAgentId)
+    !hasCurrentDelegationGrant(params.config, floor)
   ) {
     return undefined;
   }

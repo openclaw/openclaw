@@ -314,7 +314,7 @@ export function prepareDelegatedToolDenyFloor(
   const localAllow = hasRestrictiveAllowPolicy(policy.agentPolicy);
   const delegateAllow = continuation
     ? continuation.allow !== undefined
-    : policy.hasToolDelegationTargets && localAllow;
+    : policy.delegateToolAllowlist && localAllow;
   if (
     !policy.agentId ||
     policy.inheritedToolPolicySource === "sender" ||
@@ -333,7 +333,8 @@ export function prepareDelegatedToolDenyFloor(
     !continuation &&
     !(delegateAllow && completionPolicy) &&
     policy.inheritancePolicies.some(
-      (limit) => limit !== policy.agentPolicy && hasRestrictiveAllowPolicy(limit),
+      (limit) =>
+        (!delegateAllow || limit !== policy.agentPolicy) && hasRestrictiveAllowPolicy(limit),
     )
   ) {
     return undefined;
