@@ -86,6 +86,9 @@ function stripPrivateSessionEntryFields(
     }
   }
   if (identity === "public") {
+    if (entry.cronRunContinuation && Object.hasOwn(entry.cronRunContinuation, "exact")) {
+      throw new TypeError("Invalid public cron continuation");
+    }
     delete projected.delegatedOperatorSource;
     delete projected.inheritedTelegramPostingRestrictions;
     if (projected.createdActor) {
