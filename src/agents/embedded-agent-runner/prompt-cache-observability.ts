@@ -610,7 +610,7 @@ export function completePromptCacheObservation(
     tokenDrop >= MIN_CACHE_BREAK_TOKEN_DROP;
   const completeMiss =
     cacheRead === 0 &&
-    (params.usage?.input ?? 0) > 0 &&
+    ((params.usage?.input ?? 0) > 0 || (params.usage?.cacheWrite ?? 0) > 0) &&
     previousSnapshot !== undefined &&
     diffSnapshots(previousSnapshot, tracker.snapshot) === null;
   return hasMeaningfulDrop || completeMiss

@@ -3,7 +3,10 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { declarePromptHistoryRewrite } from "./prompt-cache-observability.js";
-import { createPromptCacheRequestObserver } from "./prompt-cache-request-observer.js";
+import {
+  createPromptCacheRequestObserver,
+  shouldWarnPromptCacheDrop,
+} from "./prompt-cache-request-observer.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 
 let testScope = 0;
@@ -112,7 +115,7 @@ describe("prompt cache request observer", () => {
       broke: true,
       previousCacheRead: 9_000,
       cacheRead: 2_000,
-      dropCause: "provider-cache-reuse-lost:unchanged-context-prefix",
+      dropCause: "unattributed:provider-prompt-unavailable",
     });
   });
 
@@ -270,6 +273,45 @@ describe("prompt cache request observer", () => {
     await requestContext(observer);
     observer.onModelUsage(usage(9_150, 0, 0, 9_150));
     expect(observer.getObservation()).toMatchObject({ broke: true, previousReusable: 6_000 });
+  });
+
+  it("keeps cold-write loss visible but unattributed when no final wire prefix was compared", async () => {
+    // Transports that do not encode their own body, or whose payload a hook rewrote, record none.
+    const observer = createObserver(scopedKey("unfingerprinted"));
+    const observe = async (cacheRead: number, cacheWrite: number) => {
+      await requestContext(observer);
+      observer.onModelUsage({ input: 50, cacheRead, cacheWrite });
+      const observation = observer.getObservation()!;
+      return { ...observation, warn: observation.broke && shouldWarnPromptCacheDrop(observation) };
+    };
+    await observe(0, 6_000);
+    expect(await observe(0, 6_200)).toMatchObject({
+      broke: true,
+      warn: true,
+      dropCause: "unattributed:provider-prompt-unavailable",
+      previousReusable: 6_000,
+    });
+    expect(await observe(6_200, 300)).toMatchObject({ broke: false });
+    // A partial unattributed drop keeps its existing debug level.
+    expect(await observe(2_000, 4_500)).toMatchObject({
+      broke: true,
+      warn: false,
+      dropCause: "unattributed:provider-prompt-unavailable",
+    });
+  });
+
+  it("flags a small complete miss when every prompt token is written again", async () => {
+    const observer = createObserver(scopedKey("small-miss"));
+    const observe = async (cacheRead: number, cacheWrite: number) => {
+      await requestContext(observer);
+      observer.onModelUsage({ input: 0, cacheRead, cacheWrite });
+      return observer.getObservation()?.broke;
+    };
+    expect(await observe(0, 500)).toBe(false);
+    expect(await observe(0, 500)).toBe(true);
+    expect(await observe(500, 20)).toBe(false);
+    // Blank usage is not a measured miss.
+    expect(await observe(0, 0)).toBe(false);
   });
 
   it("keeps the baseline unknown when a response's final context is unavailable", async () => {

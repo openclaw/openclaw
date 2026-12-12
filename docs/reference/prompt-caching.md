@@ -915,11 +915,13 @@ tracked changes, or the cause when no tracked input changed: `compaction` (a com
 last request), `tracked-input-change` (a tracked fingerprint above changed),
 `provider-input-change:<part>` (the encoded provider prefix changed),
 `provider-cache-reuse-lost:unchanged-prefix` (the encoded provider prefix is
-unchanged, so the provider did not reuse its cache),
-`provider-cache-reuse-lost:unchanged-context-prefix` (the route records no encoded
-prefix, as on Anthropic Messages, but the system prompt, tools and append-only
-history sent to the transport are unchanged), or `unattributed:<reason>`
-(the observed evidence cannot tell). Unattributed drops log at debug level.
+unchanged, so the provider did not reuse its cache), or `unattributed:<reason>`
+(the observed evidence cannot tell). Routes that do not encode their own request
+body, such as Anthropic Messages, record no final wire prefix and report
+`unattributed:provider-prompt-unavailable`. Unattributed drops log at debug level,
+except a request that reuses none of a prefix the previous request wrote cold,
+which logs a warning. A complete miss counts when the request wrote or sent
+uncached input; usage with no tokens at all is not a miss.
 
 The `[prompt-cache] cache read dropped`
 warning includes `systemPromptSeries=pinned` when the saved series was reused,

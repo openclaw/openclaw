@@ -49,6 +49,19 @@ export type PromptCacheRequestObservation = {
   };
 };
 
+/**
+ * Attributed drops warn. An unattributed drop warns only when it lost all of a prefix the
+ * previous request wrote cold: nothing else reports that loss.
+ */
+export function shouldWarnPromptCacheDrop(observation: PromptCacheRequestObservation): boolean {
+  return (
+    !observation.dropCause?.startsWith("unattributed:") ||
+    (observation.cacheRead === 0 &&
+      observation.previousCacheRead === 0 &&
+      (observation.previousCacheWrite ?? 0) > 0)
+  );
+}
+
 /** Pairs foreground request inputs with completion usage before billing aggregation. */
 export function createPromptCacheRequestObserver(
   params: Omit<
@@ -110,9 +123,7 @@ export function createPromptCacheRequestObserver(
           : cacheBreak.changes?.length
             ? "tracked-input-change"
             : !providerPrefix || providerPrefix === "unavailable"
-              ? request.prefixUnchanged
-                ? "provider-cache-reuse-lost:unchanged-context-prefix"
-                : "unattributed:provider-prompt-unavailable"
+              ? "unattributed:provider-prompt-unavailable"
               : providerPrefix === "prefix-match"
                 ? "provider-cache-reuse-lost:unchanged-prefix"
                 : providerPrefix.startsWith("continuation:")
