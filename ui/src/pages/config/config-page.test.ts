@@ -30,6 +30,7 @@ import { preserveDocumentStyle } from "../../test-helpers/preserve-document-styl
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import { createUpdateRunFixture } from "../../test-helpers/update-run.ts";
 import * as realtimeTalk from "../chat/talk/session.ts";
 import {
   completeConfigContext,
@@ -808,6 +809,37 @@ it.each([false, true])("presents and retries update status reads (failed=%s)", a
   expect(status()).not.toContain("Synthetic status read failed");
   expect(refreshUpdateStatus).toHaveBeenCalledTimes(2);
 });
+
+it.each([true, false])(
+  "ticks the running step only for a live update read (live=%s)",
+  async (live) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const startedAtMs = Date.now() - 5_000;
+    const context = configContext({
+      gateway: connectedGateway(["update.status", "update.run"]),
+      overlays: {
+        refreshUpdateStatus: vi.fn(async () => true),
+        snapshot: {
+          updateRunning: true,
+          updateRunLive: live,
+          updateRun: createUpdateRunFixture({
+            phase: "staging",
+            steps: [{ step: "staging", status: "in_progress", startedAtMs }],
+          }),
+        },
+      },
+    });
+    const { container } = mountConfigPage(context, { pageId: "updates" });
+    const step = () => container.querySelector('[data-step="prepare"]')?.textContent ?? "";
+    await waitForSolid(() => expect(step()).toContain(live ? "5s so far" : "In progress"));
+    vi.advanceTimersByTime(2_000);
+    await waitForSolid(() => expect(step()).toContain(live ? "7s so far" : "In progress"));
+    expect(step()).not.toContain(live ? "5s so far" : "so far");
+  },
+);
 
 it("retires an update status receipt when the page leaves and re-enters", async () => {
   const first = deferred<boolean>();
