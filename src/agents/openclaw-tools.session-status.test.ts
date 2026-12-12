@@ -1,8 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { Value } from "typebox/value";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { GatewayProtocolRequestTimeoutError } from "../../packages/gateway-client/src/protocol-request.js";
-import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { resolveSessionStoreEntryCore } from "../config/sessions/store-entry.js";
 import { mergeSessionEntry, type SessionEntry } from "../config/sessions/types.js";
 import { clearInternalHooks } from "../hooks/internal-hooks.js";
@@ -12,6 +10,13 @@ import { MODEL_SELECTION_LOCKED_MESSAGE } from "../sessions/model-overrides.js";
 import { resolvePreferredSessionKeyForSessionIdMatches } from "../sessions/session-id-resolution.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
+import {
+  addSession,
+  deleteSession,
+  markExited,
+  markProcessAwaitedByYield,
+} from "./bash-process-registry.js";
+import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import {
   createMockConfig,
   expectSpawnedSessionLookupCalls,
@@ -534,71 +539,58 @@ describe("session_status tool", () => {
     }
   });
 
-  it("reports live background work and waiting without inventing idle facts", async () => {
-    resetSessionStore({ main: fixtureSession("s1") });
-    const activity = {
-      backgroundProcessCount: 1,
-      waitingForBackgroundProcess: true,
-      yieldWaitReasons: ["children", "background-command"],
-    };
-    let session: { sessionId: string } & Partial<typeof activity> = {
-      sessionId: "s1",
-      ...activity,
-    };
-    agentToolGatewayCallMock.mockImplementation((opts: { method?: string }) =>
-      opts.method === "sessions.describe" ? Promise.resolve({ session }) : callGatewayMock(opts),
-    );
-    const tool = getSessionStatusTool("main", { callGateway: agentToolGatewayCallMock });
-    const busy = await tool.execute("busy", {});
-    expect(busy.details).toMatchObject(activity);
-    expect(Value.Check(tool.outputSchema!, busy.details)).toBe(true);
-    expect((busy.content[0] as { text: string }).text).toContain("Background commands: 1");
-    expect((busy.content[0] as { text: string }).text).toContain(
-      "Waiting for child results, a command to finish.",
-    );
-
-    session = { sessionId: "s1" };
+  it("reads current background work locally without describing the session", async () => {
+    resetSessionStore({ [mainKey]: fixtureSession("s1") });
+    const command = createProcessSessionFixture({ id: "status-command", backgrounded: true });
+    command.scopeKey = mainKey;
+    addSession(command);
+    const tool = getSessionStatusTool(mainKey, { callGateway: agentToolGatewayCallMock });
+    try {
+      markProcessAwaitedByYield(command);
+      const busy = await tool.execute("busy", {});
+      expect(busy.details).toMatchObject({
+        backgroundProcessCount: 1,
+        waitingForBackgroundProcess: true,
+        yieldWaitReasons: ["background-command"],
+        statusText: expect.stringContaining("Waiting for a command to finish."),
+      });
+      expect((busy.content[0] as { text: string }).text).toContain("Background commands: 1");
+      expect(Value.Check(tool.outputSchema!, busy.details)).toBe(true);
+    } finally {
+      markExited(command, 0, null, "completed");
+      deleteSession(command.id);
+    }
     const idle = await tool.execute("idle", {});
     expect(idle.details).not.toHaveProperty("backgroundProcessCount");
     expect(idle.details).not.toHaveProperty("waitingForBackgroundProcess");
     expect(idle.details).not.toHaveProperty("yieldWaitReasons");
-    expect((idle.content[0] as { text: string }).text).not.toContain("Background commands:");
+    expect(agentToolGatewayCallMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: "sessions.describe" }),
+    );
   });
 
-  it.each(["deadline", "transport", "authority", "abort", "generation"] as const)(
-    "keeps optional activity errors separate from refusals (%s)",
-    async (kind) => {
-      resetSessionStore({ main: fixtureSession("s1") });
-      const error = {
-        deadline: new GatewayProtocolRequestTimeoutError({
-          method: "sessions.describe",
-          timeoutMs: 10_000,
-          requestSent: true,
-        }),
-        transport: new Error("gateway timeout after 10000ms"),
-        authority: new Error("admitted authority ended"),
-        abort: new DOMException("request aborted", "AbortError"),
-        generation: new GatewayClientRequestError({
-          code: "UNAVAILABLE",
-          message: "session generation changed",
-        }),
-      }[kind];
-      agentToolGatewayCallMock.mockImplementation((opts: { method?: string }) =>
-        opts.method === "sessions.describe" ? Promise.reject(error) : callGatewayMock(opts),
-      );
-      const result = getSessionStatusTool("main", {
-        callGateway: agentToolGatewayCallMock,
-      }).execute("activity-unavailable", {});
-      if (kind === "deadline" || kind === "transport") {
-        const unavailable = await result;
-        expect(unavailable.details).toMatchObject({ ok: true });
-        expect(unavailable.details).not.toHaveProperty("backgroundProcessCount");
-        expect((unavailable.content[0] as { text: string }).text).toContain("Model:");
-      } else {
-        await expect(result).rejects.toBe(error);
-      }
-    },
-  );
+  it("rejects activity for a replacement session returned by a successful describe", async () => {
+    installSameAgentVisibility("agent");
+    const session = {
+      key: childKey,
+      sessionId: "s-child",
+      backgroundProcessCount: 1,
+      yieldWaitReasons: ["children", "background-command"],
+    };
+    agentToolGatewayCallMock.mockImplementation((opts: { method?: string }) =>
+      opts.method === "sessions.describe" ? Promise.resolve({ session }) : callGatewayMock(opts),
+    );
+    const tool = getSessionStatusTool(mainKey, { callGateway: agentToolGatewayCallMock });
+    const child = await tool.execute("child", { sessionKey: childKey });
+    expect(child.details).toMatchObject({
+      backgroundProcessCount: 1,
+      statusText: expect.stringContaining("Waiting for child results, a command to finish."),
+    });
+    session.sessionId = "replacement";
+    await expect(tool.execute("replaced", { sessionKey: childKey })).rejects.toThrow(
+      "Session not visible",
+    );
+  });
 
   it("reports session capabilities from the Gateway tool inventory on request", async () => {
     resetSessionStore({ main: fixtureSession("s1") });
