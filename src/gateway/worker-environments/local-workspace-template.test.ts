@@ -791,6 +791,9 @@ it("starts sandbox chats from ready dependencies while the default branch advanc
   };
   const worktrees: string[] = [];
   const chats: Promise<Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>>[] = [];
+  const measurement = process.env.OPENCLAW_SANDBOX_TEMPLATE_BENCH === "1";
+  const attributes = ".git/info/attributes";
+  const filterConfig = "filter.template-fixture.clean";
   await warmed.seed(signal);
   const { waitForStart, release } = holdInstall();
   let preparation: Promise<void> | undefined;
@@ -846,8 +849,16 @@ it("starts sandbox chats from ready dependencies while the default branch advanc
     const [edited, , withUntrackedPackage, withEditedLockfile] = sessions;
     assert(edited && withUntrackedPackage && withEditedLockfile);
     await write(edited.canonical, "source.ts", "local edit\n");
-    const measurement = process.env.OPENCLAW_SANDBOX_TEMPLATE_BENCH === "1";
     if (!measurement) {
+      const filter = path.join(warmed.state, "filter.cjs");
+      await write(
+        warmed.state,
+        "filter.cjs",
+        `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(path.join(warmed.state, "filter-ran"))}, "ran"); process.stdout.write(fs.readFileSync(0));`,
+      );
+      await write(source, attributes, "pnpm-lock.yaml filter=template-fixture\n");
+      await git(source, "config", filterConfig, `node "${filter}"`);
+      await fs.utimes(path.join(edited.canonical, "pnpm-lock.yaml"), 1, 1);
       await write(
         withUntrackedPackage.canonical,
         "packages/new/package.json",
@@ -898,6 +909,7 @@ it("starts sandbox chats from ready dependencies while the default branch advanc
       return;
     }
     expect(mocks.install).toHaveBeenCalledOnce();
+    await expectMissing(warmed.state, "filter-ran");
     for (const [index, projection] of projections.entries()) {
       const session = sessions[index];
       assert(projection && session);
@@ -927,6 +939,10 @@ it("starts sandbox chats from ready dependencies while the default branch advanc
       }
     }
     await preparation;
+    if (!measurement) {
+      await fs.rm(path.join(source, attributes), { force: true });
+      await worktreeGit.runGit(source, ["config", "--unset", filterConfig]);
+    }
     await git(remote, "update-ref", "refs/heads/main", prior);
     for (const canonical of worktrees) {
       await git(source, "worktree", "remove", "--force", canonical);
