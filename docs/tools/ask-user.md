@@ -110,15 +110,10 @@ shows the reason, instructions, and optional **Open link** while the run waits.
 Keep `reason` to the brief observed blocker and `instructions` to the actual
 human-only action request. Explain the background and detailed steps in a regular
 assistant message before calling the tool.
-Code Mode includes this guidance when `ask_user` is available, even if full tool
-descriptions are deferred.
 
-Do not invent an approval or manual prerequisite for work the user has already
-authorized. An inactive [Goal](/tools/goal) stops automatic pursuit, not the
-current user-requested turn: executable work can continue within its actual
-permissions without Goal Resume. Do not wait in `ask_user` for Goal Resume or
-any native session control that requires an idle session. If such a control is
-genuinely needed, explain it and finish the current turn so the user can use it.
+The user must be able to complete the step while the run waits. A control that
+requires an idle session cannot be used this way. Use the existing approval
+flow for permission requests.
 
 Opening the link does not answer the question. **Ready to recheck** returns
 `status: "ready_to_verify"`: the agent must re-observe the original target through
@@ -279,25 +274,15 @@ question.
 
 ## Model guidance
 
-The model-facing contract tells the agent to:
+Use `ask_user` whenever you need an answer from the user to continue or complete
+their request. Use your judgment and sensible defaults for decisions you can
+make. Ask only about choices that belong to the user.
 
-- use ordinary questions only for genuinely user-owned decisions;
-- use `requiredAction` only for a specific, supported human-only step;
-- ask exactly one question per call unless several answers must be submitted
-  together, because one-question prompts can use native messaging controls;
-- put every selectable choice in `options`, never only in question prose;
-- use `multiSelect` only when several choices can be selected at once;
-- put the recommended option first and suffix its label with `(Recommended)`;
-- omit an authored `Other` option because free text is added automatically;
-- continue with best judgment after ordinary decision `no_answer`;
-- verify the actual prerequisite after `ready_to_verify`;
-- keep dependent work blocked after `action_unresolved`.
-
-The agent should not use `ask_user` to ask whether it may proceed, to confirm
-its own plan, or to turn a blocked-status notice into an “I did that” question.
-Explain blockers in ordinary chat when no supported human action can resolve
-them. Genuine external prerequisites still use `requiredAction` and retain the
-existing pending-question attention indicator on supported surfaces.
+Ask one question at a time unless the answers are needed together. List 2–4
+choices in `options`, put the recommended option first and suffix its label
+with `(Recommended)`. Set `multiSelect` only when several selections are valid.
+The run waits for the response and resumes with the answer. For an ordinary
+question that returns `no_answer`, continue with your best judgment.
 
 ## Related
 

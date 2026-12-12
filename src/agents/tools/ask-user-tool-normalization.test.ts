@@ -47,13 +47,10 @@ it("normalizes headers, forces free text, and clamps timeout", () => {
   expect(normalized.questions[0]).not.toHaveProperty("isSecret");
 });
 
-it("repeats the structured-choice contract in the model-visible schema", () => {
-  const schema = JSON.stringify(AskUserToolSchema);
-
-  expect(schema).toContain("Put all selectable choices in options");
-  expect(schema).toContain("Every selectable choice");
-  expect(schema).toContain("True only when the user may choose several options at once");
-  expect(schema).toContain("Never Goal Resume, an idle-session control");
+it("explains selectable choices and automatic free text in the model-visible schema", () => {
+  const options = AskUserToolSchema.properties.questions.items.properties.options;
+  expect(options).toHaveProperty("description", expect.stringContaining("(Recommended)"));
+  expect(options).toHaveProperty("description", expect.stringContaining("Free text is automatic"));
 });
 
 it.each([

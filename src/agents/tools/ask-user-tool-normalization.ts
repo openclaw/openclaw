@@ -121,17 +121,17 @@ const AskUserQuestionSchema = Type.Object(
     question: {
       ...QuestionRequestQuestionSchema.properties.question,
       description:
-        "Only the actual question; Markdown is supported. Put all selectable choices in options. Send preamble, progress, context, commands, and explanatory prose in a regular assistant message BEFORE this tool call.",
+        "The question only. Markdown is supported. Send context separately before asking.",
     },
     options: Type.Array(QuestionOptionSchema, {
       minItems: 2,
       maxItems: 4,
       description:
-        "Every selectable choice. Put the recommended choice first; do not repeat choices only in the question text.",
+        "List 2–4 choices. Put the recommended option first and suffix its label with `(Recommended)`. Free text is automatic; omit Other.",
     }),
     multiSelect: Type.Optional({
       ...QuestionRequestQuestionSchema.properties.multiSelect,
-      description: "True only when the user may choose several options at once.",
+      description: "Allow multiple selections.",
     }),
   },
   { additionalProperties: false },
@@ -146,19 +146,16 @@ export const AskUserToolSchema = Type.Object(
           reason: Type.String({
             minLength: 1,
             maxLength: 500,
-            description:
-              "Brief observed external blocker only, not an assumed policy denial or inactive Goal status. Put its background and explanation in a regular assistant message BEFORE this tool call.",
+            description: "What is blocking progress.",
           }),
           instructions: Type.String({
             minLength: 1,
             maxLength: 2000,
-            description:
-              "Only the actual human-only action request; detailed steps and commands belong in a regular assistant message BEFORE this tool call. The step must be able to finish while this run waits. Never Goal Resume, an idle-session control, or approval of already authorized work.",
+            description: "The action the user can take now. Send detailed steps separately first.",
           }),
           url: Type.Optional({
             ...QuestionRequestQuestionSchema.properties.url,
-            description:
-              "Optional verified HTTP(S) destination. Opening it is not completion or authorization.",
+            description: "Verified HTTP(S) link to the step.",
           }),
         },
         { additionalProperties: false },
@@ -166,8 +163,7 @@ export const AskUserToolSchema = Type.Object(
     ),
     timeoutSeconds: Type.Optional(
       Type.Integer({
-        description:
-          "Maximum human wait in seconds; default 900, clamped 30-3600. Earlier run cancellation or overall run timeout still applies.",
+        description: "Seconds to wait for a response (default 900, clamped to 30–3600).",
       }),
     ),
   },

@@ -209,26 +209,16 @@ export function describeSessionStatusTool(): string {
 }
 
 export function describeRequiredHumanActionTool(callableName: string): string {
-  return [
-    `Use ${callableName} with requiredAction for an observed external prerequisite only the human can meet while this run waits, such as sign-in. For setup failures, try supported recovery within current permissions before asking. Finish independent work first.`,
-    "Do not invent approval or manual prerequisites for already authorized work. An inactive Goal stops automatic pursuit, not the current user-requested turn; continue executable work within its actual permissions without requiring Goal Resume. Never wait in ask_user for a native session control that requires this run to end; if that control is genuinely needed, explain it and finish the turn first.",
-    "Give the specific observed blocker and supported instructions; an optional verified URL opens separately from the completion answer. Reuse existing approval or native permission cards when available; never add another approval prompt, invent a remediation, request credentials in chat, or hide an incorrect denial.",
-    "ready_to_verify grants no authority: verify the original prerequisite before resuming from recorded progress. For action_unresolved follow nextAction; never bypass the step or repeat the handoff.",
-  ].join(" ");
+  return `Use ${callableName} with \`requiredAction\` for a necessary step only the user can complete while the run waits, such as signing in. Verify the result before resuming dependent work.`;
 }
 
 /** Decisions and required manual steps share the attributed human wait. */
 export function describeAskUserTool(): string {
   return [
-    "Ask the human user 1-3 structured questions and wait for their answer; `multiSelect` allows picking several options and `timeoutSeconds` bounds the wait.",
-    "For questions, ask only about decisions genuinely theirs that cannot be resolved from the request, code, or sensible defaults; never ask whether to proceed or confirm a plan.",
-    'Put only the actual question or human-action request in the question arguments; Markdown is supported. Send preamble, progress, context, commands, and explanatory prose in a regular assistant message BEFORE calling this tool. For requiredAction, keep reason to the brief observed blocker and instructions to the actual action request. Never turn a blocked-status notice into a question with an "I did that" option; explain it in chat when no supported human action can resolve it.',
+    "Use this tool whenever you need an answer from the user to continue or complete their request.",
+    "Use your judgment and sensible defaults for decisions you can make. Ask only about choices that belong to the user.",
+    "Ask one question at a time unless the answers are needed together. The run waits for the response, then resumes with the answer.",
     describeRequiredHumanActionTool("ask_user"),
-    "Ask exactly one question per call unless several answers must be submitted together; one single-select question uses native controls on supported messaging channels.",
-    "Put every selectable choice in `options`, never only in the question text. Put the recommended option first and suffix its label with ` (Recommended)`.",
-    "Use `multiSelect` only when the user may choose several options at once; otherwise omit it.",
-    "Do not include an Other option; free text is added automatically.",
-    "For ordinary questions only, no_answer means continue with best judgment.",
   ].join(" ");
 }
 
