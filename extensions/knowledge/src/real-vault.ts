@@ -138,6 +138,7 @@ export class RealVault {
               this.observe!(records, access, evidence, before.manifest, files)
           : undefined,
         cache,
+        access.assertCurrent,
       ),
     );
     const after = await this.identity();

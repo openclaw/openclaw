@@ -13,6 +13,8 @@ import {
 import { RegistryClient } from "./registry-client.js";
 import { KnowledgeRestartError } from "./restart-error.js";
 import { createStorageWorker } from "./storage-client.js";
+import type { StorageOperations } from "./storage-host.js";
+import { scopeKey } from "./storage-types.js";
 import { bindingState, type RegistrySnapshot } from "./store-registry.js";
 import { StoreRuntime } from "./store-runtime.js";
 import {
@@ -47,6 +49,13 @@ export type Opened =
       binding?: string;
       message: string;
     });
+type RecallOperation =
+  | "memoryCandidates"
+  | "memoryIndex"
+  | "gateIndex"
+  | "gateCandidates"
+  | "search";
+type RecallInput<Op extends RecallOperation> = Parameters<StorageOperations[Op]>[2];
 type Host = Pick<OpenClawPluginApi, "runtime">;
 const NO_GRANTS: ConversationGrants = Object.freeze({});
 
@@ -446,6 +455,33 @@ export class Stores {
       },
     };
     return { runtime, access };
+  }
+  async recallRead<Op extends RecallOperation>(
+    vaultId: string,
+    op: Op,
+    caller: VaultAccess,
+    ...input: RecallInput<Op> extends undefined ? [] : [RecallInput<Op>]
+  ) {
+    caller.assertCurrent();
+    const owner = this.openMaintenance(vaultId, caller.scope);
+    return owner.runtime.read(
+      JSON.stringify([scopeKey(caller.scope), caller.agentId, caller.activity, op, input]),
+      caller.assertCurrent,
+      (checkWaiters, seal) =>
+        owner.runtime.client.call(
+          op,
+          {
+            ...caller,
+            onWorkerCheck: seal,
+            assertCurrent() {
+              checkWaiters();
+              owner.access.assertCurrent();
+            },
+          },
+          ...input,
+        ),
+      caller.signal,
+    );
   }
   // Concurrent first uses of one binding share one provisioning attempt.
   private provision(binding: string): Promise<RegistrySnapshot> {

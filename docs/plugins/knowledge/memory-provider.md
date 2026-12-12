@@ -192,8 +192,11 @@ without project candidates and emits a `diagnostic.phase.completed`
 event named `project-memory.recall`, with `outcome: skipped`,
 `reason: budget_exceeded`, and the elapsed time. Diagnostics trace exporters
 record this non-outcome alongside the warning log. Cold vault scans and work
-already queued for the store can still exceed the budget; explicit Knowledge
-tools keep their own operation lifetime.
+already queued for the store can still exceed the budget. Identical pending
+reads can share a scan until verification starts. Knowledge drops expired
+requests from the queue and stops checking a catalog when no caller still
+needs it. Each new verification checks the authored files and cited evidence
+for changes. Explicit Knowledge tools keep their own operation lifetime.
 
 ## Recall gate
 

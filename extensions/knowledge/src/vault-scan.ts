@@ -102,6 +102,7 @@ export class VaultScanner {
       files: ScanCache["files"],
     ) => void,
     private readonly cache?: ScanCache,
+    private readonly assertCurrent?: () => void,
   ) {}
   private read(relative: string, directory: Awaited<ReturnType<typeof safeRoot>>) {
     const maxBytes = relative.endsWith(".md") ? RECORD_MAX_BYTES : AUXILIARY_MAX_BYTES;
@@ -147,13 +148,17 @@ export class VaultScanner {
     if (
       tree &&
       hit?.tree === tree.stamp &&
-      [...hit.evidence].every(
-        ([file, stamp]) =>
+      [...hit.evidence].every(([file, stamp], index) => {
+        if (index % 256 === 0) {
+          this.assertCurrent?.();
+        }
+        return (
           settledStamp(stamp) &&
           (file.startsWith("artifacts/sources/")
             ? descriptorStamp(file)
-            : fileStamp(this.root, file)) === stamp,
-      )
+            : fileStamp(this.root, file)) === stamp
+        );
+      })
     ) {
       return hit.data;
     }
@@ -184,6 +189,9 @@ export class VaultScanner {
       const children: ScanEntry[] = [];
       directories.set(dir, children);
       for (const name of names) {
+        if (visited % 256 === 0) {
+          this.assertCurrent?.();
+        }
         if (++visited > MAX_ENTRIES) {
           return false;
         }
@@ -215,6 +223,7 @@ export class VaultScanner {
     try {
       return walk("", 0) ? { stamp: digest(entries.join("\n")), directories } : null;
     } catch {
+      this.assertCurrent?.();
       return null;
     }
   }
@@ -260,6 +269,9 @@ export class VaultScanner {
           symlinks: "reject",
         });
       for await (const entry of entries) {
+        if (visited % 256 === 0) {
+          this.assertCurrent?.();
+        }
         if (++visited > MAX_ENTRIES) {
           throw new Error(`Vault exceeds ${MAX_ENTRIES.toLocaleString("en-US")} entries`);
         }
@@ -426,6 +438,7 @@ export class VaultScanner {
         await walk();
       }
     } catch {
+      this.assertCurrent?.();
       throw new Error("Vault unavailable or scan limit exceeded; no partial catalog returned.");
     }
     // Forget files and citations that no longer exist, so state tracks the tree.
@@ -664,6 +677,7 @@ export class VaultScanner {
       }
     }
     if (!overlay) {
+      this.assertCurrent?.();
       this.observe?.(records, this.scope, evidence, parsed);
     }
     const data = {
