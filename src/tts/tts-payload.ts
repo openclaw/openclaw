@@ -68,10 +68,21 @@ export async function listSpeechVoices(params: {
     config,
     provider: resolvedProvider,
   });
+  const providerConfig = getResolvedSpeechProviderConfig(config, resolvedProvider.id, cfg);
+  let apiKey = params.apiKey;
+  if (!apiKey && !providerConfig.apiKey) {
+    const { resolveApiKeyForProviderCore } = await import("../agents/model-auth.js");
+    const auth = await resolveApiKeyForProviderCore({
+      provider: resolvedProvider.id,
+      cfg,
+      credentialPrecedence: "profile-first",
+    }).catch(() => undefined);
+    apiKey = auth?.mode === "api-key" ? auth.apiKey : undefined;
+  }
   return await resolvedProvider.listVoices({
     cfg,
-    providerConfig: getResolvedSpeechProviderConfig(config, resolvedProvider.id, cfg),
-    apiKey: params.apiKey,
+    providerConfig,
+    apiKey,
     baseUrl: params.baseUrl,
     timeoutMs,
   });
