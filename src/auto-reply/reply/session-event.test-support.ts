@@ -12,6 +12,7 @@ import { resolveAttemptWorkspaceSandbox } from "../../agents/workspace-sandbox.j
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { recordSessionStateEventAsync } from "../../sessions/session-state-events.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import {
   withOpenClawTestState,
@@ -117,7 +118,7 @@ export async function openEventToolHost(
       sandboxAgentId: params.sandboxAgentId,
       skillsSnapshot: params.skillsSnapshot,
       toolExecutionAllow: params.toolExecutionAllow,
-      toolsAllow: params.toolsAllow,
+      ...projectToolGrant(params.toolsAllow),
       runtimePluginToolGrant: params.runtimePluginToolGrant,
       trigger: params.trigger,
       senderIsOwner: params.senderIsOwner,

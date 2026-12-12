@@ -20,6 +20,7 @@ import { mergeGatewayAgentCliPath } from "../infra/openclaw-cli-shim.js";
 import { appendRuntimePluginToolGrant } from "../plugins/tool-grant-allowlist.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { readSessionForkSource } from "../sessions/input-provenance.js";
+import { exactToolGrant, isExactToolGrant } from "../shared/tool-grant.js";
 import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import { resolveGatewayMessageChannel } from "../utils/message-channel.js";
 import { resolveSessionAgentId } from "./agent-scope.js";
@@ -78,7 +79,7 @@ import { subagentAttachmentRootForRun } from "./subagents/subagent-attachment-pa
 import { applySwarmCollectorToolContract } from "./subagents/swarm/swarm-collector-capability.js";
 import { toolPolicyNames } from "./tool-operation-identity.js";
 import { buildDeclaredToolAllowlistContext } from "./tool-policy-declared-context.js";
-import { isRuntimeToolAllowed } from "./tool-policy-match.js";
+import { createRuntimeToolMatcher, isRuntimeToolAllowed } from "./tool-policy-match.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "./tool-policy.js";
 import { boundPreparedToolSearchConfig, listsFixedToolSet } from "./tool-search-config.js";
@@ -738,6 +739,20 @@ export function* assembleOpenClawCodingTools(
     hookContext,
     ...(options?.swarmCollector ? { approvalMode: "deny" as const } : {}),
   });
+  const sourceNames = () => [
+    ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
+    // Provider-hosted search has no function tool; keep this turn's decision for it.
+    ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
+    isConversationToolAllowed(capabilityProfile, "web_search")
+      ? ["web_search"]
+      : []),
+  ];
+  const runGrant = options?.runtimeToolAllowlist;
+  const sessionEventSourcePolicy = options?.sessionEventSourcePolicy ?? {
+    toolsAllow: isExactToolGrant(runGrant)
+      ? exactToolGrant(sourceNames().filter(createRuntimeToolMatcher(runGrant)))
+      : sourceNames(),
+  };
   return finalizedTools.map(
     createCodingToolsGatewayCaller({
       options,
@@ -746,16 +761,7 @@ export function* assembleOpenClawCodingTools(
       accountId: gatewayCaller.accountId,
       capabilityProfile,
       tools: finalizedTools,
-      sessionEventSourcePolicy: options?.sessionEventSourcePolicy ?? {
-        toolsAllow: [
-          ...finalizedTools.filter(turnAuthorized).flatMap(toolPolicyNames),
-          // Provider-hosted search has no function tool; keep this turn's decision for it.
-          ...(!finalizedTools.some((tool) => tool.name === "web_search") &&
-          isConversationToolAllowed(capabilityProfile, "web_search")
-            ? ["web_search"]
-            : []),
-        ],
-      },
+      sessionEventSourcePolicy,
     }),
   );
 }

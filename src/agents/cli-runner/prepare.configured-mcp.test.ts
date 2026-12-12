@@ -192,6 +192,23 @@ describe("configured MCP servers on CLI turns", () => {
     }
   });
 
+  it("mints only literal MCP tool names for an exact CLI run", async () => {
+    const { sessionTarget } = fixture.session;
+    const prepared = await fixture.prepare({
+      sessionKey: sessionTarget.sessionKey,
+      sessionId: sessionTarget.sessionId,
+      provider: "claude-cli",
+      model: "opus",
+      config: { session: { store: sessionTarget.storePath }, plugins: { enabled: false } },
+      toolsAllow: { mode: "exact", allow: ["read", "bash"] },
+    });
+    try {
+      expect(mintGrant.mock.lastCall?.[0].context.toolsAllow).toEqual(["read"]);
+    } finally {
+      await prepared.preparedBackend.cleanup?.();
+    }
+  });
+
   it.each(["config", "run"] as const)(
     "bridges configured MCP with a %s-selected node exec host without restricting native tools",
     async (source) => {
