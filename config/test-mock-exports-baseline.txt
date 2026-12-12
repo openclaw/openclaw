@@ -5677,7 +5677,6 @@
 ["src/tui/embedded-backend.test.ts","../agents/tools/embedded-gateway-stub.runtime.js","251c17dc25e06fc690ff7d914d7cdcfa28ec61fd517b3fde7b9f81ac52a9bed2",1]
 ["src/tui/embedded-backend.test.ts","../auto-reply/reply/commands-session-cost.runtime.js","726bc1a21e77b3d70a0b8b6b54a36b0492ab61ec7ed118a6b9b1db1a2916717d",1]
 ["src/tui/embedded-backend.test.ts","../cli/deps.js","40b33b4241ace3328dfc3f1f345236c5435cbcb3a46d1f36819f5c0d0f7fd0cc",1]
-["src/tui/embedded-backend.test.ts","../config/sessions.js","e465ee90ae810f33d506f443166b9d543b56459939d6ed31df7a0a06c4cf6cc4",1]
 ["src/tui/embedded-backend.test.ts","../config/sessions/session-accessor.js","f586edd08df1f1a4189c84b43bc9e5e3461683419e26671a30c3f3b59cb31f10",1]
 ["src/tui/embedded-backend.test.ts","../gateway/chat-display-projection.js","34709a2d551c4f623bc50665326ffd24d967146911f4e183cbf92cad8fe5c828",1]
 ["src/tui/embedded-backend.test.ts","../gateway/server-methods/agent-timestamp.js","810201fd1aa308e553e25953061afa865b2549a2e593bb7308a33467e5f56169",1]
