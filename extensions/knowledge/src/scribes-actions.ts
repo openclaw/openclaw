@@ -2,7 +2,11 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
+import type { Page } from "./page-context.js";
+import { readConnectionTools } from "./scribe-suggestions.js";
 import {
+  DRAFTED_TOOLS,
+  DRAFT_WORKFLOW_TOOLS,
   checkRunMessage,
   defaultOptions,
   rescheduledRunMessage,
@@ -23,12 +27,99 @@ type ScribeHost = Pick<ControlUiHost, "request" | "sessions">;
 /** Reader-safe failure from a classified scribe action, not a raw Gateway exception. */
 export class ScribeActionError extends Error {}
 
+export async function checkScribeActivation(
+  ui: Page,
+  snapshot: ScribeSnapshot,
+  agentId: string,
+  job?: ScribeJob,
+) {
+  const { scribe } = snapshot;
+  const draft = scribe.drafted;
+  if (job && scribe.unavailable && scribe.id.startsWith("knowledge:")) {
+    throw new ScribeActionError(t("knowledge.scribes.suggested.reviewAgain"));
+  }
+  if (!draft && (job || !scribe.requiredTools)) {
+    return;
+  }
+  const host = ui.s.context.host;
+  const unavailable = (tools: string[]) =>
+    new ScribeActionError(t("knowledge.scribes.missingTools", { tools: tools.join(", ") }));
+  let readsSkills = Boolean(draft?.skills.length);
+  let mcpTools = draft?.tools.map((tool) => tool.id) ?? [];
+  if (job && draft) {
+    const payload: Record<string, unknown> = job.payload ?? {};
+    const { toolsAllow, toolsAllowExact, scribeReaders } = payload;
+    if (
+      toolsAllowExact !== true ||
+      !Array.isArray(toolsAllow) ||
+      !isRecord(scribeReaders) ||
+      !Array.isArray(scribeReaders.skills)
+    ) {
+      throw new ScribeActionError(t("knowledge.scribes.suggested.reviewAgain"));
+    }
+    readsSkills = scribeReaders.skills.length > 0;
+    const required = [
+      ...Object.values(DRAFT_WORKFLOW_TOOLS),
+      ...(readsSkills ? ["skills_read"] : []),
+    ];
+    const missing = required.filter((name) => !toolsAllow.includes(name));
+    if (missing.length) {
+      throw unavailable(missing);
+    }
+    mcpTools = toolsAllow.filter(
+      (name): name is string =>
+        typeof name === "string" && name !== "skills_read" && !DRAFTED_TOOLS.includes(name),
+    );
+    if (
+      (!readsSkills && !mcpTools.length) ||
+      scribeReaders.pluginId !== draft.pluginId ||
+      (draft.clawhub &&
+        (!isRecord(scribeReaders.clawhub) ||
+          draft.clawhub.slug !== scribeReaders.clawhub.slug ||
+          draft.clawhub.registry !== scribeReaders.clawhub.registry)) ||
+      !scribeReaders.skills.every((name) => draft.skills.some((skill) => skill.name === name))
+    ) {
+      throw new ScribeActionError(t("knowledge.scribes.suggested.reviewAgain"));
+    }
+  }
+  const preflight = async (sessionKey?: string) => {
+    const { missing } = await ui.base.invoke(
+      "scribe_preflight",
+      { agent: agentId, scribe: draft ? { readsSkills, mcpTools } : scribe.id },
+      sessionKey ? { agentId, sessionKey } : undefined,
+    );
+    if (missing.length) {
+      throw unavailable(missing);
+    }
+    if (sessionKey && mcpTools.length) {
+      const current = await readConnectionTools(host, agentId, sessionKey).catch(() => []);
+      const available = new Set(
+        current.filter((tool) => tool.pluginId === draft?.pluginId).map((tool) => tool.id),
+      );
+      const absent = mcpTools.filter((name) => !available.has(name));
+      if (absent.length) {
+        throw unavailable(absent);
+      }
+    }
+  };
+  let sessionKey = draft ? snapshot.session?.key : undefined;
+  if (draft && !sessionKey) {
+    await preflight();
+    sessionKey = await ensureScribeConversation(host, snapshot, agentId);
+  }
+  await preflight(sessionKey);
+}
+
 /**
  * The scribe's conversation, ready for a message or an automation: its existing session (restored
  * from the archive if needed), or a new one titled with the scribe's name, recorded on the
  * snapshot. A scribe keeps one conversation, so its automation and history stay in one place.
  */
-async function conversation(host: ScribeHost, snapshot: ScribeSnapshot, agentId: string) {
+async function ensureScribeConversation(
+  host: ScribeHost,
+  snapshot: ScribeSnapshot,
+  agentId: string,
+) {
   const existing = snapshot.session;
   if (existing) {
     if (existing.archived) {
@@ -102,7 +193,7 @@ async function declareScribe(
   declaration: Declaration,
 ): Promise<ScribeJob | undefined> {
   const { scribe } = snapshot;
-  const sessionKey = await conversation(host, snapshot, agentId);
+  const sessionKey = await ensureScribeConversation(host, snapshot, agentId);
   const keep = snapshot.jobs.find(
     (job) => !isTurnCreated(job) && jobConversationKey(job) === sessionKey,
   );
@@ -148,6 +239,14 @@ async function declareScribe(
         declarationKey: scribeDeclarationKey(scribe.id),
         payload: {
           ...declaration.saved?.payload,
+          ...(!declaration.saved &&
+            scribe.drafted && {
+              scribeReaders: {
+                ...(scribe.drafted.pluginId && { pluginId: scribe.drafted.pluginId }),
+                ...(scribe.drafted.clawhub && { clawhub: scribe.drafted.clawhub }),
+                skills: scribe.drafted.skills.map((skill) => skill.name),
+              },
+            }),
           ...(approvedGrant ??
             declaration.saved?.grant ??
             (scribe.supplied
@@ -178,7 +277,7 @@ export async function startScribe(
   attempt: string,
 ) {
   if (setup.mode === "once") {
-    const sessionKey = await conversation(host, snapshot, agentId);
+    const sessionKey = await ensureScribeConversation(host, snapshot, agentId);
     const scope =
       setup.scribe === "memory" && "sources" in setup.options
         ? { kind: "memory", sources: setup.options.sources }
@@ -237,7 +336,7 @@ export async function repairScribe(
   agentId: string,
 ) {
   if (snapshot.status === "missing" && snapshot.session?.archived && !isTurnCreated(job)) {
-    await conversation(host, snapshot, agentId);
+    await ensureScribeConversation(host, snapshot, agentId);
     if (!job.enabled) {
       await setScribePaused(host, job, false);
     }

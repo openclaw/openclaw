@@ -10,6 +10,8 @@ import { scoreLexical, tokenizeDocument } from "./tool-search-ranking.js";
 import { ToolInputError } from "./tools/common.js";
 
 export type InstalledSkill = CodeModeSkill & {
+  pluginId?: string;
+  clawhubLink?: () => Promise<{ slug: string; registry: string } | undefined>;
   /** Forwarded reads are rendered elsewhere, so this host cannot attest their final bytes. */
   instructionDelivery?: "local" | "forwarded";
   /** Published content generation; projections preserve it, never read authority. */

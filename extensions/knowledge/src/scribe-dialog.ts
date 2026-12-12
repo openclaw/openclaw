@@ -61,7 +61,10 @@ export function scribeText(
     return scribe.title;
   }
   if (key === "blurb") {
-    return scribe.supplied?.blurb ?? t("knowledge.scribes.supplied.unavailable");
+    return (
+      scribe.supplied?.blurb ??
+      t(`knowledge.scribes.${scribe.unavailable?.retired ? "suggested" : "supplied"}.unavailable`)
+    );
   }
   return t(`knowledge.scribes.supplied.${key}`);
 }
@@ -729,9 +732,12 @@ export function openConfirmDialog(
       frame.feedback.className = "knowledge-dialog-feedback";
       confirm().then(
         () => frame.close(),
-        () => {
+        (error: unknown) => {
           submit.disabled = false;
-          frame.feedback.textContent = t("knowledge.scribes.actionFailed");
+          frame.feedback.textContent =
+            error instanceof ScribeActionError
+              ? error.message
+              : t("knowledge.scribes.actionFailed");
           frame.feedback.classList.add("knowledge-error");
         },
       );

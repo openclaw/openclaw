@@ -499,6 +499,7 @@ function* createOpenClawToolsSteps(
   };
   const tools: AnyAgentTool[] = [
     ...createInstalledSkillTools(options?.installedSkills ?? [], {
+      scribeReaders: options?.toolBindings?.scribeReaders,
       modelContextWindowTokens: options?.modelContextWindowTokens,
     }),
     createDashboardTool({

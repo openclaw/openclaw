@@ -55,6 +55,7 @@ export default {
       "Scribes keep {store} up to date on their own. Each one uses a session that follows a skill from Knowledge or another plugin, once or on a schedule. Open one any time to see exactly what it did.",
     groups: {
       on: "On · {count}",
+      suggested: "Suggested for what you installed · {count}",
       available: "Available · {count}",
     },
     footnote: "Ongoing scribes also appear on the Automations page.",
@@ -135,6 +136,18 @@ export default {
     recentRunsFailed: "Couldn’t load recent runs. Reopen this scribe to try again.",
     openRun: "Open run",
     noResult: "No result yet. Open the session to follow along.",
+    suggested: {
+      reviewAgain:
+        "This scribe’s approved readers could not be verified. Check the source and review setup again.",
+      blurb: "Reads what’s new in {source} and saves what’s worth remembering.",
+      reading: "Reading {source}…",
+      nothing: "Nothing to learn from {source}. {reason}",
+      unavailable:
+        "What this scribe read was removed or now comes with its own scribe, so Knowledge paused it. Its past runs stay here until you turn it off.",
+      unavailableShort: "Paused because its source changed",
+      stillEnabled:
+        "The source changed, but this scribe is still on. An administrator can pause it.",
+    },
     supplied: {
       start: "Set up…",
       submit: "Start",

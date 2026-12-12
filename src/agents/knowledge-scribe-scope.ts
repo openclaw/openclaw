@@ -1,4 +1,6 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CronStoredJob } from "../cron/types.js";
+import type { PluginToolMcpMeta } from "../plugins/tool-metadata.js";
 
 // The declaration (not the job name or prompt) identifies existing built-in conversation Scribes.
 export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
@@ -39,7 +41,24 @@ export function isKnowledgeScribeScope(
 export function scheduledKnowledgeScribeBindings(
   job?: Pick<CronStoredJob, "declarationKey" | "payload">,
 ) {
+  if (
+    job?.payload.kind === "agentTurn" &&
+    job.declarationKey?.startsWith("knowledge:scribe:knowledge:")
+  ) {
+    return { scribeReaders: job.payload.scribeReaders ?? { skills: [] } };
+  }
   return job?.declarationKey === KNOWLEDGE_CONVERSATION_SCRIBE && job.payload.kind === "agentTurn"
     ? { knowledge_scribe: "conversations" as const }
     : undefined;
+}
+
+export function scribeMcpToolAllowed(readers: unknown, mcp: PluginToolMcpMeta | undefined) {
+  return (
+    readers === undefined ||
+    (isRecord(readers) &&
+      typeof readers.pluginId === "string" &&
+      mcp?.ownerPluginId === readers.pluginId &&
+      mcp.operation === "tool" &&
+      mcp.codexApproval?.annotations?.readOnlyHint === true)
+  );
 }

@@ -352,6 +352,7 @@ const DECLARATION_PREFIX = "knowledge:scribe:";
 function unavailableScribes(
   jobs: Map<string, ScribeJob[]>,
   scribes: readonly ScribeDefinition[],
+  retired: Set<string>,
 ): ScribeDefinition[] {
   const known = new Set(scribes.map((scribe) => scribeDeclarationKey(scribe.id)));
   return [...jobs]
@@ -369,7 +370,7 @@ function unavailableScribes(
         icon: "box",
         tone: "teal",
         modes: [],
-        unavailable: plugin ? { plugin } : {},
+        unavailable: { plugin, retired: retired.has(id) },
       };
     });
 }
@@ -483,11 +484,19 @@ export async function loadScribes(
   agentId: string,
   feature?: Page["feature"],
   supplied: readonly ScribeDefinition[] = [],
+  isRetiredDraft?: (id: string, jobs: readonly ScribeJob[]) => boolean,
 ): Promise<ScribeSnapshot[]> {
   const jobs = await findJobs(host, agentId);
-  const scribes = [...SCRIBES, ...supplied];
+  const retired = new Set<string>();
+  for (const [key, keyed] of jobs) {
+    const id = key.slice(DECLARATION_PREFIX.length);
+    if (isRetiredDraft?.(id, keyed)) {
+      retired.add(id);
+    }
+  }
+  const scribes = [...SCRIBES, ...supplied.filter(({ id }) => !retired.has(id))];
   return Promise.all(
-    [...scribes, ...unavailableScribes(jobs, scribes)].map(async (scribe) => {
+    [...scribes, ...unavailableScribes(jobs, scribes, retired)].map(async (scribe) => {
       const keyed = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
       const { session, job } = await pairScribe(host, agentId, scribe, keyed);
       const messages = session ? await readMessages(host, session, agentId) : [];
@@ -529,7 +538,7 @@ export async function loadScribes(
           history ? history.ts : messageTime(messages[answer.index]),
         );
       }
-      if (job?.payload?.message !== undefined && !scribe.unavailable) {
+      if (job?.payload?.message !== undefined && !scribe.unavailable && !scribe.drafted) {
         const check = checkRunMessage(scribe, job.payload.message, job.schedule);
         const tools = scribe.supplied?.tools;
         snapshot.runMessage =

@@ -16,7 +16,10 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isPluginJsonValue } from "../../plugins/host-hooks.js";
 import { isPluginReloadingError } from "../../plugins/plugin-replacement-retry.js";
 import { getPluginRegistryVersion } from "../../plugins/runtime-state.js";
-import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  getPluginRegistryForContext,
+  withSessionActionModelTarget,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { validateJsonSchemaValue, type JsonSchemaValue } from "../../plugins/schema-validator.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../state/user-profile-list.js";
 import {
@@ -184,7 +187,7 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             }
           }
           handlerStartedAt = performance.now();
-          const result = await registration.action.handler({
+          const action = {
             pluginId,
             actionId,
             ...(sessionKey ? { sessionKey } : {}),
@@ -205,7 +208,17 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
               isSharedGateway: () => hasMultipleResidentSessionSharingIdentities(),
               assertCurrent: () => readGatewayRequestMutationAuthority(options).assertCurrent(),
             },
-          });
+          };
+          const { agentId } = action;
+          const target =
+            agentId &&
+            sessionKey &&
+            authorizeOperatorScopesForRequiredScope(WRITE_SCOPE, scopes).allowed
+              ? { agentId, sessionKey, pluginId, assertCurrent: action.client.assertCurrent }
+              : undefined;
+          const result = await withSessionActionModelTarget(target, () =>
+            registration.action.handler(action),
+          );
           handlerMs += performance.now() - handlerStartedAt;
           handlerStartedAt = undefined;
           if (result !== undefined && !isRecord(result)) {

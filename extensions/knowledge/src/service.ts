@@ -42,7 +42,8 @@ import {
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
 import { NOTHING_SAVED } from "./remember-contract.js";
-import { scribeById } from "./scribes-catalog.js";
+import { assessSource } from "./scribe-assess.js";
+import { DRAFT_WORKFLOW_TOOLS, scribeById } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
@@ -68,6 +69,7 @@ type StoreHandlers = Omit<
   | "agent_action"
   | "maintenance_status"
   | "scribe_preflight"
+  | "scribe_assess"
 >;
 const WRITE_TOOLS = new Set([
   "knowledge_remember",
@@ -830,24 +832,63 @@ export function createKnowledgeService(
       ) {
         throw new Error("Scribe tool checks are unavailable for this agent.");
       }
-      const required = scribeById(input.scribe)?.requiredTools;
+      const required =
+        typeof input.scribe === "string"
+          ? scribeById(input.scribe)?.requiredTools
+          : {
+              core: input.scribe.readsSkills ? ["skills_read"] : [],
+              knowledge: Object.values(DRAFT_WORKFLOW_TOOLS),
+            };
       if (!required) {
         throw new Error("Unknown Scribe preflight.");
       }
-      const target = { agentId: input.agent };
+      const draft = typeof input.scribe !== "string" ? input.scribe : undefined;
+      const target = {
+        agentId: input.agent,
+        ...(draft && context.action.agentId === input.agent && context.action.sessionKey
+          ? { sessionKey: context.action.sessionKey }
+          : {}),
+      };
       const reports = await Promise.all([
-        api.runtime.agent.explainToolAvailability({ ...target, toolNames: required.core }),
+        required.core.length
+          ? api.runtime.agent.explainToolAvailability({ ...target, toolNames: required.core })
+          : { tools: [] },
         api.runtime.agent.explainToolAvailability({
           ...target,
           toolNames: required.knowledge,
           pluginId: "knowledge",
         }),
+        draft?.mcpTools.length
+          ? api.runtime.agent.explainToolAvailability({
+              ...target,
+              toolNames: draft.mcpTools,
+              pluginId: "bundle-mcp",
+            })
+          : { tools: [] },
       ]);
+      const { sandbox } = reports[1];
+      const skillFilesUnavailable =
+        draft?.readsSkills && (sandbox.sandboxed ?? sandbox.mode !== "off");
       return {
         missing: reports.flatMap((report) =>
-          report.tools.filter((tool) => !tool.available).map((tool) => tool.name),
+          report.tools
+            .filter(
+              (tool) => !tool.available || (skillFilesUnavailable && tool.name === "skills_read"),
+            )
+            .map((tool) => tool.name),
         ),
       };
+    },
+    scribe_assess: async (input, context) => {
+      if (context.source !== "session-action") {
+        throw operatorOnly();
+      }
+      const { agentId, client } = context.action;
+      if (!agentId || !client || !stores.agents().includes(agentId)) {
+        throw new Error("Scribe setup is unavailable for this agent.");
+      }
+      client.assertCurrent?.();
+      return assessSource(api.runtime.llm, agentId, input.source, input.skills, input.tools);
     },
   };
 }
