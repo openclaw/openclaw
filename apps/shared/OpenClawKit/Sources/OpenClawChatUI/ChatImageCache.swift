@@ -261,7 +261,7 @@ public final class OpenClawChatMediaCache: @unchecked Sendable {
             }
             try db.execute(sql: """
             INSERT INTO cached_media(gateway_id, scope, artifact_id, variant, bytes, mime, etag, last_used)
-            SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE(MAX(last_used), 0) + 1 FROM cached_media
+            VALUES(?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(last_used), 0) + 1 FROM cached_media))
             """, arguments: key.arguments + [image.data, image.mimeType, image.etag])
         }
     }
