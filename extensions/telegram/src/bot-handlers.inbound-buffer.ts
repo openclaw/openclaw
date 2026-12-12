@@ -30,7 +30,10 @@ import type {
   TelegramAmbientTranscriptWatermark,
   TelegramChannelIngressResolver,
 } from "./bot-message-context.types.js";
-import type { TelegramSpooledReplayDeferredParticipant } from "./bot-processing-outcome.js";
+import {
+  resolveTelegramSpooledReplayHeartbeatIntervalMs,
+  type TelegramSpooledReplayDeferredParticipant,
+} from "./bot-processing-outcome.js";
 import {
   buildTelegramThreadParams,
   buildTelegramGroupPeerId,
@@ -146,6 +149,17 @@ export function createTelegramInboundBuffers({
     const mediaRuntime = resolveMediaRuntime(
       ...participants.map((participant) => participant.abortSignal),
     );
+    const intervalMs = resolveTelegramSpooledReplayHeartbeatIntervalMs(participants);
+    if (intervalMs) {
+      mediaRuntime.localBackendHeartbeat = {
+        heartbeat: () => {
+          for (const participant of participants) {
+            participant.heartbeat();
+          }
+        },
+        intervalMs,
+      };
+    }
     const hydrated: TelegramDebounceEntry[] = [];
     for (const entry of entries) {
       const media = await entry.hydrateMedia?.(mediaRuntime);

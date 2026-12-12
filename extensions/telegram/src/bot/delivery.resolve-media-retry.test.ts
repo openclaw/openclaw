@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { HttpError } from "grammy";
 import type { ObservationRoot } from "openclaw/plugin-sdk/file-access-runtime";
 import type { saveRemoteMedia as SaveRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
@@ -22,6 +23,7 @@ type RootRead = (params: {
 }) => ReturnType<ObservationRoot["read"]>;
 const rootRead = vi.fn<RootRead>();
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => vi.useRealTimers());
 
 vi.mock("openclaw/plugin-sdk/file-access-runtime", () => ({
   root: async (rootDir: string) => ({
@@ -182,5 +184,60 @@ describe("resolveMedia local paths and original filenames", () => {
       },
     });
     requireResolvedMedia(result, "custom apiRoot sticker URL");
+  });
+});
+
+describe("resolveMedia getFile timeout handling", () => {
+  beforeEach(() => {
+    saveMediaBuffer.mockReset();
+    saveRemoteMedia.mockReset();
+    rootRead.mockReset();
+  });
+
+  it("does not retry a loopback local Bot API timeout wrapped by grammY", async () => {
+    const timeout = Object.assign(new Error("request timed out"), { code: "ETIMEDOUT" });
+    const getFile = vi
+      .fn()
+      .mockRejectedValueOnce(new HttpError("Network request for 'getFile' failed!", timeout))
+      .mockResolvedValueOnce({ file_path: "videos/file.mp4" });
+    await expectMediaFetchError(
+      resolveMediaWithDefaults(makeCtx("video", getFile), {
+        apiRoot: "http://127.0.0.1:8081",
+        trustedLocalFileRoots,
+      }),
+      {
+        code: "fetch_failed",
+        messageIncludes: "getFile failed after retries",
+      },
+    );
+    expect(getFile).toHaveBeenCalledOnce();
+  });
+
+  it("keeps public Bot API timeout retries with trusted roots", async () => {
+    const timeout = Object.assign(new Error("request timed out"), { code: "ETIMEDOUT" });
+    const getFile = vi
+      .fn()
+      .mockRejectedValueOnce(new HttpError("Network request for 'getFile' failed!", timeout))
+      .mockResolvedValueOnce({ file_path: "videos/file.mp4" });
+    saveRemoteMedia.mockResolvedValueOnce({ path: "/tmp/file.mp4", contentType: "video/mp4" });
+    await expect(
+      resolveMediaWithDefaults(makeCtx("video", getFile), {
+        apiRoot: "https://api.telegram.org",
+        trustedLocalFileRoots,
+      }),
+    ).resolves.toMatchObject({ path: "/tmp/file.mp4" });
+    expect(getFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not heartbeat public API waits even when local file roots are configured", async () => {
+    const heartbeat = vi.fn();
+    const getFile = vi.fn().mockResolvedValue({ file_path: "videos/file.mp4" });
+    saveRemoteMedia.mockResolvedValueOnce({ path: "/tmp/file.mp4", contentType: "video/mp4" });
+    await resolveMediaWithDefaults(makeCtx("video", getFile), {
+      apiRoot: "https://api.telegram.org",
+      trustedLocalFileRoots,
+      localBackendHeartbeat: { heartbeat, intervalMs: 1 },
+    });
+    expect(heartbeat).not.toHaveBeenCalled();
   });
 });

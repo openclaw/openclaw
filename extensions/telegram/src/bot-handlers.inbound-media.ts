@@ -404,6 +404,20 @@ export function createTelegramInboundMedia({
       const mediaRuntime = resolveMediaRuntime(
         ...entry.spooledReplayParticipants.map((participant) => participant.abortSignal),
       );
+      if (entry.spooledReplayParticipants.length > 0) {
+        const participants = entry.spooledReplayParticipants;
+        const intervalMs = resolveTelegramSpooledReplayHeartbeatIntervalMs(participants);
+        if (intervalMs) {
+          mediaRuntime.localBackendHeartbeat = {
+            heartbeat: () => {
+              for (const participant of participants) {
+                participant.heartbeat();
+              }
+            },
+            intervalMs,
+          };
+        }
+      }
       let skippedCount = 0;
       const albumMediaKinds = new Set<TelegramMediaKind>();
       for (const { ctx, msg } of entry.messages) {

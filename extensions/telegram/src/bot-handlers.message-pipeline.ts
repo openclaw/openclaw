@@ -8,6 +8,7 @@ import { createSubsystemLogger, danger } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
 import { expandTelegramAllowFromWithAccessGroups } from "./access-groups.js";
 import { resolveTelegramAccount, resolveTelegramMediaRuntimeOptions } from "./accounts.js";
+import { isTelegramLoopbackApiRoot } from "./api-root.js";
 import { normalizeAllowFrom } from "./bot-access.js";
 import {
   createTelegramMessageContextRuntime,
@@ -24,6 +25,7 @@ import {
   getTelegramSpooledReplayLifecycle,
   isTelegramSpooledReplayUpdate,
   recordTelegramMessageProcessingResult,
+  resolveTelegramSpooledReplayHeartbeatIntervalMs,
   type TelegramMessageProcessingResult,
   type TelegramSpooledReplayDeferredParticipant,
   type TelegramSpooledReplaySettlementHold,
@@ -56,15 +58,17 @@ const mediaLog = createSubsystemLogger("telegram/media");
 const HOUR_MS = 60 * 60_000;
 const SENDER_MEDIA_MAX_AGE_MS = 2 * 60_000;
 const SENDER_MEDIA_LIMIT = 4;
-// Two batches (attachments, then reply-chain media) fit inside the 5 min adoption watchdog.
+// Four local Bot API getFile calls can each need up to 150 s. The ingress
+// watchdog is renewed only while one of those explicitly local calls is active.
 const TELEGRAM_MEDIA_BATCH_BUDGET_MS = 2 * 60_000;
+const TELEGRAM_LOCAL_MEDIA_BATCH_BUDGET_MS = 4 * 150_000 + 30_000;
 
-function createMediaBatchBudget(): AbortSignal {
+function createMediaBatchBudget(timeoutMs: number): AbortSignal {
   const budget = new AbortController();
   // Never cleared: the batch has no end hook, and an unref'd timer outliving it is harmless.
   setTimeout(
     () => budget.abort(new Error("Telegram media budget for this message ran out")),
-    TELEGRAM_MEDIA_BATCH_BUDGET_MS,
+    timeoutMs,
   ).unref?.();
   return budget.signal;
 }
@@ -122,6 +126,10 @@ export function createTelegramMessagePipeline({
     token,
     transport: telegramTransport,
   });
+  const isConfiguredLocalBotApi = Boolean(
+    isTelegramLoopbackApiRoot(mediaRuntimeOptions.apiRoot) &&
+    mediaRuntimeOptions.trustedLocalFileRoots?.length,
+  );
   // Resolve the ALS owner at operation time; buffered callers retain ownership
   // after that frame ends by passing their participant signals explicitly.
   // Each runtime carries one budget shared by every fetch it serves. Inbound media is
@@ -139,7 +147,20 @@ export function createTelegramMessagePipeline({
     return {
       ...mediaRuntimeOptions,
       abortSignal: abortSignals.length > 1 ? AbortSignal.any(abortSignals) : abortSignals[0],
-      budget: createMediaBatchBudget(),
+      budget: createMediaBatchBudget(
+        isConfiguredLocalBotApi
+          ? TELEGRAM_LOCAL_MEDIA_BATCH_BUDGET_MS
+          : TELEGRAM_MEDIA_BATCH_BUDGET_MS,
+      ),
+      localBackendHeartbeat: (() => {
+        const lifecycle = getTelegramSpooledReplayLifecycle();
+        return lifecycle?.onDeferredHeartbeat && lifecycle.deferredHeartbeatIntervalMs
+          ? {
+              heartbeat: lifecycle.onDeferredHeartbeat,
+              intervalMs: lifecycle.deferredHeartbeatIntervalMs,
+            }
+          : undefined;
+      })(),
     };
   };
   const sessionRuntime = createTelegramMessageSessionRuntime({
@@ -388,6 +409,18 @@ export function createTelegramMessagePipeline({
         ...spooledReplayParticipants.map((participant) => participant.abortSignal),
         ...(params.spooledReplayAbortSignal ? [params.spooledReplayAbortSignal] : []),
       );
+      const quoteHeartbeatIntervalMs =
+        resolveTelegramSpooledReplayHeartbeatIntervalMs(spooledReplayParticipants);
+      if (quoteHeartbeatIntervalMs) {
+        mediaRuntime.localBackendHeartbeat = {
+          heartbeat: () => {
+            for (const participant of spooledReplayParticipants) {
+              participant.heartbeat();
+            }
+          },
+          intervalMs: quoteHeartbeatIntervalMs,
+        };
+      }
       const replyMedia: TelegramMediaRef[] = [];
       const replyChain: TelegramReplyChainEntry[] = [];
       // Only downloaded current media claims its source; an unavailable attachment

@@ -8,6 +8,7 @@ import {
 } from "openclaw/plugin-sdk/media-runtime";
 import { logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
+import { isTelegramLoopbackApiRoot } from "../api-root.js";
 import { TelegramBotApiFileTooLargeError } from "../bot-handlers.media.js";
 import {
   resolveTelegramApiBase,
@@ -61,6 +62,29 @@ function isFileTooBigError(err: unknown): boolean {
   );
 }
 
+function hasTelegramGetFileTimeout(err: unknown, seen = new Set<unknown>()): boolean {
+  if (typeof err !== "object" || err === null || seen.has(err)) {
+    return false;
+  }
+  seen.add(err);
+  const record = err as {
+    code?: unknown;
+    cause?: unknown;
+    error?: unknown;
+    reason?: unknown;
+    errors?: unknown;
+  };
+  if (typeof record.code === "string" && record.code.toUpperCase() === "ETIMEDOUT") {
+    return true;
+  }
+  return [
+    record.error,
+    record.cause,
+    record.reason,
+    ...(Array.isArray(record.errors) ? record.errors : []),
+  ].some((nested) => hasTelegramGetFileTimeout(nested, seen));
+}
+
 function isRetryableGetFileError(err: unknown): boolean {
   if (isFileTooBigError(err)) {
     return false;
@@ -104,24 +128,46 @@ function resolveMediaMetadata(msg: TelegramMediaContext["message"]) {
 async function resolveTelegramFileWithRetry(
   ctx: Pick<TelegramContext, "getFile">,
   signal: AbortSignal,
+  localBotApi: boolean,
+  localBackendHeartbeat?: { heartbeat: () => void; intervalMs: number },
 ): Promise<{ file_path?: string }> {
   // grammY ships a compatible AbortSignal runtime with a structurally distinct
   // declaration, so keep the cast at this dependency boundary.
   const getFileSignal = signal as Parameters<TelegramContext["getFile"]>[0];
+  const requestFile = async () => {
+    if (!localBackendHeartbeat || !(localBackendHeartbeat.intervalMs > 0)) {
+      return ctx.getFile(getFileSignal);
+    }
+    const { heartbeat, intervalMs } = localBackendHeartbeat;
+    heartbeat();
+    const timer = setInterval(heartbeat, intervalMs);
+    timer.unref?.();
+    try {
+      return await ctx.getFile(getFileSignal);
+    } finally {
+      clearInterval(timer);
+    }
+  };
   try {
     for (let attempt = 1; ; attempt += 1) {
       try {
-        return await ctx.getFile(getFileSignal);
+        return await requestFile();
       } catch (err) {
-        if (attempt >= TELEGRAM_GET_FILE_RETRY_ATTEMPTS || !isRetryableGetFileError(err)) {
+        // A request deadline or owner cancellation ends this attempt permanently.
+        // Retrying either can duplicate a backend operation after its outcome is unknown.
+        if (
+          (localBotApi && hasTelegramGetFileTimeout(err)) ||
+          attempt >= TELEGRAM_GET_FILE_RETRY_ATTEMPTS ||
+          !isRetryableGetFileError(err)
+        ) {
           throw err;
         }
         logVerbose(`telegram: getFile retry ${attempt}/${TELEGRAM_GET_FILE_RETRY_ATTEMPTS}`);
         try {
           await sleepWithAbort(readTelegramRetryAfterMs(err) ?? 1000 * 2 ** (attempt - 1), signal);
         } catch {
-          // Cancellation must not erase the retryable Telegram/network error
-          // that caused this wait; the spool classifier needs its status/cause.
+          // Preserve the original retryable request failure for ingress classification,
+          // even when cancellation interrupts its backoff.
           throw err;
         }
       }
@@ -230,6 +276,8 @@ export async function resolveMedia(params: {
   abortSignal?: AbortSignal;
   /** Time left for every fetch in the caller's batch; covers getFile, its retries and the download. */
   budget: AbortSignal;
+  /** Heartbeat callback for durable-ingress work, used only during explicitly local getFile waits. */
+  localBackendHeartbeat?: { heartbeat: () => void; intervalMs: number };
 }): Promise<(TelegramResolvedMedia & { path: string; fileName?: string }) | null> {
   const { ctx, ...downloadOptions } = params;
   const msg = ctx.message;
@@ -250,7 +298,17 @@ export async function resolveMedia(params: {
   const telegramFileName = metadata.fileName;
   const mimeType = metadata.mimeType;
   const saved = await (async (): Promise<Awaited<ReturnType<typeof saveRemoteMedia>>> => {
-    const file = await resolveTelegramFileWithRetry(ctx, signal);
+    const localBotApi = Boolean(
+      isTelegramLoopbackApiRoot(downloadOptions.apiRoot) &&
+      downloadOptions.trustedLocalFileRoots?.length,
+    );
+    const localBackendHeartbeat = localBotApi ? downloadOptions.localBackendHeartbeat : undefined;
+    const file = await resolveTelegramFileWithRetry(
+      ctx,
+      signal,
+      localBotApi,
+      localBackendHeartbeat,
+    );
     if (!file.file_path) {
       throw new Error(`Telegram getFile returned no file_path${sticker ? " for sticker" : ""}`);
     }

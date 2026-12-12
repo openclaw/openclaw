@@ -12,7 +12,11 @@ import {
   getTelegramRequestAuthority,
   withoutTelegramRequestAuthority,
 } from "./request-authority.js";
-import { getTelegramUploadBytes, resolveTelegramRequestTimeoutMs } from "./request-timeouts.js";
+import {
+  getTelegramUploadBytes,
+  resolveTelegramRequestTimeoutMs,
+  TELEGRAM_LOCAL_GET_FILE_REQUEST_TIMEOUT_MS,
+} from "./request-timeouts.js";
 
 type TelegramFetchInput = Parameters<NonNullable<ApiClientOptions["fetch"]>>[0];
 type TelegramFetchInit = Parameters<NonNullable<ApiClientOptions["fetch"]>>[1];
@@ -59,6 +63,8 @@ export function createTelegramClientFetch(params: {
   timeoutSeconds?: unknown;
   shutdownSignal?: unknown;
   transport?: Partial<Pick<TelegramTransport, "forceFallback" | "sourceFetch">>;
+  /** Set only when an explicit local file-root mapping accompanies the Bot API root. */
+  localBotApi?: boolean;
 }): TelegramCompatFetch {
   const callFetch = params.fetchImpl as unknown as TelegramCompatFetch;
   const isRawSourceFetch =
@@ -68,11 +74,10 @@ export function createTelegramClientFetch(params: {
     const effect = captureEffectAuthority();
     const assertCurrent = getTelegramRequestAuthority(init);
     const method = extractTelegramApiMethod(input);
-    const requestTimeoutMs = resolveTelegramRequestTimeoutMs(
-      method,
-      params.timeoutSeconds,
-      getTelegramUploadBytes(),
-    );
+    const requestTimeoutMs =
+      method === "getfile" && params.localBotApi === true
+        ? TELEGRAM_LOCAL_GET_FILE_REQUEST_TIMEOUT_MS
+        : resolveTelegramRequestTimeoutMs(method, params.timeoutSeconds, getTelegramUploadBytes());
     const shutdownSignal = isTelegramAbortSignalLike(params.shutdownSignal)
       ? params.shutdownSignal
       : undefined;
@@ -112,7 +117,6 @@ export function createTelegramClientFetch(params: {
         }, requestTimeoutMs);
         requestTimeout.unref?.();
       }
-
       const releaseRequest = async () => {
         if (requestTimeout) {
           clearTimeout(requestTimeout);
