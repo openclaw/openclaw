@@ -4054,10 +4054,15 @@ prepare_stopped_git_gateway() {
     elif [[ "$changes" == dirty ]]; then
         selection=dirty
     else
-        if ! "$node" -e '
+        if ! selection="$("$node" -e '
             const fs = require("node:fs"), path = require("node:path");
-            const [owner, revision, prefix] = process.argv.slice(1);
+            const [owner, revision, prefix, status] = process.argv.slice(1);
             const read = file => fs.statSync(file, {throwIfNoEntry:false}) && JSON.parse(fs.readFileSync(file, "utf8"));
+            const args = read(status)?.service?.command?.programArguments;
+            if (!args?.includes(path.join(prefix, "openclaw-launcher.mjs"))) {
+                console.log("pinned");
+                process.exit(0);
+            }
             const build = root => read(path.join(root, "dist/build-info.json"));
             const selected = build(owner)?.commit;
             function matches() {
@@ -4067,18 +4072,20 @@ prepare_stopped_git_gateway() {
                 const next = build(path.resolve(prefix, trial.target));
                 return next?.commit === revision && next.buildId === trial.buildId;
             }
-            if (matches()) process.exit(0);
-            if (!selected || revision.startsWith(selected)) process.exit(1);
-            const run = require("node:child_process").spawnSync(process.execPath,
-                [path.join(owner, "dist/entry.js"), "update", "--sha", revision, "--no-restart", "--yes"], {stdio:"inherit"});
-            if (run.status !== 0 || !matches()) process.exit(1);
-        ' "$owner" "$revision" "${owner%/releases/*}"; then
+            if (!matches()) {
+                if (!selected || revision.startsWith(selected)) process.exit(1);
+                const run = require("node:child_process").spawnSync(process.execPath,
+                    [path.join(owner, "dist/entry.js"), "update", "--sha", revision, "--no-restart", "--yes"], {stdio:["ignore",2,2]});
+                if (run.status !== 0 || !matches()) process.exit(1);
+            }
+            console.log("prepared");
+        ' "$owner" "$revision" "${owner%/releases/*}" "$current")"; then
             ui_error "The installed updater could not confirm this Git revision. Run openclaw update status before retrying."
             return 1
         fi
-        selection=prepared
     fi
     case "$selection" in
+        pinned) ui_warn "The CLI was rebuilt. The saved Gateway starts a specific installation and will keep using it." ;;
         dirty) ui_warn "The CLI was rebuilt with your local changes. Commit the changes and rerun the installer to prepare a Gateway release." ;;
         prepared|current) ui_info "The Gateway will use the requested Git revision the next time it starts." ;;
         *) return 0 ;;
