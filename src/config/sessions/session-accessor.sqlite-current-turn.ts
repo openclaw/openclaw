@@ -34,9 +34,6 @@ export function readSessionTranscriptCurrentTurnEntry(
         options.includeEntry || !unchanged
           ? readActiveTranscriptEntryIdentityInSnapshot(projection, options.entryId)
           : undefined;
-      // A captured view stays valid when the only change is a later append and the entry
-      // it names still occupies the same sequence. Replaced transcripts, rewrites and
-      // invalidated entries keep failing.
       const appendedOnly =
         options.allowLaterAppends === true &&
         !fence &&
