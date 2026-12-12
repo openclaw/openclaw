@@ -4,7 +4,6 @@ import {
   isChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveChannelMessageSourceReplyDeliveryMode } from "openclaw/plugin-sdk/channel-outbound";
-import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import {
@@ -43,6 +42,7 @@ import {
   type TelegramNativeQuoteCandidateByMessageId,
 } from "./bot/native-quote.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
+import { getTelegramBackgroundContext } from "./runtime.js";
 import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
 import { resolveStickerVisionSupport } from "./sticker-vision.js";
 import {
@@ -508,7 +508,7 @@ export const dispatchTelegramMessage = async (
     return { kind: "completed" };
   }
 
-  const scheduleDmTopicLabel = () => {
+  const scheduleDmTopicLabel = async () => {
     // Control commands (/reset, /model) leave the topic eligible for its first real message.
     if (!isDmTopic || !shouldLabelDmTopic || dispatchContext.ctxPayload.CommandSource) {
       return;
@@ -530,8 +530,8 @@ export const dispatchTelegramMessage = async (
     }
     const topicThreadId = dispatchContext.threadSpec.id!;
     // The turn's work scope closes on return; the label outlives it.
-    void runInDetachedAsyncContext(async () => {
-      try {
+    try {
+      await getTelegramBackgroundContext()(async () => {
         const label = await generateTopicLabel({
           userMessage,
           prompt: autoTopicConfig.prompt,
@@ -564,12 +564,12 @@ export const dispatchTelegramMessage = async (
           topicNameScope,
         );
         logVerbose(`auto-topic-label: renamed topic ${dispatchContext.chatId}/${topicThreadId}`);
-      } catch (err) {
-        logVerbose(`auto-topic-label: failed: ${String(err)}`);
-      }
-    });
+      });
+    } catch (err) {
+      logVerbose(`auto-topic-label: failed: ${String(err)}`);
+    }
   };
-  scheduleDmTopicLabel();
+  void scheduleDmTopicLabel();
   if (statusReactionController) {
     finalizeStatusInBackground(
       turn.agentRunFailed ||
