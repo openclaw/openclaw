@@ -7,6 +7,7 @@ import { secretStoreWriteAdmission as admission } from "./secret-store-admission
 import { observeSecretStoreMutation } from "./secret-store-changes.js";
 import { assertSecretStoreValue } from "./secret-store-validation.js";
 import type {
+  SecretStoreAllowedHostsExpectation,
   SecretStoreBatchWriteParams as KernelBatchParams,
   SecretStoreWriteParams as KernelWriteParams,
   SecretStoreWriteSnapshot,
@@ -182,6 +183,7 @@ export async function updateSecretStoreAllowedHosts(
     "scope" | "name" | "database" | "assertCurrent" | "updatedBy"
   > & {
     allowedHosts: readonly string[];
+    expectedEntry?: SecretStoreAllowedHostsExpectation;
   },
 ): Promise<void> {
   const context = captureOpenClawStateWorkerContext(params.database);

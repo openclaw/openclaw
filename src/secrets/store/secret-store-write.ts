@@ -20,6 +20,7 @@ import {
   assertSecretStoreEnvName,
   assertSecretStoreWriteShape,
   normalizeSecretAllowedHosts,
+  parseSecretAllowedHosts,
   type SecretStoreKind,
   type SecretStoreScope,
 } from "./secret-store-validation.js";
@@ -261,11 +262,18 @@ export function deleteSecretStoreEntryInDatabase(
   }, undefined);
 }
 
+export type SecretStoreAllowedHostsExpectation = {
+  createdAtMs: number;
+  updatedAtMs: number;
+  allowedHosts: readonly string[];
+};
+
 export function updateSecretStoreAllowedHostsInDatabase(
   params: {
     scope: SecretStoreScope;
     name: string;
     allowedHosts: readonly string[];
+    expectedEntry?: SecretStoreAllowedHostsExpectation;
     updatedBy: string | null;
     database?: OpenClawStateDatabaseOptions;
     now: number;
@@ -279,6 +287,38 @@ export function updateSecretStoreAllowedHostsInDatabase(
     ({ db: sqlite }) => {
       admit("transaction");
       const db = getNodeSqliteKysely<SecretStoreDatabase>(sqlite);
+      const entry = expressionBuilder<SecretStoreDatabase, "secret_store_entries">().and({
+        scope_kind: "team",
+        scope_id: "",
+        name: params.name,
+        kind: "secret",
+        deleted_at_ms: null,
+      });
+      // Read only the policy and its metadata, in the same write transaction.
+      // Also compare the hosts so concurrent writes within one millisecond do not collide.
+      const expected = params.expectedEntry;
+      if (expected) {
+        const current = executeSqliteQueryTakeFirstSync(
+          sqlite,
+          db
+            .selectFrom("secret_store_entries")
+            .select("allowed_hosts")
+            .where(entry)
+            .where("created_at_ms", "=", expected.createdAtMs)
+            .where("updated_at_ms", "=", expected.updatedAtMs),
+        );
+        const currentHosts = parseSecretAllowedHosts(current?.allowed_hosts);
+        if (
+          !current ||
+          currentHosts.length !== expected.allowedHosts.length ||
+          !currentHosts.every((host, index) => host === expected.allowedHosts[index])
+        ) {
+          throw new SecretStoreValidationError(
+            "SECRET_STORE_ENTRY_CHANGED",
+            "The protected secret changed. Reopen the editor to review the current allowed hosts.",
+          );
+        }
+      }
       const updated = executeSqliteQuerySync(
         sqlite,
         db
@@ -288,11 +328,7 @@ export function updateSecretStoreAllowedHostsInDatabase(
             updated_at_ms: now,
             updated_by: params.updatedBy,
           })
-          .where("scope_kind", "=", "team")
-          .where("scope_id", "=", "")
-          .where("name", "=", params.name)
-          .where("kind", "=", "secret")
-          .where("deleted_at_ms", "is", null),
+          .where(entry),
       );
       if (Number(updated.numAffectedRows ?? 0n) !== 1) {
         throw new SecretStoreValidationError(

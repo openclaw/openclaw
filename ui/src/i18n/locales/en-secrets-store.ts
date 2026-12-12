@@ -15,6 +15,14 @@ const enSecretsStore = {
     actions: "Actions",
     add: "Add",
     edit: "Edit",
+    editAllowedHosts: "Edit allowed hosts",
+    allowedHostsEditHint:
+      "Change which hosts can receive this credential. Leave the list empty to allow no hosts. The stored value won’t change.",
+    allowedHostsNeedsInventory: "Reload the secrets list to verify the current allowlist.",
+    allowedHostsStale:
+      "This secret or its allowlist changed. Close this editor and reopen it to review the latest hosts before saving.",
+    retryInventory: "Reload secrets list",
+    savedAllowedHosts: "Saved allowed hosts for {name}.",
     addDialogTitle: "Add secret",
     editDialogTitle: "Edit secret",
     bulk: "Bulk add",

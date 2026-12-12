@@ -1,5 +1,7 @@
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import type {
   SecretStoreEntry,
+  SecretsStoreAllowedHostsParams,
   SecretsStoreListResult,
   SecretsStoreMutationResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
@@ -26,6 +28,7 @@ export type SecretsStoreState = {
   client: GatewayBrowserClient | null;
   connected: boolean;
   entries: SecretStoreEntry[];
+  ownerId: string | undefined;
   loaded: boolean;
   loading: boolean;
   busy: boolean;
@@ -39,6 +42,7 @@ export function createInitialSecretsStoreState(
     client: snapshot.client ?? null,
     connected: snapshot.connected ?? false,
     entries: [],
+    ownerId: undefined,
     loaded: false,
     loading: false,
     busy: false,
@@ -46,15 +50,24 @@ export function createInitialSecretsStoreState(
   };
 }
 
+const requestDeadline = { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS };
+
 async function refreshSnapshot(
   state: SecretsStoreState,
   client: GatewayBrowserClient,
 ): Promise<boolean> {
-  const result = await client.request<SecretsStoreListResult>("secrets.store.list", {});
+  const result = await client.request<SecretsStoreListResult>(
+    "secrets.store.list",
+    {
+      includeOwnerId: true,
+    },
+    requestDeadline,
+  );
   if (state.client !== client || !state.connected) {
     return false;
   }
   state.entries = result.entries;
+  state.ownerId = result.ownerId?.trim() || undefined;
   state.loaded = true;
   return true;
 }
@@ -65,6 +78,7 @@ export async function loadSecretsStore(state: SecretsStoreState): Promise<boolea
     return false;
   }
   state.loading = true;
+  state.ownerId = undefined;
   state.error = null;
   try {
     return await refreshSnapshot(state, client);
@@ -163,6 +177,25 @@ export function setSecretsStoreEntry(
         : {}),
     }),
   );
+}
+
+export function updateSecretsStoreAllowedHosts(
+  state: SecretsStoreState,
+  params: Omit<SecretsStoreAllowedHostsParams, "allowedHosts"> & { allowedHosts: string },
+): Promise<SecretsStoreMutationResult | null> {
+  return mutateAndReload(state, (client) => {
+    // Even a rejected request may have committed. Require a fresh inventory
+    // before another hosts write, and never retry the mutation automatically.
+    state.ownerId = undefined;
+    return client.request<SecretsStoreMutationResult>(
+      "secrets.store.allowedHosts",
+      {
+        ...params,
+        allowedHosts: [...new Set(params.allowedHosts.split(/[\s,]+/u).filter(Boolean))],
+      },
+      requestDeadline,
+    );
+  });
 }
 
 export function deleteSecretsStoreEntry(

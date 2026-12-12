@@ -171,6 +171,7 @@ function invalidSecretsResolveField(
 }
 
 export function createSecretsHandlers(params: {
+  getSecretsStoreOwnerId?: () => string | undefined;
   reloadSecrets: SecretStoreReload;
   storeWriteService: SecretStoreWriteService;
   resolveSecrets: (
@@ -192,9 +193,23 @@ export function createSecretsHandlers(params: {
     const requestAuthority = readGatewayRequestMutationAuthority(options);
     let assertOwner: (() => void) | undefined;
     try {
-      assertOwner = requestParams.expectedOwnerId
-        ? captureLocalStateMutationGuard(requestParams.expectedOwnerId, options)
-        : undefined;
+      const { expectedOwnerId } = requestParams;
+      if (expectedOwnerId && action === "allowedHosts") {
+        const config = options.context.getRuntimeConfig();
+        assertOwner = () => {
+          if (
+            params.getSecretsStoreOwnerId?.() !== expectedOwnerId ||
+            options.context.getRuntimeConfig() !== config
+          ) {
+            throw new Error(
+              "Gateway state owner or configuration changed; reload the secrets list.",
+            );
+          }
+        };
+        assertOwner();
+      } else if (expectedOwnerId) {
+        assertOwner = captureLocalStateMutationGuard(expectedOwnerId, options);
+      }
     } catch (error) {
       respond(false, undefined, localStateOwnerChangedError(error));
       return Promise.resolve();
@@ -348,11 +363,13 @@ export function createSecretsHandlers(params: {
         const { respond } = options;
         const { assertCurrent } = readGatewayRequestMutationAuthority(options);
         try {
-          const result = {
-            entries: (await listSecretStoreEntries({ scope: teamScope, assertCurrent })).map(
-              toProtocolStoreEntry,
-            ),
-          };
+          const entries = (await listSecretStoreEntries({ scope: teamScope, assertCurrent })).map(
+            toProtocolStoreEntry,
+          );
+          const ownerId = options.params.includeOwnerId
+            ? params.getSecretsStoreOwnerId?.()
+            : undefined;
+          const result = { entries, ...(ownerId ? { ownerId } : {}) };
           assertCurrent();
           if (!validateSecretsStoreListResult(result)) {
             throw new Error("secrets.store.list returned invalid payload.");
@@ -414,6 +431,7 @@ export function createSecretsHandlers(params: {
               scope: teamScope,
               name: requestParams.name,
               allowedHosts: requestParams.allowedHosts,
+              expectedEntry: requestParams.expectedEntry,
               updatedBy: params.storeWriteService.resolveUpdatedBy(client),
               assertCurrent,
             }),

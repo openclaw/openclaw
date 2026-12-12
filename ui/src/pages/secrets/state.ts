@@ -1,3 +1,7 @@
+import type {
+  SecretStoreEntry,
+  SecretsStoreAllowedHostsParams,
+} from "../../../../packages/gateway-protocol/src/index.js";
 import { ENV_SECRET_REF_ID_RE } from "../../../../src/config/types.secrets.js";
 import { isSensitiveEnvName } from "../../../../src/secrets/secret-env-name.js";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -13,17 +17,24 @@ import {
   loadSecretsStore,
   parseSecretsStoreBulkInput,
   setSecretsStoreEntry,
+  updateSecretsStoreAllowedHosts,
   type SecretsStoreDraft,
   type SecretsStoreState,
 } from "../../lib/secrets-store/index.ts";
 
 const MAX_VALUE_BYTES = 64 * 1024;
 
+type ProtectedEntry = Extract<SecretStoreEntry, { kind: "secret" }>;
+type HostsEditTarget = Pick<SecretsStoreAllowedHostsParams, "name" | "expectedOwnerId"> & {
+  expectedEntry: NonNullable<SecretsStoreAllowedHostsParams["expectedEntry"]>;
+};
+
 export class SecretsPageState {
   store = createInitialSecretsStoreState();
   readReceipt: { store: SecretsStoreState; result: Promise<void> } | null = null;
   presentationLifetime = Promise.withResolvers<void>();
-  dialogMode: "add" | "edit" | null = null;
+  dialogMode: "add" | "edit" | "hosts" | null = null;
+  hostsEdit: HostsEditTarget | null = null;
   draft: SecretsStoreDraft = {
     name: "",
     value: "",
@@ -91,6 +102,7 @@ export class SecretsPageState {
       connected: snapshot?.phase === "connected",
     });
     this.dialogMode = null;
+    this.hostsEdit = null;
     this.bulkOpen = false;
     this.formError = null;
     this.notice = null;
@@ -98,6 +110,37 @@ export class SecretsPageState {
 
   canCall(method: "secrets.store.list" | "secrets.store.set" | "secrets.store.delete") {
     return canCallGatewayMethod(this.context.gateway.snapshot, method, "operator.admin");
+  }
+
+  canEditAllowedHosts() {
+    // The Control UI and Gateway ship together; surface a missing RPC rather
+    // than falling back to a write that needs the secret value.
+    return canCallGatewayMethod(
+      this.context.gateway.snapshot,
+      "secrets.store.allowedHosts",
+      "operator.admin",
+      { requireAdvertisement: false },
+    );
+  }
+
+  get hostsInventoryReady() {
+    return !this.store.loading && this.store.loaded && Boolean(this.store.ownerId);
+  }
+
+  get hostsEditCurrent() {
+    const target = this.hostsEdit;
+    if (!target || !this.hostsInventoryReady || target.expectedOwnerId !== this.store.ownerId) {
+      return false;
+    }
+    const entry = this.store.entries.find((item) => item.name === target.name);
+    const expected = target.expectedEntry;
+    return (
+      entry?.kind === "secret" &&
+      entry.createdAtMs === expected.createdAtMs &&
+      entry.updatedAtMs === expected.updatedAtMs &&
+      (entry.allowedHosts?.length ?? 0) === expected.allowedHosts.length &&
+      expected.allowedHosts.every((host, index) => host === entry.allowedHosts?.[index])
+    );
   }
 
   unavailableMessage() {
@@ -119,7 +162,7 @@ export class SecretsPageState {
   }
 
   reload() {
-    if (!this.canCall("secrets.store.list") || this.store.loading) {
+    if (!this.canCall("secrets.store.list") || this.store.loading || this.store.busy) {
       return;
     }
     this.readReceipt = { store: this.store, result: this.runStoreTask(loadSecretsStore) };
@@ -157,12 +200,44 @@ export class SecretsPageState {
     this.dialogMode = entry ? "edit" : "add";
   }
 
+  openAllowedHosts(entry: ProtectedEntry) {
+    const expectedOwnerId = this.store.ownerId;
+    if (
+      !expectedOwnerId ||
+      !this.hostsInventoryReady ||
+      !this.canEditAllowedHosts() ||
+      this.store.busy
+    ) {
+      return;
+    }
+    this.notice = null;
+    this.formError = null;
+    const allowedHosts = entry.allowedHosts ?? [];
+    this.hostsEdit = {
+      name: entry.name,
+      expectedOwnerId,
+      expectedEntry: {
+        createdAtMs: entry.createdAtMs,
+        updatedAtMs: entry.updatedAtMs,
+        allowedHosts: [...allowedHosts],
+      },
+    };
+    this.draft = {
+      name: entry.name,
+      value: "",
+      kind: "secret",
+      allowedHosts: allowedHosts.join("\n"),
+    };
+    this.dialogMode = "hosts";
+  }
+
   closeDialog(bulk = false) {
     if (!this.store.busy) {
       if (bulk) {
         this.bulkOpen = false;
       } else {
         this.dialogMode = null;
+        this.hostsEdit = null;
       }
       this.formError = null;
     }
@@ -214,6 +289,22 @@ export class SecretsPageState {
   }
 
   submitDraft() {
+    if (this.dialogMode === "hosts") {
+      const target = this.hostsEdit;
+      if (!target || !this.canEditAllowedHosts() || !this.hostsEditCurrent || this.store.busy) {
+        return undefined;
+      }
+      const allowedHosts = this.draft.allowedHosts;
+      this.formError = null;
+      return this.saveEntryTask(
+        (store) => updateSecretsStoreAllowedHosts(store, { ...target, allowedHosts }),
+        () => {
+          this.dialogMode = null;
+          this.hostsEdit = null;
+          return t("secretsStore.savedAllowedHosts", { name: target.name });
+        },
+      );
+    }
     if (!this.canCall("secrets.store.set") || !this.dialogMode) {
       return undefined;
     }
