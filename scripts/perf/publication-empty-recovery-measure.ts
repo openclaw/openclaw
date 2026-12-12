@@ -221,7 +221,6 @@ try {
       requestForClaimV2: unexpected,
       getCommittedRuntimeConfig: () => ({}),
       signal: new AbortController().signal,
-      sameWorktree: unexpected,
       processRow: async (row) => {
         processed++;
         maxActive = Math.max(maxActive, ++active);
@@ -242,7 +241,7 @@ try {
       },
       recordRequestingRun: unexpected,
     });
-    return () => coordinator.resumeSessionRequests(undefined, () => publications === 0);
+    return () => coordinator.resumeSessionRequests(() => publications === 0);
   };
   const recover = await createRecovery();
   const before = values.runtime ? [] : await readPending();

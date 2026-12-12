@@ -424,9 +424,9 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
                 chatProps.canSend &&
                 !chatProps.submitDisabledReason &&
                 Boolean(chatProps.currentSessionId) &&
-                !chatProps.goalRecovery,
+                !chatProps.goalPending,
               sessionId: chatProps.currentSessionId ?? undefined,
-              recovery: chatProps.goalRecovery,
+              pending: chatProps.goalPending,
               onGoalAction: chatProps.onGoalAction,
               onGoalSubmit: chatProps.onGoalSubmit,
               getGoalSubmitError: () => state.chatError,

@@ -1,6 +1,9 @@
 import path from "node:path";
+import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executable.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
+import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
+import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import {
   materializeWindowsSpawnProgram,
   resolveWindowsExecutablePath,
@@ -71,6 +74,17 @@ function bunTerminalHasFlowControl(): boolean {
   return typeof bun?.Terminal?.prototype?.pause === "function";
 }
 
+/** A standalone image runs its own helper; other installs need Node for node-pty. */
+export async function resolveTerminalPtyHelper(): Promise<
+  { executable: string; worker: URL } | undefined
+> {
+  const worker = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.terminalPty);
+  const executable = isEmbeddedStandaloneModule(worker.href)
+    ? process.execPath
+    : await resolveNodeRuntimeExecutableAsync();
+  return executable ? { executable, worker } : undefined;
+}
+
 export async function spawnTerminalPty(
   params: TerminalPtySpawnParams,
   lifecycle?: {
@@ -93,8 +107,7 @@ export async function spawnTerminalPty(
     params.executionIntent === "agent-tool"
       ? getAgentExecCgroup(params.executionScopeKey)
       : undefined;
-  const canIsolate =
-    execCgroup && (needsNodeFlowControl || (await resolveNodeRuntimeExecutableAsync()));
+  const canIsolate = execCgroup && (needsNodeFlowControl || (await resolveTerminalPtyHelper()));
   if (execCgroup && !canIsolate) {
     process.emitWarning(
       "Agent exec isolation is partial: Node is unavailable for the terminal helper; native PTY commands remain in the Gateway cgroup. Add node to PATH to isolate them.",

@@ -394,7 +394,8 @@ export function createUsageControls(
             <RefreshButton
               label={t("common.refresh")}
               onClick={() => void props.callbacks.filters.onRefresh()}
-              busy={ctx.loading()}
+              busy={props.data.manualRefreshPending}
+              disabled={ctx.loading()}
             />
           </div>
         </div>
