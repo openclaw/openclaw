@@ -88,6 +88,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
       | "onOpenSubagent"
       | "onOpenSubagents"
       | "onRetryQueuedMessage"
+      | "onDiscardQueuedMessage"
       | "onSteerNow"
       | "onRewindMessage"
       | "onFocusComposer"
