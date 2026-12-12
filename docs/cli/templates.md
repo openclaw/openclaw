@@ -104,20 +104,11 @@ investigating an unsuccessful import.
 
 ## Create with an agent
 
-Ask the agent, “create a new template from this agent.” The bundled
-`create-template` skill prepares a request-specific private draft and opens
-review in that same conversation. No sidebar setup or special command is
-required. The agent proposes portable behavior with an input, job, output, and
-authority boundary; it does not publish, return a review link, or create or
-fork a session. Review requires Templates availability, an active administrator
-Control UI connection, and a workspace on the Gateway host. If review is unavailable,
-the proposal stays private.
+Choose **Create template** from an agent’s sidebar menu, or ask the agent to save itself as a template. OpenClaw prepares a private draft in the same conversation. Review requires an administrator connection and a workspace on the Gateway host.
 
-The agent tells you when it starts, then checks its instructions, avatar, skills,
-plugins, and active scheduled automations together. Paused routines stay on the source agent. You'll see short messages as it
-chooses which skills and plugins to include and which routines belong in the
-Template. It writes the instructions a new owner needs, then opens the private
-review card. Nothing is published unless you choose **Publish**.
+The copy keeps the exact text of the agent’s startup instructions, its `scripts/` folder, and eligible workspace skills, including supporting files and script execute permissions. It also includes exact published dependency versions and the full instructions of active, portable scheduled jobs. Conversations, memory, `USER.md`, hidden files and ordinary project files stay in the source workspace. The review flags omitted binary files, including portraits. Check the copied text for personal details before publishing.
+
+Portable MCP connection settings include the endpoint or command, arguments, tool filters and timeouts. Environment entries and HTTP headers carry names for the recipient to fill in. Host paths are omitted. A connection whose command requires a local path is skipped with a notice.
 
 You can also describe a Template that is not this agent, for example “create a
 new template that uses a video plugin and, each morning at 3am, makes a short
@@ -132,10 +123,6 @@ adds it, such as a repository or their time zone, are asked by its first-run
 [`BOOTSTRAP.md`](/cli/templates#author-locally), which updates the declared automation and
 enables it after they agree.
 
-The optional **Create Template** action in the agent's left-sidebar row menu
-still invokes the same skill in that agent's existing main chat. Pinned agents
-keep this action in a focused row menu.
-
 The draft appears as a compact card in chat. Select **Preview** to inspect the
 exact archive files and declared skill, plugin, MCP, and automation requirements
 in the same review dialog used for imports. Open an item to inspect it, or use
@@ -143,12 +130,11 @@ in the same review dialog used for imports. Open an item to inspect it, or use
 description, file, or requirement, ask the agent to revise its private proposal
 in the same conversation, then inspect the fresh review. The agent's display
 name, ClawHub package slug, and authenticated publisher are separate identities.
-The package includes only newly authored proposal contents; it does not copy the
-source workspace, memories, or raw conversations. Known private paths and
+A described Template includes the files authored for that proposal. Known private paths and
 credential-like text are rejected. Review the remaining text for personal facts
 and private context.
 
-The agent's avatar is the one exception to authored text. A proposal may name a
+An authored proposal may also name a
 single image in the agent's workspace, and review then shows that image on the
 card in place of the generic artwork. The image file itself is not copied.
 OpenClaw decodes it and writes a new PNG, at most 512 pixels on its longer side
@@ -328,6 +314,16 @@ automations:
     message: Summarize active incidents.
 ```
 
+A `workspace.files` entry can mark a script executable on the new agent:
+
+```yaml
+workspace:
+  files:
+    - source: workspace/scripts/brief.sh
+      path: scripts/brief.sh
+      executable: true
+```
+
 A bundled skill folder must contain a valid root `SKILL.md`. Add installs that
 folder under the new agent's ordinary workspace `skills/` directory, using its
 native skill identity. Supporting files are included automatically, including
@@ -358,7 +354,7 @@ apply `delivery`. To post a summary to a channel, configure delivery in the
 automation's settings after Add. Previously added jobs keep their saved session
 target; change those in the automation's settings if needed.
 
-Environment values remain unresolved references; never package credentials.
+Environment entries use unresolved references such as `API_KEY: "${API_KEY}"`. A remote connection lists header names in `headerInputs`, for example `headerInputs: [Authorization]`. Add leaves a new header blank. Fill in the value under **Settings → MCP** before enabling automations that depend on it.
 Shared plugins and MCP servers must match existing declarations exactly or Add
 reports the conflict without replacing them. An MCP server's `timeout` and
 `connectTimeout` are in seconds; Add stores and compares them as
@@ -367,7 +363,7 @@ trust warnings require explicit consent. Automations are assigned to the new age
 If a declared plugin still needs setup, a referenced environment variable is
 missing, or an OAuth MCP server is not authorized, Add creates the declared
 automations disabled. Their schedules, prompts, and imported scratch stay intact.
-Connect the requirement through its ordinary plugin or MCP controls, then enable
+Fill in any missing connection headers or connect the requirement through its ordinary plugin or MCP controls, then enable
 the jobs through the agent's automation controls; Add does not create substitute
 routines or automatically enable disabled jobs later.
 

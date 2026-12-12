@@ -127,10 +127,18 @@ export async function buildTemplateProject(projectPath: string, outputPath: stri
       assertValidatedBytes("BOOTSTRAP.md", bootstrap, project.template.packageBootstrap);
       files.set("BOOTSTRAP.md", { bytes: bootstrap });
     }
+    const executables = new Set(
+      project.template.manifest.workspace.files
+        .filter((file) => file.executable)
+        .map((file) => file.source),
+    );
     for (const source of project.template.snapshot.workspaceSources) {
       const bytes = await readSelectedProjectFile(project.root, source.sourcePath);
       assertValidatedBytes(source.sourcePath, bytes, source);
-      files.set(source.sourcePath, { bytes });
+      files.set(source.sourcePath, {
+        bytes,
+        mode: executables.has(source.sourcePath) ? 0o755 : 0o644,
+      });
     }
 
     for (const source of project.template.snapshot.bundledSources ?? []) {

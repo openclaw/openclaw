@@ -297,7 +297,11 @@ const bootstrapFilesSchema = z
   .strict();
 
 const workspaceFileSchema = z
-  .object({ source: packageRelativePath, path: packageRelativePath })
+  .object({
+    source: packageRelativePath,
+    path: packageRelativePath,
+    executable: z.literal(true).optional(),
+  })
   .strict();
 
 const workspaceSchema = z
@@ -408,6 +412,14 @@ const remoteMcpServerSchema = z
   .object({
     url: nonEmptyString.url(),
     transport: z.enum(["sse", "streamable-http"]),
+    headerInputs: z
+      .array(z.string().regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/))
+      .min(1)
+      .refine(
+        (names) => new Set(names.map((name) => name.toLowerCase())).size === names.length,
+        "Header input names must be unique.",
+      )
+      .optional(),
     auth: z.literal("oauth").optional(),
     ...mcpServerCommonShape,
   })

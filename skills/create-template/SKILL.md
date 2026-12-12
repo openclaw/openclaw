@@ -6,19 +6,17 @@ user-invocable: true
 
 # Create a Template
 
-## While the person waits
+Stay with this agent in this conversation. Prepare a private draft. The person decides whether to publish it.
 
-Stay with this agent in this conversation. A request to create a Template means prepare a private copy for review, not publish it.
-
-The person may ask to share this agent, or describe a new Template to make: a role, the plugins it uses, the automations it runs. Both are drafted here in the same way, with the same inventory command, progress messages, single proposal write and review card. A described Template takes its content from the description instead of from this agent, and step 3 says how. Don't build its package by hand or in another repository.
-
-1. **Start in chat.** Say “I'm drafting the Template now. I'll check what goes with it.” Then run one inventory command using this skill's absolute directory:
+1. **Start in chat.** Say “I'm drafting the Template now. I'll check what goes with it.” Run the existing inventory command:
 
    `node <absolute-skill-directory>/scripts/inventory.mjs <absolute-current-agent-workspace> --agent <this agent's id> --json`
 
-   Add `--draft <id>` only for the request-specific `workContext.detail.draftId` supplied by the Control UI. Otherwise the command starts a fresh draft. Keep its `draftId` and `draftPath`; never look for the latest draft or reuse another request's. It checks instructions, the avatar, skills, plugins and automations together. Don't run separate lookups for the sake of narration. If a lookup warned, say what you couldn't check rather than treating it as empty. If the command result is uncertain, inspect it before retrying.
+   **Create template** in the agent menu and requests to make a Template from this agent use this command as written. It saves the exact copy. When the person describes a different Template, add `--describe` to inventory available dependencies for the proposal.
 
-   Once the inventory supplies the request-specific `draftId`, call `screen(action="template_review", draftId="<this request's draftId>")` in this conversation. The card can offer browser sign-in while you draft. Do not wait for approval, request a token, or ask for another message. If the card cannot open, keep drafting privately.
+   Add `--draft <id>` only for the request-specific `workContext.detail.draftId` supplied by the Control UI. Otherwise the command starts a fresh draft. Keep its `draftId` and `draftPath`. Relay any warnings. If the command result is uncertain, inspect it before retrying.
+
+   Call `screen(action="template_review", draftId="<returned draftId>")` in this conversation. For a copy of the current agent, the files are already saved. Finish with the review card, or explain how to reopen the private review if the card is unavailable. For a described Template, continue below while the card offers sign-in.
 
 2. **Send two short updates, at the decisions they describe.** Use `message(action="send", final=false)` in this chat, with no target. Send each as its own call in its own turn, before the file write. Don't send them as one paragraph, batch them with the write, or wait until the card opens. If messaging is unavailable, use ordinary progress text at the same steps.
    - As you choose skills and plugins, say what you're adding: “I'm adding Calendar Briefs and the Google Calendar plugin for the morning brief.”
@@ -26,9 +24,7 @@ The person may ask to share this agent, or describe a new Template to make: a ro
 
    These are examples, not a script. Use only facts from this agent, or from the person's description when the Template is a new one. One or two short sentences per message; no role essay, file names, internal terms, personal details, or inventory counts. The three messages should tell the person something new each time.
 
-3. **Write once.** To share this agent, use the agent's role and working instructions already in context. Only read a missing or truncated instruction if it defines the role. If there's no single coherent role, ask which one to share. Write the [proposal](#proposal-format) directly to `draftPath` with one file write. In a simple Template, a few concrete instructions about how to do the job are enough. Include what makes this agent useful, how it handles uncertainty, and when it hands work back. No word quota. Don't repeat the scope in the body or create another file just to restate the same instructions.
-
-   Write for a new owner. Never copy raw conversations, memories, `USER.md`, private URLs, paths, accounts, credentials or personal facts. Include required skills, plugins and automations even when that takes longer. Use the inventory's exact ClawHub ref and version. For a required workspace skill, read its `SKILL.md`, then re-author it and its supporting text for a new owner. Don't invent dependencies, copy installed plugin trees, or carry an automation just because it's available. When sharing this agent, choose only from the active automations in this inventory. Leave paused automations on the source agent; don't reconstruct them from memory. Use the inventory preview to select jobs, not to reconstruct their instructions. Read each selected job’s complete instructions before rewriting it without the original owner’s details; preserve scope and approval conditions.
+3. **Write once.** Write the [proposal](#proposal-format) to this request's `draftPath` with one file write. Describe how to do the job, handle uncertainty, and hand work back. Keep conversations, memories, personal details, private URLs, local paths and secret values out of the proposal.
 
    For a described Template, write the role, scope, instructions and automations from the description. Its automations are new and need not exist on this agent. Leave out this agent's avatar, its automations, and any skill or plugin the person didn't name. For one they did name, use the inventory's ref and version when it has them. The inventory only knows how something was installed here, so a published plugin that was installed from a local file is counted in `notPortable` without a ref. Look that one up with a tool you have, such as `plugins(action="search", query="<name>")`, and declare the package `name` and `latestVersion` it returns. If you can't find an exact published release, say so and leave it out instead of guessing a ref or version.
 
@@ -45,7 +41,6 @@ Write one JSON object to `draftPath`:
   "name": "research-brief",
   "description": "Turn a question and sources into a cited brief.",
   "version": "0.1.0",
-  "avatar": "avatars/agent.png",
   "scope": {
     "input": "A research question and sources.",
     "job": "Compare the evidence for each answer.",
@@ -58,11 +53,10 @@ Write one JSON object to `draftPath`:
 ```
 
 - `name` is a lowercase unscoped package slug and must equal `agent.id`; `version` is exact semver, `0.1.0` for a first draft. Do not use the current agent's personal name unless it describes the role.
-- `avatar` is the inventory's `avatar` value, copied unchanged, so the Template keeps this agent's picture; omit the field when the inventory has none or the Template is not based on this agent. Review adds the image file and its manifest entries, so do not declare the avatar in the manifest yourself.
 - `scope` has all four fields, each one or two sentences. Review appends them to `CLAW.md`.
 - `manifest` is the complete `CLAW.md` text: YAML frontmatter, then a Markdown body that becomes the new agent's `SOUL.md`. Keep `schemaVersion: 1`. `categories` is an optional top-level frontmatter key beside `agent`: a list of one to three lowercase slugs such as `engineering`, `operations`, `research`, `productivity`, or `personal`.
 - Set `agent.id` to the slug. The card derives a display name from it unless you provide `agent.name`, and uses the top-level `description`. Leave out `tools`, `sandbox`, and `model` unless the person asked for them; a tool profile is rejected without an explicit allowlist of concrete tool names, and the new agent otherwise inherits its host's defaults.
-- Use `files: []` unless the role needs another file. Each workspace file is newly authored text in `files`, mapped in the frontmatter. An entry has exactly two fields, the package-relative path and the full text: `{ "path": "skills/portable-checklist/SKILL.md", "content": "---\nname: portable-checklist\n..." }`. Use `workspace.bootstrapFiles` for startup files such as `AGENTS.md` and `workspace.files` (`source`, `path`) for others. The body already supplies `SOUL.md`; do not map `SOUL.md` separately. A first-run script is a file at the path `BOOTSTRAP.md` with no frontmatter entry at all.
+- Use `files: []` unless the role needs another file. For a described Template, put newly authored text in `files` and map it in the frontmatter. Give each entry its package-relative path and full text: `{ "path": "skills/portable-checklist/SKILL.md", "content": "---\nname: portable-checklist\n..." }`. Use `workspace.bootstrapFiles` for startup files such as `AGENTS.md` and `workspace.files` (`source`, `path`) for others. The body already supplies `SOUL.md`; do not map `SOUL.md` separately. A first-run script is a file at the path `BOOTSTRAP.md` with no frontmatter entry at all.
 - Add dependency sections only when needed:
 
   ```yaml

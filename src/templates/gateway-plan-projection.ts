@@ -18,7 +18,11 @@ import {
   projectTemplateConfiguredAccess,
 } from "./gateway-disclosure.js";
 import { projectTemplateManifestDisclosure } from "./gateway-manifest-disclosure.js";
-import { digestTemplateMcpServer, templateMcpServerCollisionMessage } from "./mcp.js";
+import {
+  digestTemplateMcpServer,
+  templateMcpServerConfig,
+  templateMcpServerCollisionMessage,
+} from "./mcp.js";
 import { templatePluginAllowlistReviewMessage } from "./plugin-allowlist-blocker.js";
 import { isSafeTemplateRelativePath } from "./schema-portability.js";
 import { mcpServerSchema } from "./schema.js";
@@ -113,6 +117,7 @@ function mcpDeclaration(details: Record<string, unknown>) {
     "transport",
     "args",
     "env",
+    "headerInputs",
     "url",
     "auth",
     "toolFilter",
@@ -158,11 +163,12 @@ function mcpDeclaration(details: Record<string, unknown>) {
     declaration: {
       transport: server.transport,
       url: safeUrl.toString(),
+      ...(server.headerInputs ? { headerInputs: server.headerInputs } : {}),
       urlDigest: digestTemplateValue(server.url),
       ...(queryParameterNames.length ? { queryParameterNames } : {}),
       ...common,
     },
-    digest: digestTemplateMcpServer(server),
+    digest: digestTemplateValue(templateMcpServerConfig(server)),
   };
 }
 

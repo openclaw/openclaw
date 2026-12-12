@@ -157,9 +157,13 @@ export async function createTemplateWorkspaceFiles(
         };
         if (await workspace.exists(targetRelative)) {
           const retained = options.resume?.[expectedRecord.path];
+          if (retained !== digest) {
+            throw new TemplateWorkspaceWriteError();
+          }
+          const installed = await workspace.read(targetRelative);
           if (
-            retained !== digest ||
-            digestTemplateBytes((await workspace.read(targetRelative)).buffer) !== retained
+            digestTemplateBytes(installed.buffer) !== retained ||
+            (action.executable && process.platform !== "win32" && !(installed.stat.mode & 0o100))
           ) {
             throw new TemplateWorkspaceWriteError();
           }
@@ -181,6 +185,7 @@ export async function createTemplateWorkspaceFiles(
         await workspace.write(targetRelative, resolvedSource.content, {
           mkdir: true,
           overwrite: false,
+          ...(action.executable ? { mode: 0o700 } : {}),
           assertBeforeMutation: assertForwardCurrent,
         });
         fileIdentities.set(expectedRecord.path, await workspace.stat(targetRelative));

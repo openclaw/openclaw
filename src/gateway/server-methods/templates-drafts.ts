@@ -262,6 +262,7 @@ async function reviewTemplateDraft(
     items: snapshot.items,
     files: snapshot.files,
     scope: snapshot.scope,
+    ...(snapshot.skippedBinaryFiles ? { skippedBinaryFiles: snapshot.skippedBinaryFiles } : {}),
     ...(snapshot.iconUrl ? { iconUrl: snapshot.iconUrl } : {}),
     ...(publicationState ? { publicationState } : {}),
   };

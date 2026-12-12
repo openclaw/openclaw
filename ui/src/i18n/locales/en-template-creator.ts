@@ -5,6 +5,8 @@ import { en } from "./en.ts";
 const enTemplateCreator = {
   templatesDraft: {
     reviewTitle: "Review your template",
+    binaryFilesSkipped:
+      "This copy leaves out non-text files, such as images and compiled programs.",
     name: "Name",
     description: "Description",
     input: "Input",
@@ -56,6 +58,7 @@ const enTemplateCreator = {
       args: "Arguments",
       env: "Environment",
       headers: "Headers",
+      headerInputs: "Headers to fill in",
       toolFilter: "Tools",
       timeout: "Timeout",
       connectTimeout: "Connection timeout",

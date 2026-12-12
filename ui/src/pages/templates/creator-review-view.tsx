@@ -117,6 +117,9 @@ function TemplatePublishCard(props: ReviewProps) {
           {(description) => <p class="template-summary">{description()}</p>}
         </Show>
         <Show when={hint()}>{(message) => <p role="status">{message()}</p>}</Show>
+        <Show when={review()?.skippedBinaryFiles}>
+          <p class="template-summary">{t("templatesDraft.binaryFilesSkipped")}</p>
+        </Show>
         <Show when={state().error && status() !== "pending" && !busyAction()}>
           <InlineAlert tone="danger">{state().error}</InlineAlert>
         </Show>

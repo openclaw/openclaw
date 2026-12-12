@@ -58,6 +58,7 @@ export function TemplateImportReview(props: {
               ]),
             ),
           url: server.proposed?.url,
+          headerInputs: server.proposed?.headerInputs,
           urlDigest: server.proposed?.urlDigest,
           queryParameterNames: server.proposed?.queryParameterNames,
           auth: server.proposed?.authentication,

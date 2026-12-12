@@ -163,6 +163,7 @@ async function templateSchedulesNeedSetup(
     requirements.some(
       (requirement) =>
         requirement.kind === "plugin-setup" ||
+        requirement.kind === "mcp-header" ||
         (requirement.kind === "environment" && !env[requirement.name]?.trim()),
     )
   ) {

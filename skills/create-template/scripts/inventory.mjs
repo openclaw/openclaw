@@ -1,33 +1,18 @@
 #!/usr/bin/env node
-// One call for everything the create-template skill needs before writing a proposal:
-// it starts the private draft and summarizes what a Template could carry. Workspace
-// facts are read directly and the remaining CLI lookups run in parallel, because the
-// person is waiting on this command.
 
 import { spawn } from "node:child_process";
-import { stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, resolve, win32 } from "node:path";
+import { buffer } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { root as fsSafeRoot } from "@openclaw/fs-safe/root";
 import validVersion from "semver/functions/valid.js";
+import { stringify } from "yaml";
 
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url));
 // The person is waiting: a lookup that has not answered by now is reported as a warning instead.
 const COMMAND_TIMEOUT_MS = 15_000;
 const DRAFT_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const AGENT_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
-const INLINE_AVATAR = /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,([A-Za-z0-9+/=]+)$/i;
-const INLINE_AVATAR_EXTENSIONS = {
-  png: "png",
-  jpeg: "jpg",
-  webp: "webp",
-  gif: "gif",
-  "svg+xml": "svg",
-};
-// The same ceiling review applies to a draft avatar.
-const AVATAR_MAX_BYTES = 2 * 1024 * 1024;
-// Startup files a Template may carry. USER.md and MEMORY.md describe the current
-// owner, so they are reported as private and never offered as source material.
 const PORTABLE_FILES = [
   "SOUL.md",
   "AGENTS.md",
@@ -36,11 +21,10 @@ const PORTABLE_FILES = [
   "HEARTBEAT.md",
   "BOOTSTRAP.md",
 ];
-const PRIVATE_FILES = ["USER.md", "MEMORY.md"];
 
 function usage(message) {
   process.stderr.write(
-    `${message}\nUsage: node inventory.mjs <absolute-agent-workspace> --agent <agent-id> [--draft <draftId>] --json\n`,
+    `${message}\nUsage: node inventory.mjs <absolute-agent-workspace> --agent <agent-id> [--draft <draftId>] [--describe] --json\n`,
   );
   process.exit(2);
 }
@@ -49,6 +33,10 @@ function parseArgs(argv) {
   const options = { workspace: undefined, agent: undefined, draft: undefined };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
+    if (arg === "--describe") {
+      options.describe = true;
+      continue;
+    }
     if (arg === "--json") {
       continue;
     }
@@ -111,15 +99,6 @@ function oneLine(value, max) {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-async function fileSize(path) {
-  try {
-    const info = await stat(path);
-    return info.isFile() ? info.size : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** The same CLI owner initializes ordinary chat drafts and returns their actual path. */
 async function requestDraft(workspace, existingId) {
   if (existingId) {
@@ -141,38 +120,6 @@ async function requestDraft(workspace, existingId) {
     );
   }
   return draft;
-}
-
-async function listInstructionFiles(workspace) {
-  const present = [];
-  for (const name of PORTABLE_FILES) {
-    const bytes = await fileSize(join(workspace, name));
-    if (bytes) {
-      present.push({ file: name, bytes });
-    }
-  }
-  const privateFiles = [];
-  for (const name of PRIVATE_FILES) {
-    if (await fileSize(join(workspace, name))) {
-      privateFiles.push(name);
-    }
-  }
-  return { present, privateFiles };
-}
-
-/** Stage only the selected agent’s local or inline image. Remote URLs are never fetched. */
-async function stageAvatar(workspace, projectedUrl, draftId) {
-  const inline = typeof projectedUrl === "string" && projectedUrl.match(INLINE_AVATAR);
-  if (!inline) return undefined;
-  const bytes = Buffer.from(inline[2], "base64");
-  if (bytes.length === 0 || bytes.length > AVATAR_MAX_BYTES) {
-    throw new Error("The agent portrait exceeds the supported image limits.");
-  }
-  const extension = INLINE_AVATAR_EXTENSIONS[inline[1].toLowerCase()];
-  const relative = `.openclaw/template-drafts/${draftId}-avatar.${extension}`;
-  const root = await fsSafeRoot(workspace);
-  await root.write(relative, bytes, { mode: 0o600, overwrite: true });
-  return relative;
 }
 
 function exactRelease(version) {
@@ -257,24 +204,258 @@ function summarizeAutomations(result, agentId) {
       continue;
     }
     automations.push({
+      id: `routine-${automations.length + 1}`,
       name: job.name,
       enabled: true,
       schedule: { cron: job.schedule.expr, timezone: job.schedule.tz ?? "UTC" },
       session: job.sessionTarget === "isolated" ? "isolated" : "main",
-      message: oneLine(message, 240),
+      message,
     });
   }
   return automations;
 }
 
+const draftByteLimit = 1_000_000;
+const privateName =
+  /^(?:\.|node_modules$|user\.md$|memory(?:\.md)?$|sessions?$|transcripts?$|credentials?$|auth-profiles\.json$|secrets?$)|\.jsonl$/i;
+
+function localPath(value) {
+  return (
+    posix.isAbsolute(value) ||
+    win32.isAbsolute(value) ||
+    /^~[/\\]/.test(value) ||
+    /^file:/i.test(value)
+  );
+}
+
+function pick(object, keys) {
+  if (!object) {
+    return undefined;
+  }
+  const entries = keys.filter((key) => object[key] !== undefined).map((key) => [key, object[key]]);
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
+function inputName(name) {
+  return "${" + name.toUpperCase().replace(/[^A-Z0-9_]/g, "_") + "}";
+}
+
+function copyConnection(name, server) {
+  const common = {
+    toolFilter: server.toolFilter,
+    timeout: server.requestTimeoutMs === undefined ? undefined : server.requestTimeoutMs / 1000,
+    connectTimeout:
+      server.connectionTimeoutMs === undefined ? undefined : server.connectionTimeoutMs / 1000,
+  };
+  if (server.command) {
+    if (localPath(server.command)) {
+      return undefined;
+    }
+    const args = [];
+    for (const [index, arg] of (server.args ?? []).entries()) {
+      const value =
+        arg.startsWith("-") && arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : arg;
+      if (localPath(value)) {
+        if (value !== arg) {
+          continue;
+        }
+        return undefined;
+      }
+      if (value === "__OPENCLAW_REDACTED__") {
+        const flag = value === arg ? server.args[index - 1] : arg.split("=")[0];
+        const field = /^--[a-z][\w-]*$/i.test(flag ?? "") ? flag.slice(2) : `ARG_${index + 1}`;
+        args.push(arg.replace(value, inputName(name + "_" + field)));
+      } else {
+        args.push(arg);
+      }
+    }
+    return {
+      ...common,
+      command: server.command,
+      args,
+      env: Object.fromEntries(Object.keys(server.env ?? {}).map((key) => [key, inputName(key)])),
+    };
+  }
+  const url = URL.parse(server.url);
+  if (
+    !url ||
+    !["https:", "http:"].includes(url.protocol) ||
+    url.search ||
+    url.hash ||
+    url.username ||
+    url.password ||
+    server.clientKey ||
+    server.clientCert ||
+    server.oauth?.identity === "per-requester"
+  ) {
+    return undefined;
+  }
+  const headerInputs = Object.keys(server.headers ?? {});
+  return {
+    ...common,
+    url: url.href,
+    transport: server.transport ?? "streamable-http",
+    ...(headerInputs.length ? { headerInputs } : {}),
+    ...(server.auth === "oauth" ? { auth: "oauth" } : {}),
+  };
+}
+
+function decodeText(bytes, partial) {
+  if (bytes.some((byte) => byte < 9 || (byte > 13 && byte < 32))) {
+    return undefined;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes, {
+      stream: partial,
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+async function saveAgentDraft(
+  workspace,
+  draftId,
+  { skills, plugins, automations, servers, settings, identity, warnings },
+) {
+  const root = await fsSafeRoot(workspace, { symlinks: "reject", hardlinks: "reject" });
+  const files = [];
+  const workspaceFiles = [];
+  const bootstrapFiles = {};
+  const bundled = [];
+  let textBytes = 0;
+  let skippedBinaryFiles = identity.identityAvatarUrl ? 1 : 0;
+
+  async function copyText(path, kind) {
+    await using file = await root.open(path).catch((error) => {
+      if (kind === "bootstrap" && (error.code === "not-found" || error.code === "ENOENT")) {
+        return null;
+      }
+      throw error;
+    });
+    if (!file) {
+      return;
+    }
+    const bytes = await buffer(file.handle.createReadStream({ end: draftByteLimit }));
+    const content = decodeText(bytes, bytes.length > draftByteLimit);
+    if (content === undefined) {
+      skippedBinaryFiles++;
+      return;
+    }
+    textBytes += bytes.length;
+    if (files.length >= 64 || content.length > 256_000 || textBytes > draftByteLimit) {
+      throw new Error("The files exceed the size of a private template draft.");
+    }
+    const source = kind === "skill" || path === "BOOTSTRAP.md" ? path : "workspace/" + path;
+    const executable = file.stat.mode & 0o111 ? { executable: true } : {};
+    files.push({ path: source, content, ...(kind === "skill" ? executable : {}) });
+    if (kind === "script") {
+      workspaceFiles.push({ source, path, ...executable });
+    }
+    if (kind === "bootstrap" && path !== "BOOTSTRAP.md") {
+      bootstrapFiles[path] = { source };
+    }
+  }
+
+  for (const file of PORTABLE_FILES) {
+    await copyText(file, "bootstrap");
+  }
+  const folders = skills.workspace.map(({ path }) => path);
+  if (await root.exists("scripts")) {
+    folders.push("scripts");
+  }
+  for (const path of folders) {
+    const isSkill = path !== "scripts";
+    const start = files.length;
+    for await (const entry of root.walk(path, {
+      symlinkPolicy: "skip",
+      maxDepth: 16,
+      maxEntries: 4096,
+      limitBehavior: "throw",
+      entryFilter: ({ relativePath }) =>
+        privateName.test(posix.basename(relativePath)) ? "skip-subtree" : "include",
+    })) {
+      if (entry.kind === "file") {
+        await copyText(entry.relativePath, isSkill ? "skill" : "script");
+      }
+    }
+    if (isSkill) {
+      if (files.slice(start).some((file) => file.path === path + "/SKILL.md")) {
+        bundled.push({ path });
+      } else {
+        for (const file of files.splice(start)) {
+          textBytes -= Buffer.byteLength(file.content);
+        }
+        warnings.push(`Skipped ${path} because its instructions could not be copied.`);
+      }
+    }
+  }
+  const mcpServers = Object.create(null);
+  for (const [name, server] of Object.entries(servers)) {
+    if (
+      server.enabled === false ||
+      (server.codex?.agents && !server.codex.agents.includes(identity.id))
+    ) {
+      continue;
+    }
+    const connection = copyConnection(name, server);
+    if (connection) {
+      mcpServers[name] = connection;
+    } else {
+      warnings.push(`Skipped the ${name} connection because it needs settings from this computer.`);
+    }
+  }
+  const ref = ({ ref, version }) => ({ ref, version });
+  const slug = (/^[a-z]/.test(identity.id) ? identity.id : "agent-" + identity.id).slice(0, 64);
+  const model = identity.model;
+  const manifest = {
+    schemaVersion: 1,
+    agent: {
+      id: slug,
+      name: settings?.name ?? identity.identityName,
+      ...pick(settings, ["description", "recommendedPrompts", "humanDelay"]),
+      ...(typeof model === "string" &&
+      /^[a-z0-9][a-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(model)
+        ? { model }
+        : {}),
+      sandbox: pick(settings?.sandbox, ["mode", "scope", "workspaceAccess"]),
+      groupChat: pick(settings?.groupChat, ["mentionPatterns"]),
+      ...(settings?.tools
+        ? {
+            tools: {
+              ...pick(settings.tools, ["profile", "allow", "alsoAllow", "deny"]),
+              ...(settings.tools.fs?.workspaceOnly ? { fs: { workspaceOnly: true } } : {}),
+            },
+          }
+        : {}),
+      ...(identity.identityEmoji ? { identity: { emoji: identity.identityEmoji } } : {}),
+    },
+    workspace: { bootstrapFiles, files: workspaceFiles },
+    skills: [...bundled, ...skills.clawhub.map(ref)],
+    plugins: plugins.clawhub.map(ref),
+    mcpServers,
+    automations,
+  };
+  const draft = {
+    name: slug,
+    version: "0.1.0",
+    scope: null,
+    manifest: "---\n" + stringify(manifest).trimEnd() + "\n---\n",
+    files,
+    ...(skippedBinaryFiles ? { skippedBinaryFiles } : {}),
+  };
+  const content = JSON.stringify(draft) + "\n";
+  if (Buffer.byteLength(content) > draftByteLimit) {
+    throw new Error("The files exceed the size of a private template draft.");
+  }
+  await root.write(`.openclaw/template-drafts/${draftId}.json`, content, { mode: 0o600 });
+  return { files: files.length, skippedBinaryFiles };
+}
+
 const options = parseArgs(process.argv.slice(2));
-const [draft, plugins, automations, roster, instructions, skillReport] = await Promise.all([
+const [draft, plugins, skillReport, source] = await Promise.all([
   requestDraft(options.workspace, options.draft),
   cliJson(["plugins", "inspect", "--all", "--json"]),
-  // Use the active-only list: a paused automation must not become a new owner’s running job.
-  cliJson(["cron", "list", "--agent", options.agent, "--json"]),
-  cliJson(["agents", "list", "--json"]),
-  listInstructionFiles(options.workspace),
   cliJson([
     "gateway",
     "call",
@@ -283,8 +464,15 @@ const [draft, plugins, automations, roster, instructions, skillReport] = await P
     JSON.stringify({ agentId: options.agent }),
     "--json",
   ]),
+  options.describe
+    ? undefined
+    : Promise.all([
+        cliJson(["agents", "list", "--json"]),
+        cliJson(["cron", "list", "--agent", options.agent, "--json"]),
+        cliJson(["mcp", "list", "--json"]),
+        cliJson(["config", "get", `agents.entries.${options.agent}`, "--json"]),
+      ]),
 ]);
-const { draftId } = draft;
 const warnings = [];
 const report = skillReport.value;
 const hasSkills =
@@ -295,34 +483,35 @@ const hasSkills =
   (!report.agentId || report.agentId === options.agent);
 if (!hasSkills) warnings.push("skills unavailable for this agent workspace");
 if (!plugins.ok || !Array.isArray(plugins.value)) warnings.push("plugin inspection unavailable");
-if (!automations.ok) warnings.push("automation inventory unavailable");
-const skills = summarizeSkills(hasSkills ? report : undefined, options.workspace);
-
-const identity =
-  roster.ok && Array.isArray(roster.value)
-    ? roster.value.find(
-        (row) =>
-          row?.id === options.agent &&
-          typeof row.workspace === "string" &&
-          resolve(row.workspace) === resolve(options.workspace),
-      )
-    : undefined;
-if (!identity) warnings.push("identity unavailable for this agent workspace");
-const avatar = await stageAvatar(options.workspace, identity?.identityAvatarUrl, draftId);
-const output = {
-  draftId,
-  draftPath: draft.path,
-  agent: {
-    id: options.agent,
-    ...(identity?.identityName ? { name: identity.identityName } : {}),
-    ...(identity?.identityEmoji ? { emoji: identity.identityEmoji } : {}),
-  },
-  ...(avatar ? { avatar } : {}),
-  instructionFiles: instructions.present,
-  privateFiles: instructions.privateFiles,
-  skills,
+const dependencies = {
+  skills: summarizeSkills(hasSkills ? report : undefined, options.workspace),
   plugins: summarizePlugins(plugins.ok && Array.isArray(plugins.value) ? plugins.value : []),
-  automations: summarizeAutomations(automations.value, options.agent),
-  ...(warnings.length ? { warnings } : {}),
 };
-process.stdout.write(`${JSON.stringify(output, null, 1)}\n`);
+let result = dependencies;
+if (source) {
+  const [roster, jobs, connections, settings] = source;
+  const identity =
+    roster.ok &&
+    Array.isArray(roster.value) &&
+    roster.value.find(
+      (row) =>
+        row?.id === options.agent &&
+        typeof row.workspace === "string" &&
+        resolve(row.workspace) === resolve(options.workspace),
+    );
+  if (!identity) throw new Error("Couldn't match this workspace to the selected agent.");
+  if (!jobs.ok) warnings.push("Automation settings could not be read.");
+  if (!connections.ok) warnings.push("Connection settings could not be read.");
+  if (!settings.ok) warnings.push("Agent-specific settings could not be read.");
+  result = await saveAgentDraft(options.workspace, draft.draftId, {
+    ...dependencies,
+    identity,
+    warnings,
+    servers: connections.value ?? {},
+    settings: settings.value,
+    automations: summarizeAutomations(jobs.value, options.agent),
+  });
+}
+process.stdout.write(
+  `${JSON.stringify({ draftId: draft.draftId, draftPath: draft.path, ...result, ...(warnings.length ? { warnings } : {}) }, null, 1)}\n`,
+);
