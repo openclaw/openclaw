@@ -566,3 +566,16 @@ it("records completed untagged and detached identity explicitly", async ({ repo 
     });
   }
 });
+
+it("does not certify Git identity when the tag observation fails", async ({ repo }) => {
+  const actual = processExec.runCommandWithTimeout;
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) =>
+    argv.includes("describe")
+      ? Promise.reject(new Error("tag inspection failed"))
+      : actual(argv, options),
+  );
+  const identity = await resolveUpdateInstallIdentity({ root: repo });
+  expect(identity.git).toMatchObject({ error: expect.stringContaining("tag identity") });
+  expect(identity.git).not.toHaveProperty("identityKnown");
+  expect(() => resolveEffectiveUpdateChannel(identity)).toThrow("tag identity");
+});

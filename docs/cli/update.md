@@ -21,6 +21,9 @@ back automatically. See [Updating](/install/updating).
 Git checkouts also accept `openclaw update --sha <full-commit>` with a full
 40-character hexadecimal SHA-1 commit ID. This selects one commit without changing
 the stored update channel, including checkouts without a configured upstream.
+An explicit `--sha` also authorizes selecting an older commit without a separate
+downgrade prompt. Exact `--tag` updates still require confirmation (or `--yes`)
+when the target may be older. Other update safety checks still apply.
 
 PostgreSQL stores whose copy-time estimate exceeds the update window keep
 in-place migration, with a recorded warning and without automatic data rollback.

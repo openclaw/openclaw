@@ -729,12 +729,12 @@ it("refuses unknown implicit Git identity before admission or acknowledgement", 
   install.git = { tag: null, branch: null, error: "incomplete Git response" };
   const { respond, broadcast } = await invoke({});
   expect(respond).toHaveBeenCalledExactlyOnceWith(
-    false,
-    undefined,
+    true,
     expect.objectContaining({
-      code: "UNAVAILABLE",
+      runId: null,
+      ok: false,
+      code: "git-target-lookup-failed",
       message: expect.stringContaining("incomplete Git response"),
-      details: { reason: "git-target-lookup-failed" },
     }),
   );
   expect(await listUpdateRunsAsync()).toEqual([]);
@@ -778,9 +778,8 @@ it("keeps a scheduled package target waiting when its channel cannot be admitted
   const before = campaign.getState();
   const { respond } = await invoke({});
   expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ code: "UNAVAILABLE" }),
+    true,
+    expect.objectContaining({ runId: null, ok: false, code: "git-target-lookup-failed" }),
   );
   expect(campaign.getState()).toBe(before);
   expect(campaign.getRunId()).toBeUndefined();

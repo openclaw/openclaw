@@ -68,6 +68,7 @@ const packageTarget = vi.hoisted(() => ({ version: "" }));
 const confirmDowngrade = vi.hoisted(() =>
   vi.fn<() => Promise<"confirmed" | "cancelled" | "confirmation-required">>(),
 );
+const identityRefusal = vi.hoisted(() => ({ enabled: false }));
 const gatewayRunId = vi.hoisted(() => "e901d247-3929-4f73-94ef-0e54efbcfb73");
 const createRun = vi.hoisted(() => vi.fn(async () => ({ runId: gatewayRunId })));
 const finishRun = vi.hoisted(() => vi.fn(async () => undefined));
@@ -183,7 +184,19 @@ vi.mock("../gateway/call.js", async (importOriginal) => ({
       sent.push(structuredClone(request.params));
       return runsGet.length
         ? { runId: gatewayRunId, ok: true }
-        : { runId: null, ok: false, message: "refused for the test" };
+        : {
+            runId: null,
+            ok: false,
+            message: identityRefusal.enabled
+              ? "Git tag identity could not be inspected"
+              : "refused for the test",
+            ...(identityRefusal.enabled
+              ? {
+                  code: "git-target-lookup-failed",
+                  result: { status: "error", reason: "git-target-lookup-failed" },
+                }
+              : {}),
+          };
     }
     if (request.method === "update.runs.get" && runsGet.length) {
       const { run } = runsGet.shift()!();
@@ -208,6 +221,7 @@ afterEach(async () => {
   install.upstream = "origin/main";
   install.error = undefined;
   missingCredentials.enabled = false;
+  identityRefusal.enabled = false;
   localRun.status = "skipped";
   localRun.phase = "finished";
   localRun.origin = {};
@@ -448,6 +462,24 @@ it.each([
     const servingRoot = path.join(home.home, "serving");
     await fs.mkdir(servingRoot);
     await runCommandWithTimeout(["git", "init", servingRoot], { timeoutMs: 10_000 });
+    await runCommandWithTimeout(
+      [
+        "git",
+        "-C",
+        servingRoot,
+        "-c",
+        "user.name=OpenClaw Test",
+        "-c",
+        "user.email=test@openclaw.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "serving identity",
+      ],
+      { timeoutMs: 10_000 },
+    );
     vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
       root: servingRoot,
       version,
@@ -578,7 +610,7 @@ it.each(["timeout", "preparation"] as const)(
   },
 );
 
-it.each(["rpc-fallback", "refused", "failed", "rolled-back"] as const)(
+it.each(["rpc-fallback", "refused", "identity-refused", "failed", "rolled-back"] as const)(
   "restores the actual pre-RPC channel after %s despite stale caller facts",
   async (outcome) => {
     const configPath = path.join(home.home, "openclaw.json");
@@ -591,6 +623,8 @@ it.each(["rpc-fallback", "refused", "failed", "rolled-back"] as const)(
       vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockRejectedValue(
         new Error("lookup failed"),
       );
+    } else if (outcome === "identity-refused") {
+      identityRefusal.enabled = true;
     } else if (outcome !== "refused") {
       runsGet.push(() => ({ run: { status: outcome, phase: "finished" } }));
     }
@@ -601,9 +635,13 @@ it.each(["rpc-fallback", "refused", "failed", "rolled-back"] as const)(
       channel: "dev",
       storedChannel: "stable",
     });
-    if (outcome === "rpc-fallback" || outcome === "refused") {
+    if (outcome === "rpc-fallback" || outcome === "refused" || outcome === "identity-refused") {
       await expect(update).rejects.toThrow(
-        outcome === "rpc-fallback" ? "lookup failed" : "refused for the test",
+        outcome === "rpc-fallback"
+          ? "lookup failed"
+          : outcome === "identity-refused"
+            ? "Git tag identity could not be inspected"
+            : "refused for the test",
       );
     } else {
       await update;

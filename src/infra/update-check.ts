@@ -350,6 +350,9 @@ async function readGitUpdateIdentity(
     }
     throw error;
   }
+  if (!tag) {
+    return { branch: null, tag: null, error: "Git tag identity could not be inspected" };
+  }
   return branch?.code === 0
     ? {
         identityKnown: true,

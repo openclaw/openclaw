@@ -1,7 +1,6 @@
 // `update.run`: admit the request, record the run, answer with its ID, then prepare the
 // release in the background. A pending trial ends with a cooperative restart; the launcher
 // switches and the Gateway that starts next finishes the run (src/update/gateway-trial.ts).
-import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
@@ -121,14 +120,15 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     }
   } catch (error) {
     if (!(error instanceof UpdatePreMutationError)) throw error;
-    respond(
-      false,
-      undefined,
-      errorShape(ErrorCodes.UNAVAILABLE, error.message, {
-        details: { reason: error.reason },
-        retryable: true,
-      }),
-    );
+    // An admitted request with no run uses the normal refusal payload so the CLI can
+    // restore its provisional channel write without treating dispatch as uncertain.
+    respond(true, {
+      runId: null,
+      ok: false,
+      code: error.reason,
+      message: error.message,
+      result: { status: "error", reason: error.reason },
+    });
     return;
   }
   if (adoption?.status === "mismatch" || adoption?.status === "applying") {
