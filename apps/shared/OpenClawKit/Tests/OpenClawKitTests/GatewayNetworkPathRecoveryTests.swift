@@ -476,7 +476,9 @@ struct GatewayNetworkPathRecoveryTests {
     private enum RecoveryWake: Sendable, CaseIterable { case none, beforeNonce, afterLateNonce, duringAdmission }
 
     @Test(arguments: RecoveryWake.allCases)
-    private func `a late challenge or readiness wake restores a shared keepalive reconnect`(wake: RecoveryWake) async throws {
+    private func `a late challenge or readiness wake restores a shared keepalive reconnect`(
+        wake: RecoveryWake) async throws
+    {
         let keepalive = PathRecoverySleep()
         let upgrades = PathRecoveryEvents<Void>()
         let disconnected = PathRecoveryEvents<UInt64>()
@@ -542,8 +544,11 @@ struct GatewayNetworkPathRecoveryTests {
         let start = ContinuousClock.now
         let timeout = URLError(.timedOut)
         func record(_ policy: inout GatewayConnectFailureBackoff, _ error: Error, at seconds: Int) {
-            policy.record(error: error, pendingDeviceTokenRetry: false, supportedProtocols: 3...4,
-                          now: start.advanced(by: .seconds(seconds)))
+            policy.record(
+                error: error,
+                pendingDeviceTokenRetry: false,
+                supportedProtocols: 3...4,
+                now: start.advanced(by: .seconds(seconds)))
         }
         backoff.recoveringFromKeepalive = true
         // At shorter rungs a delayed hello could outlive the original retry slot.

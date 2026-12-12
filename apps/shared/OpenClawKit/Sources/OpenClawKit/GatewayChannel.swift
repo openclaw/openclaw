@@ -32,8 +32,11 @@ public actor GatewayChannelActor {
     private var connectAttemptTask: Task<Void, Never>?
     private var recoveryHandshakeDeadline: Task<Void, Error>?
     private struct RetryAfterRecoveryWake: LocalizedError {
-        var errorDescription: String? { "gateway route became ready; retrying connection" }
+        var errorDescription: String? {
+            "gateway route became ready; retrying connection"
+        }
     }
+
     /// Socket ownership epoch. Every callback and send stays bound to the task
     /// that admitted it so a late failure cannot tear down a replacement socket.
     private var connectionGeneration: UInt64 = 0
@@ -483,7 +486,9 @@ public actor GatewayChannelActor {
         }
         let connectHello: HelloOk
         do {
-            connectHello = try await self.connectHandshake(task: connectTask, connectionGeneration: connectionGeneration)
+            connectHello = try await self.connectHandshake(
+                task: connectTask,
+                connectionGeneration: connectionGeneration)
             try self.requireCurrentConnection(connectionGeneration)
         } catch is RetryAfterRecoveryWake {
             // This socket never completed hello. Retire it without publishing a disconnect
