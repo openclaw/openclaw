@@ -3,7 +3,7 @@ import path from "node:path";
 import { retainEntryForPublication } from "@openclaw/fs-safe/advanced";
 import { syncKnowledgeDirectory } from "./directory-sync.js";
 import { RECORD_MAX_BYTES, AUXILIARY_MAX_BYTES } from "./limits.js";
-import { digest, MAX_ENTRIES } from "./scan-primitives.js";
+import { digest, MAX_ENTRIES, stampedScanEntry, type ScanDirectories } from "./scan-primitives.js";
 import { SOURCE_DESCRIPTOR_MAX_BYTES } from "./source-descriptors.js";
 
 // Backslash or any C0 control character.
@@ -361,27 +361,32 @@ export class PublicationFiles {
    * snapshots mean no file was added, removed or rewritten: any rewrite
    * changes ctime. Reading stamps keeps each publication independent of how
    * much knowledge the scope holds. */
-  snapshot(scope: string, tolerateUnsafe = false): string {
+  snapshot(scope: string, tolerateUnsafe = false, captured?: ScanDirectories): string {
     const entries: [string, string][] = [];
     let count = 0;
     const walk = (relative: string, depth = 0) => {
       if (depth > 8) {
         throw new Error("Vault directory depth exceeds 8");
       }
-      // Guard each directory once; its entries are then lstat'ed in place and
-      // subdirectories are guarded again when walked.
-      let names: string[], directory: string;
-      try {
-        directory = path.dirname(this.guard(`${relative}/.probe`));
-        names = fs.readdirSync(directory);
-      } catch (e) {
-        // SAFETY: fs calls and guard() throw Node Error objects; code is optional on ErrnoException.
-        if ((e as NodeJS.ErrnoException).code === "ENOENT") {
-          return;
+      const observed = captured?.get(
+        relative === scope ? "" : `${relative.slice(scope.length + 1)}/`,
+      );
+      let names: string[] = [];
+      let directory: string | undefined;
+      if (!observed) {
+        try {
+          directory = path.dirname(this.guard(`${relative}/.probe`));
+          names = fs.readdirSync(directory).toSorted();
+        } catch (e) {
+          // SAFETY: fs calls and guard() throw Node Error objects; code is optional on ErrnoException.
+          if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+            return;
+          }
+          throw e;
         }
-        throw e;
       }
-      for (const name of names.toSorted()) {
+      for (const entry of observed ?? names) {
+        const name = typeof entry === "string" ? entry : entry.name;
         if (
           name === ".knowledge-history" ||
           name.toLowerCase() === ".git" ||
@@ -395,25 +400,25 @@ export class PublicationFiles {
         if (UNSAFE_PATH_CHARACTER.test(name)) {
           throw new Error("Unsafe publication path");
         }
-        const target = `${relative}/${name}`,
-          stat = fs.lstatSync(path.join(directory, name), { bigint: true });
-        if (stat.isSymbolicLink() || (stat.isFile() && stat.nlink !== 1n)) {
+        const target = `${relative}/${name}`;
+        const observedEntry =
+          typeof entry === "string"
+            ? stampedScanEntry(name, fs.lstatSync(path.join(directory!, name), { bigint: true }))
+            : entry;
+        if (observedEntry.isSymbolicLink || observedEntry.hardlinked) {
           if (tolerateUnsafe) {
             continue;
           } // Read-side Git observation never follows unsafe entries.
           throw new Error("Unsafe publication directory entry");
         }
-        if (stat.isDirectory()) {
+        if (observedEntry.isDirectory) {
           entries.push([target, "directory"]);
           walk(target, depth + 1);
         }
         // Stamps only: two snapshots of an unchanged file must compare equal
         // whenever they are taken. accept() re-verifies record contents.
-        else if (stat.isFile() && /\.(md|ya?ml)$/.test(name)) {
-          entries.push([
-            target,
-            `${stat.mode}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
-          ]);
+        else if (observedEntry.isFile && /\.(md|ya?ml)$/.test(name)) {
+          entries.push([target, observedEntry.stamp]);
         }
       }
     };

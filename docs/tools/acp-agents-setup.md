@@ -313,7 +313,9 @@ configured `plugins.entries.acpx.config.mcpServers` stay available next to it;
 a configured server named `openclaw` makes the turn fail until you rename it.
 When a tool policy makes OpenClaw run Antigravity with its native tools
 blocked, that turn gets none of your configured servers, only the `openclaw`
-server when OpenClaw offers one.
+server when OpenClaw offers one. The turn's instructions tell Antigravity that
+its built-in tools are disabled, so it uses `openclaw` tools or answers without
+tools instead of trying a blocked tool first.
 
 ## Required config
 
