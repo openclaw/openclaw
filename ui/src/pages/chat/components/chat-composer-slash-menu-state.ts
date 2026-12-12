@@ -171,23 +171,18 @@ export function createSlashMenu() {
           return;
         }
         refreshPending = false;
-        reconcile(host);
+        setState((draft) => {
+          // Dismissal retires completion intent; a late refresh must not reopen it.
+          if (
+            (!draft.slashMenuOpen && !draft.slashMenuCompletion) ||
+            (draft.slashMenuMode === "args" && draft.slashMenuCompletion?.inline)
+          ) {
+            return;
+          }
+          // Parse the argument draft as well as its command token after refresh.
+          updateSlashMenu(host.getDraft(), draft, host, { skipSlashIntent: true });
+        });
       });
-  }
-
-  /** Re-reads an open menu's rows from the current catalog without new input. */
-  function reconcile(host: SlashMenuHost): void {
-    setState((draft) => {
-      // Dismissal retires completion intent; a catalog change must not reopen it.
-      if (
-        (!draft.slashMenuOpen && !draft.slashMenuCompletion) ||
-        (draft.slashMenuMode === "args" && draft.slashMenuCompletion?.inline)
-      ) {
-        return;
-      }
-      // Parse the argument draft as well as its command token.
-      updateSlashMenu(host.getDraft(), draft, host, { skipSlashIntent: true });
-    });
   }
 
   function updateSlashMenu(
@@ -506,7 +501,6 @@ export function createSlashMenu() {
       return open;
     },
     reset: () => setState(resetSlashMenuState),
-    reconcile,
     dispose: () => {
       refreshGeneration += 1;
       refreshPending = false;

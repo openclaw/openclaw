@@ -175,8 +175,13 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
         (commands?.length !== before?.length ||
           commands?.some((command, index) => command !== before?.[index]))
       ) {
-        state.slashMenu.reconcile(current.slashMenuHost);
-        state.skillMenu.reconcile(current.skillMenuHost);
+        const textarea = state.composerTextarea;
+        if (textarea && state.slashMenu.state.slashMenuOpen) {
+          state.slashMenu.update(textarea.value, current.slashMenuHost);
+        }
+        if (textarea && state.skillMenu.state.skillMenuTarget) {
+          state.skillMenu.update(textarea.value, textarea.selectionStart, current.skillMenuHost);
+        }
       }
       if (current.clearSlashMenu) {
         state.slashMenu.reset();

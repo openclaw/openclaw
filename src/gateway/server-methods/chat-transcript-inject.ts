@@ -83,6 +83,7 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
   contextFreeCommand?: true;
   /** Trusted Gateway selections bound to UTF-16 offsets in `message`; never client input. */
   humanMentions?: readonly HumanMention[];
+  notificationHash?: string;
   /** Host-authored text kept as written; model-output delivery directives are not parsed. */
   literal?: true;
   /** Caller authority rechecked at the durable transcript commit. */
@@ -115,6 +116,7 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
     return { ok: false, error: "mentioned message text must be plain displayed text" };
   }
   const openclawMeta = {
+    ...(params.notificationHash ? { notificationHash: params.notificationHash } : {}),
     ...(params.contextFreeCommand === true ? { contextFreeCommand: true } : {}),
     ...(params.humanMentions?.length
       ? { humanMentions: params.humanMentions.map((mention) => ({ ...mention })) }
@@ -205,7 +207,12 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
       ...(params.config ? { config: params.config } : {}),
       messages: [
         {
-          message: messageBody,
+          ...(params.notificationHash
+            ? {
+                message: { role: "assistant", idempotencyKey: params.idempotencyKey },
+                preparation: { prepareMessage: async () => messageBody },
+              }
+            : { message: messageBody }),
           idempotencyLookup: "scan-assistant",
           ...(params.abortMeta
             ? {

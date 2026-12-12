@@ -155,15 +155,11 @@ export function createSkillMenu() {
         }
         setState((draft) => {
           draft.skillCommandRefreshPending = false;
-          reconcileSkillMenu(draft, host);
+          const value = host.getDraft();
+          const caret = host.getTextarea()?.selectionStart ?? value.length;
+          updateSkillMenu(value, caret, draft, host, { skipRefresh: true });
         });
       });
-  }
-
-  function reconcileSkillMenu(state: SkillMenuState, host: SkillMenuHost): void {
-    const value = host.getDraft();
-    const caret = host.getTextarea()?.selectionStart ?? value.length;
-    updateSkillMenu(value, caret, state, host, { skipRefresh: true });
   }
 
   function updateSkillMenu(
@@ -242,13 +238,6 @@ export function createSkillMenu() {
       return open;
     },
     reset: () => setState(resetSkillMenuState),
-    /** Re-reads an open menu's rows from the current catalog without new input. */
-    reconcile: (host: SkillMenuHost) =>
-      setState((draft) => {
-        if (draft.skillMenuTarget) {
-          reconcileSkillMenu(draft, host);
-        }
-      }),
     dispose: () => {
       generation += 1;
     },
