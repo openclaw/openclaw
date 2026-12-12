@@ -127,6 +127,7 @@ function pasteEventWithFiles(files: File[], text = ""): ClipboardEvent {
     preventDefault: () => {},
     clipboardData: {
       items: files.map((file) => ({
+        kind: "file",
         type: file.type,
         getAsFile: () => file,
       })),
