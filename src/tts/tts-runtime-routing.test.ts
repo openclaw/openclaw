@@ -17,6 +17,7 @@ import {
   setRuntimeConfigSnapshot,
   synthesizeMock,
   synthesizeSpeech,
+  synthesizeTalkSpeech,
   textToSpeech,
   textToSpeechCore,
   transcodeAudioBufferMock,
@@ -65,6 +66,23 @@ describe("TTS runtime native voice-note routing", () => {
         rmSync(mediaDir, { recursive: true, force: true });
       }
     }
+  });
+
+  it("speaks the start of a Talk reply over maxTextLength and still rejects it for plain TTS", async () => {
+    const cfg = createTtsConfig("openclaw-speech-core-talk-length-test", { maxTextLength: 20 });
+    const text = "**Long** reply that keeps going well past the limit.";
+    synthesizeMock.mockClear();
+
+    const plain = await synthesizeSpeech({ text, cfg });
+    expect(plain).toMatchObject({
+      success: false,
+      error: expect.stringContaining("Text too long"),
+    });
+    expect(synthesizeMock).not.toHaveBeenCalled();
+
+    const talk = await synthesizeTalkSpeech({ text, cfg, disableFallback: true });
+    expect(talk.success).toBe(true);
+    expect(requireFirstSynthesisRequest("Talk request").text).toBe("Long reply that k...");
   });
 
   it("returns a normal TTS failure when audio persistence rejects", async () => {
