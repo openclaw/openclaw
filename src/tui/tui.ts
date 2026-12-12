@@ -1541,11 +1541,7 @@ async function runTuiUnlocked(
       scheduleDynamicSlashCommandsRefresh();
       if (!state.autoMessageSent && autoMessage) {
         state.autoMessageSent = true;
-        if (sessionRestore.missingAfterRetry) {
-          chatLog.addSystem(
-            "initial message not sent — remembered chat deleted; choose a chat and resend",
-          );
-        } else if (resolveMessageAdmission(autoMessage).status === "blocked") {
+        if (resolveMessageAdmission(autoMessage).status === "blocked") {
           chatLog.addSystem("initial message not sent — retry it after the session is ready");
         } else {
           await sendMessage(autoMessage, opts.initialMessageTimeoutMs);
