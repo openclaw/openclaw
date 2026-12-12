@@ -342,19 +342,18 @@ async function inspectUpdateStatus(
 
   const observedOwner = channelContext?.installation;
   const qualifiedSelection = selectedInspection?.selection;
-  const comparisonSha =
-    preferredTarget && observedOwner
-      ? resolveServingBuild(observedOwner, {
-          selection: qualifiedSelection
-            ? { ...qualifiedSelection, sha: git?.builtSha ?? null }
-            : undefined,
-          // Match preparation's loaded artifact read once for the current process only.
-          loadedSha:
-            observedOwner.isCurrentProcess && !qualifiedSelection
-              ? resolveLoadedCommitHash()
-              : null,
-        }).sha
-      : undefined;
+  const comparisonSha = preferredTarget
+    ? resolveServingBuild(observedOwner, {
+        selection: qualifiedSelection
+          ? { ...qualifiedSelection, sha: git?.builtSha ?? null }
+          : undefined,
+        // Match preparation's artifact resolver, including genuine source execution fallback.
+        loadedSha:
+          !qualifiedSelection && (!observedOwner || observedOwner.isCurrentProcess)
+            ? resolveLoadedCommitHash()
+            : null,
+      }).sha
+    : undefined;
 
   const availabilitySource: GitUpdateAvailabilitySource | undefined =
     update.installKind === "git" && (gitTargetChannel === "stable" || gitTargetChannel === "beta")
@@ -362,7 +361,7 @@ async function inspectUpdateStatus(
         ? {
             target: preferredTarget,
             eligible: preferredTarget.eligible,
-            ...(observedOwner ? { comparisonSha } : {}),
+            comparisonSha,
           }
         : null
       : update.installKind === "git" && gitTargetChannel === "dev"

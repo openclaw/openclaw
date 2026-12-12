@@ -367,7 +367,10 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let upstreamRef: string | null | undefined;
   if (opts.sha) {
     const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
-    if (status.error || status.installKind !== "git" || !status.git) {
+    if (status.installKind !== "git") {
+      requireGitUpdateIdentity(status);
+    }
+    if (status.error || !status.git) {
       throw new UpdatePreMutationError(
         "git-target-lookup-failed",
         status.error?.message ??

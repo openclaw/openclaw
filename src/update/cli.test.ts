@@ -386,7 +386,9 @@ it.each(["failed", "unknown", "missing-git"] as const)(
     });
     await expect(
       runReleaseUpdateCli({ json: true, restart: true, runningRoot: root, sha: "a".repeat(40) }),
-    ).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+    ).rejects.toMatchObject({
+      reason: mode === "unknown" ? "installation-mismatch" : "git-target-lookup-failed",
+    });
     expect(prepared).toEqual([]);
     expect(sent).toEqual([]);
     expect(createRun).not.toHaveBeenCalled();

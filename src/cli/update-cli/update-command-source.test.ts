@@ -248,6 +248,10 @@ it.each([
       });
     }
     expect(target?.selectedGitVersion).toBe(selected ? "2026.9.1" : undefined);
+    expect(target).toHaveProperty("servingGitSha");
+    if (ownerVersion !== undefined) {
+      expect(target?.servingGitSha).toBeNull();
+    }
     if (ownerVersion !== undefined && channel === "dev") {
       const status = await updateCheck.checkUpdateStatus({
         root: servingRoot,

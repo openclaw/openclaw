@@ -38,6 +38,7 @@ import {
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { gitPinDowngradeRisk } from "../../update/installation-identity.js";
+import { gitTargetIsCurrent } from "../../update/target.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
 import { printResult } from "./progress.js";
@@ -112,8 +113,19 @@ export async function previewUpdateCommand(params: {
       ? target.gitUpdateInstallation.version
       : (run?.before?.version ?? target.currentVersion);
     const gitTarget = preflight.gitTarget;
+    const gitAlreadyCurrent =
+      target.updateInstallKind === "git" &&
+      (target.channel === "stable" || target.channel === "beta") &&
+      !opts.sha &&
+      !preflight.releaseTag &&
+      gitTarget &&
+      (await gitTargetIsCurrent(
+        { checkout: target.root, sha: gitTarget.sha },
+        target.servingGitSha ?? null,
+        params.updateStepTimeoutMs,
+      ));
     const gitDowngrade =
-      target.updateInstallKind === "git" && gitTarget?.version
+      !gitAlreadyCurrent && target.updateInstallKind === "git" && gitTarget?.version
         ? getImplicitGitDowngrade({
             channel: target.channel,
             explicit: Boolean(opts.sha || preflight.releaseTag),
@@ -169,7 +181,8 @@ export async function previewUpdateCommand(params: {
     }
     const mode = target.mode;
 
-    const currentRelease = target.previewFrontend && target.packageAlreadyCurrent;
+    const currentRelease =
+      gitAlreadyCurrent || (target.previewFrontend && target.packageAlreadyCurrent);
     const actions: string[] = [];
     if (prepared.requestedChannel && prepared.requestedChannel !== target.storedChannel) {
       actions.push(`Persist update.channel=${prepared.requestedChannel} in config`);
@@ -182,15 +195,17 @@ export async function previewUpdateCommand(params: {
       );
     } else if (target.updateInstallKind === "git") {
       actions.push(
-        opts.sha
-          ? gitTarget?.sha
-            ? `Use Git commit ${gitTarget.sha}; build and run doctor only if a new core release is needed`
-            : "Resolve the requested Git commit before preparing the release"
-          : preflight.releaseTag
-            ? `Select Git release ${preflight.releaseTag}`
-            : gitDowngrade
-              ? `Keep the serving Git release. ${gitDowngrade.nextAction}`
-              : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
+        gitAlreadyCurrent
+          ? `Core Git commit ${gitTarget.sha} is already current; check for plugin updates on the serving release`
+          : opts.sha
+            ? gitTarget?.sha
+              ? `Use Git commit ${gitTarget.sha}; build and run doctor only if a new core release is needed`
+              : "Resolve the requested Git commit before preparing the release"
+            : preflight.releaseTag
+              ? `Select Git release ${preflight.releaseTag}`
+              : gitDowngrade
+                ? `Keep the serving Git release. ${gitDowngrade.nextAction}`
+                : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
       );
     } else if (currentRelease) {
       actions.push(
@@ -209,11 +224,13 @@ export async function previewUpdateCommand(params: {
         `Run global package manager update with spec ${target.packageInstallSpec ?? target.tag}`,
       );
     }
-    if (!currentRelease && !gitDowngrade) {
+    if ((!currentRelease || gitAlreadyCurrent) && !gitDowngrade) {
       actions.push(
-        opts.sha
-          ? "Run plugin update sync even if the current core is retained"
-          : "Run plugin update sync after core update",
+        currentRelease
+          ? "Run plugin update sync on the serving release"
+          : opts.sha
+            ? "Run plugin update sync even if the current core is retained"
+            : "Run plugin update sync after core update",
         "Refresh shell completion cache (if needed)",
       );
     }
@@ -288,9 +305,11 @@ export async function previewUpdateCommand(params: {
       ...(targetVersionReason ? { targetVersionReason } : {}),
       downgradeRisk:
         target.updateInstallKind === "git"
-          ? gitDowngrade
-            ? true
-            : gitPinDowngradeRisk(currentVersion, targetVersion)
+          ? gitAlreadyCurrent
+            ? false
+            : gitDowngrade
+              ? true
+              : gitPinDowngradeRisk(currentVersion, targetVersion)
           : target.downgradeRisk,
       actions,
       notes,

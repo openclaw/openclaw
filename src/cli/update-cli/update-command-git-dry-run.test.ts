@@ -452,6 +452,31 @@ it.each(["incompatible", "compatible", "uncached"] as const)(
 
 it.each([
   { channel: "stable", target: "implicit", tracked: true, selected: true },
+  {
+    channel: "stable",
+    target: "implicit",
+    tracked: true,
+    selected: true,
+    sameCommit: true,
+    risk: false,
+  },
+  {
+    channel: "beta",
+    target: "implicit",
+    tracked: true,
+    selected: true,
+    sameCommit: true,
+    risk: false,
+  },
+  {
+    channel: "stable",
+    target: "implicit",
+    tracked: true,
+    selected: true,
+    sameCommit: true,
+    unknownBuild: true,
+    risk: true,
+  },
   { channel: "stable", target: "implicit", tracked: true, selected: true, objectFormat: "sha256" },
   { channel: "beta", target: "implicit", tracked: true, selected: true },
   {
@@ -472,6 +497,14 @@ it.each([
   },
   { channel: "beta", target: "implicit", tracked: true, selected: true, legacy: true },
   { channel: "stable", target: "release-tag", tracked: true, selected: true },
+  {
+    channel: "stable",
+    target: "release-tag",
+    tracked: true,
+    selected: true,
+    sameCommit: true,
+    risk: true,
+  },
   { channel: "stable", target: "sha", tracked: true, selected: true },
   { channel: "stable", target: "sha", tracked: false, selected: true },
   {
@@ -656,6 +689,9 @@ it.each([
       devTarget: undefined,
       gitUpdateInstallation: { root: checkout, version: observedCurrentVersion },
       ...(selected ? { selectedGitVersion: currentVersion } : {}),
+      ...("sameCommit" in scenario
+        ? { servingGitSha: "unknownBuild" in scenario ? null : releasedSha }
+        : {}),
     };
     const preflight = await preflightUpdateCommandSchemas({
       ...target,
@@ -674,7 +710,8 @@ it.each([
     const preview: Parameters<typeof previewUpdateCommand>[0] = {
       target,
       prepared: {
-        shouldRestart: false,
+        shouldRestart:
+          intent === "implicit" && "sameCommit" in scenario && !("unknownBuild" in scenario),
         installKind: "git",
         discoveredRoot: checkout,
         requestedChannel: null,
@@ -686,7 +723,9 @@ it.each([
       updateStepTimeoutMs: 5_000,
     };
     await previewUpdateCommand(preview);
-    const refused = !legacy && channel !== "dev" && !opts.sha && !opts.tag;
+    const alreadyCurrent =
+      intent === "implicit" && "sameCommit" in scenario && !("unknownBuild" in scenario);
+    const refused = !alreadyCurrent && !legacy && channel !== "dev" && !opts.sha && !opts.tag;
     expect(output).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         currentVersion: observedCurrentVersion,
@@ -714,6 +753,16 @@ it.each([
           : {}),
       }),
     );
+    if (alreadyCurrent) {
+      expect(output.mock.calls[0]?.[0]).toMatchObject({
+        downgradeRisk: false,
+        actions: expect.arrayContaining([
+          expect.stringContaining("is already current"),
+          "Run plugin update sync on the serving release",
+          "Restart the running Gateway only if plugins change",
+        ]),
+      });
+    }
     if (metadataFailure) {
       expect(output.mock.calls[0]?.[0]).toMatchObject({
         targetVersionReason: "The selected Git commit has no readable package version.",

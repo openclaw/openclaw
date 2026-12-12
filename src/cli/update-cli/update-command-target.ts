@@ -49,7 +49,10 @@ import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
 import { readUpdateChannelContext } from "../../update/channel-context.js";
-import { readGitUpdateInstallation } from "../../update/installation-identity.js";
+import {
+  readGitUpdateInstallation,
+  resolveServingBuild,
+} from "../../update/installation-identity.js";
 import {
   assertServingReleaseSettled,
   captureServingRelease,
@@ -266,6 +269,7 @@ export async function resolveUpdateCommandTarget(
         requestedChannel !== null && requestedChannel !== "dev" && installKind === "git";
       let gitUpdateInstallation: Awaited<ReturnType<typeof readGitUpdateInstallation>>;
       let selectedGitVersion: string | undefined;
+      let servingGitSha: string | null | undefined;
       if (opts.dryRun && installKind === "git" && !switchToPackage && !opts.sourceUpdate) {
         const prefix = resolvePrefix();
         const trial = await readTrial(prefix);
@@ -289,6 +293,12 @@ export async function resolveUpdateCommandTarget(
           version: context.currentVersion,
         };
         selectedGitVersion = serving.selection ? serving.version : undefined;
+        servingGitSha = resolveServingBuild(context.installation, {
+          selection: serving.selection
+            ? { root: serving.root, version: serving.version, sha: serving.sha }
+            : undefined,
+          loadedSha: serving.sha,
+        }).sha;
       }
       const inferredIdentity =
         !opts.sourceUpdate && requestedChannel === null && !storedChannel && installKind === "git"
@@ -768,6 +778,7 @@ export async function resolveUpdateCommandTarget(
         devTarget,
         ...(gitUpdateInstallation ? { gitUpdateInstallation } : {}),
         ...(selectedGitVersion ? { selectedGitVersion } : {}),
+        ...(servingGitSha === undefined ? {} : { servingGitSha }),
       };
     });
   } catch (error) {

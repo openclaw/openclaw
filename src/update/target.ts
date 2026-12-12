@@ -125,7 +125,7 @@ export function assertGitUpdateOptions(opts: {
 
 /** A replay may have the same contents as the serving build but a new commit timestamp. */
 export async function gitTargetIsCurrent(
-  target: Extract<UpdateTarget, { kind: "git" }>,
+  target: Pick<Extract<UpdateTarget, { kind: "git" }>, "sha" | "checkout" | "replayedRoot">,
   loaded: string | null,
   timeoutMs: number,
 ): Promise<boolean> {

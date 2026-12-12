@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as gitCommit from "../../infra/git-commit.js";
@@ -49,6 +50,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 it.each(["checkout", "linked", "bare"] as const)(
   "reports fresh native release preferences from a %s without changing it",
   async (kind) => {
+    const resolveLoaded = gitCommit.resolveLoadedCommitHash;
     const account = os.userInfo();
     const base = tempDirs.make(
       "openclaw-status-channel-target-",
@@ -76,6 +78,7 @@ it.each(["checkout", "linked", "bare"] as const)(
     await git(source, "tag", "v2026.9.1");
     await git(source, "commit", "--allow-empty", "-m", "corrected release");
     const sha = await git(source, "rev-parse", "HEAD");
+    const loaded = vi.spyOn(gitCommit, "resolveLoadedCommitHash").mockReturnValue(sha);
     await fs.writeFile(
       path.join(source, "package.json"),
       '{"name":"openclaw","version":"2026.9.2"}',
@@ -119,6 +122,7 @@ it.each(["checkout", "linked", "bare"] as const)(
         vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
           root: serving,
           version: "2026.9.1",
+          isCurrentProcess: true,
         });
       }
     }
@@ -237,31 +241,67 @@ it.each(["checkout", "linked", "bare"] as const)(
           });
         },
       );
-      const loaded = vi.spyOn(gitCommit, "resolveLoadedCommitHash").mockReturnValue(sha);
-      try {
-        await owner.withImplementation(
-          async () => ({ root: serving, version: "2026.9.1", isCurrentProcess: true as const }),
-          async () => {
-            const currentProcess = await read({ update: { channel: "stable" } });
-            expect(currentProcess).toMatchObject({
-              update: { git: { sha, builtSha: nextSha } },
-              availability: { available: true, hasGitUpdate: true },
-            });
-          },
-        );
-        expect(loaded).toHaveBeenCalledOnce();
-      } finally {
-        loaded.mockRestore();
-      }
+      loaded.mockClear();
       await owner.withImplementation(
-        async () => undefined,
+        async () => ({ root: serving, version: "2026.9.1", isCurrentProcess: true as const }),
         async () => {
-          const noOwner = await read({ update: { channel: "stable" } });
-          expect(noOwner).toMatchObject({
-            availability: { available: false, hasGitUpdate: false },
+          const currentProcess = await read({ update: { channel: "stable" } });
+          expect(currentProcess).toMatchObject({
+            update: { git: { sha, builtSha: nextSha } },
+            availability: { available: true, hasGitUpdate: true },
           });
         },
       );
+      expect(loaded).toHaveBeenCalledOnce();
+      const artifactRoot = path.join(base, "loaded-artifact");
+      const dist = path.join(artifactRoot, "dist");
+      await fs.mkdir(dist, { recursive: true });
+      await fs.writeFile(path.join(dist, "build-info.json"), JSON.stringify({ commit: nextSha }));
+      const artifactModule = pathToFileURL(path.join(dist, "entry.js")).href;
+      loaded.mockClear();
+      try {
+        for (const [buildHead, runtimeHead, available] of [
+          [nextSha, nextSha, false],
+          [sha, sha, true],
+          [nextSha, sha, true],
+        ] as const) {
+          await fs.writeFile(path.join(dist, ".buildstamp"), JSON.stringify({ head: buildHead }));
+          await fs.writeFile(
+            path.join(dist, ".runtime-postbuildstamp"),
+            JSON.stringify({ head: runtimeHead }),
+          );
+          await loaded.withImplementation(
+            () => resolveLoaded({ moduleUrl: artifactModule, env: {} }),
+            async () => {
+              await owner.withImplementation(
+                async () => undefined,
+                async () => {
+                  expect(await read({ update: { channel: "stable" } })).toMatchObject({
+                    availability: { available, hasGitUpdate: available },
+                  });
+                },
+              );
+            },
+          );
+        }
+        const sourceModule = pathToFileURL(path.join(checkout, "src", "entry.ts")).href;
+        await loaded.withImplementation(
+          () => resolveLoaded({ moduleUrl: sourceModule, env: {} }),
+          async () => {
+            await owner.withImplementation(
+              async () => undefined,
+              async () => {
+                expect(await read({ update: { channel: "stable" } })).toMatchObject({
+                  availability: { available: true, hasGitUpdate: true },
+                });
+              },
+            );
+          },
+        );
+        expect(loaded).toHaveBeenCalledTimes(4);
+      } finally {
+        await fs.rm(artifactRoot, { recursive: true, force: true });
+      }
     } finally {
       built.mockRestore();
     }
@@ -532,7 +572,7 @@ it.each(["checkout", "linked", "bare"] as const)(
       }
     }
     for (const probe of ["HEAD", "status"] as const) {
-      const actual = processExec.runCommandWithTimeout;
+      const finalProbeCommand = processExec.runCommandWithTimeout;
       let advertised = false;
       let rejected = false;
       const command = vi
@@ -542,7 +582,7 @@ it.each(["checkout", "linked", "bare"] as const)(
           if (
             advertised &&
             !rejected &&
-            argv[2] === serving &&
+            argv[argv.indexOf("-C") + 1] === serving &&
             (probe === "HEAD"
               ? argv.at(-1) === "HEAD" && argv.includes("rev-parse")
               : argv.includes("--porcelain"))
@@ -552,7 +592,7 @@ it.each(["checkout", "linked", "bare"] as const)(
               createCommandResult({ code: 128, stderr: "fixture final inspection failed" }),
             );
           }
-          return actual(argv, options);
+          return finalProbeCommand(argv, options);
         });
       try {
         const failed = await read({ update: { channel: "stable" } });
