@@ -5,6 +5,7 @@ import { resolveUserPath } from "../../infra/home-dir.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../workspace-default.js";
+import { isLocalSandboxWorkspaceBackend } from "./config.js";
 import { hashTextSha256 } from "./hash.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./host-paths.js";
 import type { SandboxConfig, SandboxIsolationSubject } from "./types.js";
@@ -53,10 +54,6 @@ function resolveSandboxWorkspaceDir(root: string, sessionKey: string) {
   return path.join(resolvedRoot, slug);
 }
 
-function workspaceScopeSuffix(workspaceDir: string) {
-  return `:workspace:${hashTextSha256(resolveUserPath(workspaceDir)).slice(0, 32)}`;
-}
-
 /** Resolves workspace-qualified registry identity for non-shared sandbox lifetimes. */
 function resolveSandboxScopeKey(
   scope: "session" | "agent" | "shared",
@@ -71,7 +68,7 @@ function resolveSandboxScopeKey(
   }
   // Co-hosted workspaces may reuse agent and session keys, but must never
   // converge on one runtime, registry entry, or materialized skills workspace.
-  const workspaceSuffix = workspaceScopeSuffix(workspaceDir);
+  const workspaceSuffix = `:workspace:${hashTextSha256(resolveUserPath(workspaceDir)).slice(0, 32)}`;
   if (isolationSubject) {
     const resolvedAgentId = agentId
       ? normalizeAgentId(agentId)
@@ -108,7 +105,10 @@ export function resolveSandboxAgentId(scopeKey: string): string | undefined {
 
 /** Resolves the host-side workspace paths shared by diagnostics and runtime setup. */
 export function resolveSandboxWorkspaceLayoutPaths(params: {
-  cfg: Pick<SandboxConfig, "scope" | "workspaceAccess" | "workspaceRoot">;
+  cfg: Pick<SandboxConfig, "scope" | "workspaceAccess" | "workspaceRoot"> & {
+    backend?: SandboxConfig["backend"];
+    docker?: Pick<SandboxConfig["docker"], "containerPrefix">;
+  };
   rawSessionKey: string;
   agentId?: string;
   isolationSubject?: SandboxIsolationSubject;
@@ -131,27 +131,33 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
       : resolveSandboxWorkspaceDir(workspaceRoot, scopeKey);
   const workspaceDir =
     params.cfg.workspaceAccess === "rw" ? agentWorkspaceDir : sandboxWorkspaceDir;
+  const { backend, docker, scope, workspaceAccess } = params.cfg;
   const reusableRoot =
-    params.cfg.workspaceAccess === "rw" &&
-    params.cfg.scope !== "session" &&
+    backend &&
+    isLocalSandboxWorkspaceBackend(backend) &&
+    docker &&
+    workspaceAccess === "rw" &&
+    scope !== "session" &&
     params.isolationSubject?.kind !== "session"
       ? REUSABLE_SANDBOX_STATE_DIR
       : undefined;
-  const materializedSkillsRoot = resolveSandboxWorkspaceDir(
-    path.join(reusableRoot ?? STATE_DIR, "sandbox", "skills-workspaces"),
-    reusableRoot && scopeKey === "shared"
-      ? `shared${workspaceScopeSuffix(workspaceDir)}`
-      : scopeKey,
-  );
+  const skillsRoot = path.join(reusableRoot ?? STATE_DIR, "sandbox", "skills-workspaces");
+  const materializedSkillsRoot = reusableRoot
+    ? path.join(
+        skillsRoot,
+        "agent-exec",
+        hashTextSha256(
+          JSON.stringify([backend, docker?.containerPrefix, scopeKey, workspaceDir]),
+        ).slice(0, 32),
+      )
+    : resolveSandboxWorkspaceDir(skillsRoot, scopeKey);
   const skillsWorkspaceDir =
     params.cfg.workspaceAccess === "rw"
       ? resolveMaterializedSandboxSkillsWorkspaceDir(materializedSkillsRoot)
       : sandboxWorkspaceDir;
   if (reusableRoot) {
     const workspace = resolveSandboxHostPathViaExistingAncestor(workspaceDir);
-    const skills = resolveSandboxHostPathViaExistingAncestor(
-      path.join(skillsWorkspaceDir, "skills"),
-    );
+    const skills = resolveSandboxHostPathViaExistingAncestor(skillsWorkspaceDir);
     if (isPathInside(workspace, skills) || isPathInside(skills, workspace)) {
       throw new Error(
         "Cannot mount reusable sandbox skills inside the writable workspace. Use a separate --cwd or a --state-dir outside the workspace.",

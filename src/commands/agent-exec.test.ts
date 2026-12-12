@@ -145,18 +145,28 @@ describe("agent exec command composition", () => {
     const cwd = tempDirs.make("openclaw-exec-workspace-");
     const skills = (
       scope: "agent" | "shared" | "session",
-      workspaceDir = cwd,
-      isolationSubject?: SandboxIsolationSubject,
+      options: {
+        workspaceDir?: string;
+        isolationSubject?: SandboxIsolationSubject;
+        backend?: string;
+        prefix?: string;
+      } = {},
     ) =>
       resolveSandboxWorkspaceLayoutPaths({
-        cfg: { scope, workspaceAccess: "rw", workspaceRoot: root },
+        cfg: {
+          scope,
+          workspaceAccess: "rw",
+          workspaceRoot: root,
+          backend: options.backend ?? "docker",
+          docker: { containerPrefix: options.prefix ?? "test-" },
+        },
         rawSessionKey: "agent:main:exec",
-        workspaceDir,
-        isolationSubject,
+        workspaceDir: options.workspaceDir ?? cwd,
+        isolationSubject: options.isolationSubject,
       }).skillsWorkspaceDir;
     await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
       for (const stateDir of [undefined, retained]) {
-        await runSuccessfulExec({ stateDir, cwd }, () => {
+        await runSuccessfulExec({ stateDir, cwd }, async () => {
           const runState = expectDefined(process.env.OPENCLAW_STATE_DIR, "exec run state");
           expect(runState).not.toBe(root);
           const reusable = path.join(stateDir ?? root, "sandbox", "skills-workspaces");
@@ -164,12 +174,23 @@ describe("agent exec command composition", () => {
           expect(skills("shared")).toContain(reusable);
           const privateRoot = path.join(runState, "sandbox", "skills-workspaces");
           expect(skills("session")).toContain(privateRoot);
-          expect(skills("agent", cwd, { kind: "session", sessionKey: "exec" })).toContain(
-            privateRoot,
-          );
+          const isolationSubject = { kind: "session", sessionKey: "exec" } as const;
+          expect(skills("agent", { isolationSubject })).toContain(privateRoot);
           if (!stateDir) {
-            expect(skills("shared", retained)).not.toBe(skills("shared"));
-            expect(() => skills("agent", parent)).toThrow("inside the writable workspace");
+            const source = skills("agent");
+            expect(skills("agent", { prefix: "other-" })).not.toBe(source);
+            expect(skills("agent", { backend: "podman" })).not.toBe(source);
+            expect(skills("agent", { backend: "ssh", workspaceDir: parent })).toContain(
+              privateRoot,
+            );
+            expect(skills("shared", { workspaceDir: retained })).not.toBe(skills("shared"));
+            expect(() => skills("agent", { workspaceDir: parent })).toThrow(
+              "inside the writable workspace",
+            );
+            await fs.mkdir(path.dirname(source), { recursive: true });
+            await fs.symlink(cwd, source, "junction");
+            await fs.symlink(retained, path.join(cwd, "skills"), "junction");
+            expect(() => skills("agent")).toThrow("inside the writable workspace");
           }
         });
       }
