@@ -186,7 +186,7 @@ describe.runIf(browserMode)("chat disclosure activation", () => {
     }
   });
 
-  it("keeps the disclosure reachable when several activity outcomes share a narrow row", () => {
+  it("keeps the first outcome and disclosure visible beside a long title", () => {
     container = document.body.appendChild(document.createElement("div"));
     container.style.width = "240px";
     const view = mountView(
@@ -194,7 +194,7 @@ describe.runIf(browserMode)("chat disclosure activation", () => {
         <button class="chat-inline-disclosure chat-activity-group__summary">
           <ChatActivityHeadline
             activity={undefined}
-            summary={{ label: "File changes" }}
+            summary={{ label: "Search the web for " + "a long query ".repeat(10) }}
             outcomes={["Blocked", "Outcome unknown", "Interrupted actions"]}
           />
           <span class="chat-tool-row__chevron">›</span>
@@ -208,7 +208,13 @@ describe.runIf(browserMode)("chat disclosure activation", () => {
       expect(
         button.querySelector(".chat-activity-group__label")!.getBoundingClientRect().width,
       ).toBeGreaterThan(0);
-      expect(button.textContent).toContain("Blocked");
+      const status = view.getByText(/^· Blocked/);
+      const first = document.createRange();
+      first.setStart(status.firstChild!, 0);
+      first.setEnd(status.lastChild!, "Blocked".length);
+      expect(first.getBoundingClientRect().right).toBeLessThanOrEqual(
+        status.getBoundingClientRect().right,
+      );
     } finally {
       view.unmount();
     }

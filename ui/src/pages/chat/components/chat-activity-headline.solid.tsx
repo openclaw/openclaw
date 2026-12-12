@@ -114,6 +114,8 @@ export function ChatActivityHeadline(props: ChatActivityHeadlineProps) {
   const shown = () => props.activity;
   const name = () =>
     shown()?.title ? (shown()?.compaction ? undefined : shown()?.name) : props.summary.tool;
+  const issue = () => !shown()?.title && !props.bubbleMode && props.summary.issue;
+  const outcome = () => [issue(), ...(props.outcomes ?? [])].filter(Boolean).join(" · ");
   return (
     <>
       <Show
@@ -173,14 +175,15 @@ export function ChatActivityHeadline(props: ChatActivityHeadlineProps) {
               )}
             </Show>
           </span>
-          <Show when={!shown()?.title && props.summary.issue}>
-            {(issue) => (
-              <span class="chat-tool-msg-summary__label chat-send-issue">· {issue()}</span>
-            )}
-          </Show>
         </Show>
-        <Show when={props.outcomes?.length}>
-          <span class="chat-tool-msg-summary__label muted">· {props.outcomes?.join(" · ")}</span>
+        <Show when={outcome()}>
+          {(text) => (
+            <span
+              class={["chat-tool-msg-summary__label chat-activity-status", { muted: !issue() }]}
+            >
+              · {text()}
+            </span>
+          )}
         </Show>
       </span>
       <Show

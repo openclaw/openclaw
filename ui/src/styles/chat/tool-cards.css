@@ -1063,9 +1063,9 @@
   flex: none;
 }
 
-.chat-send-issue {
+.chat-activity-status {
   flex-shrink: 0;
-  max-width: max(12em, 75%);
+  max-width: 80%;
 }
 
 .chat-activity-compact {
