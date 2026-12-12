@@ -100,6 +100,7 @@ export type {
 export { markDirectChannelUserMessage } from "../sessions/channel-input-origin.js";
 export { scopeCommandTranscriptId } from "../config/sessions/command-transcript.js";
 export { hasPromptImageInput } from "../media/prompt-image-input.js";
+export { withSessionTranscriptWrite } from "./session-transcript-lock-runtime.js";
 export {
   readSessionTranscriptCatalogPage,
   readSessionTranscriptCatalogTitleAsync,
@@ -733,19 +734,6 @@ export async function withSessionTranscriptWriteLock<T>(
   run: (context: SessionTranscriptWriteLockContext) => Promise<T> | T,
 ): Promise<T> {
   return await withProjectedSessionTranscriptWriteLock(params, run, (context) => context);
-}
-
-/** Runs ordered optimistic writes; captured transcript versions fence later mutations. */
-export async function withSessionTranscriptWrite<T>(
-  params: SessionTranscriptWriteLockParams,
-  run: (context: SessionTranscriptWriteContext) => Promise<T> | T,
-): Promise<T> {
-  return await withProjectedSessionTranscriptWriteLock(
-    params,
-    run,
-    (context) => context,
-    "sequence",
-  );
 }
 
 /** Copies only the marker's known fields; caller objects may carry more. */

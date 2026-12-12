@@ -18,6 +18,10 @@ import {
   type SessionTranscriptMemoryHitKey,
   type SessionTranscriptReadParams,
 } from "./session-transcript-memory-hit.js";
+import type {
+  SessionTranscriptWriteContext,
+  SessionTranscriptWriteLockParams,
+} from "./session-transcript-runtime.js";
 
 export type InternalSessionTranscriptTarget = {
   agentId: string;
@@ -40,6 +44,18 @@ export type InternalSessionTranscriptWriteLockContext = {
   readMessageFacts: SessionTranscriptWriteLockAccessorContext["readMessageFacts"];
   target: InternalSessionTranscriptTarget;
 };
+
+export async function withSessionTranscriptWrite<T>(
+  params: SessionTranscriptWriteLockParams,
+  run: (context: SessionTranscriptWriteContext) => Promise<T> | T,
+): Promise<T> {
+  return await withProjectedSessionTranscriptWriteLock(
+    params,
+    run,
+    (context) => context,
+    "sequence",
+  );
+}
 
 /** Resolves, locks, and publishes one projected transcript write context. */
 export async function withProjectedSessionTranscriptWriteLock<
