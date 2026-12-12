@@ -121,7 +121,13 @@ export function fixture(world: {
   };
   // Tried updates are kept per Gateway, by base path: each fixture is its own Gateway.
   const basePath = `/gateway-${++gateways}`;
-  const host = { request, connection, sessions: { create, open }, basePath };
+  const host = {
+    request,
+    connection,
+    sessions: { create, open },
+    basePath,
+    ui: { showToast: vi.fn() },
+  };
   const load = vi.fn(async () => true);
   const scribesTab = document.createElement("button");
   const invoke = vi.fn();

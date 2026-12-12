@@ -869,7 +869,7 @@ it("stops only the waiting Memory import from its notice", async () => {
   };
   const start = userText("Import from Memory");
   const messages = [start, statusLine("done", "One file read."), start, timeout];
-  const { render, ui, calls, load } = fixture({
+  const { render, ui, calls, load, request } = fixture({
     canAdmin: false,
     inFlightRun,
     sessions: { [label]: session },
@@ -897,7 +897,17 @@ it("stops only the waiting Memory import from its notice", async () => {
   Object.assign(session, { status: "running", activeRunIds: [inFlightRun.runId] });
   const retry = await render();
   expect(retry.querySelector(".scribe-status")?.textContent).toBe("Importing");
-  expect(buttonNamed(retry, "Stop").disabled).toBe(false);
+  const refusal = Promise.withResolvers<never>();
+  request.mockReturnValueOnce(refusal.promise);
+  buttonNamed(retry, "Stop").click();
+  await render();
+  refusal.reject(new Error("refused"));
+  await flush();
+  expect(ui.s.context.host.ui.showToast).toHaveBeenCalledWith({
+    message: "Couldn’t stop the import. Try again or open the session.",
+    severity: "error",
+    placement: "action",
+  });
   Object.assign(session, { status: "running", activeRunIds: ["question"], lastRunId: undefined });
   messages.push(statusLine("done", "One file read."), userText("What did you find?"));
   expect((await render()).textContent).toContain("Starting");

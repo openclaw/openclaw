@@ -489,6 +489,14 @@ function detail(
           },
           (error: unknown) => {
             restore();
+            if (snapshot.importRunId) {
+              host.ui.showToast({
+                message: t("knowledge.scribes.stopFailed"),
+                severity: "error",
+                placement: "action",
+              });
+              return;
+            }
             feedback.textContent =
               error instanceof ScribeActionError
                 ? error.message
@@ -746,11 +754,7 @@ function detail(
   const runId = snapshot.importRunId;
   if (session && runId) {
     const stop = control(t("knowledge.scribes.stop"), () =>
-      host
-        .request("chat.abort", { agentId, sessionKey: session.key, runId, userInitiated: true })
-        .catch(() => {
-          throw new ScribeActionError(t("knowledge.scribes.stopFailed"));
-        }),
+      host.request("chat.abort", { agentId, sessionKey: session.key, runId, userInitiated: true }),
     );
     if (status === "waiting") {
       const notice = el("div", undefined, "knowledge-notice scribe-update");
