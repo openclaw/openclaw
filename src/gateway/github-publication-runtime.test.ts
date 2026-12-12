@@ -72,10 +72,16 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
     const clock = createGatewaySchedulerClock();
     const scheduler = createTestGatewayScheduler(clock.clock);
     const placements = withEngineStoreAdmission(() => {
-      for (const id of ["a1", "a2"]) {
+      for (const [i, id] of ["a1", "a2", "f1"].entries()) {
+        const tree = id.charAt(0);
         insertSharedWorktreeReceipt(id, {
-          session: { ...sharedPublicationSession, sessionId: "a", sessionKey: "agent:main:a" },
-          worktreeId: "a",
+          session: {
+            ...sharedPublicationSession,
+            sessionId: tree,
+            sessionKey: `agent:main:${tree}`,
+          },
+          worktreeId: tree,
+          createdAtMs: 100 + i,
         });
       }
       return createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() });
@@ -85,6 +91,9 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
     const calls = vi
       .spyOn(placements, "withWorkspaceExclusion")
       .mockImplementation(async (id, run) => {
+        if (id === "f") {
+          throw new Error("reservation unavailable");
+        }
         if (id === "a") {
           await gate.promise;
           throw new Error("stalled reservation");
@@ -94,9 +103,12 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
     const { scheduleGitHubPublicationRecovery } = await import("./server-lifetime-sidecars.js");
     const { loadTranscriptEvents } = await import("../config/sessions/session-accessor.js");
     const session = await persistPublicationTestSession();
+    const warn = vi.fn();
+    const failures = () =>
+      warn.mock.calls.filter(([message]) => message.includes("Publication f1:"));
     const runtime = createTestGitHubPublicationRuntime({
       placements,
-      warn: vi.fn(),
+      warn,
       loadSessionRuntime: async () => ({
         resolveCanonicalSessionEntryFromStoreKeys: (await import("./session-utils.js"))
           .resolveCanonicalSessionEntryFromStoreKeys,
@@ -108,7 +120,8 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
     const sidecar = scheduleGitHubPublicationRecovery(scheduler, runtime, vi.fn());
     const first = clock.wake();
     try {
-      await vi.waitFor(() => expect(calls).toHaveBeenCalled(), { timeout: 5000 });
+      await vi.waitFor(() => expect(failures()).toHaveLength(1), { timeout: 5000 });
+      expect(calls).toHaveBeenCalledTimes(2);
       withEngineStoreAdmission(() =>
         insertSharedWorktreeReceipt("b", {
           session: {
@@ -137,7 +150,12 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
       gate.resolve();
       await closing;
       expect(scheduler.nextWakeAtMs).toBeNull();
-      expect(calls.mock.calls.map(([id]) => id)).toEqual(["a", sharedPublicationSession.sessionId]);
+      expect(calls.mock.calls.filter(([id]) => id !== "f").map(([id]) => id)).toEqual([
+        "a",
+        sharedPublicationSession.sessionId,
+      ]);
+      expect(calls.mock.calls.filter(([id]) => id === "f").length).toBeGreaterThan(1);
+      expect(failures()).toHaveLength(1);
     } finally {
       gate.resolve();
       await first;
@@ -148,9 +166,9 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
 
   it("recovers independent worktrees while preserving worktree order", async () => {
     const placements = withEngineStoreAdmission(() => {
-      for (const [i, id] of ["a1", "a2", "b1", "c1"].entries()) {
+      for (const [i, id] of ["a1", "a2", "b1", "c1", "d1", "d2"].entries()) {
         insertSharedWorktreeReceipt(id, {
-          session: { ...sharedPublicationSession, sessionId: id.charAt(0) },
+          session: { ...sharedPublicationSession, sessionId: id },
           worktreeId: id.charAt(0),
           createdAtMs: 1000 + i,
         });
@@ -158,6 +176,21 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
       return createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() });
     });
     const gate = Promise.withResolvers<void>();
+    // The old session still has an unsettled result on d. Its successor must wait too.
+    vi.spyOn(placements, "listPendingWorkspaceResultsAsync").mockResolvedValue([
+      {
+        sessionId: "d1",
+        environmentId: "worker",
+        ownerEpoch: 1,
+        placementGeneration: 1,
+        claimId: "claim",
+        runId: "run",
+        gatewayInstanceId: "gateway",
+        recoveryRequestedAtMs: null,
+        workspaceAcceptedAtMs: null,
+        stagedResultRef: null,
+      },
+    ]);
     const second = Promise.withResolvers<void>();
     const starts: string[] = [];
     const { createGitHubPublicationCoordinatorMethods } =
@@ -292,7 +325,7 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
       .spyOn(publicationStore, "listSharedGitHubPublicationsAsync")
       .mockImplementation(async (input) => {
         const rows = await listShared(input);
-        if (kind === "shared" && boundary === "load" && input?.pending && !input.claimNull) {
+        if (kind === "shared" && boundary === "load" && input?.pending) {
           invalidate();
         }
         return rows;
@@ -322,7 +355,7 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
     } else {
       expect(sharedReads.mock.calls.map(([input]) => input)).toEqual([
         { pending: true },
-        { claimNull: true, pending: true },
+        { pending: true },
         { pending: false, unreported: true },
       ]);
     }

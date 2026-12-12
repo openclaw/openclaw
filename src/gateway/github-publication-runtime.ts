@@ -145,8 +145,8 @@ export function createGitHubPublicationRuntime(params: {
     reconcileNeeded = true;
     params.warn(`GitHub publication recovery deferred: ${formatErrorMessage(error)}`);
   };
-  const scheduleShared = (run: () => Promise<void>) => {
-    void shared.track(run).catch(deferRecovery);
+  const scheduleShared = (run: (onFailure: (error: Error) => void) => Promise<void>) => {
+    void shared.track(() => run(deferRecovery)).catch(deferRecovery);
   };
   const reconcilePublications = async (
     isStopping?: () => boolean,

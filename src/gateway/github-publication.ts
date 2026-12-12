@@ -625,11 +625,12 @@ export function createGitHubPublicationCoordinator(params: {
     async resumeSessionRequests(
       isStopping?: () => boolean,
       isPendingEmpty?: (kind: "shared" | "repository") => boolean,
-      scheduleShared?: (run: () => Promise<void>) => void,
+      scheduleShared?: (run: (onFailure: (error: Error) => void) => Promise<void>) => void,
     ) {
       const failures: unknown[] = [];
       if (!isPendingEmpty?.("shared")) {
-        const resume = () => methods.resumeSessionRequests(isStopping);
+        const resume = (onFailure?: (error: Error) => void) =>
+          methods.resumeSessionRequests(isStopping, onFailure);
         if (scheduleShared) {
           scheduleShared(resume);
         } else {

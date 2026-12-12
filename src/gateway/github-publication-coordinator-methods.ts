@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type {
   GitHubPublicationPublisher,
   SessionGitHubPublicationResult,
@@ -6,6 +7,7 @@ import type {
   SessionGitHubStatusResult,
 } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { LruCache } from "../infra/lru-cache.js";
 import type { GitHubPublicationRow as PublicationRow } from "../state/github-publication-read.types.js";
 import { deriveGitHubPublicationTaskId } from "../state/github-publication-requester.js";
 import {
@@ -104,6 +106,7 @@ export function createGitHubPublicationCoordinatorMethods(params: {
   const { processRow } = params;
   const recoveryLimit = 2;
   const recovering = new Set<string>();
+  const warned = new LruCache<string>(128);
   let scanning = false;
   const requestForSession = async (
     input: GitHubPublicationSessionRequestV2,
@@ -269,7 +272,10 @@ export function createGitHubPublicationCoordinatorMethods(params: {
     },
 
     /** Step 8: re-run pending rows from the identity check. Push and PR lookup are idempotent. */
-    async resumeSessionRequests(isStopping?: () => boolean): Promise<void> {
+    async resumeSessionRequests(
+      isStopping?: () => boolean,
+      onFailure?: (error: Error) => void,
+    ): Promise<void> {
       const paused = () => params.signal.aborted || isStopping?.();
       if (scanning || recovering.size >= recoveryLimit || paused()) {
         return;
@@ -279,7 +285,6 @@ export function createGitHubPublicationCoordinatorMethods(params: {
       const queues = new Map<string, PublicationRow[]>();
       try {
         const rows = await listSharedGitHubPublicationsAsync({
-          claimNull: true,
           pending: true,
         });
         if (paused() || rows.length === 0) {
@@ -294,9 +299,12 @@ export function createGitHubPublicationCoordinatorMethods(params: {
         for (const row of rows) {
           if (
             busy.has(row.worktree_id) ||
+            row.claim_id !== null ||
             awaitingResults.has(row.session_id) ||
             placements.get(row.session_id)?.turnClaim
           ) {
+            // A session rollover can retain the worktree. Only drain its eligible prefix.
+            busy.add(row.worktree_id);
             continue;
           }
           const queue = queues.get(row.worktree_id) ?? [];
@@ -318,12 +326,22 @@ export function createGitHubPublicationCoordinatorMethods(params: {
               }
               try {
                 await processRow(row);
+                warned.delete(row.request_id);
               } catch (error) {
-                failures.push(
-                  new Error(`Publication ${row.request_id}: ${formatErrorMessage(error)}`, {
-                    cause: error,
-                  }),
+                const failure = new Error(
+                  `Publication ${row.request_id}: ${formatErrorMessage(error)}`,
+                  { cause: error },
                 );
+                if (!onFailure) {
+                  failures.push(failure);
+                } else {
+                  // Scheduled sweeps may outlive a tick. Don't retain errors behind another lane.
+                  const digest = sha256Hex(failure.message);
+                  if (warned.get(row.request_id) !== digest) {
+                    warned.set(row.request_id, digest);
+                    onFailure(failure);
+                  }
+                }
                 break;
               }
             }
