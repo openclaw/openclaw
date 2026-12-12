@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { normalizeGitPathForFilesystem, type GitCommandOptions } from "../../infra/git-exec.js";
-import type { WorktreeGitPolicy } from "./checkout-git-config.js";
+import { worktreeHasGitlinks, type WorktreeGitPolicy } from "./checkout-git-config.js";
 import { requireGit, worktreePathExists } from "./git.js";
 import {
   recordWorktreeTemplateProbeFailure,
@@ -19,6 +19,10 @@ export async function validateWorktreeTemplateStatus(
   git: WorktreeGitPolicy,
   options: GitCommandOptions,
 ): Promise<boolean> {
+  if (git.sourceOnly && (await worktreeHasGitlinks(git, record.path, options))) {
+    setWorktreePreparationTemplate(undefined, { validationFailure: "checkout-policy" });
+    return false;
+  }
   const status = await git.run(
     record.path,
     ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignored"],
@@ -72,6 +76,13 @@ export async function resolveWorktreeCheckoutKey(
   ].find((key) => process.env[key]);
   if (environment) {
     return reject("git-environment", environment);
+  }
+  if (
+    git.sourceOnly &&
+    scope === "template" &&
+    (await worktreeHasGitlinks(git, options.destination, options.gitOptions, commit))
+  ) {
+    return reject("nested-repository");
   }
   const config = (
     await git.require(options.destination, ["config", "--null", "--list"], options.gitOptions)

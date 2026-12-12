@@ -32,7 +32,7 @@ import { whatsappInboundLog } from "../loggers.js";
 import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
-  groupHistoryOwner,
+  groupHistoryScope,
   isWhatsAppGroupHistorySenderVisible,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
@@ -503,16 +503,15 @@ export async function processMessage(params: {
             ...(visibleRows && turnAdmission.kind === "dispatch" && historyLimit > 0
               ? {
                   pendingGroupHistory: {
-                    owner: groupHistoryOwner(params.groupHistories),
-                    key: JSON.stringify([params.groupHistoryKey, historyVisibility.authDir]),
+                    ...groupHistoryScope(
+                      params.groupHistories,
+                      params.groupHistoryKey,
+                      historyVisibility.authDir,
+                      inbound.message.inboundHistory ?? [],
+                      visibleRows,
+                    ),
                     limit: historyLimit,
                     rowCount: visibleRows.length,
-                    senders: new WeakMap(
-                      (inbound.message.inboundHistory ?? []).map((entry, i) => [
-                        entry,
-                        visibleRows[i]!.senderIds,
-                      ]),
-                    ),
                     includesSender: isWhatsAppGroupHistorySenderVisible.bind(
                       null,
                       historyVisibility,
