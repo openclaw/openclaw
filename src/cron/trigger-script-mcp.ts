@@ -84,11 +84,16 @@ export function acquireCronScriptMcpTools(
     }),
   }));
   const materialization = acquisition.then(({ mcp, lease }) =>
-    mcp.materializeBundleMcpToolsForRun({
-      ...lease,
-      agentId: params.agentId,
-      reservedToolNames: params.reservedToolNames,
-    }),
+    lease.runtime
+      .awaitExpiredStartupRecovery?.()
+      .catch(() => undefined)
+      .then(() =>
+        mcp.materializeBundleMcpToolsForRun({
+          ...lease,
+          agentId: params.agentId,
+          reservedToolNames: params.reservedToolNames,
+        }),
+      ),
   );
   const surface = materialization.then((materialized) => {
     const applyPolicy = (candidates: AnyAgentTool[]) =>

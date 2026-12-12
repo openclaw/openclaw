@@ -104,6 +104,7 @@ export type SessionMcpRuntime = {
   /** Returns the configured request timeout for a server from the connected session, without touching the catalog. */
   getServerRequestTimeoutMs?: (serverName: string) => number | undefined;
   markUsed: () => void;
+  awaitExpiredStartupRecovery?: () => Promise<McpToolCatalog>;
   callTool: (
     serverName: string,
     toolName: string,
