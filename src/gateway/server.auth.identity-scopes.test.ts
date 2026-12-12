@@ -953,7 +953,7 @@ test.each(["ambient", "stored", "legacy-token"] as const)(
         expect(responseAuth(replacement.connected)?.method).toBe("tailscale");
         expect(responseAuth(replacement.connected)?.deviceToken).toMatch(/^person\./);
         const issued = (await getPairedDevice(identity.deviceId))?.tokens?.operator;
-        expect(issued?.person?.authPolicy.authMethod).toBe("tailscale");
+        expect(issued?.person?.authPolicy?.authMethod).toBe("tailscale");
         expect(issued?.issuer).toBeUndefined();
         const personalToken = responseAuth(replacement.connected)?.deviceToken;
         const replay = await tailscale(login, {

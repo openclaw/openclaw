@@ -7,8 +7,12 @@ import type {
   PairedDeviceTokenIdentity,
 } from "./device-pairing-core.types.js";
 import { mergeDevicePairingRoles, normalizeDevicePairingRole } from "./device-pairing-roles.js";
-import { deviceAuthTokenForWire } from "./device-pairing-token-utils.js";
-import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
+import { deviceAuthTokenForWire, getDeviceOperatorPerson } from "./device-pairing-token-utils.js";
+import type {
+  DeviceAuthToken,
+  DeviceOperatorPerson,
+  PairedDevice,
+} from "./device-pairing.types.js";
 export type { NodePairingGeneration, NodePairingState } from "./device-pairing-core.types.js";
 
 /**
@@ -135,12 +139,13 @@ function resolvePairedDeviceTokenIdentity(
   }
   if (scopes) {
     const approvedScopes = resolveApprovedDeviceScopeBaseline(device);
+    const person: DeviceOperatorPerson | undefined = getDeviceOperatorPerson(token);
     // The whole token must remain approved, not just this request's scopes.
     if (
       approvedScopes === null ||
       !roleScopesAllow({
         role: normalizedRole,
-        requestedScopes: token.person?.deviceScopes ?? token.scopes,
+        requestedScopes: person?.deviceScopes ?? token.scopes,
         allowedScopes: approvedScopes,
       }) ||
       !roleScopesAllow({
@@ -184,6 +189,7 @@ export function resolveNodePairingGeneration(
     return null;
   }
   const nodeToken = device.tokens?.node;
+  const personalOwnerProfileId = nodeToken?.person?.profileId;
   const nodeSurface = device.nodeSurface;
   // Device-wide approval also changes for unrelated operator upgrades, so only
   // node-owned identity participates in the generation.
@@ -197,7 +203,11 @@ export function resolveNodePairingGeneration(
       nodeSurface.approvedAtMs,
     ].join("\0"),
   );
-  return { nodeId: device.deviceId, key };
+  return {
+    nodeId: device.deviceId,
+    key,
+    ...(personalOwnerProfileId ? { personalOwnerProfileId } : {}),
+  };
 }
 
 /** Clear node runtime facts when their owning pairing generation changes. */

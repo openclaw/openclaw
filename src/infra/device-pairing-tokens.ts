@@ -11,6 +11,7 @@ import type {
 import type { DevicePairingCommitReceipt } from "./device-pairing-read.types.js";
 import { readCurrentPairedDevice } from "./device-pairing-store-readonly.js";
 import {
+  type DeviceTokenVerification,
   reusablePairedDeviceToken,
   verifyPairedDeviceToken,
 } from "./device-pairing-token-policy.js";
@@ -18,7 +19,7 @@ import {
   DevicePairingAuthorityRefusedError,
   executeDevicePairingMutation,
 } from "./device-pairing-worker.js";
-import type { DeviceAuthToken } from "./device-pairing.types.js";
+import type { DeviceAuthToken, DeviceOperatorPerson } from "./device-pairing.types.js";
 
 export {
   summarizeDeviceTokens,
@@ -36,12 +37,7 @@ export async function verifyDeviceToken(params: {
   scopes: string[];
   requiredSharedGatewaySessionGeneration?: string;
   baseDir?: string;
-}): Promise<{
-  ok: boolean;
-  reason?: string;
-  issuer?: DeviceAuthToken["issuer"];
-  person?: DeviceAuthToken["person"];
-}> {
+}): Promise<DeviceTokenVerification> {
   const { baseDir, ...input } = params;
   return readCurrentPairedDevice(
     input.deviceId,
@@ -62,7 +58,7 @@ export async function ensureDeviceToken(params: {
   scopes: string[];
   authenticatedToken?: string;
   issuer?: DeviceAuthToken["issuer"];
-  person?: DeviceAuthToken["person"];
+  person?: DeviceOperatorPerson;
   approval?: DeviceAuthToken["approval"];
   isIssuanceCurrent?: () => boolean;
   onTokensRetired?: (tokens: NonNullable<DevicePairingCommitReceipt["retiredTokens"]>) => void;

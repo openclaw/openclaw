@@ -13,6 +13,7 @@ import {
   NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
   NODE_WORKER_WORKSPACE_EXEC_COMMAND,
 } from "../infra/node-commands.js";
+import { isPersonalNodeCommand } from "../infra/node-pairing-authz.js";
 import {
   NODE_WORKER_BUNDLE_RETENTION_VERSION,
   NODE_WORKER_BUNDLE_STATUS_VERSION,
@@ -164,6 +165,14 @@ async function invokeNodeRegistryCore(
   let node = state.context.getNode(params.nodeId);
   if (!node) {
     return nodeInvokeError("NOT_CONNECTED", "node not connected");
+  }
+  const personalOwner = node.client.internal?.personalNodeOwnerProfileId;
+  if (
+    personalOwner &&
+    (params.authorizedPersonalOwnerProfileId !== personalOwner ||
+      !isPersonalNodeCommand(params.command))
+  ) {
+    return nodeInvokeError("FORBIDDEN", "personal device access denied");
   }
   if (node.client.invalidated === true) {
     return nodeInvokeError("PAIRING_CHANGED", "node pairing changed before dispatch");
@@ -634,6 +643,7 @@ export function updateNodeRunnerInventory(params: {
     !node ||
     node.client.invalidated === true ||
     node.connId !== params.connId ||
+    node.client.internal?.personalNodeOwnerProfileId ||
     !isNodeWorkerHostClientId(node.clientId) ||
     node.clientMode !== "node"
   ) {

@@ -292,6 +292,14 @@ export async function attachAuthenticatedGatewayConnect(
   const preparedProfile = profileAdmission.prepared;
   const authenticatedUserProfile =
     remoteIngressPrincipal?.authenticatedUserProfile ?? preparedProfile?.profile;
+  if (
+    state.personalNodeOwnerProfileId &&
+    authenticatedUserProfile &&
+    authenticatedUserProfile.profileId !== state.personalNodeOwnerProfileId
+  ) {
+    await rejectNodePairing("personal node belongs to another account");
+    return;
+  }
   // Identity-derived scopes must be capped only after their durable profile is known.
   // Configured roles fail closed if profile storage or provider verification is unavailable.
   const scopesStartedAt = performance.now();
@@ -335,7 +343,9 @@ export async function attachAuthenticatedGatewayConnect(
     return;
   }
   const pluginSurfaceUrls: Record<string, string> = {};
-  const pluginNodeCapabilitySurfaces = indexPluginNodeCapabilitySurfaces(pluginNodeCapabilities);
+  const pluginNodeCapabilitySurfaces = indexPluginNodeCapabilitySurfaces(
+    state.personalNodeOwnerProfileId ? [] : pluginNodeCapabilities,
+  );
   const pendingPluginNodeCapabilities: Array<{
     surface: PluginNodeCapabilitySurface;
     capability: string;
@@ -407,6 +417,9 @@ export async function attachAuthenticatedGatewayConnect(
     authenticatedOperator && connectParams.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI;
   const controlUiAdmin = authenticatedControlUi && scopes.includes(ADMIN_SCOPE);
   const internal: NonNullable<GatewayWsClient["internal"]> = {
+    ...(state.personalNodeOwnerProfileId
+      ? { personalNodeOwnerProfileId: state.personalNodeOwnerProfileId }
+      : {}),
     ...(isLocalClient ? { isLocalClient: true as const } : {}),
     ...(isLocalBackendClient ? { localBackendClient: true as const } : {}),
     ...(context.handler.ingressAttribution.kind === "openclaw-id-tunnel"

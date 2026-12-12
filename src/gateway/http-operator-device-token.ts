@@ -4,7 +4,7 @@ import type { PairedDeviceTokenIdentity } from "../infra/device-pairing-core.typ
 import { resolveAuthenticatedDeviceTokenIdentity } from "../infra/device-pairing-identity.js";
 import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import { listDevicePairing } from "../infra/device-pairing.js";
-import type { DeviceAuthToken } from "../infra/device-pairing.types.js";
+import type { DeviceOperatorPerson } from "../infra/device-pairing.types.js";
 import { verifyPairingToken } from "../infra/pairing-token.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { checkDeviceTokenPeer } from "./openclaw-id/device-token-binding.js";
@@ -17,7 +17,7 @@ const CONTROL_UI_OPERATOR_ROLE = "operator";
 export type HttpOperatorDeviceToken = {
   identity: Readonly<PairedDeviceTokenIdentity>;
   scopes: string[];
-  person?: DeviceAuthToken["person"];
+  person?: DeviceOperatorPerson;
   pairedDeviceAccess?: PairedDeviceAccess;
 };
 

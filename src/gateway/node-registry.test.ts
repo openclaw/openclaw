@@ -2283,3 +2283,42 @@ describe("node registry presence", () => {
     expect(getCurrentActiveNodeContext()).toBeNull();
   });
 });
+
+it("dispatches personal-device commands only with an admitted matching owner and never host commands", async () => {
+  const registry = createNodeRegistry();
+  const sent = createDeferred<string>();
+  const client = makeClient("conn-1", "node-1", [], {
+    commands: ["system.notify", "system.run"],
+  });
+  const send = vi.spyOn(client.socket, "send").mockImplementation((frame) => {
+    sent.resolve(String(frame));
+  });
+  client.internal = { personalNodeOwnerProfileId: "person-alice" };
+  registerNodeSession(registry, client);
+  for (const authorizedPersonalOwnerProfileId of [undefined, "person-bob"]) {
+    expect(
+      await registry.invoke({
+        nodeId: "node-1",
+        command: "system.notify",
+        authorizedPersonalOwnerProfileId,
+      }),
+    ).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
+  }
+  expect(
+    await registry.invoke({
+      nodeId: "node-1",
+      command: "system.run",
+      authorizedPersonalOwnerProfileId: "person-alice",
+    }),
+  ).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
+  expect(send).not.toHaveBeenCalled();
+  const invocation = registry.invoke({
+    nodeId: "node-1",
+    command: "system.notify",
+    authorizedPersonalOwnerProfileId: "person-alice",
+  });
+  const frame = JSON.parse(await sent.promise);
+  expect(frame.payload).not.toHaveProperty("authorizedPersonalOwnerProfileId");
+  finish(registry, frame.payload.id, { ok: true, payloadJSON: "{}" });
+  expect(await invocation).toMatchObject({ ok: true });
+});

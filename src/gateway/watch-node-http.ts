@@ -836,6 +836,13 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
           connId,
           isDeviceTokenAuth: true,
           usesSharedGatewayAuth: false,
+          ...(nodePairingGeneration.personalOwnerProfileId
+            ? {
+                internal: {
+                  personalNodeOwnerProfileId: nodePairingGeneration.personalOwnerProfileId,
+                },
+              }
+            : {}),
           clientIp,
         };
         const nodeSession = options.nodeRegistry.registerTransport(

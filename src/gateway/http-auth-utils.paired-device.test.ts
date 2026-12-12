@@ -165,8 +165,8 @@ async function issuePersonalBrowser(
       }),
     },
   });
-  assert(token?.person);
-  return token;
+  assert(token?.person?.authPolicy);
+  return { ...token, person: token.person };
 }
 
 type BrowserTokenState = Parameters<typeof createGatewayConnectDeviceTokenPreparation>[1] &
@@ -775,7 +775,7 @@ it("keeps a person's browser grant and saved reads personal and capped", async (
       verifyHistoricalPairedDeviceToken(unknownIssuer, { ...identity, token: old.token }),
     ).toMatchObject({ ok: true });
     const stored = (await getPairedDevice(identity.deviceId))?.tokens?.operator;
-    assert(stored?.person);
+    assert(stored?.person?.authPolicy);
     expect(stored.scopes).toEqual(["operator.read"]);
     expect(stored.person.profileId).toBe(profile.id);
     expect(
@@ -1570,7 +1570,7 @@ it("replaces a personal browser grant only after owner-approved scope upgrade", 
         }),
       ).toMatchObject({ ok: false });
       const approved = (await getPairedDevice("browser"))?.tokens?.operator;
-      assert(approved?.person);
+      assert(approved?.person?.authPolicy);
       const fresh = await deviceTokens.ensureDeviceToken({
         deviceId: "browser",
         role: "operator",

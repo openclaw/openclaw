@@ -4596,6 +4596,7 @@ extension NodeAppModel {
     private enum GatewayReconnectWait {
         case backgroundSuppression
         case foregroundConnection
+        case operatorSignIn
         case retry
     }
 
@@ -4617,7 +4618,10 @@ extension NodeAppModel {
             return
         }
         let waiting = Observations {
-            if wait == .backgroundSuppression {
+            if wait == .operatorSignIn {
+                !self.isGatewayConnected(.operator) && !self.connection.isPaused &&
+                    self.operatorGatewayTask != nil
+            } else if wait == .backgroundSuppression {
                 // A new lease clears suppression even if the app stays in the background.
                 self.isBackgrounded && self.backgroundReconnectSuppressed
             } else {
@@ -4689,6 +4693,10 @@ extension NodeAppModel {
                 profileID: access?.userID)),
             to: .operator,
             route: (routeGeneration, stableID))
+        if let problem = self.nodeGatewayProblem {
+            _ = await self.approvePersonalNodePairing(
+                problem, stableID: stableID, routeGeneration: routeGeneration)
+        }
         await self.refreshDesktopObserveAvailability(
             stableID: stableID,
             routeGeneration: routeGeneration)
@@ -5226,9 +5234,26 @@ extension NodeAppModel {
                         credentials: reconnectAuth,
                         connectOptions: connectedOptions,
                         sessionBox: sessionBox,
-                        extraHeadersProvider: {
+                        extraHeadersProvider: { @MainActor [weak self] in
+                            guard let self else { throw CancellationError() }
                             if let ingressAuthorization = config.ingressAuthorization {
-                                return try await ingressAuthorization.headers(config.url)
+                                let headers = try await ingressAuthorization.headers(config.url)
+                                if let principal = ingressAuthorization.principal {
+                                    let currentNodeAuth = Self.nodeDeviceAuthState(
+                                        gatewayID: deviceAuthGatewayID,
+                                        principal: principal,
+                                        profile: connectedOptions.deviceIdentityProfile,
+                                        fallbackAllowed: true)
+                                    if !currentNodeAuth.allowStoredDeviceAuth,
+                                       self.operatorGatewayTask != nil
+                                    {
+                                        await self.waitForGatewayReconnectRecheck(owner: .node, wait: .operatorSignIn)
+                                        guard self.isGatewayConnected(.operator),
+                                              await ingressAuthorization.isCurrent()
+                                        else { throw CancellationError() }
+                                    }
+                                }
+                                return headers
                             }
                             return GatewaySettingsStore.loadGatewayCustomHeaders(gatewayStableID: stableID)
                         },
@@ -5284,6 +5309,12 @@ extension NodeAppModel {
                     let problem = self.mapNodeGatewayConnectionError(error)
                     // Fixture mode drops every live event, so the record below is a no-op there.
                     self.recordNodeGatewayConnectionError(problem, route: (routeGeneration, stableID))
+                    if await self.approvePersonalNodePairing(
+                        problem, stableID: stableID, routeGeneration: routeGeneration)
+                    {
+                        attempt = 0
+                        continue
+                    }
                     GatewayDiagnostics.log("gateway connect error: \(error.localizedDescription)")
                     // Both loops wait on the pause at the top; apply stopped the unconnected watchdogs.
                     if !self.isLocalGatewayFixtureEnabled, problem.pauseReconnect || problem.needsPairingApproval {
@@ -5294,6 +5325,38 @@ extension NodeAppModel {
                 }
             }
             self.resetNodeGatewayLoopStatusIfCurrent(routeGeneration: routeGeneration, stableID: stableID)
+        }
+    }
+
+    private func approvePersonalNodePairing(
+        _ problem: GatewayConnectionProblem,
+        stableID: String,
+        routeGeneration: UInt64) async -> Bool
+    {
+        guard problem.kind == .pairingRequired || problem.kind == .pairingRoleUpgradeRequired,
+              let requestID = problem.requestId,
+              !self.isLocalGatewayFixtureEnabled,
+              self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID),
+              let route = await self.operatorGateway.currentRoute(),
+              await self.operatorGateway.supportsServerMethod(
+                  "device.pair.approvePersonal", ifCurrentRoute: route) == true
+        else { return false }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: ["requestId": requestID])
+            guard let paramsJSON = String(bytes: data, encoding: .utf8) else { return false }
+            _ = try await self.operatorGateway.request(
+                method: "device.pair.approvePersonal",
+                paramsJSON: paramsJSON,
+                timeoutSeconds: 8,
+                ifCurrentRoute: route)
+            guard self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID),
+                  await self.operatorGateway.currentRoute() == route,
+                  self.nodeGatewayProblem?.requestId == requestID
+            else { return false }
+            self.resumeAfterUserAction(only: .node)
+            return true
+        } catch {
+            return false
         }
     }
 

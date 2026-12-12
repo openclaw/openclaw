@@ -14,8 +14,11 @@ import {
   resolveRequestedDeviceRoles,
 } from "./device-pairing-state.kernel.js";
 import { persistDevicePairingStoreState } from "./device-pairing-store.js";
-import { createDeviceAuthToken } from "./device-pairing-token-utils.js";
-import type { OpenClawIdNodePairingProvenance } from "./device-pairing.types.js";
+import { createDeviceAuthToken, getDeviceOperatorPerson } from "./device-pairing-token-utils.js";
+import type {
+  DeviceOperatorPerson,
+  OpenClawIdNodePairingProvenance,
+} from "./device-pairing.types.js";
 import type { EngineConnection } from "./sql-connection.js";
 
 type NodeListing = Pick<OpenClawIdNodePairingProvenance, "peerKey" | "authority">;
@@ -165,6 +168,7 @@ export function setOpenClawIdMemberOperatorGrantInWorker(input: {
   if (!device || !token || !change) {
     return false;
   }
+  const person: DeviceOperatorPerson | undefined = getDeviceOperatorPerson(token);
   state.pairedByDeviceId[input.deviceId] = {
     ...device,
     scopes: change.approvedScopes,
@@ -176,9 +180,7 @@ export function setOpenClawIdMemberOperatorGrantInWorker(input: {
           ? createDeviceAuthToken({
               role: "operator",
               scopes: change.tokenScopes,
-              person: token.person
-                ? { ...token.person, deviceScopes: change.tokenScopes }
-                : undefined,
+              person: person ? { ...person, deviceScopes: change.tokenScopes } : undefined,
               existing: token,
               preserveExistingIssuer: true,
               now: input.nowMs,

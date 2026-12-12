@@ -742,4 +742,11 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["sessions.groups.create", "sessions-groups", "operator.write", "2026.10"],
   ["sessions.catalog.resolve", "session-catalog", "operator.read", "2026.10"],
   ...CORE_GATEWAY_METHOD_SPECS_APPENDED,
+  [
+    "device.pair.approvePersonal",
+    "devices",
+    "operator.sessions.write",
+    "2026.12",
+    { profileAccess: "required" },
+  ],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

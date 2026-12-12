@@ -1,9 +1,17 @@
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, assert, beforeAll, expect, it } from "vitest";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { approveBootstrapDevicePairing, approveDevicePairing } from "./device-pairing-approval.js";
 import { withDevicePairingLock } from "./device-pairing-lock.js";
+import { deviceAuthTokenForWire } from "./device-pairing-token-utils.js";
+import {
+  ensureDeviceToken,
+  revokeDeviceToken,
+  rotateDeviceToken,
+  verifyDeviceToken,
+} from "./device-pairing-tokens.js";
 import { getPairedDevice, listDevicePairing, requestDevicePairing } from "./device-pairing.js";
 
 const roots = createSuiteTempRootTracker({ prefix: "openclaw-pairing-approval-policy-" });
@@ -61,3 +69,134 @@ it.each(["owner", "bootstrap"] as const)("refuses stale %s approval", async (lan
     await expect(approve()).resolves.toMatchObject({ status: "approved" });
   });
 });
+
+const owner = { profileId: "person-alice", deviceId: "phone", publicKey: "phone-key" };
+const callerScopes = ["operator.read", "operator.write"];
+
+async function requestNode(
+  baseDir: string,
+  overrides: Partial<Parameters<typeof requestDevicePairing>[0]> = {},
+) {
+  return requestDevicePairing(
+    {
+      deviceId: owner.deviceId,
+      publicKey: owner.publicKey,
+      role: "node",
+      scopes: [],
+      ...overrides,
+    },
+    baseDir,
+  );
+}
+
+it("retains node ownership through reuse, rotation and reapproval, but not key replacement", async () => {
+  const baseDir = await roots.make();
+  const person = { profileId: owner.profileId };
+  const node = { deviceId: owner.deviceId, role: "node", scopes: [] };
+  const pending = await requestNode(baseDir);
+  const approved = await approveDevicePairing(
+    pending.request.requestId,
+    { callerScopes, personalNode: owner },
+    baseDir,
+  );
+  expect(approved).toMatchObject({
+    status: "approved",
+    device: { roles: ["node"], tokens: { node: { scopes: [] } } },
+  });
+  await closeStateDatabaseForTest();
+  const stored = (await getPairedDevice(node.deviceId, baseDir))?.tokens?.node;
+  assert(stored);
+  expect(stored.person).toStrictEqual(person);
+  expect(deviceAuthTokenForWire(stored)).toBe(stored.token);
+  await expect(
+    withEnvAsync({ OPENCLAW_STATE_DIR: baseDir }, () => ensureDeviceToken(node)),
+  ).resolves.toEqual(stored);
+  await expect(verifyDeviceToken({ ...node, token: stored.token, baseDir })).resolves.toStrictEqual(
+    { ok: true },
+  );
+
+  const rotated = await rotateDeviceToken({ deviceId: node.deviceId, role: node.role, baseDir });
+  assert(rotated.ok);
+  expect(rotated.entry.scopes).toEqual([]);
+  expect(rotated.entry.person).toStrictEqual(person);
+  const next = await requestNode(baseDir);
+  const reapproved = await approveDevicePairing(
+    next.request.requestId,
+    { callerScopes, personalNode: owner },
+    baseDir,
+  );
+  assert(reapproved?.status === "approved");
+  expect(reapproved.device.tokens?.node?.person).toStrictEqual(person);
+
+  const replacement = await requestNode(baseDir, {
+    publicKey: "replacement-key",
+    role: "operator",
+  });
+  const replaced = await approveDevicePairing(
+    replacement.request.requestId,
+    { callerScopes: ["operator.admin"] },
+    baseDir,
+  );
+  assert(replaced?.status === "approved" && replaced.device.tokens?.node);
+  expect(replaced.device.tokens.node.person).toBeUndefined();
+  expect((await listDevicePairing(baseDir)).pending).toEqual([]);
+});
+
+it.each([
+  ["different device", { deviceId: "other-phone" }],
+  ["different key", { publicKey: "other-key" }],
+  ["operator role", { role: "operator", scopes: ["operator.admin"] }],
+  ["extra role", { roles: ["node", "operator"] }],
+  ["node scopes", { scopes: ["node.admin"] }],
+])(
+  "refuses personal approval for %s without consuming the exact request",
+  async (_name, overrides) => {
+    const baseDir = await roots.make();
+    const pending = await requestNode(baseDir, overrides);
+    expect(
+      await approveDevicePairing(
+        pending.request.requestId,
+        { callerScopes, personalNode: owner },
+        baseDir,
+      ),
+    ).toMatchObject({ status: "forbidden", reason: "personal-node-ownership-mismatch" });
+    const list = await listDevicePairing(baseDir);
+    expect(list.pending.map((request) => request.requestId)).toEqual([pending.request.requestId]);
+    expect(list.paired).toEqual([]);
+  },
+);
+
+it.each([
+  ["another account with the same key", false, "person-bob", false],
+  ["an existing shared node", true, owner.profileId, false],
+  ["a revoked personal node", false, owner.profileId, true],
+] as const)(
+  "refuses self-service for %s without changing the device or consuming its request",
+  async (_name, shared, profileId, revoked) => {
+    const baseDir = await roots.make();
+    const initial = await requestNode(baseDir);
+    await approveDevicePairing(
+      initial.request.requestId,
+      shared ? { callerScopes: ["operator.admin"] } : { callerScopes, personalNode: owner },
+      baseDir,
+    );
+    if (revoked) {
+      expect(await revokeDeviceToken({ deviceId: "phone", role: "node", baseDir })).toMatchObject({
+        ok: true,
+      });
+    }
+    const before = await getPairedDevice("phone", baseDir);
+    const pending = await requestNode(baseDir);
+    expect(
+      await approveDevicePairing(
+        pending.request.requestId,
+        { callerScopes, personalNode: { ...owner, profileId } },
+        baseDir,
+      ),
+    ).toMatchObject({ status: "forbidden", reason: "personal-node-ownership-mismatch" });
+    expect(await getPairedDevice("phone", baseDir)).toEqual(before);
+    expect((await listDevicePairing(baseDir)).pending.map((request) => request.requestId)).toEqual([
+      pending.request.requestId,
+    ]);
+  },
+);

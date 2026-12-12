@@ -20,7 +20,11 @@ import {
   approveDevicePairing,
 } from "../infra/device-pairing-approval.js";
 import { withDevicePairingLock } from "../infra/device-pairing-lock.js";
-import { listNodePairing, requestNodePairing } from "../infra/device-pairing-node.js";
+import {
+  approveNodePairing,
+  listNodePairing,
+  requestNodePairing,
+} from "../infra/device-pairing-node.js";
 import { loadDevicePairSetupCompletionRecord } from "../infra/device-pairing-store.js";
 import { revokeDeviceToken, verifyDeviceToken } from "../infra/device-pairing-tokens.js";
 import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.js";
@@ -1014,5 +1018,95 @@ describe("watch node HTTP transport", () => {
 
     await runtime.close();
     expect(nodeRegistry.get(identity.deviceId)).toBeUndefined();
+  });
+});
+
+it("preserves personal ownership through the Watch HTTP transport", async () => {
+  const { baseDir, identity, baseUrl, nodeRegistry, settleRequests } = await createWatchNodeFixture(
+    "openclaw-personal-watch-",
+  );
+  const publicKey = publicKeyRawBase64UrlFromPem(identity.publicKeyPem);
+  const pending = await requestDevicePairing(
+    {
+      deviceId: identity.deviceId,
+      publicKey,
+      role: "node",
+      scopes: [],
+      clientId: GATEWAY_CLIENT_IDS.WATCHOS_APP,
+      clientMode: GATEWAY_CLIENT_MODES.NODE,
+      platform: "watchOS 11.5.0",
+      deviceFamily: "Apple Watch",
+    },
+    baseDir,
+  );
+  const approved = await approveDevicePairing(
+    pending.request.requestId,
+    {
+      callerScopes: ["operator.write"],
+      personalNode: { profileId: "person-watch", deviceId: identity.deviceId, publicKey },
+    },
+    baseDir,
+  );
+  if (approved?.status !== "approved") {
+    throw new Error("personal watch approval failed");
+  }
+  const surface = await requestNodePairing(
+    {
+      nodeId: identity.deviceId,
+      platform: "watchOS 11.5.0",
+      commands: ["device.info"],
+      permissions: { notifications: true },
+    },
+    baseDir,
+  );
+  expect(
+    await approveNodePairing(
+      surface.request.requestId,
+      {
+        callerScopes: ["operator.admin", "operator.pairing", "operator.write"],
+      },
+      baseDir,
+    ),
+  ).toMatchObject({ node: { nodeId: identity.deviceId } });
+  const response = await connectWatchNode({
+    baseUrl,
+    identity,
+    deviceToken: approved.device.tokens!.node!.token,
+    commands: ["device.info"],
+  });
+  expect(response.status).toBe(200);
+  const connected = await readJson(response);
+  await settleRequests();
+  expect(
+    await nodeRegistry.invoke({
+      nodeId: identity.deviceId,
+      command: "device.info",
+      timeoutMs: 100,
+    }),
+  ).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
+  const invoke = nodeRegistry.invoke({
+    nodeId: identity.deviceId,
+    command: "device.info",
+    timeoutMs: 2_000,
+    authorizedPersonalOwnerProfileId: "person-watch",
+  });
+  const headers = { authorization: `Bearer ${String(connected.sessionToken)}` };
+  const poll = await readJson(await fetch(`${baseUrl}/poll`, { method: "POST", headers }));
+  const event = poll.event as { event: string; payload: { id: string } };
+  expect(event.event).toBe("node.invoke.request");
+  const result = await fetch(`${baseUrl}/result`, {
+    method: "POST",
+    headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify({
+      id: event.payload.id,
+      ok: true,
+      payloadJSON: '{"model":"Personal Watch"}',
+    }),
+  });
+  expect(result.status).toBe(200);
+  await expect(readJson(result)).resolves.toEqual({ ok: true });
+  await expect(invoke).resolves.toMatchObject({
+    ok: true,
+    payloadJSON: '{"model":"Personal Watch"}',
   });
 });

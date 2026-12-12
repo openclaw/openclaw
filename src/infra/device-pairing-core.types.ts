@@ -11,6 +11,7 @@ export type RetiredPairedDeviceToken = { role: string; identity: PairedDeviceTok
 export type NodePairingGeneration = {
   nodeId: string;
   key: string;
+  personalOwnerProfileId?: string;
 };
 
 export type NodePairingState = {
@@ -67,6 +68,7 @@ export type DevicePairingAccessMetadata = Pick<
 /** Authorization failure categories for owner approval and bootstrap approval flows. */
 type DevicePairingForbiddenReason =
   | "caller-scopes-required"
+  | "personal-node-ownership-mismatch"
   | "caller-missing-scope"
   | "scope-outside-requested-roles"
   | "approval-policy-changed"
@@ -92,6 +94,7 @@ export type ApproveDevicePairingResult =
   | null;
 
 export type DevicePairingApprovalOptions = {
+  personalNode?: { profileId: string; deviceId: string; publicKey: string };
   onTokensRetired?: (tokens: RetiredPairedDeviceToken[]) => void;
   callerScopes?: readonly string[];
   accessMetadata?: DevicePairingAccessMetadata;

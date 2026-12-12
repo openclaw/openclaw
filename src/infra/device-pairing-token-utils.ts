@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { normalizeDeviceAuthScopes } from "../shared/device-auth.js";
-import type { DeviceAuthToken } from "./device-pairing.types.js";
+import type { DeviceAuthToken, DeviceOperatorPerson } from "./device-pairing.types.js";
 import { generatePairingToken } from "./pairing-token.js";
 
 const OPERATOR_SCOPE_PREFIX = "operator.";
@@ -10,8 +10,16 @@ export function isPersonDeviceAuthToken(token: string | undefined): boolean {
   return token?.startsWith(PERSON_DEVICE_TOKEN_PREFIX) === true;
 }
 
+export function getDeviceOperatorPerson(
+  entry: DeviceAuthToken | undefined,
+): DeviceOperatorPerson | undefined {
+  return entry?.role === "operator" && entry.person?.authPolicy !== undefined
+    ? entry.person
+    : undefined;
+}
+
 export function deviceAuthTokenForWire(entry: DeviceAuthToken): string {
-  return entry.person
+  return getDeviceOperatorPerson(entry)
     ? `${PERSON_DEVICE_TOKEN_PREFIX}${createHmac("sha256", entry.token).update("openclaw-person-device").digest("base64url")}`
     : entry.token;
 }
@@ -26,7 +34,7 @@ export type DeviceAuthTokenSummary = Pick<
 export function createDeviceAuthToken(params: {
   role: string;
   scopes: string[];
-  person?: DeviceAuthToken["person"];
+  person?: DeviceOperatorPerson;
   issuer?: DeviceAuthToken["issuer"];
   approval?: DeviceAuthToken["approval"];
   existing?: DeviceAuthToken;
@@ -34,6 +42,16 @@ export function createDeviceAuthToken(params: {
   now: number;
   rotatedAtMs?: number;
 }): DeviceAuthToken {
+  let person: DeviceAuthToken["person"];
+  if (params.role === "operator") {
+    person = params.person;
+  } else if (
+    params.role === "node" &&
+    params.existing?.role === "node" &&
+    params.existing.person?.profileId
+  ) {
+    person = { profileId: params.existing.person.profileId };
+  }
   return {
     token: generatePairingToken(),
     role: params.role,
@@ -41,7 +59,7 @@ export function createDeviceAuthToken(params: {
       ? { approval: params.approval ?? params.existing?.approval }
       : {}),
     scopes: params.scopes,
-    person: params.person,
+    person,
     issuer: params.issuer ?? (params.preserveExistingIssuer ? params.existing?.issuer : undefined),
     createdAtMs: params.existing?.createdAtMs ?? params.now,
     rotatedAtMs: params.rotatedAtMs,

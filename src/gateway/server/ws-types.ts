@@ -90,6 +90,7 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
   /** Server-attested inputs for rechecking browser-origin policy after config publication. */
   browserOrigin?: GatewayWsBrowserOrigin;
   internal?: {
+    personalNodeOwnerProfileId?: string;
     /** Authenticated operator transport ingress; never accepted from wire params. */
     authenticatedOperator?: true;
     /** Closed publication transport device admission; never accepted from wire params. */

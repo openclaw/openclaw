@@ -46,9 +46,9 @@ the Gateway checks its pairing identity and generation against the persisted
 approval and limits access to the capabilities and commands that connection
 declared.
 
-Node-originated agent requests and voice transcripts retain the pairing identity
-and generation that admitted them. If a turn waits in the session queue, the
-Gateway rechecks that authority when the turn is selected, before preflight or
+For administrator-managed shared nodes, agent requests and voice transcripts
+retain the pairing identity and generation that admitted them. If a turn waits
+in the session queue, the Gateway rechecks that authority when the turn is selected, before preflight or
 model execution. Removing and re-pairing the node does not restore an older
 queued turn. Reconnecting with the same pairing remains valid, and work that
 already started may finish.
@@ -77,6 +77,46 @@ become visible again if it is still stored. It still requires explicit approval.
 An upgrade cannot recover an already deleted request: the node must submit a
 fresh capability request for the operator to review. Existing device pairing and
 previously approved capabilities are separate from that pending request.
+
+## Personal devices on a shared Gateway
+
+A signed-in person can approve the `node` role for their own device without
+receiving Gateway-wide pairing or administrator scopes. With an updated Gateway
+and iOS app, the app finishes account sign-in first, then approves its exact
+pending node-role request through that device's signed operator connection.
+
+The `device.pair.approvePersonal` RPC accepts only `{ requestId }`. It requires
+an authenticated personal profile, a proven device key, and existing
+`operator.sessions.write` access (or broader write/admin access). The Gateway
+binds approval to that connection's device ID, public key, and account. Shared
+owner credentials, anonymous callers, assistant/synthetic callers, another
+device's request, scope upgrades, and another account's existing personal node
+cannot use this path.
+
+Personal enrollment is not capability consent:
+
+- Command surfaces still need their usual separate approval. Personal enrollment
+  does not grant `operator.pairing`.
+- Personal nodes cannot provide shared execution hosts, shared plugin tools,
+  or administrator-sensitive host commands, even when those commands appear in
+  a capability approval.
+- Other non-admin accounts cannot list, invoke, or queue work on the device.
+- Personal node chat and voice requests require an explicit session and the same
+  device's active signed-in operator connection. They use that account's normal
+  session access. Subscriptions are delivered through the operator connection,
+  not the shared-node subscription channel.
+
+Ownership is retained in the existing device-pairing record across Gateway
+restarts and node-token rotation. Self-service cannot reactivate an explicitly
+revoked node token or adopt an existing shared node. To change a personal device
+into a shared node, an administrator must remove its node role and use ordinary
+administrator-approved enrollment.
+
+<Warning>
+Older Gateways and direct state writers do not enforce or preserve personal-node
+ownership. Remove personal node roles before using a version without this
+feature. Existing shared-node pairings are unchanged by this feature.
+</Warning>
 
 ## One-paste node pairing
 
@@ -284,9 +324,9 @@ previously relied on broader host or session tool access may need adjustment.
 This hardening keeps node events from escalating into host-level tool access
 beyond what the node's trust boundary permits.
 
-An `agent.request` node event can deliver a reply and a standard receipt through
-the named session's saved channel route. If that session has no saved route, the
-agent request still runs without external delivery. Clients that need to choose
+For an administrator-managed shared node, an `agent.request` event can deliver
+a reply and a standard receipt through the named session's saved channel route.
+If that session has no saved route, the agent request still runs without external delivery. Clients that need to choose
 another recipient or send custom text must use the operator-authorized `agent`
 or `send` RPC.
 

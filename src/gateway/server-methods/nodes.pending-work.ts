@@ -14,6 +14,7 @@ import {
   type NodePendingWorkType,
 } from "../node-pending-work.js";
 import { captureNodeWakeLifecycle, releaseNodeWakeLifecycle } from "../node-wake-state.js";
+import { canAccessPersonalNode } from "./nodes-policy.js";
 import { isNodePairingWorkCurrent, respondPairingChanged } from "./nodes.shared.js";
 import { wakeNodeForReconnect } from "./nodes.wake-reconnect.js";
 import { maybeSendNodeWakeNudge } from "./nodes.wake.js";
@@ -67,7 +68,7 @@ export const nodePendingWorkHandlers: GatewayRequestHandlers = {
   "node.pending.enqueue": defineValidatedGatewayHandler(
     "node.pending.enqueue",
     validateNodePendingEnqueueParams,
-    async ({ params, respond, context }) => {
+    async ({ params, respond, context, client }) => {
       const p = params as {
         nodeId: string;
         type: NodePendingWorkType;
@@ -80,6 +81,14 @@ export const nodePendingWorkHandlers: GatewayRequestHandlers = {
         const generation = await captureNodePairingGeneration(nodeId);
         if (!generation) {
           respondPairingChanged(respond, "pending work");
+          return;
+        }
+        if (!canAccessPersonalNode(generation.personalOwnerProfileId, client)) {
+          respond(
+            false,
+            undefined,
+            errorShape(ErrorCodes.FORBIDDEN, "personal device access denied"),
+          );
           return;
         }
         const wakeLifecycle = captureNodeWakeLifecycle(nodeId, generation.key);

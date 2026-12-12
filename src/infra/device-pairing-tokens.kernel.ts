@@ -25,8 +25,12 @@ import {
   verifyPairedDeviceToken,
   type DeviceTokenVerification,
 } from "./device-pairing-token-policy.js";
-import { createDeviceAuthToken } from "./device-pairing-token-utils.js";
-import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
+import { createDeviceAuthToken, getDeviceOperatorPerson } from "./device-pairing-token-utils.js";
+import type {
+  DeviceAuthToken,
+  DeviceOperatorPerson,
+  PairedDevice,
+} from "./device-pairing.types.js";
 
 /** Record use only if the current token still authorizes the request. */
 export function verifyDeviceTokenInWorker(params: {
@@ -61,7 +65,7 @@ export function ensureDeviceTokenInWorker(params: {
   role: string;
   scopes: string[];
   issuer?: DeviceAuthToken["issuer"];
-  person?: DeviceAuthToken["person"];
+  person?: DeviceOperatorPerson;
   approval?: DeviceAuthToken["approval"];
   nowMs: number;
 }): DeviceAuthToken | null {
@@ -72,7 +76,7 @@ export function ensureDeviceTokenInWorker(params: {
       device: paired,
       role: params.role,
     });
-    if (!context) {
+    if (!context || (params.person !== undefined && context.role !== "operator")) {
       return { value: null };
     }
     const { device, role, tokens, existing } = context;
@@ -161,12 +165,14 @@ export function rotateDeviceTokenInWorker(
   if (!approvedScopes) {
     return { ok: false, reason: "missing-approved-scope-baseline" };
   }
+  const person = role === "operator" ? getDeviceOperatorPerson(existing) : undefined;
   if (
-    (existing?.person &&
+    (existing &&
+      person &&
       !roleScopesAllow({ role, requestedScopes, allowedScopes: existing.scopes })) ||
     !scopesWithinApprovedDeviceBaseline({
       role,
-      scopes: existing?.person?.deviceScopes ?? requestedScopes,
+      scopes: person?.deviceScopes ?? requestedScopes,
       approvedScopes,
     })
   ) {
@@ -186,7 +192,7 @@ export function rotateDeviceTokenInWorker(
   const next = createDeviceAuthToken({
     role,
     scopes: requestedScopes,
-    person: existing?.person,
+    person,
     existing,
     preserveExistingIssuer: true,
     now,

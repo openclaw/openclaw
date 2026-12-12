@@ -14,7 +14,12 @@ import type {
   DevicePairingCommitReceipt,
   DevicePairingNodeSnapshot,
 } from "./device-pairing-read.types.js";
-import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
+import { getDeviceOperatorPerson } from "./device-pairing-token-utils.js";
+import type {
+  DeviceAuthToken,
+  DeviceOperatorPerson,
+  PairedDevice,
+} from "./device-pairing.types.js";
 
 type Publication = {
   identity: string;
@@ -287,9 +292,12 @@ export function getPublishedPairedDeviceTokenGrant(
   identity: PairedDeviceTokenIdentity,
   role: string,
   scopes: readonly string[],
-): Pick<DeviceAuthToken, "person" | "issuer"> | null {
+): { person: DeviceOperatorPerson | undefined; issuer: DeviceAuthToken["issuer"] } | null {
   const token = resolvePublishedPairedDeviceTokenExact(identity, role, scopes);
   return token
-    ? { person: structuredClone(token.person), issuer: structuredClone(token.issuer) }
+    ? {
+        person: structuredClone(getDeviceOperatorPerson(token)),
+        issuer: structuredClone(token.issuer),
+      }
     : null;
 }

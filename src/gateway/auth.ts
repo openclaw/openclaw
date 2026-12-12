@@ -6,6 +6,7 @@ import {
 import { isRedactedSecretValue } from "../config/redact-sentinel.js";
 import type { GatewayAuthConfig, GatewayTrustedProxyConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { DeviceOperatorPerson } from "../infra/device-pairing.types.js";
 import type { GatewayIngressPrincipal } from "../plugins/gateway-ingress.types.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
 import { delegatedProfileAuthority } from "../state/user-profile-delegation.js";
@@ -59,7 +60,7 @@ export type GatewayAuthResult = {
   ok: boolean;
   method?: GatewayAuthMethod;
   user?: string;
-  deviceTokenPerson?: import("../infra/device-pairing.types.js").DeviceAuthToken["person"];
+  deviceTokenPerson?: DeviceOperatorPerson;
   delegation?: GatewayDelegation;
   /** Full verified Tailscale identity; present only after header + WhoIs agreement. */
   tailscaleIdentity?: VerifiedTailscaleIngressIdentity;

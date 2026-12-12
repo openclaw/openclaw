@@ -27,7 +27,7 @@ import {
   GATEWAY_UPLOADS_DISABLED_MESSAGE,
 } from "../upload-policy.js";
 import { buildNodeCommandRejectionHint } from "./node-command-rejection-hint.js";
-import { nodeInvokePolicy } from "./nodes-policy.js";
+import { nodeInvokePolicy, canAccessPersonalNode } from "./nodes-policy.js";
 import { handleNodeInvokeProgress } from "./nodes.handlers.invoke-progress.js";
 import { handleNodeInvokeResult } from "./nodes.handlers.invoke-result.js";
 import {
@@ -205,6 +205,11 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
       }
       if (!generation) {
         respondPairingChanged(respond);
+        return;
+      }
+      const authorizedPersonalOwnerProfileId = generation.personalOwnerProfileId;
+      if (!canAccessPersonalNode(authorizedPersonalOwnerProfileId, client)) {
+        respondError(respond, ErrorCodes.FORBIDDEN, "personal device access denied");
         return;
       }
       const wakeLifecycle = captureNodeWakeLifecycle(nodeId, generation.key);
@@ -474,6 +479,7 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
         }
         const res = await invokeNodeWithReadinessRetry(context.nodeRegistry, {
           nodeId,
+          authorizedPersonalOwnerProfileId,
           expectedConnId: nodeSession.connId,
           expectedPairingGeneration: generation.key,
           command,
