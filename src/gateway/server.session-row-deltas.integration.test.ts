@@ -145,7 +145,7 @@ test.each([
     const { ws } = await harness.openClient({ caps });
     const projection = expectDefined(getSessionRowProjection(kernel.gatewayRequestContext), "rows");
     const orphaned = path === "orphan sweep";
-    const runs = [];
+    const runs: { sessionKey: string; runId: string }[] = [];
     for (let index = 0; index < count; index++) {
       const sessionKey = `agent:main:quiet-${orphaned ? "orphan" : "terminal"}-${index}`;
       const runId = `${sessionKey}-run`;
