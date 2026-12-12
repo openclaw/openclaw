@@ -14,9 +14,13 @@ const loaded = vi.hoisted(() => {
   };
 });
 
+// mock-isolation: Detect gateway run imports without loading its dependencies.
 vi.mock("./gateway-cli/run.js", () => loaded.mark("gateway-run-runtime"));
+// mock-isolation: Detect gateway call imports without loading its dependencies.
 vi.mock("./gateway-rpc.runtime.js", () => loaded.mark("gateway-call-runtime"));
+// mock-isolation: Detect gateway transport imports without loading its dependencies.
 vi.mock("../gateway/call.js", () => loaded.mark("gateway-transport-runtime"));
+// mock-isolation: Detect cli progress imports without loading its dependencies.
 vi.mock("./progress.js", () => loaded.mark("cli-progress-runtime"));
 vi.mock("../runtime.js", () => {
   loaded.mark("default-runtime");
@@ -31,33 +35,57 @@ vi.mock("../runtime.js", () => {
   };
 });
 
+// mock-isolation: Detect doctor imports without loading its dependencies.
 vi.mock("../commands/doctor.js", () => loaded.mark("doctor-command"));
+// mock-isolation: Detect dashboard imports without loading its dependencies.
 vi.mock("../commands/dashboard.js", () => loaded.mark("dashboard-command"));
+// mock-isolation: Detect reset imports without loading its dependencies.
 vi.mock("../commands/reset.js", () => loaded.mark("reset-command"));
+// mock-isolation: Detect uninstall imports without loading its dependencies.
 vi.mock("../commands/uninstall.js", () => loaded.mark("uninstall-command"));
+// mock-isolation: Detect status imports without loading its dependencies.
 vi.mock("../commands/status.js", () => loaded.mark("status-command"));
+// mock-isolation: Detect health imports without loading its dependencies.
 vi.mock("../commands/health.js", () => loaded.mark("health-command"));
+// mock-isolation: Detect sessions imports without loading its dependencies.
 vi.mock("../commands/sessions.js", () => loaded.mark("sessions-command"));
+// mock-isolation: Detect sessions cleanup imports without loading its dependencies.
 vi.mock("../commands/sessions-cleanup.js", () => loaded.mark("sessions-cleanup-command"));
+// mock-isolation: Detect export trajectory imports without loading its dependencies.
 vi.mock("../commands/export-trajectory.js", () => loaded.mark("export-trajectory-command"));
+// mock-isolation: Detect configure imports without loading its dependencies.
 vi.mock("../commands/configure.commands.js", () => loaded.mark("configure-command"));
+// mock-isolation: Detect configure wizard imports without loading its dependencies.
 vi.mock("../commands/configure.wizard.js", () => loaded.mark("configure-wizard"));
+// mock-isolation: Detect onboard imports without loading its dependencies.
 vi.mock("../commands/onboard.js", () => loaded.mark("onboard-command"));
+// mock-isolation: Detect setup imports without loading its dependencies.
 vi.mock("../commands/setup.js", () => loaded.mark("setup-command"));
+// mock-isolation: Detect agent via gateway imports without loading its dependencies.
 vi.mock("../commands/agent-via-gateway.js", () => loaded.mark("agent-via-gateway-command"));
+// mock-isolation: Detect agent exec imports without loading its dependencies.
 vi.mock("../commands/agent-exec.js", () => loaded.mark("agent-exec-command"));
+// mock-isolation: Detect agents add imports without loading its dependencies.
 vi.mock("../commands/agents.commands.add.js", () => loaded.mark("agents-add-command"));
+// mock-isolation: Detect agents bind imports without loading its dependencies.
 vi.mock("../commands/agents.commands.bind.js", () => loaded.mark("agents-bind-command"));
+// mock-isolation: Detect agents delete imports without loading its dependencies.
 vi.mock("../commands/agents.commands.delete.js", () => loaded.mark("agents-delete-command"));
+// mock-isolation: Detect agents identity imports without loading its dependencies.
 vi.mock("../commands/agents.commands.identity.js", () => loaded.mark("agents-identity-command"));
 
 // mock-isolation: detect cold import without loading the action module.
 vi.mock("../commands/agents.commands.blobster.js", () => loaded.mark("agents-blobster-command"));
+// mock-isolation: Detect agents list imports without loading its dependencies.
 vi.mock("../commands/agents.commands.list.js", () => loaded.mark("agents-list-command"));
 vi.mock("@clack/prompts", () => loaded.mark("clack-prompts"));
+// mock-isolation: Detect secrets apply imports without loading its dependencies.
 vi.mock("../secrets/apply.js", () => loaded.mark("secrets-apply-runtime"));
+// mock-isolation: Detect secrets audit imports without loading its dependencies.
 vi.mock("../secrets/audit.js", () => loaded.mark("secrets-audit-runtime"));
+// mock-isolation: Detect secrets configure imports without loading its dependencies.
 vi.mock("../secrets/configure.js", () => loaded.mark("secrets-configure-runtime"));
+// mock-isolation: Detect secrets plan imports without loading its dependencies.
 vi.mock("../secrets/plan.js", () => loaded.mark("secrets-plan-runtime"));
 
 function makeProgram(): Command {
