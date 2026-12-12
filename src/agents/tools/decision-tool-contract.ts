@@ -143,10 +143,30 @@ const unavailableGuidance: Record<
     "The evaluation exceeded its deadline. Shorten the input or ask the operator to check provider performance.",
 };
 
+export type UndeclaredDecisionModelDiagnostic = {
+  readonly provider: string;
+  readonly modelId: string;
+  readonly declaredModels: readonly string[];
+};
+
+function undeclaredDecisionModelHint(diagnostic: UndeclaredDecisionModelDiagnostic): string {
+  const listed = diagnostic.declaredModels.slice(0, 12);
+  const suffix =
+    diagnostic.declaredModels.length > listed.length
+      ? `, and ${diagnostic.declaredModels.length - listed.length} more`
+      : "";
+  return (
+    `Catalog hint: selected decisionModel "${diagnostic.provider}/${diagnostic.modelId}" is not declared as a decision model in provider "${diagnostic.provider}" catalog` +
+    ` (declared: ${listed.join(", ")}${suffix}). ` +
+    "If the selected model is not supported, ask the operator to select a declared decisionModel or configure a provider entry with decision capabilities."
+  );
+}
+
 /** Preserve provider values and provenance; diagnostics contain only bounded local facts. */
 export function decisionToolResult(
   outcome: DecisionOutcomeV2,
   capabilities?: ModelDecisionCapabilities,
+  undeclaredModel?: UndeclaredDecisionModelDiagnostic,
 ) {
   const details =
     outcome.status === "unavailable"
@@ -156,7 +176,9 @@ export function decisionToolResult(
             unavailableGuidance[outcome.reason] +
             (outcome.reason === "unsupported-input" && capabilities
               ? ` ${capabilityGuidance(capabilities)}`
-              : ""),
+              : outcome.reason === "unsupported-input" && !capabilities && undeclaredModel
+                ? ` ${undeclaredDecisionModelHint(undeclaredModel)}`
+                : ""),
         }
       : outcome;
   return textResult(JSON.stringify(details), details);
