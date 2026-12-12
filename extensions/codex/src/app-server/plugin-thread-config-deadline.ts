@@ -82,22 +82,14 @@ export function resolveCodexPluginThreadConfigStartupPolicy(params: {
     (params.nativeToolSurfaceEnabled || params.scheduledRuntimeAuthority)
       ? params.pluginConfig
       : disableCodexPluginThreadConfig(params.pluginConfig);
-  const policy = resolveCodexPluginsPolicy(pluginThreadConfigPluginConfig);
-  const pluginThreadConfigRequired =
-    params.hostedAppsSupported === false ||
-    Boolean(params.scheduledRuntimeAuthority) ||
-    !params.nativeToolSurfaceEnabled ||
-    policy.configured;
-  const resolvedPluginPolicy = pluginThreadConfigRequired ? policy : undefined;
+  const resolvedPluginPolicy = resolveCodexPluginsPolicy(pluginThreadConfigPluginConfig);
   return {
     pluginThreadConfigPluginConfig,
     resolvedPluginPolicy,
-    enabledPluginConfigKeys: resolvedPluginPolicy
-      ? resolvedPluginPolicy.pluginPolicies
-          .filter((plugin) => plugin.enabled)
-          .map((plugin) => plugin.configKey)
-          .toSorted()
-      : undefined,
+    enabledPluginConfigKeys: resolvedPluginPolicy.pluginPolicies
+      .filter((plugin) => plugin.enabled)
+      .map((plugin) => plugin.configKey)
+      .toSorted(),
   };
 }
 
@@ -178,9 +170,6 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
 }) {
   const { startupPolicy, appCacheKey } = prepared;
   const policy = startupPolicy.resolvedPluginPolicy;
-  if (!policy) {
-    return undefined;
-  }
   const { pluginThreadConfigPluginConfig: pluginConfig, enabledPluginConfigKeys } = startupPolicy;
   const inputFingerprint = buildScheduledCodexAppAuthorityInputFingerprint(
     buildCodexPluginThreadConfigInputFingerprint({ policy, appCacheKey }),
@@ -202,6 +191,7 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
       // The bound context stores admitted apps only; native config owns excluded
       // app IDs and tool/link overrides that can change between turns.
       requiresCurrentPolicyCheck: Boolean(policy.enabled || params.scheduledRuntimeAuthority),
+      appsDenied: !policy.enabled,
       inputFingerprint,
       enabledPluginConfigKeys,
       accountAppRecoveryEnabled: policy.allowAllPlugins,

@@ -36,7 +36,6 @@ import {
   isCodexPluginThreadBindingStale,
   mergeCodexThreadConfigs,
   refreshCodexPluginAppApprovalPolicy,
-  shouldBuildCodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
 import { preparePluginThreadConfigForTest } from "./plugin-thread-config.test-helpers.js";
 import type {
@@ -825,7 +824,6 @@ describe("Codex plugin thread config", () => {
       allow_all_plugins: true,
       allow_destructive_actions: false,
     });
-    expect(shouldBuildCodexPluginThreadConfig(pluginConfig)).toBe(true);
     const installedParams: CodexAppServerRequestParams<"app/installed">[] = [];
     const accountApps = [
       { ...appInfo("chatgpt-meetings", true), name: "ChatGPT Meetings" },
@@ -1433,21 +1431,6 @@ describe("Codex plugin thread config", () => {
   );
 
   it("does not let per-plugin enablement override disabled native plugin support", async () => {
-    expect(
-      shouldBuildCodexPluginThreadConfig({
-        codexPlugins: {
-          enabled: false,
-          plugins: {
-            "google-calendar": {
-              enabled: true,
-              marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
-              pluginName: "google-calendar",
-            },
-          },
-        },
-      }),
-    ).toBe(true);
-
     const config = await buildCodexPluginThreadConfig({
       pluginConfig: {
         codexPlugins: {
@@ -2428,10 +2411,27 @@ describe("Codex plugin thread config", () => {
     { name: "changed input", missing: false, enabled: true, current: "input-2", stale: true },
     { name: "unchanged input", missing: false, enabled: true, current: "input-1", stale: false },
     { name: "disabled plugins", missing: false, enabled: false, current: undefined, stale: true },
-  ])("marks $name stale=$stale", ({ missing, enabled, current, stale }) => {
+    {
+      name: "unstamped binding under deny-all",
+      missing: true,
+      enabled: true,
+      denied: true,
+      current: "input-2",
+      stale: false,
+    },
+    {
+      name: "stamped binding under deny-all",
+      missing: false,
+      enabled: true,
+      denied: true,
+      current: "input-2",
+      stale: true,
+    },
+  ])("marks $name stale=$stale", ({ missing, enabled, denied, current, stale }) => {
     expect(
       isCodexPluginThreadBindingStale({
         codexPluginsEnabled: enabled,
+        appsDenied: denied,
         currentInputFingerprint: current,
         ...(!missing
           ? {

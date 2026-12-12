@@ -55,6 +55,7 @@ export type CodexThreadFinalConfigPatchResult = {
 
 export type CodexPluginThreadConfigProvider = {
   enabled: boolean;
+  appsDenied?: boolean;
   /** Rebuild before reuse so live policy can narrow or revoke stored authority. */
   requiresCurrentPolicyCheck?: boolean;
   inputFingerprint?: string;

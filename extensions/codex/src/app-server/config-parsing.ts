@@ -331,7 +331,6 @@ export function resolveCodexPluginsPolicy(
     })
     .toSorted((left, right) => left.configKey.localeCompare(right.configKey));
   return {
-    configured: config !== undefined,
     enabled,
     allowAllPlugins: enabled && config?.allow_all_plugins === true,
     ...resolveCodexPluginDestructivePolicy(config?.allow_destructive_actions ?? true),

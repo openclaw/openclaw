@@ -83,10 +83,6 @@ type BuildCodexPluginThreadConfigParams = {
 const CODEX_PLUGIN_THREAD_CONFIG_INPUT_FINGERPRINT_VERSION = 16;
 const CODEX_PLUGIN_THREAD_CONFIG_FINGERPRINT_VERSION = 2;
 
-export function shouldBuildCodexPluginThreadConfig(pluginConfig?: unknown): boolean {
-  return resolveCodexPluginsPolicy(readCodexPluginConfig(pluginConfig)).configured;
-}
-
 /** Fingerprints policy and app-cache identity before runtime inventory is read. */
 export function buildCodexPluginThreadConfigInputFingerprint(params: {
   policy: ResolvedCodexPluginsPolicy;
@@ -410,15 +406,20 @@ export function mergeCodexThreadConfigs(
 
 export function isCodexPluginThreadBindingStale(params: {
   codexPluginsEnabled: boolean;
+  appsDenied?: boolean;
   bindingFingerprint?: string;
   bindingInputFingerprint?: string;
   currentInputFingerprint?: string;
   hasBindingPolicyContext?: boolean;
 }): boolean {
+  const stamped = Boolean(
+    params.bindingFingerprint || params.bindingInputFingerprint || params.hasBindingPolicyContext,
+  );
   if (!params.codexPluginsEnabled) {
-    return Boolean(
-      params.bindingFingerprint || params.bindingInputFingerprint || params.hasBindingPolicyContext,
-    );
+    return stamped;
+  }
+  if (params.appsDenied && !stamped) {
+    return false;
   }
   if (
     !params.bindingFingerprint ||
