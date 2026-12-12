@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { RunFailureCause } from "../../../../../src/shared/run-failure-notice.js";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { mountSolid as mountStatefulSolid } from "../../../test-helpers/solid-render.tsx";
@@ -472,7 +473,10 @@ it("stays inline when a structured notice has a title and only undisplayed detai
   expect(query("button, " + disclosureTarget)).toBeNull();
 });
 
-it.each([
+it.each<{
+  cause: RunFailureCause | undefined;
+  action: NonNullable<Parameters<typeof ChatNotice>[0]["recovery"]>;
+}>([
   { cause: undefined, action: { onRetryRun: vi.fn() } },
   {
     cause: { provider: "acme", failoverReason: "auth" },
