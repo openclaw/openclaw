@@ -5,9 +5,11 @@ import type {
   SessionGitHubPublishParams,
   SessionGitHubStatusResult,
 } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import { resolveGitHubHost } from "../agents/github-host-runtime.js";
 import { preparePersonalGitHubPublicationIdentity } from "../agents/github-tool-identity.js";
 import { acquireWorktreeRunLease } from "../agents/worktrees/run-lease.js";
 import { resolveSessionWorkStartError } from "../config/sessions/lifecycle.js";
+import { isAbortError } from "../infra/abort-signal.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { readGitHubPublicationSessionLifecycleInWorker } from "../state/github-publication-session-lifecycles.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -21,13 +23,15 @@ import { presentPersonalGitHubPublicationStatusAsync } from "./github-personal-p
 import { personalGitHubRequestDigest } from "./github-personal-publication-store.js";
 import type { PersonalGitHubPublicationRow } from "./github-personal-publication-store.worker.js";
 import { readGitHubPublicationWorktreeOwner } from "./github-publication-availability.js";
-import { executeGitHubPublication } from "./github-publication-executor.js";
 import {
+  GitHubPublicationRecoveryPendingError,
   GitHubPublicationRequesterUnavailableError,
   rejectGitHubPublicationSelection,
+  resolveGitHubPublicationFailure,
   type GitHubPublicationPreparation,
 } from "./github-publication-failure.js";
 import { captureGitHubPublicationWorkspaceSnapshot } from "./github-publication-git-transport.js";
+import { publishGitHubWorktree } from "./github-publication-publish.js";
 import { projectGitHubPublicationResult } from "./github-publication-receipt.js";
 import { insertPersonalGitHubPublicationAsync } from "./github-publication-request-async.js";
 import type { GitHubPublicationRequesterV2 } from "./github-publication-requester.js";
@@ -58,6 +62,7 @@ type PersonalPublicationWorkspace = {
   assertCurrent: () => void;
   assertCustody: () => void;
   worktree: Awaited<ReturnType<typeof readGitHubPublicationWorktreeOwner>>["worktree"];
+  loaded: Awaited<ReturnType<typeof readGitHubPublicationWorktreeOwner>>["loaded"];
 };
 
 export {
@@ -231,7 +236,7 @@ export function createPersonalGitHubPublicationCoordinator(
       };
       try {
         assertCurrent();
-        return await run({ assertCurrent, assertCustody, worktree });
+        return await run({ assertCurrent, assertCustody, worktree, loaded: worktreeOwner.loaded });
       } finally {
         await lease.release();
       }
@@ -275,62 +280,63 @@ export function createPersonalGitHubPublicationCoordinator(
     const execution = await claimPersonalGitHubPublicationAsync(row, instanceId, authority);
     active.set(row.request_id, execution.row.execution_id);
     try {
-      return await executeGitHubPublication<PersonalGitHubPublicationRow>({
-        initial: execution.row,
-        requesterProfileId: () => action.owner,
-        validateAuthority: () => {
-          assertCurrent();
-          return execution.ownsExecution();
-        },
-        validateCustody: () => {
-          workspace.assertCustody();
-          return execution.ownsExecution();
-        },
-        assertWorkflowChangesAllowed: assertCurrent,
-        identity: {
-          prepare: async () =>
-            await preparePersonalGitHubPublicationSelection(bound, workspace.assertCurrent),
-          isCurrent: (identity) => {
-            assertCurrent();
-            return (
-              identity.source === "personal" &&
-              identity.profileId === bound.profileId &&
-              identity.account.accountId === selected.account.accountId
-            );
-          },
-        },
+      const identity = await preparePersonalGitHubPublicationSelection(
+        bound,
+        workspace.assertCurrent,
+      );
+      assertCurrent();
+      const published = await publishGitHubWorktree({
+        row: execution.row,
+        cwd: workspace.worktree.path,
+        storePath: workspace.loaded.storePath,
+        readCurrentEntry: () => workspace.loaded.entry,
+        identity,
         target: {
           pushRepository: row.push_repository,
           repository: row.repository,
+          branch: row.branch,
           baseBranch: row.base_branch,
+          pushOwner: row.push_repository.split("/")[0]!,
+          githubHost: identity.host ?? resolveGitHubHost(),
         },
-        bindWorkspaceSnapshot: () => {
-          throw new Error("My GitHub publication is missing its accepted snapshot.");
-        },
-        updatePublishingFacts: (facts) => {
-          assertCurrent();
-          if (
-            facts.repository !== row.repository ||
-            facts.branch !== row.branch ||
-            facts.baseBranch !== row.base_branch ||
-            facts.sourceHeadCommit !== row.source_head_commit ||
-            facts.workspaceTree !== row.workspace_tree
-          ) {
-            throw new Error("My GitHub publication accepted workspace changed.");
-          }
-          return execution.updateHead(facts.headCommit);
-        },
-        complete: (_row, result) => execution.complete(result),
-        recordEffect: execution.recordEffect.bind(execution),
-        interrupt: execution.interrupt.bind(execution),
+        lastPublishedHead: row.head_commit,
+        confirmed:
+          row.workspace_tree && row.source_head_commit
+            ? { sourceHeadCommit: row.source_head_commit, workspaceTree: row.workspace_tree }
+            : undefined,
+        requesterProfileId: action.owner,
+        assertWorkflowChangesAllowed: assertCurrent,
+        recordHead: (facts) => execution.updateHead(facts.headCommit),
       });
+      return projectGitHubPublicationResult(
+        await execution.complete({
+          requestId: row.request_id,
+          status: "published",
+          url: published.url,
+          repository: row.repository,
+          branch: row.branch,
+          headCommit: published.headCommit,
+        }),
+      );
     } catch (error) {
-      try {
-        await execution.interrupt();
-      } catch {
-        /* Permanent deletion or a newer execution already fenced this operation. */
+      if (isAbortError(error) || error instanceof GitHubPublicationRecoveryPendingError) {
+        try {
+          await execution.interrupt();
+        } catch {
+          /* Permanent deletion or a newer execution already fenced this operation. */
+        }
+        throw error;
       }
-      throw error;
+      const failure = resolveGitHubPublicationFailure(error);
+      return projectGitHubPublicationResult(
+        await execution.complete({
+          requestId: row.request_id,
+          status: "failed",
+          code: failure.code,
+          message: "GitHub publication failed.",
+          nextAction: failure.nextAction,
+        }),
+      );
     } finally {
       active.delete(row.request_id);
     }

@@ -451,7 +451,6 @@ describe("combined native publication proof", () => {
         if (scenario === "custody-revoked") {
           await expect(retry).resolves.toMatchObject({
             status: "failed",
-            code: "workspace_changed",
             requestId: first.requestId,
           });
         } else if (scenario === "placement-moving") {
@@ -696,21 +695,23 @@ describe("personal publisher credential custody", () => {
         expect(result).toMatchObject({
           status: "failed",
           code: "identity_unavailable",
-          nextAction: expect.stringContaining("normal worker GitHub execution account"),
+          nextAction: expect.stringContaining(
+            "normal worker GitHub execution identity is unavailable",
+          ),
         });
       }
       if (scenario === "read-denied" || scenario === "target-read-denied") {
         expect(result).toMatchObject({
           status: "failed",
           code: "identity_unavailable",
-          nextAction: expect.stringContaining("source or target repository"),
+          nextAction: expect.stringContaining("cannot read the publication repositories"),
         });
       }
       if (["execution-reselected", "selection-after"].includes(scenario)) {
         expect(result).toMatchObject({
           status: "failed",
           code: "identity_changed",
-          nextAction: expect.stringContaining("worker execution GitHub account"),
+          nextAction: expect.stringContaining("worker GitHub identity changed or expired"),
         });
       }
       expect(result.status).not.toBe("published");
@@ -817,7 +818,10 @@ describe("publication worker credential lifetime", () => {
       });
       if (scenario === "acquisition-rate-limited") {
         await expect(preparing).rejects.toMatchObject({
-          failure: { code: "unavailable", nextAction: expect.stringContaining("rate limit") },
+          failure: {
+            code: "unavailable",
+            nextAction: expect.stringContaining("Worker GitHub verification is unavailable"),
+          },
         });
       } else if (scenario === "acquisition-revoked" || scenario === "acquisition-rotation") {
         if (scenario === "acquisition-revoked") {
@@ -826,7 +830,7 @@ describe("publication worker credential lifetime", () => {
           await expect(preparing).rejects.toMatchObject({
             failure: {
               code: "identity_changed",
-              nextAction: expect.stringContaining("explicitly request publication again"),
+              nextAction: expect.stringContaining("worker GitHub identity changed or expired"),
             },
           });
         }

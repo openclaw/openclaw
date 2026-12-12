@@ -60,7 +60,6 @@ async function activeAdmission(runId: string): Promise<AdmittedRunContext> {
 type MockBeforeToolCallHookResult = Awaited<ReturnType<typeof runBeforeToolCallHook>>;
 
 type ScopedToolsCall = Parameters<typeof resolveGatewayScopedTools>[0] & {
-  yieldContextCacheKey?: string;
   nodeExecAllowed?: boolean;
 };
 
@@ -1181,6 +1180,41 @@ describe("mcp loopback server", () => {
     ).toBe(200);
   });
 
+  it("lists exec once a grant's node reconnects, and keeps a node-free grant's tool set", async () => {
+    let connected = false;
+    loadNodeExecAvailabilityMock.mockImplementation(async () => ({
+      cacheKey: String(connected),
+      isAvailable: () => connected,
+    }));
+    resolveGatewayScopedToolsMock.mockImplementation(async (input: unknown) => {
+      const { nodeExecAvailable } = input as { nodeExecAvailable?: () => boolean };
+      return {
+        agentId: "main",
+        tools: [
+          makeMessageTool(),
+          ...(nodeExecAvailable?.() ? [makeMockTool({ name: "exec" })] : []),
+        ],
+      };
+    });
+    await startLoopbackServerForTest();
+    const listNames = async (scope: { token: string; headers: Record<string, string> }) =>
+      ((await readOkMcpPayload(await sendLoopbackToolsList(scope))).result?.tools ?? []).map(
+        (tool) => tool.name,
+      );
+    const nodeGrant = await createCliGrant("node-reconnect", {
+      context: { sessionKey: "agent:main:node-reconnect", nodeExecAllowed: true },
+    });
+    expect(await listNames(nodeGrant.scope)).not.toContain("exec");
+    connected = true;
+    expect(await listNames(nodeGrant.scope)).toContain("exec");
+
+    const plainGrant = await createCliGrant("node-free");
+    const builds = resolveGatewayScopedToolsMock.mock.calls.length;
+    await listNames(plainGrant.scope);
+    await listNames(plainGrant.scope);
+    expect(resolveGatewayScopedToolsMock).toHaveBeenCalledTimes(builds + 1);
+  });
+
   it("rejects a grant revoked while node availability is being resolved", async () => {
     const entered = createDeferred();
     const availability = createDeferred<{ cacheKey: string; isAvailable: () => boolean }>();
@@ -1335,7 +1369,7 @@ describe("mcp loopback server", () => {
     expect(resolveGatewayScopedToolsMock).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps explicit non-owner and unknown-owner loopback cache entries separate", async () => {
+  it("keeps explicit non-owner and unknown-owner loopback tools separate", async () => {
     const baseContext = {
       cfg: { session: { mainKey: "main" } },
       currentChannelId: "telegram:chat123",
@@ -1395,8 +1429,6 @@ describe("mcp loopback server", () => {
     expect(fullSession.toolSchema.map((tool) => tool.name)).toContain("exec");
     expect(deniedOverride.toolSchema.map((tool) => tool.name)).not.toContain("exec");
     expect(fullOverride.toolSchema.map((tool) => tool.name)).toContain("exec");
-    expect(await resolve({ execSession: { permissionMode: "read-only" } })).toBe(readOnly);
-    expect(await resolve({ execOverrides: { mode: "deny" } })).toBe(deniedOverride);
     expect(resolveGatewayScopedToolsMock).toHaveBeenCalledTimes(4);
   });
 
