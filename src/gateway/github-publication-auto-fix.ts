@@ -27,7 +27,8 @@ type AutoFixState = { checks?: string[]; since?: string };
 type Comment = { author: string; body: string; updatedAt: string; path?: string; url?: string };
 
 const MAX_COMMENTS = 10;
-const MAX_BODY = 1000;
+// 130 bodies of 500 three-byte characters stay under the 256 KiB command output budget.
+const MAX_BODY = 500;
 const MAX_CHECK_PAGES = 10;
 const MAX_FAILED_KEYS = 200;
 const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
@@ -43,7 +44,7 @@ const commentFields = "id url body updatedAt authorAssociation author { login __
 const FEEDBACK_QUERY =
   "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { headRefOid " +
   `comments(last: 15) { nodes { ${commentFields} } } ` +
-  `reviews(last: 15) { nodes { ${commentFields} } } ` +
+  `reviews(last: 15) { nodes { state ${commentFields} } } ` +
   `reviewThreads(last: 50) { nodes { isResolved comments(last: 2) { nodes { ${commentFields} path } } } } } } }`;
 // Bodies are cut before output so the publication command's output budget holds.
 const BODY_JQ = `walk(if type == "object" and (.body | type) == "string" then .body |= .[0:${MAX_BODY + 1}] else . end)`;
@@ -255,7 +256,10 @@ export async function readSessionPrAutoFixObservation(params: {
         const prAuthorIsBot = raw.user.type === "Bot";
         const comments = [
           ...nodes(pr.comments),
-          ...nodes(pr.reviews),
+          // Approvals and dismissed reviews ask for nothing.
+          ...nodes(pr.reviews).filter(
+            (review) => review.state !== "APPROVED" && review.state !== "DISMISSED",
+          ),
           ...nodes(pr.reviewThreads)
             .filter((thread) => thread.isResolved !== true)
             .flatMap((thread) => nodes(thread.comments)),

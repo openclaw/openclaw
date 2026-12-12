@@ -144,7 +144,7 @@ it("turns a CI failure on the published PR into one plain session message", asyn
   expect(prompts).toHaveLength(3);
 });
 
-it("reports new and edited review comments, never resolved or drive-by ones", async () => {
+it("reports new and edited review comments, never resolved, approval or drive-by ones", async () => {
   await using fixture = await createFixture("autoFix");
   const prompts = capturePrompts();
   await fixture.execution.update(fixture.selected.id, { enabled: true });
@@ -163,6 +163,15 @@ it("reports new and edited review comments, never resolved or drive-by ones", as
       updatedAt: "2026-11-10T12:00:00Z",
       authorAssociation: "NONE",
       author: { login: "clawsweeper[bot]", __typename: "User", databaseId: undefined },
+    },
+  ]);
+  fixture.graph.reviews = fixture.connection([
+    {
+      ...fixture.finding,
+      id: "approval",
+      state: "APPROVED",
+      body: "LGTM",
+      updatedAt: "2026-11-10T12:30:00Z",
     },
   ]);
   fixture.thread.isResolved = true;
