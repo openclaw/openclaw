@@ -13,6 +13,7 @@ export const RECORD_RESPONSE_MAX_BYTES = 24 * 1024;
 export const SEARCH_HIGHLIGHT_MAX_BYTES = 65_536;
 
 export const SCRIBE_ASSESSMENT_LIMITS = {
+  payloadBytes: 256 * 1024,
   sourceChars: 80,
   skills: 8,
   skillNameChars: 64,

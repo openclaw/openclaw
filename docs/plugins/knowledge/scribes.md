@@ -560,7 +560,10 @@ and the prompt its runs get before anything is saved or run.
   has, which list a server's tools only after that session has connected to it.
 - For a large source, **Set up…** considers the first eight eligible skills and
   64 read-only tools in discovery order. It uses up to 65,536 characters per
-  skill file and 4,000 per tool description. Skill names must fit 64 characters
+  skill file and 4,000 per tool description. If the combined assessment
+  would exceed 256 KiB after JSON encoding, Knowledge shortens the excerpts
+  and descriptions together. It keeps all selected names and tool IDs.
+  Skill names must fit 64 characters
   and tool IDs must fit 128. The setup dialog lists the tools that the draft
   will request. Extra tools stay outside its grant.
 - Plugins a built-in scribe reads (Granola, Composio, Notion, Slack) get no

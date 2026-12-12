@@ -380,15 +380,26 @@ async function setUpDraft(
     if (ui.viewedAgent() !== agentId || !control.isConnected) {
       return;
     }
-    const answer = await ui.base.invoke(
-      "scribe_assess",
-      {
-        source: drafted.source,
-        skills,
-        tools: [...drafted.tools],
-      },
-      { agentId, sessionKey: `agent:${agentId}:main` },
-    );
+    const tools = drafted.tools.map(({ id, description }) => ({ id, description }));
+    const sample = { source: drafted.source, skills, tools };
+    const encoder = new TextEncoder();
+    let width: number = SCRIBE_ASSESSMENT_LIMITS.skillContentChars;
+    while (
+      width > 0 &&
+      encoder.encode(JSON.stringify(sample)).length > SCRIBE_ASSESSMENT_LIMITS.payloadBytes
+    ) {
+      width = Math.floor(width / 2);
+      for (const skill of skills) {
+        skill.content = truncateUtf16Safe(skill.content, width);
+      }
+      for (const tool of tools) {
+        tool.description = truncateUtf16Safe(tool.description, width);
+      }
+    }
+    const answer = await ui.base.invoke("scribe_assess", sample, {
+      agentId,
+      sessionKey: `agent:${agentId}:main`,
+    });
     if (ui.viewedAgent() !== agentId || !control.isConnected) {
       return;
     }

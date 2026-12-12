@@ -522,7 +522,7 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
 
 it("fits a large source into the assessment contract and grants only the reviewed tools", async () => {
   const names = Array.from({ length: 9 }, (_, index) => `notes-${index}`);
-  const { page, render, calls, preflight } = fixture({
+  const { page, render, calls, preflight, request } = fixture({
     plugins: [{ id: "notes", name: "Notes", enabled: true, origin: "global" }],
     components: { notes: { skills: names, mcpServers: ["notes"] } },
     skills: names.map((name) => ({
@@ -541,10 +541,26 @@ it("fits a large source into the assessment contract and grants only the reviewe
     })),
     assess: () => ({ worth: true, reason: "Notes", recipe: "Read notes." }),
   });
+  const read = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) => {
+    if (method === "skills.files.get") {
+      const answer = await read(method, params);
+      return { ...answer, content: '🌊"\n'.repeat(20000) };
+    }
+    return read(method, params);
+  });
   buttonNamed(rows(await render(), "Learn from Notes")[0]!, "Set up…").click();
   await flush();
   const input = preflight.mock.calls[0]![1];
   expect(Check(contract.operations.scribe_assess.input, input)).toBe(true);
+  expect(new TextEncoder().encode(JSON.stringify(input)).length).toBeLessThanOrEqual(256 * 1024);
+  expect(input).toMatchObject({
+    skills: names.slice(0, 8).map((name) => ({ name, content: expect.stringContaining("🌊") })),
+    tools: Array.from({ length: 64 }, (_, i) => ({
+      id: `notes__read_${i}`,
+      description: expect.stringContaining("x"),
+    })),
+  });
   expect(preflight).toHaveBeenCalledWith("scribe_assess", input, {
     agentId: "main",
     sessionKey: "agent:main:main",
