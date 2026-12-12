@@ -47,6 +47,8 @@ import {
   isTelegramMessageHasNoTextError,
 } from "./network-errors.js";
 import { buildInlineKeyboard } from "./send.js";
+import { normalizeTelegramPlainTextChunks } from "./telegram-text-delivery.js";
+import { TELEGRAM_TEXT_CHUNK_LIMIT, TELEGRAM_TEXT_MESSAGE_LIMIT } from "./text-chunk-limit.js";
 
 export type TelegramCallbackMessageRuntime = Pick<
   TelegramMessagePipeline,
@@ -468,10 +470,21 @@ export async function handleTelegramInteractiveCallback(params: {
     },
     respond: {
       reply: async ({ text, buttons }) => {
-        await replyToCallbackChat(
-          text,
-          buttons ? { reply_markup: buildInlineKeyboard(buttons) } : undefined,
-        );
+        const replyParams = buttons ? { reply_markup: buildInlineKeyboard(buttons) } : undefined;
+        // A reply that already fits one message keeps the single-send path, so its keyboard
+        // stays attached to the whole card instead of a chopped-off tail. The guard counts code
+        // points, matching how Bot API measures the limit, and judges the string actually sent,
+        // so astral characters stay intact and padding cannot smuggle a blank payload through.
+        const chunks =
+          text.trim().length > 0 && Array.from(text).length <= TELEGRAM_TEXT_MESSAGE_LIMIT
+            ? [text]
+            : normalizeTelegramPlainTextChunks(text, TELEGRAM_TEXT_CHUNK_LIMIT);
+        if (chunks.length === 0) {
+          return;
+        }
+        for (const [index, chunk] of chunks.entries()) {
+          await replyToCallbackChat(chunk, index === chunks.length - 1 ? replyParams : undefined);
+        }
       },
       editMessage: async ({ text, buttons }) => {
         await editCallbackMessage(

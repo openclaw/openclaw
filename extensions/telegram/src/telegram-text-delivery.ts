@@ -53,6 +53,12 @@ function plainPage(text: string): TelegramTextDeliveryPage {
   };
 }
 
+export function normalizeTelegramPlainTextChunks(text: string, limit: number): string[] {
+  return splitTelegramPlainTextChunks(text, limit)
+    .map((chunk, index) => (index === 0 ? chunk.trimEnd() : chunk.trim()))
+    .filter(Boolean);
+}
+
 function htmlPage(
   htmlText: string,
   plainText = telegramHtmlToPlainTextFallback(htmlText),
@@ -120,10 +126,7 @@ export function planTelegramTextDeliveryPages(
     return pages;
   }
   if (params.textMode === "plain") {
-    return splitTelegramPlainTextChunks(params.text, maxChars)
-      .map((text, index) => (index === 0 ? text.trimEnd() : text.trim()))
-      .filter(Boolean)
-      .map(plainPage);
+    return normalizeTelegramPlainTextChunks(params.text, maxChars).map(plainPage);
   }
   if (params.textMode === "html") {
     const plainText = telegramHtmlToPlainTextFallback(params.text);

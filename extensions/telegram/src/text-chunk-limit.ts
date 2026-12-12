@@ -6,6 +6,9 @@ import { resolveTelegramRichMessages } from "./rich-messages-config.js";
 
 export const TELEGRAM_TEXT_CHUNK_LIMIT = 4000;
 
+/** Bot API rejects a single plain-text message longer than this. */
+export const TELEGRAM_TEXT_MESSAGE_LIMIT = 4096;
+
 export function resolveTelegramTextChunkLimit(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
