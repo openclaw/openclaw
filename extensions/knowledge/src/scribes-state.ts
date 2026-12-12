@@ -16,6 +16,7 @@ import {
 export type ScribeStatus =
   | "available"
   | "starting"
+  | "waiting"
   | "on"
   | "attention"
   | "paused"
@@ -228,13 +229,14 @@ const ENDED_WITHOUT_RESULT = new Set(["failed", "interrupted", "killed", "timeou
  */
 function deriveStatus(input: {
   scribe: ScribeDefinition;
+  lastMessage: unknown;
   session?: ScribeSession;
   job?: ScribeJob;
   result?: ScribeResult;
   /** The conversation received a message: the page's start prompt at least. */
   setupSent: boolean;
 }): ScribeStatus {
-  const { session, job, result, setupSent } = input;
+  const { scribe, session, job, result, setupSent, lastMessage } = input;
   if (!session || session.archived) {
     return job ? "missing" : "available";
   }
@@ -259,6 +261,17 @@ function deriveStatus(input: {
     // started again there. A start turn that ended without a status line needs a new start.
     if (!setupSent) {
       return "available";
+    }
+    if (
+      scribe.id === "memory" &&
+      session.status === "running" &&
+      isRecord(lastMessage) &&
+      lastMessage.role === "assistant" &&
+      lastMessage.stopReason === "aborted" &&
+      typeof lastMessage.errorMessage === "string" &&
+      lastMessage.errorMessage.includes("(first-event timeout)")
+    ) {
+      return "waiting";
     }
     return session.status && ENDED_WITHOUT_RESULT.has(session.status) ? "failing" : "starting";
   }
@@ -470,7 +483,14 @@ export async function loadScribes(
       }
       const snapshot: ScribeSnapshot = {
         scribe,
-        status: deriveStatus({ scribe, session, job, result: current, setupSent: sentIndex >= 0 }),
+        status: deriveStatus({
+          scribe,
+          session,
+          job,
+          result: current,
+          setupSent: sentIndex >= 0,
+          lastMessage: messages.at(-1),
+        }),
         jobs: keyed,
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });

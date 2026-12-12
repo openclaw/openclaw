@@ -125,7 +125,12 @@ function activeMeta(snapshot: ScribeSnapshot) {
   const { status, job, result } = snapshot;
   const meta = el("span", undefined, "scribe-meta");
   const dot = el("span", undefined, "scribe-dot");
-  if (status === "failing" || status === "missing" || status === "attention") {
+  if (
+    status === "failing" ||
+    status === "missing" ||
+    status === "attention" ||
+    status === "waiting"
+  ) {
     dot.classList.add("scribe-dot-warn");
   } else if (status !== "on") {
     dot.classList.add("scribe-dot-idle");
@@ -151,7 +156,9 @@ function activeMeta(snapshot: ScribeSnapshot) {
       parts.push(t("knowledge.scribes.lastRunAt", { time: when(job.state.lastRunAtMs) }));
     }
   }
-  if (status === "failing" && job?.state.lastError) {
+  if (status === "waiting") {
+    parts.push(t("knowledge.scribes.slowReply"));
+  } else if (status === "failing" && job?.state.lastError) {
     parts.push(job.state.lastError);
   } else if (result?.summary && status !== "starting") {
     parts.push(resultSummary(snapshot));
@@ -568,7 +575,7 @@ function detail(
     turnOff.disabled = !canAdmin;
     actions.append(turnOff);
   }
-  if (!job && status !== "starting") {
+  if (!job && status !== "starting" && status !== "waiting") {
     const again = button(
       t(
         status === "failing"

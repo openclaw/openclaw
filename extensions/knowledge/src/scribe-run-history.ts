@@ -10,6 +10,7 @@ import {
 const STATUS_TONE: Record<ScribeStatus, string> = {
   available: "",
   starting: "",
+  waiting: "scribe-chip-warn",
   on: "scribe-chip-on",
   attention: "scribe-chip-warn",
   paused: "",
@@ -98,6 +99,15 @@ export function renderScribeRunHistory(
   redact: (text: string) => string,
 ) {
   const { job, session } = snapshot;
+  if (snapshot.status === "waiting") {
+    const notice = el(
+      "p",
+      `${t("knowledge.scribes.slowReply")} ${t("knowledge.scribes.waitOrStop")}`,
+      "knowledge-surface scribe-empty",
+    );
+    notice.setAttribute("role", "status");
+    return notice;
+  }
   const history = el("section", undefined, "scribe-history");
   history.append(
     el(

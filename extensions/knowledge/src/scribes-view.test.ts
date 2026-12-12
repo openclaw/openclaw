@@ -834,6 +834,32 @@ it("starts a failed one-time scribe again from the start dialog with a new attem
   });
 });
 
+it("shows how to stop a slow Memory import without offering a second start", async () => {
+  const label = "Scribe · Learn from Memory";
+  const timeout = {
+    role: "assistant",
+    stopReason: "aborted",
+    errorMessage: "No response (first-event timeout).",
+  };
+  const messages = [userText("Import from Memory"), timeout];
+  const { render, ui } = fixture({
+    sessions: { [label]: { key: "memory", displayName: label, status: "running" } },
+    history: { memory: messages },
+  });
+  ui.s.scribe = "memory";
+  const view = await render();
+  expect(view.textContent).toContain("The assistant didn’t reply in time.");
+  expect(view.textContent).toContain("Open session, then Stop");
+  expect(buttonNamed(view, "Start again…")).toBeUndefined();
+  expect(buttonNamed(view, "Import…")).toBeUndefined();
+  messages.push(statusLine("done", "One file read."), userText("What did you find?"));
+  expect((await render()).textContent).toContain("Starting");
+  messages.push(timeout);
+  expect((await render()).textContent).toContain(
+    "The assistant didn’t reply in time. You can keep waiting",
+  );
+});
+
 it("recovers a conversation whose start never arrived or whose once turn stopped", async () => {
   const memoryLabel = "Scribe · Learn from Memory";
   const reviewLabel = "Scribe · Knowledge Consolidation";

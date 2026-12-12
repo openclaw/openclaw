@@ -4,6 +4,7 @@ export default {
     status: {
       available: "Available",
       starting: "Starting",
+      waiting: "Waiting for a reply",
       on: "On",
       paused: "Disabled",
       attention: "Needs attention",
@@ -27,6 +28,8 @@ export default {
       event: "When Knowledge maintenance asks",
     },
     settingUp: "Setting up in its session",
+    slowReply: "The assistant didn’t reply in time.",
+    waitOrStop: "You can keep waiting or choose Open session, then Stop.",
     sessionArchived: "Its session is archived. Repair restores it.",
     sessionDeleted: "Its session was deleted. Repair starts a new one.",
     lastRunAt: "Last run {time}",

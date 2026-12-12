@@ -515,6 +515,11 @@ See [Corrections](/plugins/knowledge/corrections) for what withdrawal retains.
 
 ## States
 
+If **Learn from Memory** shows **Waiting for a reply**, the assistant didn’t
+reply in time. You can keep waiting or choose **Open session**, then **Stop**.
+To retry a stopped import, return to the scribe, choose **Start again…**,
+and select the same sources.
+
 | State             | Meaning                                                                                                                                     |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | Available         | No scribe session, a session that never received its prompt, or an ongoing scribe that was turned off.                                      |
