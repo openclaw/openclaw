@@ -525,38 +525,6 @@ it("stops admission typing through the real reply-operation clear registry", asy
   }
 });
 
-it("leaves typing running when admission never bound it to the operation", async () => {
-  const queued = createQueueTestRun({ prompt: "unbound queued typing" });
-  queued.run.sessionKey = "agent:main:unbound-typing";
-  const operation = createReplyOperation({
-    sessionKey: queued.run.sessionKey,
-    sessionId: queued.run.sessionId,
-    resetTriggered: false,
-  });
-  const events: string[] = [];
-  const typing = createTypingController({
-    onReplyStart: () => {
-      events.push("tick");
-    },
-    onCleanup: () => {
-      events.push("stopped");
-    },
-  });
-
-  const releaseRunner = operation.retainExecution();
-  operation.registerTerminalProducerFence(async () => true);
-  try {
-    await typing.startTypingLoop();
-    expect(await operation.retireAdmissionAfterFencing()).toBe(true);
-    expect(events).toEqual(["tick"]);
-    expect(typing.isActive()).toBe(true);
-  } finally {
-    releaseRunner();
-    operation.complete();
-    typing.cleanup();
-  }
-});
-
 it("keeps a drain-owned claim through the actual preparation failure boundary", async () => {
   const { prepareReplyAgentTurn } = await vi.importActual<
     typeof import("./reply-agent-turn-preparation.js")

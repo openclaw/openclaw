@@ -4,7 +4,6 @@ import {
   classifyAgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
 import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
-import { isRequiredReplyExpectation } from "../../agents/reply-completion.js";
 import { withoutRequiredSessionPlacement } from "../../agents/session-placement-admission.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
@@ -44,7 +43,7 @@ import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js
 import { accountFollowupTurn } from "./agent-runner-result-accounting.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
-import { executeFollowupTurn } from "./followup-turn-execution.js";
+import { executeFollowupTurn, resolveFollowupTypingMode } from "./followup-turn-execution.js";
 import { readToolGoalContinuationId } from "./goal-continuation-return.js";
 import { enqueueTurnSuccessor, createGoalContinuationReturn } from "./goal-continuation.js";
 import { completeFollowupRunLifecycle, type FollowupRun } from "./queue.js";
@@ -59,12 +58,10 @@ import { bindReplyOperationTyping } from "./reply-run-typing.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission-lifecycle.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
-import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
 import {
   isReplyOperationStalledBeforeOutput,
   resolveStalledTurnNoticeText,
 } from "./stalled-turn-recovery.js";
-import { isAutomaticTranscriptFollowup } from "./transcript-followup-run.js";
 import { createTypingSignaler } from "./typing-mode.js";
 import { createTypingController, type TypingController } from "./typing.js";
 
@@ -140,21 +137,9 @@ export function createFollowupAdmissionTyping(
       return;
     }
     bindReplyOperationTyping(turn.operation, defaults.typing);
-    const roomEvent = turn.queued.currentInboundEventKind === "room_event";
-    const progressAllowed =
-      turn.sendPolicy === "allow" &&
-      !roomEvent &&
-      (defaults.opts?.progressRequiresReply !== true ||
-        isRequiredReplyExpectation(resolveFollowupReplyExpectation(turn)));
-    const quietUntilText = isAutomaticTranscriptFollowup(turn.queued);
     await createTypingSignaler({
       typing: defaults.typing,
-      mode:
-        !progressAllowed || defaults.typingMode === "never"
-          ? "never"
-          : quietUntilText
-            ? "message"
-            : defaults.typingMode,
+      mode: resolveFollowupTypingMode(turn, defaults),
     }).signalRunStart();
   };
 }
