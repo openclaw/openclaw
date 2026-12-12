@@ -4,6 +4,7 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withBrowserFetchPreconnect } from "../../test-fetch.js";
 import { finishBrowserLogin } from "../browser-login.js";
+import { browserLoginForTab } from "../browser-runtime-state.js";
 import "../test-support/browser-security.mock.js";
 import "./server-context.chrome-test-harness.js";
 import { CDP_JSON_NEW_TIMEOUT_MS } from "./cdp-timeouts.js";
@@ -809,7 +810,9 @@ it.each(["panel", "website", "failed notification", "browser exit", "stopped ret
       runtime.running = running;
       running.proc.emit("exit", 0, null);
       if (scenario === "stopped retry") {
-        await vi.waitFor(() => expect(state.loginRequests?.get(tab.targetId)?.sending).toBe(false));
+        await vi.waitFor(() =>
+          expect(browserLoginForTab(tab.targetId, state)?.sending).toBe(false),
+        );
         await expect(finishBrowserLogin(sessionKey, "request", false)).rejects.toThrow("ended");
         enqueueSessionEvent.mockClear();
         await finishBrowserLogin(sessionKey, "request", true);
@@ -821,7 +824,7 @@ it.each(["panel", "website", "failed notification", "browser exit", "stopped ret
     } else {
       await openclaw.closeTab("app");
       if (scenario === "failed notification") {
-        expect(state.loginRequests?.get(tab.targetId)?.id).toBe("request");
+        expect(browserLoginForTab(tab.targetId, state)?.id).toBe("request");
         enqueueSessionEvent.mockClear();
         await openclaw.listTabs({ includeOperatorPages: true });
       }

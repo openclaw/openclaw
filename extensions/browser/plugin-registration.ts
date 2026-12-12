@@ -421,7 +421,7 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
     if (event.sessionKey && event.reason !== "compaction") {
       const login = browserLoginForSession(event.sessionKey, runtime);
       if (login) {
-        runtime.loginRequests?.set(login.tab.targetId, null);
+        runtime.loginRequests?.set(login.tab.targetId, { cancelled: true, tab: login.tab });
       }
     }
     if (

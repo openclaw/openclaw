@@ -15,7 +15,7 @@ import { registerBrowserPlugin } from "../plugin-registration.js";
 import { finishBrowserLogin } from "./browser-login.js";
 import type { BrowserProxyRequest } from "./browser-node-proxy.js";
 import type { BrowserProxyRoute } from "./browser-proxy-envelope.js";
-import { getBrowserStateRuntime } from "./browser-runtime-state.js";
+import { browserLoginForTab, getBrowserStateRuntime } from "./browser-runtime-state.js";
 import { createBrowserTool } from "./browser-tool.js";
 import { resolveBrowserToolCapabilities } from "./browser-tool.schema.js";
 import type { BrowserActionPathResult } from "./browser/client-actions-types.js";
@@ -2262,10 +2262,7 @@ it("reserves only the sign-in tab until handback and wakes the requesting conver
   const listed = await tool.execute("list", { action: "tabs", target: "host" });
   expect(listed.details).toMatchObject({ tabs: [{ targetId: "other" }] });
   expect(JSON.stringify(listed)).not.toContain("example.test");
-  const request = expectDefined(
-    getBrowserStateRuntime().loginRequests?.get("raw"),
-    "sign-in request",
-  );
+  const request = expectDefined(browserLoginForTab("raw"), "sign-in request");
   await expect(finishBrowserLogin("agent:main:other", request.id, false)).rejects.toThrow("ended");
   const accepted = createDeferred<{ ok: true }>();
   enqueue.mockReturnValue({
@@ -2292,9 +2289,12 @@ it("reserves only the sign-in tab until handback and wakes the requesting conver
   await read();
   expect(actions.browserPageText).toHaveBeenCalledTimes(2);
   await tool.execute("again", { action: "requestLogin", target: "host", targetId: "t1" });
-  const next = expectDefined(getBrowserStateRuntime().loginRequests?.get("raw"), "second sign-in");
+  const next = expectDefined(browserLoginForTab("raw"), "second sign-in");
   await finishBrowserLogin(sessionKey, next.id, true);
-  expect(getBrowserStateRuntime().loginRequests?.get("raw")).toBeNull();
+  expect(getBrowserStateRuntime().loginRequests?.get("raw")).toEqual({
+    cancelled: true,
+    tab: next.tab,
+  });
   actions.browserPageText.mockImplementationOnce(async () => {
     getBrowserRequestScope()?.toolTab?.select("raw");
     return { text: "cancelled page", targetId: "raw" };

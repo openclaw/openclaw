@@ -8,7 +8,8 @@ import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import type { SessionBrowserDashboard } from "./browser-dashboard.types.js";
 
-export type BrowserLoginRequest = {
+type BrowserLoginRequest = {
+  cancelled?: false;
   id: string;
   sessionKey: string;
   agentId: string;
@@ -17,6 +18,10 @@ export type BrowserLoginRequest = {
   sending?: boolean;
   closed?: true;
 };
+
+export type BrowserLoginReservation =
+  | BrowserLoginRequest
+  | { cancelled: true; tab: BrowserLoginRequest["tab"] };
 
 export type BrowserDashboardRegistration = {
   kind: "dashboard-registration";
@@ -39,7 +44,7 @@ export type BrowserStateRuntime = {
   sessionTabOperations: Map<BrowserSessionTabOperationKey, Promise<void>>;
   gateway?: PluginRuntime["gateway"];
   system?: Pick<PluginRuntime["system"], "captureSessionEventTarget" | "enqueueSessionEvent">;
-  loginRequests?: Map<string, BrowserLoginRequest | null>;
+  loginRequests?: Map<string, BrowserLoginReservation>;
   activeToolTabs?: Map<AbortController, string>;
   dashboardOperations: Map<string, Promise<void>>;
   dashboardEvents?: OpenClawPluginGatewayEvents;
@@ -57,12 +62,17 @@ const {
 
 export { getBrowserStateRuntime, getOptionalBrowserStateRuntime, setBrowserStateRuntime };
 
+export function browserLoginForTab(targetId: string, runtime = getOptionalBrowserStateRuntime()) {
+  const login = runtime?.loginRequests?.get(targetId);
+  return login?.cancelled ? undefined : login;
+}
+
 export function browserLoginForSession(
   sessionKey: string,
   runtime = getOptionalBrowserStateRuntime(),
 ) {
   for (const login of runtime?.loginRequests?.values() ?? []) {
-    if (login?.sessionKey === sessionKey) {
+    if (!login.cancelled && login.sessionKey === sessionKey) {
       return login;
     }
   }

@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { callGatewayTool } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import {
-  type BrowserLoginRequest,
+  type BrowserLoginReservation,
+  browserLoginForTab,
   browserLoginForSession,
   getBrowserStateRuntime,
   getOptionalBrowserStateRuntime,
@@ -32,7 +33,7 @@ export function createBrowserToolTabGuard() {
     select(targetId: string) {
       const login = runtime?.loginRequests?.get(targetId);
       if (login !== undefined) {
-        cancelled = login === null || login.closed === true;
+        cancelled = login.cancelled === true || login.closed === true;
         controller.abort();
       }
       controller.signal.throwIfAborted();
@@ -110,7 +111,7 @@ export async function requestBrowserLogin(params: {
   if (!isBrowserStateRuntimeCurrent(runtime)) {
     throw new Error("The browser restarted. Request sign-in again.");
   }
-  const requests = (runtime.loginRequests ??= new Map<string, BrowserLoginRequest | null>());
+  const requests = (runtime.loginRequests ??= new Map<string, BrowserLoginReservation>());
   const pending = browserLoginForSession(sessionKey, runtime);
   if (
     pending &&
@@ -197,7 +198,7 @@ export async function finishBrowserLogin(sessionKey: string, id: string, cancell
     }
     if (requests.get(login.tab.targetId) === login) {
       if (cancelled && !login.closed) {
-        requests.set(login.tab.targetId, null);
+        requests.set(login.tab.targetId, { cancelled: true, tab: login.tab });
       } else {
         requests.delete(login.tab.targetId);
       }
@@ -214,7 +215,7 @@ export async function finishBrowserLogin(sessionKey: string, id: string, cancell
 
 export function cancelStoppedBrowserLogins(profile: string) {
   for (const login of getOptionalBrowserStateRuntime()?.loginRequests?.values() ?? []) {
-    if (login?.tab.profile === profile) {
+    if (login.tab.profile === profile) {
       void closeBrowserLogin(login.tab.targetId);
     }
   }
@@ -222,7 +223,7 @@ export function cancelStoppedBrowserLogins(profile: string) {
 
 export async function closeBrowserLogin(targetId: string) {
   const requests = getOptionalBrowserStateRuntime()?.loginRequests;
-  const login = requests?.get(targetId);
+  const login = browserLoginForTab(targetId);
   if (login?.sending) {
     return;
   }

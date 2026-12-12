@@ -3,6 +3,7 @@
  * plugin SQLite; all other tabs remain process-local.
  */
 import {
+  browserLoginForTab,
   captureBrowserSessionTabAuthority,
   isBrowserStateRuntimeCurrent,
   type BrowserSessionTabAuthority,
@@ -298,7 +299,7 @@ async function closeTrackedTabs(
           : tab.route.kind === "browser-control" && !tab.route.baseUrl
             ? tab.targetId
             : undefined;
-      if (localId && params.authority?.runtime?.loginRequests?.get(localId)) {
+      if (localId && browserLoginForTab(localId, params.authority?.runtime)) {
         continue;
       }
     }
