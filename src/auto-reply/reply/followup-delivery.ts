@@ -81,6 +81,7 @@ import {
 export async function resolveFollowupDeliveryDecision(params: {
   turn: AdmittedFollowupTurn;
   execution: AgentTurnExecutionResult;
+  normalizePayload?: (payload: ReplyPayload) => Promise<ReplyPayload>;
   accounting?: Pick<
     AccountedAgentTurn,
     | "providerUsed"
@@ -134,11 +135,12 @@ export async function resolveFollowupDeliveryDecision(params: {
         opts?.onBlockReply ||
         turn.queued.queuedFollowupReplyDisposition?.kind === "deliver",
       ));
-  const deliveryContext = resolveFollowupPayloadContext(turn);
-  const preparePayloads = createFollowupPayloadPreparer({
-    ...deliveryContext,
+  const deliveryContext = {
+    ...resolveFollowupPayloadContext(turn),
+    normalizePayload: params.normalizePayload,
     hasRepliedRef: opts?.hasRepliedRef,
-  });
+  };
+  const preparePayloads = createFollowupPayloadPreparer(deliveryContext);
   if (execution.outcome.kind === "aborted") {
     // The one recovery run for a stalled turn stalled too: the notice is the last resort.
     // Like the dispatch-owned notice it replaces, it bypasses message-tool-only suppression.
@@ -146,7 +148,7 @@ export async function resolveFollowupDeliveryDecision(params: {
       turn.queued.stalledTurnRecovery === true &&
       isReplyOperationStalledBeforeOutput(turn.operation)
     ) {
-      const payloads = preparePayloads([
+      const payloads = await preparePayloads([
         markReplyPayloadForSourceSuppressionDelivery({
           text: resolveStalledTurnNoticeText(turn.operation),
           isError: true,
@@ -177,7 +179,7 @@ export async function resolveFollowupDeliveryDecision(params: {
       return { kind: "suppress" as const, reason: "message-tool-only" as const };
     }
     const payloads = renderFailurePayloads(
-      preparePayloads([execution.outcome.payload], {
+      await preparePayloads([execution.outcome.payload], {
         reasoningPayloadsEnabled: opts?.reasoningPayloadsEnabled === true,
         commentaryPayloadsEnabled: opts?.commentaryPayloadsEnabled === true,
       }),
@@ -262,7 +264,7 @@ export async function resolveFollowupDeliveryDecision(params: {
   const assistantFinalText = normalizeAssistantFinalDeliveryText(
     result.meta?.finalAssistantVisibleText ?? "",
   );
-  let payloads = preparePayloads(sourcePayloads, {
+  let payloads = await preparePayloads(sourcePayloads, {
     reasoningPayloadsEnabled,
     commentaryPayloadsEnabled: opts?.commentaryPayloadsEnabled === true,
     sentMediaUrls: result.messagingToolSentMediaUrls,
@@ -302,7 +304,7 @@ export async function resolveFollowupDeliveryDecision(params: {
     };
   }
   if (recovery.kind === "diagnostic") {
-    const [payload] = resolveFollowupDeliveryPayloads({
+    const [payload] = await resolveFollowupDeliveryPayloads({
       ...deliveryContext,
       payloads: [recovery.payload],
     });
@@ -363,13 +365,13 @@ export async function resolveFollowupDeliveryDecision(params: {
         ? createMissingReplyNotice()
         : undefined));
   if (!hasTerminalPayload && fallbackPayload) {
-    payloads.push(...preparePayloads([fallbackPayload]));
+    payloads.push(...(await preparePayloads([fallbackPayload])));
   }
   if (accounting.compactionNotice) {
-    payloads.unshift(...preparePayloads([accounting.compactionNotice]));
+    payloads.unshift(...(await preparePayloads([accounting.compactionNotice])));
   }
   if (accounting.diagnosticsPayload && payloads.length > 0) {
-    payloads.push(...preparePayloads([accounting.diagnosticsPayload]));
+    payloads.push(...(await preparePayloads([accounting.diagnosticsPayload])));
   }
   const responseUsageLine = await resolveResponseUsageLine({
     preparePricing: accounting.preparePricing,
@@ -491,7 +493,7 @@ export async function deliverFollowupDecision(params: {
   }
   // Neither progress blocks nor a failed retry's notice went through terminal preparation.
   if (params.kind === "block" || decision.kind === "retry-source-delivery") {
-    payloads = resolveFollowupDeliveryPayloads({
+    payloads = await resolveFollowupDeliveryPayloads({
       ...resolveFollowupPayloadContext(turn),
       payloads,
     });

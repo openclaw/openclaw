@@ -2,6 +2,7 @@ import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.ty
 import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
+  copyReplyPayloadMetadata,
   setReplyPayloadMetadata,
   isRenderablePayload,
   isReplyPayloadStatusNotice,
@@ -15,6 +16,7 @@ import {
   resolveFollowupReplyAnchor,
   resolveFollowupSourceMessageId,
 } from "./queue/delivery-context.js";
+import { normalizeSentMediaUrlsForDedupe } from "./reply-media-dedupe.js";
 import { applyReplyTagsToPayload } from "./reply-payloads-base.js";
 import { filterMessagingToolReplyPayload } from "./reply-payloads-dedupe.js";
 import {
@@ -28,6 +30,7 @@ type FollowupDeliveryRoute = {
   cfg: OpenClawConfig;
   currentMessageId?: string;
   hasRepliedRef?: { value: boolean };
+  normalizePayload?: (payload: ReplyPayload) => Promise<ReplyPayload>;
   implicitReplyToId?: string;
   messageProvider?: string;
   originatingAccountId?: string;
@@ -109,7 +112,10 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
       }
     : undefined;
   const applyReplyToMode = createReplyToModeFilterForChannel(replyToMode, replyToChannel);
-  return (payloads: ReplyPayload[], options: FollowupDeliveryOptions = {}): ReplyPayload[] => {
+  return async (
+    payloads: ReplyPayload[],
+    options: FollowupDeliveryOptions = {},
+  ): Promise<ReplyPayload[]> => {
     const sanitizedPayloads = payloads.flatMap((payload) =>
       (payload.isReasoning === true && options.reasoningPayloadsEnabled !== true) ||
       (payload.isCommentary === true && options.commentaryPayloadsEnabled !== true)
@@ -119,8 +125,9 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
             providerNotice: { cfg: params.cfg },
           }) ?? []),
     );
-    return sanitizedPayloads.flatMap((incomingPayload) => {
-      const payload = applyReplyTagsToPayload({
+    const resolved: ReplyPayload[] = [];
+    for (const incomingPayload of sanitizedPayloads) {
+      const taggedPayload = applyReplyTagsToPayload({
         payload: incomingPayload,
         replyToMode,
         currentMessageId: params.currentMessageId,
@@ -134,7 +141,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
       });
       const dedupeParams = {
         payload: applyReplyToMode.preview(
-          setReplyPayloadMetadata(payload, {
+          setReplyPayloadMetadata(taggedPayload, {
             replyDelivery,
             ...(replyDeliverySource ? { replyDeliverySource } : {}),
           }),
@@ -150,31 +157,66 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
         sentTexts: options.sentTexts,
         onDeliveredTerminalDuplicate: options.onDeliveredTerminalDuplicate,
       };
-      return filterMessagingToolReplyPayload(dedupeParams).flatMap((remainingPayload) => {
-        const unthreaded =
-          replyToChannel === "slack" &&
-          replyToMode === "first" &&
-          params.hasRepliedRef?.value &&
-          !isReplyPayloadStatusNotice(remainingPayload)
-            ? stripImplicitReplyToId(remainingPayload)
-            : remainingPayload;
-        return (
-          unthreaded === remainingPayload
-            ? [remainingPayload]
-            : filterMessagingToolReplyPayload({
-                ...dedupeParams,
-                payload: setReplyPayloadMetadata(unthreaded, { replyTargetSuppressed: true }),
-              })
-        )
-          .filter(isRenderablePayload)
-          .map(applyReplyToMode);
+      const initialPayload = dedupeParams.payload;
+      const retarget =
+        replyToChannel === "slack" &&
+        replyToMode === "first" &&
+        params.hasRepliedRef?.value &&
+        !isReplyPayloadStatusNotice(initialPayload) &&
+        stripImplicitReplyToId(initialPayload) !== initialPayload;
+      const withoutImplicitTarget = (payload: ReplyPayload) =>
+        setReplyPayloadMetadata(stripImplicitReplyToId(payload), { replyTargetSuppressed: true });
+      const normalizeSentMediaUrls = (sentMediaUrls: string[]) =>
+        normalizeSentMediaUrlsForDedupe({
+          sentMediaUrls,
+          normalizeMediaPaths: params.normalizePayload,
+        });
+
+      let source = initialPayload;
+      if (retarget) {
+        const [original] = filterMessagingToolReplyPayload(dedupeParams);
+        if (!original) {
+          continue;
+        }
+        const [onFinalRoute] = filterMessagingToolReplyPayload({
+          ...dedupeParams,
+          payload: withoutImplicitTarget(original),
+        });
+        if (!onFinalRoute) {
+          continue;
+        }
+        source = copyReplyPayloadMetadata(original, {
+          ...onFinalRoute,
+          replyToId: original.replyToId,
+        });
+      }
+      const prepared = await filterMessagingToolReplyPayload({
+        ...dedupeParams,
+        payload: source,
+        preparePayload: params.normalizePayload,
+        normalizeSentMediaUrls,
       });
-    });
+      for (const payload of prepared) {
+        if (!retarget) {
+          if (isRenderablePayload(payload)) {
+            resolved.push(applyReplyToMode(payload));
+          }
+          continue;
+        }
+        const finalParams = { ...dedupeParams, payload: withoutImplicitTarget(payload) };
+        const deliverable =
+          payload.mediaUrl || payload.mediaUrls?.length
+            ? await filterMessagingToolReplyPayload({ ...finalParams, normalizeSentMediaUrls })
+            : filterMessagingToolReplyPayload(finalParams);
+        resolved.push(...deliverable.filter(isRenderablePayload).map(applyReplyToMode));
+      }
+    }
+    return resolved;
   };
 }
 
 export function resolveFollowupDeliveryPayloads(
   params: FollowupDeliveryRoute & FollowupDeliveryOptions & { payloads: ReplyPayload[] },
-): ReplyPayload[] {
+): Promise<ReplyPayload[]> {
   return createFollowupPayloadPreparer(params)(params.payloads, params);
 }

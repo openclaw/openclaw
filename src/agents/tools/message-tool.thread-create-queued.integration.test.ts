@@ -251,7 +251,7 @@ it.each(["unchanged", "deleted", "edited", "unadopted"] as const)(
               originatingAccountId: "default",
               originatingChatType: "group",
             });
-            const finals = prepare([{ text: answer }], {
+            const finals = await prepare([{ text: answer }], {
               sentTexts: ctx.state.messagingToolSentTexts,
               sentTargets: ctx.state.messagingToolSentTargets,
             });

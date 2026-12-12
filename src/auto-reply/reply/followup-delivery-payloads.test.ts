@@ -1,6 +1,7 @@
 // Tests payload visibility, threading, and source-send deduplication.
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
   type ReplyPayload,
@@ -11,10 +12,27 @@ import {
 } from "./followup-delivery-payloads.js";
 import { createTurn } from "./followup-delivery.test-helpers.js";
 
+const { slackThreading } = vi.hoisted(() => ({
+  slackThreading: {
+    active: false,
+    resolveReplyTransport: vi.fn(
+      ({ threadId, replyToId }: { threadId?: string; replyToId?: string }) => ({
+        threadId: null,
+        replyToId: threadId ?? replyToId,
+      }),
+    ),
+  },
+}));
 vi.mock("../../channels/plugins/index.js", () => ({
-  getChannelPlugin: () => undefined,
+  getChannelPlugin: (id: string) =>
+    id === "slack" && slackThreading.active ? { threading: slackThreading } : undefined,
   getLoadedChannelPlugin: () => undefined,
 }));
+
+afterEach(() => {
+  slackThreading.active = false;
+  slackThreading.resolveReplyTransport.mockClear();
+});
 
 function resolve(
   payloads: Parameters<typeof resolveFollowupDeliveryPayloads>[0]["payloads"],
@@ -34,7 +52,7 @@ const questionPayload = (question: string, text = answer): ReplyPayload => ({
 describe("resolveFollowupDeliveryPayloads", () => {
   it.each(["off", "first", "all"] as const)(
     "prepares untargeted queued quotes using the current message and %s mode",
-    (mode) => {
+    async (mode) => {
       const turn = createTurn();
       Object.assign(turn.queued, {
         messageId: "103",
@@ -44,7 +62,7 @@ describe("resolveFollowupDeliveryPayloads", () => {
       });
       turn.queued.run.messageProvider = "telegram";
       turn.queued.prepareQueuedOriginReply = (payload) => payload;
-      const replies = resolveFollowupDeliveryPayloads({
+      const replies = await resolveFollowupDeliveryPayloads({
         ...resolveFollowupPayloadContext(turn),
         payloads: [{ text: answer }, { text: "second" }],
       });
@@ -59,19 +77,18 @@ describe("resolveFollowupDeliveryPayloads", () => {
         { text: answer, replyToCurrent: false },
         { text: "[[reply_to:75]] " + answer },
       ]) {
-        const [reply] = resolveFollowupDeliveryPayloads({
+        const [reply] = await resolveFollowupDeliveryPayloads({
           ...resolveFollowupPayloadContext(turn),
           payloads: [payload],
         });
         expect(reply?.replyToId).toBe(payload.replyToCurrent === false ? undefined : "75");
       }
       turn.queued.originatingReplyThreading = { implicitCurrentMessage: "deny" };
-      expect(
-        resolveFollowupDeliveryPayloads({
-          ...resolveFollowupPayloadContext(turn),
-          payloads: [{ text: answer }],
-        })[0]?.replyToId,
-      ).toBeUndefined();
+      const [unthreadedReply] = await resolveFollowupDeliveryPayloads({
+        ...resolveFollowupPayloadContext(turn),
+        payloads: [{ text: answer }],
+      });
+      expect(unthreadedReply?.replyToId).toBeUndefined();
     },
   );
 
@@ -84,8 +101,8 @@ describe("resolveFollowupDeliveryPayloads", () => {
     },
   ])(
     "preserves explicit replies and notices after a consumed first reply: %j",
-    ({ payload, expectedReply }) => {
-      const [reply] = resolve([payload], {
+    async ({ payload, expectedReply }) => {
+      const [reply] = await resolve([payload], {
         originatingChannel: "slack",
         originatingChatType: "direct",
         originatingReplyToMode: "first",
@@ -97,8 +114,78 @@ describe("resolveFollowupDeliveryPayloads", () => {
     },
   );
 
-  it("preserves Telegram first-reply quoting after a message-tool send", () => {
-    const [reply] = resolve([{ text: answer }], {
+  it.each([false, true])(
+    "does not prepare previously sent media when retargeting a Slack final (includes media: %s)",
+    async (includesMedia) => {
+      slackThreading.active = true;
+      const sentMedia = "file:///tmp/previous.png";
+      const prepare = vi.fn(async (payload: ReplyPayload) => payload);
+      const [reply] = await resolve(
+        [{ text: answer, ...(includesMedia ? { mediaUrl: sentMedia } : {}) }],
+        {
+          originatingChannel: "slack",
+          originatingChatType: "direct",
+          originatingReplyToMode: "first",
+          originatingTo: "channel:C1",
+          currentMessageId: threadId,
+          implicitReplyToId: threadId,
+          hasRepliedRef: { value: true },
+          sentTargets: [
+            { tool: "slack", provider: "slack", to: "channel:C1", mediaUrls: [sentMedia] },
+          ],
+          normalizePayload: prepare,
+        },
+      );
+
+      expect(reply?.text).toBe(answer);
+      expect(reply?.replyToId).toBeUndefined();
+      expect(reply?.mediaUrl).toBeUndefined();
+      expect(slackThreading.resolveReplyTransport).toHaveBeenCalledWith(
+        expect.objectContaining({ replyToId: threadId }),
+      );
+      expect(slackThreading.resolveReplyTransport).toHaveBeenCalledWith(
+        expect.objectContaining({ threadId: undefined, replyToId: undefined }),
+      );
+      expect(prepare).toHaveBeenCalledOnce();
+      expect(prepare.mock.calls[0]?.[0].mediaUrl).toBeUndefined();
+    },
+  );
+
+  it("suppresses an original-thread attachment alias before delivering a Slack final at top level", async () => {
+    slackThreading.active = true;
+    const staged = "file:///tmp/staged.png";
+    const prepare = vi.fn(async (payload: ReplyPayload) =>
+      payload.mediaUrl
+        ? copyReplyPayloadMetadata(payload, { ...payload, mediaUrl: staged, mediaUrls: [staged] })
+        : payload,
+    );
+    const [reply] = await resolve([{ text: answer, mediaUrl: "file:///tmp/source.png" }], {
+      originatingChannel: "slack",
+      originatingChatType: "direct",
+      originatingReplyToMode: "first",
+      originatingTo: "channel:C1",
+      currentMessageId: threadId,
+      implicitReplyToId: threadId,
+      hasRepliedRef: { value: true },
+      sentTargets: [
+        {
+          tool: "slack",
+          provider: "slack",
+          to: "channel:C1",
+          threadId,
+          mediaUrls: ["file:///tmp/previous.png"],
+        },
+      ],
+      normalizePayload: prepare,
+    });
+
+    expect(reply?.text).toBe(answer);
+    expect(reply?.replyToId).toBeUndefined();
+    expect(reply?.mediaUrl).toBeUndefined();
+  });
+
+  it("preserves Telegram first-reply quoting after a message-tool send", async () => {
+    const [reply] = await resolve([{ text: answer }], {
       originatingChannel: "telegram",
       originatingReplyToMode: "first",
       currentMessageId: threadId,
@@ -108,39 +195,39 @@ describe("resolveFollowupDeliveryPayloads", () => {
     expect(reply?.replyToId).toBe(threadId);
   });
 
-  it("drops payloads without visible content", () => {
-    expect(resolve([{ text: " \t\n " }, { text: "", mediaUrls: [" "] }])).toEqual([]);
+  it("drops payloads without visible content", async () => {
+    expect(await resolve([{ text: " \t\n " }, { text: "", mediaUrls: [" "] }])).toEqual([]);
   });
 
-  it("keeps rich content when text is blank", () => {
-    expect(resolve([{ text: " ", mediaUrl: "file:///tmp/reply.png" }])).toMatchObject([
+  it("keeps rich content when text is blank", async () => {
+    expect(await resolve([{ text: " ", mediaUrl: "file:///tmp/reply.png" }])).toMatchObject([
       { mediaUrl: "file:///tmp/reply.png" },
     ]);
   });
 
-  it("drops a durable reasoning payload when reasoningPayloadsEnabled is not set", () => {
+  it("drops a durable reasoning payload when reasoningPayloadsEnabled is not set", async () => {
     expect(
-      resolve([{ text: "internal reasoning", isReasoning: true }, { text: "final answer" }]),
+      await resolve([{ text: "internal reasoning", isReasoning: true }, { text: "final answer" }]),
     ).toEqual([{ text: "final answer" }]);
   });
 
-  it("drops commentary unless its delivery lane is enabled", () => {
+  it("drops commentary unless its delivery lane is enabled", async () => {
     const payload = { text: "internal commentary", isCommentary: true };
-    expect(resolve([payload])).toEqual([]);
-    expect(resolve([payload], { commentaryPayloadsEnabled: true })).toMatchObject([payload]);
+    expect(await resolve([payload])).toEqual([]);
+    expect(await resolve([payload], { commentaryPayloadsEnabled: true })).toMatchObject([payload]);
   });
 
-  it("drops heartbeat ack payloads without media", () => {
-    expect(resolve([{ text: "HEARTBEAT_OK" }])).toStrictEqual([]);
+  it("drops heartbeat ack payloads without media", async () => {
+    expect(await resolve([{ text: "HEARTBEAT_OK" }])).toStrictEqual([]);
   });
 
-  it("preserves transcript ownership when stripping heartbeat text", () => {
+  it("preserves transcript ownership when stripping heartbeat text", async () => {
     const payload = setReplyPayloadMetadata(
       { text: "HEARTBEAT_OK still working" },
       { assistantTranscriptOwned: true },
     );
 
-    const [resolved] = resolve([payload]);
+    const [resolved] = await resolve([payload]);
 
     expect(getReplyPayloadMetadata(resolved ?? {})).toEqual({
       assistantTranscriptOwned: true,
@@ -155,10 +242,10 @@ describe("resolveFollowupDeliveryPayloads", () => {
     [questionPayload("second"), sideReply("first", answer), threadId, false],
   ] as const)(
     "dedupes only the same question and route: %j",
-    (payload, sentText, originThread, duplicate) => {
+    async (payload, sentText, originThread, duplicate) => {
       const delivered = vi.fn();
       expect(
-        resolve([payload], {
+        await resolve([payload], {
           messageProvider: "slack",
           originatingTo: "channel:C1",
           originatingThreadId: originThread,
@@ -173,9 +260,9 @@ describe("resolveFollowupDeliveryPayloads", () => {
     },
   );
 
-  it("delivers distinct replies when originating channel resolves the provider", () => {
+  it("delivers distinct replies when originating channel resolves the provider", async () => {
     expect(
-      resolve([{ text: "hello world!" }], {
+      await resolve([{ text: "hello world!" }], {
         messageProvider: "heartbeat",
         originatingChannel: "telegram",
         originatingTo: "268300329",
@@ -185,9 +272,9 @@ describe("resolveFollowupDeliveryPayloads", () => {
   });
 });
 
-it("keeps a configured label literal while threading a follow-up to its structured target", () => {
+it("keeps a configured label literal while threading a follow-up to its structured target", async () => {
   const label = "Example [[reply_to_current]] Router";
-  const [reply] = resolveFollowupDeliveryPayloads({
+  const [reply] = await resolveFollowupDeliveryPayloads({
     cfg: {
       models: {
         providers: { route: { name: label, baseUrl: "https://example.test", models: [] } },
