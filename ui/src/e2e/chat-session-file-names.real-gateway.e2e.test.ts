@@ -230,14 +230,6 @@ suite.define(() => {
           await expect.poll(() => rows.count(), { timeout: 15_000 }).toBe(8);
         };
         await openFiles();
-        const history = await client.request("chat.history", { sessionKey });
-        console.log(
-          "SESSION_HISTORY_SHAPE",
-          JSON.stringify(history, (key, value) =>
-            typeof value === "string" && value.length > 200 ? `<${value.length} chars>` : value,
-          ),
-        );
-        console.log("SESSION_FILE_LABELS", JSON.stringify(await labels()));
         await capture("list");
         const expected = [
           "image.png (1 of 2)",

@@ -3,7 +3,7 @@ import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import type { readChatTranscriptAttachmentSource } from "../chat-history-state.ts";
 import { resolveCappedMessageId } from "../chat-message-recovery.ts";
 import { buildMessageItems, rawMessageTimestamp } from "../chat-thread-items.ts";
-import { imageLabel } from "./chat-image-presentation.ts";
+import { imageLabel, imageTitle } from "./chat-image-presentation.ts";
 import {
   createMessageMediaOptions,
   type MessageMediaOptions,
@@ -146,9 +146,9 @@ export function projectTranscriptAttachments(
 }
 
 export function transcriptAttachmentMatches(entry: TranscriptAttachmentEntry, query: string) {
-  return foldSearchCase(entry.label)
-    .normalize("NFC")
-    .includes(foldSearchCase(query.trim()).normalize("NFC"));
+  const needle = foldSearchCase(query.trim()).normalize("NFC");
+  const texts = entry.kind === "image" ? [entry.label, imageTitle(entry.image)] : [entry.label];
+  return texts.some((text) => foldSearchCase(text).normalize("NFC").includes(needle));
 }
 
 export function hasTranscriptAttachments(source: TranscriptAttachments | undefined, query = "") {

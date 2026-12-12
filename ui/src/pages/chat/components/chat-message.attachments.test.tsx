@@ -588,7 +588,7 @@ describe("grouped chat images", () => {
       );
       if (safe) {
         expect(onOpenImage).toHaveBeenCalledWith(
-          expect.objectContaining({ src: url, title: "cat.png" }),
+          expect.objectContaining({ src: url, title: "Image" }),
         );
       } else {
         expect(onOpenImage).not.toHaveBeenCalled();

@@ -1,8 +1,9 @@
 import { expect, it } from "vitest";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps } from "./chat-thread.test-support.ts";
-import { imageName } from "./components/chat-image-presentation.ts";
+import { imageLabel, imageName, imageTitle } from "./components/chat-image-presentation.ts";
 import { projectMessageMedia } from "./components/chat-message-media-projection.ts";
+import { transcriptAttachmentMatches } from "./components/chat-transcript-attachments.ts";
 
 const UUID = "43007e90-2ade-43f2-a781-42b843e9eca3";
 const userMedia = (media: unknown[]) => ({ role: "user", content: "", __openclaw: { media } });
@@ -90,4 +91,31 @@ it.each([
   [`/tmp/media/${UUID}.png`, undefined],
 ])("names an image from its source %s only when the basename is readable", (url, name) => {
   expect(imageName({ url })).toBe(name);
+});
+
+it("labels rows by filename but keeps the description and download title searchable", () => {
+  const entry = (image: { url: string; alt?: string; fileName?: string }) => ({
+    kind: "image" as const,
+    key: image.url,
+    label: imageLabel(image),
+    image,
+    options: {},
+    onOpenSidebar: () => {},
+  });
+  const described = entry({
+    url: "/api/chat/media/outgoing/main/attachment-1/full",
+    alt: "Quarterly revenue",
+    fileName: "chart.png",
+  });
+  expect(described.label).toBe("chart.png");
+  expect(imageTitle(described.image)).toBe("Quarterly revenue");
+  expect(transcriptAttachmentMatches(described, "revenue")).toBe(true);
+  expect(transcriptAttachmentMatches(described, "chart")).toBe(true);
+
+  const linked = entry({ url: "https://example.invalid/charts/latency-p95.png" });
+  expect(linked.label).toBe("latency-p95.png");
+  expect(imageTitle(linked.image)).toBe("Image");
+  expect(transcriptAttachmentMatches(linked, "image")).toBe(true);
+  expect(transcriptAttachmentMatches(linked, "p95")).toBe(true);
+  expect(transcriptAttachmentMatches(linked, "revenue")).toBe(false);
 });

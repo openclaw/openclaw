@@ -61,7 +61,10 @@ export function imageLabel(image: ImageBlock): string {
   return imageName(image) ?? t("chat.imageLightbox.untitled");
 }
 
-/** Alternative text and viewer titles prefer the image's description. */
+/**
+ * Alternative text, viewer title and download name: the description, then the original
+ * filename. Source basenames only label file rows, so downloads keep their name.
+ */
 export function imageTitle(image: ImageBlock): string {
-  return image.alt?.trim() || imageLabel(image);
+  return image.alt?.trim() || image.fileName?.trim() || t("chat.imageLightbox.untitled");
 }
