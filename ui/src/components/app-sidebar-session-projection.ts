@@ -184,6 +184,10 @@ export class SidebarSessionProjection {
     };
   }
 
+  mountedCatalogRows(rows: ReadonlyMap<string, SidebarRecentSession>) {
+    return Array.from(this.#mountedCatalogRows, ({ key }) => rows.get(key));
+  }
+
   shouldPublishSessionData(
     host: SidebarPresentationHost,
     readers: SidebarPresentationReaders,
@@ -303,7 +307,7 @@ export class SidebarSessionProjection {
                 ),
               ),
               // Explicit disclosure actions invalidate directly; compare prepared facts here.
-              Array.from(this.#mountedCatalogRows, ({ key }) => projectedRowsByKey.get(key)),
+              this.mountedCatalogRows(projectedRowsByKey),
               areSessionCatalogsSettled(data),
               data.visibleSessionLimits,
             ];
