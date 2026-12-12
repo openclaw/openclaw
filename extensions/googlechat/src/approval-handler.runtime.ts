@@ -31,6 +31,7 @@ import {
   unregisterGoogleChatManualApprovalFollowupSuppression,
 } from "./approval-card-actions.js";
 import {
+  buildGoogleChatApprovalCodeWidget as buildCodeWidget,
   buildGoogleChatApprovalTextWidget as buildTextWidget,
   escapeGoogleChatApprovalCardText as escapeGoogleChatText,
 } from "./approval-card-text.js";
@@ -94,13 +95,13 @@ function buildPendingSections(view: PendingApprovalView) {
     return [
       {
         header: "Command",
-        widgets: [{ textParagraph: { text: escapeGoogleChatText(view.commandText) } }],
+        widgets: [buildCodeWidget(view.commandText)],
       },
       ...(view.commandPreview && view.commandPreview !== view.commandText
         ? [
             {
               header: "Preview",
-              widgets: [{ textParagraph: { text: escapeGoogleChatText(view.commandPreview) } }],
+              widgets: [buildCodeWidget(view.commandPreview)],
             },
           ]
         : []),
@@ -207,9 +208,7 @@ function buildPendingPayload(params: {
               title: `Exec Approval Detail ${index + 1}/${parts.length}`,
               subtitle: view.approvalId,
             },
-            sections: [
-              { header: label, widgets: [{ textParagraph: { text: escapeGoogleChatText(part) } }] },
-            ],
+            sections: [{ header: label, widgets: [buildCodeWidget(part)] }],
           },
         },
       ]);
@@ -334,14 +333,15 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
       });
       // Even a DM without sessions can have an explicit origin reply thread.
       // Reuse the send owner's validation before choosing flat overflow.
-      const overflowSpace = pendingPayload.detailCards.length
-        ? await getGoogleChatSpace({ account, spaceName })
-        : undefined;
+      const hasOriginThread =
+        preparedTarget.threadName &&
+        isUsableGoogleChatThreadName(preparedTarget.threadName, spaceName);
+      const overflowSpace =
+        pendingPayload.detailCards.length && !hasOriginThread
+          ? await getGoogleChatSpace({ account, spaceName })
+          : undefined;
       const flatOverflow =
-        !(
-          preparedTarget.threadName &&
-          isUsableGoogleChatThreadName(preparedTarget.threadName, spaceName)
-        ) &&
+        !hasOriginThread &&
         overflowSpace?.sessionState !== "THREAD" &&
         (overflowSpace?.spaceType === "DIRECT_MESSAGE" ||
           overflowSpace?.spaceType === "GROUP_CHAT" ||

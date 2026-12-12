@@ -6,6 +6,14 @@ export function escapeGoogleChatApprovalCardText(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+export function buildGoogleChatApprovalCodeWidget(text: string) {
+  return {
+    textParagraph: {
+      text: `<pre><code>${escapeGoogleChatApprovalCardText(text)}</code></pre>`,
+    },
+  };
+}
+
 export function buildGoogleChatApprovalTextWidget(text: string, format: "text" | "html" = "text") {
   const truncated =
     text.length <= MAX_TEXT_PARAGRAPH_CHARS

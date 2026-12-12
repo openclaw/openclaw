@@ -115,6 +115,82 @@ describe("discordApprovalNativeRuntime", () => {
   });
 
   it.each([
+    { phase: "detail", failure: "rejected", cleanup: true, deleteFails: false },
+    { phase: "detail", failure: "missing", cleanup: true, deleteFails: false },
+    { phase: "detail", failure: "ambiguous", cleanup: true, deleteFails: false },
+    { phase: "decision", failure: "rejected", cleanup: true, deleteFails: false },
+    { phase: "decision", failure: "rejected", cleanup: true, deleteFails: true },
+    { phase: "decision", failure: "rejected", cleanup: false, deleteFails: false },
+    { phase: "decision", failure: "missing", cleanup: true, deleteFails: false },
+    { phase: "decision", failure: "ambiguous", cleanup: true, deleteFails: false },
+  ] as const)(
+    "settles confirmed details after $phase $failure with cleanup=$cleanup/deleteFails=$deleteFails",
+    async ({ phase, failure, cleanup, deleteFails }) => {
+      const command = "literal command ".repeat(1000);
+      const pendingPayload = await buildExecApprovalPayload(command);
+      expect(pendingPayload.detailBodies!.length).toBeGreaterThan(1);
+      const confirmed: string[] = [];
+      const deleted: string[] = [];
+      let interruptedNonce: string | undefined;
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+        if (init?.method === "DELETE") {
+          deleted.push(String(url).split("/").at(-1)!);
+          return deleteFails
+            ? Response.json({ message: "Cleanup forbidden" }, { status: 403 })
+            : new Response(null, { status: 204 });
+        }
+        assert(typeof init?.body === "string");
+        const body: { nonce: string } = JSON.parse(init.body);
+        const decision = init.body.includes("custom_id");
+        if (!interruptedNonce && (phase === "decision" ? decision : confirmed.length === 1)) {
+          interruptedNonce = body.nonce;
+        }
+        if (body.nonce === interruptedNonce) {
+          if (failure === "ambiguous") {
+            throw new Error("socket hang up");
+          }
+          return failure === "missing"
+            ? Response.json({})
+            : Response.json({ message: "Create forbidden" }, { status: 403 });
+        }
+        const id = String(confirmed.length + 1);
+        confirmed.push(id);
+        return Response.json({ id });
+      });
+      const uncertain = vi.fn();
+      try {
+        const delivery = discordApprovalNativeRuntime.transport.deliverPending({
+          ...handlerContext,
+          context: { token: "discord-token", config: { cleanupAfterResolve: cleanup } },
+          request: request("approval-1", { command }),
+          approvalKind: "exec",
+          view: {} as never,
+          plannedTarget: {
+            surface: "approver-dm",
+            reason: "preferred",
+            target: { to: "user:555" },
+          },
+          preparedTarget: { discordChannelId: "123", recipientUserId: "555" },
+          pendingPayload,
+          onDeliveryUncertain: uncertain,
+        });
+        if (failure === "missing") {
+          await expect(delivery).resolves.toBeNull();
+        } else {
+          await expect(delivery).rejects.toThrow(
+            failure === "rejected" ? "Create forbidden" : "socket hang up",
+          );
+        }
+        const actionableUncertainty = phase === "decision" && failure !== "rejected";
+        expect(uncertain).toHaveBeenCalledTimes(actionableUncertainty ? 1 : 0);
+        expect(deleted).toEqual(cleanup && !actionableUncertainty ? confirmed : []);
+      } finally {
+        fetch.mockRestore();
+      }
+    },
+  );
+
+  it.each([
     { phase: "resolved", cleanup: true, deleteStatus: 204, editStatus: 200, methods: ["DELETE"] },
     {
       phase: "resolved",

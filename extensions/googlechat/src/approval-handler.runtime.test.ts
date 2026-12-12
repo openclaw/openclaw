@@ -105,6 +105,16 @@ function getTextParagraphText(payload: { cardsV2: GoogleChatCardV2[] }, header: 
   return text;
 }
 
+function getLiteralParagraphText(payload: { cardsV2: GoogleChatCardV2[] }, header: string): string {
+  const text = getTextParagraphText(payload, header);
+  expect(text).toMatch(/^<pre><code>[\s\S]*<\/code><\/pre>$/);
+  return text
+    .slice("<pre><code>".length, -"</code></pre>".length)
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
 function followupSuppressed(text = "Please reply with:\n`/approve approval-1 allow-once`") {
   return shouldSuppressGoogleChatManualExecApprovalFollowupText(text);
 }
@@ -152,22 +162,37 @@ async function preparePendingDelivery(
 
 it("keeps the complete ordinary command and its Allow action", async () => {
   const view = createPendingView();
-  view.commandText = `${"a".repeat(3038)}😀; echo complete-tail`;
+  view.commandText = `${"a".repeat(3038)}😀; printf 'two  spaces\t<tag>&\ncomplete-tail'`;
+  view.commandPreview = "preview  \t<&>\nnext line";
   const { pendingPayload } = await preparePendingDelivery(view);
-  expect(getTextParagraphText(pendingPayload, "Command")).toBe(view.commandText);
+  expect(getLiteralParagraphText(pendingPayload, "Command")).toBe(view.commandText);
+  expect(getLiteralParagraphText(pendingPayload, "Preview")).toBe(view.commandPreview);
   expect(pendingPayload.detailCards).toEqual([]);
   expect(pendingPayload.allowedDecisions).toContain("allow-once");
 });
 
 it("delivers complete encoded overflow details before the only actionable card", async () => {
   const view = createPendingView();
-  view.commandText = `${"<&😀".repeat(4000)}TAIL`;
+  view.commandText = `${"<&😀  \t\n".repeat(4000)}TAIL`;
+  view.commandPreview = "preview  \t<&>\nend";
   const { pendingPayload, deliver } = await preparePendingDelivery(view);
   expect(pendingPayload.detailCards.length).toBeGreaterThan(1);
-  const encoded = pendingPayload.detailCards
-    .map((cardsV2) => getTextParagraphText({ cardsV2 }, "Command"))
-    .join("");
-  expect(encoded).toBe(view.commandText.replace(/&/g, "&amp;").replace(/</g, "&lt;"));
+  for (const [label, expected] of [
+    ["Command", view.commandText],
+    ["Preview", view.commandPreview],
+  ] as const) {
+    const literal = pendingPayload.detailCards
+      .filter((cardsV2) => cardsV2[0]?.card.sections?.some((section) => section.header === label))
+      .map((cardsV2) => getLiteralParagraphText({ cardsV2 }, label))
+      .join("");
+    expect(literal).toBe(expected);
+  }
+  for (const [index, cardsV2] of pendingPayload.detailCards.entries()) {
+    expect(cardsV2[0]?.card.header).toMatchObject({
+      title: `Exec Approval Detail ${index + 1}/${pendingPayload.detailCards.length}`,
+      subtitle: view.approvalId,
+    });
+  }
   for (const cardsV2 of [...pendingPayload.detailCards, pendingPayload.cardsV2]) {
     expect(Buffer.byteLength(JSON.stringify(cardsV2))).toBeLessThanOrEqual(30_000);
   }
@@ -255,7 +280,7 @@ it.each([
 });
 
 it("preserves an explicit same-space origin thread in a DM without sessions", async () => {
-  getGoogleChatSpace.mockResolvedValue({ name: "spaces/AAA", spaceType: "DIRECT_MESSAGE" });
+  getGoogleChatSpace.mockRejectedValue(new GoogleChatApiError(429, "Metadata unavailable"));
   const view = createPendingView();
   view.commandText = "&".repeat(16_384);
   sendGoogleChatMessage.mockImplementation(async () => ({
@@ -268,6 +293,7 @@ it("preserves an explicit same-space origin thread in a DM without sessions", as
     "spaces/AAA/threads/origin",
   );
   const entry = await deliver();
+  expect(getGoogleChatSpace).not.toHaveBeenCalled();
   const sent = sendGoogleChatMessage.mock.calls.map(([payload]) => payload);
   expect(sent[0].thread).toBe("spaces/AAA/threads/origin");
   expect(sent[0].messageReplyOption).toBeUndefined();
@@ -404,7 +430,7 @@ it("sends pending cards and updates the delivered message without buttons", asyn
 
   expect(JSON.stringify(pendingPayload)).toContain("cardsV2");
   const commandText = getTextParagraphText(pendingPayload, "Command");
-  expect(commandText).toBe(`&lt;tag&gt; &amp; &amp;amp; "double" 'single'`);
+  expect(commandText).toBe(`<pre><code>&lt;tag&gt; &amp; &amp;amp; "double" 'single'</code></pre>`);
   expect(JSON.stringify(pendingPayload.cardsV2)).toContain(
     "https://chat-app.example.test/googlechat",
   );

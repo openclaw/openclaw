@@ -76,6 +76,28 @@ function resolveHandlerContext(params: ChannelApprovalCapabilityHandlerContext):
   return { accountId, context };
 }
 
+async function deleteApprovalDetailMessages(
+  {
+    rest,
+    request: discordRequest,
+  }: Pick<ReturnType<typeof createDiscordClient>, "rest" | "request">,
+  channelId: string,
+  messageIds: readonly string[],
+) {
+  for (const messageId of messageIds) {
+    try {
+      await discordApprovalMessageUpdates.enqueue(messageId, () =>
+        discordRequest(
+          () => deleteChannelMessage(rest, channelId, messageId),
+          "delete-approval-detail",
+        ),
+      );
+    } catch (error) {
+      logError(`discord approvals: failed to delete detail message: ${String(error)}`);
+    }
+  }
+}
+
 function createApprovalActionButton(
   view: Pick<PendingApprovalView, "approvalId" | "approvalKind">,
   descriptor: ExecApprovalActionDescriptor,
@@ -387,6 +409,12 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
           if (!message?.id) {
             if (decisionAttempted) {
               onDeliveryUncertain?.();
+            } else if (resolved.context.config.cleanupAfterResolve) {
+              await deleteApprovalDetailMessages(
+                { rest, request: discordRequest },
+                preparedTarget.discordChannelId,
+                detailMessageIds,
+              );
             }
             return null;
           }
@@ -403,6 +431,12 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
           )
         ) {
           onDeliveryUncertain?.();
+        } else if (resolved.context.config.cleanupAfterResolve) {
+          await deleteApprovalDetailMessages(
+            { rest, request: discordRequest },
+            preparedTarget.discordChannelId,
+            detailMessageIds,
+          );
         }
         throw error;
       }
@@ -455,18 +489,11 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
             discordRequest(request, `${operation}-approval`),
           );
           if (operation === "delete") {
-            for (const detailId of entry.detailMessageIds ?? []) {
-              try {
-                await discordApprovalMessageUpdates.enqueue(detailId, () =>
-                  discordRequest(
-                    () => deleteChannelMessage(rest, discordChannelId, detailId),
-                    "delete-approval-detail",
-                  ),
-                );
-              } catch (error) {
-                logError(`discord approvals: failed to delete detail message: ${String(error)}`);
-              }
-            }
+            await deleteApprovalDetailMessages(
+              { rest, request: discordRequest },
+              discordChannelId,
+              entry.detailMessageIds ?? [],
+            );
           }
           return;
         } catch (err) {
