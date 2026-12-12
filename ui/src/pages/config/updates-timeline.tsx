@@ -202,6 +202,8 @@ function projectSteps(run: UpdateRunRecord) {
 export function UpdateSteps(props: {
   run: UpdateRunRecord;
   nowMs?: number;
+  /** Live progress only: offline wording needs an observed disconnect. */
+  connected?: boolean;
   /** The run owner saw this connection outlive the scheduling of the restart. */
   restartScheduled?: boolean;
 }) {
@@ -218,12 +220,13 @@ export function UpdateSteps(props: {
       if (restart && props.restartScheduled) {
         return t("updates.run.waitingToRestart");
       }
+      const offline = restart && props.connected !== true;
       const now = props.nowMs ?? Date.now();
       return step.openAt !== undefined && now >= step.openAt
-        ? t(restart ? "updates.history.step.offlineSoFar" : "updates.history.step.soFar", {
+        ? t(offline ? "updates.history.step.offlineSoFar" : "updates.history.step.soFar", {
             duration: duration(now - step.openAt),
           })
-        : t(restart ? "updates.history.step.gatewayOffline" : "updates.history.step.gatewayUp");
+        : t(offline ? "updates.history.step.gatewayOffline" : "updates.history.step.gatewayUp");
     }
     if (step.status === "done") {
       const downtime = props.run.downtimeMs;

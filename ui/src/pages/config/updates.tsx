@@ -423,7 +423,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
           const target = () => updateTarget(state.run);
           return (
             <UpdateEvent
-              tone={state.kind === "restarting" ? "warn" : "accent"}
+              tone={props.connected ? "accent" : "warn"}
               busy={state.kind === "running"}
               icon="pause"
               title={
@@ -446,6 +446,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
                 <UpdateSteps
                   run={state.run}
                   nowMs={props.nowMs}
+                  connected={props.connected}
                   restartScheduled={restartScheduled()}
                 />
                 <p class="updates-card__note">

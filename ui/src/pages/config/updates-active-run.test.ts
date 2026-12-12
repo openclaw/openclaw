@@ -121,6 +121,13 @@ describe("running update status", () => {
         expect(title).toBe("Restart scheduled · the Gateway is still running");
         expect(restartStep).toContain("Waiting to restart");
         expect(restartStep).not.toContain("Offline");
+      } else if (connected) {
+        // Connected without continuity evidence: the phase stays neutral, never offline.
+        expect(current.dataset.tone).toBe("accent");
+        expect(title).toBe("Gateway is restarting");
+        expect(restartStep).toContain("so far");
+        expect(restartStep).not.toContain("Offline");
+        expect(restartStep).not.toContain("Waiting to restart");
       } else {
         expect(current.dataset.tone).toBe("warn");
         expect(title).toBe("Gateway is restarting");
