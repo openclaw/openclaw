@@ -1010,6 +1010,7 @@ final class ChatImageViewerPageController: UIViewController {
                 case .unavailable: if self.image == nil { self.showUnavailable() }
                 }
             }) { return }
+            guard !Task.isCancelled, self?.hasDecodedImage == false else { return }
             let decoded: UIImage? = await {
                 guard let loaded = try? await load(artifactId),
                       case let .data(media) = loaded,
