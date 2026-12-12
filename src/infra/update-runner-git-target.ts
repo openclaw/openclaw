@@ -52,6 +52,8 @@ const EXPLICIT_FETCH_ARGS = [
   "--refmap=",
   "--",
 ] as const;
+const RELEASE_REMOTE_UNAVAILABLE =
+  "Cannot determine the release remote. Set branch.main.remote to the remote that publishes releases.";
 const NON_COMMIT_TARGET =
   "The selected Git target does not point to a commit. Check the release tag or select a known commit with openclaw update --sha.";
 
@@ -768,8 +770,7 @@ export async function fetchGitUpdateTarget(params: {
       cwd: root,
       durationMs: 0,
       exitCode: 1,
-      stderrTail:
-        "Cannot determine the release remote. Set branch.main.remote to the remote that publishes releases.",
+      stderrTail: RELEASE_REMOTE_UNAVAILABLE,
     });
     return result(false);
   }
@@ -992,6 +993,9 @@ export async function readPreferredGitChannelTarget(params: {
     );
   }
   if (!source.remote) {
+    if (source.remotes.length > 1) {
+      throw new UpdatePreMutationError("git-target-lookup-failed", RELEASE_REMOTE_UNAVAILABLE);
+    }
     return undefined;
   }
   let cleanupFailed = false;
@@ -1084,19 +1088,17 @@ export async function readPreferredGitChannelTarget(params: {
     ],
     params.signal,
   );
-  const changes =
-    dirty?.code === 0
-      ? await filterOwnedForwardingMarker(
-          dirty.stdout.trim().split("\n").filter(Boolean),
-          params.root,
-        )
-      : undefined;
-  return head?.code === 0 &&
-    head.stdout.trim() === params.sha &&
-    dirty?.code === 0 &&
-    changes?.length === 0
-    ? target
-    : undefined;
+  if (head.code !== 0 || dirty.code !== 0) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "The Git checkout could not be rechecked after release inspection. Retry update status before selecting a release.",
+    );
+  }
+  const changes = await filterOwnedForwardingMarker(
+    dirty.stdout.trim().split("\n").filter(Boolean),
+    params.root,
+  );
+  return head.stdout.trim() === params.sha && changes.length === 0 ? target : undefined;
 }
 
 export function selectChannelTag(

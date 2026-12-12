@@ -29,6 +29,7 @@ import {
 } from "../../infra/deferred-plugin-migrations.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readGatewayLastInstallationReplacementAsync } from "../../infra/gateway-boot-lifecycle.js";
+import { resolveLoadedCommitHash } from "../../infra/git-commit.js";
 import { withSqliteDatabaseAdmissionWait } from "../../infra/sqlite-worker-database-admission-relay.js";
 import {
   channelToNpmTag,
@@ -59,6 +60,7 @@ import {
   readUpdateChannelContext,
   reconcileUpdateChannelIdentity,
 } from "../../update/channel-context.js";
+import { resolveServingBuild } from "../../update/installation-identity.js";
 import { canWriteUpdatePackage } from "../../update/package-write-access.js";
 import { resolveSafeTimeoutDelayMs } from "../../utils/timer-delay.js";
 import { formatCliCommand } from "../command-format.js";
@@ -306,7 +308,8 @@ async function inspectUpdateStatus(
 
   const gitTargetChannel = configValidated ? resolvedChannel : null;
 
-  const selectedRelease = await selectedReleasePromise;
+  const selectedInspection = await selectedReleasePromise;
+  const selectedRelease = selectedInspection?.release;
   const git = update.git;
   const currentSha = git?.sha;
   const preferredTarget =
@@ -337,10 +340,30 @@ async function inspectUpdateStatus(
         )
       : undefined;
 
+  const observedOwner = channelContext?.installation;
+  const qualifiedSelection = selectedInspection?.selection;
+  const comparisonSha =
+    preferredTarget && observedOwner
+      ? resolveServingBuild(observedOwner, {
+          selection: qualifiedSelection
+            ? { ...qualifiedSelection, sha: git?.builtSha ?? null }
+            : undefined,
+          // Match preparation's loaded artifact read once for the current process only.
+          loadedSha:
+            observedOwner.isCurrentProcess && !qualifiedSelection
+              ? resolveLoadedCommitHash()
+              : null,
+        }).sha
+      : undefined;
+
   const availabilitySource: GitUpdateAvailabilitySource | undefined =
     update.installKind === "git" && (gitTargetChannel === "stable" || gitTargetChannel === "beta")
       ? preferredTarget
-        ? { target: preferredTarget, eligible: preferredTarget.eligible }
+        ? {
+            target: preferredTarget,
+            eligible: preferredTarget.eligible,
+            ...(observedOwner ? { comparisonSha } : {}),
+          }
         : null
       : update.installKind === "git" && gitTargetChannel === "dev"
         ? "dev"

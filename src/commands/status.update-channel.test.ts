@@ -103,6 +103,30 @@ it.each([
   { sha: targetSha, builtSha: currentSha, eligible: true, dirty: false, available: true },
   { sha: currentSha, builtSha: targetSha, eligible: true, dirty: false, available: false },
   {
+    sha: currentSha,
+    builtSha: targetSha,
+    comparisonSha: null,
+    eligible: true,
+    dirty: false,
+    available: true,
+  },
+  {
+    sha: currentSha,
+    builtSha: targetSha,
+    comparisonSha: targetSha,
+    eligible: true,
+    dirty: false,
+    available: false,
+  },
+  {
+    sha: targetSha,
+    builtSha: targetSha,
+    comparisonSha: currentSha,
+    eligible: true,
+    dirty: false,
+    available: true,
+  },
+  {
     sha: targetSha,
     builtSha: targetSha.slice(0, 7).toUpperCase(),
     eligible: true,
@@ -134,6 +158,7 @@ it.each([
   const preference = {
     target: { channel: "stable" as const, tag: "v2026.9.2", sha: targetSha },
     eligible: scenario.eligible,
+    comparisonSha: "comparisonSha" in scenario ? scenario.comparisonSha : undefined,
   };
   expect(resolveUpdateAvailability(update, "2026.9.1", preference)).toMatchObject({
     available: scenario.available,

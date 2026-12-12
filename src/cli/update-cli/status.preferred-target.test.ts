@@ -3,7 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as gitCommit from "../../infra/git-commit.js";
+import { readPackageReleaseIdentity } from "../../infra/package-release-slot.js";
 import * as updateCheck from "../../infra/update-check.js";
+import * as gitRuntime from "../../infra/update-git-runtime.js";
 import { readPreferredGitChannelTarget } from "../../infra/update-runner-git-target.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import * as processExec from "../../process/exec.js";
@@ -30,7 +33,8 @@ vi.mock("../../version.js", async (original) => ({
   ...(await original<typeof import("../../version.js")>()),
   VERSION: "2026.9.1",
 }));
-vi.mock("../../gateway/call.js", () => ({
+vi.mock("../../gateway/call.js", async (original) => ({
+  ...(await original<typeof import("../../gateway/call.js")>()),
   callGateway: async () => {
     throw new Error("Gateway unavailable");
   },
@@ -220,9 +224,56 @@ it.each(["checkout", "linked", "bare"] as const)(
     for (const channel of ["stable", "beta"] as const) {
       await expectTarget(channel, "v2026.9.2", nextSha);
     }
-    const selected = path.join(resolvePrefix(), "openclaw");
+    const built = vi.spyOn(gitRuntime, "readBuiltRuntimeCommit").mockResolvedValue(nextSha);
+    const owner = vi.spyOn(installationIdentity, "readGitUpdateInstallation");
+    try {
+      await owner.withImplementation(
+        async () => ({ root: serving, version: "2026.9.1" }),
+        async () => {
+          const liveOlder = await read({ update: { channel: "stable" } });
+          expect(liveOlder).toMatchObject({
+            update: { git: { sha, builtSha: nextSha } },
+            availability: { available: true, hasGitUpdate: true },
+          });
+        },
+      );
+      const loaded = vi.spyOn(gitCommit, "resolveLoadedCommitHash").mockReturnValue(sha);
+      try {
+        await owner.withImplementation(
+          async () => ({ root: serving, version: "2026.9.1", isCurrentProcess: true as const }),
+          async () => {
+            const currentProcess = await read({ update: { channel: "stable" } });
+            expect(currentProcess).toMatchObject({
+              update: { git: { sha, builtSha: nextSha } },
+              availability: { available: true, hasGitUpdate: true },
+            });
+          },
+        );
+        expect(loaded).toHaveBeenCalledOnce();
+      } finally {
+        loaded.mockRestore();
+      }
+      await owner.withImplementation(
+        async () => undefined,
+        async () => {
+          const noOwner = await read({ update: { channel: "stable" } });
+          expect(noOwner).toMatchObject({
+            availability: { available: false, hasGitUpdate: false },
+          });
+        },
+      );
+    } finally {
+      built.mockRestore();
+    }
+    const selected = path.join(base, "selected-unversioned");
     await fs.mkdir(selected, { recursive: true });
     await fs.writeFile(path.join(selected, "package.json"), '{"name":"openclaw"}');
+    const selectedIdentity = await readPackageReleaseIdentity(selected);
+    expect(selectedIdentity.version).toBeNull();
+    // Observe the selected release without installing a foreign owner into this fixture's slot.
+    const unknownSelection = vi
+      .spyOn(releaseInspection, "readSelectedUpdateRelease")
+      .mockResolvedValue({ release: selectedIdentity, selection: undefined });
     try {
       const unreadableSelection = await read({ update: { channel: "stable" } });
       expect(unreadableSelection).toMatchObject({
@@ -236,8 +287,10 @@ it.each(["checkout", "linked", "bare"] as const)(
         ]),
       });
       expect(unreadableSelection).toHaveProperty("releaseStatus.selectedRelease.version", null);
+      expect(unreadableSelection).not.toHaveProperty("releaseStatus.selectedRelease.selection");
       expect(unreadableSelection).not.toHaveProperty("update.git.preferredTarget");
     } finally {
+      unknownSelection.mockRestore();
       await fs.rm(selected, { recursive: true, force: true });
     }
     const selectedFailure = vi
@@ -478,6 +531,58 @@ it.each(["checkout", "linked", "bare"] as const)(
         command.mockRestore();
       }
     }
+    for (const probe of ["HEAD", "status"] as const) {
+      const actual = processExec.runCommandWithTimeout;
+      let advertised = false;
+      let rejected = false;
+      const command = vi
+        .spyOn(processExec, "runCommandWithTimeout")
+        .mockImplementation((argv, options) => {
+          advertised ||= argv.includes("ls-remote");
+          if (
+            advertised &&
+            !rejected &&
+            argv[2] === serving &&
+            (probe === "HEAD"
+              ? argv.at(-1) === "HEAD" && argv.includes("rev-parse")
+              : argv.includes("--porcelain"))
+          ) {
+            rejected = true;
+            return Promise.resolve(
+              createCommandResult({ code: 128, stderr: "fixture final inspection failed" }),
+            );
+          }
+          return actual(argv, options);
+        });
+      try {
+        const failed = await read({ update: { channel: "stable" } });
+        expect(rejected).toBe(true);
+        expect(failed).toMatchObject({
+          availability: { available: false },
+          inspectionErrors: expect.arrayContaining([
+            { section: "Git target", message: expect.stringContaining("could not be rechecked") },
+          ]),
+        });
+        expect(failed).not.toHaveProperty("update.git.preferredTarget");
+      } finally {
+        command.mockRestore();
+      }
+    }
+    await git(checkout, "config", "--unset", "branch.main.remote");
+    await git(checkout, "remote", "add", "second-release", source);
+    try {
+      const ambiguous = await read({ update: { channel: "stable" } });
+      expect(ambiguous).toMatchObject({
+        availability: { available: false },
+        inspectionErrors: expect.arrayContaining([
+          { section: "Git target", message: expect.stringContaining("Set branch.main.remote") },
+        ]),
+      });
+      expect(ambiguous).not.toHaveProperty("update.git.preferredTarget");
+    } finally {
+      await git(checkout, "remote", "remove", "second-release");
+      await git(checkout, "config", "branch.main.remote", "upstream");
+    }
     await git(root, "remote", "set-url", "upstream", path.join(base, "missing-remote"));
     const failedRelease = await read({ update: { channel: "stable" } });
     expect(failedRelease).toMatchObject({
@@ -628,3 +733,62 @@ it.each(["checkout", "linked", "bare"] as const)(
     expect(packaged).toMatchObject({ update: { installKind: "package", git: undefined } });
   },
 );
+
+it("distinguishes a dangling selected-release link from an absent slot", async () => {
+  const base = tempDirs.make("openclaw-selected-slot-");
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(base, "state"));
+  const slot = path.join(resolvePrefix(), "openclaw");
+  await expect(releaseInspection.readSelectedUpdateRelease()).resolves.toBeUndefined();
+  const target = path.join(base, "missing-selection");
+  await fs.mkdir(target);
+  await fs.mkdir(path.dirname(slot), { recursive: true });
+  await fs.symlink(target, slot, process.platform === "win32" ? "junction" : "dir");
+  await fs.rm(target, { recursive: true });
+  await expect(releaseInspection.readSelectedUpdateRelease()).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  expect((await fs.lstat(slot)).isSymbolicLink()).toBe(true);
+});
+
+it.each([true, false])(
+  "qualifies only the managed selected release for build comparison (%s)",
+  async (managed) => {
+    const base = tempDirs.make("openclaw-serving-build-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(base, "state"));
+    const prefix = resolvePrefix();
+    const slot = path.join(prefix, "openclaw");
+    const selected = managed
+      ? path.join(prefix, "releases", "selected", "openclaw")
+      : path.join(base, "external");
+    await fs.mkdir(selected, { recursive: true });
+    await fs.mkdir(path.dirname(slot), { recursive: true });
+    await fs.writeFile(
+      path.join(selected, "package.json"),
+      '{"name":"openclaw","version":"2026.9.2"}',
+    );
+    await fs.symlink(selected, slot, process.platform === "win32" ? "junction" : "dir");
+    const observed = await releaseInspection.readSelectedUpdateRelease();
+    expect(observed?.release.version).toBe("2026.9.2");
+    expect(Boolean(observed?.selection)).toBe(managed);
+    const sha = "a".repeat(40);
+    expect(
+      installationIdentity.resolveServingBuild(
+        { root: selected, version: "2026.9.2" },
+        {
+          selection: observed?.selection ? { ...observed.selection, sha } : undefined,
+          loadedSha: "b".repeat(40),
+        },
+      ),
+    ).toEqual({ knownBuild: managed, sha: managed ? sha : null });
+  },
+);
+
+it("compares the loaded commit for a self owner without a selected release", () => {
+  const sha = "a".repeat(40);
+  expect(
+    installationIdentity.resolveServingBuild(
+      { root: "/checkout", version: "2026.9.1", isCurrentProcess: true },
+      { loadedSha: sha },
+    ),
+  ).toEqual({ knownBuild: true, sha });
+});

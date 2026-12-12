@@ -66,6 +66,26 @@ export async function detectUpdateInstall(
   return { kind: "git", checkout: path.basename(dir) === ".git" ? path.dirname(dir) : runningRoot };
 }
 
+/** Keep the loaded commit separate from disk metadata when another process owns the release. */
+export function resolveServingBuild(
+  owner: { root: string; version: string | null; isCurrentProcess?: true } | undefined,
+  facts: {
+    selection?: { root: string; version: string | null; sha: string | null };
+    loadedSha: string | null;
+  },
+): { knownBuild: boolean; sha: string | null } {
+  const { selection } = facts;
+  const knownBuild = Boolean(
+    !owner ||
+    (!selection && owner.isCurrentProcess === true) ||
+    (selection && owner.root === selection.root && owner.version === selection.version),
+  );
+  return {
+    knownBuild,
+    sha: knownBuild ? (selection ? selection.sha : facts.loadedSha) : null,
+  };
+}
+
 export class UnverifiedForegroundUpdateOwnerError extends Error {
   override name = "UnverifiedForegroundUpdateOwnerError";
 

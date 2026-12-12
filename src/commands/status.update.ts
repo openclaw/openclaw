@@ -118,6 +118,8 @@ export async function getUpdateCheckResult(params: {
 export type GitUpdatePreference = {
   target: { channel: "stable" | "beta"; tag: string; sha: string };
   eligible: boolean;
+  /** Null means a live owner whose build is unverified; undefined keeps source freshness. */
+  comparisonSha?: string | null;
 };
 /** Undefined keeps legacy lookup; null has no release; dev uses its fetched source counts. */
 export type GitUpdateAvailabilitySource = GitUpdatePreference | "dev" | null;
@@ -145,8 +147,12 @@ export function resolveUpdateAvailability(
     ? !update.error &&
       update.installKind === "git" &&
       update.git?.dirty === false &&
-      Boolean(update.git.builtSha ?? update.git.sha) &&
-      !gitCommitPrefixesMatch(update.git.builtSha ?? update.git.sha ?? "", release.target.sha) &&
+      (release.comparisonSha === null ||
+        (Boolean(release.comparisonSha ?? update.git.builtSha ?? update.git.sha) &&
+          !gitCommitPrefixesMatch(
+            release.comparisonSha ?? update.git.builtSha ?? update.git.sha ?? "",
+            release.target.sha,
+          ))) &&
       release.eligible
     : (gitSource === undefined || gitSource === "dev") && gitBehind != null && gitBehind > 0;
 

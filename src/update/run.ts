@@ -60,6 +60,7 @@ import type { checkRelease } from "./check-release.js";
 import {
   checkUpdateInstallationSlot,
   gitPinDowngradeRisk,
+  resolveServingBuild,
   readGitUpdateInstallation,
   detectUpdateInstall,
   isNodeOnlyUpdateInstallation,
@@ -344,11 +345,12 @@ export async function prepareUpdate(params: {
         env,
       });
       const servingVersion = owner ? owner.version : serving.version;
-      const knownBuild =
-        !owner ||
-        (!serving.selection && owner.isCurrentProcess === true) ||
-        (serving.selection && owner.root === serving.root && servingVersion === serving.version);
-      const servingSha = knownBuild ? serving.sha : null;
+      const { knownBuild, sha: servingSha } = resolveServingBuild(owner, {
+        selection: serving.selection
+          ? { root: serving.root, version: serving.version, sha: serving.sha }
+          : undefined,
+        loadedSha: serving.sha,
+      });
       const runningRoot = serving.root;
       if (owner || serving.selection) {
         await recordPhase("requested", {

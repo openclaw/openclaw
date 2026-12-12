@@ -1,10 +1,7 @@
 import process from "node:process";
-import { threadId } from "node:worker_threads";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi, type Mock } from "vitest";
 import { registerActiveDebugProxyCapture } from "../proxy-capture/runtime-cleanup.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { readGlobalSingleton } from "../shared/global-singleton.js";
 import { getPendingCliDisposers } from "./runtime-cleanup.js";
 import {
   registerSignalExitBarrier,
@@ -12,43 +9,6 @@ import {
   waitForSignalExitBarriers,
   waitForCliSignalExit,
 } from "./signal-exit-barrier.js";
-
-// Temporary phase-only CI diagnostics: never initialize owners or inspect snapshot contents.
-function traceProxyExit(phase: string): void {
-  const snapshot = readGlobalSingleton(Symbol.for("openclaw.sqliteSnapshotCleanup"));
-  const pending = getPendingCliDisposers();
-  const size = (key: string) => {
-    const value = readGlobalSingleton(Symbol.for(key));
-    return value instanceof Set ? value.size : null;
-  };
-  const fakeTimers = vi.isFakeTimers();
-  const worker = process.env.VITEST_WORKER_ID ?? "";
-  process.stderr.write(
-    `${JSON.stringify({
-      trace: "proxy-exit-diagnostic",
-      phase,
-      pid: process.pid,
-      threadId,
-      worker: /^\d+$/u.test(worker) ? Number(worker) : null,
-      fakeTimers,
-      timerCount: fakeTimers ? vi.getTimerCount() : null,
-      pendingDisposers: pending.length,
-      managedProxyPending: pending.includes("managed-proxy"),
-      snapshotDisposerPending: pending.includes("sqlite-snapshots"),
-      snapshotState: isRecord(snapshot),
-      directories:
-        isRecord(snapshot) && snapshot.directories instanceof Map
-          ? snapshot.directories.size
-          : null,
-      activeWork:
-        isRecord(snapshot) && snapshot.activeWork instanceof Map ? snapshot.activeWork.size : null,
-      pendingSignalCleanup: isRecord(snapshot) ? Boolean(snapshot.pendingSignalCleanup) : false,
-      gates: size("openclaw.signalExitGates"),
-      barriers: size("openclaw.signalExitBarriers"),
-      finalizers: size("openclaw.signalExitFinalizers"),
-    })}\n`,
-  );
-}
 
 export function makeProxyHandle() {
   return {
@@ -165,7 +125,6 @@ export function registerRunMainProxyExitTests({
   );
 
   it("keeps the original signal proxy stop pending through bounded command cleanup", async () => {
-    traceProxyExit("start");
     const handle = makeProxyHandle();
     const route = createDeferredCore<boolean>();
     const stopping = createDeferredCore();
@@ -181,35 +140,25 @@ export function registerRunMainProxyExitTests({
     const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       await vi.waitFor(() => expect(tryRouteCliMock).toHaveBeenCalled());
-      traceProxyExit("routed");
       barrier = waitForSignalExitBarriers();
-      traceProxyExit("barrier-started");
       await stopping.promise;
-      traceProxyExit("proxy-stopping");
       vi.useFakeTimers();
       route.resolve(true);
       await vi.waitFor(() => expect(getPendingCliDisposers()).toContain("managed-proxy"));
-      traceProxyExit("managed-pending");
       await vi.advanceTimersByTimeAsync(5_000);
-      traceProxyExit("advanced-5000");
       await running;
-      traceProxyExit("run-settled");
       expect(getPendingCliDisposers()).toContain("managed-proxy");
       expect(stderr).toHaveBeenCalledWith(expect.stringContaining("managed-proxy"));
       expect(stopProxyMock).toHaveBeenCalledExactlyOnceWith(handle);
     } finally {
-      traceProxyExit("finally-start");
       route.resolve(true);
       resume.resolve();
       vi.useRealTimers();
       await barrier;
-      traceProxyExit("barrier-settled");
       await running;
-      traceProxyExit("finally-run-settled");
       stderr.mockRestore();
     }
     expect(getPendingCliDisposers()).not.toContain("managed-proxy");
-    traceProxyExit("end");
   });
 
   it("synchronously kills the managed proxy during hard process exit", async () => {
