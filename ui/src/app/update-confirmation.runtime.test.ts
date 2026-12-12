@@ -586,6 +586,8 @@ it.each([
 );
 
 it("keeps retained progress static after a reconnect until the run is read again", async () => {
+  // A frozen clock keeps every elapsed time exact across the reconnect.
+  vi.useFakeTimers({ toFake: ["Date"] });
   const buildStartedAtMs = Date.now() - 90_000;
   let current = createUpdateRunFixture({
     phase: "staging",
@@ -657,12 +659,13 @@ it("keeps retained progress static after a reconnect until the run is read again
 
     current = createUpdateRunFixture({ ...current, updatedAtMs: current.updatedAtMs + 2 });
     harness.emitEvent("update.run.changed", current);
-    await waitForSolid(() => expect(details()).toContain("Running for 1m 3"));
-    expect(buildRow()).toContain("In progress · 1m 3");
+    await waitForSolid(() => expect(details()).toContain("Running for 1m 30s"));
+    expect(buildRow()).toContain("In progress · 1m 30s");
   } finally {
     document.body.querySelector("openclaw-modal-dialog")?.dispatchEvent(new Event("modal-cancel"));
     await settled;
     overlays.dispose();
+    vi.useRealTimers();
   }
 });
 

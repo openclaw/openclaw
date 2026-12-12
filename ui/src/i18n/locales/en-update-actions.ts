@@ -75,7 +75,7 @@ const enUpdateActions = {
         snapshot: "Saving the recovery backup",
         fetch: "Downloading update revisions",
         checkout: "Checking out the selected revision",
-        download: "Downloading OpenClaw",
+        download: "Preparing the OpenClaw package",
         install: "Installing dependencies",
         update: "Installing OpenClaw",
         build: "Building OpenClaw",
