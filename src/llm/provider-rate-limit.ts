@@ -531,8 +531,9 @@ function observeProviderRateLimit(
     return;
   }
   // Upstream gateways that route across accounts own capacity recovery. One account's
-  // reset window must not hold every later request locally until it expires.
-  if (providerManagesOwnAvailability(provider)) {
+  // reset window must not hold every later request locally until it expires. An
+  // organization TPM limit is shared by every routed request, so it keeps the gate.
+  if (!sharedTpm && providerManagesOwnAvailability(provider)) {
     return;
   }
   const org = message.errorMessage?.match(/\bin organization\s+(\S+)\s+on tokens per min/i)?.[1];
