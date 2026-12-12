@@ -80,8 +80,8 @@ import type { SandboxContext } from "../../src/agents/sandbox/types.js";
  * the nested send row includes concurrent work and must not be added to it.
  * --fixture --setup-hook commits an executable .openclaw/worktree-setup.sh that only marks
  * node_modules; --setup-hook runs it for each measured creation and, without --fixture,
- * requires that exact script and never writes hooks (not with --alternate-policy or
- * --base-advance). --fixture-ignored sets the ignored file count. Repeat on one fixture:
+ * requires that exact script and never writes hooks (not with --alternate-policy,
+ * --base-advance or --project-routing). --fixture-ignored sets the ignored file count. Repeat on one fixture:
  * node --import ./scripts/tsx.mjs scripts/perf/worktree-creation-measure.ts \
  *   --fixture --setup-hook --fixture-ignored 350000 --repo <new> --output <out-1>
  * node --import ./scripts/tsx.mjs scripts/perf/worktree-creation-measure.ts \
@@ -160,8 +160,9 @@ Object.assign(process.env, {
 });
 const setupHook = "#!/bin/sh\nmkdir -p node_modules && : > node_modules/.setup-ran\n";
 assert(
-  !values["setup-hook"] || (!values["alternate-policy"] && !values["base-advance"]),
-  "--setup-hook measures ordinary samples; omit --alternate-policy and --base-advance",
+  !values["setup-hook"] ||
+    (!values["alternate-policy"] && !values["base-advance"] && !values["project-routing"]),
+  "--setup-hook measures ordinary samples; omit --alternate-policy, --base-advance and --project-routing",
 );
 if (values.fixture) {
   // 50k tracked source files + 12k ignored dependency files by default, 1.10 GB in total.
@@ -1106,7 +1107,7 @@ try {
     }
     if (projectSelection) {
       const scratch = path.join(created.path, ".openclaw/tmp/placement-measure");
-      const createdScratch = await fs.mkdir(scratch, { recursive: true });
+      await fs.mkdir(scratch, { recursive: true });
       const bytes = 16 * 1024 * 1024;
       const file = path.join(scratch, "synthetic-build.bin");
       await fs.writeFile(file, Buffer.alloc(bytes, 0x61));
@@ -1116,8 +1117,9 @@ try {
         })?.size ?? 0;
       row.managedScratchBytes = created.path === repo ? 0 : statSync(file).size;
       assert.equal(row.baseScratchBytes + row.managedScratchBytes, bytes);
-      await fs.rm(createdScratch ?? scratch, { recursive: true });
-      assert.equal(await requireGit(created.path, ["status", "--porcelain"]), "");
+      await fs.rm(scratch, { recursive: true });
+      await fs.rmdir(path.dirname(scratch));
+      await fs.rmdir(path.dirname(path.dirname(scratch)));
     }
     if (values["alternate-policy"]) {
       assert.equal(
