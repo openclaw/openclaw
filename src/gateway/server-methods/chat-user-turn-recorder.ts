@@ -86,6 +86,7 @@ export function createGatewayChatUserTurnController(params: {
   mentionInbox?: MentionInbox;
   assertOriginalInputCommit?: SessionSourceAssertion;
   onMessagePersisted?: () => void;
+  onApprovedMessagePersisted?: (message: PersistedUserTurnMessage) => void;
 }): GatewayChatUserTurnController {
   const { admission, request, session } = params;
   const recoveredInput = readQueuedChatInputAdmission(session.clientRunId);
@@ -239,6 +240,7 @@ export function createGatewayChatUserTurnController(params: {
     onInputSubmitted: submittedInput?.resolve,
     onOriginalInputCommitted: committedInput?.resolve,
     ...(request.activeSteer ? { trackInputCompletion: true } : {}),
+    onApprovedMessagePersisted: params.onApprovedMessagePersisted,
     ...(recoveredInput ? { message: recoveredInput.target.message } : {}),
     // Attribution and submitted bytes survive reconnect; generated state does not.
     pendingInputRequestFingerprint:

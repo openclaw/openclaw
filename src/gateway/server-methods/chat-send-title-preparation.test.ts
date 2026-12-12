@@ -47,12 +47,14 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
     agentId: "main",
     sessionKey: "agent:main:dashboard:title-test",
     sessionId: "title-test",
+    lifecycleRevision: "title-test-generation",
     storePath: options.legacyPath
       ? resolveSessionStorePathCore(undefined, { agentId: "main" })
       : resolveOpenClawAgentSqlitePath({ agentId: "main" }),
   };
   await replaceSessionEntry(scope, {
     sessionId: scope.sessionId,
+    lifecycleRevision: scope.lifecycleRevision,
     updatedAt: 1,
     ...(options.titleSource ? { pendingWorktree: { titleSource: options.titleSource } } : {}),
   });
@@ -67,6 +69,7 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
   return {
     scope,
     context,
+    generationStarted: started.promise,
     append: async (...contents: string[]) => {
       for (const content of contents) {
         await appendTranscriptMessage(scope, {
@@ -84,6 +87,7 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
         {
           ...scope,
           admittedSessionId: scope.sessionId,
+          entry: scope,
           cfg,
           context,
           request: { rawMessage, normalizedAttachments: [] },
@@ -117,43 +121,118 @@ async function withTitle(
   });
 }
 
-it.each(["persisted", "failed"])("publishes pending and %s title settlement", async (outcome) => {
-  await withTitle({ legacyPath: true }, async ({ scope, context, start, finish }) => {
-    const states: boolean[] = [];
-    const stop = sessionChanges.subscribe((change) => {
-      if (
-        "sessionKey" in change &&
-        change.sessionKey === scope.sessionKey &&
-        change.scope === "runtime"
-      ) {
-        states.push(sessionTitleRequests.get(scope) !== undefined);
-      }
+it("ignores a blocked input after the recorder settles", async () => {
+  await withTitle({}, async ({ scope, context }) => {
+    const input =
+      createDeferredCore<
+        import("../../sessions/user-turn-input.types.js").PersistedUserTurnMessage
+      >();
+    const finished = createDeferredCore();
+    scheduleChatDashboardSessionTitle({
+      ...scope,
+      admittedSessionId: scope.sessionId,
+      entry: scope,
+      cfg: { agents: { defaults: { model: { primary: "openai/gpt-5.6-sol" } } } },
+      context,
+      request: { rawMessage: "private task", normalizedAttachments: [] },
+      baseInput: {},
+      approvedInput: input.promise,
+      inputFinished: finished.promise,
     });
-    const warned = createDeferredCore();
-    context.logGateway.warn = () => warned.resolve();
-    const write =
-      outcome === "failed"
-        ? vi
-            .spyOn(sessionAccessor, "patchSessionEntryCore")
-            .mockRejectedValueOnce(new Error("title write failed"))
-        : undefined;
-    try {
-      await start("Plan the release");
-      expect(states).toEqual([true]);
-      await finish("Release planning", true);
-      if (outcome === "failed") {
-        await warned.promise;
-      }
-      expect(states).toEqual([true, false]);
-      expect(sessionTitleRequests.get(scope)).toBeUndefined();
-      expect(loadSessionEntry(scope)?.displayName).toBe(
-        outcome === "persisted" ? "Release planning" : undefined,
-      );
-    } finally {
-      write?.mockRestore();
-      stop();
-    }
+    input.resolve({
+      role: "user",
+      content: "Request blocked",
+      timestamp: 1,
+      __openclaw: { beforeAgentRunBlocked: true },
+    });
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(generate).not.toHaveBeenCalled();
+    expect(sessionTitleRequests.get(scope)).toBeUndefined();
+    finished.resolve();
   });
+});
+
+it("does not read attachment contents from restored media facts", async () => {
+  await withTitle({ writeConfig: true }, async ({ scope, context, finish, generationStarted }) => {
+    const body = "Secret release plan";
+    scheduleChatDashboardSessionTitle({
+      ...scope,
+      admittedSessionId: scope.sessionId,
+      entry: scope,
+      cfg: { agents: { defaults: { model: { primary: "openai/gpt-5.6-sol" } } } },
+      context,
+      request: {
+        rawMessage: "Caption",
+        normalizedAttachments: [
+          {
+            type: "file",
+            fileName: "plan.txt",
+            mimeType: "text/plain",
+            content: Buffer.from(body).toString("base64"),
+          },
+        ],
+      },
+      baseInput: {},
+      approvedInput: Promise.resolve({
+        role: "user",
+        content: "Caption",
+        timestamp: 1,
+        __openclaw: { media: [{ url: "media://inbound/test-plan" }] },
+      }),
+      inputFinished: new Promise(() => {}),
+    });
+    await generationStarted;
+    expect(context.logGateway.warn).not.toHaveBeenCalled();
+    expect(generate).toHaveBeenCalledOnce();
+    expect(generate).toHaveBeenCalledWith(expect.objectContaining({ userMessage: "Caption" }));
+    const pending = sessionTitleRequests.get(scope);
+    await finish();
+    await pending;
+  });
+});
+
+it.each(["persisted", "failed"])("publishes pending and %s title settlement", async (outcome) => {
+  await withTitle(
+    { legacyPath: true, writeConfig: true },
+    async ({ scope, context, start, finish }) => {
+      const states: boolean[] = [];
+      const stop = sessionChanges.subscribe((change) => {
+        if (
+          "sessionKey" in change &&
+          change.sessionKey === scope.sessionKey &&
+          change.scope === "runtime"
+        ) {
+          states.push(sessionTitleRequests.get(scope) !== undefined);
+        }
+      });
+      const warned = createDeferredCore();
+      context.logGateway.warn = () => warned.resolve();
+      const write =
+        outcome === "failed"
+          ? vi
+              .spyOn(sessionAccessor, "patchSessionEntryCore")
+              .mockRejectedValueOnce(new Error("title write failed"))
+          : undefined;
+      try {
+        await start("Plan the release");
+        expect(states).toEqual([true]);
+        await finish("Release planning", true);
+        if (outcome === "failed") {
+          await warned.promise;
+        }
+        expect(states).toEqual([true, false]);
+        expect(sessionTitleRequests.get(scope)).toBeUndefined();
+        expect(loadSessionEntry(scope)?.displayName).toBe(
+          outcome === "persisted" ? "Release planning" : undefined,
+        );
+      } finally {
+        write?.mockRestore();
+        stop();
+      }
+    },
+  );
 });
 
 it.each([

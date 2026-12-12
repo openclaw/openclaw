@@ -683,6 +683,8 @@ export type InternalSessionEntryCore = SessionEntryCore & {
   titleFallbackReady?: true;
   /** Last human tool definition, bound to this incarnation and carrying no authoring grant. */
   skillLibraryAuthoringPresentation?: SavedSkillPresentation;
+  /** Naming state follows the logical conversation; sessionId detects a cleared context. */
+  conversationLabelRefinement?: import("../../auto-reply/reply/conversation-label-refinement.js").ConversationLabelRefinementState;
   /**
    * Written only by cron run preparation on a child-placement `:run:` row, so a
    * session the run spawns can resolve its memory audience through that parent.

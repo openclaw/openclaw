@@ -1,5 +1,7 @@
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import type { ReplyMessageInjectionAttempt } from "../../sessions/session-controller.contracts.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import type { ChatRunTiming } from "../server-chat-state.js";
 import type { prepareGatewaySkillLibraryTurn } from "../skill-library-authoring.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
@@ -34,6 +36,8 @@ export type StartChatDispatchParams = {
     beginCapturedMessageInjection: () => Promise<ReplyMessageInjectionAttempt | undefined>;
     replyContextFieldsPromise: Promise<ChatSendReplyContextFields> | undefined;
   };
+  titleEntry?: Pick<SessionEntry, "lifecycleRevision">;
+  titleInput: Promise<PersistedUserTurnMessage>;
   request: NormalizedChatSendRequest;
   session: PreparedChatSendSession;
   timing: {

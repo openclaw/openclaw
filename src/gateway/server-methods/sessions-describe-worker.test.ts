@@ -229,7 +229,12 @@ it("samples pending titles live for viewers and owners without changing earlier 
     const record = projection.describe({ agentId: "main", key: targetKey })!;
     const generation = createDeferredCore<boolean>();
     const pending = sessionTitleRequests.run(
-      { storePath: record.storeTarget.storePath, sessionKey: targetKey, sessionId: "original" },
+      {
+        storePath: record.storeTarget.storePath,
+        sessionKey: targetKey,
+        sessionId: "original",
+        lifecycleRevision: record.entry?.lifecycleRevision,
+      },
       (markStarted) => {
         markStarted();
         return generation.promise;

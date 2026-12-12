@@ -26,6 +26,7 @@ it.each([false, true])(
         storePath: record.storeTarget.storePath,
         sessionKey: key,
         sessionId: "title",
+        lifecycleRevision: record.entry?.lifecycleRevision,
       };
       const generation = createDeferredCore<boolean>();
       const snapshot = () => projection.snapshot({ agentId: "main", key }).row;
