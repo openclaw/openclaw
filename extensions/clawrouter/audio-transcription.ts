@@ -2,12 +2,12 @@ import type {
   AudioTranscriptionConfigContext,
   MediaUnderstandingProvider,
 } from "openclaw/plugin-sdk/media-understanding";
-import { transcribeOpenAiCompatibleAudio } from "openclaw/plugin-sdk/media-understanding";
 import {
   ensureAuthProfileStoreAsync,
   listProfilesForProvider,
 } from "openclaw/plugin-sdk/provider-auth";
 import { requireApiKey, resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
+import { transcribeOpenAiCompatibleAudio } from "openclaw/plugin-sdk/provider-http";
 import { fetchWithRuntimeDispatcher } from "openclaw/plugin-sdk/runtime-fetch";
 import { normalizeClawRouterRootUrl } from "./base-url.js";
 

@@ -45,6 +45,7 @@ it("attributes resolved deprecated imports to their plugin", async () => {
   );
   const legacy = "openclaw/plugin-sdk/agent-runtime";
   const active = "openclaw/plugin-sdk/command-auth-native";
+  const transcriptionStub = `export async function transcribeOpenAiCompatibleAudio() { return { text: 'bonjour' }; }`;
   writeArtifacts(host, {
     "package.json": {
       name: "openclaw",
@@ -53,11 +54,15 @@ it("attributes resolved deprecated imports to their plugin", async () => {
       exports: {
         "./plugin-sdk/agent-runtime": "./dist/plugin-sdk/agent-runtime.js",
         "./plugin-sdk/command-auth-native": "./dist/plugin-sdk/command-auth-native.js",
+        "./plugin-sdk/media-understanding": "./dist/plugin-sdk/media-understanding.js",
+        "./plugin-sdk/provider-http": "./dist/plugin-sdk/provider-http.js",
       },
     },
     "dist/plugin-sdk/agent-runtime.js": "export const value = 'deprecated';",
     "dist/plugin-sdk/command-auth-native.js": `import { value as hostLegacyValue } from 'openclaw/plugin-sdk/agent-runtime';
        export const value = hostLegacyValue === 'deprecated' ? 'active' : 'broken';`,
+    "dist/plugin-sdk/media-understanding.js": transcriptionStub,
+    "dist/plugin-sdk/provider-http.js": transcriptionStub,
   });
   const entries = (
     [
@@ -65,6 +70,11 @@ it("attributes resolved deprecated imports to their plugin", async () => {
       ["synthetic-commonjs", "index.cjs", `module.exports = require('${legacy}');`],
       ["synthetic-deferred", "index.ts", `export const read = () => import('${legacy}');`],
       ["synthetic-active", "index.ts", `export { value } from '${active}';`],
+      [
+        "mistral",
+        "index.ts",
+        fs.readFileSync(path.resolve("extensions/mistral/media-understanding-provider.ts"), "utf8"),
+      ],
     ] as const
   ).map(([id, source, body]) => {
     const directory = path.join(root, id);
@@ -89,6 +99,11 @@ it("attributes resolved deprecated imports to their plugin", async () => {
            }));
            assert.deepEqual(getPluginSdkDeprecationUsage(id), [], 'binding alone does not use an SDK');
            const api = instance.loadModule(entry);
+           if (id === 'mistral') {
+             assert.deepEqual(getPluginSdkDeprecationUsage(id), [], 'Mistral should load without a compatibility notice');
+             assert.deepEqual(await api.mistralMediaUnderstandingProvider.transcribeAudio({}), { text: 'bonjour' });
+             continue;
+           }
            if (id === 'synthetic-active') {
              assert.equal(api.value, 'active');
              assert.deepEqual(getPluginSdkDeprecationUsage(id), [], 'active subpaths and their host-internal imports do not deprecate a plugin');

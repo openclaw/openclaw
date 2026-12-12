@@ -1,9 +1,9 @@
 import {
   describeImageWithModel,
   describeImagesWithModel,
-  transcribeOpenAiCompatibleAudio,
   type MediaUnderstandingProvider,
 } from "openclaw/plugin-sdk/media-understanding";
+import { transcribeOpenAiCompatibleAudio } from "openclaw/plugin-sdk/provider-http";
 import {
   DEEPINFRA_BASE_URL,
   DEEPINFRA_STT_FALLBACK_MODELS,
