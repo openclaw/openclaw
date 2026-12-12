@@ -1,9 +1,9 @@
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { resolveCronCreatorActor } from "../../cron/human-owner.js";
 import { readCronOperatorSnapshot } from "../../cron/operator-source-snapshot.js";
 import { createCronExecutionId } from "../../cron/run-id.js";
 import { resolveCreatorSandbox } from "../../gateway/operator-role-policy.js";
@@ -241,6 +241,7 @@ export function buildSessionEventContext(params: {
   deliveryContext?: DeliveryContext;
   target: SessionEventTarget;
   assertCurrent: SessionSourceAssertion;
+  automationCreator?: SessionCreatedActor;
 }): MsgContext {
   const { agentId, sessionKey, text, options, occurrenceId, deliveryContext, target } = params;
   const automation = options.scheduledAutomation;
@@ -293,7 +294,7 @@ export function buildSessionEventContext(params: {
   const creatorSandbox =
     automation &&
     resolveCreatorSandbox(params.cfg, {
-      actor: resolveCronCreatorActor(params.cfg, automation.job, automation.job.createdActor),
+      actor: "automationCreator" in params ? params.automationCreator : automation.job.createdActor,
       openclawIdPrincipal: readCronOperatorSnapshot(automation.job)?.openclawIdPrincipal,
     });
   // The ordinary session writer owns creation and the job's captured facts. An existing target

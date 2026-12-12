@@ -29,7 +29,8 @@ import {
   waitForAgentInputAdmission,
 } from "../../state/agent-database-preparation-context.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
-import { cronExecutionActor, resolveCronCreatorActor } from "../human-owner.js";
+import { resolveCronCreatorActor } from "../creator-actor.js";
+import { cronExecutionActor } from "../human-owner.js";
 import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
@@ -336,7 +337,11 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           ? "required"
           : undefined
         : resolveCreatorSandbox(runtimeCfg, {
-            actor: resolveCronCreatorActor(runtimeCfg, input.job, cronExecutionActor(input.job)),
+            actor: await resolveCronCreatorActor(
+              runtimeCfg,
+              input.job,
+              cronExecutionActor(input.job),
+            ),
           });
       // A child run never runs looser than its parent.
       const sandbox = creatorSandbox ?? input.occurrence.childParent?.sandbox;

@@ -1,9 +1,6 @@
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
-import { isConfiguredCommandOwner } from "../auto-reply/command-owner-facts.js";
 import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { type OperatorRefusalCause, operatorRefusalText } from "../gateway/operator-refusal.js";
-import { resolveUserChannelIdentity } from "../state/user-channel-identities.js";
 import {
   isUserProfileCatalogReady,
   readResidentUserProfileId,
@@ -81,30 +78,6 @@ export function cronExecutionActor(
   return job.ownerProfileId
     ? { type: "human", source: "profile", id: job.ownerProfileId }
     : job.createdActor;
-}
-
-/** A channel creator's role is what that sender gets now: owner, linked profile, else unlinked. */
-export function resolveCronCreatorActor(
-  cfg: OpenClawConfig,
-  job: Pick<CronStoredJob, "toolsAllowProvenance">,
-  actor: SessionCreatedActor | undefined,
-): SessionCreatedActor | undefined {
-  const requester =
-    actor?.type === "human" && actor.source === "channel"
-      ? job.toolsAllowProvenance?.channelRequester
-      : undefined;
-  if (!requester) {
-    return actor;
-  }
-  if (isConfiguredCommandOwner(cfg, requester)) {
-    return undefined;
-  }
-  const linked = resolveUserChannelIdentity({
-    channelId: requester.channel,
-    accountId: requester.accountId,
-    senderId: requester.senderId,
-  });
-  return linked ? { type: "human", source: "profile", id: linked.profileId } : actor;
 }
 
 /** Model runs must not borrow a retained session's previous owner's credentials. */
