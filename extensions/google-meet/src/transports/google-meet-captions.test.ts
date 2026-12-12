@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import {
   CaptionNode,
+  captionBlock,
+  captionRegion,
   createCaptionPage,
   onlyLine,
   onlySourcedLine,
@@ -222,4 +224,115 @@ it("does not finalize a shared source while a duplicate row is still visible", a
   settle(page);
   expect(page.read().pendingLines).toEqual([]);
   expect(lines(page).at(-1)?.source).toMatchObject({ id: live.source.id, finalized: true });
+});
+
+it("reads each speaker block in Meet's captions region as its own turn", async () => {
+  const bob = captionBlock("Bob", "I can help", "devices");
+  const region = captionRegion(captionBlock("Alice", words), bob);
+  const page = createCaptionPage([region]);
+  await page.poll();
+  const turns = () => page.read().pendingLines.map((line) => [line.speaker, line.text]);
+  expect(turns()).toEqual([
+    ["Alice", words],
+    ["Bob", "I can help"],
+  ]);
+  const source = page.read().pendingLines[1]?.source;
+  bob.children[1]!.textContent = "I can help with that";
+  page.show([region]);
+  expect(turns()).toEqual([
+    ["Alice", words],
+    ["Bob", "I can help with that"],
+  ]);
+  expect(page.read().pendingLines[1]?.source?.id).toBe(source?.id);
+  expect(lines(page)).toEqual([]);
+});
+
+const writable = { readOnly: false };
+const captionsStayedOff =
+  "Meet captions did not turn on after 6 clicks; turn them on in the Meet tab.";
+
+it("turns captions on through Meet's Captions and translation panel", async () => {
+  const panel = new CaptionNode("", {
+    "aria-label": "Captions and translation",
+    "aria-expanded": "false",
+  });
+  const toggle = new CaptionNode("", { "aria-label": "Turn on captions" });
+  const page = createCaptionPage([], [panel]);
+  const clicks: string[] = [];
+  panel.click = () => {
+    clicks.push("panel");
+    panel.setAttribute("aria-expanded", "true");
+    page.setControls([panel, toggle]);
+  };
+  toggle.click = () => clicks.push("toggle");
+  const check = (milliseconds = 1_000) => {
+    page.advance(milliseconds);
+    page.show([]);
+  };
+  await page.poll();
+  check();
+  check();
+  expect(clicks).toEqual([]);
+  await page.poll("session-1", writable);
+  expect(clicks).toEqual([]);
+  check();
+  expect(clicks).toEqual(["panel"]);
+  check();
+  expect(clicks).toEqual(["panel", "toggle"]);
+  check(60_000);
+  expect(clicks).toEqual(["panel", "toggle"]);
+  page.show([captionRegion(captionBlock("Alice", words))]);
+  expect(await page.poll("session-1", writable)).toMatchObject({
+    captioning: true,
+    captionsEnabledAttempted: true,
+  });
+  expect(clicks).toEqual(["panel", "toggle"]);
+});
+
+it("retries a captions toggle that still reads Turn on captions, within a budget", async () => {
+  const clicksUntil = async (works: (click: number) => boolean) => {
+    const toggle = new CaptionNode("", { "aria-label": "Turn on captions" });
+    const page = createCaptionPage([], [toggle]);
+    let clicks = 0;
+    toggle.click = () => {
+      clicks += 1;
+      if (works(clicks)) {
+        toggle.setAttribute("aria-label", "Turn off live captions");
+      }
+    };
+    await page.poll("session-1", writable);
+    for (let check = 0; check < 20; check += 1) {
+      page.advance(10_000);
+      page.show([]);
+    }
+    return { clicks, status: await page.poll("session-1", writable) };
+  };
+  expect((await clicksUntil((click) => click === 2)).clicks).toBe(2);
+  const lastClickWorks = await clicksUntil((click) => click === 6);
+  expect(lastClickWorks.clicks).toBe(6);
+  expect(lastClickWorks.status.notes).not.toContain(captionsStayedOff);
+  const exhausted = await clicksUntil(() => false);
+  expect(exhausted.clicks).toBe(6);
+  expect(exhausted.status.notes).toContain(captionsStayedOff);
+});
+
+it("waits out the last captions click before reporting that captions stayed off", async () => {
+  const toggle = new CaptionNode("", { "aria-label": "Turn on captions" });
+  const page = createCaptionPage([], [toggle]);
+  let clicks = 0;
+  toggle.click = () => {
+    clicks += 1;
+  };
+  await page.poll("session-1", writable);
+  for (let check = 0; check < 5; check += 1) {
+    page.advance(10_000);
+    page.show([]);
+  }
+  expect(clicks).toBe(5);
+  page.advance(10_000);
+  const lastClick = await page.poll("session-1", writable);
+  expect(clicks).toBe(6);
+  expect(lastClick.notes).not.toContain(captionsStayedOff);
+  page.advance(10_000);
+  expect((await page.poll("session-1", writable)).notes).toContain(captionsStayedOff);
 });
