@@ -29,7 +29,7 @@ const writerScopes: NonNullable<GatewayAuthConfig["identityScopes"]>[string] = [
 ];
 async function configureWriters(
   identityScopes: NonNullable<GatewayAuthConfig["identityScopes"]>,
-  required = true,
+  required: boolean,
   roles?: NonNullable<OpenClawConfig["gateway"]>["roles"],
 ) {
   const dedicated = { provider: "device", settings: { device: "paired", inference: "worker" } };
