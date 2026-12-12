@@ -58,6 +58,12 @@ const controllerPrepFault = vi.hoisted(() => ({
   failOnCall: 0,
   calls: 0,
 }));
+const childReadFault = vi.hoisted(() => ({
+  sessionKey: undefined as string | undefined,
+  failOnCall: 0,
+  calls: 0,
+  onFault: undefined as (() => void) | undefined,
+}));
 const RECEIPT_TAG = vi.hoisted(() => "[continuation:bracket-election-quarantined]");
 const bracketElectionLog = vi.hoisted(() => ({ lines: [] as string[] }));
 
@@ -119,6 +125,26 @@ vi.mock("./subagents/announce/subagent-announce-controller-source.js", async (im
         }
       }
       return await actual.reserveSubagentCompletionControllerSource(...args);
+    },
+  };
+});
+// Passes the real child-session reader through; an armed fault fails one named child read.
+vi.mock("./subagents/announce/subagent-announce-delivery.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("./subagents/announce/subagent-announce-delivery.js")>();
+  return {
+    ...actual,
+    loadSessionEntryByKey: async (...args: Parameters<typeof actual.loadSessionEntryByKey>) => {
+      const [sessionKey] = args;
+      if (childReadFault.sessionKey !== undefined && sessionKey === childReadFault.sessionKey) {
+        childReadFault.calls += 1;
+        if (childReadFault.calls === childReadFault.failOnCall) {
+          childReadFault.failOnCall = 0;
+          childReadFault.onFault?.();
+          throw new Error("simulated transient child-session read failure");
+        }
+      }
+      return await actual.loadSessionEntryByKey(...args);
     },
   };
 });
@@ -262,7 +288,14 @@ import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { createOpenClawContinuationTools } from "./openclaw-tools.continuation.js";
 import { coordinateSubagentContinuation } from "./subagent-announce.continuation.runtime.js";
 import { loadSessionEntryByKey } from "./subagents/announce/subagent-announce-delivery.js";
-import { getSubagentRunByRunId } from "./subagents/registry/subagent-registry.js";
+import {
+  getSubagentRunByRunId,
+  initSubagentRegistry,
+} from "./subagents/registry/subagent-registry.js";
+import {
+  bindSubagentRunRecord,
+  rowToSubagentRunRecord,
+} from "./subagents/registry/subagent-registry.store.codec.js";
 import { resetSubagentRegistryForTests } from "./subagents/registry/subagent-registry.test-helpers.js";
 import { spawnSubagentDirect } from "./subagents/spawn/subagent-spawn.js";
 
@@ -554,6 +587,10 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     controllerPrepFault.runId = undefined;
     controllerPrepFault.failOnCall = 0;
     controllerPrepFault.calls = 0;
+    childReadFault.sessionKey = undefined;
+    childReadFault.failOnCall = 0;
+    childReadFault.calls = 0;
+    childReadFault.onFault = undefined;
     bracketElectionLog.lines = [];
     callGatewayMock.mockClear();
     stateDir = mkdtempSync(join(tmpdir(), "openclaw-bracket-quarantine-"));
@@ -923,6 +960,123 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       await settle(200);
 
       expect(controllerPrepFault.calls).toBeGreaterThanOrEqual(3);
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+        status: "failed",
+      });
+      expect(await receiptRows(run)).toHaveLength(1);
+      expect(dispatchesOf(task)).toBe(0);
+    },
+  );
+
+  it(
+    "preserves the election obligation across a committed handoff and child-session read error before coordination, then retries automatically",
+    { timeout: 45_000 },
+    async () => {
+      const run = await spawnRun();
+      const task = "QR-CHILD-READ-THROW";
+      const runEndedAt = await markRunEnd();
+      const earlier = await writeEarlierBuildToolRow(run, task);
+      await closeOpenClawStateDatabaseAsync();
+      const db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      db.prepare(
+        "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
+      ).run(runEndedAt + 1, earlier.recordId);
+      db.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
+      // Fault 1: quarantine commit fails on attempt 1 -> registry schedules retry 1.
+      custodyFault.recordId = run.bracketRecordId;
+      custodyFault.at = "before";
+      // Fault 2: after attempt 1 finishes (calls 1..N on childSessionKey) and retry 1
+      // commits recordRequesterHandoff, fail the child-session read inside runSubagentAnnounceFlow
+      // right before coordinateSubagentContinuation runs.
+      childReadFault.sessionKey = run.childSessionKey;
+
+      let sawPendingAfterHandoff = false;
+      endRun(run, runEndedAt, findings);
+      await waitFor(() => custodyFault.at === undefined, 10_000);
+      await settle(200);
+      // Arm Fault 2 on the very next childSessionKey read (retry 1's announce flow entry).
+      childReadFault.failOnCall = childReadFault.calls + 1;
+      childReadFault.onFault = () => {
+        const current = getSubagentRunByRunId(run.runId);
+        sawPendingAfterHandoff =
+          (current as { continuationElectionPending?: boolean } | undefined)
+            ?.continuationElectionPending === true;
+      };
+
+      await waitFor(() => childReadFault.failOnCall === 0, 20_000);
+      expect(sawPendingAfterHandoff).toBe(true);
+      // Wait for automatic retry 2 (no manual announce call from the test).
+      await waitFor(
+        async () => (await readCustodyRecordForTest(run.bracketRecordId))?.status === "failed",
+        20_000,
+      );
+      await settle(200);
+
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+        status: "failed",
+      });
+      expect(await receiptRows(run)).toHaveLength(1);
+      expect(dispatchesOf(task)).toBe(0);
+    },
+  );
+
+  it(
+    "survives a restart after committed requester handoff and child-read error, preserves old-row codec compatibility, and resolves through the real coordinator",
+    { timeout: 45_000 },
+    async () => {
+      const run = await spawnRun();
+      // Old-row codec compatibility: a persisted row without continuationElectionPending restores cleanly.
+      const original = getSubagentRunByRunId(run.runId)!;
+      const legacyRow = bindSubagentRunRecord({
+        ...original,
+        continuationElectionPending: undefined,
+      });
+      expect(legacyRow.payload_json).not.toContain("continuationElectionPending");
+      const restoredLegacy = rowToSubagentRunRecord(legacyRow);
+      expect(restoredLegacy?.continuationElectionPending).toBeUndefined();
+
+      const task = "QR-RESTART-POST-HANDOFF";
+      const runEndedAt = await markRunEnd();
+      const earlier = await writeEarlierBuildToolRow(run, task);
+      await closeOpenClawStateDatabaseAsync();
+      const db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      db.prepare(
+        "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
+      ).run(runEndedAt + 1, earlier.recordId);
+      db.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
+      custodyFault.recordId = run.bracketRecordId;
+      custodyFault.at = "before";
+      childReadFault.sessionKey = run.childSessionKey;
+
+      endRun(run, runEndedAt, findings);
+      await waitFor(() => custodyFault.at === undefined, 10_000);
+      await settle(200);
+      // Fail retry 1 AFTER recordRequesterHandoff commits and BEFORE coordinateSubagentContinuation.
+      childReadFault.failOnCall = childReadFault.calls + 1;
+      await waitFor(() => childReadFault.failOnCall === 0, 20_000);
+      await settle(200);
+
+      // Simulate a process restart right after the committed handoff + child-read error.
+      await resetSubagentRegistryForTests({ persist: false });
+      await restartGateway();
+      initSubagentRegistry();
+      await waitFor(() => getSubagentRunByRunId(run.runId) !== undefined, 5_000);
+      expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBe(true);
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toBeUndefined();
+
+      // After restart, resolve through the real coordinator under valid authority.
+      await expect(replayElection(run, findings)).resolves.toMatchObject({
+        originDelegateFlowStatus: "failed",
+      });
+      await settle(200);
       expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
         status: "failed",
       });
