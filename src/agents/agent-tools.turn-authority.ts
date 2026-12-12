@@ -41,6 +41,10 @@ export function resolveTurnToolSurface(params: {
   sessionTools?: AnyAgentTool[];
   /** Refusal for a listed tool the turn's policy omits; defaults to the completion-handoff text. */
   outsideTurnReason?: (toolName: string) => string;
+  participation?: {
+    toolsBeforeParticipation: readonly AnyAgentTool[];
+    gate: (tool: AnyAgentTool) => AnyAgentTool;
+  };
   ownerOnlyDenied: ReadonlySet<string>;
   ownerToolCurrentAssertion?: (toolName: string) => (() => void) | undefined;
   /**
@@ -57,6 +61,16 @@ export function resolveTurnToolSurface(params: {
   );
   const turnAuthorized = (tool: { name: string }) => turnAuthorizedNames.has(tool.name);
   const turnPolicyTools = new Map(params.turnTools.map((tool) => [tool.name, tool]));
+  const participationOnlyDenied = new Set(
+    (params.participation?.toolsBeforeParticipation ?? [])
+      .filter(
+        (tool) =>
+          isAgentToolExecutionAvailable(tool) &&
+          !params.ownerOnlyDenied.has(tool.name) &&
+          !turnPolicyTools.has(tool.name),
+      )
+      .map((tool) => tool.name),
+  );
   const offered = params.sessionTools ?? params.turnTools;
   const tools = offered.map((tool) => {
     if (turnAuthorized(tool)) {
@@ -103,21 +117,23 @@ export function resolveTurnToolSurface(params: {
       turnTool && !isAgentToolExecutionAvailable(turnTool)
         ? turnTool.requiredClientCaps
         : undefined;
-    const gated = gateAgentToolExecution(
-      tool,
-      !turnTool
-        ? (params.outsideTurnReason?.(tool.name) ??
-            `${tool.name} is not available during a child-completion turn because it is outside the authority carried from its requester. Do not retry ${tool.name}.`)
-        : missingClientCaps?.length
-          ? formatClientCapabilityRefusal(tool.name, missingClientCaps)
-          : scopedReads
-            ? `On this system-started turn, ${tool.name} runs only the ${CRON_SCOPED_READ_ACTIONS.join(", ")} actions. ${operatorRefusalText("owner-only", `run other ${tool.name} actions`)} Do not retry them.`
-            : `${operatorRefusalText("owner-only", `run ${tool.name}`)} ${
-                tool.requiredClientCaps?.length
-                  ? `The Gateway owner can request it again from the open Control UI with ${tool.requiredClientCaps.join(", ")}.`
-                  : `Do not retry ${tool.name}.`
-              }`,
-    );
+    const gated =
+      (participationOnlyDenied.has(tool.name) && params.participation?.gate(tool)) ||
+      gateAgentToolExecution(
+        tool,
+        !turnTool
+          ? (params.outsideTurnReason?.(tool.name) ??
+              `${tool.name} is not available during a child-completion turn because it is outside the authority carried from its requester. Do not retry ${tool.name}.`)
+          : missingClientCaps?.length
+            ? formatClientCapabilityRefusal(tool.name, missingClientCaps)
+            : scopedReads
+              ? `On this system-started turn, ${tool.name} runs only the ${CRON_SCOPED_READ_ACTIONS.join(", ")} actions. ${operatorRefusalText("owner-only", `run other ${tool.name} actions`)} Do not retry them.`
+              : `${operatorRefusalText("owner-only", `run ${tool.name}`)} ${
+                  tool.requiredClientCaps?.length
+                    ? `The Gateway owner can request it again from the open Control UI with ${tool.requiredClientCaps.join(", ")}.`
+                    : `Do not retry ${tool.name}.`
+                }`,
+      );
     // Copying hook metadata also copies the availability binding; re-mark the denial
     // so dependent affordances (for example collector spawns) never treat it as callable.
     // A split executor stays marked: only this turn's own reads pass, never descendants.
@@ -130,7 +146,8 @@ export function resolveTurnToolSurface(params: {
           })
         : gated;
     // A run allowlist or sender/group policy refusal: main removed these from the list.
-    const runPolicy = !turnTool && params.outsideTurnReason !== undefined;
+    const runPolicy =
+      !turnTool && (params.outsideTurnReason !== undefined || params.participation !== undefined);
     return markAgentToolExecutionUnavailable(copyAgentToolMetadata(tool, target), runPolicy);
   });
   const callableTools = tools.filter(

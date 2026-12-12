@@ -39,7 +39,6 @@ import {
 } from "../../local-model-lean.js";
 import { supportsModelTools } from "../../model-tool-support.js";
 import { resolveNativeWebSearchRoute } from "../../native-web-search.js";
-import { participationAllowsTool } from "../../participation-ceiling.js";
 import { getPreparedModelRuntimePolicyConfigReader } from "../../prepared-model-runtime-auth.js";
 import { recordAgentCleanupFailure, runOwnedAgentCleanup } from "../../run-cleanup-timeout.js";
 import { prepareRunSessionPermissionPolicy } from "../../session-permission-policy.js";
@@ -73,6 +72,7 @@ import {
 import { buildEmbeddedAttemptToolRunContext } from "./attempt-tool-run-context.js";
 import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { participationDisablesCodeMode } from "./participation-tool-series.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type OpenClawCodingToolsOptions = NonNullable<
@@ -162,15 +162,14 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       model: attempt.model,
       modelProvider: attempt.provider,
       modelId: attempt.modelId,
-      codeModeOverride: participationCeiling ? false : attempt.codeModeOverride,
-      // Without its controls, discovery would hide allowed tools or re-add forbidden ones.
+      codeModeOverride: participationDisablesCodeMode(
+        { ...attempt, participationCeiling },
+        params.setup.sessionAgentId,
+      )
+        ? false
+        : attempt.codeModeOverride,
       disableToolSearch:
-        attempt.disableToolSearch ||
-        (participationCeiling && attempt.swarmCollector) ||
-        (participationCeiling &&
-          [...TOOL_SEARCH_CONTROL_TOOL_NAMES].some(
-            (name) => !participationAllowsTool(participationCeiling!, name),
-          ))
+        attempt.disableToolSearch || (participationCeiling && attempt.swarmCollector)
           ? true
           : undefined,
       modelToolsEnabled: toolsEnabled,

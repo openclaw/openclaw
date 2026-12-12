@@ -12,9 +12,11 @@ import * as promptPool from "../sessions/system-prompt-pool.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { createComputerTool } from "../tools/computer-tool.js";
 import { log } from "./logger.js";
+import { selectSessionToolPolicyDigest } from "./run/participation-tool-series.js";
 import {
   clearEmbeddedSessionPromptStates,
   buildSystemPromptRouteKey,
+  hasSessionToolPin,
   parseSystemPromptRouteKey,
   beginSessionSystemPrompt,
   prepareEmbeddedSessionActiveProjectKeys,
@@ -958,7 +960,7 @@ describe("session tool surface", () => {
   });
 
   it.each([false, true])(
-    "separates participation pins across warm and restored turns (restored=%s)",
+    "lets participants reuse but never start the owner's pin (restored=%s)",
     async (restored) => {
       const entries: SessionEntry[] = [];
       const ceiling = {
@@ -967,41 +969,70 @@ describe("session tool surface", () => {
         sessionKey: "agent:main:shared",
         tools: ["read", "ls"],
       };
-      const creatorPolicy = resolveSessionToolPolicyDigest({}, "main");
-      const participantPolicy = resolveSessionToolPolicyDigest({}, "main", ceiling);
-      expect(participantPolicy).not.toBe(creatorPolicy);
+      const attempt = { provider: "openai", modelId: "gpt-5.4" };
+      const sharedPolicy = resolveSessionToolPolicyDigest({}, "main");
+      const participantPolicy = resolveSessionToolPolicyDigest({}, "main", undefined, ceiling);
+      expect(participantPolicy).not.toBe(sharedPolicy);
       expect(
-        resolveSessionToolPolicyDigest({}, "main", {
-          ...ceiling,
-          profileId: "other",
-          tools: ["ls", "read", "read"],
-        }),
-      ).toBe(participantPolicy);
-      const defaultPolicy = resolveSessionToolPolicyDigest({}, "main", {
-        ...ceiling,
-        tools: undefined,
-      });
-      expect(defaultPolicy).not.toBe(participantPolicy);
-      expect(defaultPolicy).not.toBe(creatorPolicy);
-      for (const [policy, offered] of [
-        [participantPolicy, ["ls", "read"]],
-        [creatorPolicy, ["exec", "ls", "message", "read"]],
-        [participantPolicy, ["ls", "read"]],
-        [defaultPolicy, ["exec", "ls", "read"]],
-        [creatorPolicy, ["exec", "ls", "message", "read"]],
+        resolveSessionToolPolicyDigest({}, "main", undefined, { ...ceiling, permission: "full" }),
+      ).not.toBe(participantPolicy);
+      const select = (
+        participationCeiling?: typeof ceiling,
+        built: readonly string[] = [],
+        codeModeOverride?: boolean,
+      ) =>
+        selectSessionToolPolicyDigest(
+          { ...attempt, codeModeOverride },
+          "main",
+          participationCeiling,
+          (toolPolicy) =>
+            hasSessionToolPin({
+              state: fixture.state,
+              routeKey,
+              toolPolicy,
+              entries,
+              coveredToolNames: built,
+            }),
+        );
+      const owner = ["exec", "ls", "message", "read"] as const;
+      const participant = ["ls", "read"] as const;
+      for (const [participationCeiling, built, policy, listed] of [
+        [ceiling, participant, participantPolicy, participant],
+        [undefined, owner, sharedPolicy, owner],
+        [ceiling, participant, sharedPolicy, owner],
       ] as const) {
+        expect(select(participationCeiling, built)).toBe(policy);
         const tools = surface(
-          offered.map((name) => tool(name)),
+          built.map((name) => tool(name)),
           entries,
           routeKey,
           policy,
         );
-        expect(names(tools)).toEqual(offered);
+        expect(names(tools)).toEqual(listed);
         await persist(entries);
         if (restored) {
           fixture.reload();
         }
       }
+      expect(select(ceiling, ["read", "skills_read"])).toBe(participantPolicy);
+      expect(select(ceiling, participant, true)).toBe(participantPolicy);
+      expect(select(undefined, owner, true)).toBe(sharedPolicy);
+      const quickjs = { tools: { codeMode: { enabled: true, executor: "quickjs" as const } } };
+      const denied = { ...quickjs, plugins: { deny: ["code-mode-quickjs"] } };
+      const pinned = (config: typeof denied | typeof quickjs) =>
+        selectSessionToolPolicyDigest({ ...attempt, config }, "main", ceiling, () => true);
+      expect(pinned(quickjs)).toBe(resolveSessionToolPolicyDigest(quickjs, "main"));
+      expect(pinned(denied)).toBe(
+        resolveSessionToolPolicyDigest(denied, "main", undefined, ceiling),
+      );
+      expect(
+        selectSessionToolPolicyDigest(
+          { ...attempt, config: quickjs },
+          "main",
+          ceiling,
+          () => false,
+        ),
+      ).toBe(resolveSessionToolPolicyDigest(quickjs, "main", undefined, ceiling));
     },
   );
 

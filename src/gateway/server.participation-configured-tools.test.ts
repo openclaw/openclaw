@@ -59,6 +59,7 @@ it("adds a configured plugin to participant defaults and denies openclaw exact-i
             ["tool_describe", { id: "openclaw:participant-proof:participant_probe" }],
             ["dispatch_action", { id: "openclaw:participant-proof:participant_probe", args: {} }],
             ["dispatch_action", { id: "openclaw:core:openclaw", args: {} }],
+            ["openclaw", { message: "Restart the Gateway." }],
           ] as const;
           const next = action[step++];
           if (next) {
@@ -104,13 +105,16 @@ it("adds a configured plugin to participant defaults and denies openclaw exact-i
           participationCeiling: authority.participationCeiling,
         });
       }
-      expect(outputs).toHaveLength(3);
+      expect(outputs).toHaveLength(4);
       expect(outputs[0]).toContain("participant_probe");
       // dispatch_action returns the dispatched tool's own content.
       expect(JSON.parse(outputs[1]!)).toMatchObject({ owner: false });
       expect(outputs[2]).toMatch(/not found|unknown|unavailable/i);
+      expect(outputs[3]).toBe(
+        "openclaw is outside the tools this run allows. Do not retry openclaw.",
+      );
       expect(listings[0]).toContain("read");
-      expect(listings.every((tools) => !tools.includes("openclaw"))).toBe(true);
+      expect(listings.every((tools) => tools.includes("openclaw"))).toBe(true);
       console.info(
         "native-exact-id-proof",
         JSON.stringify({

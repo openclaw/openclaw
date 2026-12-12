@@ -19,6 +19,7 @@ import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js"
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools, createOpenClawCodingToolsInternal } from "./agent-tools.js";
+import { isCodeModeControlTool } from "./code-mode-control-tools.js";
 import {
   applyCodeModeCatalog,
   buildCodeModeCatalogPrompt,
@@ -27,13 +28,21 @@ import {
 import { prepareConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { applyFinalEffectiveToolPolicy } from "./embedded-agent-runner/effective-tool-policy.js";
 import {
+  participationDisablesCodeMode,
+  selectSessionToolPolicyDigest,
+} from "./embedded-agent-runner/run/participation-tool-series.js";
+import {
   clearEmbeddedSessionPromptStates,
+  hasSessionToolPin,
   persistSessionSystemPrompt,
   prepareSessionSystemPrompt,
   prepareSessionToolSurface,
   retainEmbeddedSessionPromptState,
 } from "./embedded-agent-runner/session-prompt-state.js";
+import { resolveSessionToolPolicyDigest } from "./embedded-agent-runner/session-tool-checkpoint.js";
+import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface-bridge.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
+import { participationAllowsTool, type ParticipationCeiling } from "./participation-ceiling.js";
 import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
 import type { SessionEntry } from "./sessions/session-manager-types.js";
 import { createStableSkillAuthoring } from "./stable-skill-authoring.js";
@@ -799,6 +808,85 @@ it("lists one MCP tool set for a per-sender deny, and refuses the denied sender'
   expect((await guestDocs.execute("search", {})).details).toMatchObject({ gated: true });
 });
 
+it("keeps the owner's write tools when a read-only participant starts the tool series", async () => {
+  const { sessionKey, sessionConfig, operator } = await webchatSession();
+  const sessionId = "read-only-participant-first";
+  const lease = retainEmbeddedSessionPromptState(sessionId);
+  onTestFinished(() => {
+    lease[Symbol.dispose]();
+    clearEmbeddedSessionPromptStates([sessionId]);
+  });
+  const entries: SessionEntry[] = [];
+  const append = (customType: string, data: unknown) => {
+    entries.push({
+      type: "custom",
+      customType,
+      data: structuredClone(data),
+      id: `checkpoint-${entries.length}`,
+      parentId: null,
+      timestamp: "2026-12-03T00:00:00Z",
+    });
+  };
+  const routeKey = "anthropic/claude-test/anthropic-messages";
+  const participant = prepareParticipationTestRun({
+    kind: "send",
+    profileId: "guest-profile",
+    sessionKey,
+    permission: "read-only",
+  });
+  const turn = async (participationCeiling?: ParticipationCeiling) => {
+    const built = participationCeiling
+      ? createOpenClawCodingToolsInternal({
+          ...operator,
+          unverifiedExecutionPolicy: true,
+          senderId: "guest",
+          senderIsOwner: false,
+          pluginExecutionAuthority: participant.pluginExecutionAuthority,
+        })
+      : createOpenClawCodingTools(operator);
+    const toolPolicy = selectSessionToolPolicyDigest(
+      {
+        config: sessionConfig,
+        provider: "anthropic",
+        modelId: "claude-test",
+        codeModeOverride: false,
+      },
+      "main",
+      participationCeiling,
+      (candidate) =>
+        hasSessionToolPin({
+          state: lease.state,
+          routeKey,
+          toolPolicy: candidate,
+          entries,
+          coveredToolNames: built.map((tool) => tool.name),
+        }),
+    );
+    const tools = prepareSessionToolSurface({
+      state: lease.state,
+      routeKey,
+      toolPolicy,
+      entries,
+      tools: built,
+      sessionId,
+    });
+    await persistSessionSystemPrompt(lease.state, append);
+    return { built, tools };
+  };
+  const ceiling = participant.pluginExecutionAuthority.participationCeiling!;
+  const guestFirst = await turn(ceiling);
+  expect(guestFirst.built.map((tool) => tool.name)).not.toContain("write");
+  const owner = await turn();
+  expect(owner.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(["write", "edit"]));
+  expect(surface(owner.tools).toSorted()).toEqual(
+    surface(createOpenClawCodingTools(operator)).toSorted(),
+  );
+  const guestAgain = await turn(ceiling);
+  expect(surface(guestAgain.tools)).toEqual(surface(owner.tools));
+  const write = guestAgain.tools.find((tool) => tool.name === "write")!;
+  expect(isAgentToolExecutionAvailable(write)).toBe(false);
+});
+
 it("keeps one owner list across a participant turn in a shared session", async () => {
   const { sessionKey, operator } = await webchatSession();
   const participant = prepareParticipationTestRun({
@@ -815,9 +903,200 @@ it("keeps one owner list across a participant turn in a shared session", async (
     pluginExecutionAuthority: participant.pluginExecutionAuthority,
   });
   const ownerAfter = createOpenClawCodingTools(operator);
-  // An owner's turns share one hash; a participant has its own requester-class list.
   expect(surface(ownerAfter)).toEqual(surface(ownerBefore));
-  const ownerNames = new Set(ownerBefore.map((tool) => tool.name));
-  expect(guestTurn.length).toBeLessThan(ownerNames.size);
-  expect(guestTurn.filter((tool) => !ownerNames.has(tool.name))).toEqual([]);
+  expect(surface(guestTurn)).toEqual(surface(ownerBefore));
+  const gated = guestTurn.filter((tool) => !isAgentToolExecutionAvailable(tool));
+  const outside = gated.find(
+    (tool) =>
+      !participationAllowsTool(
+        participant.pluginExecutionAuthority.participationCeiling!,
+        tool.name,
+      ),
+  );
+  expect(outside).toBeDefined();
+  const refusal = await outside!.execute("participant-call", {});
+  expect(refusal.details).toMatchObject({
+    gated: true,
+    participation: { status: "requestable", tool: outside!.name, sessionKey },
+  });
+  expect(isAgentToolExecutionAvailable(guestTurn.find((tool) => tool.name === "read")!)).toBe(true);
+});
+
+it.each([
+  ["quickjs", true],
+  ["node", false],
+] as const)(
+  "gives a participant the owner's Code Mode surface and pin only under %s",
+  async (executor, shared) => {
+    const { sessionKey, sessionConfig, operator } = await webchatSession();
+    const codeModeConfig: OpenClawConfig = {
+      ...sessionConfig,
+      tools: { ...sessionConfig.tools, codeMode: { enabled: true, executor } },
+    };
+    setRuntimeConfigSnapshot(codeModeConfig);
+    const owner: ToolOptions = { ...operator, config: codeModeConfig };
+    const participant = prepareParticipationTestRun({
+      kind: "send",
+      profileId: "guest-profile",
+      sessionKey,
+    });
+    const authority = participant.pluginExecutionAuthority;
+    const attempt = {
+      config: codeModeConfig,
+      provider: "anthropic",
+      modelId: "claude-test",
+      participationCeiling: authority.participationCeiling,
+    };
+    const compact = (tools: ReturnType<typeof createOpenClawCodingTools>, guest: boolean) => {
+      const runtime = createAgentHarnessToolSurfaceRuntimeCore(
+        {
+          config: codeModeConfig,
+          agentId: "main",
+          sessionKey,
+          modelToolsEnabled: true,
+          codeModeOverride:
+            guest && participationDisablesCodeMode(attempt, "main") ? false : undefined,
+        },
+        guest ? authority : undefined,
+      );
+      onTestFinished(runtime.cleanup);
+      return runtime.compactTools(tools, { localModelLeanApplied: true }).tools;
+    };
+    const ownerTools = compact(createOpenClawCodingTools(owner), false);
+    const guestTools = compact(
+      createOpenClawCodingToolsInternal({
+        ...owner,
+        unverifiedExecutionPolicy: true,
+        senderId: "guest",
+        senderIsOwner: false,
+        pluginExecutionAuthority: authority,
+      }),
+      true,
+    );
+    const ownerPin = resolveSessionToolPolicyDigest(codeModeConfig, "main");
+    const guestPin = selectSessionToolPolicyDigest(
+      attempt,
+      "main",
+      authority.participationCeiling,
+      (toolPolicy) => toolPolicy === ownerPin,
+    );
+    expect(ownerTools.find((tool) => tool.name === "exec")).toSatisfy(isCodeModeControlTool);
+    if (shared) {
+      expect(surface(guestTools)).toEqual(surface(ownerTools));
+      expect(guestPin).toBe(ownerPin);
+      for (const name of ["exec", "wait"]) {
+        const control = guestTools.find((tool) => tool.name === name);
+        expect(control).toSatisfy(isCodeModeControlTool);
+        expect(isAgentToolExecutionAvailable(control!)).toBe(true);
+      }
+    } else {
+      expect(guestTools.some(isCodeModeControlTool)).toBe(false);
+      expect(surface(guestTools)).not.toEqual(surface(ownerTools));
+      expect(guestPin).not.toBe(ownerPin);
+    }
+  },
+);
+
+it("keeps the owner's Code Mode write tools when a read-only participant starts a QuickJS series", async () => {
+  const { sessionKey, sessionConfig, operator } = await webchatSession();
+  const config: OpenClawConfig = {
+    ...sessionConfig,
+    tools: { ...sessionConfig.tools, codeMode: { enabled: true, executor: "quickjs" } },
+  };
+  setRuntimeConfigSnapshot(config);
+  const owner: ToolOptions = { ...operator, config };
+  const sessionId = "read-only-participant-first-quickjs";
+  const lease = retainEmbeddedSessionPromptState(sessionId);
+  onTestFinished(() => {
+    lease[Symbol.dispose]();
+    clearEmbeddedSessionPromptStates([sessionId]);
+  });
+  const entries: SessionEntry[] = [];
+  const append = (customType: string, data: unknown) => {
+    entries.push({
+      type: "custom",
+      customType,
+      data: structuredClone(data),
+      id: `checkpoint-${entries.length}`,
+      parentId: null,
+      timestamp: "2026-12-03T00:00:00Z",
+    });
+  };
+  const routeKey = "anthropic/claude-test/anthropic-messages";
+  const authority = prepareParticipationTestRun({
+    kind: "send",
+    profileId: "guest-profile",
+    sessionKey,
+    permission: "read-only",
+  }).pluginExecutionAuthority;
+  const ceiling = authority.participationCeiling!;
+  const attempt = { config, provider: "anthropic", modelId: "claude-test" };
+  const turn = async (guest: boolean) => {
+    const runtime = createAgentHarnessToolSurfaceRuntimeCore(
+      {
+        config,
+        agentId: "main",
+        sessionKey,
+        modelToolsEnabled: true,
+        codeModeOverride:
+          guest &&
+          participationDisablesCodeMode({ ...attempt, participationCeiling: ceiling }, "main")
+            ? false
+            : undefined,
+      },
+      guest ? authority : undefined,
+    );
+    onTestFinished(runtime.cleanup);
+    const built = guest
+      ? createOpenClawCodingToolsInternal({
+          ...owner,
+          unverifiedExecutionPolicy: true,
+          senderId: "guest",
+          senderIsOwner: false,
+          pluginExecutionAuthority: authority,
+        })
+      : createOpenClawCodingTools(owner);
+    const visible = runtime.compactTools(built, { localModelLeanApplied: true }).tools;
+    const catalog = (runtime.toolSearchCatalogRef?.current?.entries ?? []).map(
+      (entry) => entry.name,
+    );
+    const toolPolicy = selectSessionToolPolicyDigest(
+      attempt,
+      "main",
+      guest ? ceiling : undefined,
+      (candidate) =>
+        hasSessionToolPin({
+          state: lease.state,
+          routeKey,
+          toolPolicy: candidate,
+          entries,
+          coveredToolNames: built.map((tool) => tool.name),
+        }),
+    );
+    const tools = prepareSessionToolSurface({
+      state: lease.state,
+      routeKey,
+      toolPolicy,
+      entries,
+      tools: built,
+      sessionId,
+    });
+    await persistSessionSystemPrompt(lease.state, append);
+    return { built, catalog, toolPolicy, tools, visible };
+  };
+  const guestFirst = await turn(true);
+  expect(guestFirst.visible.some(isCodeModeControlTool)).toBe(true);
+  expect(guestFirst.built.map((tool) => tool.name)).not.toContain("write");
+  expect(guestFirst.catalog).not.toContain("write");
+  const ownerTurn = await turn(false);
+  expect(ownerTurn.toolPolicy).not.toBe(guestFirst.toolPolicy);
+  expect(ownerTurn.catalog).toEqual(expect.arrayContaining(["write", "edit"]));
+  expect(surface(ownerTurn.tools).toSorted()).toEqual(surface(ownerTurn.built).toSorted());
+  expect(ownerTurn.tools.map((tool) => tool.name)).toEqual(
+    expect.arrayContaining(["write", "edit"]),
+  );
+  const guestAgain = await turn(true);
+  expect(guestAgain.visible.some(isCodeModeControlTool)).toBe(true);
+  expect(guestAgain.toolPolicy).toBe(ownerTurn.toolPolicy);
+  expect(surface(guestAgain.tools)).toEqual(surface(ownerTurn.tools));
 });
