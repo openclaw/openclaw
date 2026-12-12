@@ -265,7 +265,7 @@ export const DRAFTED_TOOLS = [
     "timeline",
     "withdraw",
   ].map((tool) => `knowledge_${tool}`),
-].sort();
+].toSorted();
 
 export const SCRIBE_NAME = /^[a-z][a-z0-9-]{0,47}$/;
 export const PLUGIN_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
