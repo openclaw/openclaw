@@ -1,4 +1,3 @@
-// Doctor cleanup for per-agent OAuth profiles shadowing fresher main-agent credentials.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -12,18 +11,19 @@ import {
   areOAuthCredentialsEquivalent,
   isSafeToAdoptMainStoreOAuthIdentity,
 } from "../../../agents/auth-profiles/oauth-shared.js";
+import { resolveSharedAuthStorePath } from "../../../agents/auth-profiles/path-resolve.js";
 import {
   loadPersistedAuthProfileStore,
   loadPersistedSharedAuthProfileStore,
 } from "../../../agents/auth-profiles/persisted.js";
-import { resolveSharedMainAuthAgentDir } from "../../../agents/auth-profiles/shared-main-dir.js";
+import { resolveAuthProfileDatabasePath } from "../../../agents/auth-profiles/sqlite.js";
 import { updateAuthProfileStoreWithLock } from "../../../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileStore, OAuthCredential } from "../../../agents/auth-profiles/types.js";
 import { resolveStateDir } from "../../../config/paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../../infra/errno.js";
 import { shortenHomePath } from "../../../utils.js";
-import { resolveLegacyAuthProfilesPath as resolveAuthStorePath } from "../../doctor-auth-legacy-paths.js";
+import { resolveLegacyAuthProfilesPath } from "../../doctor-auth-legacy-paths.js";
 
 type StaleOAuthProfileShadow = {
   agentDir: string;
@@ -31,7 +31,10 @@ type StaleOAuthProfileShadow = {
   profileId: string;
 };
 
-async function loadRawAuthProfileStore(authPath: string): Promise<Record<string, unknown> | null> {
+async function loadLegacyAuthProfileStore(
+  agentDir: string,
+): Promise<Record<string, unknown> | null> {
+  const authPath = resolveLegacyAuthProfilesPath(agentDir);
   try {
     const raw = JSON.parse(await fs.readFile(authPath, "utf8")) as unknown;
     if (!isRecord(raw)) {
@@ -116,7 +119,6 @@ function shouldRemoveLocalOAuthShadow(params: {
   return mainExpires >= localExpires;
 }
 
-/** Find local OAuth profiles that safely inherit fresher main-agent credentials instead. */
 export async function scanStaleOAuthProfileShadows(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -124,11 +126,11 @@ export async function scanStaleOAuthProfileShadows(params: {
 }): Promise<{ hits: StaleOAuthProfileShadow[]; warnings: string[] }> {
   const env = params.env ?? process.env;
   const now = params.now ?? Date.now();
-  const mainAuthPath = path.resolve(resolveAuthStorePath(resolveSharedMainAuthAgentDir(env)));
   const mainStore = loadPersistedSharedAuthProfileStore(env);
   if (!mainStore) {
     return { hits: [], warnings: [] };
   }
+  const sharedAuthPath = path.resolve(resolveSharedAuthStorePath(env));
   const hits: StaleOAuthProfileShadow[] = [];
   const warnings: string[] = [];
   const { dirs: candidateDirs, warnings: dirWarnings } = await collectCandidateAgentDirs(
@@ -137,11 +139,11 @@ export async function scanStaleOAuthProfileShadows(params: {
   );
   warnings.push(...dirWarnings);
   for (const agentDir of candidateDirs) {
-    const authPath = path.resolve(resolveAuthStorePath(agentDir));
-    if (authPath === mainAuthPath) {
+    const authPath = resolveAuthProfileDatabasePath(agentDir);
+    if (authPath === sharedAuthPath) {
       continue;
     }
-    const rawLocalStore = await loadRawAuthProfileStore(authPath).catch((error: unknown) => {
+    const rawLocalStore = await loadLegacyAuthProfileStore(agentDir).catch((error: unknown) => {
       warnings.push(String(error));
     });
     if (rawLocalStore === undefined) {
@@ -217,7 +219,7 @@ export function collectStaleOAuthProfileShadowWarnings(params: {
 }): string[] {
   return params.hits.map(
     (hit) =>
-      `- ${shortenHomePath(hit.authPath)} has stale OAuth auth profile ${hit.profileId}; it shadows the fresher main-agent credential. Run "${params.doctorFixCommand}" to remove the local shadow and inherit main auth.`,
+      `- ${shortenHomePath(hit.authPath)} has stale OAuth auth profile ${hit.profileId}; it shadows the shared credential. Run "${params.doctorFixCommand}" to remove the local copy and use shared auth.`,
   );
 }
 
@@ -242,7 +244,7 @@ export async function repairStaleOAuthProfileShadows(params: {
       continue;
     }
     try {
-      const rawStore = await loadRawAuthProfileStore(resolveAuthStorePath(agentDir));
+      const rawStore = await loadLegacyAuthProfileStore(agentDir);
       const removableIds = new Set(
         [...profileIds].filter((profileId) => !hasLegacyOAuthSidecarRef(rawStore, profileId)),
       );
@@ -264,13 +266,13 @@ export async function repairStaleOAuthProfileShadows(params: {
       });
       if (removedProfileIds.length > 0) {
         changes.push(
-          `Removed stale OAuth auth profile shadow ${removedProfileIds.length === 1 ? removedProfileIds[0] : `${removedProfileIds.length} profiles`} from ${shortenHomePath(resolveAuthStorePath(agentDir))}; this agent now inherits main auth.`,
+          `Removed stale OAuth auth profile shadow ${removedProfileIds.length === 1 ? removedProfileIds[0] : `${removedProfileIds.length} profiles`} from ${shortenHomePath(resolveAuthProfileDatabasePath(agentDir))}; this agent now uses shared auth.`,
         );
       }
     } catch (error) {
       warnings.push(
         `Failed to remove stale OAuth auth profile shadow from ${shortenHomePath(
-          resolveAuthStorePath(agentDir),
+          resolveAuthProfileDatabasePath(agentDir),
         )}: ${String(error)}`,
       );
     }
