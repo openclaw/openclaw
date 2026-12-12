@@ -28,6 +28,26 @@ import * as sessionForkRun from "./session-fork-run.js";
 import * as sessionMaintenance from "./session-maintenance/run.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "./sessions/compaction/checkpoint.js";
 import { checkpointText } from "./sessions/compaction/checkpoint.test-support.js";
+
+const keepWarmInfo = vi.hoisted(() => vi.fn());
+vi.mock("../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (subsystem: string) => {
+      const logger = actual.createSubsystemLogger(subsystem);
+      return subsystem === "agents/prompt-cache-keep-warm"
+        ? {
+            ...logger,
+            info: (...args: Parameters<typeof logger.info>) => {
+              keepWarmInfo(...args);
+              logger.info(...args);
+            },
+          }
+        : logger;
+    },
+  };
+});
 import { AuthStorage, ModelRegistry } from "./sessions/index.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
@@ -228,8 +248,11 @@ describe("keep-warm eligibility", () => {
     agentRuntimeOverride?: string;
     fastMode?: "auto" | "ultrafast";
     replyTimestamp: number;
-    /** The last turn yielded to children: `handoff`, or `running` with a call unanswered. */
-    tail?: "handoff" | "running";
+    /**
+     * The last turn called sessions_yield: `handoff` yielded, `declined` found nothing to wait
+     * on, and `running` still has a call unanswered.
+     */
+    tail?: "handoff" | "declined" | "running";
     /** Automation started the last turn: the row's last human interaction is an hour older. */
     automation?: true;
     /** Pings an earlier keep-warm series recorded on this idle stretch. */
@@ -304,7 +327,11 @@ describe("keep-warm eligibility", () => {
       totalTokens: params.promptTokens + 2,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
     };
-    const yieldTurn = async (timestamp: number, answered: readonly string[]) => {
+    const yieldTurn = async (
+      timestamp: number,
+      answered: readonly string[],
+      yieldStatus: "yielded" | "nothing_pending",
+    ) => {
       await manager.appendMessageAsync({
         role: "assistant",
         content: [
@@ -318,26 +345,36 @@ describe("keep-warm eligibility", () => {
         stopReason: "toolUse",
         timestamp,
       });
-      for (const [id, toolName] of [
-        ["call-spawn", "sessions_spawn"],
-        ["call-yield", "sessions_yield"],
-      ]) {
-        if (answered.includes(id!)) {
+      for (const [id, toolName, status] of [
+        ["call-spawn", "sessions_spawn", "accepted"],
+        ["call-yield", "sessions_yield", yieldStatus],
+      ] as const) {
+        if (answered.includes(id)) {
           await manager.appendMessageAsync({
             role: "toolResult",
-            toolCallId: id!,
-            toolName: toolName!,
-            content: [{ type: "text", text: "accepted" }],
+            toolCallId: id,
+            toolName,
+            content: [{ type: "text", text: JSON.stringify({ status }) }],
             isError: false,
             timestamp: timestamp + 1,
           });
         }
       }
+      if (yieldStatus === "yielded" && answered.includes("call-yield")) {
+        // The runtime's record that sessions_yield ended the turn.
+        await manager.appendCustomMessageEntryAsync(
+          "openclaw.sessions_yield",
+          "Turn yielded.",
+          false,
+          { source: "sessions_yield", message: "Turn yielded." },
+        );
+      }
     };
-    if (params.tail === "handoff" || params.tail === "running") {
+    if (params.tail) {
       await yieldTurn(
         params.replyTimestamp,
-        params.tail === "handoff" ? ["call-spawn", "call-yield"] : ["call-spawn"],
+        params.tail === "running" ? ["call-spawn"] : ["call-spawn", "call-yield"],
+        params.tail === "declined" ? "nothing_pending" : "yielded",
       );
     } else {
       await manager.appendMessageAsync({
@@ -357,8 +394,8 @@ describe("keep-warm eligibility", () => {
       storePath: params.storePath,
       dueAtMs: params.replyTimestamp + 28 * 60_000,
     });
-    // The reply a series anchors on.
-    return manager.getBranch().at(-1)!.id;
+    // The last message, which a series anchors on.
+    return manager.getBranch().findLast((item) => item.type === "message")!.id;
   }
 
   it.each([
@@ -370,6 +407,7 @@ describe("keep-warm eligibility", () => {
       slot: "ping",
     },
     { name: "a turn with a tool call still running", tail: "running", slot: "none" },
+    { name: "a turn whose yield found nothing to wait on", tail: "declined", slot: "none" },
     { name: "an automation turn waiting on its children", tail: "handoff", automation: true },
   ] as const)("gives $name its slot", async (row) => {
     await withSessionState("keep-warm-handoff", async ({ scope, state: fixtureState }) => {
@@ -443,6 +481,11 @@ describe("keep-warm eligibility", () => {
       promptCacheKeepWarmState.candidates.clear();
       promptCacheKeepWarmState.providerBackoffUntil.clear();
       const replyTs = 1_700_000_000_000;
+      keepWarmInfo.mockClear();
+      const skipReasons = () =>
+        keepWarmInfo.mock.calls
+          .filter(([message]) => message === "Prompt cache keep-warm skipped")
+          .map(([, meta]) => (meta as { reason: string }).reason);
       try {
         for (const [name, fastMode] of [
           ["ultrafast", "ultrafast"],
@@ -496,6 +539,31 @@ describe("keep-warm eligibility", () => {
           "agent:main:dashboard:standard",
         ]);
         expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+        expect(skipReasons()).toEqual(["prewarm unsupported on the ultrafast tier"]);
+
+        // The same session skipped again logs nothing new; a replacement session under the
+        // same key logs its own skip.
+        promptCacheKeepWarmState.candidates.set("main\u0000agent:main:dashboard:ultrafast", {
+          agentId: "main",
+          sessionKey: "agent:main:dashboard:ultrafast",
+          storePath: scope.storePath,
+          dueAtMs: replyTs + 28 * 60_000,
+        });
+        await runPromptCacheKeepWarm(new AbortController().signal);
+        expect(skipReasons()).toHaveLength(1);
+        await seedKeepWarmCandidate({
+          storePath: scope.storePath,
+          sessionKey: "agent:main:dashboard:ultrafast",
+          sessionId: "ultrafast-sid-2",
+          promptTokens: 100_000,
+          replyTimestamp: replyTs,
+          fastMode: "ultrafast",
+        });
+        await runPromptCacheKeepWarm(new AbortController().signal);
+        expect(skipReasons()).toEqual([
+          "prewarm unsupported on the ultrafast tier",
+          "prewarm unsupported on the ultrafast tier",
+        ]);
       } finally {
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.providerBackoffUntil.clear();

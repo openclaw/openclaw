@@ -67,6 +67,7 @@ import {
   scheduleSessionMaintenance,
 } from "./session-maintenance/run.js";
 import { resolveSessionSpeedModelRef } from "./session-model-ref.js";
+import { SESSIONS_YIELD_MARKER } from "./sessions-yield-context.js";
 import {
   collectCheckpointMessages,
   runCheckpointCompaction,
@@ -126,6 +127,7 @@ const NOTED_SKIPS = new Set([
   "prewarm unsupported on the ultrafast tier",
   "not interactive",
 ]);
+const MAX_NOTED_SKIPS = 256;
 const notedSkips = new Map<string, string>();
 
 type Route = { provider: string; model: string };
@@ -415,6 +417,11 @@ function readSettledReply(
   lastMessageIndex: number,
 ): { reply: AssistantHistoryMessage; index: number; handoff: boolean } | undefined {
   const results = new Set<string>();
+  let yielded = false;
+  // The runtime records this marker only after sessions_yield ended the turn.
+  const handedOff = branch
+    .slice(lastMessageIndex + 1)
+    .some((item) => item.type === "custom_message" && item.customType === SESSIONS_YIELD_MARKER);
   for (let index = lastMessageIndex; index >= 0; index--) {
     const item = branch[index];
     if (item?.type !== "message") {
@@ -423,6 +430,7 @@ function readSettledReply(
     const { message } = item;
     if (message.role === "toolResult") {
       results.add(message.toolCallId);
+      yielded ||= message.toolName === "sessions_yield" && !message.isError;
       continue;
     }
     if (message.role !== "assistant") {
@@ -433,7 +441,8 @@ function readSettledReply(
     }
     const calls = message.content.filter((block) => block.type === "toolCall");
     return message.stopReason === "toolUse" &&
-      calls.some((call) => call.name === "sessions_yield") &&
+      handedOff &&
+      yielded &&
       calls.every((call) => results.has(call.id))
       ? { reply: message, index, handoff: true }
       : undefined;
@@ -707,11 +716,19 @@ async function processCandidate(
   if (held) {
     state.held.discard(key, held);
   }
+  const noted = `${key}\0${entry.sessionId}`;
   if (typeof plan === "string") {
     if (!NOTED_SKIPS.has(plan)) {
       log.debug(`No keep-warm for ${candidate.sessionKey}: ${plan}`);
-    } else if (notedSkips.get(key) !== plan) {
-      notedSkips.set(key, plan);
+    } else if (notedSkips.get(noted) !== plan) {
+      notedSkips.delete(noted);
+      notedSkips.set(noted, plan);
+      for (const oldest of notedSkips.keys()) {
+        if (notedSkips.size <= MAX_NOTED_SKIPS) {
+          break;
+        }
+        notedSkips.delete(oldest);
+      }
       log.info("Prompt cache keep-warm skipped", {
         sessionKeyHash: redactIdentifier(candidate.sessionKey),
         reason: plan,
@@ -719,7 +736,7 @@ async function processCandidate(
     }
     return undefined;
   }
-  notedSkips.delete(key);
+  notedSkips.delete(noted);
   const { series, touchAt, source } = plan;
   const now = Date.now();
   const leadMs = resolvePromptCacheKeepWarmLeadMs(series.ttlMs);
@@ -919,6 +936,7 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
   if (cfg.agents?.defaults?.promptCacheKeepWarm === false) {
     state.candidates.clear();
     state.held.clear();
+    notedSkips.clear();
     return Infinity;
   }
   if (isMemoryPressureHigh()) {

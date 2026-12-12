@@ -346,8 +346,9 @@ A session gets prewarms only when all of these hold:
 - The last reply settled on the session's current route, with no compaction,
   reset or model change after it, its prompt was at least 50,000 tokens, and it
   still has headroom below the model's compaction threshold. A turn that handed
-  off to subagents with `sessions_yield` also counts as settled once every tool
-  call in that batch has its result, so the cache stays warm while the parent
+  off to subagents with `sessions_yield` also counts as settled once the yield
+  succeeded and every tool call in that batch has its result (a yield that found
+  nothing to wait on, deferred or failed does not count), so the cache stays warm while the parent
   waits for its children. A handoff gets prewarms only, never an idle summary.
   A tool call that is still running gets none.
 - A person used the session within one cache lifetime of its last request.
