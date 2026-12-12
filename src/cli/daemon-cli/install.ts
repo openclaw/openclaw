@@ -14,7 +14,6 @@ import { resolveFutureConfigActionBlock } from "../../config/future-version-guar
 import { readConfigFileSnapshotForWrite } from "../../config/io.js";
 import { replaceConfigFile } from "../../config/mutate.js";
 import { resolveGatewayPort } from "../../config/paths.js";
-import { stateDirectoryEnvironmentKeys } from "../../config/state-dir.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
 import { normalizeWindowsTaskIdentity } from "../../daemon/constants.js";
 import {
@@ -99,7 +98,7 @@ import {
 } from "../../infra/host-env-security.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
 import { isPathInside } from "../../infra/path-guards.js";
-import { resolveEnvironmentValue } from "../../infra/process-env.js";
+import { applyProcessEnvKeys, resolveEnvironmentValue } from "../../infra/process-env.js";
 import { parseTcpPort } from "../../infra/tcp-port.js";
 import { spawnCommand } from "../../process/exec-spawn.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -196,6 +195,9 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
       savedScript = { edit, externalRedirection };
     },
   });
+  if (command && !savedScript) {
+    throw new Error("The registered action is not a managed Gateway launcher.");
+  }
   const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   if (!root) {
     throw new Error("Could not locate the candidate Git installation.");
@@ -234,21 +236,15 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   ) {
     throw new Error("The saved Gateway scope could not be verified for candidate Doctor.");
   }
+  const scope = {
+    OPENCLAW_PROFILE: savedEnv.OPENCLAW_PROFILE,
+    OPENCLAW_STATE_DIR: savedEnv.OPENCLAW_STATE_DIR,
+    OPENCLAW_CONFIG_PATH: savedEnv.OPENCLAW_CONFIG_PATH,
+    OPENCLAW_WINDOWS_TASK_NAME: savedEnv.OPENCLAW_WINDOWS_TASK_NAME,
+  };
   await spawnCommand(
-    [
-      command?.programArguments[0] ?? process.execPath,
-      path.join(root, "openclaw.mjs"),
-      "doctor",
-      "--fix",
-      "--non-interactive",
-    ],
-    {
-      baseEnv: savedEnv,
-      cwd: command?.workingDirectory,
-      stdin: "ignore",
-      stdout: "inherit",
-      stderr: "inherit",
-    },
+    [process.execPath, path.join(root, "openclaw.mjs"), "doctor", "--fix", "--non-interactive"],
+    { env: scope, stdin: "ignore", stdout: "inherit", stderr: "inherit" },
   );
   const noOtherBindings = async () =>
     !(await hasOtherWindowsServiceBindings(invokingEnv, taskName));
@@ -322,8 +318,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   const { installDatabaseProcessRole } =
     await import("../../infra/database-engine/admission-scope.js");
   const { ensureOpenClawExecMarkerOnProcess } = await import("../../infra/openclaw-exec-env.js");
-  const { loadWorkspaceDotEnvFile, loadGlobalRuntimeDotEnvFiles } =
-    await import("../../infra/dotenv.js");
+  const { loadGlobalRuntimeDotEnvFiles } = await import("../../infra/dotenv-global.js");
   const { ensureConfigReady } = await import("../program/config-guard.js");
   const { runCliWithExitFinalization } = await import("../one-shot-exit.js");
   const { withCliCommandCleanup, withCliProcessScope } =
@@ -331,20 +326,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   const { closeCliResources } = await import("../runtime-cleanup.js");
   installDatabaseProcessRole("cli-oneshot");
   ensureOpenClawExecMarkerOnProcess();
-  for (const key of [
-    ...stateDirectoryEnvironmentKeys,
-    "OPENCLAW_CONFIG_PATH",
-    "OPENCLAW_WINDOWS_TASK_NAME",
-  ]) {
-    if (savedEnv[key] === undefined) {
-      delete process.env[key];
-    } else {
-      process.env[key] = savedEnv[key];
-    }
-  }
-  if (workingDirectory) {
-    loadWorkspaceDotEnvFile(path.join(workingDirectory, ".env"));
-  }
+  applyProcessEnvKeys(Object.keys(scope), scope);
   loadGlobalRuntimeDotEnvFiles({ env: process.env });
   normalizeEnv();
   const env = { ...process.env, OPENCLAW_TASK_SCRIPT: sourcePath };

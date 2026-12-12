@@ -203,7 +203,7 @@ function Check-ExistingOpenClaw { return $true }
 function Install-OpenClawFromGit { $script:Installed = $true; return $true }
 function Get-NpmCommandPath { throw 'no previous npm owner' }
 function Ensure-OpenClawOnPath { return $true }
-function Get-OpenClawCommandPath { return $gitWrapper }
+function Resolve-CommandPath { return $gitWrapper }
 function Invoke-OpenClawCommand {
     $command = $args -join ' '
     switch ($command) {
@@ -305,6 +305,7 @@ function Get-Command {
     $nativePath = $env:PATH
     try {
         if ($env:OS -ne 'Windows_NT') {
+            if ($Name -eq 'openclaw') { $Name = 'openclaw.cmd' }
             $env:PATH = $env:Path.Replace(';', ':')
             foreach ($bin in ($env:Path -split ';')) {
                 $candidate = Join-Path $bin 'openclaw.cmd'
@@ -396,10 +397,16 @@ try {
             if ($script:RefreshReached -or -not (Test-Path -LiteralPath $script:PackageRoot) -or [IO.File]::ReadAllText($script:SavedCommand) -ne $npmEntry) { throw 'Coexisting npm was treated as a cutover' }
             [IO.File]::WriteAllText($npmShim, "REM customized$crlf$npmBytes")
             $script:SavedPath = $env:Path = "$script:NpmPrefix;$gitBin"
+            $savedNpm = (Get-Command openclaw).Source
+            if ($env:OS -eq 'Windows_NT') {
+                $savedNpm = Join-Path $root 'openclaw.exe'
+                Copy-Item "$env:SystemRoot\System32\where.exe" $savedNpm
+                $script:SavedPath = "$root;$gitBin"
+            }
             $script:DoctorRan = $false
             $output = (Main *>&1 | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
             if (-not $script:DoctorRan -or (Get-OpenClawCommandPath) -ne $gitWrapper -or -not (Test-Path $npmEntry)) { throw 'Custom shim displaced Git or authorized npm removal' }
-            if ($script:InstallExitCode -eq 0 -or $output -match 'installed successfully|Upgrade complete' -or !$output.Contains($gitWrapper) -or !$output.Contains($npmShim)) { throw 'Only the installer selected Git' }
+            if ($script:InstallExitCode -eq 0 -or $output -match 'installed successfully|Upgrade complete' -or !$output.Contains($gitWrapper) -or !$output.Contains($savedNpm)) { throw 'Only the installer selected Git' }
             $script:SavedPath = $gitBin
             $script:InstallExitCode = 0
             $script:VersionFails = $true

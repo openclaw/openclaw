@@ -1164,17 +1164,7 @@ function Test-GitFilterSupport {
 }
 
 function Get-OpenClawCommandPath {
-    $openclawCmd = Get-Command openclaw.cmd -ErrorAction SilentlyContinue
-    if ($openclawCmd -and $openclawCmd.Source) {
-        return $openclawCmd.Source
-    }
-
-    $openclaw = Get-Command openclaw -ErrorAction SilentlyContinue
-    if ($openclaw -and $openclaw.Source) {
-        return $openclaw.Source
-    }
-
-    return $null
+    return (Resolve-CommandPath -Candidates @("openclaw.cmd", "openclaw"))
 }
 
 function Invoke-OpenClawCommand {
@@ -2730,7 +2720,7 @@ function Main {
         $processPath = $env:Path
         try {
             $env:Path = Get-SavedWindowsPath
-            $savedCommand = Get-OpenClawCommandPath
+            $savedCommand = Resolve-CommandPath -Candidates @("openclaw")
         } finally {
             $env:Path = $processPath
         }
