@@ -153,7 +153,7 @@ export function registerSecurityCli(program: Command) {
         if (
           fixResult.errors.length === 0 &&
           fixResult.changes.length === 0 &&
-          fixResult.actions.every((a) => !a.ok)
+          fixResult.actions.every((a) => !a.ok && !a.error)
         ) {
           lines.push(muted("Fixes: no changes applied"));
         } else {

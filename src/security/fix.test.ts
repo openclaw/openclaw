@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
@@ -251,6 +251,99 @@ describe("security fix", () => {
     expectPerms((await fs.stat(legacyAuthPath)).mode & 0o777, 0o600);
   });
 
+  it.runIf(!isWindows)("reports a failed chmod while retaining independent repairs", async () => {
+    const stateDir = await createStateDir("partial-repair");
+    const configPath = path.join(stateDir, "openclaw.json");
+    await writePublicFile(
+      configPath,
+      JSON.stringify({ channels: { telegram: { groupPolicy: "open" } } }),
+    );
+    const deniedPath = path.join(stateDir, "credentials", "denied.json");
+    const repairedPath = path.join(stateDir, "credentials", "repaired.json");
+    await writePublicFile(deniedPath);
+    await writePublicFile(repairedPath);
+    const chmod = fs.chmod.bind(fs);
+    using _ = vi.spyOn(fs, "chmod").mockImplementation(async (target, mode) => {
+      if (target === deniedPath) {
+        throw Object.assign(new Error("EPERM: synthetic chmod refusal"), { code: "EPERM" });
+      }
+      await chmod(target, mode);
+    });
+
+    const result = await runFix(stateDir, configPath, []);
+
+    expect(result.ok).toBe(false);
+    expect(result.errors).toEqual([]);
+    expect(result.actions).toContainEqual(
+      expect.objectContaining({
+        path: deniedPath,
+        ok: false,
+        error: expect.stringContaining("EPERM: synthetic chmod refusal"),
+      }),
+    );
+    expect(result.actions).toContainEqual(
+      expect.objectContaining({ path: repairedPath, ok: true }),
+    );
+    expectPerms((await fs.stat(deniedPath)).mode & 0o777, 0o644);
+    expectPerms((await fs.stat(repairedPath)).mode & 0o777, 0o600);
+    expect(await fs.readFile(deniedPath, "utf8")).toBe("{}\n");
+    expect(result.configWritten).toBe(true);
+    const written = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
+    expect(written.channels?.telegram?.groupPolicy).toBe("allowlist");
+  });
+
+  it.runIf(!isWindows)(
+    "does not treat already-correct, missing or symlink targets as failures",
+    async () => {
+      const stateDir = await createStateDir("skipped-permissions");
+      const configPath = path.join(stateDir, "openclaw.json");
+      await fs.chmod(stateDir, 0o700);
+      await fs.writeFile(configPath, "{}\n", { mode: 0o600 });
+      const target = path.join(fixtureRoot, "symlink-target");
+      await fs.mkdir(target, { mode: 0o755 });
+      await fs.chmod(target, 0o755);
+      await fs.symlink(target, path.join(stateDir, "credentials"));
+
+      const result = await runFix(stateDir, configPath, []);
+
+      expect(result.ok).toBe(true);
+      expect(result.errors).toEqual([]);
+      expect(result.configWritten).toBe(false);
+      expect(result.actions.every((action) => !action.ok)).toBe(true);
+      expect(result.actions.map((action) => action.skipped)).toEqual(
+        expect.arrayContaining(["already", "missing", "symlink"]),
+      );
+      expectPerms((await fs.stat(target)).mode & 0o777, 0o755);
+      expect(await fs.readFile(configPath, "utf8")).toBe("{}\n");
+    },
+  );
+
+  it.runIf(!isWindows && process.getuid?.() !== 0)(
+    "reports a real unprivileged lstat EACCES",
+    async () => {
+      const stateDir = await createStateDir("unreadable-agent-parent");
+      const configPath = path.join(stateDir, "openclaw.json");
+      await fs.writeFile(configPath, "{}\n", { mode: 0o600 });
+      const blocked = path.join(stateDir, "agents");
+      await fs.mkdir(blocked, { mode: 0o700 });
+      await fs.chmod(blocked, 0o000);
+      try {
+        const result = await runFix(stateDir, configPath, []);
+        expect(result.actions).toContainEqual(
+          expect.objectContaining({
+            path: path.join(blocked, "main"),
+            ok: false,
+            error: expect.stringContaining("EACCES"),
+          }),
+        );
+        expect(result.ok).toBe(false);
+        expect(await fs.readFile(configPath, "utf8")).toBe("{}\n");
+      } finally {
+        await fs.chmod(blocked, 0o700);
+      }
+    },
+  );
+
   it.runIf(process.platform !== "win32").each([
     { name: "rejects escaped includes", allowed: false },
     { name: "keeps explicitly allowed include roots", allowed: true },
@@ -289,6 +382,7 @@ describe("security fix", () => {
         }),
       );
     } else {
+      expect(result.ok).toBe(false);
       expect(result.actions.some((action) => action.path === externalPath)).toBe(false);
       expectPerms((await fs.stat(safePath)).mode & 0o777, 0o600);
     }
