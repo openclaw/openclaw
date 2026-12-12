@@ -58,6 +58,10 @@ function addSessionsListOptions(command: Command): Command {
     .option("--limit <count>", 'Max sessions to show (default: 100; use "all" for full output)');
 }
 
+function collectSessionKeys(value: string, previous: string[] | undefined): string[] {
+  return [...(previous ?? []), value];
+}
+
 function addSessionsGatewayOptions(command: Command): Command {
   return command
     .option("--agent <id>", "Agent id that owns the session (required for global keys)")
@@ -303,6 +307,52 @@ export function registerStatusHealthSessionsCommands(program: Command) {
       limit: opts.limit ?? parentOpts?.limit,
     });
   });
+
+  addSessionsGatewayOptions(
+    sessionsCmd
+      .command("search")
+      .description("Search stored conversation transcripts through the Gateway")
+      .argument("<query>", "Words or phrase to look for in indexed transcripts")
+      .option("--session <key>", "Restrict to a session key (repeatable)", collectSessionKeys)
+      .option("--limit <count>", "Max matches to show (default: 10; max: 25)"),
+  )
+    .addHelpText(
+      "after",
+      () =>
+        `\n${theme.heading("Examples:")}\n${formatHelpExamples([
+          ['openclaw sessions search "deploy failed"', "Search every indexed transcript."],
+          ['openclaw sessions search "rotation" --agent work', "Scope to one agent."],
+          [
+            'openclaw sessions search "retry" --session "agent:main:incident"',
+            "Search a single conversation.",
+          ],
+          ['openclaw sessions search "certificate" --limit 20 --json', "Machine-readable hits."],
+        ])}\n\n${theme.muted(
+          "Searches what the Gateway has indexed; very recent turns may still be indexing.",
+        )}`,
+    )
+    .action(async (query: string, opts: Record<string, unknown>, actionCommand: Command) => {
+      const parentOpts = actionCommand.parent?.opts() as Record<string, unknown> | undefined;
+      await runCommandWithRuntime(defaultRuntime, async () => {
+        const { sessionsSearchCommand } = await import("../../commands/sessions-search.js");
+        await sessionsSearchCommand(
+          {
+            query,
+            agent: (opts.agent as string | undefined) ?? (parentOpts?.agent as string | undefined),
+            session: opts.session as string[] | undefined,
+            limit: (opts.limit as string | undefined) ?? (parentOpts?.limit as string | undefined),
+            json: Boolean(opts.json || parentOpts?.json),
+            url: (opts.url as string | undefined) ?? (parentOpts?.url as string | undefined),
+            token: (opts.token as string | undefined) ?? (parentOpts?.token as string | undefined),
+            password:
+              (opts.password as string | undefined) ?? (parentOpts?.password as string | undefined),
+            timeout:
+              (opts.timeout as string | undefined) ?? (parentOpts?.timeout as string | undefined),
+          },
+          defaultRuntime,
+        );
+      });
+    });
 
   sessionsCmd
     .command("cleanup")
