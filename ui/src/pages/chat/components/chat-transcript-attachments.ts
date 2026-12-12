@@ -21,9 +21,11 @@ function sourceName({ url }: ImageBlock): string | undefined {
   if (!url || /^(?:data|blob):/i.test(url)) {
     return undefined;
   }
-  // Relative media routes are read as URLs: the label decodes the filename and drops the
-  // ticket query; the link itself is unchanged.
-  const source = /^\/(?:[^?#]*\/)?media\//.test(url) ? `https://openclaw.invalid${url}` : url;
+  // Same-origin media routes are read as URLs: the label decodes the filename and drops the
+  // ticket query; the link is unchanged. Other absolute paths keep filesystem names.
+  const source = /^\/(?:media|__openclaw__\/(?:assistant-)?media|api\/chat\/media)\//.test(url)
+    ? `https://openclaw.invalid${url}`
+    : url;
   const name = labelForMediaPath(source);
   const stem = /^(.+)\.[a-z\d]{1,8}$/i.exec(name)?.[1];
   return stem && !/^[\da-f-]{16,}$/i.test(stem) && name !== URL.parse(source)?.hostname

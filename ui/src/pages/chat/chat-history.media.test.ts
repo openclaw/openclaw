@@ -92,6 +92,8 @@ it.each([
   ["/media/outbound/chart.png?ticket=synthetic#view", "chart.png"],
   ["/media/outbound/Q3%20revenue%20chart.png?ticket=synthetic", "Q3 revenue chart.png"],
   ["/media/outbound/?ticket=synthetic", undefined],
+  ["/home/synthetic/project/media/chart#final.png", "chart#final.png"],
+  ["/home/synthetic/project/media/Q3%20chart.png", "Q3%20chart.png"],
   ["/__openclaw__/media/photo.png?mediaTicket=signed#preview", "photo.png"],
   ["https://cdn.example.invalid", undefined],
   ["data:image/png;base64,AA==", undefined],
