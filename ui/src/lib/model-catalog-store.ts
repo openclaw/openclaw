@@ -1,10 +1,9 @@
 import type { GatewayProtocolRequestOptions } from "@openclaw/gateway-client/browser";
-import { sleepWithAbort } from "@openclaw/retry";
+import { racePromiseWithAbortSignal, sleepWithAbort } from "@openclaw/retry";
 import type {
   ModelsListParams,
   ModelsSnapshotEvent,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { createDeferredCore } from "../../../src/shared/deferred.js";
 import type { ModelCatalogResult } from "../api/types.ts";
 import type { ApplicationGateway } from "../app/context.ts";
 import { t } from "../i18n/index.ts";
@@ -15,7 +14,7 @@ import {
 } from "./gateway-availability.ts";
 import {
   invalidateModelCatalogCache,
-  invalidateModelCatalogEntry,
+  peekModelCatalogByKey,
   isModelCatalogRetired,
   beginModelCatalogRead,
   getModelCatalogCache,
@@ -121,20 +120,7 @@ export function peekModelCatalog(
   options: ModelsListParams,
   { allowStale = false }: { allowStale?: boolean } = {},
 ): ModelCatalogResult | undefined {
-  const cache = modelCatalogCache.get(client)?.entries;
-  const key = modelCatalogKey(modelCatalogParams(options));
-  const entry = cache?.get(key);
-  if (entry?.expiresAt !== undefined && entry.expiresAt <= Date.now()) {
-    invalidateModelCatalogEntry(client, entry);
-  }
-  if (entry?.invalidated && !allowStale) {
-    return undefined;
-  }
-  if (cache && entry?.result) {
-    cache.delete(key);
-    cache.set(key, entry);
-  }
-  return entry?.result;
+  return peekModelCatalogByKey(client, modelCatalogKey(modelCatalogParams(options)), allowStale);
 }
 
 /** Cache exact Gateway projections; concurrent readers share deadline and refresh intent. */
@@ -145,36 +131,24 @@ export async function loadModelCatalog(
   const { signal, timeoutMs, ...requestOptions } = options;
   signal?.throwIfAborted();
   const params = modelCatalogParams(requestOptions);
+  const key = modelCatalogKey(params);
   if (!params.refresh) {
     const snapshot = modelCatalogCache.get(client)?.snapshot;
-    if (
-      snapshot &&
-      (timeoutMs == null || timeoutMs >= 1_000) &&
-      (!snapshot.scope ||
-        modelCatalogKey({
-          ...snapshot.scope,
-          agentId: snapshot.scope.agentId ?? params.agentId,
-        }) === modelCatalogKey(params))
-    ) {
+    if (snapshot && (timeoutMs == null || timeoutMs >= 1_000) && snapshot.matches(params, key)) {
       // Short URLs acquire their scope from publication; the lookup below still
       // requires the exact projection before reusing its result.
-      await subscribeToSharedRequest(
-        { promise: snapshot.promise, subscribers: new Set<object>() },
-        {},
-        signal,
-      );
+      await racePromiseWithAbortSignal(snapshot.promise, signal, (aborted) => aborted.reason);
       signal?.throwIfAborted();
       if (modelCatalogCache.get(client) !== snapshot.cache) {
         throw new DOMException("Model catalog connection retired", "AbortError");
       }
     }
-    const result = peekModelCatalog(client, params);
+    const result = peekModelCatalogByKey(client, key);
     if (result) {
       return result;
     }
   }
   const cache = getModelCatalogCache(client);
-  const key = modelCatalogKey(params);
   for (const existing of cache.requests.get(key) ?? []) {
     if (
       !existing.retired &&
@@ -191,16 +165,13 @@ export async function loadModelCatalog(
   const requests = cache.requests.get(key) ?? new Set<ModelCatalogRequest>();
   cache.requests.set(key, requests);
   const controller = new AbortController();
-  const completion = createDeferredCore<ModelCatalogResult>();
   const pending: ModelCatalogRequest = {
     scope: params,
     timeoutMs,
     retired: false,
     statusChanged: false,
     controller,
-    promise: completion.promise,
-    resolve: completion.resolve,
-    reject: completion.reject,
+    ...Promise.withResolvers<ModelCatalogResult>(),
     subscribers: new Set(),
   };
   requests.add(pending);
@@ -224,39 +195,36 @@ export async function loadModelCatalog(
       }
     }
   };
-  const followCurrentDisplay = () => {
+  const settle = (complete: () => void) => {
     if (
-      !pending.retired ||
-      params.refresh ||
-      !pending.subscribers.size ||
-      controller.signal.aborted
+      pending.retired &&
+      !params.refresh &&
+      pending.subscribers.size &&
+      !controller.signal.aborted
     ) {
-      return false;
+      void loadModelCatalog(client, { ...params, timeoutMs, signal: controller.signal }).then(
+        pending.resolve,
+        pending.reject,
+      );
+    } else {
+      complete();
     }
-    // Direct readers can outlive their catalog generation. Explicit discovery returns its
-    // own attempt's outcome, and a retired subscriber never starts another read.
-    void loadModelCatalog(client, { ...params, timeoutMs, signal: controller.signal }).then(
-      pending.resolve,
-      pending.reject,
-    );
-    return true;
   };
   void request()
     .then(
-      (result) => {
-        if (followCurrentDisplay()) {
-          return;
-        }
-        if (!pending.retired) {
-          publishModelCatalogResult(read, params, result, !params.refresh && pending.statusChanged);
-        }
-        pending.resolve(result);
-      },
-      (error: unknown) => {
-        if (!followCurrentDisplay()) {
-          pending.reject(error);
-        }
-      },
+      (result) =>
+        settle(() => {
+          if (!pending.retired) {
+            publishModelCatalogResult(
+              read,
+              params,
+              result,
+              !params.refresh && pending.statusChanged,
+            );
+          }
+          pending.resolve(result);
+        }),
+      (error: unknown) => settle(() => pending.reject(error)),
     )
     .catch(pending.reject)
     .finally(() => {

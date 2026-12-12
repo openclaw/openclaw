@@ -457,3 +457,118 @@ it("requests approval replay only for an authenticated profile, not a bare princ
   const profile = { id: "creator", identity: { type: "profile" as const, id: "creator" } };
   expect(canSubscribeSessionApprovals(hello, undefined, profile)).toBe(true);
 });
+
+it("keeps the offered catalog receipt through the adopted transport's reconnect hello", async () => {
+  const { socket, connect } = await handshake();
+  const hello = { type: "hello-ok", protocol: PROTOCOL_VERSION };
+  socket.emitMessage({ type: "res", id: connect.id, ok: true, payload: hello });
+  await vi.dynamicImportSettled();
+  const revision = "a".repeat(43);
+  const target = { sessionKey: key };
+  let offered: string | undefined;
+  const receive = vi.fn();
+  boot.adopt({
+    ...options,
+    get modelCatalog() {
+      offered = undefined;
+      return target;
+    },
+    get knownModelCatalogRevision() {
+      return (offered = revision);
+    },
+    onEvent(event) {
+      if (offered === (event.payload as { revision?: string }).revision) {
+        receive(event);
+      }
+    },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  socket.emitClose(1006, "reconnect");
+  await vi.advanceTimersByTimeAsync(1_000);
+  const next = wsInstances.at(-1)!;
+  next.emitOpen();
+  next.emitConnectChallenge({
+    nonce: "reconnect-nonce",
+    ts: 1_800_000_000_000,
+    capabilities: ["model-catalog-snapshot", "model-catalog-revision"],
+  });
+  await boot.client.connectSent;
+  const request = JSON.parse(next.sent.at(-1)!);
+  expect(request.params.knownModelCatalogRevision).toBe(revision);
+  next.emitMessage({ type: "res", id: request.id, ok: true, payload: hello });
+  await vi.dynamicImportSettled();
+  const payload = { target, scope: target, revision, unchanged: true };
+  next.emitMessage({ type: "event", event: "models.snapshot", payload });
+  expect(receive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ payload }));
+});
+
+it.each([false, true])(
+  "adopts only the catalog target actually negotiated before hello: %s",
+  async (supported) => {
+    boot.client.stop();
+    const target = { sessionKey: key };
+    boot = new EarlyGateway({ ...options, modelCatalog: target }, key, undefined, href);
+    const socket = wsInstances.at(-1)!;
+    socket.emitOpen();
+    socket.emitConnectChallenge({
+      nonce: "early-catalog",
+      ts: 1_800_000_000_000,
+      capabilities: supported ? ["model-catalog-snapshot"] : [],
+    });
+    await boot.client.connectSent;
+    const frame = JSON.parse(socket.sent.at(-1)!);
+    expect(frame.params.modelCatalog).toEqual(supported ? target : undefined);
+    const hello = { type: "hello-ok", protocol: PROTOCOL_VERSION };
+    socket.emitMessage({ type: "res", id: frame.id, ok: true, payload: hello });
+    await vi.dynamicImportSettled();
+    const select = vi.fn(() => ({ sessionKey: "agent:main:different" }));
+    const onHello = vi.fn();
+    expect(
+      boot.adopt({
+        ...options,
+        get modelCatalog() {
+          return select();
+        },
+        onHello,
+      }),
+    ).toBe(boot.client);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(select).not.toHaveBeenCalled();
+    expect(onHello).toHaveBeenCalledExactlyOnceWith(hello, frame.params.modelCatalog);
+  },
+);
+
+it("drops the provisional early catalog when a socket closes before hello", async () => {
+  boot.client.stop();
+  const target = { sessionKey: key };
+  boot = new EarlyGateway({ ...options, modelCatalog: target }, key, undefined, href);
+  const first = wsInstances.at(-1)!;
+  first.emitOpen();
+  first.emitConnectChallenge({
+    nonce: "before-close",
+    ts: 1_800_000_000_000,
+    capabilities: ["model-catalog-snapshot"],
+  });
+  await boot.client.connectSent;
+  expect(JSON.parse(first.sent.at(-1)!).params.modelCatalog).toEqual(target);
+  const onHello = vi.fn();
+  const replacement = { sessionKey: "agent:main:replacement" };
+  expect(boot.adopt({ ...options, modelCatalog: replacement, onHello })).toBe(boot.client);
+  first.emitClose(1006, "connection lost before hello");
+  await vi.advanceTimersByTimeAsync(2_000);
+  const ws = wsInstances.at(-1)!;
+  expect(ws).not.toBe(first);
+  ws.emitOpen();
+  ws.emitConnectChallenge({
+    nonce: "replacement",
+    ts: 1_800_000_000_000,
+    capabilities: ["model-catalog-snapshot"],
+  });
+  await boot.client.connectSent;
+  const connectFrame = JSON.parse(ws.sent.at(-1)!);
+  expect(connectFrame.params.modelCatalog).toEqual(replacement);
+  const hello = { type: "hello-ok", protocol: PROTOCOL_VERSION };
+  ws.emitMessage({ type: "res", id: connectFrame.id, ok: true, payload: hello });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onHello).toHaveBeenCalledExactlyOnceWith(hello, undefined);
+});

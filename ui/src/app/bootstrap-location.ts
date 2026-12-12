@@ -81,12 +81,13 @@ export function resolveBootstrapModelCatalogTarget(
   basePath: string,
   gatewayUrl: string,
 ): ModelCatalogTarget | undefined {
-  if (routeIdFromPath(location.pathname, basePath) === "new-session") {
+  const route = routeIdFromPath(location.pathname, basePath);
+  if (route === "new-session") {
     const agentId = newSessionLocationFromSearch(location.search).agentId;
     return agentId ? { agentId } : {};
   }
   const selection = loadGatewaySessionSelection(gatewayUrl);
-  if (routeIdFromPath(location.pathname, basePath) === "model-providers") {
+  if (route === "model-providers") {
     return selection.selectedAgentId ? { agentId: selection.selectedAgentId } : {};
   }
   const initial = normalizeInitialApplicationLocation(
@@ -96,21 +97,15 @@ export function resolveBootstrapModelCatalogTarget(
     selection.selectedAgentId ?? "",
   );
   const target = sessionRefFromPath(initial.pathname, basePath);
-  if (target?.kind === "literal") {
-    return { agentId: target.agentId, sessionKey: target.sessionKey };
-  }
-  if (target?.kind === "main") {
-    return {
-      agentId: target.agentId,
-      sessionKey: buildAgentMainSessionKey({ agentId: target.agentId }),
-    };
-  }
-  if (target?.kind === "short") {
-    return {
-      agentId: target.agentId,
-      shortId: target.shortId,
-      ...(target.slugHint ? { slugHint: target.slugHint } : {}),
-    };
+  if (target) {
+    const { agentId } = target;
+    return target.kind === "short"
+      ? { agentId, shortId: target.shortId, slugHint: target.slugHint }
+      : {
+          agentId,
+          sessionKey:
+            target.kind === "main" ? buildAgentMainSessionKey({ agentId }) : target.sessionKey,
+        };
   }
   if (isDefaultChatLanding(location, basePath)) {
     const agentId =

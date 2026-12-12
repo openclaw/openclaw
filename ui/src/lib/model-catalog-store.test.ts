@@ -45,6 +45,32 @@ describe("model catalog display cache", () => {
     }
   });
 
+  it("keeps the invalidation exemption from the captured cache revision", () => {
+    const client = createTestGatewayClient(createGatewayRequestMock());
+    const scope = { agentId: "writer" };
+    const publish = (sessionModelRevision: string) =>
+      publishModelCatalogResult(beginModelCatalogRead(client, scope), scope, {
+        models: [prepared],
+        sessionModelRevision,
+      });
+    publish("old");
+    const stop = subscribeModelCatalogCache(client, (update) => {
+      if (update.type === "invalidated") {
+        publish("new");
+      }
+    });
+    try {
+      const matches = invalidateModelCatalogCache(client, {
+        ...scope,
+        sessionModelRevision: "old",
+      });
+      expect(peekModelCatalog(client, scope)?.sessionModelRevision).toBe("new");
+      expect(matches(scope)).toBe(false);
+    } finally {
+      stop();
+    }
+  });
+
   it("settles display readers from a published snapshot before their wire responds", async () => {
     const wire = createDeferred<ModelCatalogResult>();
     const request = createGatewayRequestMock().mockReturnValueOnce(wire.promise);
@@ -61,6 +87,36 @@ describe("model catalog display cache", () => {
       wire.resolve({ models: [prepared] });
       await original;
     }
+  });
+  it("keys catalog reads by projection fields, not their order or refresh flag", async () => {
+    const configured = { models: [prepared] };
+    const detailed = { models: [published] };
+    const request = createGatewayRequestMock()
+      .mockResolvedValueOnce(configured)
+      .mockResolvedValueOnce(detailed);
+    const client = createTestGatewayClient(request);
+    const scope = { agentId: "writer", provider: "fixture", includeProviderCapabilities: true };
+    expect(await loadModelCatalog(client, scope)).toBe(configured);
+    expect(
+      peekModelCatalog(client, {
+        refresh: true,
+        includeProviderCapabilities: true,
+        provider: "fixture",
+        includeDetails: undefined,
+        view: "configured",
+        agentId: " writer ",
+      }),
+    ).toBe(configured);
+    expect(
+      await loadModelCatalog(client, {
+        includeProviderCapabilities: true,
+        provider: "fixture",
+        agentId: "writer",
+        refresh: false,
+      }),
+    ).toBe(configured);
+    expect(await loadModelCatalog(client, { ...scope, includeDetails: true })).toBe(detailed);
+    expect(request).toHaveBeenCalledTimes(2);
   });
   it("rereads readiness when the earliest Gateway cooldown expires without a publication", async () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
