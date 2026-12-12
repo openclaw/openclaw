@@ -1,14 +1,17 @@
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { SHARED_AUTH_STORE_STATE_KEY } from "../../agents/auth-profiles/path-resolve.js";
 import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
 import { writePersistedAuthProfileStoreRaw } from "../../agents/auth-profiles/sqlite.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { buildEmbeddedRunnerAssistant } from "../../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   createProviderRateLimitRequest,
   getProviderRateLimitState,
 } from "../../llm/provider-rate-limit.js";
 import { getActiveSecretsRuntimeSnapshot } from "../../secrets/runtime.js";
+import { mintSecretSentinel } from "../../secrets/sentinel.js";
 import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { modelsAuthRefreshHandlers } from "./models-auth-refresh.js";
@@ -213,6 +216,190 @@ it("does not clear cooldowns or gates for a request that already ended", async (
     loadPersistedAuthProfileStore(state.agentDir())?.usageStats?.[profileId]?.cooldownReason,
   ).toBe("rate_limit");
   expect(getProviderRateLimitState(model, { apiKey: "ended-tok" })).toBeDefined();
+});
+
+async function startGateway(name: string, overrides: Partial<OpenClawConfig> = {}) {
+  const state = await createModelsTestState(name);
+  const token = `${name}-token`;
+  const cfg = { ...modelsTestConfig(state, token), ...overrides };
+  await state.writeConfig(cfg);
+  const gateway = await startModelsGateway(state, cfg, token);
+  await gateway.server.startupSettled;
+  return {
+    state,
+    // A plain refresh first adopts stores that the test moved underneath the running Gateway.
+    publish: () =>
+      gateway.client.request("models.authRefresh", { agentId: "main", operation: "update" }),
+    flaggedRefresh: () =>
+      gateway.client.request("models.authRefresh", {
+        agentId: "main",
+        operation: "update",
+        clearTransientCooldowns: true,
+      }),
+    async [Symbol.asyncDispose]() {
+      await gateway[Symbol.asyncDispose]();
+      await state[Symbol.asyncDispose]();
+    },
+  };
+}
+
+function limit(provider: string, apiKey: string, errorMessage = "429; Retry-After: 3600 seconds") {
+  const model = { id: "m1", provider, baseUrl: `https://${provider}.invalid/v1` };
+  const request = createProviderRateLimitRequest(model, { apiKey, maxRetryDelayMs: 0 });
+  request.observe?.(buildEmbeddedRunnerAssistant({ stopReason: "error", errorMessage }));
+  return {
+    held: () => getProviderRateLimitState(model, { apiKey }) !== undefined,
+    send: () => createProviderRateLimitRequest(model, { apiKey, maxRetryDelayMs: 0 }).wait(),
+  };
+}
+
+function writeSharedStore(store: AuthProfileStore) {
+  writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
+  runOpenClawStateWriteTransaction((database) => {
+    writePersistedAuthProfileStoreRaw(store, undefined, database);
+  });
+}
+
+const readSharedStore = () =>
+  runOpenClawStateWriteTransaction((database) =>
+    loadPersistedAuthProfileStore(undefined, { database }),
+  );
+
+const rateLimited = () => ({
+  cooldownUntil: Date.now() + 60_000,
+  cooldownReason: "rate_limit" as const,
+});
+
+it("releases config and env keys that have no recorded failure", async () => {
+  vi.stubEnv("OPENAI_API_KEY", "env-only-key");
+  await using gateway = await startGateway("models-auth-refresh-inline", {
+    models: {
+      providers: {
+        "inline-provider": {
+          baseUrl: "https://inline-provider.invalid/v1",
+          apiKey: "inline-key",
+          models: [],
+        },
+      },
+    },
+  });
+  const configured = limit("inline-provider", "inline-key");
+  const environment = limit("openai", "env-only-key");
+  // Secret refs reach admission as process-local sentinels, not as the stored bytes.
+  const sealed = limit("inline-provider", mintSecretSentinel("inline-key", { label: "test" }));
+  const stranger = limit("inline-provider-other", "someone-else");
+
+  await expect(gateway.flaggedRefresh()).resolves.toEqual({ refreshed: true });
+
+  expect(configured.held()).toBe(false);
+  expect(environment.held()).toBe(false);
+  expect(sealed.held()).toBe(false);
+  expect(stranger.held()).toBe(true);
+  vi.unstubAllEnvs();
+});
+
+it("keeps shared limits and lets the limiter pace a released queue", async () => {
+  await using gateway = await startGateway("models-auth-refresh-shared-floor");
+  await gateway.state.writeAuthProfiles({
+    version: 1,
+    profiles: {
+      "floor-org:key": { type: "token", provider: "floor-org", token: "org-tok" },
+      "floor-queue:key": { type: "token", provider: "floor-queue", token: "queue-tok" },
+    },
+  });
+  const organization = limit(
+    "floor-org",
+    "org-tok",
+    "429 Rate limit reached for m1 in organization org-proof on tokens per min. Retry-After: 3600 seconds",
+  );
+  const own = limit("floor-queue", "queue-tok");
+  let organizationSent = false;
+  const organizationSend = organization.send().then(
+    () => {
+      organizationSent = true;
+    },
+    () => {},
+  );
+  const sentAt: number[] = [];
+  const sends = [own.send(), own.send()].map((send) =>
+    send.then(() => sentAt.push(performance.now())),
+  );
+
+  await gateway.flaggedRefresh();
+  await Promise.all(sends);
+
+  expect(sentAt[1]! - sentAt[0]!).toBeGreaterThanOrEqual(90);
+  expect(organization.held()).toBe(true);
+  expect(organizationSent).toBe(false);
+  void organizationSend;
+});
+
+it("leaves shared accounts outside the agent's auth order cooled down", async () => {
+  await using gateway = await startGateway("models-auth-refresh-scope", {
+    auth: { order: { scoped: ["scoped:mine"] } },
+  });
+  writeSharedStore({
+    version: 1,
+    profiles: {
+      "scoped:mine": { type: "token", provider: "scoped", token: "mine-tok" },
+      "scoped:theirs": { type: "token", provider: "scoped", token: "theirs-tok" },
+      "shadowed:key": { type: "token", provider: "shadowed", token: "shared-shadowed-tok" },
+    },
+    usageStats: {
+      "scoped:mine": rateLimited(),
+      "scoped:theirs": rateLimited(),
+      "shadowed:key": rateLimited(),
+    },
+  });
+  // The agent's own credential hides the shared one with the same id.
+  await gateway.state.writeAuthProfiles({
+    version: 1,
+    profiles: { "shadowed:key": { type: "token", provider: "shadowed", token: "local-tok" } },
+  });
+  const theirs = limit("scoped", "theirs-tok");
+  await gateway.publish();
+
+  await expect(gateway.flaggedRefresh()).resolves.toEqual({ refreshed: true });
+
+  const shared = readSharedStore();
+  expect(shared?.usageStats?.["scoped:mine"]?.cooldownReason).toBeUndefined();
+  expect(shared?.usageStats?.["scoped:theirs"]?.cooldownReason).toBe("rate_limit");
+  expect(shared?.usageStats?.["shadowed:key"]?.cooldownReason).toBe("rate_limit");
+  expect(theirs.held()).toBe(true);
+});
+
+it("reports the committed shared reset when the agent store write fails", async () => {
+  await using gateway = await startGateway("models-auth-refresh-partial");
+  writeSharedStore({
+    version: 1,
+    profiles: { "partial:shared": { type: "token", provider: "partial", token: "shared-tok" } },
+    usageStats: { "partial:shared": rateLimited() },
+  });
+  const databasePath = await gateway.state.writeAuthProfiles({
+    version: 1,
+    profiles: { "partial:local": { type: "token", provider: "partial", token: "local-tok" } },
+    usageStats: { "partial:local": rateLimited() },
+  });
+  await gateway.publish();
+  // Reject every change to the agent's database so only the second write fails.
+  const database = new DatabaseSync(databasePath);
+  for (const { name } of database
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'auth%'")
+    .all() as { name: string }[]) {
+    for (const action of ["INSERT", "UPDATE", "DELETE"]) {
+      database.exec(
+        `CREATE TRIGGER reject_${action}_${name} BEFORE ${action} ON ${name} BEGIN SELECT RAISE(ABORT, 'proof'); END`,
+      );
+    }
+  }
+  database.close();
+  const local = limit("partial", "local-tok");
+
+  await expect(gateway.flaggedRefresh()).rejects.toThrow(
+    "Shared auth store cooldowns were cleared",
+  );
+  expect(readSharedStore()?.usageStats?.["partial:shared"]?.cooldownReason).toBeUndefined();
+  expect(local.held()).toBe(true);
 });
 
 it("publishes saved credentials and persisted removals before acknowledging an administrator", async () => {

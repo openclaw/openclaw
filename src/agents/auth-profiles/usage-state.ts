@@ -425,8 +425,11 @@ export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): bo
   return mutated;
 }
 
-/** Clear active transient cooldowns (rate_limit, overloaded) while preserving billing and auth blocks. */
-export function clearTransientCooldowns(store: AuthProfileStore): boolean {
+/** Clear the named profiles' transient cooldowns (rate_limit, overloaded), keeping billing and auth blocks. */
+export function clearTransientCooldowns(
+  store: AuthProfileStore,
+  profileIds: ReadonlySet<string>,
+): boolean {
   const usageStats = store.usageStats;
   if (!usageStats) {
     return false;
@@ -434,7 +437,7 @@ export function clearTransientCooldowns(store: AuthProfileStore): boolean {
 
   let mutated = false;
   for (const [profileId, stats] of Object.entries(usageStats)) {
-    if (!stats) {
+    if (!stats || !profileIds.has(profileId)) {
       continue;
     }
     const reason = stats.cooldownReason;

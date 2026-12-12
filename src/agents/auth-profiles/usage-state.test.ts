@@ -370,16 +370,16 @@ describe("clearTransientCooldowns", () => {
       },
     });
 
-    expect(clearTransientCooldowns(store)).toBe(true);
-    expect(store.usageStats?.rl.cooldownUntil).toBeUndefined();
-    expect(store.usageStats?.rl.cooldownReason).toBeUndefined();
-    expect(store.usageStats?.rl.errorCount).toBe(0);
-    expect(store.usageStats?.ol.cooldownUntil).toBeUndefined();
-    expect(store.usageStats?.ol.cooldownReason).toBeUndefined();
-    expect(store.usageStats?.ol.errorCount).toBe(0);
-    expect(store.usageStats?.bill.disabledReason).toBe("billing");
-    expect(store.usageStats?.bill.disabledUntil).toBeDefined();
-    expect(store.usageStats?.authPerm.disabledReason).toBe("auth_permanent");
+    expect(clearTransientCooldowns(store, new Set(["rl", "ol", "bill", "authPerm"]))).toBe(true);
+    expect(store.usageStats?.rl?.cooldownUntil).toBeUndefined();
+    expect(store.usageStats?.rl?.cooldownReason).toBeUndefined();
+    expect(store.usageStats?.rl?.errorCount).toBe(0);
+    expect(store.usageStats?.ol?.cooldownUntil).toBeUndefined();
+    expect(store.usageStats?.ol?.cooldownReason).toBeUndefined();
+    expect(store.usageStats?.ol?.errorCount).toBe(0);
+    expect(store.usageStats?.bill?.disabledReason).toBe("billing");
+    expect(store.usageStats?.bill?.disabledUntil).toBeDefined();
+    expect(store.usageStats?.authPerm?.disabledReason).toBe("auth_permanent");
   });
 
   it("returns false when no transient cooldowns exist", () => {
@@ -389,6 +389,6 @@ describe("clearTransientCooldowns", () => {
         disabledReason: "billing",
       },
     });
-    expect(clearTransientCooldowns(store)).toBe(false);
+    expect(clearTransientCooldowns(store, new Set(["bill"]))).toBe(false);
   });
 });
