@@ -41,7 +41,6 @@ import {
   type MarkdownStyle,
   type MarkdownStyleSpan,
 } from "./ir-spans.js";
-import type { MarkdownProjectionBudget } from "./projection-budget.js";
 import { renderMarkdownCodeTable, renderMarkdownTableBullets } from "./table-layout.js";
 import type { MarkdownTableMode } from "./types.js";
 
@@ -85,7 +84,6 @@ const HEADING_STYLE_BY_TAG = new Map<string, MarkdownStyle>([
 ]);
 
 type RenderEnv = {
-  projectionBudget?: MarkdownProjectionBudget;
   assistantTranscriptRoleHeaders?: boolean;
   assistantTranscriptRolePreserveLinks?: boolean;
   listStack: ListState[];
@@ -248,17 +246,16 @@ function appendHeadingSeparator(state: RenderState, nextBlockStart: number | und
     return;
   }
   if (newlineCount > 0) {
-    state.env.projectionBudget?.charge(newlineCount);
     state.text += "\n".repeat(newlineCount);
   }
   state.headingLineEnd = undefined;
 }
 
-// These nine parser switches bound the prepared configurations to 512 entries.
+// These eight parser switches bound the prepared configurations to 256 entries.
 // Parse state and rendered options remain local to each markdownToIRWithMeta call.
 const markdownParsers = new Map<number, MarkdownItParser>();
 
-function createMarkdownIt(options: MarkdownParseOptions, bounded = false): MarkdownItParser {
+function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
   const key =
     ((options.linkify ?? true) ? 1 : 0) |
     (options.preserveDunderIdentifiers ? 2 : 0) |
@@ -267,8 +264,7 @@ function createMarkdownIt(options: MarkdownParseOptions, bounded = false): Markd
     (options.enableSpoilers ? 16 : 0) |
     (options.tableMode && options.tableMode !== "off" ? 32 : 0) |
     (options.autolink === false ? 64 : 0) |
-    (options.allowAllLinkSchemes ? 128 : 0) |
-    (bounded ? 256 : 0);
+    (options.allowAllLinkSchemes ? 128 : 0);
   const prepared = markdownParsers.get(key);
   if (prepared) {
     return prepared;
@@ -279,19 +275,6 @@ function createMarkdownIt(options: MarkdownParseOptions, bounded = false): Markd
     breaks: false,
     typographer: false,
   });
-  if (bounded) {
-    // Table parsing may pad short rows before rendering sees them. Charge each block
-    // token before markdown-it allocates it; the cached parser never owns a request's budget.
-    md.block.State = class extends md.block.State {
-      // Both bounded parse entry points pass the request's budget in env.
-      declare env: { projectionBudget: MarkdownProjectionBudget };
-
-      override push(type: string, tag: string, nesting: -1 | 0 | 1) {
-        this.env.projectionBudget.charge(1);
-        return super.push(type, tag, nesting);
-      }
-    };
-  }
   md.linkify.set({ fuzzyLink: true });
   md.use(markdownItCjkFriendly);
   md.use(markdownItAssistantTranscriptRoles);
@@ -347,21 +330,13 @@ function createMarkdownIt(options: MarkdownParseOptions, bounded = false): Markd
 }
 
 /** Count fenced code body characters using the same block grammar as rendering. */
-export function countMarkdownFencedCodeChars(
-  markdown: string,
-  projectionBudget?: MarkdownProjectionBudget,
-): number {
-  projectionBudget?.check(markdown.length);
+export function countMarkdownFencedCodeChars(markdown: string): number {
   if (!markdown.includes("```") && !markdown.includes("~~~")) {
     return 0;
   }
-  projectionBudget?.charge(markdown.length);
-  const parser = createMarkdownIt(
-    { linkify: false, autolink: false, tableMode: "bullets" },
-    projectionBudget !== undefined,
-  );
+  const parser = createMarkdownIt({ linkify: false, autolink: false, tableMode: "bullets" });
   let count = 0;
-  for (const token of parser.parse(markdown, { projectionBudget })) {
+  for (const token of parser.parse(markdown, {})) {
     if (token.type === "fence") {
       // The parser's final LF frames the code body; counting it shifts the speech threshold.
       count += token.content.length - (token.content.endsWith("\n") ? 1 : 0);
@@ -586,24 +561,13 @@ function resolveRenderTarget(state: RenderState): RenderTarget {
   return state.table?.currentCell ?? state;
 }
 
-function writeText(state: RenderState, text: string, target: RenderTarget = state) {
-  state.env.projectionBudget?.charge(text.length);
-  target.text += text;
-}
-
 function appendText(state: RenderState, value: string, provenance?: object) {
   if (!value) {
     return;
   }
   const target = resolveRenderTarget(state);
   appendHtmlTags(target, provenance, target.text.length);
-  // The bounded parser already charged the source. Reuse it if Markdown emits it
-  // verbatim as the whole paragraph; table cells and generated text still pay per write.
-  if (state.env.projectionBudget && target === state && !state.text && value === state.source) {
-    state.text = state.source;
-    return;
-  }
-  writeText(state, value, target);
+  target.text += value;
 }
 
 function openStyle(state: RenderState, style: MarkdownStyle) {
@@ -652,18 +616,18 @@ function appendParagraphSeparator(
       return;
     }
   }
-  writeText(state, token?.hidden ? "\n" : "\n\n");
+  state.text += token?.hidden ? "\n" : "\n\n";
 }
 
 function appendTopLevelListSeparator(state: RenderState) {
   if (!state.text.endsWith("\n\n")) {
-    writeText(state, "\n");
+    state.text += "\n";
   }
 }
 
 function appendNestedListSeparator(state: RenderState) {
   if (!state.text.endsWith("\n")) {
-    writeText(state, "\n");
+    state.text += "\n";
   }
 }
 
@@ -680,9 +644,9 @@ function appendListPrefix(
   const itemStart = state.text.length;
   const indent = "  ".repeat(Math.max(0, stack.length - 1));
   const prefix = top.type === "ordered" ? `${top.index}. ` : "• ";
-  writeText(state, indent);
+  state.text += indent;
   const markerStart = state.text.length;
-  writeText(state, prefix);
+  state.text += prefix;
   return {
     kind: top.type,
     listMarker: { start: markerStart, end: state.text.length },
@@ -758,7 +722,7 @@ function renderInlineCode(state: RenderState, content: string) {
   }
   const target = resolveRenderTarget(state);
   const start = target.text.length;
-  writeText(state, content, target);
+  target.text += content;
   target.styles.push({ start, end: start + content.length, style: "code" });
 }
 
@@ -778,7 +742,7 @@ function renderCodeBlock(
   const target = resolveRenderTarget(state);
   const start = target.text.length;
   const language = info?.trim().split(/\s+/, 1)[0] || undefined;
-  writeText(state, code, target);
+  target.text += code;
   target.styles.push(
     createStyleSpan({
       start,
@@ -801,7 +765,6 @@ function renderCodeBlock(
   if (state.env.listStack.length === 0) {
     const extraNewlines =
       sourceNewlineCount === undefined ? 1 : Math.max(0, sourceNewlineCount - 1);
-    state.env.projectionBudget?.charge(extraNewlines);
     target.text += "\n".repeat(extraNewlines);
   }
 }
@@ -880,14 +843,6 @@ function appendCell(state: RenderState, cell: MarkdownTableCell) {
   if (!cell.text) {
     return;
   }
-  // Repeated header metadata can outweigh its label (e.g. empty links). Count it before cloning.
-  state.env.projectionBudget?.charge(
-    cell.text.length +
-      cell.styles.length +
-      cell.links.length +
-      (cell.annotations?.length ?? 0) +
-      (cell.htmlTags?.length ?? 0),
-  );
   appendMarkdownIR(
     state,
     copyHtmlTags(cell, {
@@ -939,7 +894,7 @@ function renderTable(state: RenderState) {
   if (state.tableMode === "block") {
     collectTableBlock(state, table, headers, rows);
     // Reserve a coordinate so later siblings cannot share this table's container boundary.
-    writeText(state, "\n");
+    state.text += "\n";
     return;
   }
   if (state.tableMode === "bullets") {
@@ -947,7 +902,7 @@ function renderTable(state: RenderState) {
       headers,
       rows,
       (text) => {
-        writeText(state, text);
+        state.text += text;
       },
       (cell, rowLabel) => {
         const start = state.text.length;
@@ -967,7 +922,7 @@ function renderTable(state: RenderState) {
       state.text += code;
       state.styles.push({ start, end: state.text.length, style: "code_block" });
       if (state.env.listStack.length === 0) {
-        writeText(state, "\n");
+        state.text += "\n";
       }
     }
   }
@@ -1006,12 +961,7 @@ function renderTokens(tokens: MarkdownToken[], state: RenderState): void {
         if (meta) {
           const target = resolveRenderTarget(state);
           appendHtmlTags(target, token, target.text.length);
-          appendAssistantTranscriptRoleText(
-            target,
-            token.content ?? "",
-            meta,
-            state.env.projectionBudget,
-          );
+          appendAssistantTranscriptRoleText(target, token.content ?? "", meta);
         } else {
           appendText(state, token.content ?? "", token);
         }
@@ -1036,7 +986,7 @@ function renderTokens(tokens: MarkdownToken[], state: RenderState): void {
       case "image": {
         const meta = (token.meta as AssistantTranscriptRoleImageMeta | undefined)
           ?.assistantTranscriptRoleImage;
-        appendImageAlternative(resolveRenderTarget(state), meta, token, state.env.projectionBudget);
+        appendImageAlternative(resolveRenderTarget(state), meta, token);
         break;
       }
       case "softbreak":
@@ -1084,7 +1034,7 @@ function renderTokens(tokens: MarkdownToken[], state: RenderState): void {
         break;
       case "blockquote_open":
         if (state.blockquotePrefix) {
-          writeText(state, state.blockquotePrefix);
+          state.text += state.blockquotePrefix;
         }
         state.blockquoteStack.push({
           start: state.text.length,
@@ -1173,7 +1123,7 @@ function renderTokens(tokens: MarkdownToken[], state: RenderState): void {
         }
         // Avoid double newlines (nested list's last item already added newline)
         if (!state.text.endsWith("\n")) {
-          writeText(state, "\n");
+          state.text += "\n";
         }
         break;
       }
@@ -1263,7 +1213,7 @@ function renderTokens(tokens: MarkdownToken[], state: RenderState): void {
         {
           const start = state.text.length;
           if (state.horizontalRuleText) {
-            writeText(state, `${state.horizontalRuleText}\n\n`);
+            state.text += `${state.horizontalRuleText}\n\n`;
           }
           state.blocks.push({
             kind: "thematic_break",
@@ -1375,33 +1325,14 @@ export function markdownToIRWithMeta(
   markdown: string,
   options: MarkdownParseOptions = {},
 ): { ir: MarkdownIRWithMetadata; hasTables: boolean; tables: MarkdownTableMeta[] } {
-  return parseMarkdownWithMeta(markdown, options);
-}
-
-/** Bounded rendering uses bullet tables, whose repeated headings are charged before copying. */
-export function markdownToBoundedBulletIR(
-  markdown: string,
-  options: MarkdownParseOptions,
-  projectionBudget: MarkdownProjectionBudget,
-): MarkdownIR {
-  projectionBudget.charge(markdown.length);
-  return parseMarkdownWithMeta(markdown, { ...options, tableMode: "bullets" }, projectionBudget).ir;
-}
-
-function parseMarkdownWithMeta(
-  markdown: string,
-  options: MarkdownParseOptions,
-  projectionBudget?: MarkdownProjectionBudget,
-): { ir: MarkdownIRWithMetadata; hasTables: boolean; tables: MarkdownTableMeta[] } {
   const source = markdown ?? "";
   const env: RenderEnv = {
-    projectionBudget,
     listStack: [],
     ...(options.tableMode === "block" ? { tableSourceColumns: new Map<number, number>() } : {}),
     assistantTranscriptRoleHeaders: options.assistantTranscriptRoleHeaders === true,
     assistantTranscriptRolePreserveLinks: options.assistantTranscriptRoleHeaders === true,
   };
-  const md = createMarkdownIt(options, projectionBudget !== undefined);
+  const md = createMarkdownIt(options);
   const tokens = md.parse(source, env);
 
   const tableMode = options.tableMode ?? "off";

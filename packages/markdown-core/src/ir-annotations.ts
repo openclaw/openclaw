@@ -6,7 +6,6 @@ import type {
 import { attachBlockMetadata, copyHtmlTags, type MarkdownIRWithMetadata } from "./ir-metadata.js";
 import { mergeAnnotationSpans, type MarkdownAnnotationSpan } from "./ir-spans.js";
 import type { MarkdownIR } from "./ir.js";
-import type { MarkdownProjectionBudget } from "./projection-budget.js";
 
 type AnnotationTarget = {
   text: string;
@@ -57,13 +56,11 @@ export function appendAssistantTranscriptRoleText(
   target: AnnotationTarget,
   value: string,
   meta: AssistantTranscriptRoleTokenMeta["assistantTranscriptRoleHeader"],
-  budget?: MarkdownProjectionBudget,
 ): void {
   if (!value) {
     return;
   }
   const start = target.text.length;
-  budget?.charge(value.length);
   target.text += value;
   target.annotations.push({
     start,
@@ -103,14 +100,12 @@ export function appendImageAlternative(
   target: AnnotationTarget,
   annotated: AssistantTranscriptRoleImageMeta["assistantTranscriptRoleImage"] | undefined,
   token: ImageToken,
-  budget?: MarkdownProjectionBudget,
 ): void {
   const meta = annotated ?? { text: imageAlternativeText(token), spans: [] };
   if (!meta.text) {
     return;
   }
   const offset = target.text.length;
-  budget?.charge(meta.text.length);
   target.text += meta.text;
   for (const span of meta.spans) {
     target.annotations.push({

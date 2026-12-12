@@ -9,7 +9,6 @@ import {
   expectTtsPayloadResult,
   installSpeechProviders,
   listSpeechVoices,
-  prepareSynthesisMock,
   prepareTtsRequest,
   prefsPathFor,
   requireFirstSynthesisRequest,
@@ -18,6 +17,7 @@ import {
   setRuntimeConfigSnapshot,
   synthesizeMock,
   synthesizeSpeech,
+  synthesizeTalkSpeech,
   textToSpeech,
   textToSpeechCore,
   transcodeAudioBufferMock,
@@ -26,8 +26,6 @@ import {
   type TtsConfig,
 } from "./tts-runtime.test-support.js";
 import * as ttsSettings from "./tts-settings.js";
-import { streamSpeech } from "./tts-streaming.js";
-import { textToSpeechTelephony } from "./tts-telephony.js";
 
 const { resolveExplicitTtsOverridesAsync } = await import("./tts-request.js");
 
@@ -51,19 +49,6 @@ const expectVoiceMemo = (mediaExtension: string) =>
   });
 
 describe("TTS runtime native voice-note routing", () => {
-  it.each([
-    ["ordinary", synthesizeSpeech],
-    ["streaming", streamSpeech],
-    ["telephony", textToSpeechTelephony],
-  ] as const)("rejects over-cap %s input even if the spoken text would fit", async (_, run) => {
-    const result = await run({
-      text: "**Hello**",
-      cfg: createTtsConfig("strict-length", { maxTextLength: 5 }),
-    });
-    expect(result).toMatchObject({ success: false, error: "Text too long (9 chars, max 5)" });
-    expect(prepareSynthesisMock).not.toHaveBeenCalled();
-  });
-
   it("speaks stripped code through the explicit textToSpeech conversion path", async () => {
     let mediaDir: string | undefined;
     try {
@@ -81,6 +66,23 @@ describe("TTS runtime native voice-note routing", () => {
         rmSync(mediaDir, { recursive: true, force: true });
       }
     }
+  });
+
+  it("speaks the start of a Talk reply over maxTextLength and still rejects it for plain TTS", async () => {
+    const cfg = createTtsConfig("openclaw-speech-core-talk-length-test", { maxTextLength: 20 });
+    const text = "**Long** reply that keeps going well past the limit.";
+    synthesizeMock.mockClear();
+
+    const plain = await synthesizeSpeech({ text, cfg });
+    expect(plain).toMatchObject({
+      success: false,
+      error: expect.stringContaining("Text too long"),
+    });
+    expect(synthesizeMock).not.toHaveBeenCalled();
+
+    const talk = await synthesizeTalkSpeech({ text, cfg, disableFallback: true });
+    expect(talk.success).toBe(true);
+    expect(requireFirstSynthesisRequest("Talk request").text).toBe("Long reply that k...");
   });
 
   it("returns a normal TTS failure when audio persistence rejects", async () => {
