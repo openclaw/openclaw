@@ -151,7 +151,8 @@ vi.mock("../../infra/provider-usage.js", () => ({
   loadProviderUsageSummary: mocks.loadProviderUsageSummary,
   resolveUsageProviderId: vi.fn((providerId: string) => providerId),
 }));
-vi.mock("../../plugins/synthetic-auth.runtime.js", () => ({
+vi.mock("../../plugins/synthetic-auth.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/synthetic-auth.runtime.js")>()),
   resolveRuntimeSyntheticAuthProviderRefs: mocks.resolveRuntimeSyntheticAuthProviderRefs,
 }));
 vi.mock("../../plugins/provider-runtime.js", () => ({
@@ -330,6 +331,32 @@ function configureStatus(params: {
 }
 
 describe("modelsStatusCommand auth overview", () => {
+  it("checks the native login for routed and direct Claude CLI models", async () => {
+    const primary = "anthropic/claude-sonnet-4-6";
+    mocks.loadConfig.mockReturnValue(
+      statusConfig(primary, ["claude-cli/claude-opus-4-6"], false, {
+        models: { [primary]: { agentRuntime: { id: "claude-cli" } } },
+        utilityModel: "",
+      }),
+    );
+    mocks.store.profiles = {};
+    mocks.resolveEnvApiKey.mockReturnValue(null);
+    mocks.resolveRuntimeSyntheticAuthProviderRefs.mockReturnValue(["claude-cli"]);
+    mocks.resolveProviderSyntheticAuthWithPlugin.mockReturnValue({
+      apiKey: "openclaw:claude-cli-native-auth",
+      source: "Claude CLI native auth",
+      mode: "oauth",
+      nativeAuth: { runtime: "claude-cli", mode: "oauth", display: { kind: "subscription" } },
+    });
+
+    const { payload, runtime } = await jsonStatus({ check: true });
+
+    expect(payload.auth.runtimeAuthRoutes).toMatchObject([
+      { provider: "anthropic", runtime: "claude-cli", status: "usable" },
+    ]);
+    expect(runtime.exit).toHaveBeenCalledWith(0);
+  });
+
   it.each([
     ["anthropic:default", "session_expired", undefined],
     ["openai:default", "auth", "wham_token_expired"],
