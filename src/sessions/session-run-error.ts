@@ -4,10 +4,8 @@ import {
   renderAssistantRequestFailureCopy,
   renderRecordedAssistantFailureCopy,
 } from "../agents/failover/assistant-request-failure-copy.js";
-import {
-  TEMPORARY_AUTHORIZATION_COPY,
-  renderCodexAppServerFailureCopy,
-} from "../agents/failover/user-copy.js";
+import { TEMPORARY_AUTHORIZATION_COPY } from "../agents/failover/temporary-authorization-copy.js";
+import { renderCodexAppServerFailureCopy } from "../agents/failover/user-copy.js";
 import { isHostMissingReplyNoticeText } from "../agents/reply-completion.js";
 import {
   appendSessionTranscriptReport,

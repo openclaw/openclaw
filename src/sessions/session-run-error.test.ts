@@ -139,7 +139,12 @@ it.each([
     expect(saved?.details).not.toHaveProperty("cause.code");
     expect(saved?.details).not.toHaveProperty("cause.failoverReason");
     if (kind) {
-      expect(saved?.details).toHaveProperty("presentation", { title: content });
+      const description = "Wait a moment, then try again.";
+      expect(saved?.details).toHaveProperty("presentation", {
+        title: content.slice(0, -description.length).trimEnd(),
+        description,
+        recoveries: ["retry"],
+      });
     }
     return { ok: true, value: undefined };
   });

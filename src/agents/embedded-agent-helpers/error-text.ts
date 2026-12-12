@@ -48,10 +48,10 @@ import {
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import { resolveExecutionApprovalFailureMessage } from "../failover/message-patterns.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
+import { TEMPORARY_AUTHORIZATION_COPY } from "../failover/temporary-authorization-copy.js";
 import {
   ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT,
   AUTH_INVALID_TOKEN_USER_TEXT,
-  TEMPORARY_AUTHORIZATION_COPY,
   TLS_CERTIFICATE_ERROR_USER_TEXT,
   formatBillingErrorMessage,
   formatDiskSpaceErrorCopy,

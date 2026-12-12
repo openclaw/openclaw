@@ -503,15 +503,14 @@ function projectRunFailureNotices(
       const desktopSummary =
         typeof desktopNotice === "string" && desktopNotice.trim() ? desktopNotice : undefined;
       const summaryAsTitle = notice?.summaryAsTitle || details?.summaryAsTitle === true;
-      const presentation =
-        notice?.presentation ??
-        readRunFailurePresentation(details?.presentation) ??
-        projectSessionRunFailurePresentation({
-          summary,
-          summaryAsTitle,
-          errorKind: details?.errorKind,
-          observation: cause,
-        });
+      const presentation = projectSessionRunFailurePresentation({
+        summary,
+        summaryAsTitle,
+        storedPresentation:
+          notice?.presentation ?? readRunFailurePresentation(details?.presentation),
+        errorKind: details?.errorKind,
+        observation: cause,
+      });
       return runId && summary
         ? [
             {

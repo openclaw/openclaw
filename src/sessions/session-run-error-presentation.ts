@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readTemporaryAuthorizationPresentation } from "../agents/failover/temporary-authorization-copy.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
 import { plainTextProviderRejection } from "../shared/provider-rejection-text.js";
@@ -23,11 +24,29 @@ export const STATE_CONTENTION_DIAGNOSTIC = STATE_CONTENTION_PRESENTATION.details
 export function projectSessionRunFailurePresentation(params: {
   summary?: string;
   summaryAsTitle?: boolean;
+  storedPresentation?: RunFailurePresentation;
   errorKind?: unknown;
   sessionRefreshRequired?: boolean;
   observation?: unknown;
   names?: { provider?: string; model?: string };
 }): RunFailurePresentation | undefined {
+  const stored = params.storedPresentation;
+  if (
+    params.summaryAsTitle &&
+    (!stored ||
+      (stored.title === params.summary &&
+        !stored.description &&
+        !stored.recoveries &&
+        !stored.details))
+  ) {
+    const temporary = readTemporaryAuthorizationPresentation(params.summary);
+    if (temporary) {
+      return temporary;
+    }
+  }
+  if (stored) {
+    return stored;
+  }
   if (params.errorKind === "state_contention") {
     return STATE_CONTENTION_PRESENTATION;
   }
