@@ -102,25 +102,27 @@ export function rewriteConfigBackups(
   configPath: string,
   transform: (raw: string, backupPath: string) => string,
   write: boolean,
-  warn?: (message: string) => void,
-): string[] {
-  const changed: string[] = [];
+  warnings?: string[],
+): void {
   for (const backupPath of listConfigBackupPaths(configPath)) {
     let raw: string;
     try {
       raw = readConfigBackupFile(backupPath);
     } catch (error) {
-      if (!(error instanceof ConfigBackupInspectionError) || error.check !== "archive" || !warn) {
+      if (
+        !(error instanceof ConfigBackupInspectionError) ||
+        error.check !== "archive" ||
+        !warnings
+      ) {
         throw error;
       }
-      warn(error.message);
+      if (!warnings.includes(error.message)) {
+        warnings.push(error.message);
+      }
       continue;
     }
     const content = transform(raw, backupPath);
-    if (content === raw) {
-      continue;
-    }
-    if (write) {
+    if (write && content !== raw) {
       replaceFileAtomicSync({
         filePath: backupPath,
         content,
@@ -138,9 +140,7 @@ export function rewriteConfigBackups(
         },
       });
     }
-    changed.push(backupPath);
   }
-  return changed;
 }
 
 /** Prepare backup bytes without blocking unrelated Gateway requests. */

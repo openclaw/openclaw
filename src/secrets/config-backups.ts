@@ -37,7 +37,7 @@ import { discoverConfigSecretTargets } from "./target-registry.js";
 
 type ConfigBackupSource = {
   path: string;
-  backupPaths: string[];
+  backupPaths: Set<string>;
   prefix: readonly string[];
   writable: boolean;
 };
@@ -49,20 +49,31 @@ export function listSecretsConfigBackupSources(
     includeFileTargetsForWrite?: Record<string, string>;
   },
 ): ConfigBackupSource[] {
-  const backupBasePath = (filePath: string) =>
-    path.join(
-      realpathViaExistingPrefixSync(path.dirname(filePath)) ?? path.dirname(path.resolve(filePath)),
-      path.basename(filePath),
+  const sources = new Map<string, ConfigBackupSource>();
+  function addSource(canonicalPath: string, filePath: string, prefix: readonly string[]) {
+    const key = JSON.stringify([canonicalPath, ...prefix]);
+    let source = sources.get(key);
+    if (!source) {
+      source = {
+        path: canonicalPath,
+        backupPaths: new Set([canonicalPath]),
+        prefix,
+        writable:
+          filePath === snapshot.path ||
+          isInternalIncludeWriteTarget({ configPath: snapshot.path, includePath: canonicalPath }),
+      };
+      sources.set(key, source);
+    }
+    const directory = path.dirname(path.resolve(filePath));
+    source.backupPaths.add(
+      path.join(realpathViaExistingPrefixSync(directory) ?? directory, path.basename(filePath)),
     );
-  const rootPath = realpathViaExistingPrefixSync(snapshot.path) ?? path.resolve(snapshot.path);
-  const sources: ConfigBackupSource[] = [
-    {
-      path: rootPath,
-      backupPaths: [...new Set([rootPath, backupBasePath(snapshot.path)])],
-      prefix: [],
-      writable: true,
-    },
-  ];
+  }
+  addSource(
+    realpathViaExistingPrefixSync(snapshot.path) ?? path.resolve(snapshot.path),
+    snapshot.path,
+    [],
+  );
   const allowedRoots = resolveIncludeRoots(options.env);
   for (const ownership of snapshot.includeProvenance ?? []) {
     for (const targetPath of ownership.targetPaths ??
@@ -74,27 +85,10 @@ export function listSecretsConfigBackupSources(
           includePath: targetPath,
           allowedRoots,
         });
-      const backupPaths = [canonicalPath, backupBasePath(targetPath)];
-      const existing = sources.find(
-        (source) =>
-          source.path === canonicalPath && source.prefix.join("\0") === ownership.path.join("\0"),
-      );
-      if (existing) {
-        existing.backupPaths = [...new Set([...existing.backupPaths, ...backupPaths])];
-      } else {
-        sources.push({
-          path: canonicalPath,
-          backupPaths: [...new Set(backupPaths)],
-          prefix: ownership.path,
-          writable: isInternalIncludeWriteTarget({
-            configPath: snapshot.path,
-            includePath: canonicalPath,
-          }),
-        });
-      }
+      addSource(canonicalPath, targetPath, ownership.path);
     }
   }
-  return sources;
+  return [...sources.values()];
 }
 
 function parseSecretsConfigBackupSource(params: {
@@ -306,6 +300,7 @@ function scrubSecretsConfigBackupSource(
     }
     return true;
   });
+  params.changedFiles.add(params.backupPath);
   return `${JSON.stringify(value ?? null, null, 2)}\n`;
 }
 
@@ -318,9 +313,6 @@ export function createSecretsConfigBackupTransform(params: ConfigBackupSelection
         scrubbed = scrubSecretsConfigBackupSource({ ...params, source, raw: scrubbed, backupPath });
       }
     }
-    if (scrubbed !== raw) {
-      params.changedFiles.add(backupPath);
-    }
     return scrubbed;
   };
 }
@@ -331,19 +323,12 @@ export function scrubSecretsConfigBackups(params: ConfigBackupSelection, write: 
   }
   for (const source of params.sources) {
     for (const backupBase of source.backupPaths) {
-      const changed = rewriteConfigBackups(
+      rewriteConfigBackups(
         backupBase,
         (raw, backupPath) => scrubSecretsConfigBackupSource({ ...params, source, raw, backupPath }),
         write,
-        (message) => {
-          if (!params.warnings.includes(message)) {
-            params.warnings.push(message);
-          }
-        },
+        params.warnings,
       );
-      for (const path of changed) {
-        params.changedFiles.add(path);
-      }
     }
   }
 }

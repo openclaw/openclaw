@@ -396,23 +396,38 @@ module.exports = { secretTargetRegistryEntries: [] };`,
     expect(JSON.stringify(report)).not.toContain("synthetic-private-value");
   });
 
-  it("finds plaintext in backups of the active config's includes", async () => {
-    const sourcePath = path.join(fixture.stateDir, "providers.json");
-    await writeJsonFile(sourcePath, { openai: modelProvider() });
-    await writeConfig({ models: { providers: { $include: "providers.json" } } });
-    const backupPath = `${sourcePath}.bak`;
-    await writeJsonFile(backupPath, { openai: modelProvider("included-backup-plaintext") });
-
+  async function auditIncludeBackups(aliased: boolean) {
+    const source = path.join(fixture.stateDir, "providers.json");
+    await writeJsonFile(source, { openai: modelProvider() });
+    const files = [`${source}.bak`];
+    let include = "providers.json";
+    if (aliased) {
+      include = path.join(fixture.rootDir, "providers-alias.json");
+      fixture.env.OPENCLAW_INCLUDE_ROOTS = fixture.rootDir;
+      await fs.symlink(source, include);
+      files.push(`${include}.bak.manual`);
+    }
+    await writeConfig({ models: { providers: { $include: include } } });
+    for (const file of files) {
+      await writeJsonFile(file, { openai: modelProvider("included-backup-plaintext") });
+    }
     const report = await audit();
-
-    expectFinding(report, {
-      code: "PLAINTEXT_FOUND",
-      file: backupPath,
-      jsonPath: "models.providers.openai.apiKey",
-    });
-    expect(report.summary.plaintextCount).toBe(1);
+    for (const file of files) {
+      expectFinding(report, {
+        code: "PLAINTEXT_FOUND",
+        file,
+        jsonPath: "models.providers.openai.apiKey",
+      });
+    }
+    expect(report.summary.plaintextCount).toBe(files.length);
     expect(report.resolution.refsChecked).toBe(1);
-  });
+  }
+
+  it("finds plaintext in active include backups", () => auditIncludeBackups(false));
+  it.skipIf(process.platform === "win32")(
+    "audits physical and logical backups behind an external alias",
+    () => auditIncludeBackups(true),
+  );
 
   it.each([
     { name: "inline SSH material", value: "synthetic-ssh-material", plaintext: true },
@@ -456,34 +471,6 @@ module.exports = { secretTargetRegistryEntries: [] };`,
           : [],
       );
       expect(JSON.stringify(report)).not.toContain("synthetic-ssh-material");
-    },
-  );
-
-  it.skipIf(process.platform === "win32")(
-    "audits physical and external logical backups behind include aliases",
-    async () => {
-      const sourcePath = path.join(fixture.stateDir, "providers.json");
-      await writeJsonFile(sourcePath, { openai: modelProvider() });
-      const aliasPath = path.join(fixture.rootDir, "providers-alias.json");
-      fixture.env.OPENCLAW_INCLUDE_ROOTS = fixture.rootDir;
-      await fs.symlink(sourcePath, aliasPath);
-      await writeConfig({ models: { providers: { $include: aliasPath } } });
-      const backupPath = `${sourcePath}.bak`;
-      await writeJsonFile(backupPath, { openai: modelProvider("included-backup-plaintext") });
-      const aliasBackupPath = `${aliasPath}.bak.manual`;
-      await writeJsonFile(aliasBackupPath, { openai: modelProvider("alias-backup-plaintext") });
-
-      const report = await audit();
-      expectFinding(report, {
-        code: "PLAINTEXT_FOUND",
-        file: backupPath,
-        jsonPath: "models.providers.openai.apiKey",
-      });
-      expectFinding(report, {
-        code: "PLAINTEXT_FOUND",
-        file: aliasBackupPath,
-        jsonPath: "models.providers.openai.apiKey",
-      });
     },
   );
 
