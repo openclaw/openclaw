@@ -360,6 +360,13 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
       bracket: { task: "TB-BRACKET" },
       runEnd: "before the tool rows",
     },
+    {
+      work: "a late tool delegate and a same-task bracket",
+      chain: true,
+      toolTasks: ["TB-SAME-LATE"],
+      bracket: { task: "TB-SAME-LATE" },
+      runEnd: "before the tool rows",
+    },
     { work: "a tool delegate only", chain: true, toolTasks: ["TB-TOOL"] },
     { work: "two tool delegates only", chain: true, toolTasks: ["TB-TOOL-ONE", "TB-TOOL-TWO"] },
     { work: "a bracket only", chain: true, toolTasks: [], bracket: { task: "TB-BRACKET" } },
