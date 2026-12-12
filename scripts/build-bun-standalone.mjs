@@ -581,6 +581,9 @@ const buildOptions = {
             if (!file) {
               return sourceGraph.resolve(args);
             }
+            if (sourceGraph.isRuntimeImport(args, { native: reuseSourceLoads })) {
+              return { path: args.path, external: true };
+            }
             const resolved = await sourceTransforms.resolve({
               specifier: args.path,
               importer: file.source,

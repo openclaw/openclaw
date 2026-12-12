@@ -153,6 +153,8 @@ This packaging pass preserves the original TypeScript inputs for native compilat
 Build constants such as `SEALED_RUNTIME_BUILD` select the same code as the completed
 build: statements after an exit that a constant makes unconditional are not compiled,
 and neither are the modules only they import.
+Imports with a computed specifier are resolved by the runtime loader, even when the
+native compiler can work out their value. This matches emitted-JavaScript builds.
 Emitted-JavaScript builds keep the first bundle and its resource ownership; they
 may retain unused outputs from eliminated dynamic imports.
 Source AOT also requires the repository-supported Node executable on `PATH` for
