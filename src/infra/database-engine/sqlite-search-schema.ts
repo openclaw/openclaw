@@ -249,6 +249,9 @@ export function admitSqliteMemoryTextSearch(
       dropMismatchedFtsTable(db, MEMORY_INDEX_PATHS_FTS_TABLE, pathStatus!);
       if (pathStatus !== "matching") {
         db.exec(buildSqliteMemoryPathFtsSchema({ tokenizer }));
+      } else if (!pathTriggersMatch) {
+        // A missing trigger can leave stale paths even when the row count matches.
+        db.exec(`DELETE FROM ${MEMORY_INDEX_PATHS_FTS_TABLE}`);
       }
       if (!options.fresh) {
         backfillMemoryPathFtsRows(db);
@@ -262,8 +265,11 @@ export function admitSqliteMemoryTextSearch(
     }
     db.exec("RELEASE ensure_memory_search");
   } catch (err) {
-    db.exec("ROLLBACK TO ensure_memory_search");
-    db.exec("RELEASE ensure_memory_search");
+    // SQLITE_FULL can roll back the entire transaction, including this savepoint.
+    if (db.isTransaction) {
+      db.exec("ROLLBACK TO ensure_memory_search");
+      db.exec("RELEASE ensure_memory_search");
+    }
     throw err;
   }
   return {
