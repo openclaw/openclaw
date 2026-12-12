@@ -217,6 +217,7 @@ describe("createChildAdapter", () => {
     const result = await Promise.allSettled([
       start({
         argv: ["agent-cli"],
+        env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "0" },
         input: "prompt",
         prepareInput: () => {
           child.stdin!.destroy();

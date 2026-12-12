@@ -14,11 +14,11 @@ import {
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { joinProcessCompletionAndOutput, onDecodedOutput } from "../../decoded-output.js";
 import { signalProcessTree } from "../../kill-tree.js";
-import { raiseChildOomScore } from "../../linux-oom-score-spawn.js";
 import { prepareOomScoreAdjustedSpawn } from "../../linux-oom-score.js";
 import { pipeProcessOutput } from "../../pipe-output.js";
 import { scheduleAdoptedChildZombieReapAfterExit } from "../../scoped-child-reaper.js";
 import { BrokerChild } from "../../spawn-broker/child.js";
+import { getSpawnBroker } from "../../spawn-broker/context.js";
 import { SpawnBrokerError } from "../../spawn-broker/protocol.js";
 import { prepareSecretInputStdio, type SpawnStdioEntry } from "../../spawn-secret-input.js";
 import { spawnAndWait, spawnProcess } from "../../spawn-utils.js";
@@ -180,7 +180,7 @@ export async function createChildAdapter(
     : prepareOomScoreAdjustedSpawn(invocation.command, invocation.args, { env: baseEnv, argv0 });
   const nativeTarget = params.onInputSubmitted && adjusted.wrapped;
   const preparedSpawn = nativeTarget
-    ? { ...invocation, argv0, env: adjusted.env, wrapped: false }
+    ? { ...invocation, argv0: adjusted.argv0, env: adjusted.env, wrapped: false }
     : adjusted;
 
   const stdinMode = params.stdinMode ?? (params.input !== undefined ? "pipe-closed" : "inherit");
@@ -188,7 +188,9 @@ export async function createChildAdapter(
   if (
     process.platform !== "win32" &&
     params.ownedWorker === undefined &&
-    (params.ownProcessTree === true || process.env.OPENCLAW_SERVICE_MARKER?.trim())
+    (params.ownProcessTree === true ||
+      process.env.OPENCLAW_SERVICE_MARKER?.trim() ||
+      (nativeTarget && (!getSpawnBroker() || params.secretInput || stdinMode === "overlapped")))
   ) {
     return await createServiceChildRelayAdapter({
       executionIntent: params.executionIntent,
@@ -317,14 +319,12 @@ export async function createChildAdapter(
               return owned.child;
             },
           }
-        : onArgvSubmitted || nativeTarget
+        : onArgvSubmitted
           ? {
               spawnImpl: (...args) => {
                 const child = spawnProcess(...args);
                 if (child instanceof BrokerChild) {
                   brokerChild = child;
-                } else if (nativeTarget) {
-                  raiseChildOomScore(child.pid);
                 }
                 return child;
               },
