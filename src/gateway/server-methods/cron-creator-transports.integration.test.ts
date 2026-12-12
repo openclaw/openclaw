@@ -7,6 +7,7 @@ import {
   withTestTimeout,
 } from "../../../test/helpers/promise.js";
 import { getAdmittedRunDelegatedAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { persistAuthProfileBatch } from "../../agents/auth-profiles/upsert-with-lock.js";
 import { bindCronRequesterGrant } from "../../agents/cron-creator-authority-context.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
@@ -233,6 +234,7 @@ it("edits the requester’s personal automations from any conversation without b
     work: (tools: CreatorTransportTools) => Promise<void>,
     transport: "embedded" | "cli" = "embedded",
     incognito = false,
+    canRefresh = true,
   ) => {
     const client = createOperatorClient({ profileId, scopes: ["operator.write"] });
     client.internal = { authenticatedOperator: true, authenticatedControlUi: true };
@@ -245,13 +247,16 @@ it("edits the requester’s personal automations from any conversation without b
       }),
       "signed-in operator",
     );
+    const authority = canRefresh
+      ? source.authority
+      : createTestOperatorAuthority({ ...source.authority, recoverySnapshot: undefined });
     const runId = "personal-" + ++sequence;
     const options = {
       runId,
       resolvedSessionKey: session.sessionKey,
       client,
-      grant: source.authority.grant,
-      operatorAuthority: source.authority,
+      grant: authority.grant,
+      operatorAuthority: authority,
       spawnedBy: session.entry.spawnedBy,
       hasExplicitOrigin: false,
       hasRestoredCronContinuation: session.entry.cronRunContinuation !== undefined,
@@ -299,7 +304,7 @@ it("edits the requester’s personal automations from any conversation without b
                 }
               }
             }),
-            source.authority,
+            authority,
             { sessionKey: session.sessionKey, operatorProfileId: profileId },
             session,
           ),
@@ -488,20 +493,33 @@ it("edits the requester’s personal automations from any conversation without b
   );
   staleSource.executionRevision = "retained-stale-execution";
   await saveCronStore(storePath, staleStore);
+  await turn(
+    alice,
+    byBob,
+    async (tools) => {
+      const update = (job: Record<string, unknown>) =>
+        tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId: uiJob.id, job });
+      await update({ enabled: false });
+      const paused = await fixture.read();
+      expect(paused.find((job) => job.id === uiJob.id)).toMatchObject({
+        enabled: false,
+        operatorSource: staleSource,
+      });
+      await expect(update({ enabled: true })).rejects.toThrow(/authenticated source authority/i);
+      expect(await fixture.read()).toEqual(paused);
+    },
+    "embedded",
+    false,
+    false,
+  );
   await turn(alice, byBob, async (tools) => {
-    const update = (job: Record<string, unknown>) =>
-      tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId: uiJob.id, job });
-    await update({ enabled: false });
-    const paused = await fixture.read();
-    expect(paused.find((job) => job.id === uiJob.id)).toMatchObject({
-      enabled: false,
-      operatorSource: staleSource,
-    });
-    await expect(update({ enabled: true })).rejects.toThrow(/authenticated source authority/i);
-    expect(await fixture.read()).toEqual(paused);
-    await update({
-      enabled: true,
-      payload: { kind: "agentTurn", message: "Reauthorized dashboard watch", toolsAllow: [] },
+    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: uiJob.id,
+      job: {
+        enabled: true,
+        payload: { kind: "agentTurn", message: "Reauthorized dashboard watch", toolsAllow: [] },
+      },
     });
   });
   const reauthorized = (await fixture.read()).find((job) => job.id === uiJob.id);
