@@ -90,15 +90,12 @@ export function createActivitySummaryAuthority({
         if (!session.context) {
           throw new Error("Activity summary Gateway context is unavailable");
         }
-        const context: GatewayRequestContext = {
-          ...session.context,
-          getRuntimeConfig: () => cfg,
-          getCommittedRuntimeConfig: () => cfg,
-        };
+        // Routing was selected before the transcript read. Admission uses the Gateway's
+        // committed policy now and keeps the resulting grant for the rest of this recap.
         try {
           admitted = await prepareSessionPrincipalRunAuthority({
             ...session,
-            context,
+            context: session.context,
             agentId,
             profileId: canonicalProfileId,
             operation: "activity-summary",

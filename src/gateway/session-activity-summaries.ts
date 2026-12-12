@@ -708,9 +708,12 @@ export function createSessionActivitySummaries(deps: {
   };
   return {
     stopMatching(startedBy) {
-      for (const { active } of states.values()) {
+      for (const state of states.values()) {
+        const { active } = state;
         if (active?.operator && startedBy(active.target, active.operator)) {
           active.controller.abort(new ActivitySummaryCancelledError("unavailable"));
+          // Turn accounting can still be holding the cancelled recap for settlement.
+          publish(state, "unavailable");
         }
       }
     },

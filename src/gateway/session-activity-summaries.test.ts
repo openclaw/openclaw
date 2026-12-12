@@ -139,7 +139,10 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     createSessionActivitySummaries({
       scheduler: createTestGatewayScheduler(),
       getConfig: () => cfg,
-      resolveGatewayContext: () => sessionSharingTestContext(vi.fn(), cfg),
+      resolveGatewayContext: () => ({
+        ...sessionSharingTestContext(vi.fn(), cfg),
+        getCommittedRuntimeConfig: () => cfg,
+      }),
       getSessionRowProjection: () => residentProjection,
       onChanged: changed,
     });
@@ -339,7 +342,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     expect(read()?.activitySummary).toMatchObject(summary(4));
   });
 
-  it("keeps the captured route policy while preparing person admission", async () => {
+  it("uses the policy committed during the transcript read when admitting a recap", async () => {
     const { profile, provider } = await operatorRecaps(["test/utility"]);
     cfg.gateway!.roles!.definitions.member!.sessions = { others: "invited" };
     setRuntimeConfigSnapshot(cfg);
@@ -356,6 +359,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     const readSource = recapSource.readActivitySummarySource;
     vi.spyOn(recapSource, "readActivitySummarySource").mockImplementationOnce(async (request) => {
       const source = await readSource(request);
+      cfg = structuredClone(cfg);
       cfg.gateway!.roles!.definitions.member!.modelPolicy = { allow: [] };
       setRuntimeConfigSnapshot(cfg);
       return source;
@@ -363,15 +367,9 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     const work = new AsyncWorkScope();
     await work.track(() => ensureRecap(target));
     await work.drain();
-    expect(provider).toHaveBeenCalledTimes(1);
-    expect(read()?.activitySummary).toMatchObject(summary(2));
-    expect(view()).toMatchObject({ state: "current", text: completedText });
-    await messages(1, 2);
-    const next = new AsyncWorkScope();
-    await next.track(() => ensureRecap(target));
-    await next.drain();
-    expect(provider).toHaveBeenCalledTimes(1);
-    expect(read()?.activitySummary).toMatchObject(summary(2));
+    expect(provider).not.toHaveBeenCalled();
+    expect(read()?.activitySummary).toBeUndefined();
+    expect(view()?.state).toBe("unavailable");
   });
 
   it.each(["direct write", "terminal completion", "taken terminal completion"] as const)(
@@ -487,6 +485,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
           },
         );
         expect(revoked).toMatchObject({ profile: { id: profile.id, role: "revoked" } });
+        expect(view()?.state).toBe("unavailable");
         expect((await prepareCurrentUserProfileIdentity(profile.id)).profile?.role).toBe("revoked");
         completion.resolve(result("Revoked owner's result must not be stored."));
         if (borrowed && !terminalWrite) {
@@ -498,9 +497,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
         await terminalWrite;
         borrowed?.release();
         await work.drain();
-        if (path === "direct write") {
-          expect(view()?.state).toBe("unavailable");
-        }
+        expect(view()?.state).toBe("unavailable");
         expect({ terminalSummary, persisted: read()?.activitySummary }).toEqual({
           terminalSummary: undefined,
           persisted: undefined,
