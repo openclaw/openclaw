@@ -284,6 +284,44 @@ describe("publish model catalog", () => {
     expect(serializeModelCatalogBundle(bundle)).toBe(previous);
   });
 
+  it("reserves plugin-dependent effort controls for the installed profile", async () => {
+    const row = {
+      id: "model",
+      reasoning: true,
+      thinkingLevelMap: { low: "low", high: "high" },
+      compat: {
+        defaultThinkingLevel: "high",
+        thinkingRequired: true,
+        thinkingLevels: ["low", "high"],
+        supportsTools: true,
+      },
+    };
+    const bundle = await assembleFixtureBundle(
+      fixtureManifests(
+        {
+          fixture: { models: [row, { ...row, id: "other" }] },
+        },
+        { installedThinking: { fixture: ["model"] } },
+      ),
+    );
+    const models = bundle.providers.fixture!.models;
+    expect(models.find((m) => m.id === "model")).toEqual({
+      id: "model",
+      reasoning: true,
+      compat: { supportsTools: true },
+      thinkingLevelMap: {
+        minimal: null,
+        low: null,
+        medium: null,
+        high: null,
+        xhigh: null,
+        max: null,
+      },
+    });
+    expect(models.find((m) => m.id === "other")).toMatchObject({ ...row, id: "other" });
+    expect(row.thinkingLevelMap.low).toBe("low");
+  });
+
   it("omits empty static catalogs owned by runtime discovery", async () => {
     const bundle = await assembleFixtureBundle(
       fixtureManifests({ "claude-cli": { models: [] } }, {}, false),

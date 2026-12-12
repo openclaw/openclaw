@@ -36,16 +36,16 @@ describe("mistral model definitions", () => {
   );
 
   it.each([
-    ["3b", 0.1],
-    ["8b", 0.15],
-    ["14b", 0.2],
-  ] as const)("includes both Ministral 3 %s IDs", (size, price) => {
+    ["3b", 0.1, 131_072],
+    ["8b", 0.15, 262_144],
+    ["14b", 0.2, 262_144],
+  ] as const)("includes both Ministral 3 %s IDs", (size, price, contextWindow) => {
     const models = buildMistralProvider().models;
     for (const suffix of ["latest", "2512"]) {
       expect(models.find((model) => model.id === `ministral-${size}-${suffix}`)).toMatchObject({
         input: ["text", "image"],
         reasoning: false,
-        contextWindow: 262_144,
+        contextWindow,
         cost: { input: price, output: price },
       });
     }

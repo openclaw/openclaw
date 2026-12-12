@@ -89,8 +89,8 @@ openclaw models list --refresh --provider mistral
 | `mistral/mistral-small-2603`   | text, image | 262,144   | 16,384              | Mistral Small 4 pinned                |
 | `mistral/mistral-medium-3-5`   | text, image | 262,144   | 8,192               | Deprecated; retires April 30, 2027    |
 | `mistral/codestral-latest`     | text        | 128,000   | 4,096               | Deprecated; retires December 31, 2026 |
-| `mistral/ministral-3b-latest`  | text, image | 262,144   | 16,384              | Ministral 3 3B (latest)               |
-| `mistral/ministral-3b-2512`    | text, image | 262,144   | 16,384              | Ministral 3 3B (2512)                 |
+| `mistral/ministral-3b-latest`  | text, image | 131,072   | 16,384              | Ministral 3 3B (latest)               |
+| `mistral/ministral-3b-2512`    | text, image | 131,072   | 16,384              | Ministral 3 3B (2512)                 |
 | `mistral/ministral-8b-latest`  | text, image | 262,144   | 16,384              | Ministral 3 8B (latest)               |
 | `mistral/ministral-8b-2512`    | text, image | 262,144   | 16,384              | Ministral 3 8B (2512)                 |
 | `mistral/ministral-14b-latest` | text, image | 262,144   | 16,384              | Ministral 3 14B (latest)              |
@@ -195,9 +195,10 @@ OpenClaw defaults Mistral realtime STT to `pcm_mulaw` at 8 kHz so Voice Call can
     the selected value as `reasoning_effort`. Use **low** to minimize reasoning;
     Large 4 does not accept `none`.
 
-    For [GLM 5.3 and GLM 5.3 Flash](https://docs.mistral.ai/inference/conversations/reasoning),
-    choose **low**, **high** (OpenClaw default), or **max**. Neither accepts `none`.
-    OpenClaw leaves reasoning effort to Mistral for GLM 5.4 and DeepSeek V4.1 Flash 1017.
+    For [GLM 5.3 and GLM 5.3 Flash](https://docs.mistral.ai/inference/conversations/reasoning) and GLM 5.4,
+    choose **low**, **high** (OpenClaw default), or **max**. These models do not accept `none`.
+    DeepSeek V4.1 Flash 1017 supports **off**, **low**, **high** (OpenClaw default), **xhigh**, and **max**.
+    Update the Mistral plugin to use the new controls. A catalog refresh alone is not enough.
 
     Mistral Small 4 and Medium 3.5 default to **off**. For these models, OpenClaw
     sends `none` for **off** or **minimal** and `high` for all other thinking levels.
