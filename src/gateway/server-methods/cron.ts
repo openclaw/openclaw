@@ -21,7 +21,10 @@ import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.j
 import { clearCronOwnerAccountPins } from "../../cron/human-owner.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
-import { isCronDisableOnlyPatch } from "../../cron/service/jobs-mutation.js";
+import {
+  cronUpdateRetainsExecutionAuthority,
+  isCronDisableOnlyPatch,
+} from "../../cron/service/jobs-mutation.js";
 import {
   canRetainCronRecipientSource,
   resolveCronOperatorExecutionRevision,
@@ -213,7 +216,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob.ownerProfileId && currentJob.ownerProfileId !== callerScope?.personalProfileId,
       );
     let needsOwnerConsent = false;
-    let keepExecutionSource = pauseOnly;
+    let keepExecutionSource = cronUpdateRetainsExecutionAuthority(currentJob, patch);
     const definitionPatch: CronJobPatch = accountOnly ? {} : { ...patch };
     const expectedRevision =
       p.expectedConfigRevision ??
@@ -457,11 +460,6 @@ export const cronHandlers: GatewayRequestHandlers = {
           nextJob.enabled = false;
         }
       }
-      keepExecutionSource ||=
-        sealed !== undefined &&
-        !currentJob.ownerTransferPending &&
-        patch.enabled === true &&
-        Object.keys(patch).length === 1;
       operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       const sourceBound = Boolean(
         client?.internal?.openclawIdPrincipal ||

@@ -309,6 +309,100 @@ it("lets a channel owner resume and reschedule only a currently authorized job",
   });
 });
 
+it.each(["empty", "different"] as const)(
+  "retains a sealed runtime envelope on resume with a %s current surface",
+  async (surface) => {
+    const { service, context, makeJob } = createFixture();
+    const author = await recoveryFixture(
+      expectDefined(stateDir, "test state"),
+      ensureProfileForEmail("runtime-author@example.test").id,
+      { context, config: cfg },
+    );
+    const runtimeAuthority = {
+      version: 1 as const,
+      runtimeId: "codex",
+      namespace: "codex.apps",
+      payload: { apps: [{ id: "calendar" }] },
+    };
+    const replacement =
+      surface === "empty"
+        ? undefined
+        : {
+            ...runtimeAuthority,
+            payload: { apps: [{ id: "mail" }] },
+          };
+    const job = await service.add(
+      makeJob({
+        enabled: false,
+        owner: { agentId: "main", sessionKey, accountId },
+        payload: {
+          kind: "agentTurn",
+          message: "Use the saved app",
+          toolsAllow: ["calendar_search"],
+        },
+      }),
+      {
+        scheduledToolPolicy: accountPolicy,
+        captureRuntimeAuthority: () => runtimeAuthority,
+        operatorSource: {
+          version: 1,
+          kind: "gateway",
+          agentId: "main",
+          sourceRunId: "author",
+          snapshot: author.snapshot,
+        },
+      },
+    );
+    await withAgentManagement(
+      async (identity, management, capability) => {
+        const client = createSyntheticPluginRuntimeClient({
+          operatorRunAuthority: createTestOperatorAuthority({
+            profileId: "gateway-owner",
+            scopes: ["operator.admin"],
+            channelOwner: { channelId: "discord", accountId, senderId: "owner-1" },
+          }),
+        });
+        client.internal = {
+          ...client.internal,
+          agentRuntimeIdentity: {
+            ...identity,
+            cronManagementGrant: management.mint("cron.update"),
+            cronToolsAllowCapture: "final-executable-surface",
+            cronCreatorAuthorityGrant: mintCronCreatorAuthorityGrant(
+              capability,
+              undefined,
+              replacement,
+            ),
+          },
+        };
+        const response = await callCron(
+          context,
+          "cron.update",
+          { id: job.id, patch: { enabled: true } },
+          { client },
+        );
+        const [ok, , error] = expectDefined(response.mock.calls[0], "resume response");
+        expect(ok, error?.message).toBe(true);
+      },
+      { origin: { kind: "local" } },
+    );
+    expect(await service.readJob(job.id)).toMatchObject({
+      enabled: true,
+      runtimeAuthority,
+      operatorSource: job.operatorSource,
+    });
+    await service.update(job.id, { enabled: false });
+    const captureRuntimeAuthority = vi.fn(() => replacement);
+    await service.update(job.id, { enabled: true }, { captureRuntimeAuthority });
+    expect(captureRuntimeAuthority).not.toHaveBeenCalled();
+    expect(await service.readJob(job.id)).toMatchObject({
+      enabled: true,
+      runtimeAuthority,
+      operatorSource: job.operatorSource,
+    });
+  },
+);
+
 it.each([
   "owner",
   "known tool",

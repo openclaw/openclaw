@@ -25,6 +25,19 @@ export function isCronDisableOnlyPatch(patch: CronJobPatch): boolean {
   return patch.enabled === false && Object.keys(patch).length === 1;
 }
 
+export function cronUpdateRetainsExecutionAuthority(
+  job: Pick<CronStoredJob, "operatorSource" | "ownerTransferPending">,
+  patch: CronJobPatch,
+): boolean {
+  return (
+    isCronDisableOnlyPatch(patch) ||
+    (job.operatorSource !== undefined &&
+      !job.ownerTransferPending &&
+      patch.enabled === true &&
+      Object.keys(patch).length === 1)
+  );
+}
+
 /** Keep the harness-owned immutable envelope intact when copying mutable job fields. */
 export function cloneCronJobForMutation(job: CronStoredJob): CronStoredJob {
   const { runtimeAuthority, ...mutableJob } = job;
