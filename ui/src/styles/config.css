@@ -854,13 +854,11 @@
 .mcp-server-row__name {
   grid-area: name;
   min-width: 0;
-  overflow: hidden;
+  overflow-wrap: anywhere;
   color: var(--text-strong);
   font-size: var(--control-ui-text-md);
   font-weight: var(--list-row-title-weight);
   line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .mcp-server-row--off .mcp-server-row__name {
