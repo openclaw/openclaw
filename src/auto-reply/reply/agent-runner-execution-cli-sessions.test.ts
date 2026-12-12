@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { prepareCliPromptImagePayload } from "../../agents/cli-runner/helpers.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
-import { detectAndLoadPromptImages } from "../../agents/embedded-agent-runner/run/images.js";
+import {
+  buildPromptImageFailureNotice,
+  detectAndLoadPromptImages,
+} from "../../agents/embedded-agent-runner/run/images.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { registerGeneratedMediaTaskActivity } from "../../agents/media-generation-activity.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../../agents/media-generation-activity.test-support.js";
@@ -210,17 +213,16 @@ describe("executeAgentTurn: CLI session routing", () => {
       const internalParams = params as RunCliAgentParams & {
         mediaImageLayout?: typeof mediaImageLayout;
       };
-      await expect(
-        prepareCliPromptImagePayload({
-          backend: { command: "claude" },
-          prompt: params.prompt,
-          imagePrompt: params.prompt,
-          workspaceDir: params.workspaceDir,
-          images: [...images, ...images],
-          imageOrder: [...imageOrder, ...imageOrder],
-          media,
-        }),
-      ).rejects.toThrow("failed to hydrate 1 structured image attachment");
+      const degraded = await prepareCliPromptImagePayload({
+        backend: { command: "claude" },
+        prompt: params.prompt,
+        imagePrompt: params.prompt,
+        workspaceDir: params.workspaceDir,
+        images: [...images, ...images],
+        imageOrder: [...imageOrder, ...imageOrder],
+        media,
+      });
+      expect(degraded.prompt).toContain(buildPromptImageFailureNotice(1));
 
       const reconciled = await detectAndLoadPromptImages({
         prompt: params.prompt,
