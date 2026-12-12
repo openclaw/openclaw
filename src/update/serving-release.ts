@@ -22,6 +22,9 @@ import {
 } from "./installation-identity.js";
 import type { Trial } from "./store.js";
 
+export const PENDING_RELEASE_RESTART_GUIDANCE =
+  "Run `openclaw update status` before restarting the Gateway.";
+
 export class ServingReleaseError extends UpdatePreMutationError<
   "installation-mismatch" | "release-selection-mismatch"
 > {}

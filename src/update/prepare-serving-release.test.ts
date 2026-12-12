@@ -9,6 +9,7 @@ import { isReleaseLauncherPathEligible } from "../../release-launcher-forward.mj
 import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.ts";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
+import * as healthProbe from "../cli/daemon-cli/restart-health-probe.js";
 import * as shared from "../cli/update-cli/shared.js";
 import { tryRunReleaseUpdateCommand } from "../cli/update-cli/update-command-admission-report.js";
 import { prepareUpdateCommand } from "../cli/update-cli/update-command-run.js";
@@ -19,6 +20,9 @@ import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
 import * as gatewayCall from "../gateway/call.js";
 import * as fsSafe from "../infra/fs-safe.js";
+import * as gatewayLockProcess from "../infra/gateway-lock-process.js";
+import * as gatewayLock from "../infra/gateway-lock.js";
+import * as gatewayProcessArgv from "../infra/gateway-process-argv.js";
 import * as gitCommit from "../infra/git-commit.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import * as gitMetadata from "../infra/update-git-metadata.js";
@@ -1908,4 +1912,54 @@ describe("preparing the selected Git release", () => {
     expect(await readTrial()).toBeNull();
     expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.updater);
   });
+});
+
+it("retains a contradictory live build ID and prepares the selected commit again", async () => {
+  const fixture = await selectedRelease();
+  vi.spyOn(gatewayLock, "readActiveGatewayLockIdentity").mockResolvedValue({
+    pid: process.pid + 1,
+    port: 18789,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  });
+  vi.spyOn(gatewayLockProcess, "readGatewayLockProcessCmdline").mockReturnValue([
+    "node",
+    path.join(fixture.serving, "openclaw.mjs"),
+  ]);
+  vi.spyOn(gatewayProcessArgv, "classifyOpenClawArgv").mockReturnValue({
+    kind: "openclaw",
+    packageIdentity: {
+      root: fixture.serving,
+      entrypoint: path.join(fixture.serving, "openclaw.mjs"),
+    },
+  });
+  vi.spyOn(healthProbe, "confirmGatewayReachable").mockResolvedValue({
+    reachable: true,
+    gatewayVersion: servingVersion,
+    gatewayBuildId: "previous-serving-build",
+    activatedPluginErrors: [],
+    unavailablePlugins: [],
+    channelProbeErrors: [],
+  });
+  expect(await installationIdentity.readGitUpdateInstallation(fixture.serving)).toMatchObject({
+    version: servingVersion,
+    buildId: "previous-serving-build",
+  });
+  const build = vi.spyOn(prepareGitModule, "prepareGit").mockResolvedValue({
+    ok: false,
+    reason: "fixture-build-stopped",
+    stderrTail: "Conflicting live build must prepare",
+  });
+  const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+  const outcome = await prepareUpdate({
+    runId,
+    runningRoot: fixture.serving,
+    admittedInstallKind: "git",
+    runningVersion: servingVersion,
+    channel: "dev",
+    sha: fixture.servingSha,
+    node,
+  });
+  expect(outcome).toMatchObject({ status: "failed", reason: "fixture-build-stopped" });
+  expect(build).toHaveBeenCalledOnce();
+  expect((await getUpdateRunAsync(runId))?.before.sha).toBeNull();
 });

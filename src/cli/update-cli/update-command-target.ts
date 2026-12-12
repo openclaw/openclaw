@@ -270,10 +270,12 @@ export async function resolveUpdateCommandTarget(
       let gitUpdateInstallation: Awaited<ReturnType<typeof readGitUpdateInstallation>>;
       let selectedGitVersion: string | undefined;
       let servingGitSha: string | null | undefined;
+      let pendingGitTrial = false;
       if (opts.dryRun && installKind === "git" && !switchToPackage && !opts.sourceUpdate) {
         const prefix = resolvePrefix();
         const trial = await readTrial(prefix);
         assertServingReleaseSettled(trial);
+        pendingGitTrial = trial?.phase === "pending";
         const serving = await captureServingRelease({
           runningRoot: root,
           runningVersion: VERSION,
@@ -295,7 +297,12 @@ export async function resolveUpdateCommandTarget(
         selectedGitVersion = serving.selection ? serving.version : undefined;
         servingGitSha = resolveServingBuild(context.installation, {
           selection: serving.selection
-            ? { root: serving.root, version: serving.version, sha: serving.sha }
+            ? {
+                root: serving.root,
+                version: serving.version,
+                sha: serving.sha,
+                buildId: serving.selection.capture.release.build,
+              }
             : undefined,
           loadedSha: serving.sha,
         }).sha;
@@ -779,6 +786,7 @@ export async function resolveUpdateCommandTarget(
         ...(gitUpdateInstallation ? { gitUpdateInstallation } : {}),
         ...(selectedGitVersion ? { selectedGitVersion } : {}),
         ...(servingGitSha === undefined ? {} : { servingGitSha }),
+        ...(pendingGitTrial ? { pendingGitTrial: true as const } : {}),
       };
     });
   } catch (error) {

@@ -73,6 +73,7 @@ import { preparePackage } from "./prepare-package.js";
 import {
   assertServingReleaseSettled,
   captureServingRelease,
+  PENDING_RELEASE_RESTART_GUIDANCE,
   verifyServingRelease,
   type ServingRelease,
 } from "./serving-release.js";
@@ -347,7 +348,12 @@ export async function prepareUpdate(params: {
       const servingVersion = owner ? owner.version : serving.version;
       const { knownBuild, sha: servingSha } = resolveServingBuild(owner, {
         selection: serving.selection
-          ? { root: serving.root, version: serving.version, sha: serving.sha }
+          ? {
+              root: serving.root,
+              version: serving.version,
+              sha: serving.sha,
+              buildId: serving.selection.capture.release.build,
+            }
           : undefined,
         loadedSha: serving.sha,
       });
@@ -402,7 +408,7 @@ export async function prepareUpdate(params: {
         // Publication after this decision is a separate restart-lifetime race (#219025).
         const restartDeferred =
           pluginsChanged && trial?.phase === "pending"
-            ? "Plugin changes are ready, but their restart was deferred to preserve a pending release. Run `openclaw update status` before restarting the Gateway."
+            ? `Plugin changes are ready, but their restart was deferred to preserve a pending release. ${PENDING_RELEASE_RESTART_GUIDANCE}`
             : undefined;
         await finishRun({
           status: "skipped",

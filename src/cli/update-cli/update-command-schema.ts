@@ -38,6 +38,7 @@ import {
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { gitPinDowngradeRisk } from "../../update/installation-identity.js";
+import { PENDING_RELEASE_RESTART_GUIDANCE } from "../../update/serving-release.js";
 import { gitTargetIsCurrent } from "../../update/target.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
@@ -113,17 +114,7 @@ export async function previewUpdateCommand(params: {
       ? target.gitUpdateInstallation.version
       : (run?.before?.version ?? target.currentVersion);
     const gitTarget = preflight.gitTarget;
-    const gitAlreadyCurrent =
-      target.updateInstallKind === "git" &&
-      (target.channel === "stable" || target.channel === "beta") &&
-      !opts.sha &&
-      !preflight.releaseTag &&
-      gitTarget &&
-      (await gitTargetIsCurrent(
-        { checkout: target.root, sha: gitTarget.sha },
-        target.servingGitSha ?? null,
-        params.updateStepTimeoutMs,
-      ));
+    const gitAlreadyCurrent = preflight.gitAlreadyCurrent === true && gitTarget !== undefined;
     const gitDowngrade =
       !gitAlreadyCurrent && target.updateInstallKind === "git" && gitTarget?.version
         ? getImplicitGitDowngrade({
@@ -235,11 +226,14 @@ export async function previewUpdateCommand(params: {
       );
     }
     if (!gitDowngrade) {
-      const restartAction = opts.sha
-        ? "Restart the running Gateway only if core preparation or plugin maintenance requests it"
-        : currentRelease
-          ? "Restart the running Gateway only if plugins change"
-          : "Restart gateway service and run doctor checks";
+      const restartAction =
+        gitAlreadyCurrent && target.pendingGitTrial
+          ? `Defer any plugin restart to preserve the pending release. ${PENDING_RELEASE_RESTART_GUIDANCE}`
+          : opts.sha
+            ? "Restart the running Gateway only if core preparation or plugin maintenance requests it"
+            : currentRelease
+              ? "Restart the running Gateway only if plugins change"
+              : "Restart gateway service and run doctor checks";
       actions.push(
         prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",
       );
@@ -409,6 +403,7 @@ export async function preflightUpdateCommandSchemas(params: {
   packageInstallSpec?: string | null;
   packageRuntimeTarget?: Parameters<typeof resolvePackageRuntimePreflight>[0]["target"];
   packageAlreadyCurrent?: boolean;
+  servingGitSha?: string | null;
   managedServiceNodeRunner?: string;
   expectedForeground?: true;
   candidateAdmissionChecks?: readonly string[];
@@ -426,6 +421,7 @@ export async function preflightUpdateCommandSchemas(params: {
       releaseTag?: string;
       releaseVersion?: string;
       gitTarget?: { version?: string; sha: string };
+      gitAlreadyCurrent?: true;
       service?: PreManagedServiceStop;
     }
   | undefined
@@ -464,6 +460,7 @@ export async function preflightUpdateCommandSchemas(params: {
   const preflightNotes: string[] = [];
   const preflightFailures: UpdateDryRunFailure[] = [];
   let gitTarget: { version?: string; sha: string } | undefined;
+  let gitAlreadyCurrent = false;
   let service: PreManagedServiceStop | undefined;
   if ((opts.dryRun || updateInstallKind === "package") && updateInstallKind !== "unknown") {
     try {
@@ -535,14 +532,28 @@ export async function preflightUpdateCommandSchemas(params: {
           "failureCode" in target && target.failureCode ? target.failureCode : undefined,
         );
       }
+      gitAlreadyCurrent = Boolean(
+        opts.dryRun &&
+        updateInstallKind === "git" &&
+        !switchToGit &&
+        (channel === "stable" || channel === "beta") &&
+        !opts.sha &&
+        !releaseTag &&
+        gitTarget &&
+        (await gitTargetIsCurrent(
+          { checkout: root, sha: gitTarget.sha },
+          params.servingGitSha ?? null,
+          updateStepTimeoutMs,
+        )),
+      );
       const installedContexts = candidateAdmissionChecks?.includes("database-schema")
         ? admission.contexts.filter((context) => !isCandidateAdmissionContextCovered(context.env))
         : admission.contexts;
       packageSchemaPreflight = await checkTargetDatabaseSchemasForContexts(
-        target.schemaVersions,
+        gitAlreadyCurrent ? undefined : target.schemaVersions,
         installedContexts,
       );
-      if (opts.dryRun && updateInstallKind === "git") {
+      if (opts.dryRun && updateInstallKind === "git" && !gitAlreadyCurrent) {
         if ("nodeEngine" in target && target.nodeEngine) {
           preflightNotes.push(`Selected Git target requires Node ${target.nodeEngine}.`);
           const runtime = await prepareGitCandidateNodeRuntime(
@@ -665,6 +676,7 @@ export async function preflightUpdateCommandSchemas(params: {
     releaseTag,
     releaseVersion,
     gitTarget,
+    ...(gitAlreadyCurrent ? { gitAlreadyCurrent: true as const } : {}),
   };
 }
 

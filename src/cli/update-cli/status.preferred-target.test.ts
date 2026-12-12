@@ -241,6 +241,22 @@ it.each(["checkout", "linked", "bare"] as const)(
           });
         },
       );
+      const selection = vi.spyOn(releaseInspection, "readSelectedUpdateRelease").mockResolvedValue({
+        release: { path: serving, identity: "fixture", version: "2026.9.1", build: "newer" },
+        selection: { root: serving, version: "2026.9.1", buildId: "newer" },
+      });
+      try {
+        await owner.withImplementation(
+          async () => ({ root: serving, version: "2026.9.1", buildId: "older" }),
+          async () => {
+            expect(await read({ update: { channel: "stable" } })).toMatchObject({
+              availability: { available: true, hasGitUpdate: true },
+            });
+          },
+        );
+      } finally {
+        selection.mockRestore();
+      }
       loaded.mockClear();
       await owner.withImplementation(
         async () => ({ root: serving, version: "2026.9.1", isCurrentProcess: true as const }),
@@ -832,3 +848,24 @@ it("compares the loaded commit for a self owner without a selected release", () 
     ),
   ).toEqual({ knownBuild: true, sha });
 });
+
+it.each([
+  { live: "same", selected: "same", known: true },
+  { live: "older", selected: "newer", known: false },
+  { live: undefined, selected: "newer", known: true },
+  { live: "same", selected: undefined, known: true },
+])(
+  "uses positive build-ID agreement without rejecting missing legacy IDs (%j)",
+  ({ live, selected, known }) => {
+    const sha = "a".repeat(40);
+    expect(
+      installationIdentity.resolveServingBuild(
+        { root: "/selected", version: "2026.9.1", buildId: live },
+        {
+          selection: { root: "/selected", version: "2026.9.1", sha, buildId: selected },
+          loadedSha: "b".repeat(40),
+        },
+      ),
+    ).toEqual({ knownBuild: known, sha: known ? sha : null });
+  },
+);

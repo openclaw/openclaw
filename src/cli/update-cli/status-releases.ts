@@ -42,7 +42,11 @@ export async function readSelectedUpdateRelease() {
     captured.target === qualified.target &&
     captured.release.path === qualified.releaseRoot &&
     captured.release.version
-      ? { root: captured.release.path, version: captured.release.version }
+      ? {
+          root: captured.release.path,
+          version: captured.release.version,
+          buildId: captured.release.build,
+        }
       : undefined;
   // Plain directories and outside-layout rollback links carry identity, not build certainty.
   return { release: captured.release, selection };

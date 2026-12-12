@@ -10,7 +10,7 @@ import { readCommandProcessFailure } from "../../process/exec-result.js";
 import * as processExec from "../../process/exec.js";
 import { createCommandResult } from "../../test-utils/process-result.js";
 import * as installationIdentity from "../../update/installation-identity.js";
-import { resolvePrefix, switchLink } from "../../update/store.js";
+import { readTrial, resolvePrefix, switchLink, writeTrial } from "../../update/store.js";
 import * as shared from "./shared.js";
 import { cleanupUpdateCommandTest } from "./update-command-cleanup.test-support.js";
 import { inspectGitDryRunTargetSchemaVersions } from "./update-command-git.js";
@@ -84,9 +84,17 @@ it.each([
   { channel: "beta", ownerVersion: undefined },
   { channel: "dev", ownerVersion: undefined },
   { channel: "stable", ownerVersion: "2026.9.1" },
+  { channel: "stable", ownerVersion: "2026.9.1", pending: true },
   { channel: "beta", ownerVersion: "2026.9.2-beta.1" },
   { channel: "stable", ownerVersion: null },
   { channel: "stable", ownerVersion: null, selected: true },
+  { channel: "stable", ownerVersion: "2026.9.1", selected: true, buildId: "serving-build" },
+  {
+    channel: "stable",
+    ownerVersion: "2026.9.1",
+    selected: true,
+    buildId: "previous-serving-build",
+  },
   { channel: "dev", ownerVersion: "2026.9.1" },
   { channel: "dev", ownerVersion: "2026.9.1", failCommon: true },
   { channel: "dev", ownerVersion: "2026.9.1", failCommon: "reject" },
@@ -146,7 +154,13 @@ it.each([
       }
     }
     vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue(
-      ownerVersion === undefined ? undefined : { root: servingRoot, version: ownerVersion },
+      ownerVersion === undefined
+        ? undefined
+        : {
+            root: servingRoot,
+            version: ownerVersion,
+            ...("buildId" in scenario ? { buildId: scenario.buildId } : {}),
+          },
     );
     vi.stubEnv("HOME", home);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, "state"));
@@ -156,9 +170,35 @@ it.each([
     vi.stubEnv("OPENCLAW_UPDATE_POST_CORE", undefined);
     vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", undefined);
     vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
+    if ("buildId" in scenario) {
+      fs.mkdirSync(path.join(servingRoot, "dist"));
+      fs.writeFileSync(
+        path.join(servingRoot, "dist", "build-info.json"),
+        JSON.stringify({
+          commit: execFileSync("git", ["-C", servingRoot, "rev-parse", "HEAD"], {
+            encoding: "utf8",
+          }).trim(),
+          buildId: "serving-build",
+        }),
+      );
+    }
     if (selected) {
       await switchLink(path.relative(resolvePrefix(), servingRoot));
     }
+    if ("pending" in scenario) {
+      await writeTrial({
+        v: 2,
+        runId: "pending-preview",
+        phase: "pending",
+        target: "releases/pending/openclaw",
+        previous: "releases/previous/openclaw",
+        version: "2026.9.4",
+        createdAt: 1,
+        attempts: 0,
+      });
+    }
+    const trialBefore = await readTrial();
+    const stateExisted = fs.existsSync(path.join(home, "state"));
     const failCommon = "failCommon" in scenario;
     const opts = {
       dryRun: true,
@@ -245,11 +285,20 @@ it.each([
       expect(target).toHaveProperty("gitUpdateInstallation", {
         root: servingRoot,
         version: ownerVersion,
+        ...("buildId" in scenario ? { buildId: scenario.buildId } : {}),
       });
     }
     expect(target?.selectedGitVersion).toBe(selected ? "2026.9.1" : undefined);
     expect(target).toHaveProperty("servingGitSha");
-    if (ownerVersion !== undefined) {
+    expect(target?.pendingGitTrial).toBe("pending" in scenario ? true : undefined);
+    expect(await readTrial()).toEqual(trialBefore);
+    if ("buildId" in scenario && scenario.buildId === "serving-build") {
+      expect(target?.servingGitSha).toBe(
+        execFileSync("git", ["-C", servingRoot, "rev-parse", "HEAD"], {
+          encoding: "utf8",
+        }).trim(),
+      );
+    } else if (ownerVersion !== undefined) {
       expect(target?.servingGitSha).toBeNull();
     }
     if (ownerVersion !== undefined && channel === "dev") {
@@ -280,7 +329,7 @@ it.each([
       });
     }
     expect(fs.readFileSync(indexPath)).toEqual(index);
-    expect(fs.existsSync(path.join(home, "state"))).toBe(selected);
+    expect(fs.existsSync(path.join(home, "state"))).toBe(stateExisted);
   },
 );
 

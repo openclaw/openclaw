@@ -11,6 +11,7 @@ import { createUpdatePreflightFailure } from "../../infra/update-preflight-detai
 import * as updateRuns from "../../infra/update-run-ledger.js";
 import { createUpdateRunRecordFixture } from "../../infra/update-run-record.test-support.js";
 import { createGitStepFactory } from "../../infra/update-runner-git-commands.js";
+import * as nodePreflight from "../../infra/update-runner-git-node-preflight.js";
 import {
   readGitReleaseSource,
   readRemoteTagRevisions,
@@ -26,6 +27,7 @@ import { createCommandResult } from "../../test-utils/npm-spec-install-test-help
 import { resolvePrefix, switchLink } from "../../update/store.js";
 import { resolveTarget } from "../../update/target.js";
 import { VERSION } from "../../version.js";
+import * as schemaPreflight from "./schema-preflight.js";
 import * as databaseContexts from "./update-command-database-context.js";
 import { inspectGitDryRunTargetSchemaVersions } from "./update-command-git.js";
 import { preflightUpdateCommandSchemas, previewUpdateCommand } from "./update-command-schema.js";
@@ -452,6 +454,18 @@ it.each(["incompatible", "compatible", "uncached"] as const)(
 
 it.each([
   { channel: "stable", target: "implicit", tracked: true, selected: true },
+  ...(["stable", "beta"] as const).flatMap((channel) =>
+    [true, false].map((restart) => ({
+      channel,
+      target: "implicit" as const,
+      tracked: true,
+      selected: true,
+      sameCommit: true,
+      pending: true,
+      restart,
+      risk: false,
+    })),
+  ),
   {
     channel: "stable",
     target: "implicit",
@@ -692,6 +706,7 @@ it.each([
       ...("sameCommit" in scenario
         ? { servingGitSha: "unknownBuild" in scenario ? null : releasedSha }
         : {}),
+      ...("pending" in scenario ? { pendingGitTrial: true as const } : {}),
     };
     const preflight = await preflightUpdateCommandSchemas({
       ...target,
@@ -711,7 +726,9 @@ it.each([
       target,
       prepared: {
         shouldRestart:
-          intent === "implicit" && "sameCommit" in scenario && !("unknownBuild" in scenario),
+          "restart" in scenario
+            ? scenario.restart
+            : intent === "implicit" && "sameCommit" in scenario && !("unknownBuild" in scenario),
         installKind: "git",
         discoveredRoot: checkout,
         requestedChannel: null,
@@ -759,9 +776,20 @@ it.each([
         actions: expect.arrayContaining([
           expect.stringContaining("is already current"),
           "Run plugin update sync on the serving release",
-          "Restart the running Gateway only if plugins change",
+          "restart" in scenario && !scenario.restart
+            ? "Skip restart (because --no-restart is set)"
+            : "pending" in scenario
+              ? expect.stringContaining("Defer any plugin restart to preserve the pending release")
+              : "Restart the running Gateway only if plugins change",
         ]),
       });
+    }
+    if ("pending" in scenario) {
+      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+      await previewUpdateCommand({ ...preview, opts: { ...opts, json: false } });
+      const text = log.mock.calls.flat().join("\n");
+      expect(text).toContain(scenario.restart ? "Defer any plugin restart" : "Skip restart");
+      expect(text).not.toContain("Restart the running Gateway only if plugins change");
     }
     if (metadataFailure) {
       expect(output.mock.calls[0]?.[0]).toMatchObject({
@@ -851,5 +879,59 @@ it.each(["empty", "tree-tag", "tree-sha", "uncached", "unreachable"] as const)(
       expect(result.failureCode).toBe("target-git-cache-stale");
     }
     expect(git(checkout, "show-ref")).toBe(refs);
+  },
+);
+
+it.each([true, false])(
+  "checks candidate runtime and schema only for changed implicit Git core (current=%s)",
+  async (current) => {
+    const base = tempDirs.make("git-current-runtime-");
+    const { checkout, source } = createGitFixture(base);
+    commitFile(
+      source,
+      "package.json",
+      JSON.stringify({
+        name: "openclaw",
+        version: "2026.9.2",
+        engines: { node: ">=999.0.0" },
+        openclaw: { schemaVersions: { state: 17, agent: 19 } },
+      }),
+    );
+    const sha = git(source, "rev-parse", "HEAD");
+    git(source, "tag", "v2026.9.2");
+    git(source, "push", "origin", "main", "--tags");
+    git(checkout, "fetch", "origin", "--tags");
+    vi.spyOn(databaseContexts, "inspectUpdateDatabaseContexts").mockResolvedValue({
+      service: undefined,
+      services: new Map(),
+      managedEnv: undefined,
+      contexts: [],
+    });
+    const runtime = vi.spyOn(nodePreflight, "prepareGitCandidateNodeRuntime");
+    const schemas = vi.spyOn(schemaPreflight, "checkTargetDatabaseSchemasForContexts");
+    const preview = await preflightUpdateCommandSchemas({
+      root: checkout,
+      updateInstallKind: "git",
+      switchToGit: false,
+      shouldRestart: true,
+      updateStepTimeoutMs: 5000,
+      managedServiceRootRedirect: null,
+      channel: "stable",
+      servingGitSha: current ? sha : git(checkout, "rev-parse", "HEAD"),
+      opts: { dryRun: true, json: true },
+      refuseUpdate: async () => {
+        throw new Error("Preview is read-only");
+      },
+    });
+    expect(preview?.gitAlreadyCurrent).toBe(current ? true : undefined);
+    expect(runtime).toHaveBeenCalledTimes(current ? 0 : 1);
+    expect(schemas.mock.calls[0]?.[0]).toEqual(current ? undefined : { state: 17, agent: 19 });
+    if (current) {
+      expect(preview?.preflightFailures).toEqual([]);
+    } else {
+      expect(preview?.preflightFailures).toContainEqual(
+        expect.objectContaining({ reason: "preflight-node-runtime-incompatible" }),
+      );
+    }
   },
 );

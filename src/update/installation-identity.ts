@@ -28,7 +28,7 @@ import { resolveLegacyGatewayManagedUpdateLeaseDatabasePath } from "../infra/upd
 import { readPackageForwardingLauncher } from "../infra/update-npm-frontend.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { VERSION } from "../version.js";
+import { VERSION, resolveRuntimeServiceBuildId } from "../version.js";
 import { resolvePrefix } from "./store.js";
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
@@ -68,9 +68,16 @@ export async function detectUpdateInstall(
 
 /** Keep the loaded commit separate from disk metadata when another process owns the release. */
 export function resolveServingBuild(
-  owner: { root: string; version: string | null; isCurrentProcess?: true } | undefined,
+  owner:
+    | { root: string; version: string | null; buildId?: string | null; isCurrentProcess?: true }
+    | undefined,
   facts: {
-    selection?: { root: string; version: string | null; sha: string | null };
+    selection?: {
+      root: string;
+      version: string | null;
+      sha: string | null;
+      buildId?: string | null;
+    };
     loadedSha: string | null;
   },
 ): { knownBuild: boolean; sha: string | null } {
@@ -78,7 +85,10 @@ export function resolveServingBuild(
   const knownBuild = Boolean(
     !owner ||
     (!selection && owner.isCurrentProcess === true) ||
-    (selection && owner.root === selection.root && owner.version === selection.version),
+    (selection &&
+      owner.root === selection.root &&
+      owner.version === selection.version &&
+      (!owner.buildId || !selection.buildId || owner.buildId === selection.buildId)),
   );
   return {
     knownBuild,
@@ -364,7 +374,12 @@ export async function readGitUpdateInstallation(
     return { root: installation.root, version };
   }
   if (owner.pid === process.pid) {
-    return { root: installation.root, version: VERSION, isCurrentProcess: true as const };
+    return {
+      root: installation.root,
+      version: VERSION,
+      buildId: resolveRuntimeServiceBuildId(),
+      isCurrentProcess: true as const,
+    };
   }
   const { confirmGatewayReachable, GATEWAY_RESTART_PROBE_TIMEOUT_MS } =
     await import("../cli/daemon-cli/restart-health-probe.js");
@@ -385,7 +400,11 @@ export async function readGitUpdateInstallation(
       }).catch(ignoreNonCleanupCommandError)
     : undefined;
   remainingMs?.();
-  return { root: installation.root, version: hello?.gatewayVersion ?? null };
+  return {
+    root: installation.root,
+    version: hello?.gatewayVersion ?? null,
+    buildId: hello?.gatewayBuildId ?? null,
+  };
 }
 
 /** Explicit local package adoption is not installation identity and never admits an RPC caller. */
