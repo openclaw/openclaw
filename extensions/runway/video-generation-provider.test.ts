@@ -73,6 +73,16 @@ function providerConfig(apiKey: ApiKey): OpenClawConfig {
   return { models: { providers: { runway: { baseUrl: "", models: [], apiKey } } } };
 }
 
+it("lists Gen-4 models without Aleph video editing", () => {
+  const catalog = provider.catalogByModel;
+  expect(catalog?.["gen4.5"]?.modes).toEqual(["generate", "imageToVideo"]);
+  expect(catalog?.gen4_turbo?.modes).toEqual(["imageToVideo"]);
+  for (const model of ["gen4.5", "gen4_turbo"]) {
+    expect(catalog?.[model]?.capabilities?.videoToVideo).toBeUndefined();
+    expect(catalog?.[model]?.capabilities?.imageToVideo?.aspectRatios).toContain("1:1");
+  }
+});
+
 it("lists only a reference video for Aleph edits", () => {
   expect(provider.catalogByModel?.aleph2).toEqual({
     modes: ["videoToVideo"],
