@@ -61,6 +61,7 @@ import {
 import type { CompactionResult } from "./runtime/index.js";
 import type { SessionForkRequester } from "./session-fork-requester.js";
 import {
+  isSteeredTurnInput,
   prepareSessionFork,
   readSessionForkPin,
   readSessionForkTurn,
@@ -397,7 +398,12 @@ async function readPlan(
   // (chat) or after (agent command) that turn's input. Automation and event turns record none.
   const turnInput = branch
     .slice(0, settled.index)
-    .findLast((item) => item.type === "message" && item.message.role === "user");
+    .findLast(
+      (item) =>
+        item.type === "message" &&
+        item.message.role === "user" &&
+        !isSteeredTurnInput(item.message),
+    );
   const inputAt = turnInput?.type === "message" ? turnInput.message.timestamp : undefined;
   const turnStartedAt = typeof inputAt === "number" ? inputAt : anchorAt;
   // A scheduled job or another session can run soon after the person's last interaction. A

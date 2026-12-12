@@ -257,6 +257,8 @@ describe("keep-warm eligibility", () => {
     automation?: true;
     /** Input provenance of the last turn's user message. */
     inputProvenance?: { kind: "internal_system" | "inter_session"; sourceTool?: string };
+    /** Another session's message joined the running turn before it yielded. */
+    steeredPeer?: true;
     /** Pings an earlier keep-warm series recorded on this idle stretch. */
     pings?: number;
     direct?: true;
@@ -322,6 +324,16 @@ describe("keep-warm eligibility", () => {
       timestamp: inputAt,
       ...(params.inputProvenance ? { provenance: params.inputProvenance } : {}),
     });
+    if (params.steeredPeer) {
+      const steered = {
+        role: "user" as const,
+        content: "peer note",
+        timestamp: inputAt + 500,
+        provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+        __openclaw: { steerTargetRunId: "run-human" },
+      };
+      await manager.appendMessageAsync(steered);
+    }
     const usage = {
       input: 10,
       output: 2,
@@ -419,6 +431,17 @@ describe("keep-warm eligibility", () => {
       inputProvenance: { kind: "internal_system", sourceTool: "cron_execution" },
     },
     {
+      name: "a person's turn another session steered into",
+      tail: "handoff",
+      steeredPeer: true,
+      slot: "ping",
+    },
+    {
+      name: "another session's turn waiting on its children",
+      tail: "handoff",
+      inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+    },
+    {
       name: "a child's completion that waits on the remaining children",
       tail: "handoff",
       inputProvenance: { kind: "inter_session", sourceTool: "subagent_announce" },
@@ -442,6 +465,7 @@ describe("keep-warm eligibility", () => {
           tail: row.tail,
           ...("automation" in row ? { automation: true as const } : {}),
           ...("inputProvenance" in row ? { inputProvenance: row.inputProvenance } : {}),
+          ...("steeredPeer" in row ? { steeredPeer: true as const } : {}),
         });
         vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
           agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },

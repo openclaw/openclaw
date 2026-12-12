@@ -140,6 +140,11 @@ type SessionForkTurn = {
  * within a bounded window. Returns undefined when that window no longer holds the input
  * (too large or compacted mid-turn), so callers refuse instead of guessing the requester.
  */
+/** Steering joins a running turn; the turn's requester is its initiating input. */
+export function isSteeredTurnInput(message: object): boolean {
+  return typeof asOptionalRecord(Reflect.get(message, "__openclaw"))?.steerTargetRunId === "string";
+}
+
 export async function readSessionForkTurn(
   source: TranscriptEntryAnchor,
   signal?: AbortSignal,
@@ -171,11 +176,10 @@ export async function readSessionForkTurn(
     if (message.role !== "user") {
       continue;
     }
-    const meta = asOptionalRecord(Reflect.get(message, "__openclaw"));
-    // Steering joins a running turn; the turn's requester is its initiating input.
-    if (typeof meta?.steerTargetRunId === "string") {
+    if (isSteeredTurnInput(message)) {
       continue;
     }
+    const meta = asOptionalRecord(Reflect.get(message, "__openclaw"));
     const requester = readSessionForkRequesterFromTurn(meta);
     return { ...(requester ? { requester } : {}), ...(model ? { model } : {}) };
   }
