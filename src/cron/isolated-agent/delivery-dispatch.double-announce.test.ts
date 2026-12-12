@@ -7,6 +7,7 @@ import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import type * as SessionAccessor from "../../config/sessions/session-accessor.js";
 import type * as SessionEntryReadRuntime from "../../config/sessions/session-entry-read-runtime.js";
 import * as deliveryQueueSqlite from "../../infra/delivery-queue-sqlite.js";
+import type { InternalDeliverOutboundPayloadsParams } from "../../infra/outbound/deliver-contracts.js";
 import { summarizeOutboundPayloadForTransport } from "../../infra/outbound/payloads.js";
 
 const directCronCompletionRetention = {
@@ -238,12 +239,18 @@ function expectSessionDeleted() {
 describe("dispatchCronDelivery", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    deliverOutboundPayloadsMock.mockReset().mockImplementation(async (delivery) => {
-      for (const payload of delivery.payloads) {
-        delivery.onDeliveredPayload?.(summarizeOutboundPayloadForTransport(payload));
-      }
-      return [{ channel: "telegram", messageId: "delivered-report" }];
-    });
+    deliverOutboundPayloadsMock
+      .mockReset()
+      .mockImplementation(async (delivery: InternalDeliverOutboundPayloadsParams) => {
+        const results = delivery.payloads.map((payload, index) => {
+          delivery.onDeliveredPayload?.(summarizeOutboundPayloadForTransport(payload));
+          const result = { channel: delivery.channel, messageId: `delivered-report-${index}` };
+          delivery.onPayloadDeliveryOutcome?.({ index, status: "sent", results: [result] });
+          return result;
+        });
+        delivery.onDeliveryBatch?.(true);
+        return results;
+      });
     vi.spyOn(deliveryQueueSqlite, "inspectDeliveryQueueReceipt").mockResolvedValue({
       status: undefined,
       pendingEntry: null,
@@ -365,7 +372,7 @@ describe("dispatchCronDelivery", () => {
       if (bestEffort) {
         send.mockRejectedValueOnce(new Error("send rejected"));
       } else {
-        send.mockImplementationOnce(async (delivery) => {
+        send.mockImplementationOnce(async (delivery: InternalDeliverOutboundPayloadsParams) => {
           delivery.onPayloadDeliveryOutcome?.({
             index: 0,
             status: "suppressed",
@@ -723,14 +730,18 @@ describe("dispatchCronDelivery", () => {
       mediaUrl: "file:///tmp/voice.mp3",
       mediaUrls: ["file:///tmp/chart.png", "file:///tmp/narration.ogg"],
     };
-    send.mockImplementationOnce(async (delivery) => {
+    send.mockImplementationOnce(async (delivery: InternalDeliverOutboundPayloadsParams) => {
       delivery.onDeliveredPayload?.({
         text: "",
         hookContent: "Briefing",
         audioAsVoice: true,
         mediaUrls: [...speech.mediaUrls, speech.mediaUrl],
       });
-      return [{ channel: "telegram", messageId: "spoken-report" }];
+      const results = [{ channel: "telegram", messageId: "spoken-report" }];
+      const outcome = { index: 0, status: "sent" as const, results };
+      delivery.onPayloadDeliveryOutcome?.(outcome);
+      delivery.onDeliveryBatch?.(true);
+      return results;
     });
     maybeApplyTtsToPayloadMock.mockResolvedValue(speech);
     const params = makeBaseParams({ synthesizedText: "[[tts]] Briefing", runStartedAt: 1_000 });
