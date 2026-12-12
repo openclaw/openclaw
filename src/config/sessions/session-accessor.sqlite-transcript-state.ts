@@ -204,7 +204,14 @@ export function rotateTranscriptGenerationInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,
 ): string {
-  return writeTranscriptGeneration(database, sessionId, true);
+  const generation = writeTranscriptGeneration(database, sessionId, true);
+  const actor = readSessionActorTransactionState(database, { sessionId });
+  if (actor) {
+    // Later publication in this transaction must carry the rotated token.
+    actor.hot.transcript.version.generation = generation;
+    actor.hot.transcript.watermark.generation = generation;
+  }
+  return generation;
 }
 
 function writeTranscriptGeneration(
@@ -486,10 +493,7 @@ export function advanceTranscriptMutationAtInTransaction(
     }
     const db = getSessionKysely(database.db);
     const actor = readSessionActorTransactionState(database, { sessionId });
-    const publicationProjection = projectTranscriptMutationPublication(
-      options.rowTranscript,
-      options.publicationAssistant,
-    );
+    const publicationProjection = projectTranscriptMutationPublication(options);
     if (actor?.window && options.strictly) {
       transcriptUpdatedAt = Math.max(
         transcriptUpdatedAt,
@@ -551,6 +555,7 @@ export function advanceTranscriptMutationAtInTransaction(
         projection?.indexedSeq === actor.hot.transcript.version.rawSeq
           ? { projectionReady: true as const }
           : {}),
+        ...(options.destructiveRewrite ? { destructiveRewrite: true as const } : {}),
         ...publicationProjection,
       });
       return undefined;
@@ -575,6 +580,7 @@ export function advanceTranscriptMutationAtInTransaction(
       publishSessionTranscriptAuthority(database, {
         ...context,
         ...(options.projectionReady ? { projectionReady: true as const } : {}),
+        ...(options.destructiveRewrite ? { destructiveRewrite: true as const } : {}),
         ...publicationProjection,
       });
       return {
@@ -687,16 +693,16 @@ export function recordTranscriptReplacementMutation(
   database: OpenClawAgentDatabase,
   sessionId: string,
   preservedUpdatedAt: number | null | undefined,
-  projectionReady = false,
+  options: { projectionReady?: boolean; destructiveRewrite?: boolean } = {},
 ): void {
   if (preservedUpdatedAt === undefined || preservedUpdatedAt === null) {
-    touchTranscriptMutationInTransaction(database, sessionId, { projectionReady });
+    touchTranscriptMutationInTransaction(database, sessionId, options);
     return;
   }
   // Maintenance rewrites must invalidate in-flight projections without making an old session
   // look newly active. A one-tick advance preserves ordering while changing the snapshot key.
   advanceTranscriptMutationAtInTransaction(database, sessionId, preservedUpdatedAt, {
     strictly: true,
-    projectionReady,
+    ...options,
   });
 }

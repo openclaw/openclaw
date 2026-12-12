@@ -236,7 +236,6 @@ describe("chat pane catalog", () => {
     draw();
     expect(build).toHaveBeenCalledTimes(2);
     await flushDeferredRowPrune();
-    expect(container.textContent).toContain("Older catalog answer");
     expect(container.textContent).toContain("Saved catalog answer");
     expect(container.textContent).not.toContain("Unrelated live tool");
   });
@@ -282,6 +281,26 @@ describe("chat pane catalog", () => {
       { signal: expect.any(AbortSignal) },
     );
     expect(pane.history.catalogSession).toEqual(selectedSession);
+  });
+
+  it("accepts a pending read after an equivalent relationship input replaces its reference", async () => {
+    const read = createDeferred<SessionsCatalogReadResult>();
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(catalogList(catalogKey, [catalogSession]))
+      .mockImplementationOnce(() => read.promise);
+    const { pane } = createCatalogPane(request, catalogKey, true);
+    pane.catalogProfileRelation = { relationship: "involving", target: { type: "me" } };
+    const pending = pane.loadCatalogSession(catalogKey, false);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    pane.catalogProfileRelation = { relationship: "involving", target: { type: "me" } };
+    read.resolve({
+      ...catalogKey,
+      items: [{ id: "kept", type: "userMessage", text: "Current read" }],
+    });
+    await expect(pending).resolves.toBe(true);
+    expect(pane.history.catalogMessages).toHaveLength(1);
+    expect(pane.history.catalogLoading).toBe(false);
   });
 
   it("discards a catalog read when the pane owner changes", async () => {

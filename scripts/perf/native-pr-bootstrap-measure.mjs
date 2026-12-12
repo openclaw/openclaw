@@ -2,6 +2,7 @@
  * Measure the existing real six-sibling native PR fixture, with every assertion
  * and private handoff guard intact. Darwin/APFS only. Run serially on each arm:
  *   node scripts/perf/native-pr-bootstrap-measure.mjs
+ * Use --native for the real native-Git fsmonitor fixture on Linux or Darwin.
  * Alternate baseline/candidate at least five times. PR 42 is cold template
  * creation; PR 43 is warm; 44–47 retain sparse-transition correctness coverage.
  * The diagnostic timeout is separate from the unchanged regression-test budget.
@@ -20,14 +21,17 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
-assert.equal(process.platform, "darwin", "This workload requires real APFS template cloning");
 const { values } = parseArgs({
   options: {
+    native: { type: "boolean", default: false },
     counts: { type: "boolean", default: false },
     "provision-ref": { type: "string", default: "HEAD" },
     "profile-dir": { type: "string" },
   },
 });
+if (!values.native) {
+  assert.equal(process.platform, "darwin", "This workload requires real APFS template cloning");
+}
 const provisionRef = execFileSync(
   "git",
   ["rev-parse", "--verify", `${values["provision-ref"]}^{commit}`],
@@ -77,7 +81,9 @@ if (process.argv[1]?.endsWith("/scripts/pr-lib/worktree-provision.mts")) {
       "scripts/run-vitest.mjs",
       "test/scripts/pr-worktree-provision.test.ts",
       "--testNamePattern",
-      "materializes full cold/warm PR siblings",
+      values.native
+        ? "preserves a caller fsmonitor hook without enabling it in managed Git"
+        : "materializes full cold/warm PR siblings",
       "--testTimeout",
       "600000",
       "--maxWorkers",
@@ -101,7 +107,9 @@ if (process.argv[1]?.endsWith("/scripts/pr-lib/worktree-provision.mts")) {
     : [];
   console.log(
     JSON.stringify({
-      workload: "native-pr-bootstrap-six-siblings",
+      workload: values.native
+        ? "native-pr-bootstrap-fsmonitor"
+        : "native-pr-bootstrap-six-siblings",
       milliseconds: performance.now() - started,
       provisionRef,
       traced: values.counts,
@@ -113,7 +121,7 @@ if (process.argv[1]?.endsWith("/scripts/pr-lib/worktree-provision.mts")) {
     }),
   );
   assert.equal(result.status, 0, "The complete provisioning fixture must pass");
-  assert.equal(flows.filter(({ args }) => args[0] === "review-init").length, 6);
+  assert.equal(flows.filter(({ args }) => args[0] === "review-init").length, values.native ? 1 : 6);
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
 }

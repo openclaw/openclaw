@@ -2,7 +2,9 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as chromiumSetup from "../../scripts/ensure-playwright-chromium.mts";
 import { resolveTestRuntime } from "../../scripts/lib/test-runtime.mts";
+import * as runtimeSetup from "../../scripts/lib/vitest-build-prerequisites.mts";
 import {
   copyIsolatedVitestSource as copySource,
   prepareIsolatedVitestDependencies as prepareDependencies,
@@ -19,6 +21,7 @@ import {
   type IsolatedPodmanCommand,
 } from "../../scripts/lib/vitest-isolated.mts";
 import { runVitest } from "../../scripts/run-vitest.mts";
+import * as egressEnv from "../../src/secrets/egress-proxy/environment.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const temp = useAutoCleanupTempDirTracker(afterEach);
@@ -151,7 +154,136 @@ describe("isolated Vitest admission", () => {
       run.mockRestore();
     }
   });
+  it.skipIf(process.platform !== "linux")(
+    "isolates the ordinary protected UI suite and its CI shards",
+    async () => {
+      const run = vi.spyOn(isolatedVitest, "runIsolatedVitest").mockResolvedValue(0);
+      const previousExit = process.exitCode;
+      const uiConfig = "test/vitest/vitest.ui-e2e.config.ts";
+      const args = ["run", "--config", uiConfig, "--shard", "1/4"];
+      using _ = vi.spyOn(egressEnv, "isSecretEgressProxyEnv").mockReturnValue(true);
+      const env = { CI: "true" };
+      try {
+        admitArgs(args, new Set([uiConfig]));
+        const selected = "./ui/src/e2e/chat-history-reading-stability.e2e.test.ts";
+        await runVitest(
+          vi.fn(),
+          ["run", "--config=", "./" + uiConfig, selected, "-t", "accepts queued"],
+          env,
+        );
+        expect(run).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.stringContaining("@sha256:"),
+          ["run", "--config=", uiConfig, selected, "-t", "accepts queued"],
+          env,
+          "node",
+        );
+        for (const [key, value] of Object.entries({
+          OPENCLAW_VITEST_INCLUDE_FILE: "selection.json",
+          OPENCLAW_E2E_SHOT: "capture.png",
+          OPENCLAW_DEEPSEEK_UI_LIVE: "1",
+          OPENCLAW_TERMINAL_UPLOAD_EXPECT_PRESENT: "0",
+          OPENCLAW_CATALOG_DASHBOARD_MS: "600000",
+          PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: "/custom/chromium",
+        })) {
+          await expect(runVitest(vi.fn(), args, { ...env, [key]: value })).rejects.toThrow(key);
+        }
+      } finally {
+        process.exitCode = previousExit;
+        run.mockRestore();
+      }
+    },
+  );
+  it.skipIf(process.platform !== "linux")(
+    "prepares browsers for host watch and never starts protected watch on the host",
+    async () => {
+      using prepare = vi.spyOn(chromiumSetup, "ensurePlaywrightChromium").mockReturnValue(7);
+      using hostRun = vi.spyOn(runtimeSetup, "prepareVitestRuntime").mockResolvedValue(1);
+      using proxy = vi.spyOn(egressEnv, "isSecretEgressProxyEnv").mockReturnValue(false);
+      const previousExit = process.exitCode;
+      const env = { npm_lifecycle_event: "test:ui:e2e" };
+      try {
+        for (const flags of [["--watch"], ["--watch", "--standalone"]]) {
+          const args = ["run", "--config", "test/vitest/vitest.ui-e2e.config.ts", ...flags];
+          proxy.mockReturnValue(false);
+          prepare.mockClear();
+          await runVitest(vi.fn(), args, env);
+          expect(prepare).toHaveBeenCalledWith({ env, ensureFfmpeg: true });
+          proxy.mockReturnValue(true);
+          await expect(runVitest(vi.fn(), args, env)).rejects.toThrow(/watch.*snapshot/iu);
+          expect(prepare).toHaveBeenCalledTimes(1);
+        }
+        expect(hostRun).not.toHaveBeenCalled();
+      } finally {
+        process.exitCode = previousExit;
+      }
+    },
+  );
   const testName = "literal shell ; $()";
+  const uiConfig = "test/vitest/vitest.ui-e2e.config.ts";
+  it.each([
+    ["--config", "./" + uiConfig],
+    ["--config=", "./" + uiConfig],
+    ["-c=", "./" + uiConfig],
+    ["-c=./" + uiConfig],
+  ])(
+    "admits native config operand %s and preserves dot-relative file and name filters",
+    (...configArgs) => {
+      const uiFile = "ui/src/e2e/current.e2e.test.ts";
+      const filters = ["./" + uiFile, "-t", "./" + uiFile];
+      const args = ["run", ...configArgs, ...filters];
+      admitArgs(args, new Set([uiConfig, uiFile]));
+      expect(createArgs({ ...createOptions(), argv: args })).toEqual(
+        expect.arrayContaining(["--memory=16g"]),
+      );
+      expect(createArgs({ ...createOptions(), argv: args }).slice(-args.length)).toEqual(args);
+    },
+  );
+  it("refuses untracked discovered UI tests until staged, but not for explicit files", async () => {
+    const { root } = sourceFixture();
+    const git = (args: string[]) => {
+      const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+      if (result.status !== 0) {
+        throw new Error(result.stderr, { cause: result.error });
+      }
+      return { code: result.status, stdout: result.stdout };
+    };
+    const snapshot = (args: string[]) =>
+      isolatedVitest.snapshotIsolatedVitestSource(
+        root,
+        scratch(),
+        ["run", "-c", uiConfig, ...args],
+        async (gitArgs) => git(gitArgs),
+      );
+    const uiFile = "ui/src/new.e2e.test.ts";
+    const selected = "ui/src/selected.e2e.test.ts";
+    const pluginFile = "extensions/example/browser/nested/new.e2e.test.tsx";
+    const ignored = "ui/src/ignored.e2e.test.ts";
+    const privateFile = "ui/src/.openclaw/private.e2e.test.ts";
+    git(["init", "-q"]);
+    write(root, ".gitignore", ignored + "\n");
+    for (const target of [selected, uiConfig, uiFile, "ui/src/vendor/skip.e2e.test.ts"]) {
+      write(root, target);
+    }
+    git(["add", selected, uiConfig]);
+    expect((await snapshot([selected])).copied).toEqual(new Set([selected, uiConfig]));
+    await expect(snapshot([])).rejects.toThrow(uiFile);
+    write(root, pluginFile);
+    git(["add", uiFile]);
+    await expect(snapshot(["--shard", "1/4"])).rejects.toThrow(pluginFile);
+    git(["add", pluginFile]);
+    write(root, ignored);
+    await expect(snapshot([])).rejects.toThrow(ignored);
+    fs.unlinkSync(path.join(root, ignored));
+    write(root, privateFile);
+    await expect(snapshot([])).rejects.toThrow("private");
+    git(["add", privateFile]);
+    await expect(snapshot(["--shard", "1/4"])).rejects.toThrow("private");
+    fs.unlinkSync(path.join(root, privateFile));
+    expect((await snapshot(["--shard", "1/4"])).copied).toEqual(
+      new Set([selected, uiConfig, uiFile, pluginFile]),
+    );
+  });
   const originalArgs = ["run", file, "--config", config, "-t", testName, "--maxWorkers=1"];
   type ParseCase = [string[], ReturnType<typeof parseArgs> | string];
   const repoImage = `repo@sha256:${image}`;
@@ -186,6 +318,8 @@ describe("isolated Vitest admission", () => {
       ["watch", file],
       ["run", "test/untracked.test.ts"],
       ["run", "test/*.test.ts"],
+      ["run", "./test/../" + file],
+      ["run", file, "-c=", "./private/../" + config],
       ["run", "/host/test/example.test.ts"],
       ["run", file, "--config", "private.config.ts"],
       ["run", file, "--configLoader", "native"],
@@ -243,7 +377,7 @@ describe("isolated Vitest admission", () => {
     },
   );
   it.each([
-    ["test/vitest/vitest.unit-fast.config.ts", "src/plugins/source-checkout-runtime.test.ts"],
+    ["test/vitest/vitest.bundled.config.ts", "src/plugins/loader.test.ts"],
     [
       "test/vitest/vitest.ui-e2e.config.ts",
       "ui/src/e2e/command-palette-catalog.real-gateway.e2e.test.ts",

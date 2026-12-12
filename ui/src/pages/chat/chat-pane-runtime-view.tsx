@@ -33,18 +33,25 @@ import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { chatGoalOperations } from "./chat-goals.ts";
+import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import {
+  inlineCommandPresentation,
+  type InlineCommandPresentation,
+} from "./chat-inline-command-presentation.ts";
 import { adoptBootComposer } from "./chat-pane-boot-composer.ts";
 import { chatPanePropertyKeys } from "./chat-pane-inputs.ts";
 import { PaneLayout } from "./chat-pane-layout-view.tsx";
 import type { ChatPaneRuntime } from "./chat-pane-render.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
-import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { createComposerQuestions } from "./components/chat-composer-questions.ts";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
+import { createChatRetryTimer } from "./components/chat-scheduled-retry.tsx";
 import { sessionWorkspaceForHost } from "./components/chat-session-workspace-state.ts";
 import { activeQueuedMessageEdit, subscribeQueuedMessageEdit } from "./queued-message-edit.ts";
 import { notifyRenderLifecycleForTest } from "./render-lifecycle.ts";
+import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 import { waitForPrewarmedChatSnapshot } from "./session-snapshot-store.ts";
@@ -61,7 +68,6 @@ const ChatProviderReviewHost = lazy(() => import("./chat-provider-review-control
 /** One Solid owner publishes, mounts, and retires the synchronous pane runtime. */
 export function createChatPaneView(runtime: ChatPaneRuntime) {
   for (const owner of [
-    runtime.tasks,
     runtime.publication,
     runtime.repository,
     runtime.headerPresentation,
@@ -89,8 +95,11 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     "dashboardControls",
     "replyNavigationSessionKey",
     "replyNavigationId",
+    "revealedMessage",
   ]);
   const [ready, setReady] = createSignal(false);
+  let preparedInlineCommands: InlineCommandPresentation | undefined;
+  let preparationError: string | undefined;
   let disposed = false;
   let pendingLayout: Promise<void> | undefined;
   let pendingCommit: Deferred<boolean> | undefined;
@@ -141,15 +150,26 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         { sessionKey: runtime.sessionKey },
       ),
     );
-    if (pendingSnapshot) {
-      void pendingSnapshot.then(() => {
+    if (!pendingSnapshot && !runtime.context.theme.settings.chatInlineCommands) {
+      setReady(true);
+      return;
+    }
+    const prepare = async () => {
+      await pendingSnapshot;
+      if (runtime.context.theme.settings.chatInlineCommands) {
+        preparedInlineCommands = await inlineCommandPresentation();
+      }
+    };
+    // No live subscription starts until an enabled renderer can consume stdout.
+    void prepare()
+      .catch((error: unknown) => {
+        preparationError = formatUiError(error);
+      })
+      .finally(() => {
         if (!disposed) {
           setReady(true);
         }
       });
-    } else {
-      setReady(true);
-    }
   });
   onCleanup(() => {
     disposed = true;
@@ -188,7 +208,8 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
   function PreparedPane() {
     // Projections created by start belong to this retained component.
     if (!runtime.isConnected) {
-      runtime.start();
+      // The ready gate defers connection until settlement; its projections belong to this view.
+      runtime.start(preparedInlineCommands, preparationError);
     }
     const initialState = runtime.state;
     // Freeze admission before yielding: live refill must not turn a cold load warm.
@@ -275,16 +296,13 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       });
       const readRealtimeTalkConversation = () => realtime()?.conversation.read() ?? [];
       // Ordinary keystrokes stay in the composer; command intent changes the pane's submit gate.
-      const controlCommand = projectOwner(
+      const composerDraft = projectOwner(
         runtime.chatState.composerDraft,
-        (source) => isChatControlCommand(source.read().draft),
+        (source) => source.read(),
         Object.is,
       );
-      const attachments = projectOwner(
-        runtime.chatState.composerDraft,
-        (source) => source.read().attachments,
-        Object.is,
-      );
+      const controlCommand = createMemo(() => isChatControlCommand(composerDraft.read().draft));
+      const attachments = createMemo(() => composerDraft.read().attachments);
       const queuedEdit =
         state &&
         projectSource(state, {
@@ -325,7 +343,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       const cacheProgress = () => {
         const { target, store, options } = runtime.readProgressCardScope();
         if (target && options.admitAutomaticRead()) {
-          runtime.cacheProgressCard(target, store.get(target));
+          runtime.cacheProgressCard(target, store.get(target, "saved"));
         }
       };
       onSettled(() => {
@@ -356,12 +374,52 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
         runtime.sessionCompanionThreads,
         nativeGatewaysCapability(),
       ].map((source) => source && projectOwner(source, (capability) => capability));
+      const retry = createChatRetryTimer(
+        () => {
+          const draft = composerDraft.read();
+          const current = runtime.state;
+          if (!current) {
+            return undefined;
+          }
+          return {
+            connected: current.connected,
+            sessionKey: current.sessionKey,
+            currentSessionId: current.currentSessionId,
+            currentAgentId: resolveChatAgentId(current),
+            draft: draft.draft,
+            draftRevision: runtime.chatState.composerPersistence.draftRevision,
+            ownsComposer: runtime.active && runtime.presented,
+            modelSwitching: Boolean(current.chatModelSwitchPromises[current.sessionKey]),
+            selectedSession: selectedChatSessionRow(current),
+            runActive: hasDirectSessionRun(current),
+            sending: current.chatSending || runtime.collaboration.addOperation !== undefined,
+            runError: current.chatRunError,
+          };
+        },
+        () => {
+          const current = gateway.read();
+          return `${current.connectionRevision}:${current.snapshot.phase}:${current.snapshot.client?.connectionGeneration}`;
+        },
+      );
+      onSettled(() => {
+        if (!state) {
+          return undefined;
+        }
+        state.cancelScheduledRetry = retry.cancel;
+        return () => {
+          state.cancelScheduledRetry = undefined;
+        };
+      });
       onSettled(() => installChatComposerPickerDismissal(runtime.element.ownerDocument));
       // Relative labels tick only while this retained pane is presented.
       const [relativeTime, setRelativeTime] = createSignal(Date.now());
       const minutePoll = useVisiblePoll(60_000, () => setRelativeTime(Date.now()));
+      const historyPoll = useVisiblePoll(5_000, () => {
+        void runtime.checkQuietRunHistory();
+        void runtime.pollCatalogSession();
+      });
       const [providerReview, setProviderReview] = createSignal<ChatProviderReviewOwner>();
-      const frame = createParkedProjection(
+      const sessionFrame = createParkedProjection(
         () => {
           relativeTime();
           gateway.read();
@@ -372,8 +430,8 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           progress.read();
           realtime()?.view.read();
           theme.preferences.read();
-          controlCommand.read();
-          attachments.read();
+          controlCommand();
+          attachments();
           queuedEdit?.read();
           swarm()?.read();
           board().forEach((source) => source.read());
@@ -381,18 +439,23 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           sources.forEach((source) => source?.read());
           composerCapabilities()?.read();
           prepareRender();
-          return runtime.render(providerReview, readRealtimeTalkConversation);
+          return runtime.render(providerReview, readRealtimeTalkConversation, retry.retryTimer);
         },
+        () => runtime.presented && runtime.presentation.documentVisible,
+      );
+      const frame = createParkedProjection(
+        () => ({ layout: sessionFrame().layout }),
         () => runtime.presented && runtime.presentation.documentVisible,
       );
       // Keep an admitted review alive after its row clears or its dialog closes.
       const reviewVisited = createMemo<boolean>((previous) => {
-        const source = frame().providerReviewSource;
+        const source = sessionFrame().providerReviewSource;
         return previous || Boolean(source && selectedChatSessionRow(source.state)?.providerReview);
       });
       const questions = createComposerQuestions(
         runtime.presentationId,
-        () => frame().layout?.primary.chat ?? null,
+        () => sessionFrame().sessionChat ?? null,
+        () => frame().layout?.primary.chat.transcriptVisible,
       );
       // Only cold boot already exposes a loading frame. Restored panes keep their
       // synchronous construction even after the warm-frame deadline expires.
@@ -420,15 +483,33 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       function MountedPane() {
         // Commit transcript geometry and control the browser timer after Solid publishes the frame.
         createEffect(
-          () => ({ frame: frame(), presented: runtime.presented }),
+          () => ({
+            frame: frame(),
+            presented: runtime.presented,
+            messageId:
+              runtime.routeMessageId &&
+              runtime.presented &&
+              (transcriptPosition.read() ||
+                !state?.chatMessages.length ||
+                runtime.replyNavigationId === runtime.routeMessageId) &&
+              state &&
+              getChatHistoryLoadState(state).phase === "committed"
+                ? runtime.routeMessageId
+                : undefined,
+          }),
           (next, previous) => {
             if (next.frame !== previous?.frame) {
               commitRender();
             }
+            if (next.messageId && next.messageId !== previous?.messageId) {
+              void runtime.openReplyMessage(next.messageId, new URL(window.location.href));
+            }
             if (next.presented) {
               minutePoll.start();
+              historyPoll.start();
             } else {
               minutePoll.stop();
+              historyPoll.stop();
             }
           },
         );
@@ -446,7 +527,11 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
             prop:agentId={runtime.agentId ?? parseAgentSessionKey(runtime.sessionKey)?.agentId}
             prop:sessionKey={runtime.sessionKey}
           >
-            <PaneLayout layout={frame().layout} questions={questions} />
+            <PaneLayout
+              layout={frame().layout}
+              sessionChat={sessionFrame().sessionChat ?? undefined}
+              questions={questions}
+            />
             <Show when={reviewVisited()}>
               <Errored
                 fallback={(error, reset) => (
@@ -460,14 +545,14 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
               >
                 <Loading>
                   <ChatProviderReviewHost
-                    source={() => frame().providerReviewSource}
+                    source={() => sessionFrame().providerReviewSource}
                     readState={() => runtime.state}
                     onReady={(owner) => setProviderReview(owner)}
                   />
                 </Loading>
               </Errored>
             </Show>
-            <Show when={frame().capabilityDialogs}>
+            <Show when={sessionFrame().capabilityDialogs}>
               {(dialogs) => (
                 <ChatLazyBoundary>
                   <ChatComposerCapabilityDialogs {...dialogs()} />

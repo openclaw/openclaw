@@ -3,7 +3,12 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { formatRemainingShort } from "../../agents/auth-health.js";
+import { colorize, theme } from "../../../packages/terminal-core/src/theme.js";
+import {
+  formatOAuthSignInDeadline,
+  formatRemainingShort,
+  type AuthHealthSummary,
+} from "../../agents/auth-health.js";
 import { formatAuthProfileOAuthLabel } from "../../agents/auth-profiles/display.js";
 import { resolveAuthStorePathForDisplay } from "../../agents/auth-profiles/paths.js";
 import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
@@ -35,6 +40,43 @@ export function formatProviderAuthProfileCounts(
   profiles: Pick<ProviderAuthOverview["profiles"], "count" | "oauth" | "token" | "apiKey">,
 ): string {
   return `${profiles.count} (${profiles.oauth} oauth, ${profiles.token} token, ${profiles.apiKey} api-key)`;
+}
+
+export function formatAuthProfileStatus(
+  profile: AuthHealthSummary["profiles"][number],
+  rich: boolean,
+): string {
+  if (profile.reasonCode === "refresh_failed") {
+    return colorize(rich, theme.error, "OAuth refresh failed. Sign in again.");
+  }
+  if (profile.type === "oauth" && profile.status === "expired") {
+    return colorize(rich, theme.error, "Sign-in expired. Sign in again.");
+  }
+  if (profile.status === "static") {
+    return colorize(rich, theme.muted, "static");
+  }
+  const tone = {
+    ok: theme.success,
+    expiring: theme.warn,
+    missing: theme.warn,
+    expired: theme.error,
+  };
+  const status = colorize(
+    rich,
+    tone[profile.status],
+    profile.status === "missing" ? "unknown" : profile.status,
+  );
+  const deadline = formatOAuthSignInDeadline(profile);
+  if (deadline) {
+    return `${status} ${deadline}`;
+  }
+  const expiry =
+    profile.type === "oauth" && profile.status === "ok"
+      ? "(auto-refresh configured)"
+      : profile.expiresAt
+        ? `expires in ${formatRemainingShort(profile.remainingMs)}`
+        : "expires unknown";
+  return `${status} ${expiry}`;
 }
 
 function formatMarkerOrSecret(value: string): string {

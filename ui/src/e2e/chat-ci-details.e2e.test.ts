@@ -12,7 +12,6 @@ import { ciAutomationJobSpec, type CiAutomationOption } from "../lib/session-pr-
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { cronListResponseFixture } from "../test-helpers/cron.ts";
 import {
-  openChatDetails,
   openDetailsPullRequests,
   openDesktopPullRequestPage,
 } from "./chat-details.test-support.ts";
@@ -214,16 +213,14 @@ async function setup(
     },
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, automationSessionKey));
-  await openChatDetails(page);
   if (options.defer) {
     await gateway.deferNext(DETAILS_METHOD);
   }
-  const sessionKey = await waitForWatchedSessionKey(gateway);
+  const sessionKey = await waitForWatchedSessionKey(gateway, automationSessionKey);
   async function publish(next: ControlUiSessionPullRequest = pullRequest) {
     await gateway.emitGatewayEvent(CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT, {
       sessions: { [sessionKey]: { pullRequests: [next], rateLimited: false, status: "ready" } },
     });
-    await page.locator(".chat-pr__actions-trigger, .chat-pr-mobile__row").first().waitFor();
   }
   await publish(
     options.mode === "failed"
@@ -233,6 +230,8 @@ async function setup(
         }
       : pullRequest,
   );
+  await openDetailsPullRequests(page);
+  await page.locator(".chat-pr__actions-trigger, .chat-pr-mobile__row").first().waitFor();
   expect(await gateway.getRequests(DETAILS_METHOD)).toHaveLength(0);
   return { page, gateway, sessionKey, publish };
 }
@@ -360,6 +359,54 @@ suite.define(() => {
     expect(await gateway.getRequests("cron.add")).toHaveLength(1);
   });
 
+  it("shimmers a held CI monitoring read until the empty inventory is ready", async () => {
+    const { page, gateway, sessionKey } = await setup();
+    const match = { sessionKey, compact: false };
+    await gateway.deferNext("cron.list", match);
+    const row = page.locator(".chat-pr").filter({
+      has: page.locator(`a.chat-pr__link[href="${pullRequest.url}"]`),
+    });
+    const menu = await openDesktopPullRequestPage(row, "monitoring");
+    await gateway.waitForRequest("cron.list", { match });
+
+    const monitoring = menu.locator("openclaw-chat-ci-automation");
+    const loading = monitoring.getByRole("status").filter({ hasText: /^Loading…$/ });
+    const switches = monitoring.getByRole("switch");
+    const shimmering = monitoring.locator(".chat-ci__automation-label.text-shimmer");
+    const rows = monitoring.locator(".chat-ci__automation-option--menu");
+    const bounds = () =>
+      rows.evaluateAll((items) =>
+        items.map((item) => {
+          const { x, y, width, height } = item.getBoundingClientRect();
+          return [x, y, width, height];
+        }),
+      );
+    await expect
+      .poll(() => switches.evaluateAll((items) => items.map((item) => item.matches(":disabled"))))
+      .toEqual([true, true, true]);
+    await loading.waitFor({ state: "attached" });
+    await polledCount(shimmering).toBe(3);
+    expect(await monitoring.locator('fieldset[aria-busy="true"]').count()).toBe(1);
+    expect(await monitoring.locator(".chat-ci__automation-status").count()).toBe(0);
+    const reading = await bounds();
+
+    await gateway.resolveDeferred("cron.list", undefined, { match });
+    await loading.waitFor({ state: "detached" });
+    await polledCount(shimmering).toBe(0);
+    await expect
+      .poll(() =>
+        switches.evaluateAll((items) =>
+          items.map((item) => item.matches(":enabled:not(:checked)")),
+        ),
+      )
+      .toEqual([true, true, true]);
+    expect(await bounds()).toEqual(reading);
+    expect(await monitoring.locator("fieldset[aria-busy]").count()).toBe(0);
+    expect(await gateway.getRequests("cron.list", match)).toHaveLength(1);
+    expect(await gateway.getRequests("cron.add")).toHaveLength(0);
+    expect(await gateway.getRequests("cron.update")).toHaveLength(0);
+  });
+
   it("shows stored automation state without checks and enforces read-only access", async () => {
     const { page, gateway, publish } = await setup({
       readOnly: true,
@@ -396,10 +443,60 @@ suite.define(() => {
     };
     await gateway.setMethodResponse(DETAILS_METHOD, replacement);
     await publish({ ...pullRequest, headSha: replacement.headSha });
+    await gateway.waitForRequest(DETAILS_METHOD, { match: { headSha: replacement.headSha } });
     await gateway.resolveDeferred(DETAILS_METHOD, detailFixture());
     await page.getByText("New commit build", { exact: true }).waitFor();
     expect(await page.getByText("Tests — Linux", { exact: true }).count()).toBe(0);
   });
+
+  it.each([390, 1180])(
+    "scrolls to the last skipped check from inside the list at %i px",
+    async (width) => {
+      const { page } = await setup({ width, height: 844 });
+      let surface: Locator;
+      if (width < 900) {
+        const collection = await openDetailsPullRequests(page);
+        await collection.locator(".chat-pr-mobile__row").click();
+        await page.getByRole("button", { name: "Checks", exact: true }).click();
+        surface = page.locator(
+          '.chat-mobile-details-page[data-details-page="pull-request-checks"]',
+        );
+      } else {
+        surface = await openDesktopPullRequestPage(page.locator(".chat-pr").first(), "checks");
+      }
+      const jobs = surface.locator(".chat-ci__jobs");
+      const skipped = jobs.locator(".chat-ci__skipped > summary");
+      const last = jobs.locator(".chat-ci__job-summary", { hasText: "Optional platform check 17" });
+      await expect.poll(() => skipped.textContent()).toContain("17 skipped");
+      const isHitTarget = (control: Locator) =>
+        control.evaluate((element) => {
+          const bounds = element.getBoundingClientRect();
+          return element.contains(
+            document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2),
+          );
+        });
+      const scrollJobs = async () => {
+        const list = (await jobs.boundingBox())!;
+        const clip = (await surface.boundingBox())!;
+        const top = Math.max(list.y, clip.y);
+        const bottom = Math.min(list.y + list.height, clip.y + clip.height);
+        await page.mouse.move(list.x + list.width / 2, (top + bottom) / 2);
+        await page.mouse.wheel(0, 1200);
+      };
+      await scrollJobs();
+      await expect.poll(() => isHitTarget(skipped)).toBe(true);
+      await skipped.click();
+      const scroller = width < 900 ? surface.locator(".chat-mobile-details-page__body") : surface;
+      const before = await scroller.evaluate((element) => element.scrollTop);
+      await scrollJobs();
+      await expect
+        .poll(() => scroller.evaluate((element) => element.scrollTop))
+        .toBeGreaterThan(before);
+      await expect.poll(() => isHitTarget(last)).toBe(true);
+      await last.click();
+      await expect.poll(() => last.locator("..").getAttribute("open")).toBe("");
+    },
+  );
 
   it.each([
     { label: "desktop", width: 1180, height: 960, mode: "running" as const },

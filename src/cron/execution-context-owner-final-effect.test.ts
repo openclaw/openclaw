@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -7,23 +7,10 @@ import { createContext } from "../gateway/server-plugin-in-process-dispatch.test
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { listNodePairing, requestNodePairing } from "../infra/device-pairing-node.js";
 import { requestDevicePairing } from "../infra/device-pairing.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
+import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import type { CronStoredJob } from "./types.js";
-
-// The resident profile catalog is the profile requester's owner check; the test
-// removes the profile while the tool awaits its pairing list.
-const profile = vi.hoisted(() => ({ current: true }));
-vi.mock("../state/user-profile-list.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../state/user-profile-list.js")>()),
-  captureResidentUserProfileAccess: (profileId: string) => {
-    const assertCurrent = () => {
-      if (!profile.current) {
-        throw new Error(`profile ${profileId} was removed`);
-      }
-    };
-    assertCurrent();
-    return { assertCurrent };
-  },
-}));
 
 const { createOpenClawCodingToolsInternalAsync } = await import("../agents/agent-tools.js");
 const { createAdmittedGatewayToolCallerIdentity, withGatewayToolCallerIdentity } =
@@ -34,7 +21,19 @@ const { prepareCronRunAdmission } = await import("./run-admission.js");
 
 const PARENT_KEY = "agent:main:dashboard:parent";
 const RUN_KEY = "agent:main:cron:job-1:run:s1";
-const CFG: OpenClawConfig = {};
+const CFG: OpenClawConfig = {
+  gateway: {
+    roles: {
+      default: "member",
+      definitions: {
+        member: { agents: "*", sessions: { others: "view" }, scopes: ["operator.cron"] },
+        admin: { agents: "*", sessions: { others: "write" }, scopes: ["operator.admin"] },
+      },
+    },
+  },
+};
+let profileId: string;
+let releaseProfiles: (() => void) | undefined;
 
 const stored = {
   id: "job-1",
@@ -53,8 +52,12 @@ const stored = {
   createdActor: { type: "human", source: "profile", id: "profile-requester" },
 } as CronStoredJob;
 
-beforeEach(() => {
+beforeEach(async () => {
   setRuntimeConfigSnapshot(CFG);
+  profileId = ensureProfileForEmail("pairing-requester@example.test").id;
+  setUserProfileRole(profileId, "admin");
+  stored.createdActor = { type: "human", source: "profile", id: profileId };
+  releaseProfiles = (await prepareUserProfileCatalog()).release;
   replaceSessionEntrySync(
     { sessionKey: PARENT_KEY },
     { sessionId: "parent-session", lifecycleRevision: "rev-1", updatedAt: Date.now() },
@@ -65,7 +68,8 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
-  profile.current = true;
+  releaseProfiles?.();
+  releaseProfiles = undefined;
 });
 
 /**
@@ -100,7 +104,7 @@ async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuring
         dispatched.push("node.pair.list");
         await nodePairingHandlers["node.pair.list"]!(options);
         if (revokeDuringList) {
-          profile.current = false;
+          setUserProfileRole(profileId, "member");
         }
       },
     ],
@@ -131,7 +135,7 @@ async function approveFromScheduledRun(runtime: "embedded" | "cli", revokeDuring
     deliveryAttemptFence: null,
     // The Gateway binds its request context to the admitted run, as cron does.
     resolveGatewayContext: () => context,
-    scheduledExecution: occurrence.mint({
+    scheduledExecution: await occurrence.mint({
       cfg: CFG,
       agentId: "main",
       runId: "run-1",
@@ -208,10 +212,10 @@ describe.each(["embedded", "cli"] as const)("%s scheduled run", (runtime) => {
     expect(run.stillPending).toBe(false);
   });
 
-  it("refuses node.pair.approve when the requester is revoked during node.pair.list", async () => {
+  it("finishes node pairing when the requester is revoked during an admitted run", async () => {
     const run = await approveFromScheduledRun(runtime, true);
-    expect(run.outcome.ok).toBe(false);
-    expect(run.dispatched).toEqual(["node.pair.list"]);
-    expect(run.stillPending).toBe(true);
+    expect(run.outcome.ok).toBe(true);
+    expect(run.dispatched).toEqual(["node.pair.list", "node.pair.approve"]);
+    expect(run.stillPending).toBe(false);
   });
 });

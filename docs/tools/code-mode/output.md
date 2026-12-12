@@ -376,7 +376,7 @@ or failure diagnostic still share one `maxOutputBytes` serialized UTF-8 budget
 across all waits. Oversized errors retain their leading cause and end with
 `[error truncated]`; truncation does not turn a failure into success. For
 successful emitted or returned output that exceeds this budget, OpenClaw returns a bounded value
-with `truncated: true`, a UTF-8-safe `prefix`, `omittedBytes`, and guidance to
+with `truncated: true`, UTF-8-safe `prefix` and `suffix`, `omittedBytes`, and guidance to
 rerun with narrower arguments. Treat that marker as a successful partial result:
 reduce the search scope, paginate, select fewer files, or return a smaller
 projection. Non-serializable values are converted to plain strings or errors;
@@ -413,7 +413,7 @@ summary of that same original output.
 
 Model-facing `exec` and `wait` results also fit the effective model's per-result
 context and persistence limits. OpenClaw reserves the complete result envelope,
-including status, continuation, diagnostics, telemetry, and JSON formatting,
+including status, continuation, diagnostics, and JSON formatting,
 using the same compact representation for budget fitting and delivery before
 projecting output from its retained original source. Network-derived
 results retain the untrusted-content wrapper and its smaller content limit.
@@ -427,5 +427,5 @@ still shorten or replace historical tool text. Already-sent results stay
 unchanged during ordinary continuation. Conventional tools keep their own text
 and image formats: a declared output schema describes `details`, not model-visible
 text. The file-read producer reserves its exact paging footer within the same
-model limits, and oversized skill instructions are refused rather than silently
-served in part.
+model limits. Oversized skill instructions page through that same continuation
+rather than being silently served in part.

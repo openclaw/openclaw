@@ -7,6 +7,7 @@ import {
 import { QuestionAnswerUnconfirmedError } from "../agents/harness/gateway-question-dispatch.js";
 import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import { MessageInjectionWithdrawnError } from "../auto-reply/reply/message-injection-authority.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import type { AgentHarnessAttemptParams } from "../plugin-sdk/agent-harness-runtime.js";
 import {
@@ -147,7 +148,7 @@ function startTurn(
   cleanups.push(() => {
     operation.complete();
     retireSessionControllerInput(input);
-    clearSessionControllerMailbox(input.mailbox, () => {});
+    clearSessionControllerMailbox(input.mailbox, () => {}, "reset");
   });
   if (params.direct) {
     retireSessionControllerInput(input);
@@ -209,12 +210,44 @@ function revocableAuthority(message: string) {
   const controller = new AbortController();
   return {
     error,
+    signal: controller.signal,
     revoke: () => controller.abort(error),
     assertCurrent: () => controller.signal.throwIfAborted(),
   };
 }
 
 describe("submitSessionControllerSteer", () => {
+  it.each([
+    [1, new GatewayOperatorAccessUnavailableError()],
+    [1, new Error("internal SDK assertion failure")],
+    [2, new Error("internal SDK assertion failure")],
+  ] as const)(
+    "retains unaccepted input after assertion %s refuses without revocation (%s)",
+    async (at, error) => {
+      let checks = 0;
+      let refusing = false;
+      const assertCurrent = () => {
+        if (refusing && ++checks >= at) {
+          throw error;
+        }
+      };
+      const { input, injected, operation } = startTurn({
+        adapter: { authority: { assertCurrent } },
+      });
+      refusing = true;
+      await expect(steer(input)).rejects.toBe(error);
+      expect(input.retirementRequested).toBeUndefined();
+      expect(input.abortSignal.aborted).toBe(false);
+      expect(operation.abortSignal.aborted).toBe(false);
+      expect(injected).toEqual([]);
+      refusing = false;
+      expect(assertCurrent).not.toThrow();
+      operation.complete();
+      const claim = expectDefined(tryClaimSessionControllerTask(input), "retained fallback input");
+      releaseSessionControllerClaim(claim);
+    },
+  );
+
   it.each([
     [undefined, "required"],
     [undefined, "optional"],
@@ -659,9 +692,7 @@ describe("steerSessionControllerOperation", () => {
       { toolAuthorityPreparation: preparation() },
       "stale guidance",
     );
-    const rejected = expect(result).rejects.toThrow(
-      "Message injection authority is no longer current",
-    );
+    const rejected = expectRejected(result, "injection_unavailable");
     try {
       await gate.entered;
       operation.attachBackend(backend);
@@ -671,6 +702,41 @@ describe("steerSessionControllerOperation", () => {
     await rejected;
     expect(injected).toBe(false);
     expect(operation.abortSignal.aborted).toBe(false);
+  });
+
+  it("leaves an unaccepted steer available for the next turn when the receiver stops", async () => {
+    const gate = controllerGate();
+    const { operation, input } = startTurn();
+    const inject = vi.fn();
+    operation.attachBackend(
+      makeBackend("stopping-steer", {
+        queueMessage: async () => {
+          throw new Error("Expected asynchronous prepared injection");
+        },
+        async queueMessageAsync(_text, options, authority) {
+          await gate.run();
+          authority.assertCurrent();
+          inject();
+          options?.onQueueAccepted?.(true);
+        },
+      }),
+    );
+    const result = expectRejected(
+      steer(input, { toolAuthorityPreparation: preparation() }),
+      "injection_unavailable",
+    );
+    try {
+      await gate.entered;
+      expect(operation.abortByUser()).toBe(true);
+    } finally {
+      gate.release();
+    }
+    await result;
+    expect(inject).not.toHaveBeenCalled();
+    expectQueued(input);
+    operation.complete();
+    const claim = expectDefined(tryClaimSessionControllerTask(input), "retained fallback input");
+    releaseSessionControllerClaim(claim);
   });
 
   it("keeps an outcome-only duplicate caller source-bound without leaking its acceptance rejection", async () => {

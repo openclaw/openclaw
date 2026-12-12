@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { prepareModelPromptProjection } from "../sessions/user-turn-transcript.message.js";
+import { STOPPED_PARTIAL_MODEL_TAG } from "../shared/transcript-only-openclaw-assistant.js";
 import { validateAnthropicTurns, validateGeminiTurns } from "./embedded-agent-helpers/turns.js";
 import { castAgentMessages as asMessages } from "./test-helpers/agent-message-fixtures.js";
 import { textToolResult } from "./test-helpers/sparse-transcript.test-support.js";
@@ -38,6 +39,37 @@ it("merges Gemini assistant content with the latest usage and stop reason", () =
   ]);
   expect(validateGeminiTurns(messages)).toEqual([
     { ...assistant([text("Part 1"), text("Part 2")]), ...latest },
+  ]);
+});
+
+it("merges a stopped partial into a neighbouring reply without its zero usage or Gateway identity", () => {
+  const reply = {
+    ...assistant([text("Earlier reply")]),
+    provider: "openai",
+    model: "gpt-5.4",
+    usage: { input: 10, output: 5 },
+    stopReason: "stop",
+  };
+  const stopped = {
+    ...assistant([text("partial"), text(STOPPED_PARTIAL_MODEL_TAG)]),
+    provider: "openclaw",
+    model: "gateway-injected",
+    usage: { input: 0, output: 0 },
+    stopReason: "stop",
+    openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+  };
+  // Whichever side the partial is on, the merged turn keeps the real reply's usage and model.
+  expect(validateGeminiTurns(asMessages([reply, stopped]))).toEqual([
+    {
+      ...reply,
+      content: [text("Earlier reply"), text("partial"), text(STOPPED_PARTIAL_MODEL_TAG)],
+    },
+  ]);
+  expect(validateGeminiTurns(asMessages([stopped, reply]))).toEqual([
+    {
+      ...reply,
+      content: [text("partial"), text(STOPPED_PARTIAL_MODEL_TAG), text("Earlier reply")],
+    },
   ]);
 });
 

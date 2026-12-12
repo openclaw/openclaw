@@ -14,7 +14,7 @@ export const unhandledToolResult = {
   contentItems: [
     {
       type: "inputText",
-      text: "OpenClaw did not register a handler for this app-server tool call.",
+      text: "OpenClaw did not register a handler for this tool call. Native Codex subagents cannot run OpenClaw tools: ask the parent agent to call this tool, or ask it to use sessions_spawn for a worker that needs OpenClaw tools.",
     },
   ],
   success: false,

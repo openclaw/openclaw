@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { DEFAULT_RESET_TRIGGERS } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isResetAuthorizedForContext } from "../command-auth.js";
+import { projectChannelCommandText, readChannelCommandSource } from "../command-source.js";
 import { normalizeCommandBody } from "../commands-registry.js";
 import type { MsgContext } from "../templating.js";
 import { parseSoftResetCommand } from "./commands-reset-mode.js";
@@ -150,7 +151,9 @@ function isRecognizedCommandSuffix(
   return !stripMentions(`@${params.suffix}`, params.ctx, params.cfg, params.agentId).trim();
 }
 
-function resolveAnchoredResetPayload(params: AnchoredResetCommand): string | undefined {
+function resolveAnchoredResetPayload(
+  params: AnchoredResetCommand,
+): { start: number; payload: string } | undefined {
   const messageStart = resolveExplicitMessageStart(params.source, params.ctx);
   if (messageStart === undefined) {
     return undefined;
@@ -175,25 +178,24 @@ function resolveAnchoredResetPayload(params: AnchoredResetCommand): string | und
 
   const delimiter = params.source[payloadStart];
   if (delimiter === undefined) {
-    return "";
+    return { start: params.source.length, payload: "" };
   }
   if (delimiter === ":") {
     payloadStart += 1;
   } else if (!/\s/.test(delimiter)) {
     return undefined;
   }
-  return params.source.slice(payloadStart).trimStart();
+  return { start: payloadStart, payload: params.source.slice(payloadStart).trimStart() };
 }
 
 function resolveCommandTextForSession(
   params: SessionResetCommandContext & { commandText: string },
 ): string {
-  const messageStart = resolveExplicitMessageStart(params.commandText, params.ctx);
-  const anchored =
-    messageStart === undefined ? params.commandText.trim() : params.commandText.slice(messageStart);
+  // commandText is the authoritative sender projection. Unwrap raw transport
+  // envelopes only when extracting the payload of an already admitted reset.
   const withoutMentions = params.isGroup
-    ? stripMentions(anchored, params.ctx, params.cfg, params.agentId)
-    : anchored;
+    ? stripMentions(params.commandText, params.ctx, params.cfg, params.agentId)
+    : params.commandText;
   return withoutMentions.replace(/\\n/g, " ").trim();
 }
 
@@ -238,11 +240,21 @@ export function resolveSessionResetCommand(
     ) {
       continue;
     }
-    const payload = resolveAnchoredResetPayload({
-      ...params,
-      source: params.rawText,
-      trigger,
-    });
+    const source = readChannelCommandSource(params.ctx);
+    const projection = source ? projectChannelCommandText(source) : undefined;
+    const sourceMatches =
+      projection !== undefined &&
+      normalizeCommandBody(projection, {
+        botUsername: params.ctx.BotUsername,
+        preserveArguments: true,
+      }).trim() === params.commandText.trim();
+    const projectedPayload = sourceMatches
+      ? resolveAnchoredResetPayload({ ...params, source: projection, trigger })
+      : undefined;
+    const payload =
+      projectedPayload !== undefined && source
+        ? source.text.slice(projectedPayload.start).trimStart()
+        : resolveAnchoredResetPayload({ ...params, source: params.rawText, trigger })?.payload;
     if (payload === undefined) {
       continue;
     }

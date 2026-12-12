@@ -100,6 +100,21 @@ it("releases completed runs while their delivery socket remains open", async () 
   expect(peer.socket.close).not.toHaveBeenCalled();
 });
 
+it("releases broadcast inputs while the transport is still writing the frame", async () => {
+  const peer = createPeer("slow-operator");
+  const { broadcast } = broadcaster([peer]);
+  function send() {
+    const payload = text("A queued update");
+    broadcast("chat", payload);
+    return new WeakRef(payload);
+  }
+  const input = send();
+  expect(peer.callbacks).toHaveLength(1);
+  await expectCollected(input);
+  expect(peer.frames).toEqual([eventFrame("chat", text("A queued update"))]);
+  peer.complete();
+});
+
 it("keeps a shared chat stream when one full observer unsubscribes", async () => {
   useNodeFakeTimers();
   stubWindowGlobals();
@@ -463,6 +478,23 @@ it.each([false, true])("budgets sibling bytes (droppable=%s)", (dropIfSlow) => {
     expect(peer.socket.terminate).toHaveBeenCalledOnce();
   }
   vi.useRealTimers();
+});
+
+it("keeps history deliverable when a queued sibling fills the socket budget", () => {
+  const reader = createBufferedPeer("history-reader", 0);
+  const { broadcast, captureChatHistoryEventSeq } = broadcaster([reader]);
+  const group = new AbortController().signal;
+  broadcast("tick", {});
+  broadcast("agent", text("Covered"), coalesced(group));
+  broadcast("chat", text("S".repeat(2048)), coalesced(new AbortController().signal));
+  // RPC replies consume socket bytes independently of the live-text reservations.
+  reader.socket.bufferedAmount = MAX_BUFFERED_BYTES - 1024;
+  expect(captureChatHistoryEventSeq(reader.client, group)).toBeUndefined();
+  expect(reader.socket.close).not.toHaveBeenCalled();
+  expect(reader.frames).toHaveLength(1);
+  reader.socket.bufferedAmount = 0;
+  expect(captureChatHistoryEventSeq(reader.client, group)).toBe(2);
+  expect(reader.frames.at(-1)).toMatchObject({ event: "agent", payload: { text: "Covered" } });
 });
 
 it("preserves slow-consumer closure after flushing coalesced output", () => {

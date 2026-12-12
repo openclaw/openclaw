@@ -168,17 +168,18 @@ describe("node worker idle retention", () => {
     await owner.complete(second.launchId);
   });
 
-  it("revokes in-flight MCP calls on policy change without ending the worker turn", async () => {
+  it("revokes future MCP calls while an admitted call settles after a policy change", async () => {
     const policy = new NodeWorkerMcpPolicy();
     expect(policy.signal.aborted).toBe(true);
     policy.setAllowed(true);
-    const aborted = createDeferred();
+    const release = createDeferred();
+    const settled = createDeferred<unknown>();
     const call = vi.fn<NodeWorkerMcpSession["callMcpTool"]>().mockResolvedValue({ content: [] });
     call.mockImplementationOnce(async ({ signal }) => {
       assert(signal);
-      signal.addEventListener("abort", () => aborted.resolve(), { once: true });
-      await aborted.promise;
-      throw new Error("cancelled");
+      await release.promise;
+      expect(signal.aborted).toBe(false);
+      return { content: [] };
     });
     const session = () => ({
       callMcpTool: call,
@@ -190,6 +191,11 @@ describe("node worker idle retention", () => {
     const handles = [{ id: "allowed", server: "fixture", tool: "lookup" }];
     first.descriptor.assignment.toolAuthority.mcpTools = handles;
     const owner = await f.launch(first);
+    mocks.send.mockImplementation(async (_adapter, frame) => {
+      if (frame.type === "mcp-result" && frame.requestId === "in-flight") {
+        settled.resolve(frame);
+      }
+    });
     const request = {
       type: "mcp-call",
       turnId: first.launchId,
@@ -200,7 +206,6 @@ describe("node worker idle retention", () => {
     await owner.emit(request);
     expect(call).toHaveBeenCalledOnce();
     policy.setAllowed(false);
-    await aborted.promise;
     await owner.emit({ ...request, requestId: "while-denied" });
     policy.setAllowed(true);
     await owner.emit({ ...request, requestId: "after-allow" });
@@ -209,6 +214,11 @@ describe("node worker idle retention", () => {
       owner.adapter,
       expect.objectContaining({ requestId: "after-allow", error: expect.any(String) }),
     );
+    release.resolve();
+    await expect(settled.promise).resolves.toMatchObject({
+      requestId: "in-flight",
+      result: { content: [] },
+    });
     await owner.complete(first.launchId, "idle");
 
     const fresh = input("fresh-turn");
@@ -310,7 +320,7 @@ describe("node worker idle retention", () => {
     await rejected;
   });
 
-  it("returns an empty process list after physical worker retirement is reconciled", async () => {
+  it("settles requester stops only after physical worker retirement is reconciled", async () => {
     await using f = fixture();
     const value = input("retired-process-owner");
     const owner = await f.launch(value);
@@ -321,6 +331,11 @@ describe("node worker idle retention", () => {
       operation: { action: "list" as const },
     };
     const observe = async () => f.supervisor.observeProcesses(target);
+    const stopRequester = async () =>
+      f.supervisor.observeProcesses({
+        ...target,
+        operation: { action: "stop-requester", requester: { profileId: "retired-requester" } },
+      });
     await owner.emit({
       type: "result",
       turnId: value.launchId,
@@ -328,6 +343,7 @@ describe("node worker idle retention", () => {
       retainWorker: false,
     });
     await expect(observe()).rejects.toThrow(/owner changed|unavailable/);
+    await expect(stopRequester()).rejects.toThrow(/owner changed|unavailable/);
     const finish = mocks.launchFinish.getMockImplementation();
     assert(finish, "Missing synthetic launch settlement");
     const terminal = createEnteredGate();
@@ -339,6 +355,7 @@ describe("node worker idle retention", () => {
     try {
       await terminal.entered;
       await expect(observe()).rejects.toThrow(/owner changed|unavailable/);
+      await expect(stopRequester()).rejects.toThrow(/owner changed|unavailable/);
     } finally {
       terminal.release();
     }
@@ -348,6 +365,7 @@ describe("node worker idle retention", () => {
       processes: [],
       truncated: false,
     });
+    await expect(stopRequester()).resolves.toEqual({ requested: false });
     await expect(
       f.supervisor.observeProcesses({
         ...target,
@@ -374,20 +392,25 @@ describe("node worker idle retention", () => {
         ...(scope === "other gateway" ? { gatewayNamespace: "other-gateway" } : {}),
       });
       try {
-        const pending = f.supervisor.observeProcesses({
-          ...identity,
-          placementGeneration: value.placementGeneration,
-          expectedBundleHash: value.expectedBundleHash,
-          operation: { action: "list" },
-        });
-        if (scope === "same environment") {
-          await expect(pending).rejects.toThrow("unavailable");
-        } else {
-          await expect(pending).resolves.toEqual({
-            sessionId: identity.sessionId,
-            processes: [],
-            truncated: false,
+        for (const action of ["list", "stop-requester"] as const) {
+          const pending = f.supervisor.observeProcesses({
+            ...identity,
+            placementGeneration: value.placementGeneration,
+            expectedBundleHash: value.expectedBundleHash,
+            operation:
+              action === "list"
+                ? { action }
+                : { action, requester: { profileId: "retired-requester" } },
           });
+          if (scope === "same environment") {
+            await expect(pending).rejects.toThrow("unavailable");
+          } else {
+            await expect(pending).resolves.toEqual(
+              action === "stop-requester"
+                ? { requested: false }
+                : { sessionId: identity.sessionId, processes: [], truncated: false },
+            );
+          }
         }
       } finally {
         f.launches.set(value.launchId, terminal);

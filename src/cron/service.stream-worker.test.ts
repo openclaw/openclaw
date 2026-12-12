@@ -1,5 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+
+// mock-isolation: this suite exercises worker commits and process shutdown; requester admission
+// is covered by cron-stream-source-authority.test.ts and the full Gateway restart proof.
+vi.mock("../gateway/cron-stream-source-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/cron-stream-source-authority.js")>()),
+  prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
+}));
+
 import { loseFirstCronMutationReply } from "../../test/helpers/cron/runtime-mutation.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createCronStreamWatchers } from "../gateway/cron-stream-watchers.js";
