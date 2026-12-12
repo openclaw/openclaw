@@ -53,7 +53,7 @@ import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runti
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import type { StateUpgradeRecoveryCleanup } from "./state-upgrade-restore.js";
 import { upgradeStateOnGatewayStart } from "./state-upgrade-startup.js";
-import { upgradeStateDirectory } from "./state-upgrade.js";
+import { recordCommittedTrialConvergence, upgradeStateDirectory } from "./state-upgrade.js";
 
 const dirs: string[] = [];
 const locks: Array<GatewayLockHandle | null> = [];
@@ -111,7 +111,7 @@ it("preserves explicit native Codex provider routes across gateway startup", asy
   });
 });
 
-it("retries config repair after trial rollback and records convergence after commit", async () => {
+it("retries config repair after trial rollback and records trial convergence at commit", async () => {
   await withOpenClawTestState(
     { label: "boot-implicit-primary", env: { OPENAI_API_KEY: "synthetic-openai-key" } },
     async (state) => {
@@ -204,16 +204,13 @@ it("retries config repair after trial rollback and records convergence after com
       );
       expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeUndefined();
 
+      await recordCommittedTrialConvergence(pending.runId);
+      expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeUndefined();
       await writeTrial({ ...retry, phase: "committed" }, prefix);
-      const started = performance.now();
-      await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
-      console.info(
-        `First ordinary start after committed trial: ${(performance.now() - started).toFixed(1)}ms`,
-      );
-      expect(planning).toHaveBeenCalledTimes(4);
+      await recordCommittedTrialConvergence(retry.runId);
       expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeDefined();
       await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
-      expect(planning).toHaveBeenCalledTimes(4);
+      expect(planning).toHaveBeenCalledTimes(3);
     },
   );
 });
