@@ -80,6 +80,38 @@ edited or the job is recreated. Agent-created script payloads, condition trigger
 whose creator captured Codex app authority store the creating turn's tools instead: scripts
 reach MCP only through servers their list names, and app authority is bound to that list.
 
+A Gateway client can set `payload.toolsAllowExact: true` next to a finite
+`payload.toolsAllow` on an `agentTurn` job to read each entry as one tool name.
+Each run, including the job's condition script, then admits only tools with
+exactly those names: wildcards, tool groups, plugin ids, aliases, and related
+tools such as `apply_patch` for `write` match nothing, so installing a plugin
+never widens the list. Supply the complete list when you create an exact grant.
+An empty list (`[]`) allows no tools. Edits and copies keep exact matching,
+including when you change the names or their capitalization. To change the mode,
+send the complete replacement list and `toolsAllowExact` together. To convert
+an exact automation to another payload kind, first save an agent turn with
+`toolsAllowExact: false` and the list you approve for ordinary matching.
+
+#### Recover exact grants after a downgrade
+
+Gateways that predate exact matching quarantine these jobs and cannot claim
+their pending continuations. Upgrading again and running Doctor leaves the jobs
+in quarantine. To keep both the jobs and their pending runs:
+
+1. Stop the Gateway before downgrading. Use the version that supports exact
+   matching to create a full backup outside the state directory with
+   `openclaw backup create --verify --output <archive.tar.gz>`.
+2. When returning to that version, stop the older Gateway. Run
+   `openclaw backup restore <archive.tar.gz> --target <empty-directory>`.
+3. Activate the restored state and agent directories at the paths in the archive
+   manifest. Keep the downgraded state separately if you need changes made
+   since the backup. Start the Gateway and use `openclaw automations list --all`
+   to check the restored jobs.
+
+The full archive restores sessions and jobs to the backup point together.
+Recreating a job creates a new identity and cannot resume its old pending run.
+See [Backup and restore](/cli/backup) for archive layout and activation.
+
 When authoring a finite `payload.toolsAllow` for Codex Gateway shell access, use
 the canonical capabilities `exec` and `process` (CLI: `--tools exec,process`).
 Codex exposes those OpenClaw tools as `gateway_exec` and `gateway_process`

@@ -13,7 +13,7 @@ import {
   createNoopLogger,
   withCronServiceForTest,
 } from "./service.test-harness.js";
-import { loadCronStore } from "./store.js";
+import { loadCronJobsStoreWithConfigJobs, loadCronStore } from "./store.js";
 import { stripJobRuntimeFields } from "./store/job-config-codec.js";
 
 const { makeStorePath } = createCronStoreHarness({ prefix: "cron-access-" });
@@ -78,6 +78,21 @@ it("round-trips Access changes beside an existing job without rewriting its sele
       expect((await loadCronStore(state.deps.storePath)).jobs.map((row) => row.id)).toEqual([
         legacy.id,
       ]);
+
+      const payload = {
+        kind: "agentTurn" as const,
+        message: "Review",
+        toolsAllow: ["write"],
+        toolsAllowExact: true,
+      };
+      const exact = await cron.add({ ...input(), cyberAccessProgram: "standard", payload });
+      const { configJobs, store } = await loadCronJobsStoreWithConfigJobs(state.deps.storePath);
+      expect(configJobs.find((row) => row.id === exact.id)?.payload).toMatchObject({
+        kind: "exactAgentTurn",
+      });
+      const row = store.jobs.find((entry) => entry.id === exact.id);
+      assert(row);
+      expect(cronJobReadView(row)).toMatchObject({ cyberAccessProgram: "standard", payload });
     },
   );
 });

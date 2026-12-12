@@ -46,7 +46,7 @@ import {
   resolveCronSessionTargetSessionKey,
 } from "../../cron/session-target.js";
 import { hasCanonicalCronDeliveryMode } from "../../cron/store/delivery-codec.js";
-import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
+import { cronJobUsesToolRuntime, resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -438,14 +438,14 @@ export async function captureCronCreatorSession(
           operatorRefusalText("automation-script-source-required", "authorize this script"),
         );
       }
-      authorizeCronScriptTools(operatorAuthority, job.payload.toolsAllow);
+      authorizeCronScriptTools(operatorAuthority, resolveCronRunToolsAllow(job));
     } else if (
       operatorAuthority &&
       !caller.retainExecutionSource &&
       !caller.scriptExecutionUnchanged &&
       (job.payload.kind === "script" || job.trigger !== undefined)
     ) {
-      assertCronScriptToolScopes(operatorAuthority, job.payload.toolsAllow);
+      assertCronScriptToolScopes(operatorAuthority, resolveCronRunToolsAllow(job));
     }
     if (
       !caller.retainExecutionSource &&

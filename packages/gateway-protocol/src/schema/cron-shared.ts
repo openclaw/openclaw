@@ -40,6 +40,7 @@ export function cronAgentTurnPayloadSchema<
     // Server-managed marker for auto-stamped defaults; persisted so CLI cron
     // runs can drop only the cap that was never user-explicit.
     toolsAllowIsDefault: Type.Optional(Type.Boolean()),
+    toolsAllowExact: Type.Optional(Type.Boolean()),
   });
 }
 

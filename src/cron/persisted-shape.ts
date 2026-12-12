@@ -108,11 +108,14 @@ export function getInvalidPersistedCronJobReason(
       return "invalid-plugin-command";
     }
   }
+  const storedKind = asRecord(candidate.payload).kind;
+  const agentTurn =
+    storedKind === "agentTurn" ||
+    storedKind === "accessAgentTurn" ||
+    storedKind === "exactAgentTurn";
   if (
     candidate.cyberAccessProgram !== undefined &&
-    (!isCronCyberAccessProgram(candidate.cyberAccessProgram) ||
-      (asRecord(candidate.payload).kind !== "agentTurn" &&
-        asRecord(candidate.payload).kind !== "accessAgentTurn"))
+    (!isCronCyberAccessProgram(candidate.cyberAccessProgram) || !agentTurn)
   ) {
     return "invalid-execution-policy";
   }
@@ -264,12 +267,14 @@ export function getInvalidPersistedCronJobReason(
   if (payloadRecord.kind === "accessAgentTurn" && candidate.cyberAccessProgram === undefined) {
     return "invalid-execution-policy";
   }
-  const payloadKind =
-    payloadRecord.kind === "accessAgentTurn"
-      ? "agentTurn"
-      : payloadRecord.kind === "operatorScript"
-        ? "script"
-        : payloadRecord.kind;
+  if (storedKind === "exactAgentTurn" && payloadRecord.toolsAllowExact !== true) {
+    return "invalid-payload";
+  }
+  const payloadKind = agentTurn
+    ? "agentTurn"
+    : payloadRecord.kind === "operatorScript"
+      ? "script"
+      : payloadRecord.kind;
   if (payloadKind === "pluginCommand" || candidate.pluginCommand !== undefined) {
     // Stored form `pluginCommand`; the decoded runtime form is the reserved agentTurn sentinel.
     const stored =

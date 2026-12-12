@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
+import {
+  applyEmbeddedAttemptToolsAllow,
+  mergeForcedEmbeddedAttemptToolsAllow,
+} from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
 import { exactToolGrant } from "../shared/tool-grant.js";
 import { createAccountCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
 import { assertCronScriptToolScopes } from "./script-activation.js";
-import { cronJobNeedsCreatorReauthorization } from "./tools-allow.js";
+import { cronJobNeedsCreatorReauthorization, resolveCronRunToolsAllow } from "./tools-allow.js";
 
 describe("cron job creator reauthorization detection", () => {
   const accountPolicy = createAccountCronScheduledToolPolicy({
@@ -102,11 +107,62 @@ describe("cron job creator reauthorization detection", () => {
   });
 });
 
+it("admits only the exact tool names of an exact cap at runtime", () => {
+  const tools = ["skills_read", "notes", "notes_delete", "write", "apply_patch", "exec"].map(
+    (name) => ({ name }),
+  );
+  const surface = (toolsAllowExact?: true) => {
+    const toolsAllow = mergeForcedEmbeddedAttemptToolsAllow(
+      resolveCronRunToolsAllow({
+        payload: {
+          kind: "agentTurn",
+          message: "Run.",
+          toolsAllow: ["skills_read", "notes", "write", "bash"],
+          ...(toolsAllowExact && { toolsAllowExact }),
+        },
+      }),
+      {},
+    );
+    return {
+      listed: applyEmbeddedAttemptToolsAllow(tools, toolsAllow, {
+        toolMeta: (tool) => (tool.name === "notes_delete" ? { pluginId: "notes" } : undefined),
+      }).map((tool) => tool.name),
+      callable: tools
+        .map((tool) => tool.name)
+        .filter((name) => isRuntimeToolAllowed(name, toolsAllow)),
+    };
+  };
+  expect(surface(true)).toEqual({
+    listed: ["skills_read", "notes", "write"],
+    callable: ["skills_read", "notes", "write"],
+  });
+  expect(surface().listed).toEqual(expect.arrayContaining(["notes_delete", "apply_patch", "exec"]));
+});
+
+it("resolves an exact cap to its concrete names before the default shortcut", () => {
+  const toolsAllow = resolveCronRunToolsAllow({
+    payload: {
+      kind: "agentTurn",
+      message: "Run.",
+      toolsAllow: ["Write", "*", "GrOuP:fs"],
+      toolsAllowExact: true,
+      toolsAllowIsDefault: true,
+    },
+    scheduledToolPolicy: { version: 1, mode: "trusted" },
+  });
+  expect(toolsAllow).toEqual(exactToolGrant(["write"]));
+});
+
 it("admits a read-only condition with an exact session tool grant", () => {
+  const grant = resolveCronRunToolsAllow({
+    payload: {
+      kind: "agentTurn",
+      message: "Check sessions",
+      toolsAllow: ["sessions_list"],
+      toolsAllowExact: true,
+    },
+  });
   expect(() =>
-    assertCronScriptToolScopes(
-      { scopes: ["operator.sessions.read"] },
-      exactToolGrant(["sessions_list"]),
-    ),
+    assertCronScriptToolScopes({ scopes: ["operator.sessions.read"] }, grant),
   ).not.toThrow();
 });
