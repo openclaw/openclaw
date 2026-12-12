@@ -2044,7 +2044,20 @@ div.shell.shell--onboarding {
 }
 
 .sidebar-child-session-toggle__icon {
+  position: relative;
   display: inline-flex;
+}
+
+/* Child-state markers badge the chevron so the toggle keeps its width. */
+.sidebar-child-session-toggle__icon > .sidebar-child-session-toggle__marker {
+  position: absolute;
+  inset-inline-end: -4px;
+}
+
+.sidebar-child-session-toggle__icon > .sidebar-child-session-toggle__marker--running {
+  top: -4px;
+  width: 8px;
+  height: 8px;
 }
 
 .sidebar-child-session-toggle__count {

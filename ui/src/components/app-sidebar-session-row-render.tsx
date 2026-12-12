@@ -174,6 +174,14 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       ? (row.snapshot?.childCount ?? row.childSessionKeys.length)
       : 0;
   });
+  // The leading ring reports hidden runs; this marks only running children the toggle reveals.
+  const collapsedChildRunning = createMemo(() => {
+    const row = session();
+    const working = (
+      counts: Pick<SidebarRecentSession, "runningChildCount" | "queuedChildCount">,
+    ) => counts.runningChildCount - (counts.queuedChildCount ?? 0);
+    return !childrenExpanded() && working(row) > working(row.subagentSummary ?? row);
+  });
   // Personal pins and rail shortcuts do not mutate shared session groups.
   const rowDraggable = createMemo(() => pinnable() || canWriteSidebarGroups(host()));
   const marqueeLabelTemplate = () =>
@@ -364,10 +372,14 @@ function renderRecentSessionRow(params: RecentSessionParams) {
               session: label(),
             },
           )}
+          aria-description={collapsedChildRunning() ? t("sessionsView.activeRun") : undefined}
           onClick={() => host().toggleSessionChildren(actionSession())}
         >
           <span class="sidebar-child-session-toggle__icon" aria-hidden="true">
             <Icon name={childrenExpanded() ? "chevronDown" : "chevronRight"} />
+            <Show when={collapsedChildRunning()}>
+              <span class="sidebar-child-session-toggle__marker sidebar-child-session-toggle__marker--running session-run-spinner" />
+            </Show>
           </span>
           <span class="sidebar-child-session-toggle__count">{childCount()}</span>
         </button>
