@@ -161,8 +161,10 @@ bound is reached, the view treats the result as incomplete instead of guessing.
 
 Opening the Control UI at `/` or `/chat` restores the browser's last selected
 session. If that session no longer exists, the UI opens its agent's main session;
-if the agent was removed, it uses the current agent instead. Explicit links to
-missing sessions keep showing the "Session not found" recovery page.
+if the agent was removed, it uses the current agent instead. If the signed-in
+operator cannot open that Home session, the default landing opens **New Session**
+for the same agent. Explicit links to unavailable sessions show recovery on the
+linked page.
 
 To continue one of these links in the terminal or attach a coding harness, see
 [Session synchronization and attachment](/concepts/session-attachment).

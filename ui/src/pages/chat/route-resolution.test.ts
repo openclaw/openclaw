@@ -48,7 +48,7 @@ function pendingContext() {
   return { ...fixture, pending };
 }
 describe("gateway-backed session route resolution", () => {
-  it.each(["none", "view"] as const)(
+  it.each(["none", "invited", "view"] as const)(
     "revalidates a warm Home after %s authentication arrives",
     async (sessionCap) => {
       const { context, request, publishGateway } = contextFor({ ok: false });
