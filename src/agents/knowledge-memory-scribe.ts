@@ -145,7 +145,7 @@ export class MemoryScribeWork {
             : "processed";
       }
     } else if (progress.files) {
-      const paths = requestedPaths ?? progress.files.map((file) => file.path);
+      const found = new Set(progress.files.map((file) => file.path));
       if (this.missingWorkspace.has("memory/") && listDaily) {
         this.dailyInventory ??= listDaily()
           .then((names) => {
@@ -163,8 +163,12 @@ export class MemoryScribeWork {
         await this.dailyInventory;
       }
       this.workspaceChecked = true;
-      for (const path of paths) {
+      for (const path of requestedPaths ?? found) {
         this.missingWorkspace.delete(path);
+        if (!found.has(path)) {
+          this.reads.delete(this.sourcePath(path));
+          this.files.delete(path);
+        }
       }
       const completed = new Set(progress.completed);
       for (const { path, sha256 } of progress.files) {

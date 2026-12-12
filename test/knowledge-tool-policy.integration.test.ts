@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -210,6 +210,28 @@ it("refreshes the checked hash when DREAMS.md changes before the final page", as
   expect(
     await f.tool(progress, { operation: "complete", file: refreshed.files[0], readReceipt }),
   ).toMatchObject({ completed: [file.path] });
+});
+
+it("discards the receipt when a recheck finds DREAMS.md missing", async () => {
+  const text = "Diary entry.";
+  const { f, workspace, work } = await openImport(text, "DREAMS.md");
+  const check = { operation: "check", files: [{ path: "DREAMS.md" }] };
+  const [file] = (await f.tool(progress, check)).files;
+  const read = wrapReadSourceCapture(createReadTool(workspace), workspace, (readPage) =>
+    work.observe({ completed: [], readPage }),
+  );
+  const page = await read.execute("diary", { path: file.path });
+  const readReceipt = expectDefined(
+    page.content.find((c) => c.type === "text")?.text.match(/"readReceipt":"([^"]+)"/)?.[1],
+    "diary receipt",
+  );
+  const diary = path.join(workspace, file.path);
+  await unlink(diary);
+  expect((await f.tool(progress, check)).files).toEqual([]);
+  const stale = await f.tool(progress, { operation: "complete", file, readReceipt });
+  await writeFile(diary, text);
+  const restored = await f.tool(progress, check);
+  expect([stale.completed, restored.completed]).toEqual([[], []]);
 });
 
 it.each([false, true])(
