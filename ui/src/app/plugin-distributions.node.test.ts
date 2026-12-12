@@ -3,10 +3,12 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { build, createServer, type Plugin } from "vite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { controlUiPluginDistributionsPlugin } from "../../config/control-ui-plugin-distributions.ts";
+import { extractControlUiStartupAssetPaths } from "../../config/control-ui-startup-assets.ts";
 import controlUiViteConfig from "../../vite.config.ts";
 
 let root: string;
@@ -20,7 +22,7 @@ afterEach(async () => {
 
 const readText = (...parts: string[]) => fs.readFile(path.join(...parts), "utf8");
 const at = (...parts: string[]) => path.join(root, ...parts);
-const revision = "03ddfbeb5328d7bb5e6f1563118bf420ace8d09d7a33e241bbb59e95233ccc36";
+const revision = "500b931e5b4a4ad3082568f00efb7a0e90cf7f93fbf3b196464ca1de9fb057d8";
 const viteOptions = {
   configFile: false as const,
   publicDir: false as const,
@@ -53,7 +55,8 @@ async function fixture() {
     ["chunk-1.js", "export const message = 'Deferred Workboard';"],
     ["index.css", ".workboard { color: green; }"],
     ["index.js", "export default { id: 'workboard', load: () => import('./chunk-1.js') };"],
-    ["large.js", `export const message = "${"Large workboard asset ".repeat(200)}";`],
+    ["large.js", `export const message = "${"Large workboard asset ".repeat(1200)}";`],
+    ["medium.js", `export const message = "${"Medium workboard asset ".repeat(800)}";`],
     ["small.css", ".workboard { color: green; }\n".repeat(8)],
   ] as const;
   const hash = createHash("sha256");
@@ -139,6 +142,26 @@ it("publishes the complete immutable generation with only useful eligible sideca
   expect(source).not.toContain("ROLLUP_FILE_URL");
 });
 
+it("invalidates packaged revisions when only the panel artwork changes", async () => {
+  const { pluginRoot } = await fixture();
+  const manifestPath = path.join(pluginRoot, "openclaw.plugin.json");
+  const manifest = JSON.parse(await readText(manifestPath));
+  manifest.controlUi.panelIcon = "panel.svg";
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+  const iconPath = path.join(pluginRoot, "panel.svg");
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>';
+  await fs.writeFile(iconPath, svg);
+  const inputs = new Set<string>();
+  await compile(inputs);
+  const output = at("ui-output/assets/plugins/workboard");
+  const first = await fs.readdir(output);
+  await fs.writeFile(iconPath, svg.replace('r="8"', 'r="4"'));
+  await compile();
+  expect(await fs.readdir(output)).not.toEqual(first);
+  expect(inputs.has(iconPath)).toBe(true);
+});
+
 it.each(["missing", "changed"])("rejects a generation with a %s deferred chunk", async (kind) => {
   const { pluginRoot, generation } = await fixture();
   const chunk = path.join(pluginRoot, generation, "chunk-1.js");
@@ -201,7 +224,11 @@ it("builds bundled and root-excluded source Settings assets while preserving sib
   await writeFiles(at("extensions/manifest-only"), {
     "openclaw.plugin.json": { id: "manifest-only" },
   });
-  await fs.symlink(path.resolve("node_modules"), at("node_modules"), "junction");
+  await fs.symlink(
+    fileURLToPath(new URL("../../../node_modules", import.meta.url)),
+    at("node_modules"),
+    "junction",
+  );
   await writeFiles(root, {
     "package.json": {
       name: "openclaw",
@@ -223,7 +250,9 @@ it("builds bundled and root-excluded source Settings assets while preserving sib
       controlUi: {
         activation: "settings-only",
         entry: "dist/control-ui/source/index.js",
-        settingsViews: [placement],
+        settingsViews: [
+          { ...placement, settings: { [`plugin.${id}.example`]: { label: "Example" } } },
+        ],
       },
     },
   }));
@@ -231,7 +260,15 @@ it("builds bundled and root-excluded source Settings assets while preserving sib
     await sourcePlugin(id, manifest, `export default { pluginId: "${id}", settingsViews: [] };\n`);
   }
   await compile();
+  // Chat matches ordinary Gateway activations before Settings opens.
+  const boot = await Promise.all(
+    extractControlUiStartupAssetPaths(await readText(at("ui-output/index.html"))).map((file) =>
+      readText(at("ui-output", file)),
+    ),
+  );
+  expect(boot.join("\n")).toContain("@openclaw/workboard");
   for (const { id, manifest } of settings) {
+    expect(boot.join("\n")).not.toContain(id);
     const packaged = JSON.parse(await readText(at("dist/extensions", id, "openclaw.plugin.json")));
     expect(packaged.controlUi.settingsViews).toEqual(manifest.controlUi.settingsViews);
     expect(packaged.controlUi.activation).toBe("settings-only");

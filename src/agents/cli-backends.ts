@@ -29,6 +29,8 @@ export type ResolvedCliBackend = Pick<
   | "manualCompaction"
   | "prepareExecution"
   | "resolveExecutionArgs"
+  | "encodeInput"
+  | "validateExecution"
   | "resolveModelId"
   | "parseJsonlEvent"
   | "classifyErrorCode"
@@ -305,6 +307,8 @@ export function resolveCliBackendConfig(
     manualCompaction: backend.manualCompaction,
     prepareExecution: backend.prepareExecution,
     resolveExecutionArgs: backend.resolveExecutionArgs,
+    encodeInput: backend.encodeInput,
+    validateExecution: backend.validateExecution,
     resolveModelId: backend.resolveModelId,
     parseJsonlEvent: backend.parseJsonlEvent,
     classifyErrorCode: backend.classifyErrorCode,

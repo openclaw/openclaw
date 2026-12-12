@@ -3,6 +3,7 @@ import path from "node:path";
 import { Command } from "commander";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
+import type { MemorySearchManager } from "../../packages/memory-host-sdk/src/host/search-manager.types.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resetConfigRuntimeState } from "../config/config.js";
@@ -16,7 +17,7 @@ import {
   resolveGatewayLockPaths,
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
-import type { MemoryCliSearchOutcome, MemorySearchManager } from "../memory-host-sdk/host/types.js";
+import type { MemoryCliSearchOutcome } from "../memory-host-sdk/host/types.js";
 import { runWithLocalStateOwner } from "../plugin-sdk/cli-state-owner.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import { createPluginRuntimeMock } from "../plugin-sdk/test-helpers/plugin-runtime-mock.js";
@@ -365,9 +366,10 @@ async function runCli(args: string[]) {
   await program.parseAsync(args, { from: "user" });
 }
 
-async function occupyState() {
+async function occupyState(role: "gateway" | "agent-embedded" = "gateway") {
   owner = await acquireGatewayLock({
     env: process.env,
+    role,
     port: 18789,
     allowInTests: true,
     timeoutMs: 0,
@@ -382,6 +384,14 @@ describe("synthetic plugin commands respect the local state owner", () => {
   it("refuses offline memory access while the Gateway owns state", async () => {
     await occupyState();
     await expect(runCli(["memory", "status"])).rejects.toThrow("exclusive offline state ownership");
+    expect(fixture.memory).not.toHaveBeenCalled();
+  });
+
+  it("identifies the local command holding state instead of pointing to a Gateway", async () => {
+    await occupyState("agent-embedded");
+    const result = runCli(["memory", "status"]);
+    await expect(result).rejects.toThrow(`local OpenClaw command (PID ${process.pid})`);
+    await expect(result).rejects.not.toThrow(/gateway/i);
     expect(fixture.memory).not.toHaveBeenCalled();
   });
 

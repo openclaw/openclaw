@@ -36,8 +36,8 @@ function chat(gateway: Gateway, runId: string, state: string, payload: Payload) 
 function paragraph(page: Page, text: string) {
   return page.locator(".chat-thread").getByRole("paragraph").filter({ hasText: text });
 }
-async function openRun(page: Page) {
-  const gateway = await installMockGateway(page, { sessionKey });
+async function openRun(page: Page, installedGateway?: Gateway) {
+  const gateway = installedGateway ?? (await installMockGateway(page, { sessionKey }));
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
   await page.locator(".agent-chat__input textarea").fill(prompt);
   await page.getByRole("button", { name: "Send message" }).click();
@@ -65,6 +65,72 @@ async function receipt(
 }
 
 suite.define(() => {
+  it("keeps a parked message queued while the pane can stop a scheduled retry", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const now = Date.now();
+      const resetAt = now + 120_000;
+      await page.clock.install({ time: now });
+      const gateway = await installMockGateway(page, { sessionKey });
+      await page.goto(suite.server.baseUrl + "settings/appearance");
+      await page.locator("[data-settings-follow-up-mode]").selectOption("queue");
+      const { runId } = await openRun(page, gateway);
+      const composer = page.locator(".agent-chat__input textarea");
+      const stop = page.getByRole("button", { name: "Stop", exact: true });
+      const parked = "Keep this message queued.";
+      const row = page.locator(".chat-queue__item").filter({ hasText: parked });
+      const steer = row.getByRole("button", { name: /Steer/i });
+      await stop.waitFor();
+      await composer.fill(parked);
+      await composer.press("Enter");
+      await steer.waitFor({ state: "attached" });
+      await gateway.setMethodDelay("chat.abort", "forever");
+      await stop.click();
+      await page.getByText("Queue paused", { exact: true }).waitFor();
+      const failed = {
+        key: sessionKey,
+        kind: "direct",
+        updatedAt: now,
+        status: "failed",
+        lastRunId: runId,
+      };
+      await gateway.setSessionsListResponse({ sessions: [failed] });
+      await gateway.setHistoryMessages([
+        message("user", prompt, now - 1, ["input", 1, runId]),
+        message("custom", summary, now, ["failure", 2, runId], {
+          customType: "run-failed-before-reply",
+          openclawRunError: {
+            runId,
+            summary,
+            cause: { provider: "fixture", failoverReason: "rate_limit", rateLimitResetAt: resetAt },
+          },
+        }),
+      ]);
+      await chat(gateway, runId, "error", { errorMessage: summary });
+      await gateway.setMethodDelay("chat.abort", null);
+      const offer = page.getByRole("button", { name: /^Try at / });
+      await offer.waitFor();
+      await gateway.setMethodDelay("sessions.messages.subscribe", "forever");
+      await offer.click();
+      await page.getByText(/^Trying again at /).waitFor();
+      expect.soft(await steer.count(), "Steer on an idle chat").toBe(0);
+      await composer.press("Enter");
+      await page.clock.runFor(250);
+      expect(
+        await gateway.getRequests("chat.send", { message: parked }),
+        "parked sends after empty Enter",
+      ).toHaveLength(0);
+      await stop.click();
+      await offer.click();
+      await composer.press("Escape");
+      await gateway.setMethodDelay("sessions.messages.subscribe", null);
+      await page.clock.fastForward(121_000);
+      await page.clock.runFor(250);
+      expect(await gateway.getRequests("chat.send"), "only the original request").toHaveLength(1);
+      await row.waitFor();
+      await page.getByRole("button", { name: "Try again", exact: true }).waitFor();
+    });
+  });
+
   it("preserves restart partials and the ordinary resume input through reload", async () => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
       // Synthetic Gateway I/O: this proves the UI contract, not an actual Gateway restart.
@@ -103,7 +169,7 @@ suite.define(() => {
         seq: 2,
         message: historyMessages[1],
       });
-      await page.getByRole("button", { name: "Stop generating" }).waitFor({ state: "hidden" });
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
       expect(await partialOutput.count()).toBe(1);
       expect(await page.locator(".chat-run-failure, .chat-error").count()).toBe(0);
 
@@ -146,7 +212,7 @@ suite.define(() => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
       await page.clock.install();
       const { gateway, runId } = await openRun(page);
-      await page.getByRole("button", { name: "Stop generating" }).waitFor();
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
       await pauseVirtualClock(page);
       const now = await page.evaluate(() => Date.now());
       await gateway.emitGatewayEvent("agent", {
@@ -172,7 +238,7 @@ suite.define(() => {
       expect(await page.locator(".chat-run-failure, .chat-error").count()).toBe(0);
       expect(await status.locator(".chat-working-indicator__elapsed").count()).toBe(1);
       await page.clock.runFor(8_000);
-      await expect.poll(() => status.textContent()).toContain("Retrying…");
+      await expect.poll(() => status.textContent()).toContain("Retrying");
       await gateway.emitGatewayEvent("agent", {
         runId,
         sessionKey,
@@ -187,7 +253,7 @@ suite.define(() => {
         },
       });
       await page.clock.runFor(32);
-      await expect.poll(() => status.textContent()).toContain("Trying fallback model…");
+      await expect.poll(() => status.textContent()).toContain("Trying fallback model");
       await gateway.emitGatewayEvent("agent", {
         runId,
         sessionKey,
@@ -198,7 +264,7 @@ suite.define(() => {
       });
       await page.clock.runFor(32);
       await expect.poll(() => status.count()).toBe(0);
-      await page.getByRole("button", { name: "Stop generating" }).waitFor();
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
       await gateway.emitChatFinal({ runId, text: "The review is complete." });
       await page.clock.runFor(32);
       await paragraph(page, "The review is complete.").waitFor();
@@ -209,7 +275,7 @@ suite.define(() => {
   it("renders one durable terminal notice, preserves partial output and offers safe recovery", async () => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
       const { gateway, runId } = await openRun(page);
-      await page.getByRole("button", { name: "Stop generating" }).waitFor();
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
       const now = Date.now();
       const historyMessages = [
         message("user", prompt, now - 3, ["input", 1, runId]),
@@ -246,9 +312,9 @@ suite.define(() => {
       expect(await page.locator(".chat-error").count()).toBe(0);
       expect(await notice.textContent()).not.toContain("⚠");
       await paragraph(page, partial).waitFor();
-      const toggle = notice.getByRole("button", { name: "Unable to finish this reply" });
+      const toggle = notice.getByRole("button", { name: "Couldn’t finish this reply" });
       const copy = notice.getByRole("button", { name: "Copy error", exact: true });
-      const panel = notice.getByRole("dialog", { name: "Unable to finish this reply" });
+      const panel = notice.getByRole("dialog", { name: "Couldn’t finish this reply" });
       const retryButton = notice.getByRole("button", { name: "Try again", exact: true });
       const conversation = () =>
         page.evaluate(() => {
@@ -300,7 +366,7 @@ suite.define(() => {
           await touchPage.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
           const touchNotice = touchPage.locator(".chat-run-failure");
           const touchCopy = touchNotice.getByRole("button", { name: "Copy error", exact: true });
-          await touchNotice.getByRole("button", { name: "Unable to finish this reply" }).tap();
+          await touchNotice.getByRole("button", { name: "Couldn’t finish this reply" }).tap();
           await touchNotice.locator('[role="dialog"][data-phase="open"]').waitFor();
           expect(await touchPage.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true);
           expect(await touchCopy.evaluate((node) => getComputedStyle(node).opacity)).toBe("1");

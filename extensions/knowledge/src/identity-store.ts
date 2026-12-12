@@ -1,14 +1,16 @@
-import { constants, closeSync, fsyncSync, lstatSync, openSync, realpathSync } from "node:fs";
+import { constants, closeSync, lstatSync, openSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   openNodeSqliteDatabase,
+  observeSqliteConnection,
   tableExists,
   tableHasColumn,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Check } from "typebox/value";
+import { syncKnowledgeDirectory } from "./directory-sync.js";
 import type { IdentityStore } from "./real-vault.js";
 import {
   ensureKnowledgeSchema,
@@ -110,7 +112,20 @@ const stateSchema = (empty = false): KnowledgeSchema => ({
 // latest-writer lookups need (scope,id,sequence); otherwise the planner walks
 // the scope's whole history backwards for each record.
 function installAdditiveTables(db: DatabaseSync): void {
-  db.exec(`CREATE INDEX IF NOT EXISTS history_record_snapshot ON history(scope,id,hash,revision,provenance,sequence);
+  db.exec(`CREATE INDEX IF NOT EXISTS mutations_unsettled ON mutations(scope) WHERE state!='published';
+    CREATE TABLE IF NOT EXISTS claim_publications_v1 (
+      scope TEXT NOT NULL, request TEXT NOT NULL, publication TEXT NOT NULL, ordinal INTEGER NOT NULL, plan TEXT,
+      PRIMARY KEY(scope,request), UNIQUE(scope,publication,ordinal)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS claim_git_originals_v1 (
+      scope TEXT NOT NULL, token TEXT NOT NULL, hash TEXT NOT NULL, part INTEGER NOT NULL, data BLOB NOT NULL,
+      PRIMARY KEY(scope,token,hash,part)
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS release_claim_git_originals_v1 AFTER UPDATE OF state ON git_jobs
+      WHEN NEW.state='committed' BEGIN
+        DELETE FROM claim_git_originals_v1 WHERE scope=NEW.scope AND token=NEW.token;
+      END;
+    CREATE INDEX IF NOT EXISTS history_record_snapshot ON history(scope,id,hash,revision,provenance,sequence);
     CREATE INDEX IF NOT EXISTS history_scope_sequence ON history(scope,sequence);
     CREATE INDEX IF NOT EXISTS history_record_sequence ON history(scope,id,sequence);
     CREATE TABLE IF NOT EXISTS lifecycle_guards_v1 (binding TEXT NOT NULL, id TEXT NOT NULL, lifecycle TEXT NOT NULL, metadata TEXT NOT NULL, PRIMARY KEY(binding,id)) STRICT;
@@ -131,7 +146,12 @@ function installAdditiveTables(db: DatabaseSync): void {
       record_id TEXT NOT NULL, revision INTEGER NOT NULL,
       UNIQUE(scope,agent_id,session_id,call_id,operation,action,record_id,revision)
     ) STRICT;
-    CREATE INDEX IF NOT EXISTS session_activity_session ON session_activity(scope,agent_id,session_key,session_id,sequence);`);
+    CREATE INDEX IF NOT EXISTS session_activity_session ON session_activity(scope,agent_id,session_key,session_id,sequence);
+    CREATE TABLE IF NOT EXISTS scribe_checkpoints_v1 (
+      scope TEXT NOT NULL, agent_id TEXT NOT NULL, scribe TEXT NOT NULL, key TEXT NOT NULL,
+      state TEXT NOT NULL, updated_at INTEGER NOT NULL, expires_at INTEGER,
+      PRIMARY KEY(scope,agent_id,scribe,key)
+    ) STRICT;`);
 }
 
 /** Physical databases (device:inode) this thread has admitted. */
@@ -167,7 +187,9 @@ export class SqliteIdentityStore implements IdentityStore {
     if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) {
       throw unavailable();
     }
-    const db = openNodeSqliteDatabase(this.filename, { timeout: BUSY_TIMEOUT_MS });
+    const db = observeSqliteConnection(
+      openNodeSqliteDatabase(this.filename, { timeout: BUSY_TIMEOUT_MS }),
+    );
     try {
       const current = isKnowledgeSchemaCurrent(db, stateSchema());
       const after = lstatSync(this.filename);
@@ -196,12 +218,7 @@ export class SqliteIdentityStore implements IdentityStore {
       throw e instanceof UnrecognizedSchema ? unavailable() : e;
     }
     if (created) {
-      const parent = openSync(path.dirname(this.filename), constants.O_RDONLY);
-      try {
-        fsyncSync(parent);
-      } finally {
-        closeSync(parent);
-      }
+      syncKnowledgeDirectory(path.dirname(this.filename));
     }
     installAdditiveTables(db);
   }

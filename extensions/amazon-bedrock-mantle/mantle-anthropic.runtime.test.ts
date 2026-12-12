@@ -93,8 +93,11 @@ describe("createMantleAnthropicStreamFn", () => {
       expect(JSON.stringify(request)).not.toContain("OPENCLAW_CACHE_BOUNDARY");
       expect(request.system).toEqual([
         { type: "text", text: "Stable", cache_control: { type: "ephemeral", ttl: "1h" } },
-        { type: "text", text: suffix },
+        { type: "text", text: `\n${suffix}` },
       ]);
+      expect((request.system as Array<{ text: string }>).map((block) => block.text).join("")).toBe(
+        `Stable\n${suffix}`,
+      );
       expect(JSON.stringify(request).match(/"cache_control"/g)?.length).toBeLessThanOrEqual(4);
     }
   });
@@ -162,6 +165,32 @@ describe("createMantleAnthropicStreamFn", () => {
       );
       expect(options).toMatchObject({ thinkingEnabled: true, effort, maxTokens: 128_000 });
       expect(options).not.toHaveProperty("temperature");
+    },
+  );
+
+  it.each(["low", "medium", "high"] as const)(
+    "sends Opus 4.7 %s reasoning as native adaptive effort",
+    async (reasoning) => {
+      let payload: unknown;
+      const events = await createMantleAnthropicStreamFn()(
+        createTestModel({ reasoning: true, params: { canonicalModelId: "claude-opus-4-7" } }),
+        { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
+        {
+          apiKey: "synthetic-test-key",
+          reasoning,
+          maxTokens: 1000,
+          onPayload: (request) => {
+            payload = request;
+            throw new Error("payload captured before network");
+          },
+        },
+      );
+      await events.result();
+      expect(requireRecord(payload, "Mantle payload")).toMatchObject({
+        max_tokens: 1000,
+        thinking: { type: "adaptive" },
+        output_config: { effort: reasoning },
+      });
     },
   );
 

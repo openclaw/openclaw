@@ -6,6 +6,7 @@ import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import type { Compilable } from "kysely";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
 import { recordAcpParentStreamEventsForTest as recordAcpParentStreamEvents } from "../../agents/subagents/spawn/acp-parent-stream-store.sqlite.test-support.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { listUsageCountedTranscriptStats } from "../../infra/session-cost-usage-collection.test-support.js";
@@ -20,7 +21,6 @@ import {
   appendSqliteTrajectoryRuntimeEvents,
   createTrajectoryEvent,
 } from "../../trajectory/runtime-store.test-support.js";
-import { readSessionArchiveContentSync } from "./archive-compression.js";
 import { measureSessionPhysicalDiskUsage } from "./disk-budget.js";
 import {
   applySessionEntryLifecycleMutation,
@@ -33,6 +33,7 @@ import { writeTranscriptArchive } from "./session-accessor.sqlite-archive-artifa
 import { materializeSessionStateDeletePlans } from "./session-accessor.sqlite-archive.js";
 import { planSessionStateDeleteIfUnreferenced } from "./session-accessor.sqlite-delete-snapshot.js";
 import { deleteMaterializedSessionStatePlans } from "./session-accessor.sqlite-lifecycle-state.js";
+import { recoverSessionDeletionArchives } from "./session-accessor.sqlite-lifecycle.js";
 import { touchTranscriptMutationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
@@ -52,7 +53,7 @@ const trajectory = (sessionId: string) =>
 
 function expectArchive(archivePath: string | undefined, expected: TestEvent) {
   assert.ok(archivePath, "expected archive path");
-  const lines = readSessionArchiveContentSync(archivePath).trim().split("\n");
+  const lines = readSessionArchiveText(archivePath).trim().split("\n");
   expect(lines).toEqual([JSON.stringify(expected)]);
 }
 
@@ -157,7 +158,7 @@ describe("SQLite transcript archive worker", () => {
     });
     expect(archivedPath).not.toBe(stagedPath);
     expect(fs.existsSync(stagedPath)).toBe(true);
-    expect(readSessionArchiveContentSync(archivedPath)).toBe(content);
+    expect(readSessionArchiveText(archivedPath)).toBe(content);
   });
 
   it("keeps the event loop responsive while a transcript archive is built", async () => {
@@ -333,6 +334,30 @@ describe("SQLite transcript archive worker", () => {
       path.join(path.dirname(storePath), persisted.archive_name),
       event(sessionId, "retry pending export"),
     );
+  });
+
+  it("recovers pending deletion archives for the exact key without draining other keys", async () => {
+    const target = await seed("recover-missing");
+    const sibling = await seed("recover-sibling");
+    const archives = [];
+    for (const fixture of [target, sibling]) {
+      const result = await deletion(fixture.sessionKey);
+      const archive = result.archivedTranscripts[0]!;
+      fs.rmSync(archive.archivedPath);
+      archives.push(archive);
+    }
+    const { db } = databaseQueries();
+    db.db.exec("UPDATE session_transcript_archives SET published_at = NULL");
+    const recover = (canonicalKey: string) =>
+      recoverSessionDeletionArchives(
+        { agentId: "main", storePath, canonicalKey, storeKeys: [canonicalKey] },
+        () => {},
+      );
+    await expect(recover("agent:main:never-existed")).resolves.toEqual([]);
+    await expect(recover(target.sessionKey)).resolves.toMatchObject([archives[0]]);
+    expectArchive(archives[0]!.archivedPath, event(target.sessionId));
+    expect(fs.existsSync(archives[1]!.archivedPath)).toBe(false);
+    await expect(recover(target.sessionKey)).resolves.toEqual([]);
   });
 
   it("archives a logical agent transcript through the exact database's physical owner", async () => {

@@ -28,6 +28,50 @@ function selectFallback(provider: string, model: string) {
   );
 }
 
+it("uses the fallback's discovered thinking effort on its first attempt", async () => {
+  const provider = "clawrouter";
+  const model = "openai/reasoner";
+  await useProductionEmbeddedRunExecutionParamsForTest();
+  const helpers = await import("./agent-runner-utils.js");
+  const actual = await vi.importActual<typeof helpers>("./agent-runner-utils.js");
+  using fastMode = vi.spyOn(helpers, "resolveRunFastModeForFallbackCandidate");
+  fastMode.mockImplementation(actual.resolveRunFastModeForFallbackCandidate);
+  const supportedReasoningEfforts = ["high", "xhigh"];
+  loadProviderScopedThinkingCatalog.mockResolvedValue([
+    {
+      provider,
+      id: model,
+      api: "openai-responses",
+      baseUrl: "https://router.example/v1",
+      input: ["text"],
+      reasoning: true,
+      compat: { supportedReasoningEfforts },
+    },
+  ]);
+  selectFallback(provider, model);
+  state.runEmbeddedAgentMock.mockResolvedValueOnce(createRunResult());
+  await runTurn({
+    followupRun: createFollowupRun({
+      provider,
+      model: "anthropic/primary",
+      thinkingCatalog: [],
+      config: {
+        agents: {
+          defaults: {
+            models: { [`${provider}/${model}`]: { params: { thinking: "xhigh", fastMode: true } } },
+          },
+        },
+      },
+    }),
+  });
+  expectMockCallArgFields(state.runEmbeddedAgentMock, 0, "first fallback attempt", {
+    model,
+    fastMode: true,
+    thinkLevel: "xhigh",
+    modelThinkingCapability: expect.objectContaining({ compat: { supportedReasoningEfforts } }),
+  });
+});
+
 it("forwards turn context and tool policy for the concrete Codex runtime", async () => {
   const provider = "openai",
     model = "gpt-5.6-luna",
@@ -92,26 +136,24 @@ it.each([
   },
 );
 
-it.each(["standard", "daybreak_blue", "daybreak_red"] as const)(
-  "allows only Standard Access for a chat CLI turn (%s)",
-  async (cyberAccessProgram) => {
+it.each([
+  ["codex-cli", "test-model", "standard"],
+  ["codex-cli", "test-model", "daybreak_blue"],
+  ["codex-cli", "test-model", "daybreak_red"],
+  ["claude-cli", "opus", "daybreak_blue"],
+  ["claude-cli", "opus", "daybreak_red"],
+] as const)(
+  "completes a %s/%s chat CLI turn with %s Access",
+  async (provider, model, cyberAccessProgram) => {
     state.isCliProviderMock.mockReturnValue(true);
-    selectFallback("codex-cli", "gpt-5.4");
+    selectFallback(provider, model);
     state.runCliAgentMock.mockResolvedValueOnce(createRunResult("final"));
     const result = await runTurn({
-      followupRun: createFollowupRun({
-        provider: "codex-cli",
-        model: "gpt-5.4",
-        cyberAccessProgram,
-      }),
+      followupRun: createFollowupRun({ provider, model, cyberAccessProgram }),
     });
-    if (cyberAccessProgram === "standard") {
-      expect(result.kind).toBe("success");
-      expect(state.runCliAgentMock).toHaveBeenCalledOnce();
-    } else {
-      expect(result.kind).toBe("final");
-      expect(state.runCliAgentMock).not.toHaveBeenCalled();
-    }
+    expect(result.kind).toBe("success");
+    expect(state.runCliAgentMock).toHaveBeenCalledOnce();
+    expect(state.runCliAgentMock.mock.calls[0]?.[0].cyberAccessProgram).toBe(cyberAccessProgram);
   },
 );
 

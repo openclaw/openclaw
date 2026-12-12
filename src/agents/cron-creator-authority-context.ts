@@ -5,14 +5,17 @@ import type { CronScheduledToolCallerOrigin } from "../cron/scheduled-tool-polic
 import {
   CRON_MANAGEMENT_METHODS,
   createCronCreatorAuthorityRunScope,
-  hasCronChannelRequester,
+  hasCronAuthenticatedRequester,
   isCronModelManagementAllowed,
   mintCronCreatorAuthorityGrant,
   revokeCronCreatorAuthorityRunScope,
-  type CronCreatorAuthorityRunScope,
-  type CronManagementEntitlement,
 } from "../gateway/cron-creator-authority-grant.js";
-import type { CronAuthenticatedChannelRequester } from "../gateway/cron-creator-authority-grant.types.js";
+import type {
+  CronAuthenticatedChannelRequester,
+  CronCreatorAuthorityCapability,
+  CronCreatorAuthorityRunScope,
+  CronManagementEntitlement,
+} from "../gateway/cron-creator-authority-grant.types.js";
 import {
   getAgentRunContext,
   validateAgentRunDelegatedAuthority,
@@ -36,17 +39,14 @@ type CronCreatorAuthorityResolverScope = {
   runId: string;
 };
 
-/** Opaque in-process capability minted only by an admitted exact run. */
-export type CronCreatorAuthorityCapability = CronCreatorAuthorityRunScope;
-
 export function createCronCreatorAuthorityCapability(
   runId: string,
   callerOrigin: CronScheduledToolCallerOrigin = { kind: "unknown" },
   managementEntitlement?: CronManagementEntitlement,
   isCurrent?: () => boolean,
   channelRequester?: CronAuthenticatedChannelRequester,
-  requesterOwner?: CronCreatorAuthorityCapability["requesterOwner"],
   callerScopedCreation?: true,
+  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
 ): CronCreatorAuthorityCapability | undefined {
   const normalizedRunId = runId.trim();
   return normalizedRunId
@@ -56,8 +56,8 @@ export function createCronCreatorAuthorityCapability(
         managementEntitlement,
         isCurrent,
         channelRequester,
-        requesterOwner,
         callerScopedCreation,
+        personal,
       )
     : undefined;
 }
@@ -69,30 +69,35 @@ const activeCronCreatorAuthorityResolver = new AsyncContext<CronCreatorAuthority
   Symbol("cronCreatorAuthorityResolver"),
 );
 
-/** Retain the Cron-only fence when tools materialize outside their creator scope. */
-export function bindActiveCronAuthorityCurrentness(
-  runId: string | undefined,
-): (() => boolean) | undefined {
+function getCronManagementScope(runId: string | undefined) {
   const scope = activeCronCreatorAuthority.getStore();
-  return scope?.active && scope.runId === runId?.trim() ? scope.isCurrent : undefined;
+  return scope && (scope.managementEntitlement || scope.personalProfileId) && scope.runId === runId
+    ? scope
+    : undefined;
+}
+
+/** A task tool may use the personal grant already issued to this run, not the session label. */
+export function readPersonalCronGrant(runId: string | undefined) {
+  const scope = getCronManagementScope(runId);
+  return scope?.active && !scope.signal.aborted && scope.personalProfileId
+    ? {
+        profileId: scope.personalProfileId,
+        editsOnly: scope.personalEditsOnly,
+        callerScopedCreation: scope.callerScopedCreation,
+      }
+    : undefined;
 }
 
 /** Retain only the live Cron scope; late CLI admission still supplies caller authority. */
 export function bindCronManagementToolConstruction(
   runId: string | undefined,
 ): (<T>(run: () => T) => T) | undefined {
-  const scope = activeCronCreatorAuthority.getStore();
-  if (!scope?.managementEntitlement || scope.runId !== runId?.trim()) {
+  const scope = getCronManagementScope(runId?.trim());
+  if (!scope) {
     return undefined;
   }
   return <T>(run: () => T): T => {
-    if (
-      !scope.active ||
-      scope.signal.aborted ||
-      scope.isCurrent?.() === false ||
-      (scope.managementEntitlement?.source === "channel-owner" &&
-        !scope.managementEntitlement.isCurrent())
-    ) {
+    if (!scope.active || scope.signal.aborted || scope.isCurrent?.() === false) {
       return activeCronCreatorAuthority.exit(run);
     }
     return activeCronCreatorAuthority.run(scope, run);
@@ -103,14 +108,9 @@ export function bindCronManagementToolConstruction(
 export function bindRequesterYieldCronAuthority(
   runId: string | undefined,
 ): (<T>(run: () => T) => T) | undefined {
-  const scope = activeCronCreatorAuthority.getStore();
+  const scope = getCronManagementScope(runId);
   const authority = getGatewayToolCallerIdentity()?.approvalAuthority;
-  if (
-    !scope?.managementEntitlement ||
-    scope.runId !== runId ||
-    !authority ||
-    authority.operationalRunInstance.runId !== runId
-  ) {
+  if (!scope || !authority || authority.operationalRunInstance.runId !== runId) {
     return undefined;
   }
   return <T>(run: () => T): T => {
@@ -127,7 +127,7 @@ export function bindRequesterYieldCronAuthority(
   };
 }
 
-/** Capture live management and separately admitted owner identity before the requester yields. */
+/** Capture live management before the requester yields. */
 export function captureActiveCronManagementAuthority(params: {
   runId: string;
   sessionKey: string;
@@ -136,19 +136,19 @@ export function captureActiveCronManagementAuthority(params: {
   | {
       sessionId: string;
       lifecycleGeneration: string;
-      managementEntitlement: CronManagementEntitlement;
-      requesterOwner?: CronCreatorAuthorityCapability["requesterOwner"];
+      managementEntitlement?: CronManagementEntitlement;
+      personalProfileId?: string;
       isActive: () => boolean;
     }
   | undefined {
-  const scope = activeCronCreatorAuthority.getStore();
+  const scope = getCronManagementScope(params.runId);
   const caller = getGatewayToolCallerIdentity();
   const authority = caller?.approvalAuthority;
   const context = getAgentRunContext(params.runId);
   const sessionId = context?.sessionId;
   if (
-    !scope?.managementEntitlement ||
-    scope.runId !== params.runId ||
+    !scope ||
+    scope.personalEditsOnly ||
     caller?.sessionKey !== params.sessionKey ||
     caller.agentId !== params.agentId ||
     context?.sessionKey !== params.sessionKey ||
@@ -161,14 +161,12 @@ export function captureActiveCronManagementAuthority(params: {
   }
   const isActive = () => {
     try {
+      caller.receiptAuthority?.();
       return (
         scope.active &&
         !scope.signal.aborted &&
         scope.isCurrent?.() !== false &&
-        (scope.managementEntitlement?.source !== "channel-owner" ||
-          scope.managementEntitlement.isCurrent()) &&
         !caller.approvalSignals?.some((signal) => signal.aborted) &&
-        caller.approvalAuthorityCheck?.() !== false &&
         getAgentRunContext(params.runId) === context &&
         validateAgentRunDelegatedAuthority(authority)
       );
@@ -181,80 +179,10 @@ export function captureActiveCronManagementAuthority(params: {
         sessionId,
         lifecycleGeneration: authority.lifecycleGeneration,
         managementEntitlement: scope.managementEntitlement,
-        requesterOwner: scope.requesterOwner,
+        personalProfileId: scope.personalProfileId,
         isActive,
       }
     : undefined;
-}
-
-/** Bind only the separately captured owner identity of an admitted requester continuation. */
-export function bindRequesterOwnerIdentity(params: {
-  runId?: string;
-  sessionKey?: string;
-  sessionId?: string;
-  agentId?: string;
-}):
-  | {
-      isCurrent: () => boolean;
-      assertCurrent: () => void;
-      senderId?: string;
-      channel?: string;
-      accountId?: string;
-    }
-  | undefined {
-  const scope = activeCronCreatorAuthority.getStore();
-  const owner = scope?.requesterOwner;
-  const caller = getGatewayToolCallerIdentity();
-  const authority = caller?.approvalAuthority;
-  const context = params.runId ? getAgentRunContext(params.runId) : undefined;
-  if (
-    !scope ||
-    !owner ||
-    scope.callerOrigin.kind !== "unknown" ||
-    !scope.isCurrent ||
-    !params.runId ||
-    scope.runId !== params.runId ||
-    !params.sessionKey ||
-    !params.sessionId ||
-    !params.agentId ||
-    caller?.sessionKey !== params.sessionKey ||
-    caller.agentId !== params.agentId ||
-    context?.sessionKey !== params.sessionKey ||
-    context.sessionId !== params.sessionId ||
-    context.agentId !== params.agentId ||
-    !authority ||
-    authority.operationalRunInstance.runId !== params.runId
-  ) {
-    return undefined;
-  }
-  const runId = params.runId;
-  const isCurrent = () => {
-    try {
-      return (
-        scope.active &&
-        !scope.signal.aborted &&
-        scope.isCurrent?.() === true &&
-        owner.isCurrent() &&
-        !caller.approvalSignals?.some((signal) => signal.aborted) &&
-        caller.approvalAuthorityCheck?.() !== false &&
-        getAgentRunContext(runId) === context &&
-        validateAgentRunDelegatedAuthority(authority)
-      );
-    } catch {
-      return false;
-    }
-  };
-  return {
-    isCurrent,
-    senderId: owner.senderId,
-    channel: owner.channel,
-    accountId: owner.accountId,
-    assertCurrent: () => {
-      if (!isCurrent()) {
-        throw new Error("Requester owner identity is no longer active for this continuation");
-      }
-    },
-  };
 }
 
 /** Bind at tool construction, never rediscover authority from model arguments or routes. */
@@ -269,8 +197,6 @@ export function bindCronManagementGrant(runId: string | undefined, config?: Open
     !scope.active ||
     scope.signal.aborted ||
     scope.isCurrent?.() === false ||
-    (scope.managementEntitlement.source === "channel-owner" &&
-      !scope.managementEntitlement.isCurrent()) ||
     scope.runId !== runId ||
     !authority ||
     authority.operationalRunInstance.runId !== runId ||
@@ -279,11 +205,16 @@ export function bindCronManagementGrant(runId: string | undefined, config?: Open
     return undefined;
   }
   const managementOnly = scope.callerOrigin.kind === "unknown" && !scope.callerScopedCreation;
+  const allowsMethod = (method: string) =>
+    !managementOnly ||
+    CRON_MANAGEMENT_METHODS.some((allowed) => allowed === method) ||
+    (Boolean(scope.personalProfileId) && (method === "cron.plan" || method === "cron.add"));
   return {
     managementOnly,
+    allowsMethod,
     mint: (method: string, signal?: AbortSignal) => {
       if (!CRON_MANAGEMENT_METHODS.some((allowed) => allowed === method)) {
-        if (managementOnly) {
+        if (!allowsMethod(method)) {
           throw new Error(
             "This management-only turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.",
           );
@@ -301,13 +232,7 @@ export function captureCronRequesterGrantIssuer(runId: string | undefined) {
     getGatewayToolCallerIdentity()?.requesterOrigin,
   );
   const scope = activeCronCreatorAuthority.getStore();
-  if (
-    !scope ||
-    (scope.callerOrigin.kind !== "local" &&
-      !hasCronChannelRequester(scope) &&
-      !scope.callerScopedCreation) ||
-    scope.runId !== runId
-  ) {
+  if (!scope || !hasCronAuthenticatedRequester(scope) || scope.runId !== runId) {
     return undefined;
   }
   return (
@@ -435,7 +360,10 @@ export function bindActiveCronCreatorAuthorityResolver(
     resolver?.runId !== normalizedRunId ||
     authority?.active !== true ||
     authority.runId !== normalizedRunId ||
-    (authority.managementEntitlement && authority.callerOrigin.kind === "unknown")
+    authority.personalEditsOnly ||
+    ((authority.managementEntitlement ||
+      (authority.personalProfileId && !authority.callerScopedCreation)) &&
+      authority.callerOrigin.kind === "unknown")
   ) {
     return undefined;
   }
@@ -450,7 +378,7 @@ export function bindActiveCronCreatorAuthorityResolver(
     authority.signal.throwIfAborted();
     operationSignal?.throwIfAborted();
     if (authority.isCurrent?.() === false) {
-      throw new Error("Automation caller authority is no longer active.");
+      throw new Error("This agent run is no longer active. Start a new turn to retry.");
     }
     const signal = operationSignal
       ? AbortSignal.any([authority.signal, operationSignal])
@@ -502,12 +430,10 @@ export function bindActiveOperatorTurnAuthority(runId: string | undefined):
       if (
         !authority.active ||
         authority.runId !== normalizedRunId ||
-        authority.isCurrent?.() === false ||
-        (authority.managementEntitlement?.source === "channel-owner" &&
-          !authority.managementEntitlement.isCurrent())
+        authority.isCurrent?.() === false
       ) {
         authority.signal.throwIfAborted();
-        throw new Error("operator turn authority is no longer active");
+        throw new Error("The message turn has ended. Start a new turn to retry.");
       }
     },
   };

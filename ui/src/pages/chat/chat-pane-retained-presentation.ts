@@ -217,7 +217,11 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         gateway: () => this.context.gateway,
         currentCard: () => this.detailsProgressCardPresentation?.card,
         clearSaved: (card) => this.clearSavedProgressCard(card),
-        openSettings: () => this.context.navigate("appearance"),
+        openSettings: () =>
+          this.context.navigate("appearance", {
+            search: "?from=task-progress",
+            hash: "#local.chatShowTaskProgress",
+          }),
       },
       canWrite,
     );
@@ -394,7 +398,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     }
     void this.progressCards
       .dismiss(target, card)
-      .catch(() => showToast({ message: t("sessionProgressCard.clearFailed") }));
+      .catch(() => showToast({ severity: "error", message: t("sessionProgressCard.clearFailed") }));
   };
 
   protected hideProgressCard(rendered: RetainedProgressCard, card: ProgressCard): void {
@@ -484,7 +488,10 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     this.composerPrefillAttentionTarget = null;
   }
 
-  protected showComposerPrefillAttention(input: HTMLElement): void {
+  protected showComposerPrefillAttention(input?: HTMLElement | null): void {
+    if (!input) {
+      return;
+    }
     this.clearComposerPrefillAttention();
     // Force a fresh animation frame when the same mounted composer is prompted again.
     void input.offsetWidth;
@@ -555,6 +562,21 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     this.transcriptAnnouncement?.setAttribute("aria-live", active ? "polite" : "off");
   }
 
+  protected catchUpPresentedRun(
+    state: ChatPageHost,
+    row: ReturnType<typeof selectedChatSessionRow>,
+  ): void {
+    if (
+      state.connected &&
+      this.resolveChatReadTarget() &&
+      (state.chatRunId ||
+        row?.hasActiveRun ||
+        (row?.lastRunId && row.lastRunId !== getAcceptedChatHistorySession(state)?.lastRunId))
+    ) {
+      void loadChatHistory(state, { deferBranches: true });
+    }
+  }
+
   protected override presentedChanged(presented: boolean): void {
     if (!presented) {
       // The hidden frame is parked; retire feedback without releasing its admitted publication.
@@ -585,20 +607,12 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       if (state) {
         this.unreadPatchGuard.beginActivation(state.sessionKey);
         void refreshChatMetadata(state);
-        void this.refreshTaskSuggestions({ automatic: true });
       }
       const deferredHydrationActive = this.resumeDeferredSessionHydration();
       if (state && !deferredHydrationActive) {
-        this.markSessionRead(selectedChatSessionRow(state));
-        if (
-          state.connected &&
-          this.resolveChatReadTarget() &&
-          (state.chatRunId || selectedChatSessionRow(state)?.hasActiveRun)
-        ) {
-          // Keep the retained transcript visible while reconciling the live run's
-          // authoritative start time and activity after a foreground return.
-          void loadChatHistory(state, { deferBranches: true });
-        }
+        const row = selectedChatSessionRow(state);
+        this.markSessionRead(row);
+        this.catchUpPresentedRun(state, row);
         if (
           !areUiSessionKeysEquivalent(state.chatBranchesSessionKey, state.sessionKey) ||
           state.chatBranchesConnectionEpoch !== state.connectionEpoch
@@ -688,6 +702,9 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     state.chatReplyTarget = handoff.replyTarget ?? null;
     state.handleChatDraftChange(handoff.draft, handoff.mentions ?? []);
     state.composerDraftChanged?.();
+    if (handoff.editorAttachmentsIncomplete) {
+      this.showIncompleteEditorRestore();
+    }
     if (handoff.send) {
       const composer = getChatComposerState(this.presentationId);
       const editRevision = composer.editRevision;

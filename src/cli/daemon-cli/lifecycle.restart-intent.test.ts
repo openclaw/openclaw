@@ -14,6 +14,7 @@ import {
   prepareGatewayRestartIntentConsumption,
   type GatewayRestartIntent,
 } from "../../infra/restart-intent.js";
+import * as snapshotWorker from "../../infra/sqlite-readonly-worker.js";
 import * as processOwners from "../../infra/state-lease-process-owner.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -266,6 +267,40 @@ it.each([
   },
 );
 
+it.each([
+  { owner: "legacy", host: hostname(), name: "openclaw-gateway.service", legacy: true },
+  { owner: "foreign", host: "another-host", name: "openclaw-gateway.service", legacy: false },
+  { owner: "other service", host: hostname(), name: "another-gateway.service", legacy: false },
+  {
+    owner: "unavailable namespace",
+    host: hostname(),
+    name: "openclaw-gateway.service",
+    legacy: false,
+  },
+])("offers stop/start recovery only for a matching local legacy owner ($owner)", async (test) => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  const { db } = openOpenClawStateDatabase();
+  const coordinator = acquireServingStateOwner();
+  try {
+    publishServingOwner(process.pid, "supervised", { kind: "systemd", name: test.name }, test.host);
+    db.prepare(
+      test.owner === "unavailable namespace"
+        ? "UPDATE state_leases SET payload_json = json_set(payload_json, '$.owner.processNamespace', NULL) WHERE scope = 'gateway-owner'"
+        : "UPDATE state_leases SET payload_json = json_remove(payload_json, '$.owner.processNamespace') WHERE scope = 'gateway-owner'",
+    ).run();
+
+    await expectRestartRefused("GATEWAY_RESTART_PREPARATION_REFUSED");
+    const output = lifecycleRuntimeLogs.join("\n");
+    expect(output.includes("openclaw gateway stop --force")).toBe(test.legacy);
+    if (test.legacy) {
+      expect(output).toContain("openclaw gateway start");
+      expect(output).not.toContain("startup failure");
+    }
+  } finally {
+    coordinator.release();
+  }
+});
+
 it.each(["command inspection", "missing command", "intent recording"])(
   "refuses native restart after failed %s",
   async (failure) => {
@@ -315,6 +350,11 @@ it.each([false, true])(
       exclusion?.release();
       return { outcome: "completed" };
     });
+    const synchronousSnapshot = active
+      ? undefined
+      : vi.spyOn(snapshotWorker, "runSqliteReadOnlyWorkerSync").mockImplementation(() => {
+          throw new Error("Stopped-service intent admission must not synchronously copy state");
+        });
 
     try {
       if (active) {
@@ -327,10 +367,13 @@ it.each([false, true])(
         });
       } else {
         await expect(runServiceRestart(createGatewayServiceRunArgs())).resolves.toBe(true);
+        expect(synchronousSnapshot).not.toHaveBeenCalled();
+        synchronousSnapshot?.mockRestore();
         expect(service.restart).toHaveBeenCalledOnce();
         expect(readIntent()).toBeUndefined();
       }
     } finally {
+      synchronousSnapshot?.mockRestore();
       coordinator?.release();
     }
   },

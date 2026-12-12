@@ -44,9 +44,7 @@ export function attachPluginInstallTransaction<T extends object>(
   return result;
 }
 
-export function resolvePluginInstallTransaction(
-  result: object,
-): PluginInstallTransaction | undefined {
+function resolvePluginInstallTransaction(result: object): PluginInstallTransaction | undefined {
   return (result as { [PLUGIN_INSTALL_TRANSACTION]?: PluginInstallTransaction })[
     PLUGIN_INSTALL_TRANSACTION
   ];
@@ -214,11 +212,12 @@ export async function withPluginInstallTransactions<
   return result;
 }
 
-export function retainPluginInstallTransaction(params: object, result: object): void {
+export function retainPluginInstallTransaction(params: object, result: object): boolean {
   const transaction = resolvePluginInstallTransaction(result);
   if (transaction) {
     resolvePluginInstallTransactionRequest(params)?.transactionSink?.push(transaction);
   }
+  return transaction !== undefined;
 }
 
 export function attachPluginInstallOwnerMigrations<T extends object>(

@@ -7,16 +7,17 @@ import type {
 } from "../../sessions/transcript-events.js";
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
-import type {
-  SessionTranscriptTurnMutation,
-  SessionTranscriptTurnMutationResult,
-} from "./goals-operations.types.js";
 import type { SessionLifecycleStoreTarget } from "./session-accessor.lifecycle-types.js";
 import type { SessionEntryCreationOperation } from "./session-accessor.sqlite-entry-cache.types.js";
+import type { SessionCreationOperation } from "./session-creation-operation.js";
 import type { SessionEntryCommitContext } from "./session-entry-commit-context.js";
 import type { SessionOwnerAssignment } from "./session-entry-provenance.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type { SessionEntryProjection } from "./session-entry-snapshot-values.js";
+import type {
+  PreparedSessionMentionInvitation,
+  SessionMentionInvitation,
+} from "./session-sharing-authority.types.js";
 import type { SessionSourceAssertion } from "./session-source-authority.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type {
@@ -414,11 +415,14 @@ export type LockedTranscriptMessageAppendOptions<TMessage> = Omit<
 export type SessionTranscriptTurnUpdateMode = "inline" | "file-only" | "none";
 
 export type SessionTranscriptTurnMessageAppend = TranscriptMessageAppendOptions<unknown> & {
+  /** Internal worker effect; public transcript append options never carry invitation authority. */
+  mentionInvitation?: SessionMentionInvitation;
   /** Audited preparation runs once on the host against worker-read idempotency facts. */
   workerPreparation?: Pick<
     TranscriptMessageAppendOptions<unknown>,
     "prepareMessageAfterIdempotencyCheck" | "beforeFreshMessageCommit"
   > & {
+    prepareMentionInvitation?: (message: unknown) => PreparedSessionMentionInvitation | undefined;
     /** Requires expectedSessionId and one message without transaction predicates; awaited after duplicate detection. */
     prepareMessageAfterIdempotencyCheckAsync?: (message: unknown) => Promise<unknown>;
   };
@@ -465,8 +469,6 @@ export type SessionTranscriptTurnPersistOptions = {
   expectedSessionState?: SessionTranscriptTurnExpectedState;
   /** Lifecycle metadata committed when the guarded turn inserts or idempotently matches a message. */
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;
-  /** Closed mutation committed with the admitted turn, never as a separate client write. */
-  sessionTurnMutation?: SessionTranscriptTurnMutation;
   /** Message rows to append under one transcript write lock. */
   messages: readonly SessionTranscriptTurnMessageAppend[];
   /** Exact run provenance persisted on output rows and emitted on terminal assistant updates. */
@@ -480,7 +482,7 @@ export type SessionTranscriptTurnPersistOptions = {
     result: TranscriptMessageAppendResult<unknown>,
     acceptCompletion: (complete: () => Promise<void>) => void,
     /** Exact guarded-turn postimage; absent for legacy, unguarded single-message writes. */
-    turn?: Pick<SessionTranscriptTurnPersistResult, "sessionEntry" | "sessionTurnMutationResult">,
+    turn?: Pick<SessionTranscriptTurnPersistResult, "sessionEntry">,
   ) => void;
   /** Publish each appended message inline, one file-only invalidation, or nothing. */
   updateMode?: SessionTranscriptTurnUpdateMode;
@@ -497,7 +499,6 @@ export type SessionTranscriptTurnPersistOptions = {
 
 export interface SessionTranscriptTurnPersistResult {
   predicateSkipped?: boolean;
-  sessionTurnMutationResult?: SessionTranscriptTurnMutationResult;
   messages: TranscriptMessageAppendResult<unknown>[];
   rejectedReason?: "session-rebound";
   sessionEntry: SessionEntry | undefined;
@@ -558,6 +559,8 @@ export type SessionAbortTargetContext = {
 
 export type SessionAbortTargetIdentity = SessionAbortTargetContext & {
   sessionId?: string;
+  /** Physical store selected by the session reader, when an entry was found. */
+  storePath?: string;
 };
 
 export type SessionAbortTargetResult = SessionAbortTargetIdentity & {
@@ -626,7 +629,10 @@ export type SessionEntryTargetPatchScope = {
 };
 
 /** Detached candidate row; changes persist only when returned as a replacement. */
-export type SessionEntryReplacementSnapshot = SessionEntrySummary;
+export type SessionEntryReplacementSnapshot = SessionEntrySummary & {
+  /** Only explicitly requested by the internal Archive patch planner, outside entry metadata. */
+  archiveUndoMarker?: string;
+};
 
 /** Full row to replace in the transaction; missing keys are ignored. */
 export type SessionEntryReplacement = SessionEntrySummary;
@@ -725,8 +731,9 @@ export type SessionMessageCutMutationResult =
       key: string;
       entry: SessionEntry;
       editorText?: string;
-      editorAttachments?: Array<{ mimeType: string; data: string }>;
-      editorMediaRefs?: Array<{ path: string; contentType: string }>;
+      editorAttachments?: Array<{ mimeType: string; data: string; fileName?: string }>;
+      editorAttachmentsIncomplete?: boolean;
+      editorMediaRefs?: Array<{ path: string; contentType: string; fileName?: string }>;
     }
   | { status: "missing-session" }
   | { status: "missing-entry" }
@@ -821,6 +828,9 @@ export type SessionEntryCreationPhase =
   | "publication";
 
 export type SessionEntryCreateWithTranscriptOptions = {
+  /** Opt in to storage-certified rejection outcomes for an external creation claim. */
+  certifyNotCommitted?: true;
+  creationOperation?: SessionCreationOperation;
   /** Explicit label claim, checked again inside the final write transaction. */
   label?: string;
   onPhase?: (phase: SessionEntryCreationPhase) => void;

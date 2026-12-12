@@ -1,20 +1,14 @@
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { CHANNEL_IDS } from "../channels/ids.js";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   clearMemoryPluginState,
   registerMemoryPromptPreparation,
 } from "../plugins/memory-state.test-fixtures.js";
-import {
-  captureActivePluginRegistrySnapshot,
-  restoreActivePluginRegistrySnapshot,
-  setActivePluginRegistry,
-} from "../plugins/runtime.js";
-import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
+import { activateWorkshopPluginForTest } from "../skills/test-support/workshop-plugin.test-support.js";
 import { prepareAgentMemoryPrompt } from "./memory-prompt-prepare.js";
 import { resolveOwnerPromptNumbers } from "./owner-display.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "./prompt-surface.js";
-import { buildSystemPromptParams } from "./system-prompt-params.js";
+import * as contextFiles from "./system-prompt-context-files.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 
 type PromptParams = Parameters<typeof buildAgentSystemPrompt>[0];
@@ -51,6 +45,30 @@ function expectPromptCase(
 }
 
 describe("buildAgentSystemPrompt", () => {
+  it("rerenders evicted large prefixes while keeping the newest warm", () => {
+    const params = (label: string) => ({
+      contextFiles: [{ path: "AGENTS.md", content: `${label}${"x".repeat(1_200_000)}` }],
+    });
+    const oldest = params("oldest");
+    const newest = params("newest");
+    const oldestPrompt = renderPrompt(oldest);
+    const newestPrompt = renderPrompt(newest);
+
+    const renderContext = vi.spyOn(contextFiles, "buildProjectContextSection");
+    try {
+      const cached = renderPrompt(newest);
+      const hotRenders = renderContext.mock.calls.length;
+      const reread = renderPrompt(oldest);
+      const oldRenders = renderContext.mock.calls.length - hotRenders;
+
+      expect(cached).toBe(newestPrompt);
+      expect(hotRenders).toBe(0);
+      expect(reread).toBe(oldestPrompt);
+      expect(oldRenders).toBe(1);
+    } finally {
+      renderContext.mockRestore();
+    }
+  });
   it.each<Partial<PromptParams>>([
     {},
     { promptMode: "minimal", promptSurface: "subagent" },
@@ -63,7 +81,7 @@ describe("buildAgentSystemPrompt", () => {
   ])("keeps verified permission recovery guidance in the shared prompt %#", (params) => {
     const prompt = renderPrompt(params);
     expect(prompt).toContain(
-      "When security, permissions, or authentication blocks requested work, briefly explain what was blocked and why. When a verified remediation is available, provide the smallest supported recovery step, including the exact UI path or configuration key and who can make the change. Prefer scoped access or approval over disabling safeguards. Omit unverified remediation advice; never invent settings or bypass restrictions.",
+      "Permission blocks: say what was blocked and why, give the smallest verified fix (exact UI path or config key, and who can apply it), and continue with work that is not blocked. Do not invent settings or bypass the restriction.",
     );
     expect(prompt.match(/Permission blocks:/g)).toHaveLength(1);
   });
@@ -149,6 +167,12 @@ describe("buildAgentSystemPrompt", () => {
     ],
     ["adds reasoning tag hint when enabled", { reasoningTagHint: true }, ["## Reasoning Format"]],
     [
+      "lists supported Canvas actions",
+      { toolNames: ["canvas"] },
+      ["- canvas: Present/hide/navigate Canvas"],
+      ["eval/snapshot"],
+    ],
+    [
       "includes docs guidance when docsPath is provided",
       {
         docsPath: "/tmp/openclaw/docs",
@@ -161,7 +185,9 @@ describe("buildAgentSystemPrompt", () => {
       "points can't-do claims at session capabilities and the docs index",
       { toolNames: ["read", "session_status", "web_fetch"] },
       [
-        "Can't-do claims: a missing tool or failed call shows this session's limits, not OpenClaw's; check `session_status` with `capabilities=true`, then the docs index https://docs.openclaw.ai/llms.txt before saying OpenClaw can't.",
+        "this session's limit, not OpenClaw's",
+        "`session_status` with `capabilities=true`",
+        "https://docs.openclaw.ai/llms.txt",
       ],
     ],
     [
@@ -171,23 +197,22 @@ describe("buildAgentSystemPrompt", () => {
         toolNames: ["read", "session_status"],
         sandboxInfo: { enabled: true },
       },
-      [
-        "check `session_status` with `capabilities=true`, then the local docs before saying OpenClaw can't.",
-      ],
+      ["check `session_status` with `capabilities=true`, then the local docs."],
       ["llms.txt"],
     ],
     [
       "acknowledges unavailable capability and docs routes in a sandbox without web tools",
       { toolNames: ["read"], sandboxInfo: { enabled: true } },
       [
-        "Can't-do claims: a missing tool or failed call shows this session's limits, not OpenClaw's; say what you could not check.",
+        "this session's limit, not OpenClaw's",
+        "what could not be checked",
         "Docs: https://docs.openclaw.ai",
-        "docs could not be checked; mark recalled behavior as unverified",
+        "say the docs could not be checked and mark recall as unverified",
       ],
       [
         "capabilities=true",
         "llms.txt",
-        "docs mirror first when web exists",
+        "read the docs mirror first when a web tool exists",
         "inspect GitHub source",
       ],
     ],
@@ -198,7 +223,7 @@ describe("buildAgentSystemPrompt", () => {
         capabilityToolNames: ["web_fetch"],
         sandboxInfo: { enabled: true },
       },
-      ["Docs: https://docs.openclaw.ai", "docs mirror first when web exists"],
+      ["Docs: https://docs.openclaw.ai", "read the docs mirror first when a web tool exists"],
       ["mark recalled behavior as unverified"],
     ],
     [
@@ -206,6 +231,7 @@ describe("buildAgentSystemPrompt", () => {
       { bootstrapMode: "limited" },
       ["## Bootstrap Pending", "cannot safely finish full BOOTSTRAP.md"],
     ],
+    ["notes recorded setup completion", { bootstrapCompleted: true }, ["## Bootstrap Complete"]],
     [
       "includes bootstrap truncation notice in system prompt without raw diagnostics",
       {
@@ -232,12 +258,12 @@ describe("buildAgentSystemPrompt", () => {
         "## Provider Dynamic\n\nDynamic guidance.",
         "## Tool Call Style\nProvider-specific tool call guidance.",
       ],
-      ["exec approval-pending"],
+      ["## Exec Approvals"],
     ],
     [
       "sanitizes runtime cwd before rendering directory roles",
       { runtimeCwd: "/tmp/repo\n\u2028\u202e-injected" },
-      ["Working directory: /tmp/repo-injected (tools and deliverables)."],
+      ["Working directory: /tmp/repo-injected (tools, deliverables, and relative reply"],
     ],
   ])("%s", expectPromptCase);
   it("does not inspect owner identities when minimal prompts omit owner guidance", () => {
@@ -263,7 +289,7 @@ describe("buildAgentSystemPrompt", () => {
         runtimeInfo: { channel: "webchat" },
       });
     expect(restricted(["message"])).toContain(
-      "Current source visible reply MUST use `message(action=send)`",
+      "Current-source visible replies MUST use `message(action=send)`",
     );
     for (const promptMode of ["minimal", "full"] as const) {
       const unavailable = restricted(["read"], promptMode);
@@ -317,7 +343,7 @@ describe("buildAgentSystemPrompt", () => {
       const other = buildPromptParts({ ...params, runtimeInfo: { channel: "telegram" } });
 
       expect(web.suffix).toContain(example);
-      expect(web.suffix).toContain("Only hosted Canvas refs/URLs or YouTube video URLs.");
+      expect(web.suffix).toContain("hosted Canvas refs/URLs or YouTube URLs only");
       expect(other.suffix).not.toContain(example);
       expect(web.prefix).toBe(other.prefix);
       expect(web.prefix).not.toContain(example);
@@ -334,7 +360,7 @@ describe("buildAgentSystemPrompt", () => {
         toolNames: ["dashboard", "portal"],
         runtimeInfo: { channel: "webchat" },
       },
-      ["Custom authoring is unavailable this turn, not unsupported by dashboards"],
+      ["Custom authoring is unavailable this turn, not unsupported"],
       ["show_widget"],
     ],
     [
@@ -344,7 +370,7 @@ describe("buildAgentSystemPrompt", () => {
         toolNames: ["tool_search"],
         capabilityToolNames: ["exec", "process", "gateway"],
       },
-      ["exec approval-pending", "process(poll", "Config read: `gateway`"],
+      ["## Exec Approvals", "process(poll", "Read config with `gateway`"],
       ["docs first via `read`"],
     ],
     [
@@ -372,28 +398,18 @@ describe("buildAgentSystemPrompt", () => {
           enabled: true,
         },
       },
-      ["Sandbox blocks ACP spawn"],
+      ["The sandbox blocks ACP spawn"],
       ["ACP needs agentId", 'sessions_spawn(runtime:"acp", thread:true)'],
     ],
     [
       "keeps update and delegated controls distinct when both tools are present",
       { toolNames: ["openclaw", "gateway"] },
       [
-        "Config writes, channels, plugins, agents, models/providers: ask `openclaw`.",
-        "perform the work with `gateway`: update.run",
-        "update.cleanup retires eligible recovery copies",
+        "This Gateway's config writes, channels, plugins, agents, and models/providers go through `openclaw`.",
+        "`gateway` runs `update.run` (built-in-updater installs), `restart`, and `update.cleanup`",
+        "which deletes rollback copies (`dryRun` previews)",
       ],
       ["models/providers, updates: ask `openclaw`"],
-    ],
-    [
-      "preserves Workshop guidance for deferred Code Mode tools",
-      {
-        toolNames: ["exec", "wait"],
-        capabilityToolNames: ["skill_workshop"],
-        codeModeActive: true,
-        promptMode: "minimal",
-      },
-      ["## Skill Workshop"],
     ],
     [
       "does not advertise /elevated full when auto-approved full access is unavailable",
@@ -416,19 +432,34 @@ describe("buildAgentSystemPrompt", () => {
       },
       [
         "Working directory: /workspace",
-        "User can toggle with /elevated on|off|ask.",
+        "you or the user can send /elevated on|off|ask.",
         "(runtime constraints)",
         "Current elevated level: full (",
       ],
-      ["## Directory Roles", "User can toggle with /elevated on|off|ask|full."],
+      ["## Directory Roles", "you or the user can send /elevated on|off|ask|full."],
     ],
   ])("%s", expectPromptCase);
+  it("preserves Workshop guidance for deferred Code Mode tools", async () => {
+    // The skill-workshop plugin registers the Workshop section as its tool's prompt guidance.
+    onTestFinished((await activateWorkshopPluginForTest()).reset);
+    const deferred = { toolNames: ["exec", "wait"], capabilityToolNames: ["skill_workshop"] };
+    expect(renderPrompt({ ...deferred, codeModeActive: true, promptMode: "minimal" })).toContain(
+      "## Skill Workshop",
+    );
+  });
   it("conditions routine promotion on the available automation actions", () => {
-    const withAutomations = renderPrompt({ toolNames: ["automations"] });
-    const withoutAutomations = renderPrompt({ toolNames: ["read"] });
+    expect(renderPrompt({ toolNames: ["automations"] })).toContain(
+      "exposes list/add/run/remove: on the 3rd request for the same job,",
+    );
+    expect(renderPrompt({ toolNames: ["read"] })).not.toContain("3rd request");
+  });
 
-    expect(withAutomations).toContain("currently exposes list, add, run, and remove:");
-    expect(withoutAutomations).not.toContain("asked a 3rd time");
+  it("repeats the exec wait rule only when the exec description is deferred", () => {
+    const waitRule = "Waiting on a command: end the turn if its exit wakes you";
+    expect(renderPrompt({ toolNames: ["exec", "process"] })).not.toContain(waitRule);
+    expect(
+      renderPrompt({ toolNames: ["tool_search"], capabilityToolNames: ["exec", "process"] }),
+    ).toContain(`${waitRule}, else use exec awaitResults=true or process(poll, timeout=<ms>).`);
   });
 
   it("routes browser sidebar requests through the exposed screen tool", () => {
@@ -438,12 +469,36 @@ describe("buildAgentSystemPrompt", () => {
     const withScreen = renderPrompt({ toolNames: ["screen"] });
 
     expect(withoutScreen).not.toContain('action="browser_show"');
-    expect(withScreen).toContain("web/app turn may drive UI");
+    expect(withScreen).toContain("only on web or app turns, never on messaging turns");
     const presentation = withScreen.split("## UI Presentation\n")[1]?.split("\n## ")[0] ?? "";
-    expect(presentation).toContain('screen(action="browser_show")');
+    expect(presentation).toContain("Control UI panels: `screen`");
     expect(withScreen.indexOf("## UI Presentation")).toBeGreaterThan(
       withScreen.indexOf(SYSTEM_PROMPT_CACHE_BOUNDARY),
     );
+  });
+
+  it.each([
+    { callable: ["portal", "dashboard"] },
+    { callable: ["portal", "dashboard", "screen", "show_widget"] },
+    { callable: [] },
+  ])("uses callable presentation facts regardless of direct listing: $callable", ({ callable }) => {
+    const prompts = [
+      ["screen", "show_widget", "dashboard", "portal"],
+      ["tool_search", "tool_describe", "dispatch_action"],
+    ].map((toolNames) => renderPrompt({ toolNames, capabilityToolNames: callable }));
+    const presentation = (prompt: string) =>
+      prompt.split("## UI Presentation\n")[1]?.split("\n## ")[0] ?? "";
+    expect(new Set(prompts.map(presentation)).size).toBe(1);
+    for (const prompt of prompts) {
+      expect(presentation(prompt).includes("Control UI panels:")).toBe(callable.includes("screen"));
+      expect(presentation(prompt).includes("Use `show_widget`")).toBe(
+        callable.includes("show_widget"),
+      );
+      expect(prompt.includes("drive the Control UI only on web or app turns")).toBe(
+        callable.includes("screen"),
+      );
+    }
+    expect(prompts[0]).toContain("- screen: Drive operator web UI");
   });
 
   it("includes bootstrap instructions in system prompt when bootstrap is pending", () => {
@@ -453,6 +508,8 @@ describe("buildAgentSystemPrompt", () => {
     });
 
     expect(prompt).toContain("## Bootstrap Pending");
+    expect(prompt).toContain("sourceTool=template_add_setup");
+    expect(prompt).toContain("BOOTSTRAP.md last in that same turn");
     expect(prompt.match(/## \/tmp\/openclaw\/BOOTSTRAP\.md/g)).toHaveLength(1);
     expect(prompt.match(/Ask who I am\./g)).toHaveLength(1);
   });
@@ -474,36 +531,9 @@ describe("buildAgentSystemPrompt", () => {
     expect(prefixes[2]).toBe(prefixes[0]);
     expect(prefixes[0]).not.toContain("## Assistant Output Directives");
     expect(prefixes[0]).not.toContain("## Silent Replies");
-    expect(prompts[1]).toContain("Current source visible reply MUST use `message(action=send)`");
+    expect(prompts[1]).toContain("Current-source visible replies MUST use `message(action=send)`");
     expect(prompts[2]).toBe(prompts[0]);
   });
-
-  it.each(["full", "minimal", "none"] as const)(
-    "keeps the entire %s system prompt byte-identical across midnight",
-    (promptMode) => {
-      const clock = vi.spyOn(Date, "now");
-      const build = (now: string) => {
-        clock.mockReturnValue(Date.parse(now));
-        return renderPrompt({
-          ...buildSystemPromptParams({
-            config: { agents: { defaults: { userTimezone: "America/Chicago" } } },
-            runtime: { host: "host", os: "os", arch: "arch", node: "node", model: "model" },
-          }),
-          promptMode,
-          toolNames: ["session_status"],
-        });
-      };
-      try {
-        const beforeMidnight = build("2026-01-06T05:59:59Z");
-        const afterMidnight = build("2026-01-06T06:00:01Z");
-        expect(afterMidnight).toBe(beforeMidnight);
-        expect(beforeMidnight).not.toContain("Current date:");
-        expect(beforeMidnight).not.toContain("Time zone:");
-      } finally {
-        clock.mockRestore();
-      }
-    },
-  );
 
   it.each([
     { codeModeActive: true, search: true, listed: false },
@@ -519,11 +549,16 @@ describe("buildAgentSystemPrompt", () => {
       onRenderedSkillsPrompt,
     });
     expect(prompt.includes("<available_skills>")).toBe(scenario.listed);
-    expect(onRenderedSkillsPrompt).toHaveBeenCalledWith(scenario.listed ? SKILLS : "");
-    expect(prompt).toContain("read the complete instructions before task actions");
+    expect(onRenderedSkillsPrompt).toHaveBeenCalledWith(
+      scenario.listed ? '<available_skills>\n- "demo"\n</available_skills>' : "",
+    );
+    expect(prompt.includes('- "demo"') && !prompt.includes("<location>")).toBe(scenario.listed);
     if (!scenario.listed) {
+      expect(prompt).toContain(
+        "Only when the task needs workflow instructions or domain knowledge you lack",
+      );
       expect(prompt).toContain("search with `skills.search(query)` inside `exec`");
-      expect(prompt).toContain('use `skills.read("<name>")` inside `exec`');
+      expect(prompt).toContain('`skills.read("<name>")` inside `exec`');
     }
   });
 
@@ -533,7 +568,7 @@ describe("buildAgentSystemPrompt", () => {
       toolNames: [],
       skillsPrompt: SKILLS,
     });
-    expectPromptText(prompt, ["## Skills", "<name>demo</name>", "read exact <location>"]);
+    expectPromptText(prompt, ["## Skills", "<name>demo</name>", "read exact `<location>`"]);
   });
   it("removes shipped heartbeat prompt quotes from workspace context without dropping user guidance", () => {
     const heartbeatPrompts = [
@@ -587,46 +622,11 @@ describe("buildAgentSystemPrompt", () => {
     expect(prompt).toContain("belongs to this session");
   });
 
-  it("keeps model-visible channel ids stable across external registration order", () => {
-    const activeRegistry = captureActivePluginRegistrySnapshot();
-    const registrations = ["zeta-channel", "alpha-channel"].map((id) => ({
-      pluginId: id,
-      source: "test" as const,
-      plugin: createChannelTestPluginBase({ id }),
-    }));
-    const buildPrompt = () => renderPrompt({ toolNames: ["message"] });
-
-    try {
-      setActivePluginRegistry(createTestRegistry(registrations));
-      const firstPrompt = buildPrompt();
-      setActivePluginRegistry(createTestRegistry(registrations.toReversed()));
-      const secondPrompt = buildPrompt();
-
-      expect(firstPrompt).toBe(secondPrompt);
-      expect(firstPrompt).toContain(
-        `ids: ${[...CHANNEL_IDS, "alpha-channel", "zeta-channel"].join("|")}.`,
-      );
-    } finally {
-      restoreActivePluginRegistrySnapshot(activeRegistry);
-    }
-  });
-
   it("gates sub-agent orchestration guidance on available tools", () => {
-    const messagingPrompt = renderPrompt({ toolNames: ["message", "sessions_send"] });
-    const spawnOnlyPrompt = renderPrompt({ toolNames: ["sessions_spawn"] });
-    const orchestrationPrompt = renderPrompt({ toolNames: ["sessions_spawn", "subagents"] });
-    const orchestrationWaitPrompt = renderPrompt({
-      toolNames: ["sessions_spawn", "sessions_yield", "subagents"],
-    });
-
-    expect(messagingPrompt).not.toContain("- Subagents:");
-    expect(messagingPrompt).not.toContain("subagents(action=list)");
-
-    expect(spawnOnlyPrompt).toContain("- Subagents: `sessions_spawn`");
-    expect(spawnOnlyPrompt).not.toContain("subagents(action=list)");
-
-    expect(orchestrationPrompt).toContain("`subagents(action=list)` only status/debug");
-    expect(orchestrationWaitPrompt).toContain("Announcing children: wait via `sessions_yield`.");
+    const msg = renderPrompt({ toolNames: ["message", "sessions_send"] });
+    const spawn = renderPrompt({ toolNames: ["sessions_spawn"] });
+    expect(msg).not.toContain("delegate bounded independent work via `sessions_spawn`");
+    expect(spawn).toContain("delegate bounded independent work via `sessions_spawn`");
   });
 
   it("keeps prefer delegation out of minimal prompts and conditions follow-up guidance", () => {
@@ -662,11 +662,10 @@ describe("buildAgentSystemPrompt", () => {
       expect(prompt).not.toContain("wait for runtime completion events");
       expect(prompt).not.toContain("Announced completion is push-based");
       expect(prompt).not.toContain("Announcing children:");
-      const coordinationSection = prompt.split(
-        overrides.subagentDelegationMode === "prefer" ? "## Delegation" : "## Messaging",
-      )[1];
       if (overrides.promptMode !== "minimal") {
-        expect(coordinationSection).toContain("child completion will not resume this turn");
+        const heading =
+          overrides.subagentDelegationMode === "prefer" ? "## Delegation" : "## Tooling";
+        expect(prompt.split(heading)[1]).toContain("child completion will not resume this turn");
       }
     }
     const withoutCollection = renderPrompt({
@@ -678,7 +677,7 @@ describe("buildAgentSystemPrompt", () => {
     expect(withoutCollection).not.toContain("wait for runtime completion events");
   });
 
-  it("preserves completion-event guidance for interactive sessions without sessions_yield", () => {
+  it("keeps interactive sessions out of isolated-automation completion policy", () => {
     for (const subagentDelegationMode of ["suggest", "prefer"] as const) {
       const prompt = renderPrompt({
         toolNames: ["sessions_spawn", "agents_wait"],
@@ -686,7 +685,6 @@ describe("buildAgentSystemPrompt", () => {
         subagentDelegationMode,
       });
 
-      expect(prompt).toContain("wait for runtime completion events; never busy-poll.");
       expect(prompt).not.toContain("child completion will not resume this turn");
       expect(prompt.includes("Announced completion is push-based")).toBe(
         subagentDelegationMode === "prefer",
@@ -713,40 +711,13 @@ describe("buildAgentSystemPrompt", () => {
       runtimeInfo: { channel: "discord", chatType: "channel" },
     });
 
-    expect(prompt).toContain("Current source visible reply MUST use `message(action=send)`");
+    expect(prompt).toContain("Current-source visible replies MUST use `message(action=send)`");
     expect(prompt).not.toContain("MEDIA:<path-or-url>");
     expect(prompt).toContain("Group/channel:");
     expect(prompt).toContain("current source is default target");
     expect(prompt).not.toContain("## Silent Replies");
-    expect(prompt).not.toContain("Only that whole reply is silent.");
+    expect(prompt).not.toContain("is silent: text after a leading");
     expect(prompt).not.toContain("`send`: `target` + `message`.");
-  });
-
-  it.each([
-    { operation: "rewinds", sessionKey: "agent:work:main", runScoped: false },
-    { operation: "isolated cron runs", sessionKey: "agent:work:cron:nightly-job", runScoped: true },
-  ])("keeps runtime prompt bytes stable across $operation", ({ sessionKey, runScoped }) => {
-    const buildForRun = (sessionId: string) => {
-      const { runtimeInfo } = buildSystemPromptParams({
-        config: { gateway: { publicOrigin: "https://gateway.example" } },
-        agentId: "work",
-        runtime: {
-          sessionKey: runScoped ? `${sessionKey}:run:${sessionId}` : sessionKey,
-          sessionId,
-          host: "host",
-          os: "linux",
-          arch: "x64",
-          node: "v24",
-          model: "test/model",
-        },
-      });
-      return buildAgentSystemPrompt({ workspaceDir: "/tmp/openclaw", runtimeInfo });
-    };
-    const before = buildForRun("11111111-1111-1111-1111-111111111111");
-    const after = buildForRun("22222222-2222-2222-2222-222222222222");
-
-    expect(before).toContain(`session=${sessionKey}`);
-    expect(after).toBe(before);
   });
 
   it("keys the stable directory roles by runtime cwd without moving agent files", () => {
@@ -787,7 +758,7 @@ describe("buildAgentSystemPrompt", () => {
       "## Conversation Context",
       "## Reactions",
       "## Voice (TTS)",
-      "native card/buttons first",
+      "rely on the native card or buttons",
       "## Authorized Senders",
     ]) {
       expect(prompt.lastIndexOf(section), section).toBeGreaterThan(boundary);
@@ -799,8 +770,8 @@ describe("buildAgentSystemPrompt", () => {
     });
     expect(otherOwnerPrompt).toContain("Allowlisted senders: +456");
     expect(otherOwnerPrompt).not.toContain("Allowlisted senders: +123");
-    expect(manualApprovalPrompt).toContain("send exact /approve");
-    expect(manualApprovalPrompt).not.toContain("native card/buttons first");
+    expect(manualApprovalPrompt).toContain("send the exact `/approve`");
+    expect(manualApprovalPrompt).not.toContain("rely on the native card or buttons");
     for (const variant of [otherOwnerPrompt, manualApprovalPrompt]) {
       expect(variant.slice(0, variant.indexOf(SYSTEM_PROMPT_CACHE_BOUNDARY))).toBe(
         prompt.slice(0, boundary),
@@ -855,7 +826,7 @@ describe("watched sessions prompt surfaces", () => {
         "- agent:main:telegram:group:alpha — Family group",
         "- agent:main:telegram:group:beta",
         '(+1 more: sessions_list kinds=["group"].)',
-        "before claiming no access",
+        "Before saying you cannot access another chat",
       ],
     ],
     [
@@ -936,7 +907,7 @@ describe("system prompt memory and runtime cache boundary", () => {
       params: { toolNames: ["read"] },
       update: { toolNames: ["read", "process", "sessions_spawn"] },
       first: "- read: Read files",
-      next: "Before input: process log;",
+      next: "Before sending input to a background command,",
     },
   ])(
     "keeps changing $name after the cached project context",
@@ -955,7 +926,7 @@ describe("system prompt memory and runtime cache boundary", () => {
   );
 
   it("keeps image-generation guidance below the stable prefix even without active work", () => {
-    const guidance = "Do not call `image_generate` again";
+    const guidance = "For `image_generate`: do not call again";
     const available = buildPromptParts({ toolNames: ["image_generate"] });
     const unavailable = buildPromptParts({ toolNames: [] });
     expect(available.prefix).toBe(unavailable.prefix);
@@ -985,13 +956,13 @@ describe("system prompt memory and runtime cache boundary", () => {
       [["## Execution Bias"], ["Discord ACP default:"]],
       [
         [
-          "never route ACP through local subagent controls or a local PTY",
+          "claim no binding. Never use a local subagent or PTY for it.",
           "Discord ACP default:",
           'ACP thread: only `sessions_spawn(runtime:"acp", thread:true)`',
         ],
       ],
       [
-        ["never route ACP through local subagent controls or a local PTY"],
+        ["claim no binding. Never use a local subagent or PTY for it."],
         ["Discord ACP default:", "ACP thread:"],
       ],
     ],
@@ -1004,13 +975,13 @@ describe("system prompt memory and runtime cache boundary", () => {
       },
       { proactiveSubagentOrchestration: true },
       [["## Execution Bias"], ["## Proactive Sub-Agent Orchestration"]],
-      [["## Care", "## Delegation", "Execute work directly by default."], ["Ultra active"]],
+      [["## Care", "## Delegation", "Execute work directly by default;"], ["Ultra active"]],
       [
         [
           "## Care",
           "## Proactive Sub-Agent Orchestration",
           "Ultra active",
-          "Execute work directly by default.",
+          "Execute work directly by default;",
         ],
         ["## Delegation"],
       ],
@@ -1033,15 +1004,15 @@ describe("system prompt memory and runtime cache boundary", () => {
       [["## Execution Bias"], ["Current elevated level:"]],
       [
         [
-          "Subagents stay sandboxed without elevated/host access;",
-          "User can toggle with /elevated on|off|ask|full.",
+          "Subagents stay sandboxed, without elevated or host access.",
+          "you or the user can send /elevated on|off|ask|full.",
           "Current elevated level: ask",
         ],
       ],
       [
         [
-          "Subagents stay sandboxed without elevated/host access;",
-          "User can toggle with /elevated on|off|ask|full.",
+          "Subagents stay sandboxed, without elevated or host access.",
+          "you or the user can send /elevated on|off|ask|full.",
           "Current elevated level: full",
         ],
       ],

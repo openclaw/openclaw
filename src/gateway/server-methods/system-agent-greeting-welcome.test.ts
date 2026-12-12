@@ -1,7 +1,9 @@
 import "./system-agent-transcript.mocks.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import { systemAgentHandlers, type SystemAgentChatSession } from "./system-agent.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
@@ -79,7 +81,13 @@ async function callChat(
     deliver?.();
     calls.push({ ok, payload, error });
   };
-  await chatHandler({ params, respond, context, client } as never);
+  await chatHandler({
+    req: gatewayRequest("greeting", "openclaw.chat", params),
+    params,
+    respond,
+    context,
+    client,
+  } as never);
   return expectDefined(calls[0], "system-agent response");
 }
 
@@ -128,6 +136,39 @@ afterEach(() => {
 });
 
 describe("openclaw.chat caretaker welcome", () => {
+  it.each(["request", "tool"] as const)(
+    "honors a %s Stop during greeting inference without publishing the session",
+    async (source) => {
+      const controller = new AbortController();
+      const respond = vi.fn();
+      const params = { sessionId: "stopped" };
+      greetingMocks.resolveSystemAgentGreeting.mockImplementationOnce(async () => {
+        controller.abort(new Error("Stop requested"));
+        return "An inference result that must not be delivered";
+      });
+      const pending = withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: "agent:main:stopped",
+          approvalSignals: source === "tool" ? [controller.signal] : [],
+        },
+        () =>
+          chatHandler({
+            req: gatewayRequest("stop-greeting", "openclaw.chat", params),
+            params,
+            respond,
+            context,
+            client: defaultClient,
+            signal: source === "request" ? controller.signal : undefined,
+          } as never),
+      );
+      await expect(pending).rejects.toThrow("Stop requested");
+      expect(respond).not.toHaveBeenCalled();
+      expect(sessions.size).toBe(0);
+      expect(createdEngines[0]?.dispose).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each([undefined, "new-agent"] as const)(
     "opens creation choices on the retained %s session without duplicating passive history",
     async (welcomeVariant) => {

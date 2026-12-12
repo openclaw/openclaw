@@ -1,8 +1,19 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  ModelAuthProfileRenameResult,
+  ModelAuthStatusResult,
+} from "../../../../src/gateway/server-methods/models-auth-status.types.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import { expectAbsent, expectContent, expectPresent } from "../../test-helpers/model-providers.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import "../../lib/toast-host.tsx";
+import {
+  expectAbsent,
+  expectContent,
+  expectPresent,
+  profile,
+} from "../../test-helpers/model-providers.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   appendPage,
@@ -27,37 +38,193 @@ afterEach(() => {
 });
 
 describe("ModelProvidersPage usage convergence", () => {
+  it.each(["refused", "accepted with a status warning", "missing its reply"])(
+    "previews only the renamed usage label while a save is held and then %s",
+    async (outcome) => {
+      const { context, request, snapshot } = createHarness("main");
+      snapshot.hello!.features!.methods!.push("codex.accountUsage");
+      const original = request.getMockImplementation()!;
+      const pending = deferred<ModelAuthProfileRenameResult>();
+      const readback = deferred<ModelAuthStatusResult>();
+      const profileId = "openai:studio";
+      const unavailable = "The saved name is not published to live status yet.";
+      let settleReadback = false;
+      const inventory = (displayName: string) =>
+        createAuthStatus([
+          {
+            profiles: [
+              profile(profileId, { displayName, renameSupported: true }),
+              profile("openai:backup", { displayName: "Backup", renameSupported: true }),
+            ],
+            profileOrder: [profileId, "openai:backup"],
+          },
+        ]);
+      request.mockImplementation(async (method) => {
+        if (method === "models.authStatus") {
+          return settleReadback ? readback.promise : inventory("Studio");
+        }
+        if (method === "models.authProfileRename") {
+          return pending.promise;
+        }
+        if (method === "codex.accountUsage") {
+          return {
+            updatedAt: 1,
+            providers: [{ provider: "openai", displayName: "OpenAI", windows: [] }],
+          };
+        }
+        return original(method);
+      });
+      const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+      const page = appendPage(context);
+      await waitForProviders(page);
+      const openai = await expandProvider(page, "openai");
+      const labels = () =>
+        [
+          ...openai.querySelectorAll(
+            ".model-providers__segment-name .model-providers__account-name",
+          ),
+        ].map((label) => label.textContent);
+      const editor = () =>
+        openai.querySelector<HTMLInputElement>('input[aria-label="Account name"]');
+      await waitForSolid(() => expect(labels()).toEqual(["Studio", "Backup"]));
+      openai.querySelector<HTMLButtonElement>(".model-providers__segment-name")!.click();
+      await waitForSolid(() => expectPresent(openai, 'button[aria-label="Rename Studio"]'));
+      openai.querySelector<HTMLButtonElement>('button[aria-label="Rename Studio"]')!.click();
+      await waitForSolid(() => expect(editor()).not.toBeNull());
+      editor()!.value = "  Design  ";
+      editor()!.dispatchEvent(new Event("input", { bubbles: true }));
+      await waitForSolid(() => expect(editor()!.value).toBe("  Design  "));
+      expect(labels()).toEqual(["Studio", "Backup"]);
+      openai
+        .querySelector<HTMLButtonElement>('.model-providers__inline-form button[type="submit"]')!
+        .click();
+      await waitForSolid(() => {
+        expect(requestCount(request, "models.authProfileRename")).toBe(1);
+        expect(labels()).toEqual(["Design", "Backup"]);
+      });
+
+      if (outcome === "refused") {
+        const refusal = "Account name is not editable for this agent";
+        pending.reject(new GatewayRequestError({ code: "INVALID_REQUEST", message: refusal }));
+        await waitForSolid(() => {
+          expect(labels()).toEqual(["Studio", "Backup"]);
+          expect(editor()).toMatchObject({ value: "  Design  ", readOnly: false });
+          expect(toast.textContent).toContain(refusal);
+        });
+      } else if (outcome === "accepted with a status warning") {
+        settleReadback = true;
+        pending.resolve({ profileId, displayName: "Design", warning: unavailable });
+        readback.resolve({
+          ts: 2,
+          providers: [],
+          unavailable: { code: "PREPARED_MODEL_AUTH_UNAVAILABLE", message: unavailable },
+        });
+        await waitForSolid(() => {
+          expect(editor()).toBeNull();
+          expect(labels()).toEqual(["Design", "Backup"]);
+          expect(toast.textContent).toContain(unavailable);
+        });
+      } else {
+        const reads = requestCount(request, "models.authStatus");
+        settleReadback = true;
+        pending.reject(new Error("Rename reply timed out"));
+        await waitForSolid(() => {
+          expect(requestCount(request, "models.authStatus")).toBe(reads + 1);
+          expect(editor()?.readOnly).toBe(true);
+        });
+        readback.resolve(inventory("Design"));
+        await waitForSolid(() => {
+          expect(labels()).toEqual(["Design", "Backup"]);
+          expect(editor()).toMatchObject({ value: "  Design  ", readOnly: false });
+        });
+        expect(requestCount(request, "models.authProfileRename")).toBe(1);
+      }
+    },
+  );
+
+  it("refreshes only expired provider usage on activation and retains the displayed plan", async () => {
+    vi.useFakeTimers();
+    focusDocument();
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    const harness = createHarness("main");
+    const replacement = deferred<unknown>();
+    const request = harness.request.getMockImplementation()!;
+    harness.request.mockImplementation((method, ...args) =>
+      method === "usage.status" ? replacement.promise : request(method, ...args),
+    );
+    const plans = (plan: string) => ({
+      updatedAt: Date.now(),
+      providers: [{ provider: "openai", displayName: "OpenAI", plan, windows: [] }],
+    });
+    const page = createPage(harness.context);
+    mountPage(page);
+    const loadedAt = Date.now();
+    publishRouteData(page, {
+      ...createApiKeyProviderData(),
+      updatedAt: loadedAt,
+      providerUsage: plans("Original"),
+    });
+    const plan = () => page.querySelector(".provider-row__plan")?.textContent;
+    await waitForSolid(() => expect(plan()).toBe("Original"));
+    await waitForProviders(page);
+    expect(requestCount(harness.request, "usage.status")).toBe(0);
+    harness.request.mockClear();
+
+    const activate = () => window.dispatchEvent(new Event("focus"));
+    vi.setSystemTime(loadedAt + 300_000 - 1);
+    activate();
+    expect(harness.request).not.toHaveBeenCalled();
+
+    vi.setSystemTime(loadedAt + 300_000);
+    visibility.mockReturnValue("hidden");
+    activate();
+    expect(harness.request).not.toHaveBeenCalled();
+    visibility.mockReturnValue("visible");
+    activate();
+    activate();
+    expect(harness.request.mock.calls.map(([method]) => method)).toEqual(["usage.status"]);
+    expect(plan()).toBe("Original");
+
+    replacement.resolve(plans("Updated"));
+    await waitForSolid(() => expect(plan()).toBe("Updated"));
+    activate();
+    expect(harness.request.mock.calls.map(([method]) => method)).toEqual(["usage.status"]);
+  });
+
   it("keeps account quotas during config saves and refreshes them from the page", async () => {
     const { context, request, snapshot, runtimeConfig, notifyRuntimeConfig } =
       createHarness("main");
-    snapshot.hello = {
-      type: "hello-ok",
-      protocol: 3,
-      features: { methods: ["config.get", "config.patch", "codex.accountUsage"] },
-      auth: { role: "operator", scopes: ["operator.admin"] },
-    };
+    snapshot.hello!.features!.methods!.push("codex.accountUsage");
     const original = request.getMockImplementation()!;
     let usedPercent = 10;
+    const initial = deferred();
+    const slow = deferred();
     const accountRequests: unknown[] = [];
     request.mockImplementation(async (method, params?: unknown) => {
       if (method === "models.authStatus") {
         return createAuthStatus([
           {
+            profileOrder: ["openai:one", "openai:key", "openai:two"],
             profiles: [
-              { profileId: "openai:one", type: "oauth", status: "ok" },
-              { profileId: "openai:two", type: "token", status: "static" },
-              { profileId: "openai:key", type: "api_key", status: "static" },
+              profile("openai:one"),
+              profile("openai:two", { type: "token", status: "static" }),
+              profile("openai:key", { type: "api_key", status: "static" }),
             ],
           },
-          {
-            provider: "anthropic",
-            displayName: "Anthropic",
-            profiles: [{ profileId: "anthropic:one", type: "oauth", status: "ok" }],
-          },
+          { provider: "anthropic", displayName: "Anthropic", profiles: [profile("anthropic:one")] },
         ]);
       }
       if (method === "codex.accountUsage") {
         accountRequests.push(params);
+        if (accountRequests.length === 1) {
+          throw new Error("Offline");
+        }
+        if (accountRequests.length === 2) {
+          return initial.promise;
+        }
+        if (accountRequests.length === 4) {
+          await slow.promise;
+        }
         return {
           updatedAt: 1,
           providers: [
@@ -71,30 +238,47 @@ describe("ModelProvidersPage usage convergence", () => {
     await waitForProviders(page);
     const openai = await expandProvider(page, "openai");
     const anthropic = await expandProvider(page, "anthropic");
-    const limitsText = () =>
-      [...openai.querySelectorAll(".model-providers__account-limits")].map(
-        (limits) => limits.textContent,
-      );
-    const expectLimits = (remaining: number) =>
-      expect(limitsText()).toEqual(
-        Array.from({ length: 2 }, () => expect.stringContaining(`${remaining}% left`)),
-      );
+    const segments = () => [...openai.querySelectorAll("[data-account-segment]")];
+    const bars = openai.querySelector(".model-providers__usage-bars")!;
+    const refresh = () =>
+      page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click();
+    await vi.waitFor(() => expectContent(bars, ["Signed-in account: Offline", "Loading…"]));
+    expect([...bars.querySelectorAll('[role="status"]')].map((node) => node.textContent)).toEqual([
+      "Loading…",
+      "Signed-in account: Offline · Refresh to try again.",
+    ]);
+    // Opening the pending account adds credential actions, not a second copy of the grid outcome.
+    bars.querySelectorAll<HTMLButtonElement>(".model-providers__segment-name")[1]!.click();
+    const expanded = () =>
+      openai.querySelector('[data-profile-id="openai:two"] .model-providers__account-limits');
+    await waitForSolid(() => {
+      expect(expanded()).not.toBeNull();
+      expect(expanded()!.textContent).not.toContain("Loading");
+    });
+    initial.reject(new Error("Timed out"));
+    const retryHint = "Access token: Timed out · Refresh to try again.";
+    await vi.waitFor(() => expectContent(bars, [retryHint]));
+    expect(expanded()!.textContent).not.toContain("Timed out");
+    expect(segments()).toHaveLength(0);
+    refresh();
+    const expectLimits = (percent: number) => {
+      const left = expect.stringContaining(`${percent}% left`);
+      expect(segments().map((el) => el.ariaLabel)).toEqual([left, left]);
+    };
+    await vi.waitFor(() => expect(segments().map((el) => el.textContent)).toEqual(["90%", "—"]));
+    slow.resolve();
     await vi.waitFor(() => expectLimits(90));
-    expect(accountRequests).toEqual([
+    expect(bars.textContent).not.toContain("Refresh to try again");
+    expect(expanded()).not.toBeNull();
+    expect(expanded()!.textContent).not.toMatch(/Timed out|Loading|90%/u);
+    expect(accountRequests.slice(2)).toEqual([
       { agentId: "main", profileId: "openai:one" },
       { agentId: "main", profileId: "openai:two" },
     ]);
-    expect(
-      [...openai.querySelectorAll('.model-providers__account-limits [role="meter"]')].map((meter) =>
-        meter.getAttribute("aria-valuenow"),
-      ),
-    ).toEqual(["90", "90"]);
-    for (const [row, id] of [
-      [anthropic, "anthropic:one"],
-      [openai, "openai:key"],
-    ] as const) {
-      expectAbsent(row, `[data-profile-id="${id}"] .model-providers__account-limits`);
-    }
+    const ids = segments().map((el) => el.getAttribute("data-account-segment"));
+    expect(ids).toEqual(["openai:one", "openai:two"]);
+    expectAbsent(anthropic, ".model-providers__account-limits");
+    expectAbsent(openai, '[data-profile-id="openai:key"] .model-providers__account-limits');
     runtimeConfig.state.configSaving = true;
     notifyRuntimeConfig();
     await page.updateComplete;
@@ -102,9 +286,17 @@ describe("ModelProvidersPage usage convergence", () => {
     runtimeConfig.state.configSaving = false;
     notifyRuntimeConfig();
     usedPercent = 90;
-    page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.click();
+    refresh();
     await vi.waitFor(() => expectLimits(10));
-    expect(accountRequests).toHaveLength(4);
+    expect(accountRequests).toHaveLength(6);
+    segments()[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith("models.authOrderSet", {
+        provider: "openai",
+        agentId: "main",
+        profileIds: ["openai:two", "openai:key", "openai:one"],
+      }),
+    );
   });
 
   it.each(["reconnect", "manual refresh"] as const)(
@@ -118,7 +310,7 @@ describe("ModelProvidersPage usage convergence", () => {
       await page.updateComplete;
       await advanceUsageRetries();
       await page.updateComplete;
-      expectContent(page.renderRoot, ["did not finish loading"]);
+      expectContent(page.renderRoot, ["Couldn’t finish loading provider usage"]);
 
       const usageCallsBeforeRestart = requestCount(harness.request, "usage.status");
       expect(usageCallsBeforeRestart).toBe(4);
@@ -232,6 +424,7 @@ describe("ModelProvidersPage usage convergence", () => {
     expectNoProviderReads();
     page.loaderPending = true;
     publishRouteData(page, createApiKeyProviderData());
+    page.routeData = { ...page.routeData!, provider: "openai" };
     await waitForSolid(() => expectPresent(page, '[data-provider-id="openai"]'));
     expect(usageReads).toBe(0);
     expect(requestCount(harness.request, "sessions.usage")).toBe(0);
@@ -258,9 +451,7 @@ describe("ModelProvidersPage usage convergence", () => {
     expectRetainedControls();
     page.view.props.onRefresh();
     await waitForSolid(() =>
-      expectContent(page.renderRoot, [
-        "Provider usage is unavailable; the last request failed. Refresh to retry.",
-      ]),
+      expectContent(page.renderRoot, ["Couldn’t load provider usage. Refresh to try again."]),
     );
     expectRetainedControls();
     usageFails = false;

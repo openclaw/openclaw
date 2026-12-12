@@ -37,14 +37,32 @@ vi.mock("../infra/telemetry.js", () => ({
   checkTelemetryUpdate: checkTelemetryUpdateMock,
 }));
 
+// mock-isolation: Snapshot reclamation owns its worker-backed maintenance proof.
+vi.mock("../infra/sqlite-readonly-worker.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/sqlite-readonly-worker.js")>()),
+  reclaimAbandonedSqliteSnapshots: async () => ({ removed: 0, bytes: 0, skipped: 0 }),
+}));
+
 // mock-isolation: Worker-free timers accept pool subscription but reject storage operations.
 vi.mock("../agents/worktrees/service.js", () => ({
   WORKTREE_GC_INTERVAL_MS: 60 * 60_000,
   managedWorktrees: {
     gc: () => forbiddenDefaultAdapter("worktree GC"),
+    maintainGit: () => forbiddenDefaultAdapter("worktree Git maintenance"),
     onWarmPoolNeeded: () => () => {},
     prewarm: () => forbiddenDefaultAdapter("worktree warm pool"),
   },
+}));
+
+// mock-isolation: The archive lifecycle suite covers real session stores.
+vi.mock("../config/sessions/targets-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/sessions/targets-runtime.js")>()),
+  resolveAllAgentSessionStoreTargetsAsync: async () => [],
+}));
+
+// mock-isolation: Telemetry timers own no tool-usage work; retention has its database-boundary proof.
+vi.mock("../config/sessions/tool-usage.js", () => ({
+  pruneRegisteredAgentToolUsage: async () => {},
 }));
 
 // mock-isolation: Worker-free timers reject accidental default manifest database sweeps.
@@ -254,6 +272,8 @@ describe("gateway telemetry maintenance", () => {
         },
       });
       try {
+        // Finish startup cleanup before the simulated late wake holds channel admission.
+        await vi.advanceTimersByTimeAsync(2);
         vi.setSystemTime(Date.now() + 75_000);
         await vi.advanceTimersByTimeAsync(30_000);
         expect(checkTelemetryUpdateMock).toHaveBeenCalledOnce();
@@ -270,6 +290,7 @@ describe("gateway telemetry maintenance", () => {
           new Error("Gateway health refresh owner is closed"),
         );
         state.broadcast.mockClear();
+        state.worktreeGc.mockClear();
         state.dedupe.set("retained-during-drain", { ts: 0, ok: true });
         thaw.resolve(true);
 
@@ -313,7 +334,10 @@ describe("gateway telemetry maintenance", () => {
     expect(checkTelemetryUpdateMock).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(checkTelemetryUpdateMock).toHaveBeenCalledWith(maintenanceState.getRuntimeConfig);
+    expect(checkTelemetryUpdateMock).toHaveBeenCalledWith(
+      maintenanceState.getRuntimeConfig,
+      expect.any(AbortSignal),
+    );
     expect(maintenanceState.logHealth.error).not.toHaveBeenCalled();
     expect(generateSecureIntMock).toHaveBeenNthCalledWith(2, 5 * 60_000);
 

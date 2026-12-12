@@ -9,9 +9,11 @@ import {
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureSecurityEvents } from "../../../agents/test-helpers/security-events.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { resolveClientCredentialStorePath } from "../../../infra/client-credential-paths.js";
 import { resetDiagnosticEventsForTest } from "../../../infra/diagnostic-events.js";
 import { tryBeginGatewaySuspendAdmission } from "../../../process/gateway-work-admission.js";
 import { prepareUserProfileCatalog } from "../../../state/user-profile-list.js";
+import { ensureCanonicalGatewayOwnerProfile } from "../../../state/user-profile-writes.js";
 import {
   linkEmail,
   setAvatar,
@@ -31,13 +33,15 @@ import type { AuthRateLimiter } from "../../auth-rate-limit.js";
 import { gitHubPublicApi } from "../../github-public-api.js";
 import type { HealthSummary } from "../../health/types.js";
 import { getOperatorApprovalRuntimeToken } from "../../operator-approval-runtime-token.js";
+import { prepareGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
+import { pairOperatorDeviceFixture } from "../../paired-device.test-support.js";
+import { createSignedDevice } from "../../request-frame.test-support.js";
 import {
   HEALTH_REFRESH_INTERVAL_MS,
   MAX_PREAUTH_PAYLOAD_BYTES,
   MAX_QUEUED_GATEWAY_PREAUTH_FRAMES,
 } from "../../server-constants.js";
 import { handleGatewayRequest } from "../../server-methods.js";
-import { resolveGatewayCronCreatorAuthorityAdmission } from "../../server-methods/cron-creator-authority-admission.js";
 import { healthHandlers } from "../../server-methods/health.js";
 import type { GatewayRequestContext } from "../../server-methods/types.js";
 import {
@@ -180,6 +184,10 @@ vi.mock("../../../config/config.js", () => ({
 vi.mock("../../../config/io.js", () => ({
   getRuntimeConfig: loadConfigMock,
 }));
+vi.mock("../../../config/runtime-snapshot.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../config/runtime-snapshot.js")>()),
+  readRuntimeConfig: loadConfigMock,
+}));
 vi.mock("../../../infra/system-presence.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../infra/system-presence.js")>()),
   commitPresence: commitPresenceMock,
@@ -297,6 +305,27 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
       let profileId: string | undefined;
       let releaseCatalog = () => {};
       try {
+        const scopes = ["operator.read"];
+        const deviceOptions = {
+          identityPath: resolveClientCredentialStorePath(process.env),
+          clientId: TEST_CONNECT_PARAMS.client.id,
+          clientMode: TEST_CONNECT_PARAMS.client.mode,
+          scopes,
+        };
+        const { issued } = await pairOperatorDeviceFixture({
+          ...deviceOptions,
+          tokenScopes: scopes,
+          callerScopes: ["operator.admin"],
+        });
+        if (!issued.ok) {
+          throw new Error("Expected an approved owner test device");
+        }
+        const token = issued.entry.token;
+        const { device } = await createSignedDevice({
+          ...deviceOptions,
+          token,
+          nonce: "nonce-device-token",
+        });
         for (const authMethod of ["token", "password", "device-token", "none"] as const) {
           resolveConnectAuthStateMock.mockResolvedValueOnce({
             authResult: { ok: true, method: authMethod },
@@ -310,8 +339,9 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
           });
           harness.sendConnect(`connect-${authMethod}`, {
             ...TEST_CONNECT_PARAMS,
-            scopes: ["operator.read"],
+            scopes,
             caps: [],
+            ...(authMethod === "device-token" ? { device, auth: { deviceToken: token } } : {}),
           });
           await harness.whenAttached;
           const resolvedProfileId = expectAuthenticatedOwnerReconnect(harness.client, {
@@ -656,7 +686,7 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
         ).toEqual([]);
         expect(
           [...harness.logGateway.error.mock.calls, ...harness.logGateway.warn.mock.calls]
-            .flat()
+            .map(([message]) => message)
             .join(" "),
         ).toContain(`synthetic ${step} failure`);
         vi.mocked(handleGatewayRequest).mockImplementationOnce(async ({ respond }) => {
@@ -864,7 +894,7 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
       await health(true);
       await health(false, null);
       await health(false, { ...cached, ts: now - HEALTH_REFRESH_INTERVAL_MS });
-      expect(refreshHealthSnapshot).toHaveBeenCalledTimes(4);
+      expect(refreshHealthSnapshot).toHaveBeenCalledTimes(2);
       expect(refreshHealthSnapshot).toHaveBeenNthCalledWith(2, {
         probe: true,
         includeSensitive: false,
@@ -872,7 +902,7 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
 
       now += HEALTH_REFRESH_INTERVAL_MS;
       await connect();
-      expect(refreshHealthSnapshot).toHaveBeenCalledTimes(5);
+      expect(refreshHealthSnapshot).toHaveBeenCalledTimes(3);
       expect(refreshHealthSnapshot).toHaveBeenLastCalledWith({ probe: false });
       const otherOwner = vi.fn<GatewayRequestContext["refreshHealthSnapshot"]>(async () => cached);
       await connect(otherOwner);
@@ -957,7 +987,6 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
           /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
         ),
         identity: { type: "profile", id: profileId },
-        email: "alice@example.com",
         name: "alice",
         avatarUrl: expect.stringMatching(
           new RegExp(`^/api/users/${profileId}/avatar\\?v=\\d+$`, "u"),
@@ -1141,7 +1170,7 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
 
         harness.sendConnect("connect-github-identity-detached", {
           ...TEST_CONNECT_PARAMS,
-          caps: [],
+          scopes: ["operator.read"],
         });
 
         await waitForFast(() => {
@@ -1164,7 +1193,7 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
         const initialPresence = upsertPresenceMock.mock.calls.find(
           ([key]) => key === "conn-github-identity-detached",
         )?.[1];
-        expect(initialPresence).not.toHaveProperty("user");
+        expect(initialPresence).toHaveProperty("user", undefined);
         expect(harness.registeredProfileId).toBeUndefined();
         expect(harness.socketSend.mock.invocationCallOrder[0]).toBeLessThan(
           sync.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
@@ -1233,7 +1262,7 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
           });
           harness.sendConnect("connect-suspended-identity", {
             ...TEST_CONNECT_PARAMS,
-            caps: [],
+            scopes: ["operator.read"],
           });
           await waitForFast(() => expect(harness.socketSend).toHaveBeenCalled());
           await nextTurn();
@@ -1445,7 +1474,7 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
 
       harness.sendConnect("connect-github-identity-failure", {
         ...TEST_CONNECT_PARAMS,
-        caps: [],
+        scopes: ["operator.read"],
       });
 
       await waitForFast(() => {
@@ -1461,13 +1490,13 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
       const presence = upsertPresenceMock.mock.calls.find(
         ([key]) => key === "conn-github-identity-failure",
       )?.[1];
-      expect(presence).not.toHaveProperty("user");
+      expect(presence).toHaveProperty("user", undefined);
       expect(harness.refreshConnectedUserProfile).not.toHaveBeenCalled();
     });
   });
 
-  it.each(["owner", "proxy"] as const)(
-    "continues %s admission with unattributed presence when profile storage fails",
+  it.each(["owner", "proxy TUI", "proxy browser"] as const)(
+    "handles unavailable profile storage during %s admission",
     async (source) => {
       const profileWriter =
         source === "owner" ? ensureGatewayOwnerProfileMock : ensureProfileForEmailMock;
@@ -1498,12 +1527,33 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
         expect(harness.socketSend).toHaveBeenCalled();
         return;
       }
-      harness = connectTrustedProxyUser(loadConfigMock, "conn-profile-store-failure");
+      if (source === "proxy browser") {
+        harness = connectTrustedProxyUser(loadConfigMock, "browser-profile-store-failure");
+        await harness.runWhenIdle();
+        expect(harness.frames).toContainEqual(
+          expect.objectContaining({
+            ok: false,
+            error: expect.objectContaining({
+              code: ErrorCodes.UNAVAILABLE,
+              retryable: true,
+              details: { code: ConnectErrorDetailCodes.AUTHENTICATED_PROFILE_UNAVAILABLE },
+            }),
+          }),
+        );
+        expect(harness.client).toBeNull();
+        expect(upsertPresenceMock).not.toHaveBeenCalled();
+        return;
+      }
+      harness = connectTrustedProxyUser(loadConfigMock, "conn-profile-store-failure", {
+        id: "openclaw-tui",
+        mode: "ui",
+        platform: process.platform,
+      });
       await waitForFast(() => {
         expect(upsertPresenceMock).toHaveBeenCalledWith(
           "conn-profile-store-failure",
-          expect.objectContaining({
-            user: { id: "alice@example.com", email: "alice@example.com" },
+          expect.not.objectContaining({
+            user: expect.anything(),
           }),
           { pending: true },
         );
@@ -1790,46 +1840,38 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
     expect(response?.error?.retryAfterMs).toBeGreaterThan(0);
   });
 
-  it.each([false, true])(
-    "retains handshake-attested operator locality (remote: %s)",
-    async (remote) => {
-      const harness = attachGatewayHarness({
-        connId: "operator-authority",
-        connectNonce: "operator-authority",
-        ...(remote ? REMOTE_BACKEND_OPTIONS : {}),
-      });
-      harness.sendConnect("connect", {
-        ...BACKEND_CONNECT_PARAMS,
-        scopes: ["operator.admin"],
-        ...(remote ? { auth: { token: "gateway-token" } } : {}),
-      });
-      await harness.whenAttached;
-      const client = harness.client as GatewayWsClient;
-      expect(client.clientIp).toBe(remote ? "203.0.113.50" : undefined);
-      expect(client.internal?.isLocalClient).toBe(remote ? undefined : true);
-      const runId = `${remote ? "remote" : "local"}-operator-run`;
-      expect(
-        resolveGatewayCronCreatorAuthorityAdmission({
-          runId,
-          resolvedSessionKey: "agent:main:main",
-          client,
-          request: { message: "hello", idempotencyKey: runId },
-          hasRestoredCronContinuation: false,
-          isOneShotModelRun: false,
-        }),
-      ).toEqual(remote ? undefined : { runId, callerOrigin: { kind: "local" } });
-    },
-  );
+  it("admits an authless local socket as the local host, with the owner's automations", async () => {
+    const harness = attachGatewayHarness({
+      connId: "operator-authority",
+      connectNonce: "operator-authority",
+    });
+    harness.sendConnect("connect", { ...BACKEND_CONNECT_PARAMS, scopes: ["operator.admin"] });
+    await harness.whenAttached;
+    const client = harness.client as GatewayWsClient;
+    expect(client.internal?.isLocalClient).toBe(true);
+    expect(client.authPolicy?.authMethod).toBe("none");
+    // Gateway startup creates the owner profile for an authless Gateway.
+    await ensureCanonicalGatewayOwnerProfile("Owner");
+    const admitted = await prepareGatewayOperatorRunAuthority({
+      client,
+      context: { getRuntimeConfig: () => loadConfigMock() as OpenClawConfig },
+    });
+    onTestFinished(() => admitted?.release());
+    expect(admitted?.authority).toMatchObject({
+      profileId: "gateway-owner",
+      grant: { owner: true, automations: "manage" },
+    });
+  });
 
   it.each([
-    ["openclaw-control-ui", "operator.admin", true],
-    ["openclaw-control-ui", "operator.read", false],
-    ["openclaw-control-ui", "operator.write", false],
-    ["openclaw-control-ui", "operator.cron", false],
-    ["openclaw-tui", "operator.admin", false],
+    ["openclaw-control-ui", "operator.admin", "manage"],
+    ["openclaw-control-ui", "operator.read", "none"],
+    ["openclaw-control-ui", "operator.write", "self"],
+    ["openclaw-control-ui", "operator.cron", "self"],
+    ["openclaw-tui", "operator.admin", "manage"],
   ] as const)(
-    "records authenticated remote management authority for %s with %s: %s",
-    async (id, scope, allowed) => {
+    "admits a remote %s person with %s for %s automations",
+    async (id, scope, expected) => {
       await withOpenClawTestState(
         { label: "gateway-control-ui-admin", prepareProfileCatalog: true },
         async () => {
@@ -1837,22 +1879,12 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
             scope,
           ]);
           await harness.whenAttached;
-          expect(harness.client).toMatchObject({ connect: { scopes: [scope] } });
-          const admission = resolveGatewayCronCreatorAuthorityAdmission({
-            runId: "control-ui-admin-run",
-            resolvedSessionKey: "agent:main:main",
+          const admitted = await prepareGatewayOperatorRunAuthority({
             client: harness.client as never,
-            request: { message: "manage an automation", idempotencyKey: "control-ui-admin-run" },
-            hasRestoredCronContinuation: false,
-            isOneShotModelRun: false,
+            context: { getRuntimeConfig: () => loadConfigMock() as OpenClawConfig },
           });
-          const expected = {
-            runId: "control-ui-admin-run",
-            callerOrigin: { kind: "unknown" },
-            callerScopedCreation: true,
-            ...(allowed ? { managementEntitlement: { source: "control-ui-admin" } } : {}),
-          };
-          expect(admission).toEqual(scope === "operator.read" ? undefined : expected);
+          onTestFinished(() => admitted?.release());
+          expect(admitted?.authority.grant.automations).toBe(expected);
         },
       );
     },
@@ -1974,10 +2006,10 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
         },
       });
       if (error) {
-        await waitForFast(() => expect(close).toHaveBeenCalledWith(1008, error));
+        await harness.runWhenIdle().then(() => expect(close).toHaveBeenCalledWith(1008, error));
         expect(harness.client).toBeNull();
       } else {
-        await waitForFast(() => expect(harness.socketSend).toHaveBeenCalled());
+        await harness.runWhenIdle().then(() => expect(harness.socketSend).toHaveBeenCalled());
         expect((harness.client as GatewayWsClient).internal?.agentRuntimeIdentity).toMatchObject({
           agentId: "ops",
           sessionKey: "agent:ops:telegram:direct:alice",
@@ -1988,5 +2020,3 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
     }
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

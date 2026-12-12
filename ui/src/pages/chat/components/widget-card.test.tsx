@@ -4,7 +4,7 @@ import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ApplicationContext } from "../../../app/context-types.ts";
 import type { ApplicationGatewaySnapshot } from "../../../app/gateway.ts";
-import { WIDGET_PROMPT_EVENT } from "../../../components/mcp-app-security.ts";
+import { WIDGET_PROMPT_EVENT } from "../../../components/mcp-app-pane-events.ts";
 import { ValueSignal } from "../../../lib/board/provider-signals.ts";
 import { mcpAppWidgetNameForViewId, type BoardProvider } from "../../../lib/board/provider.ts";
 import { bumpCanvasWidgetFrameConnectionGeneration } from "../../../lib/chat/canvas-widget-frame-generation.ts";
@@ -39,6 +39,8 @@ const actionButton = (host: HTMLElement) =>
 const pinButton = (host: HTMLElement) => host.querySelector<HTMLButtonElement>("[data-pin-widget]");
 const pinState = (button: HTMLButtonElement | null, label: string, disabled: boolean) =>
   expect(button).toMatchObject({ disabled, ariaLabel: label });
+const pinFailure = "Couldn’t pin to dashboard. Try again.";
+const pinTooltip = (button: HTMLButtonElement) => button.closest("openclaw-tooltip")?.content;
 const menuLabels = (host: HTMLElement) =>
   Array.from(host.querySelectorAll('[role="menuitem"]'), (item) => item.textContent?.trim());
 const widgetPorts: MessagePort[] = [];
@@ -53,7 +55,7 @@ const widgets = new Map<
 
 function documentPreview(
   id: string,
-  overrides: Partial<Extract<PreviewState["preview"], { kind: "canvas" }>> = {},
+  overrides: Partial<Extract<PreviewState["preview"], { kind: "canvas"; render: "url" }>> = {},
 ) {
   return {
     ...canvasPreview,
@@ -572,19 +574,17 @@ describe("widget-card", () => {
 
     mountWidget({ ...preview, title: "Updated release status" }, { boardProvider: provider }, host);
     expect(pinButton(host)).toBe(button);
-    expect(button).toMatchObject({ disabled: true, ariaLabel: "Pinning…", title: "Pinning…" });
+    pinState(button, "Pinning…", true);
+    expect(pinTooltip(button)).toBe("Pinning…");
 
     first.reject(new Error("Synthetic pin failure"));
-    await waitForSolid(() =>
-      expect(button).toMatchObject({
-        disabled: false,
-        ariaLabel: "Pin to dashboard",
-        title: "Could not pin to dashboard. Try again.",
-      }),
-    );
+    await waitForSolid(() => {
+      pinState(button, "Pin to dashboard", false);
+      expect(pinTooltip(button)).toBe(pinFailure);
+    });
     mountWidget({ ...preview, title: "Retained failure" }, { boardProvider: provider }, host);
     expect(pinButton(host)).toBe(button);
-    expect(button.title).toBe("Could not pin to dashboard. Try again.");
+    expect(pinTooltip(button)).toBe(pinFailure);
     button.click();
     await waitForSolid(() => pinState(button, "Pinning…", true));
     expect(pinWidget).toHaveBeenLastCalledWith({
@@ -623,24 +623,25 @@ describe("widget-card", () => {
     button.focus();
     button.click();
     pending.reject(new Error("Synthetic pin failure"));
-    await waitForSolid(() => expect(button.title).toBe("Could not pin to dashboard. Try again."));
+    await waitForSolid(() => expect(pinTooltip(button)).toBe(pinFailure));
     expect(pinButton(root.container)).toBe(button);
     expect(document.activeElement).toBe(button);
     expect(showToast).toHaveBeenCalledExactlyOnceWith({
-      message: "Could not pin to dashboard. Try again.",
+      severity: "error",
+      message: pinFailure,
     });
 
     setTitle("Updated chart");
     flush();
     expect(pinButton(root.container)).toBe(button);
     expect(document.activeElement).toBe(button);
-    expect(button.title).toBe("Could not pin to dashboard. Try again.");
+    expect(pinTooltip(button)).toBe(pinFailure);
     expect(showToast).toHaveBeenCalledTimes(1);
 
     snapshot.set({ widgets: [{ name: "widget" }] });
-    await waitForSolid(() => expect(button.title).toBe("Pinned"));
+    await waitForSolid(() => expect(pinTooltip(button)).toBe("Pinned"));
     snapshot.set({ widgets: [] });
-    await waitForSolid(() => expect(button.title).toBe("Pin to dashboard"));
+    await waitForSolid(() => expect(pinTooltip(button)).toBe("Pin to dashboard"));
     expect(showToast).toHaveBeenCalledTimes(1);
   });
 
@@ -920,4 +921,155 @@ describe("widget-card", () => {
       }
     },
   );
+});
+
+describe("Gateway canvas documents behind a remote-access loader", () => {
+  const entryUrl = "/__openclaw__/canvas/documents/cv_loader/index.html";
+  afterEach(() => {
+    document.documentElement.removeAttribute("data-openclaw-id-enabled");
+    document.documentElement.removeAttribute("data-openclaw-control-ui-base-path");
+    vi.unstubAllGlobals();
+  });
+
+  it.each(["transcript", "strict transcript"] as const)(
+    "reads the %s document through the page instead of an uncarried sandboxed frame",
+    async (surface) => {
+      document.documentElement.setAttribute("data-openclaw-id-enabled", "true");
+      document.documentElement.setAttribute("data-openclaw-control-ui-base-path", "");
+      vi.stubGlobal("__openclawTransport", { createWebSocket: () => undefined });
+      const fetch = vi.fn(
+        async () =>
+          new Response("<h1>Hosted canvas</h1>", {
+            headers: { "content-type": "text/html; charset=utf-8" },
+          }),
+      );
+      vi.stubGlobal("fetch", fetch);
+      const fixture = createApplicationGateway();
+      // SAFETY: These leaf renderers consume only the Gateway capability.
+      const provider = createSolidApplicationContextProvider({
+        gateway: fixture.gateway,
+      } as ApplicationContext);
+      const root = mountSolid(
+        () => (
+          <ToolPreview
+            preview={documentPreview("cv_loader", {
+              preferredHeight: 260,
+              sandbox: surface === "strict transcript" ? "strict" : "scripts",
+            })}
+            surface="chat_message"
+          />
+        ),
+        { wrapper: provider.wrapper },
+      );
+      await vi.dynamicImportSettled();
+      await waitForSolid(() =>
+        expect(root.container.querySelector("openclaw-chat-html-preview")).not.toBeNull(),
+      );
+      const preview = root.container.querySelector("openclaw-chat-html-preview")!;
+      expect(preview).toMatchObject({
+        html: "<h1>Hosted canvas</h1>",
+        assetBaseUrl: entryUrl,
+        embedSandboxMode: surface === "strict transcript" ? "strict" : "scripts",
+      });
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(entryUrl, { credentials: "same-origin" });
+      expect(root.container.querySelector(`iframe[src="${entryUrl}"]`)).toBeNull();
+      expect(
+        root.container.querySelector<HTMLElement>(".chat-tool-card__loader-frame")?.style.height,
+      ).toBe("260px");
+      const exportImage = vi.spyOn(widgetExport, "exportWidget").mockResolvedValue("html");
+      onTestFinished(() => exportImage.mockRestore());
+      document.body.append(root.container);
+      await downloadWidget(root.container);
+      expect(exportImage).toHaveBeenCalledExactlyOnceWith("download", undefined, undefined, {
+        documentHtml: "<h1>Hosted canvas</h1>",
+      });
+      root.unmount();
+    },
+  );
+  it("reads a side-panel document through the page instead of an uncarried sandboxed frame", async () => {
+    document.documentElement.setAttribute("data-openclaw-id-enabled", "true");
+    document.documentElement.setAttribute("data-openclaw-control-ui-base-path", "");
+    vi.stubGlobal("__openclawTransport", { createWebSocket: () => undefined });
+    const fetch = vi.fn(
+      async () =>
+        new Response("<h1>Side panel canvas</h1>", {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const fixture = createApplicationGateway();
+    // SAFETY: These leaf renderers consume only the Gateway capability.
+    const provider = createSolidApplicationContextProvider({
+      gateway: fixture.gateway,
+    } as ApplicationContext);
+    const root = mountSolid(
+      () => (
+        <SidebarPanel
+          content={{ kind: "canvas", docId: "cv_loader", entryUrl, preferredHeight: 300 }}
+          showingRawText={false}
+          error={null}
+          onRetry={() => {}}
+          onClose={() => {}}
+          onViewRawText={() => {}}
+          onClick={() => {}}
+          onKeydown={() => {}}
+          attachmentRuntime={{}}
+        />
+      ),
+      { wrapper: provider.wrapper },
+    );
+    await vi.dynamicImportSettled();
+    await waitForSolid(() =>
+      expect(root.container.querySelector("openclaw-chat-html-preview")).not.toBeNull(),
+    );
+    expect(root.container.querySelector("openclaw-chat-html-preview")).toMatchObject({
+      html: "<h1>Side panel canvas</h1>",
+      assetBaseUrl: entryUrl,
+      embedSandboxMode: "scripts",
+    });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(entryUrl, { credentials: "same-origin" });
+    expect(root.container.querySelector("iframe.chat-tool-card__preview-frame")).toBeNull();
+    expect(
+      root.container.querySelector<HTMLElement>(".chat-tool-card__loader-frame")?.style.height,
+    ).toBe("300px");
+    root.unmount();
+  });
+
+  it("retries a Gateway canvas document whose first read failed", async () => {
+    document.documentElement.setAttribute("data-openclaw-id-enabled", "true");
+    document.documentElement.setAttribute("data-openclaw-control-ui-base-path", "");
+    vi.stubGlobal("__openclawTransport", { createWebSocket: () => undefined });
+    let online = false;
+    const fetch = vi.fn(async () =>
+      online
+        ? new Response("<h1>Back online</h1>", { headers: { "content-type": "text/html" } })
+        : new Response("offline", { status: 503 }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const fixture = createApplicationGateway();
+    // SAFETY: These leaf renderers consume only the Gateway capability.
+    const provider = createSolidApplicationContextProvider({
+      gateway: fixture.gateway,
+    } as ApplicationContext);
+    const root = mountSolid(
+      () => <ToolPreview preview={documentPreview("cv_loader")} surface="chat_message" />,
+      { wrapper: provider.wrapper },
+    );
+    await vi.dynamicImportSettled();
+    const retry = () =>
+      root.container.querySelector<HTMLButtonElement>(".chat-html-preview__error button");
+    await waitForSolid(() => expect(retry()).not.toBeNull());
+    expect(root.container.textContent).toContain("Preview unavailable");
+    const failedReads = fetch.mock.calls.length;
+    online = true;
+    retry()!.click();
+    await vi.dynamicImportSettled();
+    await waitForSolid(() =>
+      expect(root.container.querySelector("openclaw-chat-html-preview")).toMatchObject({
+        html: "<h1>Back online</h1>",
+      }),
+    );
+    expect(fetch.mock.calls.length - failedReads).toBe(1);
+    root.unmount();
+  });
 });

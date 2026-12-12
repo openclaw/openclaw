@@ -25,6 +25,7 @@ import { WITHOUT_OPENAI_ENV_AUTH } from "../test-helpers.env.js";
 import { buildModelsListResult, prepareModelsListResult } from "./models-list-result.js";
 import {
   createModelsListTestContext,
+  listModels,
   providerCatalogEntry,
 } from "./models-list-result.openai-routes.test-support.js";
 
@@ -165,6 +166,69 @@ it.each(["profile", "direct"] as const)(
     expect(read()).not.toHaveProperty("serviceTierObservations");
     expect(read()).toMatchObject({ serviceTiers: advertisedTiers });
   },
+);
+it.each(["profile", "direct"] as const)(
+  "offers %s API keys only the tiers their account advertises for each model",
+  (source) =>
+    withOpenClawTestState(
+      {
+        layout: "state-only",
+        prefix: "api-key-tiers-",
+        agentEnv: "main",
+        env: WITHOUT_OPENAI_ENV_AUTH,
+      },
+      async (state) => {
+        // GPT-6 Cyber advertises no speed tier, GPT-6 Sol only Fast; one model has no row.
+        const ids = ["synthetic-standard-only", "synthetic-fast-only", "synthetic-unadvertised"];
+        const profileId = source === "profile" ? "openai:api-fixture" : undefined;
+        const cfg = modelConfig(ids);
+        if (source === "direct") {
+          cfg.models = {
+            providers: {
+              openai: { ...platformRoute, auth: "api-key", apiKey: apiCredential.key, models: [] },
+            },
+          };
+        }
+        const read = async (outcomeProfileId = profileId) => {
+          const result = await listModels({
+            agentDir: state.agentDir("main"),
+            workspaceDir: state.workspaceDir,
+            cfg,
+            catalog: ids.map((id) => catalogModel(id)),
+            preparedOnly: true,
+            includeDefaultModels: false,
+            preparedAuthStore: {
+              version: 1,
+              profiles: profileId ? { [profileId]: apiCredential } : {},
+            },
+            routeResolverFactory: routeResolverFactory(dualRoutes),
+            catalogDiagnostics: {
+              providerOutcomes: [
+                {
+                  provider: "openai",
+                  ...(outcomeProfileId ? { profileId: outcomeProfileId } : {}),
+                  status: "ready",
+                  modelServiceTiers: [
+                    [ids[0], []],
+                    [ids[1], ["priority"]],
+                  ].map(([modelId, serviceTiers]) => ({
+                    modelId: modelId as string,
+                    runtimeId: "openclaw",
+                    api: platformRoute.api,
+                    baseUrl: platformRoute.baseUrl,
+                    serviceTiers: serviceTiers as string[],
+                  })),
+                },
+              ],
+            },
+          });
+          return ids.map((id) => result.models.find((model) => model.id === id)?.serviceTiers);
+        };
+        expect(await read()).toEqual([[], ["priority"], advertisedTiers]);
+        // Another account's listing says nothing about this key.
+        expect(await read("openai:other-account")).toEqual(ids.map(() => advertisedTiers));
+      },
+    ),
 );
 it.for(["codex", "openclaw"] as const)(
   "filters Codex tiers with %s selected while retaining account scope",
@@ -338,15 +402,34 @@ it("publishes provider tier restrictions through the model catalog projection", 
       id: "openai",
       label: "OpenAI",
       auth: [],
-      resolveFastModeSupport: ({ modelId }) => modelId === ids[0],
-      resolveServiceTiers: ({ modelId }) =>
-        modelId === ids[0] ? ["default", "priority"] : ["default"],
+      resolveFastModeSupport: ({ supportedServiceTiers }) =>
+        supportedServiceTiers?.includes("priority"),
+      resolveServiceTiers: ({ supportedServiceTiers }) => supportedServiceTiers,
     },
   });
   const context = createModelsListTestContext({
     pluginRegistry,
     cfg: modelConfig(ids),
-    catalog: ids.map((id) => catalogModel(id)),
+    catalog: ids.map((id, i) => ({
+      ...catalogModel(id),
+      compat: { supportedServiceTiers: i === 0 ? ["default", "priority"] : ["default"] },
+    })),
+    catalogDiagnostics: {
+      providerOutcomes: [
+        {
+          provider: "openai",
+          profileId: "openai:policy-fixture",
+          status: "ready",
+          modelServiceTiers: ids.map((modelId) => ({
+            modelId,
+            runtimeId: "openclaw",
+            api: platformRoute.api,
+            baseUrl: platformRoute.baseUrl,
+            serviceTiers: ["default", "priority", "ultrafast"],
+          })),
+        },
+      ],
+    },
     preparedAuthStore: { version: 1, profiles: { "openai:policy-fixture": apiCredential } },
   });
   const result = await preparePublic(context);

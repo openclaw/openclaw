@@ -4,11 +4,12 @@ import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-str
 import {
   createOpenAIHostedWebSearchWrapper,
   mergeTransportHeaders,
+  wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { asOptionalRecord, normalizeFastMode } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { classifyOpenAIBaseUrl } from "./base-url.js";
 import { resolveNativeWebSearch } from "./native-web-search-policy.js";
-import { resolveOpenAIModelServiceTiers } from "./service-tier-policy.js";
+import { resolveOpenAIServiceTierPolicy } from "./service-tier-policy.js";
 import { TOKEN_SHARING_AUTH_FLOW } from "./token-sharing.js";
 
 const { wrapStreamFn } = buildProviderStreamFamilyHooks("openai-responses-defaults");
@@ -16,31 +17,79 @@ const SIWC_SERVICE_TIERS = ["default", "priority", "ultrafast", "slow"];
 
 export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
   let streamContext = ctx;
-  const serviceTiers = ctx.model
-    ? resolveOpenAIModelServiceTiers({
+  const tierPolicy = ctx.model
+    ? resolveOpenAIServiceTierPolicy({
         modelId: ctx.model.id,
+        supportedServiceTiers: ctx.model.compat?.supportedServiceTiers,
         api: ctx.model.api,
         baseUrl: ctx.model.baseUrl,
       })
     : undefined;
-  if (serviceTiers) {
-    // Resolve each call so timed Auto still expires; explicit API tiers remain operator-owned.
+  const fastAllowed = tierPolicy?.tiers.includes("priority") ?? true;
+  if (tierPolicy && (!tierPolicy.enforceDeclaredTiers || !fastAllowed)) {
+    const raw = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
     streamContext = {
       ...ctx,
       extraParams: {
         ...ctx.extraParams,
+        ...(tierPolicy.enforceDeclaredTiers && raw !== undefined
+          ? {
+              serviceTier:
+                ctx.extraParams?.serviceTier ?? ctx.extraParams?.service_tier ?? "default",
+            }
+          : {}),
         fastMode: () => {
-          const raw = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
           const requested = normalizeFastMode(typeof raw === "function" ? raw() : raw);
+          if (tierPolicy.enforceDeclaredTiers) {
+            return requested === true ? false : requested;
+          }
           if (requested === undefined) {
             return undefined;
           }
-          if (!serviceTiers.includes("priority")) {
+          if (!fastAllowed) {
             return false;
           }
           return requested === "ultrafast" ? true : requested;
         },
       },
+    };
+  }
+  if (tierPolicy?.enforceDeclaredTiers) {
+    const underlying = ctx.streamFn ?? streamSimple;
+    streamContext = {
+      ...streamContext,
+      streamFn: (model, context, options) =>
+        underlying(
+          !fastAllowed &&
+            tierPolicy.tiers.includes("ultrafast") &&
+            model.compat !== ctx.model?.compat
+            ? {
+                ...model,
+                compat: { ...model.compat, supportedServiceTiers: [...tierPolicy.tiers] },
+              }
+            : model,
+          context,
+          {
+            ...options,
+            onPayload: wrapProviderPayloadHook(
+              options?.onPayload,
+              (payload, transformed) => {
+                const tier = asOptionalRecord(transformed ?? payload)?.service_tier;
+                if (
+                  (tier === "ultrafast" || tier === "priority") &&
+                  !tierPolicy.tiers.includes(tier)
+                ) {
+                  throw new Error(
+                    `${model.id} does not support ${tier === "ultrafast" ? "Ultrafast" : "Fast"}. Choose a supported speed.`,
+                  );
+                }
+                return transformed;
+              },
+              undefined,
+              true,
+            ),
+          },
+        ),
     };
   }
   const configuredAccessPrograms = ctx.extraParams?.accessPrograms;
@@ -79,15 +128,19 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
         }
         return underlying(model, context, {
           ...options,
-          onPayload: async (payload, payloadModel) => {
-            const transformed = await options?.onPayload?.(payload, payloadModel);
-            const request = asOptionalRecord(transformed ?? payload);
-            if (!request) {
-              throw new Error("OpenAI access programs require a Responses request object.");
-            }
-            // Program selection and speed are independent; neither grants account access.
-            return { ...request, access_programs: cyber === undefined ? {} : { cyber } };
-          },
+          onPayload: wrapProviderPayloadHook(
+            options?.onPayload,
+            (payload, transformed) => {
+              const request = asOptionalRecord(transformed ?? payload);
+              if (!request) {
+                throw new Error("OpenAI access programs require a Responses request object.");
+              }
+              // Program selection and speed are independent; neither grants account access.
+              return { ...request, access_programs: cyber === undefined ? {} : { cyber } };
+            },
+            undefined,
+            true,
+          ),
         });
       },
     };
@@ -99,7 +152,6 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
       extraParams: {
         ...streamContext.extraParams,
         transport: "sse",
-        responsesServerCompaction: false,
       },
       streamFn: (model, context, options) => {
         // Required by the OSS preview; remove when OpenAI retires this header.
@@ -112,38 +164,50 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
           }),
           transport: "sse",
           replayResponsesItemIds: false,
-          onPayload: async (payload, payloadModel) => {
-            // Run caller and normal provider transforms first; scoped credential policy wins last.
-            const transformed = await options?.onPayload?.(payload, payloadModel);
-            const request = asOptionalRecord(transformed ?? payload);
-            if (!request) {
-              throw new Error("ChatGPT token sharing requires a Responses request object.");
-            }
-            if (
-              request.service_tier != null &&
-              !SIWC_SERVICE_TIERS.some((tier) => tier === request.service_tier)
-            ) {
-              throw new Error(
-                "Sign in with ChatGPT does not support this service tier. " +
-                  `Remove serviceTier/service_tier from the model params or select one of: ${SIWC_SERVICE_TIERS.join(", ")}.`,
-              );
-            }
-            request.store = false;
-            // Direct SIWC rejects these API request controls, including the model's default token cap.
-            for (const field of [
-              "context_management",
-              "metadata",
-              "max_output_tokens",
-              "temperature",
-              "top_p",
-              "prompt_cache_retention",
-            ]) {
-              delete request[field];
-            }
-            return request;
-          },
+          onPayload: wrapProviderPayloadHook(
+            options?.onPayload,
+            (payload, transformed) => {
+              // Scoped credential policy wins after caller and provider transforms.
+              const request = asOptionalRecord(transformed ?? payload);
+              if (!request) {
+                throw new Error("ChatGPT token sharing requires a Responses request object.");
+              }
+              if (
+                request.service_tier != null &&
+                !SIWC_SERVICE_TIERS.some((tier) => tier === request.service_tier)
+              ) {
+                throw new Error(
+                  "Sign in with ChatGPT does not support this service tier. " +
+                    `Remove serviceTier/service_tier from the model params or select one of: ${SIWC_SERVICE_TIERS.join(", ")}.`,
+                );
+              }
+              request.store = false;
+              // Direct SIWC rejects these API request controls, including the model's default token cap.
+              for (const field of [
+                "context_management",
+                "metadata",
+                "max_output_tokens",
+                "temperature",
+                "top_p",
+                "prompt_cache_retention",
+              ]) {
+                delete request[field];
+              }
+              return request;
+            },
+            undefined,
+            true,
+          ),
         };
-        return underlying(model, context, sharingOptions);
+        // SIWC runs on the Platform route, where the transport's session_id affinity
+        // header is off by default and the catalog guard drops a configured opt-in. The
+        // subscription backend keys its prompt cache on that header, so opt this route in;
+        // the transport still honours caller headers and cache-disabled turns.
+        const sharingModel =
+          model.compat && "sendSessionIdHeader" in model.compat
+            ? model
+            : { ...model, compat: { ...model.compat, sendSessionIdHeader: true } };
+        return underlying(sharingModel, context, sharingOptions);
       },
     };
   }

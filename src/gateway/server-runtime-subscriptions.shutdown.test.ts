@@ -17,7 +17,12 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { heartbeatNotifications } from "../infra/heartbeat-events.js";
+import { createMainThreadStallMonitor } from "../infra/main-thread-stall.js";
+import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
+import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
+import { readGlobalSingleton } from "../shared/global-singleton.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { broadcastFor, createBroadcastPeer } from "./server-broadcast.test-support.js";
 import { GatewayConnectionWork } from "./server-connection-work.js";
 import { startGatewayEventSubscriptions } from "./server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "./server-runtime-subscriptions.test-support.js";
@@ -47,7 +52,48 @@ vi.mock("../audit/audit-recorder.js", () => ({
   }),
 }));
 
+it("attributes detached lifecycle and transcript fan-out to session-event publication", async () => {
+  const params = createSubscriptionTestFixture().createParams();
+  const sessionKey = "agent:main:publication";
+  params.sessionEventSubscribers.subscribe("viewer");
+  let now = 0;
+  const monitor = createMainThreadStallMonitor(() => now);
+  const viewer = createBroadcastPeer("viewer", true);
+  viewer.client.socket.recordEventSent = () => {
+    now += 300;
+  };
+  params.broadcastToConnIds = broadcastFor([viewer]).broadcastToConnIds;
+  const subscriptions = startGatewayEventSubscriptions(params);
+  try {
+    emitSessionLifecycleEvent({ sessionKey, agentId: "main", reason: "delete" });
+    emitSessionTranscriptUpdate({
+      target: { sessionKey, agentId: "main", sessionId: "publication" },
+      messageSeq: 1,
+      message: { role: "user", content: "Synthetic message" },
+    });
+    await subscriptions.agentUnsub();
+    expect(viewer.frames.map(({ event }) => event).toSorted()).toEqual([
+      "session.message",
+      "sessions.changed",
+    ]);
+    expect(monitor.drain().stalls.map(({ task, taskMs }) => [task, taskMs])).toEqual([
+      ["gateway:session-event:publish", 300],
+      ["gateway:session-event:publish", 300],
+    ]);
+  } finally {
+    monitor.stop();
+    heartbeatNotifications.onEvent = () => {};
+    subscriptions.transcriptUnsub();
+    subscriptions.lifecycleUnsub();
+  }
+});
+
 it("coalesces background process changes without invalidating session rows and stops on disposal", async () => {
+  const listeners = readGlobalSingleton(Symbol.for("openclaw.internalSessionTranscriptListeners"));
+  if (!(listeners instanceof Set)) {
+    throw new Error("Transcript listener registry is unavailable");
+  }
+  const baseline = listeners.size;
   vi.useFakeTimers();
   const params = createSubscriptionTestFixture().createParams();
   const unsubs = startGatewayEventSubscriptions(params);
@@ -87,6 +133,7 @@ it("coalesces background process changes without invalidating session rows and s
     await unsubs.agentUnsub();
     heartbeatNotifications.onEvent = () => {};
     unsubs.transcriptUnsub();
+    expect.soft(listeners.size).toBe(baseline);
     unsubs.lifecycleUnsub();
     resetProcessRegistryForTests();
   }

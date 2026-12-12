@@ -1092,5 +1092,3 @@ export function createPluginLoaderModuleCacheKey(params: {
   const aliasMapKey = (facts.moduleKey ??= createJitiAliasContentCacheKey(params.aliasMap));
   return `${params.tryNative ? "native" : "transform"}\0${aliasMapKey}`;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

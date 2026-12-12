@@ -1,3 +1,4 @@
+import { AbortController as TelegramAbortController } from "abort-controller";
 import { Api } from "grammy";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -78,29 +79,25 @@ describe("createTelegramSendChatActionHandler", () => {
     await first;
   });
 
-  it("keeps root-chat actions independent from another topic", async () => {
+  it("refreshes only the delivered scope's action", async () => {
     const pending = createDeferred<true>();
     const fn = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(true);
-    const { send } = setup(fn);
+    const { handler, send } = setup(fn);
 
     const first = send(-100);
-    await send(-100, 2);
+    await Promise.all([send(-100, 2), send(-200)]);
 
-    expect(fn).toHaveBeenCalledTimes(2);
-    expect(fn).toHaveBeenNthCalledWith(1, -100, "typing", undefined);
     expect(fn).toHaveBeenNthCalledWith(2, -100, "typing", { message_thread_id: 2 });
+    handler.noteMessageDelivered(-100);
     pending.resolve(true);
     await first;
 
     now = 4999;
-    await send(-100);
-    await send(-100, 2);
-    expect(fn).toHaveBeenCalledTimes(2);
-
-    now = 5000;
-    await send(-100);
-    await send(-100, 2);
+    await Promise.all([send(-100), send(-100, 2), send(-200)]);
     expect(fn).toHaveBeenCalledTimes(4);
+    handler.noteMessageDelivered(-100, 2);
+    await send(-100, 2);
+    expect(fn).toHaveBeenCalledTimes(5);
   });
 
   it.each([
@@ -127,6 +124,55 @@ describe("createTelegramSendChatActionHandler", () => {
       now += 1;
       await send(chatId);
       expect(fn).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["caller", "transport", "retired"] as const)(
+    "applies account cooldown only for transport aborts (%s)",
+    async (source) => {
+      const started = createDeferred<void>();
+      const response = createDeferred<Response>();
+      const abortTransport = () => response.reject(new DOMException("Aborted", "AbortError"));
+      const fetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockImplementationOnce((_input, init) => {
+          init?.signal?.addEventListener("abort", abortTransport, { once: true });
+          started.resolve();
+          return response.promise;
+        })
+        .mockResolvedValue(Response.json({ ok: true, result: true }));
+      const api = new Api("123:backoff", { fetch: asTelegramClientFetch(fetch) });
+      const logger = vi.fn();
+      const retirement = new AbortController();
+      api.config.use(createHandler({ logger, retirementSignal: retirement.signal }).apiTransformer);
+      const owner = new TelegramAbortController();
+      const first = api.sendChatAction(111, "typing", {}, owner.signal);
+      await started.promise;
+      if (source === "caller") {
+        owner.abort();
+      } else {
+        if (source === "retired") {
+          retirement.abort();
+        }
+        abortTransport();
+      }
+      await expect(first).rejects.toMatchObject({
+        name: "HttpError",
+        error: { name: "AbortError" },
+      });
+
+      if (source === "retired") {
+        expect(logger).toHaveBeenCalledWith(expect.stringContaining("Cooling down"));
+        return;
+      }
+      const next = api.sendChatAction(222, "typing");
+      if (source === "caller") {
+        await expect(next).resolves.toBe(true);
+        expect(fetch).toHaveBeenCalledTimes(2);
+      } else {
+        await expect(next).rejects.toThrow("transient cooldown active");
+        expect(fetch).toHaveBeenCalledOnce();
+      }
     },
   );
 

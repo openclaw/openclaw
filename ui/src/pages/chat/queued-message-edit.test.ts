@@ -20,8 +20,9 @@ import {
   renderComposerInto,
   disposeComposer,
 } from "./chat-composer.test-support.ts";
-import { applyChatAgentsList } from "./chat-history.ts";
-import { makeChatHost } from "./chat-host.test-support.ts";
+import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import { applyChatAgentsList, loadChatHistory } from "./chat-history.ts";
+import { createBrowserAnnotationAttachment, makeChatHost } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession as admitForSession } from "./chat-outbox-admission.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
@@ -32,7 +33,7 @@ import {
   steerQueuedChatMessage as steerQueued,
 } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import { OFFLINE_QUEUE_STORAGE_ERROR } from "./chat-send-support.ts";
+import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import {
   activeQueuedMessageEdit as activeEdit,
@@ -192,7 +193,7 @@ it("rejects inline /compact without losing the source row", async () => {
   expect(storedOrder(host)).toEqual(["message 1"]);
   expect(host.chatQueuedEdit?.draftText).toBe(command);
   expect(sendRequest).not.toHaveBeenCalled();
-  expect(host.chatError).toContain("Queued-row edits cannot run commands or stop aliases");
+  expect(host.chatError).toContain("Queued-row edits cannot run commands");
 });
 
 it.each(["move", "remove"])("retains edits after peer %s and navigation", async (mutation) => {
@@ -220,10 +221,50 @@ it.each(["move", "remove"])("retains edits after peer %s and navigation", async 
   expect(host.chatQueuedEdit?.source).toBe(captured);
   expect(storedOrder(host)).toEqual(expectedOrder);
   expect(host.chatQueuedEdit?.draftText).toBe("message 1, corrected");
-  expect(host.chatError).toContain("This queued message changed while you were editing.");
+  expect(host.chatError).toContain("The queued message changed.");
   expect(cancelEdit(host as never)).toBe(true);
   expect(storedOrder(host)).toEqual(expectedOrder);
 });
+
+it.each(["message 1, corrected", "/review-this queued correction"])(
+  "sends a queued edit once after reconnect history settles without another submit: %s",
+  async (draft) => {
+    const history = createDeferred<ChatHistoryResult>();
+    const result: ChatHistoryResult = {
+      messages: [],
+      sessionInfo: {
+        key: SESSION_KEY,
+        sessionId: "queued-edit-session",
+        kind: "direct",
+        hasActiveRun: false,
+      },
+    };
+    const historyRequest = vi.fn(() => history.promise);
+    const { host, sendRequest } = sendFixture([{}], {
+      currentSessionId: "queued-edit-session",
+      requestHandlers: { "chat.startup": historyRequest },
+    });
+    startEdit(host, "queued-1", draft);
+    const loading = loadChatHistory(host, { startup: true, deferBranches: true });
+    const sending = submitQueuedEdit(host);
+    try {
+      await vi.waitFor(() => expect(historyRequest).toHaveBeenCalledOnce());
+      expect(sendRequest).not.toHaveBeenCalled();
+      expect(storedOrder(host)).toEqual(["message 1"]);
+      expect(host.chatQueuedEdit?.draftText).toBe(draft);
+      history.resolve(result);
+      await Promise.all([loading, sending]);
+      expect(sendRequest).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sessionKey: SESSION_KEY, message: draft }),
+      );
+      expect(host.chatQueuedEdit).toBeNull();
+      expect(historyRequest).toHaveBeenCalledOnce();
+    } finally {
+      history.resolve(result);
+      await Promise.all([loading, sending]);
+    }
+  },
+);
 
 it.each(["cancelled", "changed"])("aborts edits %s during refresh", async (change) => {
   const { history, historyRequest, sendRequest, host } = historyRefreshFixture();
@@ -243,14 +284,19 @@ it.each(["cancelled", "changed"])("aborts edits %s during refresh", async (chang
   expect(sendRequest).not.toHaveBeenCalled();
 });
 
-it("preserves attachments and reply context on the replacement", async () => {
+it("keeps the screenshot and reply without restoring the deleted page description", async () => {
+  const { browserAnnotation } = createBrowserAnnotationAttachment("att-kept", "Page description");
   const kept = registerChatAttachmentPayload({
-    attachment: { id: "att-kept", mimeType: "image/png" },
+    attachment: { id: "att-kept", mimeType: "image/png", browserAnnotation },
     dataUrl: "data:image/png;base64,cG5n",
     file: new File(["png"], "att-kept.png", { type: "image/png" }),
   });
   stagedAttachments.push(kept);
-  const { host } = queueHost([{}, { attachments: [kept], replyToId: "reply-source" }, {}]);
+  const { host } = queueHost([
+    {},
+    { text: "Page description\n\nOriginal", attachments: [kept], replyToId: "reply-source" },
+    {},
+  ]);
   startEdit(host, "queued-2", "message 2, corrected");
   await submitQueuedEdit(host);
 
@@ -280,7 +326,7 @@ it("retains the source after a failed replacement write", async () => {
   expect(storedOrder(host)).toEqual(["message 1", "message 2", "message 3"]);
   expect(isEditing(host as never, "queued-2")).toBe(true);
   expect(host.chatQueuedEdit?.draftText).toBe("message 2, corrected");
-  expect(host.chatError).toContain("Your edit could not be saved in this browser.");
+  expect(host.chatError).toContain("Couldn’t save your edit.");
   vi.restoreAllMocks();
   await submitQueuedEdit(host);
   expect(storedOrder(host)).toEqual(["message 1", "message 2, corrected", "message 3"]);
@@ -328,14 +374,14 @@ it("clears reorder conflicts after editing ends", () => {
 it("preserves unrelated errors after a queue move", () => {
   const { host } = queueHost([{}, {}]);
   host.lastError = "History could not be refreshed";
-  host.chatError = OFFLINE_QUEUE_STORAGE_ERROR;
+  host.chatError = chatOfflineQueueStorageError();
 
   expect(moveQueued(host as never, "queued-2", "queued-1")).toBe("moved");
 
   expect(storedOrder(host)).toEqual(["message 2", "message 1"]);
   expect(host).toMatchObject({
     lastError: "History could not be refreshed",
-    chatError: OFFLINE_QUEUE_STORAGE_ERROR,
+    chatError: chatOfflineQueueStorageError(),
   });
 });
 

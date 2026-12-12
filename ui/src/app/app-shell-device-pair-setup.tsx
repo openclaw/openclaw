@@ -1,5 +1,5 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
-import { children, Errored, isPending, lazy, Loading, Show } from "solid-js";
+import { createSignal, Errored, lazy, Loading, Show } from "solid-js";
 import { t } from "../lib/reactive/i18n.ts";
 
 type DevicePairSetupModule = typeof import("../pages/devices/view-pairing.tsx");
@@ -13,26 +13,29 @@ export function DevicePairSetup(props: { props: DevicePairSetupProps }): SolidJS
   return (
     <Show when={props.props.open}>
       {(_open) => {
-        // Observe the lazy content while Errored retains its fallback during a retry.
-        const content = children(() => <PairingDialog {...props.props} />);
+        const [attempt, setAttempt] = createSignal(0);
         return (
-          <Errored
-            fallback={(_error, reset) => (
-              <PairingDialogFallback
-                failed={!isPending(() => content())}
-                retry={reset}
-                onClose={() => props.props.onClose()}
-              />
-            )}
+          <Loading
+            on={attempt()}
+            fallback={
+              <PairingDialogFallback failed={false} onClose={() => props.props.onClose()} />
+            }
           >
-            <Loading
-              fallback={
-                <PairingDialogFallback failed={false} onClose={() => props.props.onClose()} />
-              }
+            <Errored
+              fallback={(_error, reset) => (
+                <PairingDialogFallback
+                  failed={true}
+                  retry={() => {
+                    setAttempt((value) => value + 1);
+                    reset();
+                  }}
+                  onClose={() => props.props.onClose()}
+                />
+              )}
             >
-              {content()}
-            </Loading>
-          </Errored>
+              <PairingDialog {...props.props} />
+            </Errored>
+          </Loading>
         );
       }}
     </Show>
@@ -50,16 +53,14 @@ function PairingDialogFallback(props: {
       description={t(props.failed ? "devices.pairing.loadFailed" : "common.loading")}
       onModal-cancel={() => props.onClose()}
     >
-      <section class="device-pair-setup" aria-busy={props.failed ? undefined : "true"}>
-        <header class="device-pair-setup__header">
-          <div>
-            <h2>{t("devices.pairing.title")}</h2>
-            <p role={props.failed ? undefined : "status"}>
-              {t(props.failed ? "devices.pairing.loadFailed" : "common.loading")}
-            </p>
-          </div>
+      <section class="oc-dialog device-pair-setup" aria-busy={props.failed ? undefined : "true"}>
+        <header class="oc-dialog__header">
+          <h2 class="oc-dialog__title">{t("devices.pairing.title")}</h2>
         </header>
-        <openclaw-modal-actions class="device-pair-setup__footer">
+        <div class="oc-dialog__body" role={props.failed ? undefined : "status"}>
+          {t(props.failed ? "devices.pairing.loadFailed" : "common.loading")}
+        </div>
+        <openclaw-modal-actions class="oc-dialog__footer device-pair-setup__footer">
           <button class="btn btn--ghost" type="button" onClick={() => props.onClose()}>
             {t("common.close")}
           </button>

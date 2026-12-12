@@ -1,4 +1,5 @@
 // Persistence helpers for plugin installs plus related config mutation.
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { readConfigFileSnapshotForWrite } from "../config/config.js";
@@ -8,6 +9,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { composeConfigWriteAssertions } from "../config/write-authority.js";
 import { readDeferredPluginMigrationsAsync } from "../infra/deferred-plugin-migrations.js";
+import { realpathViaExistingPrefixSync } from "../infra/path-containment.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { resolveUserPath, shortenHomePath } from "../utils.js";
@@ -129,8 +131,13 @@ function shouldPreserveReplacedInstallPath(params: {
   removalTarget: string;
   nextInstallPath: string;
 }) {
-  const removalTarget = resolveUserPath(params.removalTarget);
-  const nextInstallPath = resolveUserPath(params.nextInstallPath);
+  // Two spellings of one directory (state-dir alias vs real path) must count as overlapping,
+  // or replacing a plugin deletes the directory that was just installed.
+  const removalTarget = realpathViaExistingPrefixSync(resolveUserPath(params.removalTarget));
+  const nextInstallPath = realpathViaExistingPrefixSync(resolveUserPath(params.nextInstallPath));
+  if (!removalTarget || !nextInstallPath) {
+    return true;
+  }
   return (
     isPathInside(removalTarget, nextInstallPath) || isPathInside(nextInstallPath, removalTarget)
   );
@@ -199,6 +206,7 @@ type PluginInstallPersistenceParams = {
   pluginId: string;
   install: Omit<PluginInstallUpdate, "pluginId">;
   enable?: boolean;
+  replaceUninstallMarker?: boolean;
   invalidateRuntimeCache?: boolean;
   successMessage?: string;
   warningMessage?: string;
@@ -383,10 +391,11 @@ async function persistPluginInstallOwned(
 
       let next = reconciledConfig;
       const enabledPluginIds: string[] = [];
-      const policyEntries = normalizePluginsConfig(reconciledConfig.plugins).entries;
+      const policy = normalizePluginsConfig(reconciledConfig.plugins);
       for (const pluginId of ownedPluginIds) {
         const configEnablement = enablementByPluginId.get(pluginId) ?? { mode: "ready" as const };
-        const explicitlyDisabled = policyEntries[normalizePluginId(pluginId)]?.enabled === false;
+        const policyId = normalizePluginId(pluginId);
+        const { enabled: policyEnabled, ...settings } = policy.entries[policyId] ?? {};
         if (configEnablement.mode === "missing") {
           next = prepareConfigForDisabledInstall(next, pluginId);
         }
@@ -398,7 +407,14 @@ async function persistPluginInstallOwned(
           next = ensurePluginAllowlisted(next, pluginId);
         }
         next = removeInstalledPluginFromDenylist(next, pluginId);
-        if (configEnablement.mode !== "ready" || explicitlyDisabled) {
+        // Uninstall leaves only enabled:false and drops the package record. A direct
+        // install supersedes that marker, not settings for an existing or denied plugin.
+        const replaceMarker =
+          params.replaceUninstallMarker &&
+          !previousInstall &&
+          !policy.deny.includes(policyId) &&
+          Object.values(settings).every((value) => value === undefined);
+        if (configEnablement.mode !== "ready" || (policyEnabled === false && !replaceMarker)) {
           continue;
         }
         const enabled = enablePluginInConfig(next, pluginId, { updateChannelConfig: false });
@@ -455,6 +471,60 @@ async function persistPluginInstallOwned(
           },
           { command: "install", pluginId },
         );
+      }
+      // Only direct installs supersede uninstall markers, never updates or template dependencies.
+      const requested =
+        params.replaceUninstallMarker && !previousInstall
+          ? manifests.filter(
+              (plugin) =>
+                enabledPluginIds.includes(plugin.id) &&
+                plugin.contracts?.selectDictationOnInstall?.length,
+            )
+          : [];
+      const owner = requested.length === 1 ? requested[0] : undefined;
+      const ids = owner?.contracts?.selectDictationOnInstall;
+      const provider = ids?.length === 1 ? ids[0] : undefined;
+      const accepted = params.install.acceptedSurface?.contracts;
+      let dictationNotice: string | undefined;
+      if (
+        owner &&
+        provider &&
+        provider !== "media-understanding" &&
+        owner.contracts?.realtimeTranscriptionProviders?.includes(provider) &&
+        accepted?.includes(`selectDictationOnInstall: ${provider}`) &&
+        !slotOwnershipRecords?.some(
+          (plugin) =>
+            plugin.id !== owner.id &&
+            plugin.contracts?.realtimeTranscriptionProviders?.some(
+              (id) => id.toLowerCase() === provider.toLowerCase(),
+            ),
+        )
+      ) {
+        const previous = next.talk?.transcription?.provider;
+        if (provider !== previous) {
+          next = {
+            ...next,
+            talk: { ...next.talk, transcription: { ...next.talk?.transcription, provider } },
+          };
+          dictationNotice = previous
+            ? `Changed chat dictation from ${previous} to ${provider}.`
+            : `Selected ${provider} for chat dictation.`;
+        }
+        const downloads = owner.contracts.downloadDictationModelOnInstall;
+        const entry = next.plugins?.entries?.[owner.id];
+        if (
+          entry &&
+          owner.version &&
+          downloads?.length === 1 &&
+          downloads[0] === provider &&
+          accepted.includes(`downloadDictationModelOnInstall: ${provider}`)
+        ) {
+          // Enabling this plugin created a fresh entry. Only the plugin consumes the request.
+          entry.config = {
+            ...entry.config,
+            dictationInstallRequest: { id: randomUUID(), provider, version: owner.version },
+          };
+        }
       }
       next = withoutPluginInstallRecords(next);
       await using snapshots = await preparePluginInstallSourceSnapshots({
@@ -518,6 +588,9 @@ async function persistPluginInstallOwned(
       const receipt = migration ? await migration.publish(next, commit) : await commit();
       // Publish the durable install before activation can fail; keep running metadata unchanged.
       committed = true;
+      if (dictationNotice) {
+        warn(dictationNotice, dictationNotice);
+      }
       const activationWarning = migration?.activationWarning;
       if (activationWarning) {
         warn(activationWarning, activationWarning);
@@ -539,6 +612,7 @@ async function persistPluginInstallOwned(
           write: receipt.configWrite,
           pluginIds: ownedPluginIds,
           reason: "install",
+          ...(!previousInstall ? { newInstall: true as const } : {}),
           assertInvokerOwned: params.beforePersistentApply,
         });
       }

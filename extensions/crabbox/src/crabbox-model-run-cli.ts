@@ -82,6 +82,7 @@ export function registerCrabboxModelRunCommand({
         if (seconds === undefined || seconds > 86_400) {
           throw new Error("--timeout must be an integer between 1 and 86400 seconds");
         }
+        const cwd = process.cwd();
         const controller = new AbortController();
         const cancel = () => controller.abort(new Error("Crabbox model command interrupted"));
         process.once("SIGINT", cancel);
@@ -98,12 +99,17 @@ export function registerCrabboxModelRunCommand({
             throw new Error("--model must name an explicit provider/model");
           }
           const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs), controller.signal]);
-          const { binary } = await ensureManagedCrabboxBinary({ binary: preferredBinary, signal });
+          const { binary } = await ensureManagedCrabboxBinary({
+            binary: preferredBinary,
+            cwd,
+            signal,
+          });
           const command = (
             args: string[],
             commandOptions: Pick<CommandOptions, "env" | "input" | "onOutputChunk"> = {},
           ) =>
             runCrabboxProcess([binary, "egress", "run", ...args], {
+              cwd,
               timeoutMs,
               maxOutputBytes: MAX_OUTPUT_BYTES,
               killProcessTree: true,
@@ -118,16 +124,6 @@ export function registerCrabboxModelRunCommand({
                 ...commandOptions.env,
               },
             });
-          const help = await command(["--help"]);
-          if (
-            help.termination !== "exit" ||
-            help.code !== 0 ||
-            !/(?:^|\n)\s+-{1,2}upstream-proxy-env(?:\s|$)/u.test(`${help.stdout}\n${help.stderr}`)
-          ) {
-            throw new Error(
-              "This Crabbox binary lacks native egress run support; update Crabbox first",
-            );
-          }
           const result = await withConfiguredModelEgress(
             {
               config,

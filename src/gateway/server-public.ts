@@ -12,6 +12,8 @@ export type GatewayCloseOptions = {
   retainSharedState?: boolean;
   reason?: string;
   restartExpectedMs?: number | null;
+  /** Identity of the admitted update that owns this restart, when known. */
+  updateRunId?: string;
   drainTimeoutMs?: number | null;
   /** Process-owning host only: the process exits after close, releasing native watchers. */
   exitAfterClose?: boolean;
@@ -59,6 +61,10 @@ export type GatewayServer = {
 };
 
 export type GatewayServerOptions = {
+  /** Internal to this startup; supplies a code-warm, unused state-schema inspector. */
+  stateSchemaReader?: ReturnType<
+    typeof import("../state/openclaw-agent-schema-inspection-worker.js").prestartGatewayStateSchemaReader
+  >;
   /** Retained run-loop ownership; direct servers acquire and release their own owner. */
   gatewayStateOwner?: Pick<
     import("../infra/gateway-lock.js").GatewayLockHandle,
@@ -72,6 +78,8 @@ export type GatewayServerOptions = {
   exitAfterStartupFailure?: (error: unknown) => boolean;
   /** Exact lifecycle generation projected to connected clients. */
   bootId?: string;
+  /** Pending crash lifetimes by physical agent owner, retained until recovery runs. */
+  restartResumeWindows?: import("../infra/gateway-boot-lifecycle.js").GatewayRestartResumeWindows;
   /**
    * Bind address policy for the Gateway WebSocket/HTTP server.
    * - loopback: 127.0.0.1
@@ -126,6 +134,8 @@ export type GatewayServerOptions = {
   startupConfigSnapshotRead?: import("../config/io.js").ReadConfigFileSnapshotWithPluginMetadataResult & {
     databaseEngineSelection?: import("../infra/database-engine/context.js").DatabaseEngineSelection;
   };
+  /** Obsolete recovery files selected during preflight, to unlink after readiness. */
+  pruneRecoveryImages?: import("../state/state-upgrade-restore.js").StateUpgradeRecoveryCleanup;
   /** Restart request override; direct servers fail closed on restart-required reloads. */
   hotReloadRecovery?: GatewayRestartEmitter;
 };

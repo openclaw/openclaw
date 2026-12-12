@@ -185,14 +185,9 @@ describe("retained chat work admission", () => {
   );
 });
 
-it.each([
-  { kind: "active", review: false },
-  { kind: "queued", review: false },
-  { kind: "active", review: true },
-  { kind: "queued", review: true },
-] as const)(
-  "refuses exclusive admission without a terminal for $kind work (provider review=$review)",
-  ({ kind, review }) =>
+it.each(["active", "queued"] as const)(
+  "refuses provider-review admission without a terminal for %s work",
+  (kind) =>
     withOpenClawTestState({ label: "exclusive-store-scope" }, async () => {
       const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { main: {} } } };
       setRuntimeConfigSnapshot(cfg, cfg);
@@ -207,9 +202,6 @@ it.each([
           sessionKey,
           message: "Complete the synthetic goal",
           idempotencyKey: "exclusive-store-goal",
-          ...(!review && {
-            intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
-          }),
         },
       });
       const { request, session } = prepared;
@@ -220,31 +212,27 @@ it.each([
         storePath: session.storePath,
         lifecycleRevision: session.entry?.lifecycleRevision,
       };
-      const providerReview = review
-        ? await recordSessionProviderReview({
-            target,
-            refusal: {
-              runId: "failed-run",
-              provider: "openai",
-              model: "gpt-5.6-sol",
-              runtimeId: "openclaw",
-              api: "openai-chatgpt-responses",
-              review: {
-                explanation: "Review the operation.",
-                continuation: { message: "Continue" },
-              },
-            },
-            assertCurrent: () => {},
-          })
-        : undefined;
-      const acknowledgment = providerReview
-        ? await issueProviderReviewAcknowledgment({
-            target,
-            reviewId: providerReview.id,
-            nextRunId: session.clientRunId,
-            assertCurrent: () => {},
-          })
-        : undefined;
+      const providerReview = await recordSessionProviderReview({
+        target,
+        refusal: {
+          runId: "failed-run",
+          provider: "openai",
+          model: "gpt-5.6-sol",
+          runtimeId: "openclaw",
+          api: "openai-chatgpt-responses",
+          review: {
+            explanation: "Review the operation.",
+            continuation: { message: "Continue" },
+          },
+        },
+        assertCurrent: () => {},
+      });
+      const acknowledgment = await issueProviderReviewAcknowledgment({
+        target,
+        reviewId: providerReview.id,
+        nextRunId: session.clientRunId,
+        assertCurrent: () => {},
+      });
       request.providerReviewAcknowledgment = acknowledgment;
       const occupied: Array<{ release: () => void; settled: Promise<unknown> }> = [];
       const occupy = (storePath: string) => {
@@ -288,15 +276,13 @@ it.each([
           false,
           undefined,
           expect.objectContaining({
-            code: review ? "INVALID_REQUEST" : "UNAVAILABLE",
-            message: expect.stringContaining(review ? "active work" : "active or queued work"),
+            code: "INVALID_REQUEST",
+            message: expect.stringContaining("active work"),
           }),
         );
         expect(context.broadcast).not.toHaveBeenCalled();
       } finally {
-        if (acknowledgment) {
-          retireProviderReviewAcknowledgment(acknowledgment);
-        }
+        retireProviderReviewAcknowledgment(acknowledgment);
         for (const work of occupied) {
           work.release();
         }

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { type RawData, WebSocket } from "ws";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
@@ -12,6 +13,10 @@ import * as embeddedAgent from "../agents/embedded-agent.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
+import {
+  SessionReplayAdmissionConflictError,
+  SessionWorkStartChangedError,
+} from "../config/sessions/work-start-error.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import {
   claimAgentRunContext,
@@ -19,6 +24,7 @@ import {
   releaseAgentRunContext,
 } from "../infra/agent-run-registry.js";
 import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
+import * as sessionRunError from "../sessions/session-run-error.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { persistInternalSourceReply } from "./internal-source-reply-persistence.js";
 import { installGatewayServerChatTestSuite } from "./server.chat.gateway-server-chat.test-support.js";
@@ -358,6 +364,155 @@ describe("gateway server chat lifecycle", () => {
       }
     });
   });
+
+  test.for([
+    { code: "cyber_policy", hideDiagnostic: true },
+    { code: "unrelated_fixture_code", hideDiagnostic: false },
+  ])(
+    "projects deferred finishing live and after reconnect ($code)",
+    async ({ code, hideDiagnostic }) => {
+      await withMainSessionStore(async () => {
+        const runId = `idem-deferred-finishing-${code}`;
+        const release = createDeferred();
+        const diagnostic = "Synthetic private provider diagnostic";
+        const expectedFacts = { provider: "openai", providerErrorCode: code };
+        const data = Object.freeze({
+          phase: "finishing",
+          endedAt: 2,
+          error: diagnostic,
+          errorObservation: Object.freeze({
+            ...expectedFacts,
+            providerErrorMessagePreview: diagnostic,
+          }),
+        });
+        const expected = hideDiagnostic
+          ? { phase: "finishing", endedAt: 2, errorObservation: expectedFacts }
+          : data;
+        const execution = runEmbeddedAgent.mockImplementation(async (params) => {
+          expect(params.deferTerminalLifecycle).toBe(true);
+          for (const eventData of [{ phase: "start", startedAt: 1 }, data]) {
+            await params.onAgentEvent?.({ stream: "lifecycle", data: eventData });
+            emitLifecycle(runId, eventData);
+          }
+          await release.promise;
+          return { payloads: [{ text: "Synthetic reply" }], meta: { durationMs: 1 } };
+        });
+        mockGetReplyFromConfigOnce((...args) => getReplyFromConfig(...args));
+        const liveFinishing = onceMessage(
+          ws,
+          (frame) =>
+            frame.type === "event" &&
+            frame.event === "agent" &&
+            frame.payload?.runId === runId &&
+            frame.payload?.stream === "lifecycle" &&
+            asOptionalRecord(frame.payload?.data)?.phase === "finishing",
+        );
+        void liveFinishing.catch(() => undefined);
+        try {
+          await sendChatAndExpectStarted(runId, "synthetic reply in progress");
+          expect.soft((await liveFinishing).payload?.data, "live agent event").toEqual(expected);
+
+          const reconnected = await openBrowser();
+          try {
+            const history = await rpcReq<{
+              inFlightRun?: { runId: string; events?: Array<{ stream: string; data: unknown }> };
+            }>(reconnected, "chat.history", { sessionKey: "main" });
+            expect(history).toMatchObject({ ok: true, payload: { inFlightRun: { runId } } });
+            const lifecycle = history.payload?.inFlightRun?.events?.filter(
+              (event) => event.stream === "lifecycle",
+            );
+            expect.soft(lifecycle?.at(-1)?.data, "reconnect chat.history").toEqual(expected);
+          } finally {
+            reconnected.close();
+          }
+          expect(execution).toHaveBeenCalledOnce();
+        } finally {
+          release.resolve();
+        }
+      });
+    },
+  );
+
+  test.each([true, false])(
+    "chat.send waits for failure history unless replay conflicted (%s)",
+    async (replayConflict) => {
+      await withMainSessionStore(async () => {
+        const runId = `idem-held-failure-notice-${replayConflict}`;
+        const copy =
+          "I couldn't start your request because the conversation changed. Please send your message again.";
+        const reader = await openBrowser();
+        const writing = createDeferred();
+        const release = createDeferred();
+        const writeNotice = sessionRunError.recordGatewaySessionRunFailure;
+        using heldNotice = vi
+          .spyOn(sessionRunError, "recordGatewaySessionRunFailure")
+          .mockImplementation(async (params) => {
+            if (params.runId === runId) {
+              writing.resolve();
+              await release.promise;
+            }
+            return writeNotice(params);
+          });
+        void heldNotice;
+        const terminals: unknown[] = [];
+        const collect = (data: RawData) => {
+          const frame = JSON.parse(rawDataToString(data));
+          if (
+            frame.event === "chat" &&
+            frame.payload?.runId === runId &&
+            ["aborted", "error", "final"].includes(frame.payload.state)
+          ) {
+            terminals.push(frame.payload);
+          }
+        };
+        ws.on("message", collect);
+        const readNotices = async () => {
+          const history = await rpcReq<{ messages: Array<Record<string, unknown>> }>(
+            reader,
+            "chat.history",
+            { sessionKey: "main" },
+          );
+          expect(history.ok).toBe(true);
+          return history.payload?.messages.filter(
+            (message) => message.customType === "run-failed-before-reply",
+          );
+        };
+        runEmbeddedAgent.mockRejectedValueOnce(
+          replayConflict
+            ? new SessionReplayAdmissionConflictError()
+            : new SessionWorkStartChangedError("Synthetic non-replay failure"),
+        );
+        mockGetReplyFromConfigOnce((...args) => getReplyFromConfig(...args));
+        const shown = terminalEvent(ws, runId);
+        try {
+          await sendChatAndExpectStarted(runId, "Synthetic replay request");
+          if (replayConflict) {
+            expect((await shown).payload).toMatchObject({ state: "error", errorMessage: copy });
+          }
+          await writing.promise;
+          expect(await readNotices()).toEqual([]);
+          expect(terminals).toHaveLength(replayConflict ? 1 : 0);
+          release.resolve();
+          expect((await shown).payload).toMatchObject({ state: "error" });
+          if (!replayConflict) {
+            expect(await readNotices()).toMatchObject([{ openclawRunError: { runId } }]);
+          }
+          await settleGatewayFixture();
+          if (replayConflict) {
+            expect(await readNotices()).toMatchObject([
+              { openclawRunError: { runId, summary: copy, summaryAsTitle: true } },
+            ]);
+          }
+          expect(await readNotices()).toHaveLength(1);
+          expect(terminals).toHaveLength(1);
+        } finally {
+          release.resolve();
+          ws.off("message", collect);
+          reader.close();
+        }
+      });
+    },
+  );
 
   test("chat.send publishes one terminal for persisted native message-tool replies", async () => {
     await withMainSessionStore(async () => {

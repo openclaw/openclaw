@@ -1,5 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
+import { mergeAcceptedSessionSpawnsForRun } from "../../agents/accepted-session-spawn.js";
+import { captureAgentTerminalSnapshot } from "../../agents/embedded-agent-runner/run/attempt-terminal-snapshot.js";
+import { resolveEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-resolution.js";
+import {
+  makeTerminalInput,
+  emptyAssistant,
+  expectComplete,
+} from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
+import { createOperationalRunInstanceRef } from "../../agents/operational-run-instance.js";
+import { persistRegistryFixture } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
+import { createAgentsWaitTool } from "../../agents/tools/agents-wait-tool.js";
+import { collectorRun } from "../../agents/tools/agents-wait-tool.test-support.js";
+import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { toPluginCronChangedEvent } from "../../gateway/server-cron-plugin-job.js";
+import { onAgentEvent } from "../../infra/agent-events.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import * as harness from "./run.test-harness.js";
@@ -12,31 +28,21 @@ const runTurn = ({
   runCronIsolatedAgentTurn(
     makeIsolatedAgentParamsFixture({ ...overrides, job: makeIsolatedAgentJobFixture(job) }),
   );
-function mockAgentRun({
-  provider = "anthropic",
-  model = "claude-opus-4-8",
-  usage = { input: 10, output: 0 },
-  meta = {},
-  ...result
-}: {
-  provider?: string;
-  model?: string;
-  usage?: { input: number; output: number };
-  meta?: Record<string, unknown>;
-  [key: string]: unknown;
-} = {}) {
+function mockAgentRun(result: Record<string, unknown> = {}) {
   harness.runWithModelFallbackMock.mockResolvedValueOnce({
-    result: { result: { payloads: [], ...result, meta: { agentMeta: { usage }, ...meta } } },
-    provider,
-    model,
+    result: { result: { payloads: [], meta: {}, ...result } },
+    provider: "anthropic",
+    model: "claude-opus-4-8",
     attempts: [],
   });
 }
-function mockChildRun(payloads: unknown[] = []) {
+function mockChildRun(payloads: unknown[] = [], collector = true, meta = {}) {
   mockAgentRun({
     payloads,
-    usage: { input: 10, output: 1 },
-    acceptedSessionSpawns: [{ runId: "run-child", childSessionKey: "agent:default:child" }],
+    meta,
+    acceptedSessionSpawns: [
+      { runId: "run-child", childSessionKey: "agent:default:child", collector },
+    ],
   });
 }
 const failedDeliveryState = (error: string) => ({
@@ -61,6 +67,66 @@ async function useRealOutcome() {
 
 describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
   setupRunCronIsolatedAgentTurnSuite();
+
+  it.each([false, true])(
+    "carries native-selected observations to the hook unless delivery replaces the failure (%s)",
+    async (deliveryReplacesFailure) => {
+      await useRealOutcome();
+      const assistant = emptyAssistant({
+        stopReason: "error",
+        errorMessage: "synthetic selected failure",
+      });
+      const agentTerminal = captureAgentTerminalSnapshot({
+        terminalMessage: assistant,
+        reachedPromptBoundary: true,
+        success: false,
+        hasHookError: true,
+      });
+      const native = await resolveEmbeddedRunTerminal(
+        makeTerminalInput({
+          assistant,
+          attemptOverrides: {
+            agentTerminal,
+            terminal: {
+              kind: "failed",
+              source: "prompt",
+              error: new Error("synthetic selected failure"),
+            },
+            replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+          },
+        }),
+      );
+      expectComplete(native);
+      expect(native.result.payloads).toHaveLength(1);
+      expect(native.result.payloads?.[0]?.isError).toBe(true);
+      const selectedErrorText = native.result.payloads?.[0]?.text;
+      expect(selectedErrorText).toBeTruthy();
+      expect(selectedErrorText).not.toBe(assistant.errorMessage);
+      mockAgentRun(native.result);
+      mockDelivery(
+        deliveryReplacesFailure
+          ? { disposition: { kind: "error", error: "different selected delivery failure" } }
+          : { disposition: { kind: "pending" } },
+      );
+      const result = await runTurn();
+      const hook = toPluginCronChangedEvent(
+        {
+          ...result,
+          action: "finished",
+          jobId: "synthetic-job",
+          runId: "synthetic-run",
+          runAtMs: 1,
+        },
+        undefined,
+      );
+      expect(result.status).toBe("error");
+      expect(result.agentTerminal).toBe(deliveryReplacesFailure ? undefined : agentTerminal);
+      expect(hook.agentTerminal).toBe(deliveryReplacesFailure ? undefined : agentTerminal);
+      expect(hook.error).toBe(
+        deliveryReplacesFailure ? "different selected delivery failure" : selectedErrorText,
+      );
+    },
+  );
 
   it.each([false, true])(
     "keeps delivery target failure separate from execution (agent failed: %s)",
@@ -91,22 +157,30 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     },
   );
 
-  it("preserves a run-level error with partial text when delivery is pending", async () => {
-    mockAgentRun({
-      provider: "openai",
-      model: "gpt-5.4",
-      usage: { input: 0, output: 0 },
-      payloads: [{ text: "Partial success-looking text" }],
-      meta: { error: { kind: "retry_limit", message: "retry limit exceeded" } },
+  it("publishes a failed recovery's error over the precheck's overflow and keeps it as the run error when delivery is pending", async () => {
+    harness.mockRunCronFallbackPassthrough();
+    const message = "Auto-compaction could not reach the model provider.";
+    harness.runEmbeddedAgentMock.mockImplementationOnce(async (params) => {
+      const errorObservation = { failoverReason: "context_overflow" };
+      const data = { phase: "finishing", error: "context length exceeded", errorObservation };
+      params.onAgentEvent({ stream: "lifecycle", data });
+      return {
+        payloads: [{ text: "Partial success-looking text" }],
+        meta: { error: { kind: "compaction_failure", message } },
+      };
     });
+    const terminals: Record<string, unknown>[] = [];
+    const stop = onAgentEvent((evt) => evt.data.phase === "error" && terminals.push(evt.data));
     mockDelivery({
       disposition: { kind: "pending" },
       deliveryError: "delivery failed",
       summary: "Pending child summary",
       outputText: "Pending child output",
     });
-    const result = await runTurn();
-    const expectedError = "cron isolated run failed: retry limit exceeded";
+    const result = await runTurn().finally(stop);
+    const notice = { error: message, errorNotice: message, errorObservation: undefined };
+    expect(terminals).toEqual([expect.objectContaining(notice)]);
+    const expectedError = `cron isolated run failed: ${message}`;
     expectObjectFields(result, {
       status: "error",
       error: expectedError,
@@ -125,7 +199,6 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       await useRealOutcome();
       mockAgentRun({
         payloads: failed ? [{ text: "⚠️ 🛠️ Bash failed: mount unavailable", isError: true }] : [],
-        usage: { input: 10, output: failed ? 0 : 1 },
         meta: { terminalReply: { disposition: "silent" } },
       });
       const result = await runTurn();
@@ -136,19 +209,82 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     },
   );
 
-  it("preserves an empty accepted child handoff failure as a cron error", async () => {
+  it.each([true, false])("hands off a silent run only to a collector (%s)", async (collect) => {
     await useRealOutcome();
-    const error = "cron child-session handoff timed out before producing a final assistant payload";
-    mockChildRun();
-    mockDelivery({
-      disposition: { kind: "error", error },
-    });
+    mockChildRun([{ text: "NO_REPLY" }], collect, { terminalReply: { disposition: "silent" } });
+    mockDelivery(collect ? { disposition: { kind: "error", error: "child timed out" } } : {});
     const result = await runTurn();
-    expectObjectFields(result, { status: "error", error, delivered: false });
-    expect(harness.dispatchCronDeliveryMock).toHaveBeenCalledWith(
-      expect.objectContaining({ spawnOnlyHandoff: true }),
+    expectObjectFields(result, { status: collect ? "error" : "ok" });
+    expect(harness.dispatchCronDeliveryMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ spawnOnlyHandoff: collect }),
     );
   });
+
+  it.each([
+    { child: "failed", collected: true, handoff: false },
+    { child: "running", collected: true, handoff: true },
+    { child: "failed", collected: false, handoff: true },
+  ] as const)(
+    "hands off a silent run unless agents_wait collected its terminal child ($child, collected: $collected)",
+    ({ child, collected, handoff }) =>
+      withOpenClawTestState(
+        { env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
+        async () => {
+          await useRealOutcome();
+          const parentKey = "agent:main:main";
+          const childRun = collectorRun("run-child", parentKey);
+          persistRegistryFixture(
+            new Map([
+              [
+                "run-child",
+                {
+                  ...childRun,
+                  delivery: { status: "not_required" as const },
+                  ...(child === "failed"
+                    ? { collectorCompletion: { status: "failed" as const } }
+                    : {}),
+                },
+              ],
+            ]),
+          );
+          // The parent spawns a collector, optionally collects it with the real tool, then ends NO_REPLY.
+          harness.runWithModelFallbackMock.mockImplementationOnce(async () => {
+            const run = createOperationalRunInstanceRef("cron-parent");
+            mergeAcceptedSessionSpawnsForRun(run, [
+              { runId: "run-child", childSessionKey: childRun.childSessionKey, collector: true },
+            ]);
+            if (collected) {
+              await withGatewayToolCallerIdentity(
+                { agentId: "main", sessionKey: parentKey, operationalRunInstance: run },
+                () =>
+                  createAgentsWaitTool({ agentSessionKey: parentKey, agentId: "main" }).execute(
+                    "wait",
+                    { ids: ["run-child"], timeoutSeconds: 0 },
+                  ),
+              );
+            }
+            return {
+              result: {
+                result: {
+                  payloads: [{ text: "NO_REPLY" }],
+                  meta: { terminalReply: { disposition: "silent" } },
+                  acceptedSessionSpawns: mergeAcceptedSessionSpawnsForRun(run),
+                },
+              },
+              provider: "anthropic",
+              model: "claude-opus-4-8",
+              attempts: [],
+            };
+          });
+          mockDelivery(handoff ? { disposition: { kind: "error", error: "handoff failed" } } : {});
+          const result = await runTurn();
+          expect(harness.dispatchCronDeliveryMock).toHaveBeenLastCalledWith(
+            expect.objectContaining({ spawnOnlyHandoff: handoff }),
+          );
+          expectObjectFields(result, { status: handoff ? "error" : "ok" });
+        },
+      ),
+  );
 
   it("preserves structured-parent delivery failures after accepting a child", async () => {
     const mediaPayload = { mediaUrl: "https://example.invalid/chart.png" };

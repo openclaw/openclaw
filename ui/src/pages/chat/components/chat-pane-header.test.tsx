@@ -183,7 +183,6 @@ describe("chat pane header", () => {
     expect(menu.querySelector('[data-value="layout:side-panel"]')).toBeNull();
     await selectNativeMenu(menu, "layout:close-pane");
     expect(onClosePane).toHaveBeenCalledExactlyOnceWith("pane-1");
-    await selectNativeMenu(menu, "compact:open-advanced");
     await selectNativeMenu(menu, "compact:open-open-in");
     await selectNativeMenu(menu, "split-below");
     expect(onSplitDown).toHaveBeenCalledExactlyOnceWith("pane-1");
@@ -245,11 +244,11 @@ describe("chat pane header", () => {
       gatewayStatus: { kind: "reconnecting" },
     });
     const savedStatus = () => text(container, ".chat-pane__connection-state");
-    expect(savedStatus()).toBe("Saved conversation · Reconnecting…");
+    expect(savedStatus()).toBe("Reconnecting · Saved conversation");
     update({ gatewayStatus: undefined });
     absent(container, ".chat-pane__connection");
     update({ gatewayStatus: { kind: "offline" } });
-    expect(savedStatus()).toBe("Saved conversation · Disconnected");
+    expect(savedStatus()).toBe("Disconnected · Saved conversation");
     update({ savedConversation: false, gatewayStatus: { kind: null } });
     absent(container, ".chat-pane__connection");
   });
@@ -300,7 +299,7 @@ describe("chat pane header", () => {
     expect(crumbs.parentElement).toBe(placement.parentElement);
     expect(crumbs.compareDocumentPosition(placement)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(query(container, ".chat-pane__header-trailing .chat-pane__presence")).not.toBeNull();
-    expect(text(container, ".chat-pane__placement-chip")).toBe("Runs on Cloud");
+    expect(text(container, ".chat-pane__placement-chip")).toBe("Cloud device");
     const menu = container.querySelector(".chat-pane__placement-menu")!;
     await openNativeMenu(menu);
     await selectNativeMenu(menu, "move");
@@ -333,9 +332,18 @@ describe("chat pane header", () => {
     expect(text(container, ".chat-pane__placement-chip")).toBe("Moving to Gateway…");
   });
 
-  it("keeps the public indicator visible in narrow headers", () => {
+  it("keeps the public indicator visible in the mobile header", () => {
     const { container } = mountHeader({
       narrow: true,
+      mergedChrome: true,
+      detailsControl: {
+        mobile: true,
+        mobileHost: createChatMobileHostFixture("public-indicator"),
+        presentation: true,
+        setRef: vi.fn(),
+        elements: {},
+        chat: undefined,
+      },
       publicAccessIndicator: chatPaneHeaderSharing({
         state: {
           loading: false,
@@ -367,9 +375,9 @@ describe("chat pane header", () => {
     });
 
     expect(container.querySelector("openclaw-session-owner-chip")).toBeNull();
-    expect(query(container, ".chat-pane__sharing-menu").parentElement?.className).toBe(
-      "chat-pane__actions",
-    );
+    const actions = query(container, ".chat-pane__actions");
+    expect(actions.contains(query(container, ".chat-pane__sharing-menu"))).toBe(true);
+    expect(query(actions, ".chat-pane__sharing-menu").closest("[hidden]")).toBeNull();
   });
 
   it("renders the bounded static participant facepile beside the owner", async () => {
@@ -644,28 +652,31 @@ describe("chat pane header", () => {
     },
   );
 
-  it("names incognito threads and supplies their lifetime to the accessible reveal tooltip", async () => {
+  it("marks incognito threads with a trailing icon whose tooltip carries their lifetime", async () => {
     const { container } = mountHeader({ session: row({ incognito: true }) });
     const indicator = container.querySelector<HTMLButtonElement>("button.chat-pane__incognito")!;
     const tooltip = indicator.closest("openclaw-tooltip")!;
     await tooltip.updateComplete;
-    expect(indicator?.textContent).toContain("Incognito");
+    expect(indicator.closest(".chat-pane__actions")).not.toBeNull();
+    expect(container.querySelector(".chat-pane__header-leading .chat-pane__incognito")).toBeNull();
+    expect(indicator.getAttribute("aria-label")).toBe("Incognito");
+    expect(indicator.textContent?.trim()).toBe("");
     expect(tooltip.content).toBe(
-      "Incognito session. History expires 24 hours after creation or when the Gateway restarts, whichever comes first.",
+      "History expires after 24 hours or a Gateway restart, whichever comes first.",
     );
     expect(tooltip.openOnClick).toBe(true);
     expect(mountHeader().container.querySelector(".chat-pane__incognito")).toBeNull();
   });
 
-  it("keeps Incognito identity and limits visible when only the canonical key marks it private", () => {
+  it("marks Incognito without a limits banner when only the canonical key marks it private", () => {
     const { container } = mountHeader({
       session: row({ key: "agent:main:dashboard:incognito-private" }),
     });
-    const notice = container.querySelector(".chat-pane__incognito-notice");
-    expect(container.querySelector(".chat-pane__incognito")?.textContent).toContain("Incognito");
-    expect(notice?.textContent).toContain("History expires 24 hours after creation");
-    expect(notice?.textContent).toContain("Tools, plugins, and uploads may save data.");
-    expect(mountHeader().container.querySelector(".chat-pane__incognito-notice")).toBeNull();
+    expect(container.querySelector(".chat-pane__incognito")?.getAttribute("aria-label")).toBe(
+      "Incognito",
+    );
+    expect(container.textContent).not.toContain("History expires 24 hours after creation");
+    expect(container.textContent).not.toContain("Tools, plugins, and uploads may save data.");
   });
 });
 
@@ -695,18 +706,23 @@ it("publishes the active header while retaining mobile chrome across desktop tra
       setRef: vi.fn(),
     },
   });
-  const mobileHeader = query(mounted.container, ".agent-chat__header--mobile");
-  const toggle = query(mobileHeader, ".mobile-header__navigation");
+  const header = query(mounted.container, ".chat-pane__header");
+  const toggle = query(header, ".mobile-header__navigation");
   for (let transition = 0; transition < 2; transition += 1) {
     await waitForSolid(() =>
       expect(pane.headerElement).toBe(mounted.container.querySelector(".chat-pane__header")),
     );
     expect(pane.headerElement).not.toBeNull();
     mounted.update({ mergedChrome: true });
-    await waitForSolid(() => expect(pane.headerElement).toBe(mobileHeader));
+    await waitForSolid(() =>
+      expect(query(mounted.container, ".agent-chat__header--mobile")).toBe(header),
+    );
+    expect(pane.headerElement).toBe(header);
+    expect(query(header, ".mobile-header__navigation")).toBe(toggle);
     expect(registered()).toEqual([toggle]);
     mounted.update({ mergedChrome: false });
-    expect(mounted.container.querySelector(".agent-chat__header--mobile")).toBe(mobileHeader);
+    expect(mounted.container.querySelector(".chat-pane__header")).toBe(header);
+    expect(mounted.container.querySelectorAll(".chat-pane__responsive-header")).toHaveLength(1);
   }
   await waitForSolid(() =>
     expect(pane.headerElement).toBe(mounted.container.querySelector(".chat-pane__header")),

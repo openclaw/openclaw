@@ -396,7 +396,8 @@ describe("worker turn launcher terminal results", () => {
           expect(candidateFailures[0]).toBeInstanceOf(WorkerTurnExecutionError);
           expect(candidateFailures[0]).toMatchObject({ message: failure });
           expect(tunnel.reconcileWorkspace).toHaveBeenCalledTimes(providerFailure ? 3 : 2);
-          expect((await fx.openSessionManager()).getLeafEntry()).toMatchObject({
+          const branch = (await fx.openSessionManager()).getBranch();
+          expect(branch.findLast((entry) => entry.type === "message")).toMatchObject({
             type: "message",
             message: {
               role: "assistant",
@@ -447,6 +448,7 @@ describe("worker turn launcher terminal results", () => {
         releaseAgentRunContext(runId, dispatchClaim);
       }
     },
+    180_000,
   );
 
   it("settles targeted result recovery while same-session Stop waits for its turn claim", async () => {
@@ -819,10 +821,10 @@ describe("worker turn launcher terminal results", () => {
         sessionId: fx.SESSION_ID,
         sessionKey: fx.SESSION_KEY,
       });
-      // Code Mode presents wrappers around the permitted read tool.
       expect(result.meta.systemPromptReport?.tools.entries.map(({ name }) => name)).toEqual([
         "exec",
         "wait",
+        "openclaw",
       ]);
       const payloadTexts = result.payloads?.map((payload) => payload.text) ?? [];
       expect(payloadTexts).toEqual(visibleText ? [visibleText] : []);

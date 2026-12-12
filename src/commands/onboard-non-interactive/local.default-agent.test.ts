@@ -72,7 +72,7 @@ const localOptions = {
 } satisfies OnboardOptions;
 
 function runLocal(
-  opts: Partial<OnboardOptions> = {},
+  opts: Partial<OnboardOptions>,
   baseConfig: OpenClawConfig = {},
   sourceConfigBeforeMigrations = baseConfig,
 ) {

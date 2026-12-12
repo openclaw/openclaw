@@ -6,6 +6,7 @@ import {
   isNodeVersionChangeIssue,
 } from "../daemon/node-version-prefix.js";
 import {
+  reportableDefinitionError,
   SERVICE_AUDIT_CODES,
   type ServiceConfigAudit,
   type ServiceConfigIssue,
@@ -142,9 +143,10 @@ export function formatGatewayServiceRepairPreview(params: {
 }
 
 export function reportServiceDefinitionDrift(audit: ServiceConfigAudit) {
+  const definitionError = reportableDefinitionError(audit);
   const messages = [
     ...(audit.definitionDrift ?? []).map((fact) => fact.message),
-    ...(audit.definitionDriftError ? [audit.definitionDriftError] : []),
+    ...(definitionError ? [definitionError] : []),
   ];
   if (messages.length > 0) {
     note(messages.map((message) => `- ${message}`).join("\n"), "Gateway service definition");
@@ -161,9 +163,16 @@ export function isServiceInstallationOnlyRepair(audit: ServiceConfigAudit): bool
 }
 
 export function hasRepairableServiceDefinitionDrift(audit: ServiceConfigAudit): boolean {
+  const hostBlocksDelegation = audit.issues.some(
+    (issue) => issue.code === SERVICE_AUDIT_CODES.systemdExecDelegation && issue.repair === "host",
+  );
   return (
     !audit.definitionDriftError &&
-    audit.definitionDrift?.some((finding) => finding.kind === "outdated") === true &&
+    audit.definitionDrift?.some(
+      (finding) =>
+        finding.kind === "outdated" &&
+        !(hostBlocksDelegation && finding.key.startsWith("Service.Delegate")),
+    ) === true &&
     !audit.definitionDrift.some((finding) => finding.kind === "unknown-edit")
   );
 }

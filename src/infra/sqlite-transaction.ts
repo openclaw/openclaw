@@ -1,13 +1,17 @@
 // Provides SQLite transaction helpers with nested savepoints.
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isMainThread, threadId } from "node:worker_threads";
-import { createSubsystemLogger, type SubsystemLogger } from "../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { startSqliteStatementTiming } from "./database-engine/observation.js";
+import {
+  attributesSqliteStatements,
+  startSqliteStatementTiming,
+} from "./database-engine/observation.js";
 // The cache-state module keeps this lifecycle edge off the kysely value graph
 // so cold control-plane paths using transactions do not load kysely.
 import { clearNodeSqliteKyselyCacheForDatabase } from "./kysely-sync-cache-state.js";
+import { runWithMainThreadTask } from "./main-thread-stall.js";
 import {
   assertSyncTransactionResult,
   isPostgresSqlConnection,
@@ -23,12 +27,7 @@ import {
   recordSqliteTransactionWriter,
   sqliteTransactionWriterSlot,
 } from "./sqlite-database-admission-context.js";
-import {
-  isSqliteLockError,
-  sqliteErrorCode,
-  sqliteExtendedResultCode,
-  sqlitePrimaryResultCode,
-} from "./sqlite-error-diagnostics.js";
+import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
 import {
   discardSqliteTransactionState,
   prepareSqliteTransactionCommit,
@@ -37,12 +36,25 @@ import {
 import {
   captureSqliteReaderOwner,
   currentSqliteOperationTiming,
+  readSqliteOperationHoldContext,
 } from "./sqlite-reader-lifecycle.js";
 import { runSqliteReadOperationSync } from "./sqlite-schema-facts.js";
+import {
+  logTransactionStep,
+  transactionDiagnosticLabels,
+  transactionLog,
+  type SqliteBeginAdmissionDiagnostics,
+} from "./sqlite-transaction-diagnostics.js";
+import type {
+  SqliteTransactionOptions,
+  SqliteWorkerTransactionOptions,
+  SynchronousSqliteCallback,
+} from "./sqlite-transaction-types.js";
 import type { SqliteWorkerDatabaseContext } from "./sqlite-worker-database-context.js";
 import { normalizeDatabasePath } from "./sqlite-worker-identity.js";
 
-const DEFAULT_SLOW_BUSY_WAIT_MS = 1_000;
+export type { SqliteTransactionOptions } from "./sqlite-transaction-types.js";
+
 const DEFAULT_SLOW_TRANSACTION_HOLD_MS = 1_000;
 
 // The same native handle can cross transformed SDK module graphs. Retain the
@@ -62,7 +74,6 @@ export function assertTransactionUsable(db: TransactionDatabase | PostgresSqlCon
   }
 }
 
-const transactionLog = createSubsystemLogger("sqlite/transaction");
 const writeAdmissionServices = resolveGlobalSingleton(
   Symbol.for("openclaw.sqliteWriteAdmissionServices"),
   () => new Map<string, Set<() => void>>(),
@@ -123,13 +134,6 @@ export function retainSqliteWriteAdmissionService(
   };
 }
 
-type SqliteBeginAdmissionDiagnostics = {
-  nativeAttempts: number;
-  nativeMs: number;
-  serviceCalls: number;
-  serviceMs: number;
-};
-
 function execNativeBegin(db: DatabaseSync, diagnostics: SqliteBeginAdmissionDiagnostics): void {
   const startedAt = Date.now();
   diagnostics.nativeAttempts += 1;
@@ -181,99 +185,17 @@ function beginImmediateTransaction(
   }
 }
 
-export type SqliteTransactionOptions = {
-  /** Already-started BEGIN budget, carried between workers in the same process. */
-  beginDeadlineNs?: bigint;
-  /** An outer owner handles nonblocking admission failures. */
-  beginLockFailureReporting?: "suppress";
-  busyTimeoutMs?: number;
-  databaseLabel?: string;
-  /** Prepared identifiers and counts only; never transcript or session payloads. */
-  diagnosticContext?: Readonly<Record<string, string | number | boolean | null | undefined>>;
-  logger?: Pick<SubsystemLogger, "warn">;
-  operationLabel?: string;
-  slowTransactionHoldMs?: number;
-  /** Enclose the physical commit in an owner's synchronous authority guard. */
-  withCommit?: (commit: () => void) => void;
-};
-
 type SqliteTransactionStep = "begin" | "commit";
 type SqliteTransactionMode = "deferred" | "immediate";
-
-function slowBusyWaitThresholdMs(options: SqliteTransactionOptions | undefined): number {
-  if (options?.busyTimeoutMs === undefined || options.busyTimeoutMs <= 0) {
-    return DEFAULT_SLOW_BUSY_WAIT_MS;
-  }
-  return Math.min(DEFAULT_SLOW_BUSY_WAIT_MS, options.busyTimeoutMs);
-}
-
-function transactionDiagnosticLabels(
-  db: DatabaseSync | undefined,
-  options:
-    | Pick<SqliteTransactionOptions, "databaseLabel" | "operationLabel" | "diagnosticContext">
-    | undefined,
-) {
-  let database = options?.databaseLabel;
-  if (!database) {
-    try {
-      database = db ? (db.location() ?? ":memory:") : "unavailable";
-    } catch {
-      // Failed rollback may have retired the native connection before reporting its hold.
-      database = "unavailable";
-    }
-  }
-  return {
-    database,
-    operation: options?.operationLabel || captureSqliteReaderOwner()?.operation || "unlabeled",
-    ...(options?.diagnosticContext ? { context: { ...options.diagnosticContext } } : {}),
-  };
-}
-
-function logTransactionStep(
-  params: {
-    beginAdmission?: SqliteBeginAdmissionDiagnostics;
-    db: DatabaseSync;
-    elapsedMs: number;
-    holderAtWaitStart?: ReturnType<typeof readSqliteTransactionWriter>;
-    options?: SqliteTransactionOptions;
-    step: SqliteTransactionStep;
-  },
-  failure?: { error: unknown },
-): void {
-  try {
-    if (!failure && params.elapsedMs < slowBusyWaitThresholdMs(params.options)) {
-      return;
-    }
-    const sqliteErrcode = failure ? sqliteExtendedResultCode(failure.error) : undefined;
-    const sqlitePrimaryCode = failure ? sqlitePrimaryResultCode(failure.error) : undefined;
-    (params.options?.logger ?? transactionLog).warn(
-      failure ? "SQLite transaction lock wait failed" : "slow SQLite transaction step",
-      {
-        async: false,
-        ...(params.options?.busyTimeoutMs !== undefined
-          ? { busyTimeoutMs: params.options.busyTimeoutMs }
-          : {}),
-        ...transactionDiagnosticLabels(params.db, params.options),
-        ...(failure ? { code: sqliteErrorCode(failure.error) } : {}),
-        elapsedMs: params.elapsedMs,
-        ...(params.holderAtWaitStart ? { holderAtWaitStart: params.holderAtWaitStart } : {}),
-        ...(failure ? { failureKind: "lock-contention" } : {}),
-        isMainThread,
-        pid: process.pid,
-        ...(sqliteErrcode !== undefined ? { sqliteErrcode } : {}),
-        ...(sqlitePrimaryCode !== undefined ? { sqlitePrimaryCode } : {}),
-        step: params.step,
-        threadId,
-        ...(params.beginAdmission ? { beginAdmission: { ...params.beginAdmission } } : {}),
-      },
-    );
-  } catch {
-    // Diagnostics cannot change transaction outcomes or replace the native failure.
-  }
-}
+type SqliteTransactionDiagnostics = {
+  transactionId: string;
+  prepareCommitMs: number;
+  nativeCommitMs: number;
+};
 
 function execTimedTransactionStep(params: {
   db: DatabaseSync;
+  diagnostics: SqliteTransactionDiagnostics;
   options?: SqliteTransactionOptions;
   sql: string;
   step: SqliteTransactionStep;
@@ -286,28 +208,33 @@ function execTimedTransactionStep(params: {
   const holderAtWaitStart = beginAdmission
     ? readSqliteTransactionWriter(params.db, startedAt)
     : undefined;
+  let failure: { error: unknown } | undefined;
+  let elapsedMs: number;
   try {
-    if (beginAdmission) {
-      beginImmediateTransaction(params.db, beginAdmission);
-    } else {
-      params.db.exec(params.sql);
-    }
-    const elapsedMs = Date.now() - startedAt;
-    logTransactionStep({
-      beginAdmission,
-      db: params.db,
-      elapsedMs,
-      holderAtWaitStart,
-      options: params.options,
-      step: params.step,
-    });
-    return elapsedMs;
+    runWithMainThreadTask(
+      "sync-wait",
+      () => {
+        if (beginAdmission) {
+          beginImmediateTransaction(params.db, beginAdmission);
+        } else {
+          params.db.exec(params.sql);
+        }
+      },
+      params.step === "begin" ? "sqlite-begin" : "sqlite-commit",
+    );
   } catch (error) {
-    const elapsedMs = Date.now() - startedAt;
+    failure = { error };
+    throw error;
+  } finally {
+    elapsedMs = Date.now() - startedAt;
+    if (params.step === "commit") {
+      params.diagnostics.nativeCommitMs += elapsedMs;
+    }
     if (
-      isSqliteLockError(error) &&
-      shouldReportSqliteLockFailure(params.db) &&
-      !(params.step === "begin" && params.options?.beginLockFailureReporting === "suppress")
+      !failure ||
+      (isSqliteLockError(failure.error) &&
+        shouldReportSqliteLockFailure(params.db) &&
+        !(params.step === "begin" && params.options?.beginLockFailureReporting === "suppress"))
     ) {
       logTransactionStep(
         {
@@ -317,12 +244,13 @@ function execTimedTransactionStep(params: {
           holderAtWaitStart,
           options: params.options,
           step: params.step,
+          transactionId: params.diagnostics.transactionId,
         },
-        { error },
+        failure,
       );
     }
-    throw error;
   }
+  return elapsedMs;
 }
 
 function discardUnsafeConnection(db: TransactionDatabase, error: unknown): void {
@@ -405,8 +333,10 @@ function runSqliteTransactionSync<T>(
 
   const timing = currentSqliteOperationTiming();
   const prepareMs = timing ? Date.now() - timing.preparedAtMs : undefined;
+  const diagnostics = { transactionId: randomUUID(), prepareCommitMs: 0, nativeCommitMs: 0 };
   const beginMs = execTimedTransactionStep({
     db,
+    diagnostics,
     options,
     sql: mode === "immediate" ? "BEGIN IMMEDIATE" : "BEGIN",
     step: "begin",
@@ -414,14 +344,14 @@ function runSqliteTransactionSync<T>(
   if (timing) {
     timing.transactions.count += 1;
   }
-  return settleSqliteTransactionSync(db, operation, mode, beginMs, prepareMs, options);
+  return settleSqliteTransactionSync(db, operation, mode, beginMs, prepareMs, options, diagnostics);
 }
 
 /** Settle a reservation acquired by the closed, multi-database worker fence. */
-export function runSqliteReservedTransactionSync<T>(
+export function runSqliteReservedTransactionSync<T, CommitResult = void>(
   db: DatabaseSync | PostgresSqlConnection,
-  operation: () => T,
-  options: SqliteTransactionOptions,
+  operation: SynchronousSqliteCallback<T>,
+  options: SqliteWorkerTransactionOptions<CommitResult>,
 ): T {
   if (isPostgresSqlConnection(db)) {
     return db.runTransaction(operation, options, false, true);
@@ -430,7 +360,17 @@ export function runSqliteReservedTransactionSync<T>(
   if (isMainThread || !db.isTransaction) {
     throw new Error("SQLite reserved settlement requires a worker-owned transaction");
   }
-  return settleSqliteTransactionSync(db, operation, "immediate", 0, undefined, options, true);
+  const diagnostics = { transactionId: randomUUID(), prepareCommitMs: 0, nativeCommitMs: 0 };
+  return settleSqliteTransactionSync(
+    db,
+    operation,
+    "immediate",
+    0,
+    undefined,
+    options,
+    diagnostics,
+    true,
+  );
 }
 
 function settleSqliteTransactionSync<T>(
@@ -440,6 +380,7 @@ function settleSqliteTransactionSync<T>(
   beginMs: number,
   prepareMs: number | undefined,
   options: SqliteTransactionOptions | undefined,
+  diagnostics: SqliteTransactionDiagnostics,
   reservedSourceFence = false,
 ): T {
   const timing = currentSqliteOperationTiming();
@@ -459,8 +400,12 @@ function settleSqliteTransactionSync<T>(
     const startedAt = Date.now();
     const databaseAdmissionWaitBeforeCommit = timing?.databaseAdmissionWaitMs ?? 0;
     try {
-      prepareSqliteTransactionCommit(db);
-      execTimedTransactionStep({ db, options, sql: "COMMIT", step: "commit" });
+      try {
+        prepareSqliteTransactionCommit(db);
+      } finally {
+        diagnostics.prepareCommitMs += Date.now() - startedAt;
+      }
+      execTimedTransactionStep({ db, diagnostics, options, sql: "COMMIT", step: "commit" });
     } finally {
       // Schema publication can exchange metadata during COMMIT; count that wait only once.
       commitMs +=
@@ -470,12 +415,15 @@ function settleSqliteTransactionSync<T>(
     }
   };
   let commitStarted = false;
+  const operationLabel = options?.operationLabel || captureSqliteReaderOwner()?.operation;
+  const hydration = operationLabel?.startsWith("sessions.transcript-hydration.") === true;
   let statementTiming: ReturnType<ReturnType<typeof startSqliteStatementTiming>> | undefined;
   try {
     // Share admitted schema inside rollback protection unless the source fence already owns it.
+    // GC sampling stays hydration-only: joining it restarts the native profiler per call.
     const stopStatementTiming =
-      options?.operationLabel === "session.lifecycle.delete"
-        ? startSqliteStatementTiming()
+      operationLabel && attributesSqliteStatements(operationLabel)
+        ? startSqliteStatementTiming(hydration)
         : undefined;
     let result: T;
     try {
@@ -519,9 +467,14 @@ function settleSqliteTransactionSync<T>(
         (options?.logger ?? transactionLog).warn("slow SQLite transaction hold", {
           async: false,
           callbackKind: "application-transaction",
+          isMainThread,
+          mode,
+          pid: process.pid,
+          threadId,
+          transactionId: diagnostics.transactionId,
           ...transactionDiagnosticLabels(db, options),
-          ...(timing?.holdContext
-            ? { context: { ...options?.diagnosticContext, ...timing.holdContext } }
+          ...(timing?.holdContext || (hydration && timing?.hydrationActiveEvents !== undefined)
+            ? { context: readSqliteOperationHoldContext(options?.diagnosticContext, hydration) }
             : {}),
           elapsedMs,
           phases: {
@@ -531,20 +484,27 @@ function settleSqliteTransactionSync<T>(
             sqlMs,
             ...(statementTiming
               ? {
-                  statementExecutionMs: statementTiming.totalMs,
+                  statementExecutionMs: Math.round(statementTiming.totalMs * 100) / 100,
                   // Residual includes JS, preparation, GC and scheduling; neither field is CPU time.
-                  callbackOtherMs: Math.max(0, sqlMs - statementTiming.totalMs),
+                  callbackOtherMs:
+                    Math.round(Math.max(0, sqlMs - statementTiming.totalMs) * 100) / 100,
+                  // Overlaps statement/other wall time; never subtract GC from both.
+                  callbackGcMs:
+                    statementTiming.callbackGcMs === undefined
+                      ? undefined
+                      : Math.round(statementTiming.callbackGcMs * 100) / 100,
                 }
               : {}),
             hostAdmissionWaitMs,
             databaseAdmissionWaitMs,
             commitMs,
+            // Raw elapsed boundaries, including admission/wrappers and scheduling.
+            // nativeCommitMs is db.exec("COMMIT"), not isolated SQLite/storage time;
+            // unlike legacy commitMs, these do not subtract metadata admission.
+            prepareCommitMs: diagnostics.prepareCommitMs,
+            nativeCommitMs: diagnostics.nativeCommitMs,
           },
           ...(statementTiming ? { statementTiming: statementTiming.summarize() } : {}),
-          isMainThread,
-          mode,
-          pid: process.pid,
-          threadId,
           thresholdMs: options?.slowTransactionHoldMs ?? DEFAULT_SLOW_TRANSACTION_HOLD_MS,
         });
       }
@@ -553,6 +513,9 @@ function settleSqliteTransactionSync<T>(
     } finally {
       if (timing) {
         timing.preparedAtMs = Date.now();
+        if (timing.hydrationActiveEvents !== undefined) {
+          timing.hydrationActiveEvents = undefined;
+        }
       }
     }
   }
@@ -655,12 +618,12 @@ export function runSqliteSingleStatementSync<T>(
 }
 
 /** Obtain host admission before taking the writer lock; revalidate before physical commit. */
-export function runSqliteWorkerTransactionSync<T>(
+export function runSqliteWorkerTransactionSync<T, CommitResult = void>(
   context: Omit<SqliteWorkerDatabaseContext, "database"> & {
     database: DatabaseSync | PostgresSqlConnection;
   },
-  operation: () => T,
-  options?: SqliteTransactionOptions,
+  operation: SynchronousSqliteCallback<T>,
+  options?: SqliteWorkerTransactionOptions<CommitResult>,
 ): T {
   if (isPostgresSqlConnection(context.database)) {
     context.admit("transaction");

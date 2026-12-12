@@ -1,8 +1,5 @@
 # Reaction lifecycle
 
-Reaction lifecycle proves that the OpenClaw bot acknowledges a group mention on
-the user's own Telegram message and that the user observes the emoji state.
-
 ## Sub-features
 
 - `reaction-ack` records the configured acknowledgement emoji.
@@ -30,6 +27,7 @@ Preconditions:
   E2E_REQUIRE_MENTION=true \
   E2E_ROOT_CONFIG_PATCH='{"messages":{"ackReaction":"👀","ackReactionScope":"group-mentions","statusReactions":{"enabled":true}}}' \
   node "$TELEGRAM_E2E_SKILL_DIR/scripts/run-mock-sut-user-e2e.mjs" \
+    --gateway-port "$TELEGRAM_GATEWAY_PORT" --mock-port "$TELEGRAM_MOCK_PORT" \
     --timeout-ms 25000 \
     --text '@{sut} Run the OPENCLAW_E2E_DRAFTPROOF scenario.' \
     --record "$TELEGRAM_E2E_PROOF_DIR/reaction-lifecycle/events.ndjson" \
@@ -48,8 +46,6 @@ Preconditions:
 ## Gotchas
 
 - `sutTotals.reaction` stays empty: the reaction update belongs to the QA user's message.
-- An empty row before the first `👀` is baseline state, not terminal cleanup.
 - Default `group-mentions` scope requires a group mention. It does not fire in DMs.
 - Status reactions are opt-in through root `messages.statusReactions.enabled`.
-- Group traffic may add unrelated rows. Match this run's sent message id.
 - Telegram permissions can make this feature unreachable; report that prerequisite explicitly.

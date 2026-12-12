@@ -7,12 +7,14 @@ import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import {
   confirmWithBoundAutomations,
   withBoundAutomationNotice,
-} from "../../components/session-automation-confirm.ts";
+} from "../../components/session-automation-confirm.tsx";
 import {
   formatBatchSessionRemovalError,
   withSessionWorkspaceRecovery,
 } from "../../components/session-workspace-recovery.runtime.ts";
 import { t } from "../../i18n/index.ts";
+import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-session-organization.ts";
+import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import {
   readSessionMethodAccess,
   type SessionMethodAccessRequest,
@@ -28,6 +30,7 @@ import type {
   SessionDeleteTarget,
   SessionListOptions,
 } from "../../lib/sessions/session-capability.ts";
+import { sessionDeleteConfirmationMessage } from "../../lib/sessions/session-delete-confirmation.ts";
 import { resolveUiSessionRowAgentId } from "../../lib/sessions/session-key.ts";
 import { formatPreservedWorktreesNotice } from "../../lib/sessions/worktree-preservation.ts";
 import { runControlUiPluginAction } from "../../plugins/control-ui-actions.ts";
@@ -36,6 +39,8 @@ import type { SessionsPageMutationResult } from "./mutation-runner.ts";
 import type { SessionsPageRequestScope } from "./request-scope.ts";
 import { settleSelectedSession, type SessionDeleteRow } from "./selection.ts";
 import type { SessionsPageState } from "./sessions-page-state.types.ts";
+
+registerSessionOrganizationEnglish();
 
 type SessionsPageMutationHost = {
   application: ApplicationContext;
@@ -64,6 +69,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     refresh: refreshSessionList,
     listOptions: sessionListOptions,
   } = host;
+  const pendingRestores = new Map<string, { sessionId: string }>();
   let pending = false;
   const sessionMutations = {
     get pending() {
@@ -71,6 +77,10 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     },
     retire() {
       pending = false;
+      if (pendingRestores.size > 0) {
+        pendingRestores.clear();
+        host.reconcile();
+      }
     },
     async run(
       scope: SessionsPageRequestScope,
@@ -150,13 +160,20 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     if (!scope) {
       return;
     }
-    const message = t(
-      rows.length === 1
-        ? "sessionsView.deleteSelectedConfirmOne"
-        : "sessionsView.deleteSelectedConfirm",
-      { count: String(rows.length) },
-    );
-    if (!(await confirmDelete(message, rows, scope)) || !isRequestScopeCurrent(scope)) {
+    const [only] = rows;
+    const prompt =
+      only && rows.length === 1
+        ? {
+            title: t("sessionsView.deleteSessionTitle", {
+              session: normalizeOptionalString(only.label) ?? only.key,
+            }),
+            message: sessionDeleteConfirmationMessage(rows),
+          }
+        : {
+            title: t("sessionsView.deleteSessionsTitle", { count: String(rows.length) }),
+            message: sessionDeleteConfirmationMessage(rows),
+          };
+    if (!(await confirmDelete(prompt, rows, scope)) || !isRequestScopeCurrent(scope)) {
       return;
     }
     return deleteSessions(rows.filter((row) => state.selectedSessions.get(row.key) === row));
@@ -173,12 +190,12 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
 
   // Bound automations turn the delete confirm into an explicit pause warning.
   function confirmDelete(
-    message: string,
+    prompt: { title: string; message: string },
     rows: readonly SessionDeleteRow[],
     scope: SessionsPageRequestScope,
   ) {
     const options = {
-      message,
+      ...prompt,
       confirmLabel: t("common.delete"),
       danger: true,
       signal: scope.signal,
@@ -200,12 +217,14 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     );
   }
 
-  function confirmMutation(
-    message: string,
-    options: { confirmLabel?: string; signal?: AbortSignal } = {},
-  ) {
+  function confirmMutation(options: {
+    title: string;
+    message: string;
+    details?: string;
+    confirmLabel?: string;
+    signal?: AbortSignal;
+  }) {
     return showConfirmDialog({
-      message,
       confirmLabel: t("common.delete"),
       danger: true,
       ...options,
@@ -281,13 +300,14 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
 
   async function deleteAllArchived() {
     const scope = captureRequestScope();
-    if (!scope || state.loading || sessionMutations.pending) {
+    if (!scope || state.loading || sessionMutations.pending || state.preparingArchivedDelete) {
       return;
     }
     // The rendered list is bounded by the page's limit filter; re-enumerate the
     // full archived set so "all archived" means all of them. Any abnormal page
     // (failure, non-advancing offset) aborts: deleting a partial enumeration
     // would silently violate the "all archived" contract.
+    state.preparingArchivedDelete = true;
     let rows: GatewaySessionRow[];
     try {
       // One options snapshot for every page: filter edits made while pages load
@@ -302,9 +322,9 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       const listed = await fetchPagedSessionRows({
         list: (offset) => scope.sessions.list({ ...listOptions, limit: 1000, offset }),
         isCurrent: () => isRequestScopeCurrent(scope),
-        missingResultError: "archived session enumeration returned no result",
-        stalledPaginationError: "archived session enumeration did not advance",
-        incompletePaginationError: "archived session enumeration was incomplete",
+        missingResultError: t("sessionsView.deleteArchivedListMissing"),
+        stalledPaginationError: t("sessionsView.deleteArchivedListStalled"),
+        incompletePaginationError: t("sessionsView.deleteArchivedListIncomplete"),
       });
       if (!listed) {
         return;
@@ -312,18 +332,21 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       rows = listed;
     } catch (error) {
       return publishRequestError(scope, error);
+    } finally {
+      if (isRequestScopeCurrent(scope)) {
+        state.preparingArchivedDelete = false;
+      }
     }
     const archivedRows = rows.filter((row) => row.archived === true);
     if (archivedRows.length === 0) {
       return;
     }
     if (
-      !(await confirmMutation(
-        t("sessionsView.deleteAllArchivedConfirm", {
-          count: String(archivedRows.length),
-        }),
-        { signal: scope.signal },
-      )) ||
+      !(await confirmMutation({
+        title: t("sessionsView.deleteAllArchivedTitle", { count: String(archivedRows.length) }),
+        message: sessionDeleteConfirmationMessage(archivedRows),
+        signal: scope.signal,
+      })) ||
       !isRequestScopeCurrent(scope)
     ) {
       return;
@@ -337,7 +360,10 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     if (
       !scope ||
       !(await confirmDelete(
-        t("sessionsView.deleteSessionConfirm", { session: label }),
+        {
+          title: t("sessionsView.deleteSessionTitle", { session: label }),
+          message: sessionDeleteConfirmationMessage([row]),
+        },
         [row],
         scope,
       )) ||
@@ -349,15 +375,18 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
   }
 
   async function stopCloudWorker(row: GatewaySessionRow) {
-    const label = normalizeOptionalString(row.label) ?? row.key;
     const stopAction = resolveCloudWorkerStopAction(row.placement);
     if (!stopAction || (stopAction.blocksActiveRun && row.hasActiveRun === true)) {
       return;
     }
     const scope = captureRequestScope();
+    const session = resolveSessionDisplayName(row.key, row);
     if (
       !scope ||
-      !(await confirmMutation(t("sessionsView.stopCloudWorkerConfirm", { session: label }), {
+      !(await confirmMutation({
+        title: t(`${stopAction.copyKey}Confirm`, { session }),
+        message: t(`${stopAction.copyKey}Description`),
+        details: t("sessionsView.stopCloudWorkerTarget", { session }),
         confirmLabel: t("sessionsView.stopCloudWorkerConfirmAction"),
         signal: scope.signal,
       })) ||
@@ -390,7 +419,10 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       allowDeferred: isSessionDeferredPatch(patch),
     }),
     expectedSessionId?: string,
-    options: { onConfirmed?: (result: SessionPatchResult) => void; sessionScope?: boolean } = {},
+    options: {
+      onConfirmed?: (result: SessionPatchResult) => void;
+      sessionScope?: boolean;
+    } = {},
   ): Promise<SessionsPageMutationResult> {
     if (!scope) {
       // Nothing was attempted (e.g. rename dialog submitted after the gateway
@@ -399,10 +431,10 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       return { status: "failed", error: t("sessionsView.actionRequiresConnection") };
     }
     if (typeof patch.archived === "boolean" && !expectedSessionId?.trim()) {
-      state.error = "Session lifecycle action requires a durable session identity.";
+      state.error = t("sessionsView.lifecycleIdentityRequired");
       return {
         status: "failed",
-        error: "Session lifecycle action requires a durable session identity.",
+        error: t("sessionsView.lifecycleIdentityRequired"),
       };
     }
     const agentId = sessionAgentId(key, scope.context);
@@ -421,8 +453,25 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     if (accessError) {
       return { status: "failed", error: accessError };
     }
+    const snapshot = scope.gateway.snapshot;
+    const preview =
+      patch.archived === false &&
+      Object.keys(patch).length === 1 &&
+      state.statusFilter === "archived" &&
+      row?.archived === true &&
+      expectedSessionId &&
+      row.sessionId === expectedSessionId &&
+      snapshot.phase === "connected" &&
+      !snapshot.deferredIntentCount &&
+      !snapshot.deferredIntentDraining
+        ? { sessionId: expectedSessionId }
+        : undefined;
     state.error = null;
     try {
+      if (preview) {
+        pendingRestores.set(key, preview);
+        host.reconcile();
+      }
       const request = () =>
         scope.sessions.patch(key, patch, {
           agentId,
@@ -436,7 +485,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
               session: {
                 key,
                 sessionId: expectedSessionId,
-                label: row?.label || row?.displayName || key,
+                label: resolveSessionDisplayName(key, row),
                 agentId,
               },
               scope,
@@ -462,6 +511,13 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       return "completed";
     } catch (error) {
       return publishRequestError(scope, error);
+    } finally {
+      if (preview && pendingRestores.get(key) === preview) {
+        pendingRestores.delete(key);
+        if (isRequestScopeCurrent(scope)) {
+          host.reconcile();
+        }
+      }
     }
   }
 
@@ -565,6 +621,10 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
   }
 
   return {
+    isRestoring: (row: Pick<GatewaySessionRow, "key" | "sessionId">) => {
+      const preview = pendingRestores.get(row.key);
+      return preview !== undefined && preview.sessionId === row.sessionId;
+    },
     deleteSelected,
     deleteAllArchived,
     deleteSessionFromMenu,
@@ -577,6 +637,9 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     disabledReason: mutationDisabledReason,
     selectedDeleteDisabledReason,
     publishError: publishRequestError,
-    retire: () => sessionMutations.retire(),
+    retire: () => {
+      sessionMutations.retire();
+      state.preparingArchivedDelete = false;
+    },
   };
 }

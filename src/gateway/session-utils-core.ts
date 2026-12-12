@@ -4,43 +4,72 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
-import { countRunningBackgroundProcesses } from "../agents/bash-process-observation.js";
-import { getSubagentChildControllerSessionKey } from "../agents/subagents/registry/subagent-registry-read.js";
+import type { readBackgroundProcessActivity } from "../agents/bash-process-observation.js";
 import {
-  RECENT_ENDED_SUBAGENT_CHILD_SESSION_MS,
-  shouldKeepSubagentRunChildLink,
-} from "../agents/subagents/registry/subagent-run-liveness.js";
+  getSubagentChildControllerSessionKey,
+  type readLiveSessionSubagentYieldWait,
+} from "../agents/subagents/registry/subagent-registry-read.js";
+import { RECENT_ENDED_SUBAGENT_CHILD_SESSION_MS } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { isTerminalSessionStatus, type SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
-import {
-  estimateAggregateUsageCost,
-  type ModelCostConfig,
-  resolveModelCostConfig,
-} from "../utils/usage-format.js";
+import { estimateAggregateUsageCost } from "../utils/usage-format.js";
 import { deriveGoalSessionTitle } from "./derive-goal-session-title.js";
 import { resolveSessionStoreKey } from "./session-store-key.js";
-import {
-  createSessionRowModelCacheKey,
-  type SessionListRowContext,
-} from "./session-utils-contracts.js";
+import type { SessionListRowContext } from "./session-utils-contracts.js";
+import type { GatewaySessionRow } from "./session-utils.types.js";
 
-export function resolveGatewaySessionBackgroundProcessCount(params: {
+export type SessionActivityFields = Pick<
+  GatewaySessionRow,
+  "backgroundProcessCount" | "waitingForBackgroundProcess" | "yieldWaitReasons"
+>;
+
+export function applySessionYieldWait(
+  row: SessionActivityFields,
+  {
+    background,
+    subagent: subagentWait,
+  }: {
+    background: ReturnType<typeof readBackgroundProcessActivity>;
+    subagent: ReturnType<typeof readLiveSessionSubagentYieldWait>;
+  },
+) {
+  if (background.count > 0) {
+    row.backgroundProcessCount = background.count;
+  }
+  if (subagentWait || background.waiting) {
+    row.yieldWaitReasons = [];
+    if (subagentWait === "children") {
+      row.yieldWaitReasons.push("children");
+    }
+    if (background.waiting) {
+      row.yieldWaitReasons.push("background-command");
+      row.waitingForBackgroundProcess = true;
+    }
+    if (subagentWait === "message") {
+      row.yieldWaitReasons.push("message");
+    }
+  }
+}
+
+export function prepareGatewaySessionBackgroundProcessScope(params: {
   cfg: OpenClawConfig;
   key: string;
   agentId: string;
-  sessionId?: string;
-}): number | undefined {
-  const canonicalKey = resolveSessionStoreKey({
-    cfg: params.cfg,
-    sessionKey: params.key,
-    storeAgentId: params.agentId,
-  });
-  const count = countRunningBackgroundProcesses({
-    scopeKeys: [canonicalKey, params.key, ...(params.sessionId ? [params.sessionId] : [])],
+  entry?: Pick<SessionEntry, "sessionId">;
+}) {
+  return {
+    scopeKeys: [
+      resolveSessionStoreKey({
+        cfg: params.cfg,
+        sessionKey: params.key,
+        storeAgentId: params.agentId,
+      }),
+      params.key,
+      params.entry?.sessionId ?? "",
+    ],
     agentId: params.agentId,
-  });
-  return count > 0 ? count : undefined;
+  };
 }
 
 export function matchesSessionArchiveFilter(
@@ -91,26 +120,7 @@ export function prepareSessionTitleRead(
   };
 }
 
-function resolveModelCostConfigCached(
-  provider: string | undefined,
-  model: string | undefined,
-  cfg: OpenClawConfig,
-  rowContext?: SessionListRowContext,
-): ModelCostConfig | undefined {
-  if (!rowContext) {
-    return resolveModelCostConfig({ provider, model, config: cfg });
-  }
-  const key = createSessionRowModelCacheKey(provider, model);
-  if (rowContext.modelCostConfigByModelRef.has(key)) {
-    return rowContext.modelCostConfigByModelRef.get(key);
-  }
-  const value = resolveModelCostConfig({ provider, model, config: cfg });
-  rowContext.modelCostConfigByModelRef.set(key, value);
-  return value;
-}
-
 export function resolveEstimatedSessionCostUsd(params: {
-  cfg: OpenClawConfig;
   provider?: string;
   model?: string;
   entry?: Pick<
@@ -141,12 +151,7 @@ export function resolveEstimatedSessionCostUsd(params: {
   ) {
     return undefined;
   }
-  const cost = resolveModelCostConfigCached(
-    params.provider,
-    params.model,
-    params.cfg,
-    params.rowContext,
-  );
+  const cost = params.rowContext?.modelCostPricing?.resolve(params.provider, params.model);
   if (!cost) {
     return undefined;
   }
@@ -186,6 +191,15 @@ function shouldKeepStoreOnlyChildLink(entry: SessionEntry, now: number): boolean
   return now <= storeOnlyChildLinkExpiresAt(entry);
 }
 
+function hasDurableChildLink(rest: string | undefined, entry: SessionEntry): boolean {
+  return (
+    !entry.acp &&
+    !rest?.startsWith("acp:") &&
+    (rest?.startsWith("subagent:") === true ||
+      (Boolean(entry.spawnedBy) && (entry.spawnDepth ?? 0) > 0))
+  );
+}
+
 /** The next clock-only navigation change; execution/reservation changes invalidate separately. */
 export function sessionChildLinkExpiresAt(
   key: string,
@@ -195,21 +209,14 @@ export function sessionChildLinkExpiresAt(
 ): number {
   const parsed = parseAgentSessionKey(key);
   if (
-    (!entry.acp &&
-      !parsed?.rest.startsWith("acp:") &&
-      (parsed?.rest.startsWith("subagent:") ||
-        (Boolean(entry.spawnedBy) && (entry.spawnDepth ?? 0) > 0))) ||
+    hasDurableChildLink(parsed?.rest, entry) ||
     (entry.parentSessionKey && parsed?.rest.startsWith("dashboard:")) ||
     (!entry.parentSessionKey && !entry.spawnedBy)
   ) {
     return Infinity;
   }
-  const run = subagentRuns.getDisplaySubagentRun(key);
-  const expires = run
-    ? typeof run.execution.endedAt === "number" && Number.isFinite(run.execution.endedAt)
-      ? run.execution.endedAt + RECENT_ENDED_SUBAGENT_CHILD_SESSION_MS
-      : Infinity
-    : storeOnlyChildLinkExpiresAt(entry);
+  const run = subagentRuns.getSessionDisplayFacts(key, now);
+  const expires = run ? run.childLinkExpiresAt : storeOnlyChildLinkExpiresAt(entry);
   return expires >= now ? expires : Infinity;
 }
 
@@ -263,31 +270,26 @@ export function resolveSessionChildOwners(params: {
   subagentRuns: SessionListRowContext["subagentRuns"];
   hasActiveRun?: boolean;
 }): readonly string[] {
-  const { key, entry, now, subagentRuns } = params;
+  const { key, entry, now } = params;
   const controller = resolveSessionChildController(key, entry);
   let parent: string | undefined;
   if (entry.parentSessionKey || entry.spawnedBy) {
     const parsed = params.parsedKey === undefined ? parseAgentSessionKey(key) : params.parsedKey;
-    const native =
-      !entry.acp &&
-      !parsed?.rest.startsWith("acp:") &&
-      (parsed?.rest.startsWith("subagent:") ||
-        (Boolean(entry.spawnedBy) && (entry.spawnDepth ?? 0) > 0));
+    const rest = parsed?.rest;
+    const native = hasDurableChildLink(rest, entry);
     // Native lineage is a durable relationship, not a retained-run lease. Saved
     // dashboard navigation keeps its existing lifetime. Other store-only rows
     // retain the bounded fallback rather than acquiring permanent authority.
     let keep = native || params.hasActiveRun;
     if (!keep) {
-      const latest = subagentRuns.getDisplaySubagentRun(key);
+      const { subagentRuns } = params;
+      const latest = subagentRuns.getSessionDisplayFacts(key, now);
       keep = latest
-        ? shouldKeepSubagentRunChildLink(latest, {
-            activeDescendants: subagentRuns.countActiveDescendantRuns(key),
-            now,
-          })
+        ? latest.retainChildLink || subagentRuns.countActiveDescendantRuns(key) > 0
         : shouldKeepStoreOnlyChildLink(entry, now);
     }
     const explicitParent =
-      keep || parsed?.rest.startsWith("dashboard:")
+      keep || rest?.startsWith("dashboard:")
         ? normalizeOptionalString(entry.parentSessionKey)
         : undefined;
     const spawner = keep ? normalizeOptionalString(entry.spawnedBy) : undefined;
@@ -315,6 +317,44 @@ export function resolveSessionChildOwners(params: {
     owners: result,
   });
   return result;
+}
+
+/** Compare committed entries within one session identity, not the passage of time. */
+export function sessionEntryChildOwnersChanged(
+  key: string,
+  previous: SessionEntry,
+  next: SessionEntry,
+  now: number,
+  readSubagentRuns: (now: number) => SessionListRowContext["subagentRuns"] | undefined,
+): boolean {
+  // Without a persisted link neither entry can change the independent live controller.
+  if (
+    previous === next ||
+    (!previous.parentSessionKey && !previous.spawnedBy && !next.parentSessionKey && !next.spawnedBy)
+  ) {
+    return false;
+  }
+  const parsedKey = parseAgentSessionKey(key);
+  const durable = hasDurableChildLink(parsedKey?.rest, previous);
+  if (
+    previous.parentSessionKey === next.parentSessionKey &&
+    previous.spawnedBy === next.spawnedBy &&
+    durable === hasDurableChildLink(parsedKey?.rest, next) &&
+    (durable ||
+      shouldKeepStoreOnlyChildLink(previous, now) === shouldKeepStoreOnlyChildLink(next, now))
+  ) {
+    return false;
+  }
+  const subagentRuns = readSubagentRuns(now);
+  // While the registry recovers, do not certify a possible entry-driven change as unchanged.
+  if (!subagentRuns) {
+    return true;
+  }
+  const lineage = { key, parsedKey, entry: previous, now, subagentRuns };
+  const before = resolveSessionChildOwners(lineage);
+  lineage.entry = next;
+  const after = resolveSessionChildOwners(lineage);
+  return before.length !== after.length || before.some((owner) => !after.includes(owner));
 }
 
 export type SessionChildLink = {

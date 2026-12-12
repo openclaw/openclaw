@@ -14,7 +14,10 @@ import {
   buildApiErrorObservationFields,
   buildTextObservationFields,
 } from "./embedded-agent-error-observation.js";
-import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
+import {
+  buildAssistantFailoverSignal,
+  classifyAssistantFailoverReason,
+} from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatUserFacingAssistantErrorText,
   GENERIC_ASSISTANT_ERROR_TEXT,
@@ -27,6 +30,7 @@ import {
 } from "./embedded-agent-runner/run/attempt-terminal-evidence.js";
 import { resolveFinalAssistantVisibleText } from "./embedded-agent-runner/run/helpers.js";
 import { isIncompleteTerminalAssistantTurn } from "./embedded-agent-runner/run/incomplete-turn-classification.js";
+import { isRequestBoundaryCompactedMessage } from "./embedded-agent-runner/run/request-boundary-signal.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import {
   hasAssistantVisibleReply,
@@ -307,7 +311,9 @@ export function handleAgentEnd(
   const lastAssistant = ctx.state.lastAssistant;
   const isError = isAssistantMessage(lastAssistant) && lastAssistant.stopReason === "error";
   let lifecycleErrorText: string | undefined;
-  let errorObservation: ReturnType<typeof projectChatErrorDetail>;
+  let errorObservation:
+    | (ReturnType<typeof projectChatErrorDetail> & { rateLimitResetAt?: number })
+    | undefined;
   // Terminal delivery does not depend on streamed text alone: when the streamed
   // assistant texts are empty, payload building falls back to the completed
   // assistant message's visible text, so such a turn still reaches the user.
@@ -366,7 +372,7 @@ export function handleAgentEnd(
   // Tool-use terminal guard: when the last assistant message ended with a
   // tool-call stop reason, the turn is incomplete even when pre-tool text
   // exists — mark as abandoned so lifecycle consumers do not see a working
-  // end state for an interrupted tool chain. (#76477)
+  // end state for an interrupted tool chain.
   const derivedWorkingTerminalState = isError
     ? "blocked"
     : replayInvalid &&
@@ -377,7 +383,8 @@ export function handleAgentEnd(
   const livenessState =
     ctx.state.livenessState === "working" ? derivedWorkingTerminalState : ctx.state.livenessState;
 
-  if (isError && lastAssistant) {
+  // A request-boundary compaction ends the attempt locally; it is not a model failure.
+  if (isError && lastAssistant && !isRequestBoundaryCompactedMessage(lastAssistant)) {
     const rawError = lastAssistant.errorMessage?.trim();
     const failoverReason = classifyAssistantFailoverReason(lastAssistant, {
       providerOwner: ctx.params.providerOwner ?? null,
@@ -401,13 +408,20 @@ export function handleAgentEnd(
       }).textPreview ?? GENERIC_ASSISTANT_ERROR_TEXT;
     lifecycleErrorText = safeErrorText;
     // Lifecycle events also reach clients, so log-only diagnostics must not leave here.
-    errorObservation = projectChatErrorDetail({
-      provider: lastAssistant.provider,
-      model: lastAssistant.model,
-      failoverReason,
-      ...observedError,
-      httpStatus: extractErrorHttpStatus(rawError ?? "")?.code,
-    });
+    const retryAfterMs =
+      failoverReason === "rate_limit"
+        ? buildAssistantFailoverSignal(lastAssistant).retryAfterMs
+        : undefined;
+    errorObservation = {
+      ...projectChatErrorDetail({
+        provider: lastAssistant.provider,
+        model: lastAssistant.model,
+        failoverReason,
+        ...observedError,
+        httpStatus: extractErrorHttpStatus(rawError ?? "")?.code,
+      }),
+      ...(retryAfterMs !== undefined ? { rateLimitResetAt: Date.now() + retryAfterMs } : {}),
+    };
     const safeRunId = sanitizeForConsole(ctx.params.runId) ?? "-";
     const safeModel = sanitizeForConsole(lastAssistant.model) ?? "unknown";
     const safeProvider = sanitizeForConsole(lastAssistant.provider) ?? "unknown";

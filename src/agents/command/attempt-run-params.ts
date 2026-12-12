@@ -1,5 +1,9 @@
-import { sessionPersonalProfileId } from "../../config/sessions/session-entry-provenance.js";
-import { isSessionPersonalBootstrapTurn } from "../../sessions/session-participant-input.js";
+import { resolveReplyExecOverrides } from "../../auto-reply/reply/get-reply-exec-overrides.js";
+import {
+  isSessionPersonalBootstrapTurn,
+  resolveTurnPersonalProfiles,
+} from "../../sessions/session-participant-input.js";
+import { resolveAgentConfig } from "../agent-scope-config.js";
 import type { RunEmbeddedAgentInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import { resolveCommandReplyExpectation } from "../reply-completion.js";
 import { emitAgentAttemptRuntimeStart } from "./attempt-callbacks.js";
@@ -11,11 +15,14 @@ export function buildCommonCommandRunParams(
   options: { disableTools: boolean; bootstrapPromptWarningSignaturesSeen: string[] },
 ) {
   const expectation = resolveCommandReplyExpectation(params);
+  const runtimePolicySessionKey = params.opts.runtimePolicySessionKey ?? params.sessionKey;
   // Read session fields at invocation time, after admitted CLI binding recovery.
   return {
     preparedRunAdmission: params.preparedRunAdmission,
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
+    runtimePolicySessionKey,
+    sandboxSessionKey: runtimePolicySessionKey,
     sessionTarget: params.sessionTarget,
     chatType: params.sessionEntry?.chatType,
     contextWindow: params.sessionEntry?.contextWindow,
@@ -27,6 +34,11 @@ export function buildCommonCommandRunParams(
     cwd: params.cwd,
     config: params.cfg,
     toolOverrides: params.sessionEntry?.toolOverrides,
+    // Preserve the admitted session node/cwd binding for both command backends.
+    execOverrides: resolveReplyExecOverrides({
+      sessionEntry: params.sessionEntry,
+      agentExecDefaults: resolveAgentConfig(params.cfg, params.sessionAgentId)?.tools?.exec,
+    }),
     modelHasVision: params.modelHasVision,
     model: params.modelOverride,
     modelRoutingProvenance: params.modelRoutingProvenance,
@@ -50,12 +62,14 @@ export function buildCommonCommandRunParams(
     sourceReplyDeliveryMode: params.opts.sourceReplyDeliveryMode,
     taskSuggestionDeliveryMode: params.opts.taskSuggestionDeliveryMode,
     clientCaps: params.opts.clientCaps,
-    bootstrapUserProfileId: isSessionPersonalBootstrapTurn({
-      SessionKey: params.sessionKey,
-      InputProvenance: params.opts.inputProvenance,
-    })
-      ? sessionPersonalProfileId(params.sessionEntry)
-      : undefined,
+    ...resolveTurnPersonalProfiles(
+      params.sessionKey,
+      params.sessionEntry,
+      isSessionPersonalBootstrapTurn({
+        SessionKey: params.sessionKey,
+        InputProvenance: params.opts.inputProvenance,
+      }),
+    ),
     gatewayUiCommandTarget: params.opts.gatewayUiCommandTarget,
     media: params.opts.media,
     skillsSnapshot: params.skillsSnapshot,
@@ -77,5 +91,15 @@ export function buildCommonCommandRunParams(
     bootstrapContextRunKind: params.opts.bootstrapContextRunKind,
     bootstrapPromptWarningSignaturesSeen: options.bootstrapPromptWarningSignaturesSeen,
     bootstrapPromptWarningSignature: options.bootstrapPromptWarningSignaturesSeen.at(-1),
-  } satisfies Partial<RunEmbeddedAgentInternalParams>;
+  } satisfies Partial<RunEmbeddedAgentInternalParams> & { runtimePolicySessionKey?: string };
+}
+
+/** As channel CLI turns do (agent-runner-cli-dispatch.ts): after admission, if still current. */
+export function publishCliStartOnExecution(params: AgentAttemptParams, assertCurrent: () => void) {
+  return async () => {
+    await params.opts.onExecutionStarted?.();
+    (params.deferredLifecycle?.signal ?? params.opts.abortSignal)?.throwIfAborted();
+    assertCurrent();
+    params.emitLifecycleStart?.();
+  };
 }

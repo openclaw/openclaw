@@ -35,6 +35,7 @@ function browserRuntime(
     subscribeSessionChanges: unexpected,
     readSessionFacts: unexpected,
     withSessionFacts: unexpected,
+    notifyPage: unexpected,
     appendAgentMessage: unexpected,
     openPluginPanel: unexpected,
     request: async <T = unknown>(method: string, params?: BrowserParams, options?: unknown) =>
@@ -175,6 +176,48 @@ it("leaves through a pinned node without resolving inventory", async () => {
   );
 });
 
+it("keeps a reused Meet tab when launch is disabled, even with a stale node pin", async () => {
+  const request = gatewayResponses({});
+  const runtime = browserRuntime(request, { list: unexpected, invoke: unexpected });
+  const available = vi.spyOn(runtime.gateway, "isAvailable");
+  const result = await leaveChromeMeet({
+    runtime,
+    config: resolveGoogleMeetConfig({ chrome: { launch: false } }),
+    nodeId: "previous-node",
+    ...session,
+  });
+
+  expect(result).toEqual({
+    left: false,
+    note: "Browser leave skipped because chrome.launch is disabled.",
+  });
+  expect(available).toHaveBeenCalledOnce();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("uses the configured node when a remote session has no pin", async () => {
+  const list = vi.fn<PluginRuntime["nodes"]["list"]>(async () => ({
+    nodes: [
+      {
+        connected: true,
+        nodeId: "configured-node",
+        commands: ["googlemeet.chrome", "browser.proxy"],
+      },
+    ],
+  }));
+  const { runtime, invoke } = nodeRuntime(list);
+  const result = await leaveChromeMeet({
+    runtime,
+    config: resolveGoogleMeetConfig({ chromeNode: { node: "configured-node" } }),
+    transport: "chrome-node",
+    ...session,
+  });
+
+  expect(result).toEqual({ left: true, note: "Meet tab is already closed." });
+  expect(list).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledWith(expect.objectContaining({ nodeId: "configured-node" }));
+});
+
 it.each(["chrome", "chrome-node"] as const)(
   "preserves %s route failures before launch-disabled leave",
   async (transport) => {
@@ -299,6 +342,20 @@ it("keeps /new launchable but excludes it from reusable meeting identity", () =>
   const newUrl = "https://meet.google.com/new";
   expect(forceMeetEnglishUi(newUrl)).toBe(`${newUrl}?hl=en`);
   expect(isSameMeetUrlForReuse(newUrl, newUrl)).toBe(false);
+});
+
+it("treats the admitted /meet/<code> tab as the same meeting", () => {
+  const rewritten = "https://meet.google.com/meet/abc-defg-hij?hl=en";
+  expect(isSameMeetUrlForReuse(MEET_URL, rewritten)).toBe(true);
+  expect(isSameMeetUrlForReuse(MEET_URL, "https://meet.google.com/lookup/abc-defg-hij")).toBe(
+    false,
+  );
+  const leave = runInNewContext(`(${meetLeaveScript(MEET_URL)})()`, {
+    URL,
+    location: { href: rewritten },
+    document: { querySelectorAll: () => [] },
+  }) as string;
+  expect(JSON.parse(leave)).toEqual({ departed: false, urlMatched: true });
 });
 
 it("requires the resolved canonical room before leaving a /new tab", () => {

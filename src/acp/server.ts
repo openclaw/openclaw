@@ -3,9 +3,11 @@ import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
   AGENT_METHODS,
-  AgentSideConnection,
   PROTOCOL_VERSION,
+  agent as createAgentApp,
+  methods,
   ndJsonStream,
+  type AgentConnection,
   type AnyMessage,
 } from "@agentclientprotocol/sdk";
 import { createInMemorySessionStore } from "@openclaw/acp-core/session";
@@ -153,9 +155,11 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
     clientVersion: "acp",
     mode: GATEWAY_CLIENT_MODES.CLI,
     caps: [
+      GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
       GATEWAY_CLIENT_CAPS.EXEC_APPROVALS,
       GATEWAY_CLIENT_CAPS.TOOL_EVENTS,
       GATEWAY_CLIENT_CAPS.NO_QUESTION_INPUT,
+      GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS,
     ],
     onEvent: (evt) => {
       if (stopped) {
@@ -194,7 +198,7 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
 
   const inputLifetime = new AbortController();
   let inputClosed: Promise<void> | undefined;
-  let connection: AgentSideConnection | undefined;
+  let connection: AgentConnection | undefined;
   const onSignal = () => {
     void shutdown();
   };
@@ -275,7 +279,10 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
     const sessionNewOrdering = new AcpSessionNewOrdering();
     // Store-owned reaping and eviction must retire ordering state, just like session/close.
     sessionStore = createInMemorySessionStore({
-      onSessionRemoved: (sessionId) => sessionNewOrdering.forget(sessionId),
+      onSessionRemoved: (sessionId) => {
+        sessionNewOrdering.forget(sessionId);
+        void agent?.releaseSessionMessages(sessionId);
+      },
     });
     const inbound = new TransformStream<AnyMessage, AnyMessage>({
       transform(message, controller) {
@@ -318,18 +325,54 @@ export async function serveAcpGateway(opts: AcpServerOptions = {}): Promise<void
       .catch(onCloseFailed);
     const eventLedger = createSqliteAcpEventLedger();
 
-    connection = new AgentSideConnection(
-      (conn: AgentSideConnection) => {
-        agent = new AcpGatewayAgent(conn, gateway, {
+    // The SDK runs connect handlers before dispatching the first inbound
+    // message. Handlers keep this translator after shutdown revokes `agent`.
+    let translator: AcpGatewayAgent | undefined;
+    const connectedTranslator = () => {
+      if (!translator) {
+        throw new Error("ACP translator is not connected");
+      }
+      return translator;
+    };
+    connection = createAgentApp()
+      .onConnect(({ client }) => {
+        agent = translator = new AcpGatewayAgent(client, gateway, {
           ...opts,
           eventLedger,
           sessionStore: sessionStore ?? undefined,
         });
         agent.start();
-        return agent;
-      },
-      { writable: orderedOutbound.writable, readable },
-    );
+      })
+      .onRequest(methods.agent.initialize, ({ params }) => connectedTranslator().initialize(params))
+      .onRequest(methods.agent.authenticate, ({ params }) =>
+        connectedTranslator().authenticate(params),
+      )
+      .onRequest(methods.agent.session.new, ({ params }) =>
+        connectedTranslator().newSession(params),
+      )
+      .onRequest(methods.agent.session.load, ({ params }) =>
+        connectedTranslator().loadSession(params),
+      )
+      .onRequest(methods.agent.session.list, ({ params }) =>
+        connectedTranslator().listSessions(params),
+      )
+      .onRequest(methods.agent.session.resume, ({ params }) =>
+        connectedTranslator().resumeSession(params),
+      )
+      .onRequest(methods.agent.session.close, ({ params }) =>
+        connectedTranslator().closeSession(params),
+      )
+      .onRequest(methods.agent.session.setMode, ({ params }) =>
+        connectedTranslator().setSessionMode(params),
+      )
+      .onRequest(methods.agent.session.setConfigOption, ({ params }) =>
+        connectedTranslator().setSessionConfigOption(params),
+      )
+      .onRequest(methods.agent.session.prompt, ({ params }) => connectedTranslator().prompt(params))
+      .onNotification(methods.agent.session.cancel, ({ params }) =>
+        connectedTranslator().cancel(params),
+      )
+      .connect({ writable: orderedOutbound.writable, readable });
     // SDK EOF must also close the Gateway and database.
     void connection.closed.then(shutdown, shutdown).catch(onCloseFailed);
 

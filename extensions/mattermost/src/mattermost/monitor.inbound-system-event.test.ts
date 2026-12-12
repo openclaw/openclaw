@@ -395,7 +395,7 @@ vi.mock("../runtime.js", () => ({
 function startTestMonitor(config: OpenClawConfig = testConfig) {
   const socket = new FakeWebSocket();
   const abortController = new AbortController();
-  const socketFactory = mockState.createWebSocket.mockReturnValue(socket);
+  mockState.createWebSocket.mockReturnValue(socket);
   const monitor = monitorMattermostProvider({
     config,
     runtime: testRuntime(),
@@ -405,7 +405,6 @@ function startTestMonitor(config: OpenClawConfig = testConfig) {
   return {
     socket,
     abortController,
-    socketFactory,
     monitor,
     stop: async () => {
       if (stopped) {
@@ -669,17 +668,30 @@ describe("mattermost inbound user posts", () => {
       ConversationRouteContextObserved: true,
       ConversationRoutePeerId: "chan-1",
       GroupSpace: "team-1",
+      GroupSubject: "Town Square",
       NativeChannelId: "chan-1",
       InboundAccessAuthorized: true,
       OriginatingChannel: "mattermost",
       Provider: "mattermost",
     });
+    expect(ctx?.GroupChannel).toBeUndefined();
     expect(ctx?.media).toEqual(media.map((attachment) => expect.objectContaining(attachment)));
     expect(ctx?.media?.[0]?.path).toBeUndefined();
     expect(ctx?.media?.[0]?.url).toBeUndefined();
     const diagnostics = verboseDebug.mock.calls.flat().join("\n");
     expect(diagnostics).not.toContain("a".repeat(199));
     expect(diagnostics).toContain(`id=post-regular len=${expectedBody.length}`);
+  });
+
+  it("uses the channel name for the session title when the display name is empty", async () => {
+    mockState.resolveChannelInfo.mockResolvedValue({ ...publicChannel, display_name: "" });
+    const ctx = await receivePost({
+      id: "post-without-display-name",
+      message: "hello",
+      includeChannelLabels: false,
+    });
+
+    expect(ctx).toMatchObject({ GroupSubject: "town-square", ConversationRoutePeerId: "chan-1" });
   });
 
   it.each([
@@ -900,9 +912,10 @@ describe("mattermost inbound user posts", () => {
     },
   );
 
-  it("does not debounce denied senders or system posts into an allowed turn", async () => {
+  it.each([undefined, "slack_attachment"])("isolates authorized posts (%s)", async (type) => {
+    const senderId = "allowed-user";
     const config = mattermostConfig(
-      { groupPolicy: "allowlist", groupAllowFrom: ["allowed-user"] },
+      { groupPolicy: "allowlist", groupAllowFrom: [senderId] },
       { channels: { defaults: { contextVisibility: "allowlist" } } },
     );
     installRuntime(config, undefined, {
@@ -911,35 +924,33 @@ describe("mattermost inbound user posts", () => {
     });
     const { socket, stop } = await openMonitor(config);
     for (const post of [
-      { id: "post-denied", message: "denied text", senderId: "denied-user", senderName: "mallory" },
       {
-        id: "post-system",
-        message: "system text",
-        senderId: "allowed-user",
-        type: "system_join_channel",
+        id: "post-denied",
+        message: "denied text",
+        senderId: "denied-user",
+        senderName: "mallory",
       },
-      { id: "post-allowed", message: "allowed text", senderId: "allowed-user" },
+      { id: "post-system", message: "system text", senderId, type: "system_join_channel" },
+      { id: "post-allowed", message: "allowed text", senderId, type },
     ]) {
       await emitMattermostChannelPost(socket, post);
     }
     await vi.waitFor(() => expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(1));
     await stop();
     const ctx = mockState.dispatchInboundMessage.mock.calls.at(0)?.[0].ctx;
-    expect(ctx).toMatchObject({ SenderId: "allowed-user", BodyForAgent: "allowed text" });
-    expect(ctx?.Body).not.toContain("denied text");
-    expect(ctx?.Body).not.toContain("system text");
+    expect(ctx).toMatchObject({ SenderId: senderId, BodyForAgent: "allowed text" });
+    expect(ctx?.Body).not.toMatch(/denied text|system text/);
   });
 
-  it("flushes pending group text before authorizing a bare abort without a mention", async () => {
+  it("flushes pending group text before authorizing /stop without a mention", async () => {
     const config = mattermostConfig(
       { chatmode: "oncall", groupAllowFrom: ["user-1"] },
       { messages: { inbound: { debounceMs: 60_000 } } },
     );
-    const isBareAbort = (text?: string) => ["abort", "stop"].includes(text?.trim() ?? "");
     installRuntime(config, undefined, {
       inboundDebounceMs: 60_000,
       createInboundDebouncer,
-      isControlCommandMessage: isBareAbort,
+      isControlCommandMessage: (text) => text?.trim() === "/stop",
       shouldHandleTextCommands: () => true,
     });
     const { socket, abortController, stop } = await openMonitor(config);
@@ -948,13 +959,13 @@ describe("mattermost inbound user posts", () => {
     expect(mockState.dispatchInboundMessage).not.toHaveBeenCalled();
     await emitMattermostChannelPost(socket, {
       id: "post-abort",
-      message: "abort",
+      message: "/stop",
       createAt: 1_714_000_000_100,
     });
     await stop();
     expect(mockState.dispatchInboundMessage).toHaveBeenCalledTimes(1);
     expect(mockState.dispatchInboundMessage.mock.calls.at(0)?.[0].ctx).toMatchObject({
-      BodyForAgent: "abort",
+      BodyForAgent: "/stop",
       CommandAuthorized: true,
     });
   });

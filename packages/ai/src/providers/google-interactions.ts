@@ -11,12 +11,14 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
-import { calculateCost } from "../model-utils.js";
+import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
 import { resolveProviderContext, PROVIDER_MODEL_INPUT } from "../provider-types.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
-import { buildGuardedModelFetch } from "../transports/host-policy.js";
+import { buildGuardedModelFetch, resolveModelRequestTimeoutMs } from "../transports/host-policy.js";
 import { parseJsonPreservingUnsafeIntegers } from "../transports/json-unsafe-integers.js";
+import { prepareFinalModelRequestJson } from "../transports/model-request-body.js";
 import {
+  awaitProviderLifecycleCallback,
   failTransportStream,
   iterateSseFrames,
   notifyProviderHttpResponse,
@@ -24,9 +26,10 @@ import {
   parseTerminalToolCallArguments,
   transportAbortError,
 } from "../transports/transport-stream-shared.js";
-import { streamFragmentError } from "../transports/transport-utils.js";
+import { readProviderErrorSnippet, streamFragmentError } from "../transports/transport-utils.js";
 import type {
   Model,
+  ModelRequestHeaders,
   SimpleStreamOptions,
   StreamFunction,
   TextContent,
@@ -42,6 +45,7 @@ import {
   type GoogleInteractionsRequestBody,
 } from "./google-interactions-request.js";
 import { buildGoogleInteractionsSimpleThinking, type GoogleApiType } from "./google-shared.js";
+import { mapGoogleToolArguments } from "./google-tool-parameters.js";
 import {
   GOOGLE_VIDEO_SLOT_OMISSION,
   materializeGoogleVideoSlots,
@@ -87,6 +91,158 @@ function isGoogleInteractionsRequestBody(value: unknown): value is GoogleInterac
   );
 }
 
+// Google prices Priority at 1.8x and Flex at 0.5x the Standard rate in its per-model
+// tables. Priority can be downgraded to Standard, which x-gemini-service-tier reports.
+function applyGoogleServiceTierPricing(
+  cost: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number },
+  tier: string | undefined,
+): void {
+  const multiplier = tier === "priority" ? 1.8 : tier === "flex" ? 0.5 : 1;
+  if (multiplier === 1) {
+    return;
+  }
+  cost.input *= multiplier;
+  cost.output *= multiplier;
+  cost.cacheRead *= multiplier;
+  cost.cacheWrite *= multiplier;
+  cost.total = cost.input + cost.output + cost.cacheRead + cost.cacheWrite;
+}
+
+function normalizeGoogleInteractionsBaseUrl(baseUrl: string): string {
+  const normalized = baseUrl.trim().replace(/\/+$/, "");
+  return /^https:\/\/generativelanguage\.googleapis\.com$/i.test(normalized)
+    ? "https://generativelanguage.googleapis.com/v1beta"
+    : normalized;
+}
+
+export function buildGooglePerUserQuotaRequest(params: {
+  baseUrl: string;
+  accessToken: string;
+  headers: ModelRequestHeaders;
+  userAgent: string | null;
+}): { url: string; headers: ModelRequestHeaders } {
+  const { headers } = params;
+  for (const name of Object.keys(headers)) {
+    if (
+      [
+        "x-goog-api-key",
+        "x-goog-user-project",
+        "dpop",
+        "authorization",
+        "content-type",
+        "user-agent",
+      ].includes(name.toLowerCase())
+    ) {
+      delete headers[name];
+    }
+  }
+  headers.Authorization = `Bearer ${params.accessToken}`;
+  headers["Content-Type"] = "application/json";
+  headers["User-Agent"] = params.userAgent;
+  return {
+    url: `${normalizeGoogleInteractionsBaseUrl(params.baseUrl)}/interactions:createPerUserQuota`,
+    headers,
+  };
+}
+
+export function readGooglePlanErrorCode(
+  errorText: string,
+  status: number,
+  modelId: string,
+):
+  | "google_plan_not_on_plan"
+  | "google_plan_region_unsupported"
+  | "google_plan_allowance_exhausted"
+  | "google_plan_unavailable"
+  | "google_plan_permission_propagating"
+  | undefined {
+  if (status === 503 || status === 504) {
+    return "google_plan_unavailable";
+  }
+  if (
+    status === 403 &&
+    /\bpropagation of the new permission may take a few minutes\b/i.test(errorText) &&
+    !/ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficient authentication scopes|SERVICE_DISABLED|OAuth client is not authorized/i.test(
+      errorText,
+    )
+  ) {
+    return "google_plan_permission_propagating";
+  }
+  if (status !== 400 && status !== 429) {
+    return undefined;
+  }
+  let error: Record<string, unknown> | undefined;
+  try {
+    const json = errorText.trimStart();
+    const parsed = parseJsonPreservingUnsafeIntegers(
+      json.startsWith("{") || json.startsWith("[")
+        ? json
+        : (/^data:\s*(.+)$/m.exec(json)?.[1] ?? json),
+    );
+    const envelope = asOptionalRecord(Array.isArray(parsed) ? parsed[0] : parsed);
+    error = asOptionalRecord(envelope?.error) ?? envelope;
+  } catch {
+    error = undefined;
+  }
+  if (status === 400) {
+    const message = readStringField(error, "message");
+    if (
+      error?.code === "invalid_request" &&
+      message === `Model ${modelId} is not supported for per-user quota requests.`
+    ) {
+      return "google_plan_not_on_plan";
+    }
+    if (
+      (error?.code === "invalid_request" ||
+        error?.code === "failed_precondition" ||
+        error?.code === 400) &&
+      (message === "User location is not supported" ||
+        message === "User location is not supported for the API use.")
+    ) {
+      return "google_plan_region_unsupported";
+    }
+    return undefined;
+  }
+  let minuteQuota = false;
+  let monthlyQuota = false;
+  let zeroQuota = false;
+  for (const value of Array.isArray(error?.details) ? error.details : []) {
+    const detail = asOptionalRecord(value);
+    let identifiers: unknown[] = [];
+    if (detail?.["@type"] === "type.googleapis.com/google.rpc.QuotaFailure") {
+      identifiers = (Array.isArray(detail.violations) ? detail.violations : []).flatMap(
+        (violation) => {
+          const quota = asOptionalRecord(violation);
+          zeroQuota ||= quota?.quotaValue === 0 || quota?.quotaValue === "0";
+          return [quota?.quotaId, quota?.quotaMetric];
+        },
+      );
+    } else if (detail?.["@type"] === "type.googleapis.com/google.rpc.ErrorInfo") {
+      const metadata = asOptionalRecord(detail.metadata);
+      identifiers = [detail.reason, metadata?.quota_limit, metadata?.quota_metric];
+    }
+    for (const identifier of identifiers) {
+      if (typeof identifier !== "string") {
+        continue;
+      }
+      if (/month|per[_-]?30[_-]?days/i.test(identifier)) {
+        monthlyQuota = true;
+      }
+      minuteQuota ||= /per[_-]?minute/i.test(identifier);
+    }
+  }
+  if (zeroQuota) {
+    return "google_plan_not_on_plan";
+  }
+  return monthlyQuota ||
+    (!minuteQuota &&
+      /\bmonthly\b.*\b(?:allowance|limit)\b|\b(?:allowance|limit)\b.*\bmonthly\b|\bAI Ultra\b.*\ballowance\b/i.test(
+        readStringField(error, "message") ?? errorText,
+      ))
+    ? "google_plan_allowance_exhausted"
+    : undefined;
+}
+
 export const streamGoogleInteractions: StreamFunction<
   "google-interactions",
   GoogleInteractionsOptions
@@ -110,7 +266,11 @@ export const streamGoogleInteractions: StreamFunction<
         : context;
       const videoSlots: GoogleVideoSlots = new Map();
       let body = buildGoogleInteractionsParams(model, providerContext, options, videoSlots);
-      const nextBody = await options?.onPayload?.(body, model);
+      const finalJson = prepareFinalModelRequestJson(options);
+      const nextBody = await awaitProviderLifecycleCallback(
+        options?.onPayload ? () => options.onPayload?.(body, model) : undefined,
+        options?.signal,
+      );
       if (nextBody !== undefined) {
         if (!isGoogleInteractionsRequestBody(nextBody)) {
           throw new Error("Google Interactions onPayload returned an invalid request body");
@@ -151,17 +311,14 @@ export const streamGoogleInteractions: StreamFunction<
         },
       );
 
-      let baseUrl = (model.baseUrl || "https://generativelanguage.googleapis.com/v1beta")
-        .trim()
-        .replace(/\/+$/, "");
-      if (/^https:\/\/generativelanguage\.googleapis\.com$/i.test(baseUrl)) {
-        baseUrl = "https://generativelanguage.googleapis.com/v1beta";
-      }
-      const url = `${baseUrl}/interactions?alt=sse`;
+      const baseUrl = normalizeGoogleInteractionsBaseUrl(
+        model.baseUrl || "https://generativelanguage.googleapis.com/v1beta",
+      );
 
       const googleClientHeaders = resolveGoogleApiClientHeaders({
         baseUrl,
         model,
+        perUserQuota: options?.perUserQuota,
       });
 
       const headers = resolveAiTransportHeaderSentinels({
@@ -172,6 +329,15 @@ export const streamGoogleInteractions: StreamFunction<
         ...model.headers,
         ...options?.headers,
       }) ?? { "Content-Type": "application/json", "x-goog-api-key": apiKey };
+      const request = options?.perUserQuota
+        ? buildGooglePerUserQuotaRequest({
+            baseUrl,
+            accessToken: apiKey,
+            headers,
+            userAgent: googleClientHeaders["User-Agent"] ?? null,
+          })
+        : { url: `${baseUrl}/interactions?alt=sse`, headers };
+      const { url } = request;
 
       logGoogleInteractionsDebug("request", {
         method: "POST",
@@ -181,13 +347,16 @@ export const streamGoogleInteractions: StreamFunction<
         tools: body.tools?.length ?? 0,
       });
 
-      const guardedFetch = buildGuardedModelFetch({ ...model, baseUrl }, options?.timeoutMs, {
+      const timeoutMs = options?.perUserQuota
+        ? (resolveModelRequestTimeoutMs(model, options?.timeoutMs) ?? 3_600_000)
+        : options?.timeoutMs;
+      const guardedFetch = buildGuardedModelFetch({ ...model, baseUrl }, timeoutMs, {
         sanitizeSse: true,
       });
       const response = await guardedFetch(url, {
         method: "POST",
-        headers: omitNullRequestHeaders(headers),
-        body: JSON.stringify(body),
+        headers: omitNullRequestHeaders(request.headers),
+        body: finalJson ? await finalJson(JSON.stringify(body)) : JSON.stringify(body),
         signal: options?.signal,
       });
       await notifyProviderHttpResponse({ options, response, model });
@@ -198,11 +367,29 @@ export const streamGoogleInteractions: StreamFunction<
       });
 
       if (!response.ok) {
-        const errorText = await response.text();
+        const errorText =
+          (await readProviderErrorSnippet(response, "Google Interactions API")) ?? "";
         logGoogleInteractionsDebug("request failed", {
           status: response.status,
         });
-        throw new Error(`Google Interactions API error HTTP ${response.status}: ${errorText}`);
+        const planErrorCode = options?.perUserQuota
+          ? readGooglePlanErrorCode(errorText, response.status, model.id)
+          : undefined;
+        throw Object.assign(
+          new Error(`Google Interactions API error HTTP ${response.status}: ${errorText}`),
+          {
+            status: response.status,
+            headers: response.headers,
+            ...(planErrorCode
+              ? {
+                  code: planErrorCode,
+                  ...(planErrorCode === "google_plan_allowance_exhausted"
+                    ? { type: "usage_limit_reached" }
+                    : {}),
+                }
+              : {}),
+          },
+        );
       }
 
       if (!response.body) {
@@ -228,6 +415,12 @@ export const streamGoogleInteractions: StreamFunction<
           if (currentBlock.partialJson?.trim()) {
             currentBlock.arguments = parseTerminalToolCallArguments(currentBlock.partialJson);
           }
+          currentBlock.arguments = mapGoogleToolArguments(
+            providerContext.tools,
+            currentBlock.name,
+            currentBlock.arguments,
+            "decode",
+          );
           delete currentBlock.partialJson;
           stream.push({
             type: "toolcall_end",
@@ -452,7 +645,8 @@ export const streamGoogleInteractions: StreamFunction<
         } else if (eventType === "interaction.completed" || eventType === "interaction.complete") {
           sawCompletion = true;
           const interaction = asOptionalRecord(event.interaction) ?? event;
-          const usage = asOptionalRecord(interaction.usage) ?? latestUsage ?? {};
+          const interactionUsage = asOptionalRecord(interaction.usage);
+          const usage = interactionUsage ?? latestUsage ?? {};
           const promptTokens = Number(usage.total_input_tokens ?? 0);
           const cacheRead = Number(usage.total_cached_tokens ?? 0);
           const candidatesTokens = Number(usage.total_output_tokens ?? 0);
@@ -463,35 +657,53 @@ export const streamGoogleInteractions: StreamFunction<
             usage.total_tokens ?? promptTokens + outputTokens + toolUseTokens,
           );
 
+          const measured =
+            typeof usage.total_input_tokens === "number" &&
+            typeof usage.total_output_tokens === "number";
+          // `total_input_tokens` is the measured prompt, cached tokens included; tool-use
+          // prompt tokens are prompt too.
+          const contextPromptTokens = promptTokens + toolUseTokens;
           output.usage = {
-            usageReport: {
-              state:
-                typeof usage.total_input_tokens === "number" &&
-                typeof usage.total_output_tokens === "number"
-                  ? "available"
-                  : "unavailable",
-            },
+            usageReport: { state: measured ? "available" : "unavailable" },
             input: Math.max(0, promptTokens - cacheRead) + toolUseTokens,
             output: outputTokens,
             cacheRead,
             cacheWrite: 0,
             cacheTelemetry: { state: "available" },
+            // Only the completed interaction's own usage measures the whole request; a step's
+            // usage carried forward does not.
+            contextUsage:
+              interactionUsage && measured && promptTokens > 0
+                ? {
+                    state: "available",
+                    promptTokens: contextPromptTokens,
+                    totalTokens: contextPromptTokens + outputTokens,
+                  }
+                : { state: "unavailable" },
             totalTokens,
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
           };
-          if (model.cost) {
+          if (options?.perUserQuota) {
+            applyProviderReportedUsageCost(output.usage, 0);
+          } else if (model.cost) {
             calculateCost(model, output.usage);
+            applyGoogleServiceTierPricing(
+              output.usage.cost,
+              response.headers.get("x-gemini-service-tier") ??
+                readStringField(interaction, "service_tier") ??
+                body.service_tier,
+            );
           }
 
           const status = typeof interaction.status === "string" ? interaction.status : "completed";
-          if (status === "failed" || status === "cancelled" || status === "budget_exceeded") {
-            throw new Error(`Google Interactions API completed with status: ${status}`);
-          }
           if (status === "incomplete") {
             output.stopReason = "length";
-          } else {
+          } else if (status === "completed" || status === "requires_action") {
             const hasToolCalls = output.content.some((b) => b.type === "toolCall");
             output.stopReason = hasToolCalls ? "toolUse" : "stop";
+          } else {
+            // failed, cancelled, budget_exceeded, and any status Google adds later.
+            throw new Error(`Google Interactions API completed with status: ${status}`);
           }
         }
       }
@@ -560,7 +772,9 @@ export const streamSimpleGoogleInteractions: StreamFunction<
   const videoMetadata = record.videoMetadata ?? record.video_metadata;
   return streamGoogleInteractions(model, context, {
     ...base,
+    ...(typeof record.perUserQuota === "boolean" ? { perUserQuota: record.perUserQuota } : {}),
     ...(typeof record.topP === "number" ? { topP: record.topP } : {}),
+    ...(typeof record.seed === "number" ? { seed: record.seed } : {}),
     thinking: buildGoogleInteractionsSimpleThinking(model, options),
     ...(toolChoice ? { toolChoice } : {}),
     ...(videoMetadata !== undefined ? { videoMetadata } : {}),

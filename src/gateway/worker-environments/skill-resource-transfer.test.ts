@@ -211,7 +211,8 @@ async function createStaleSource(sameNamedNode = false) {
       baseDir: "node://worker/skills/stale",
     });
   } else {
-    snapshot.prompt += "\nstale";
+    // The producer advertised the stale skill; the worker catalog must drop its whole entry.
+    snapshot.prompt = formatSkillsCompactForPrompt(snapshot.resolvedSkills!);
   }
   await fs.rm(staleBaseDir, { recursive: true });
   await fs.symlink(path.join(source.workspace, "missing-stale-target"), staleBaseDir, "dir");
@@ -708,6 +709,7 @@ it.each(["cancelled", "retired"])(
     const instructions = await fs.readFile(filePath, "utf8");
     expect(selected).toMatchObject({ filePath: `${remote}/SKILL.md`, baseDir: remote });
     expect(selected.sourceInfo).toEqual(snapshot.resolvedSkills![0]!.sourceInfo);
+    expect(selected).not.toHaveProperty("resourceRootIdentity");
     expect(snapshot.resolvedSkills![0]!.filePath).toBe(filePath);
     for (const prompt of [
       resources!.snapshot.prompt,
