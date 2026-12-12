@@ -28,9 +28,13 @@ it("preflights ingestion and limits the skill reader check to skill drafts", asy
   const sandbox: { mode: string; sandboxed?: boolean } = { mode: "off" };
   const denied = new Set(["skills_read", "knowledge_scribe_checkpoint"]);
   const explainToolAvailability = vi.fn(
-    async ({ toolNames }: { toolNames: readonly string[] }) => ({
+    async ({ toolNames, sessionKey }: { toolNames: readonly string[]; sessionKey?: string }) => ({
       sandbox,
-      tools: toolNames.map((name) => ({ name, available: !denied.has(name) })),
+      tools: toolNames.map((name) => ({
+        name,
+        available:
+          !denied.has(name) && !(sessionKey && sandbox.sandboxed && name === "knowledge_grep"),
+      })),
     }),
   );
   Object.assign(api.runtime.agent, { explainToolAvailability });
@@ -56,4 +60,6 @@ it("preflights ingestion and limits the skill reader check to skill drafts", asy
   expect(explainToolAvailability).toHaveBeenCalledWith(
     expect.objectContaining({ sessionKey: context.action.sessionKey }),
   );
+  sandbox.sandboxed = true;
+  await expect(check(false)).resolves.toEqual({ missing: ["knowledge_grep"] });
 });

@@ -28,7 +28,11 @@ export class ScribeActionError extends Error {}
  * from the archive if needed), or a new one titled with the scribe's name, recorded on the
  * snapshot. A scribe keeps one conversation, so its automation and history stay in one place.
  */
-async function conversation(host: ScribeHost, snapshot: ScribeSnapshot, agentId: string) {
+export async function ensureScribeConversation(
+  host: ScribeHost,
+  snapshot: ScribeSnapshot,
+  agentId: string,
+) {
   const existing = snapshot.session;
   if (existing) {
     if (existing.archived) {
@@ -102,7 +106,7 @@ async function declareScribe(
   declaration: Declaration,
 ): Promise<ScribeJob | undefined> {
   const { scribe } = snapshot;
-  const sessionKey = await conversation(host, snapshot, agentId);
+  const sessionKey = await ensureScribeConversation(host, snapshot, agentId);
   const keep = snapshot.jobs.find(
     (job) => !isTurnCreated(job) && jobConversationKey(job) === sessionKey,
   );
@@ -186,7 +190,7 @@ export async function startScribe(
   attempt: string,
 ) {
   if (setup.mode === "once") {
-    const sessionKey = await conversation(host, snapshot, agentId);
+    const sessionKey = await ensureScribeConversation(host, snapshot, agentId);
     const scope =
       setup.scribe === "memory" && "sources" in setup.options
         ? { kind: "memory", sources: setup.options.sources }
@@ -245,7 +249,7 @@ export async function repairScribe(
   agentId: string,
 ) {
   if (snapshot.status === "missing" && snapshot.session?.archived && !isTurnCreated(job)) {
-    await conversation(host, snapshot, agentId);
+    await ensureScribeConversation(host, snapshot, agentId);
     if (!job.enabled) {
       await setScribePaused(host, job, false);
     }

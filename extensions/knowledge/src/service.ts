@@ -845,7 +845,9 @@ export function createKnowledgeService(
       const skillDraft = typeof input.scribe !== "string" && input.scribe.readsSkills;
       const target = {
         agentId: input.agent,
-        ...(skillDraft && context.action.agentId === input.agent && context.action.sessionKey
+        ...(typeof input.scribe !== "string" &&
+        context.action.agentId === input.agent &&
+        context.action.sessionKey
           ? { sessionKey: context.action.sessionKey }
           : {}),
       };

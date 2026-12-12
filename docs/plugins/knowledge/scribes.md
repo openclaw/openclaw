@@ -573,7 +573,9 @@ and the prompt its runs get before anything is saved or run.
   for a skill source, the skill reader. Skill drafts need access to files inside
   their approved skill folders. A sandboxed scribe cannot open those files,
   so setup stops before saving the schedule. Connection-only drafts do not
-  require skill files.
+  require skill files. Both kinds check the required tools in the scribe's
+  conversation before saving. If that check fails, you can retry setup in
+  the same conversation after the tools become available.
 - When removal or replacement is confirmed, or the plugin starts supplying its
   own scribe, the next administrator to open Scribes pauses the draft. An
   incomplete skill inventory leaves the automation unchanged. If a pause

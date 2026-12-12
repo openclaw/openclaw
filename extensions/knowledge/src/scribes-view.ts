@@ -26,6 +26,7 @@ import { openScheduleDialog } from "./scribe-schedule-dialog.js";
 import { settingsValue } from "./scribe-settings-dialog.js";
 import { assessedScribe, offersReading, suggestScribes } from "./scribe-suggestions.js";
 import {
+  ensureScribeConversation,
   needsUpgrade,
   replacesTurnCreated,
   repairScribe,
@@ -336,19 +337,27 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
     start: async (setup, text) => {
       const { drafted } = snapshot.scribe;
       if (snapshot.scribe.requiredTools || drafted) {
-        const { missing } = await ui.base.invoke(
-          "scribe_preflight",
-          {
-            agent: agentId,
-            scribe: drafted ? { readsSkills: drafted.skills.length > 0 } : snapshot.scribe.id,
-          },
-          drafted && snapshot.session ? { agentId, sessionKey: snapshot.session.key } : undefined,
-        );
-        if (missing.length) {
-          throw new ScribeActionError(
-            t("knowledge.scribes.missingTools", { tools: missing.join(", ") }),
+        const preflight = async (sessionKey?: string) => {
+          const { missing } = await ui.base.invoke(
+            "scribe_preflight",
+            {
+              agent: agentId,
+              scribe: drafted ? { readsSkills: drafted.skills.length > 0 } : snapshot.scribe.id,
+            },
+            sessionKey ? { agentId, sessionKey } : undefined,
           );
+          if (missing.length) {
+            throw new ScribeActionError(
+              t("knowledge.scribes.missingTools", { tools: missing.join(", ") }),
+            );
+          }
+        };
+        let sessionKey = drafted ? snapshot.session?.key : undefined;
+        if (drafted && !sessionKey) {
+          await preflight();
+          sessionKey = await ensureScribeConversation(host, snapshot, agentId);
         }
+        await preflight(sessionKey);
       }
       await startScribe(host, snapshot, agentId, setup, text, attempt);
       ui.announce(t("knowledge.scribes.started", { scribe: scribeLabel(snapshot.scribe) }));

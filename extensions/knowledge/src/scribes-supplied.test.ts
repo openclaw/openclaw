@@ -597,6 +597,28 @@ it("checks draft readers before creating the automation", async () => {
   expect(dialog.textContent).toContain("skills_read");
 });
 
+it("checks a new connection draft against its conversation before saving", async () => {
+  const w = fixture({
+    plugins: [{ id: "crm", name: "CRM", origin: "global", enabled: true }],
+    effective: [{ id: "crm__search", pluginId: "crm", source: "mcp", mcpReadOnly: true }],
+    assess: () => ({ worth: true, reason: "Deals", recipe: "Read deals." }),
+    missingTools: ["knowledge_grep"],
+  });
+  buttonNamed(rows(await w.render(), "Learn from CRM")[0]!, "Set up…").click();
+  await flush();
+  const dialog = w.page.querySelector("dialog")!;
+  w.preflight.mockResolvedValueOnce({ missing: [] });
+  buttonNamed(dialog, "Start").click();
+  await flush();
+  expect(w.preflight).toHaveBeenCalledWith(
+    "scribe_preflight",
+    { agent: "main", scribe: { readsSkills: false } },
+    { agentId: "main", sessionKey: "agent:main:dock:new" },
+  );
+  expect(writes(w.calls)).toEqual([]);
+  expect(dialog.textContent).toContain("knowledge_grep");
+});
+
 const fieldNotesJob = {
   id: "job-d",
   name: "Knowledge scribe · Learn from Field Notes",
