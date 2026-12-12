@@ -49,12 +49,14 @@ export async function runCodexAppServerAttempt(
       (await connection.params.hostCapabilities.fitCurrentInput?.({
         prompt: connection.params.prompt,
         maxChars: CODEX_TURN_START_TEXT_INPUT_MAX_CHARS,
-        stageAttachment: (maxChars, media) =>
-          connection.prepareInputAttachments({
+        stageAttachment: async (maxChars, media) => {
+          const note = await connection.prepareInputAttachments({
             maxChars,
             turn: { media },
             assertCurrent: () => {},
-          }),
+          });
+          return note?.text;
+        },
       })) ?? connection.params.prompt;
     const fittedConnection =
       fittedPrompt === connection.params.prompt

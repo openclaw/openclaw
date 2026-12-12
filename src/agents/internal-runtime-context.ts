@@ -161,6 +161,10 @@ export type CurrentInboundPromptContext = {
   injectedGoalContexts?: string[];
 };
 
+export type SteeringInboundContext = CurrentInboundPromptContext & {
+  consumeForSubmission?: () => CurrentInboundPromptContext;
+};
+
 const INTERNAL_CONTEXT_HEADER =
   ["OpenClaw runtime context (internal):", OPENCLAW_RUNTIME_CONTEXT_NOTICE, ""].join("\n") + "\n";
 

@@ -1,5 +1,5 @@
 // Producer context stays separate from literal user and hook text.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { INTERNAL_RUNTIME_CONTEXT_BEGIN } from "../../internal-runtime-context.js";
 import {
   appendCurrentInboundContext,
@@ -139,12 +139,16 @@ describe("runtime context prompt submission", () => {
       content: "Continue the OpenClaw runtime event.",
       timestamp: 1,
     };
-    attachSteeringRuntimeContext(user, {
-      text: "Private completion",
-      fragments: [{ kind: "conversation-data", text: "Private completion" }],
-    });
-
+    let body = "Draft completion";
+    const consume = vi.fn(() => ({ text: body }));
+    attachSteeringRuntimeContext(user, { text: body, consumeForSubmission: consume });
+    const copy = { ...user };
+    body = "Private completion";
+    expect(consume).not.toHaveBeenCalled();
     const projected = materializeSteeringRuntimeContext([user]);
+    body = "Later edit";
+    expect(materializeSteeringRuntimeContext([copy])[0]).toBe(projected[0]);
+    expect(consume).toHaveBeenCalledTimes(1);
     expect(projected).toHaveLength(2);
     expect(projected[0]).toMatchObject({
       role: "custom",

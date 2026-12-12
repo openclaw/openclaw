@@ -117,6 +117,7 @@ export function retainQueuedHistory(source: InternalFollowupRun): void {
 
 function readHistoryBlocks(source: InternalFollowupRun) {
   const history = source.pendingGroupHistory;
+  const input = source.controllerInput;
   if (!history?.active) {
     return undefined;
   }
@@ -143,7 +144,7 @@ function readHistoryBlocks(source: InternalFollowupRun) {
     }
   }
   try {
-    if (source.controllerInput?.retirementRequested || isFollowupRunAborted(source)) {
+    if (input?.retirementRequested || isFollowupRunAborted(source)) {
       return undefined;
     }
     if (history.ownBlock) {
@@ -154,21 +155,31 @@ function readHistoryBlocks(source: InternalFollowupRun) {
     }
     return changes.size ? changes : undefined;
   } finally {
-    close();
+    if (input?.injection && !input.injection.accepted) {
+      void input.injectionOrder.settled.then((accepted) => {
+        if (accepted) {
+          close();
+        }
+      });
+    } else {
+      close();
+    }
   }
 }
 
-export function consumePendingGroupHistory(run: InternalFollowupRun): void {
+export function consumePendingGroupHistory(
+  run: InternalFollowupRun,
+): CurrentInboundPromptContext | undefined {
   const current = run.currentInboundContext;
   const sources: readonly InternalFollowupRun[] = run.controllerClaim?.sources ?? [
     run.controllerInput?.source ?? run,
   ];
   if (!current || !sources.some((source) => source.pendingGroupHistory?.active)) {
-    return;
+    return current;
   }
   const edits = sources.map(readHistoryBlocks);
   if (!edits.some(Boolean)) {
-    return;
+    return current;
   }
 
   const sections =
@@ -206,7 +217,7 @@ export function consumePendingGroupHistory(run: InternalFollowupRun): void {
     });
     return { ...context, text: refreshBlocks(context.text), ...(fragments && { fragments }) };
   }
-  run.currentInboundContext = {
+  return {
     ...project(current),
     ...(current.resumableText !== undefined && {
       resumableText: refreshBlocks(current.resumableText),
