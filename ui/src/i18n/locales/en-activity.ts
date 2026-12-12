@@ -275,6 +275,9 @@ const enActivity = {
     yesterday: "Yesterday",
     unknownDate: "Unknown date",
     noSessions: "No sessions match these filters.",
+    noSessionsInRange:
+      "No sessions in this time range. Choose a longer range to see older sessions.",
+    noSessionsYet: "No sessions yet. Sessions from everyone using this Gateway appear here.",
     automationGroup: "{count} automation sessions",
     automation: "Automation",
     inspectRun: "Inspect run",

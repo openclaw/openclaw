@@ -500,7 +500,13 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
               </For>
             ) : (
               <section class="activity-feed__empty" role="status">
-                {t("activityFeed.noSessions")}
+                {t(
+                  props.filters.query.trim() || props.filters.personId
+                    ? "activityFeed.noSessions"
+                    : props.filters.time === "all"
+                      ? "activityFeed.noSessionsYet"
+                      : "activityFeed.noSessionsInRange",
+                )}
               </section>
             )}
             {projection().matchedCount > shownCount() ? (
