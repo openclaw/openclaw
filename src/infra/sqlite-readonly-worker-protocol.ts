@@ -90,9 +90,16 @@ export type SqliteReadOnlyOperationOptions = Omit<
   mode: "operation";
   command: SqliteReadOnlyOperationCommand;
 };
+export type SqliteBackupEngineReadOptions = {
+  mode: "backup-engine" | "backup-engine-preserving";
+  signal?: AbortSignal;
+  stagingRoot?: never;
+  expectedSourceIdentity?: never;
+};
 export type SqliteReadOnlyWorkerOptions =
   | SqliteAuthProfileReadOptions
   | SqliteReadOnlyOperationOptions
+  | SqliteBackupEngineReadOptions
   | {
       mode: "task-delivery-recovery";
       recoveryDirectory: string;
@@ -118,6 +125,8 @@ export type SqliteReadOnlyWorkerOptions =
         SqliteReadOnlyWorkerMode,
         | "auth-profile-rows"
         | "operation"
+        | "backup-engine"
+        | "backup-engine-preserving"
         | "private-fork"
         | "staged-sync"
         | "staged-async"
