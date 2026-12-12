@@ -343,6 +343,7 @@ function normalizeCard(value: unknown): WorkboardCard | null {
     return null;
   }
   const id = typeof value.id === "string" ? value.id : "";
+  const boardId = typeof value.boardId === "string" ? value.boardId.trim() : "";
   const title = typeof value.title === "string" ? value.title : "";
   const status = WORKBOARD_STATUSES.includes(value.status as WorkboardStatus)
     ? (value.status as WorkboardStatus)
@@ -365,6 +366,7 @@ function normalizeCard(value: unknown): WorkboardCard | null {
     : undefined;
   return {
     id,
+    ...(boardId ? { boardId } : {}),
     title,
     status,
     priority,

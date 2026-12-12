@@ -357,6 +357,9 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         ) + POSITION_STEP;
     let card: WorkboardCard = {
       id: options.cardId ?? randomUUID(),
+      // Mirror what readCard returns from the store so the in-memory card and
+      // the persisted/wire card carry the same top-level boardId.
+      boardId,
       title: normalizeTitle(input.title),
       status,
       priority: normalizePriority(input.priority, "normal"),
@@ -625,6 +628,10 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     }
     if (updated) {
       await this.deleteDetachedAttachments(existing, next);
+      // Keep the top-level boardId in sync with the persisted automation metadata.
+      // Without this, the browser's workboardCardBoardId() would see the stale
+      // value from `existing` and classify the card under its former board.
+      next.boardId = cardBoardId(next);
       return next;
     }
     const current = await this.get(next.id);

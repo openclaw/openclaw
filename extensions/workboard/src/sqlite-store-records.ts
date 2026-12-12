@@ -426,6 +426,7 @@ export function readCard(
 ): WorkboardCard {
   const card: WorkboardCard = {
     id: requiredString(row, "id"),
+    boardId: requiredString(row, "board_id"),
     title: requiredString(row, "title"),
     // SAFETY: insertCard persists the WorkboardCard status unchanged.
     status: requiredString(row, "status") as WorkboardCard["status"],
