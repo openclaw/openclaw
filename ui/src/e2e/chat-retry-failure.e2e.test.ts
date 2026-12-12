@@ -121,8 +121,13 @@ suite.define(() => {
         "parked sends after empty Enter",
       ).toHaveLength(0);
       await stop.click();
+      await offer.waitFor();
+      await stop.waitFor({ state: "hidden" });
       await offer.click();
+      await page.getByText(/^Trying again at /).waitFor();
+      await stop.waitFor();
       await composer.press("Escape");
+      await offer.waitFor();
       await gateway.setMethodDelay("sessions.messages.subscribe", null);
       await page.clock.fastForward(121_000);
       await page.clock.runFor(250);
