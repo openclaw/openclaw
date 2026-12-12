@@ -32,7 +32,7 @@ function advertisePull(
   });
 }
 
-async function pull(page: Element, model: string) {
+async function pull(page: ReturnType<typeof appendPage>, model: string) {
   const input = await vi.waitFor(() => {
     const found = page.querySelector<HTMLInputElement>('input[aria-label="Model"]');
     expect(found).not.toBeNull();
