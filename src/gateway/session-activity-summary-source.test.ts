@@ -54,10 +54,10 @@ it("reuses complete actor context with the worker's byte bounds, anchors and rol
       makeEvent(3, "user", "é".repeat(40 * 1024)),
       makeEvent(4, "assistant", "é".repeat(40 * 1024)),
       exactCapEvent,
-      makeEvent(6, "assistant", `${exactCapEvent.message.content}x`),
-      ...Array.from({ length: 5 }, (_, index) => makeEvent(index + 7, "user", `Question ${index}`)),
+      makeEvent(6, "assistant", "y".repeat(exactCapEvent.message.content.length + 1)),
+      ...Array.from({ length: 4 }, (_, index) => makeEvent(index + 7, "user", `Question ${index}`)),
       ...Array.from({ length: 64 }, (_, index) =>
-        makeEvent(index + 12, "toolResult", "tool output"),
+        makeEvent(index + 11, "toolResult", "tool output"),
       ),
     ];
     runSqliteImmediateTransactionSync(f.database.db, () => {
@@ -133,10 +133,13 @@ it("reuses complete actor context with the worker's byte bounds, anchors and rol
       });
       const readReplica = (prior?: SessionActivitySummary) =>
         readActivitySummaryBatchFromReplica({ scope: f.scope, previous: prior });
-      const notes = [0, 1, 2, 3, 4].map((n) => `user: Question ${n}`);
+      const notes = [
+        expect.stringMatching(/^assistant: x+ … x+$/u),
+        ...[0, 1, 2, 3].map((n) => `user: Question ${n}`),
+      ];
       for (const [prior, expected] of [
-        [undefined, { notes, omitted: false }],
-        [previous(1), { notes, omitted: false }],
+        [undefined, { notes, omitted: true }],
+        [previous(1), { notes, omitted: true }],
         [previous(events.length), { notes: [], omitted: true }],
         [
           { ...previous(events.length), formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION },

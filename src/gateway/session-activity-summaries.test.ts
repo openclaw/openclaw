@@ -37,6 +37,7 @@ import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support
 import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { STOPPED_PARTIAL_MODEL_TAG } from "../shared/transcript-only-openclaw-assistant.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   openOpenClawAgentDatabase,
@@ -423,8 +424,27 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     );
     await transcript([
       {
-        eventId: "hidden",
+        eventId: "handoff",
         parentId: "message-198",
+        message: {
+          role: "user",
+          provenance: { kind: "internal_system", sourceTool: "tool_handoff" },
+          content: "Internal tool handoff",
+        },
+      },
+      {
+        eventId: "stopped",
+        parentId: "handoff",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: STOPPED_PARTIAL_MODEL_TAG }],
+          openclawDisplayContent: [{ type: "image", url: "/media/partial.png" }],
+          openclawAbort: { aborted: true, origin: "rpc", runId: "partial" },
+        },
+      },
+      {
+        eventId: "hidden",
+        parentId: "stopped",
         message: { role: "user", display: false, content: "Hidden reminder" },
       },
       {
@@ -469,7 +489,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       omittedContent: false,
     });
     expect(read()).toMatchObject({
-      activitySummary: { coveredMessages: 201, totalMessages: 201, version: 1 },
+      activitySummary: { coveredMessages: 203, totalMessages: 203, version: 1 },
       updatedAt: originalActivity,
     });
     await service.dispose();

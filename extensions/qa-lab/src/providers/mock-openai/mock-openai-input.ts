@@ -647,7 +647,7 @@ export function classifyMockOpenAiRequest(
     input.filter((item) => item.role === "developer" || item.role === "system"),
     body,
   );
-  if (instructionText.startsWith("Write a factual Activity recap in ")) {
+  if (instructionText.startsWith("Write an Activity recap for someone scanning their tasks:")) {
     return "activity-summary";
   }
   // Warm and cold checkpoint requests both end with the instruction as their last user item.

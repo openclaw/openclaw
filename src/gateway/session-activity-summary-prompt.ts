@@ -1,5 +1,5 @@
 const RECAP_STYLE =
-  "Write a factual Activity recap in one to three short sentences, at most 450 characters. Use plain text and third person.";
+  "Write an Activity recap for someone scanning their tasks: what was done here, and where it stands now. Use one to three short factual sentences, at most 450 characters. Use plain text and third person.";
 const RECAP_OMISSIONS = "Omit tool names, internal details and investigation steps.";
 
 export const ACTIVITY_RECAP_SYSTEM_PROMPT = [

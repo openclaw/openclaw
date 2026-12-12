@@ -5,12 +5,7 @@ import type {
   SessionActivitySummaryBatchResult,
 } from "../config/sessions/activity-summary-source.types.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
-import { extractTextFromChatContent } from "../shared/chat-content.js";
-import {
-  extractAssistantPhaseText,
-  extractAssistantTextForPhase,
-  isSilentAssistantTranscriptMessage,
-} from "../shared/chat-message-content.js";
+import { projectSessionDisplayText } from "./session-display-projection.js";
 
 type Batch = NonNullable<SessionActivitySummaryBatchResult>;
 
@@ -45,26 +40,11 @@ export function selectActivitySummaryBatch(params: {
         omitted = true;
         continue;
       }
-      const message = isRecord(event) ? event.message : undefined;
-      if (
-        !isRecord(message) ||
-        message.display === false ||
-        (message.role !== "user" && message.role !== "assistant")
-      ) {
+      const message = projectSessionDisplayText(isRecord(event) ? event.message : undefined);
+      if (!message) {
         continue;
       }
-      if (message.role === "assistant" && isSilentAssistantTranscriptMessage(message)) {
-        continue;
-      }
-      const text =
-        message.role === "assistant"
-          ? (extractAssistantPhaseText(message) ??
-            extractAssistantTextForPhase(message, { phase: "commentary" }))
-          : extractTextFromChatContent(message.content);
-      const cleaned = (text ?? "").replace(/\s+/gu, " ").trim();
-      if (!cleaned) {
-        continue;
-      }
+      const cleaned = message.text.replace(/\s+/gu, " ");
       const excerpt =
         cleaned.length <= 800
           ? cleaned
