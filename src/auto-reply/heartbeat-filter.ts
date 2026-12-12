@@ -250,6 +250,9 @@ function resolveHeartbeatArtifactSpanEnd(
       continue;
     }
     const toolCalls = collectAssistantToolCalls(message);
+    if (toolCalls.some((call) => readToolCallName(call) === "message")) {
+      return undefined;
+    }
     const heartbeatCalls = toolCalls.filter(
       (block) => readToolCallName(block) === HEARTBEAT_RESPONSE_TOOL_NAME,
     );
