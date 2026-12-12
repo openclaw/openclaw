@@ -1617,6 +1617,7 @@ private fun GatewaySettingsScreen(
   val uriHandler = LocalUriHandler.current
   val isNodeConnected by viewModel.isNodeConnected.collectAsState()
   val operatorAdminScopeAvailable by viewModel.operatorAdminScopeAvailable.collectAsState()
+  val operatorRoleAllowsAdmin by viewModel.operatorRoleAllowsAdmin.collectAsState()
   val gatewayConnectionDisplay by viewModel.gatewayConnectionDisplay.collectAsState()
   val serverName by viewModel.serverName.collectAsState()
   val remoteAddress by viewModel.remoteAddress.collectAsState()
@@ -1885,7 +1886,7 @@ private fun GatewaySettingsScreen(
     if (gatewayConnectionDisplay.isConnected && !operatorAdminScopeAvailable) {
       SettingsMessagePanel(
         title = nativeString("Limited Gateway access"),
-        text = gatewayLimitedAccessUpgradeText(),
+        text = gatewayLimitedAccessUpgradeText(operatorRoleAllowsAdmin),
         spacing = 4.dp,
       )
     }
@@ -2177,10 +2178,26 @@ internal fun gatewayAccessLabel(
     else -> nativeString("Limited")
   }
 
-internal fun gatewayLimitedAccessUpgradeText(): String =
-  nativeString(
-    "Use a secure wss:// or Tailscale Serve Gateway, generate a full-access setup code in the web app or with openclaw qr, then scan or paste it below and reconnect to enable settings and upgrades.",
-  )
+internal fun gatewayLimitedAccessUpgradeText(roleAllowsAdmin: Boolean?): String =
+  when (roleAllowsAdmin) {
+    false -> {
+      nativeString(
+        "Your role on this Gateway does not include admin access, so pairing again will not change it. Ask a Gateway admin to change your role if you need settings and upgrades.",
+      )
+    }
+
+    true -> {
+      nativeString(
+        "Your role allows admin access, but this connection was not granted it. To enable settings and upgrades, use a secure wss:// or Tailscale Serve Gateway, generate a full-access setup code in the web app or with openclaw qr, then scan or paste it below and reconnect.",
+      )
+    }
+
+    null -> {
+      nativeString(
+        "Admin access can be limited by how this phone was paired or by your role on the Gateway. If it is the pairing, use a secure wss:// or Tailscale Serve Gateway, generate a full-access setup code in the web app or with openclaw qr, then scan or paste it below and reconnect to enable settings and upgrades. If it is your role, ask a Gateway admin.",
+      )
+    }
+  }
 
 @Composable
 private fun AppearanceSettingsScreen(

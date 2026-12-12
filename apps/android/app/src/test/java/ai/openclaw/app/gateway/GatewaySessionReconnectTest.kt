@@ -1563,6 +1563,32 @@ class GatewaySessionReconnectTest {
         assertEquals("operator", summary.authRole)
         assertEquals(listOf("operator.write"), summary.authScopes)
         assertEquals("view", summary.authSessionCap)
+        assertNull(summary.authRoleAllowsAdmin)
+      } finally {
+        shutdownReconnectHarness(harness, server)
+      }
+    }
+
+  @Test
+  fun connectedOperatorHelloKeepsTheRoleCeiling() =
+    runBlocking {
+      val json = Json { ignoreUnknownKeys = true }
+      val hello = CompletableDeferred<GatewayHelloSummary>()
+      val auth =
+        json
+          .parseToJsonElement("""{"role":"operator","scopes":["operator.read","operator.write"],"roleAllowsAdmin":false}""")
+          .jsonObject
+      val server =
+        startGatewayServer(json = json) { webSocket, id, method ->
+          if (method == "connect") webSocket.send(connectResponseFrame(id, auth = auth))
+        }
+      val harness = createReconnectHarness(onHello = hello::complete)
+
+      try {
+        connectSession(harness.session, server.port, role = "operator", scopes = listOf("operator.read", "operator.write"))
+        val summary = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { hello.await() }
+        assertEquals(listOf("operator.read", "operator.write"), summary.authScopes)
+        assertEquals(false, summary.authRoleAllowsAdmin)
       } finally {
         shutdownReconnectHarness(harness, server)
       }
