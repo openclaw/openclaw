@@ -35,7 +35,7 @@ import {
 } from "../../harness/execution-environment.js";
 import { getRegisteredAgentHarness } from "../../harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "../../harness/runtime-plugin.js";
-import { selectAgentHarness } from "../../harness/selection.js";
+import { selectAgentHarnessDecision } from "../../harness/selection.js";
 import { readSessionRuntimeOwnershipAsync } from "../../harness/session-runtime-ownership.js";
 import { assertPluginHarnessConversationToolPolicySupport } from "../../harness/support.js";
 import type { AgentHarnessImplementation } from "../../harness/types.js";
@@ -332,10 +332,10 @@ export async function resolveEmbeddedRunModelSetup(params: {
       "Native session connections cannot apply provider stream parameters. Use a concrete model chat for this request.",
     );
   }
-  const agentHarness =
+  const selection =
     nativeSessionRuntime?.auth === "native"
-      ? nativeSessionRuntime.harness
-      : selectAgentHarness({
+      ? { harness: nativeSessionRuntime.harness, candidates: [] }
+      : selectAgentHarnessDecision({
           provider,
           modelId,
           ...(requestStreamTransportOverrides
@@ -351,6 +351,7 @@ export async function resolveEmbeddedRunModelSetup(params: {
           agentHarnessId: runParams.agentHarnessId,
           agentHarnessRuntimeOverride: runParams.agentHarnessRuntimeOverride,
         });
+  const { harness: agentHarness } = selection;
   const nativePermissionsConsented = await assertAgentHarnessExecutionEnvironment(
     agentHarness,
     runParams,
@@ -458,13 +459,23 @@ export async function resolveEmbeddedRunModelSetup(params: {
     if (nativeCatalogFailure) {
       throw nativeCatalogFailure.error;
     }
-    throw new FailoverError(modelResolution.error ?? `Unknown model: ${provider}/${modelId}`, {
-      reason: "model_not_found",
-      provider,
-      model: modelId,
-      sessionId: runParams.sessionId,
-      lane: params.globalLane,
-    });
+    const disabled = selection.candidates.find(
+      (candidate) => candidate.id === provider && candidate.disabledInModels,
+    );
+    const userMessage = disabled
+      ? `${disabled.label} is disabled. Enable it in Models settings or choose another model.`
+      : undefined;
+    throw new FailoverError(
+      userMessage ?? modelResolution.error ?? `Unknown model: ${provider}/${modelId}`,
+      {
+        reason: "model_not_found",
+        userMessage,
+        provider,
+        model: modelId,
+        sessionId: runParams.sessionId,
+        lane: params.globalLane,
+      },
+    );
   }
   const { model, authStorage, modelRegistry } = modelResolution;
   if (!nativeSessionRuntime) {

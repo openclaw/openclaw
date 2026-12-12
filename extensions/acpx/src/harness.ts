@@ -302,7 +302,11 @@ export function createAcpAgentHarness(params: {
       : {}),
     supports: ({ provider, requestedRuntime, modelProvider }) => {
       if (!params.isEnabled()) {
-        return { supported: false, reason: `${params.label} is disabled in Models settings.` };
+        return {
+          supported: false,
+          disabledInModels: true,
+          reason: `${params.label} is disabled in Models settings.`,
+        };
       }
       if (provider !== id && !modelProvider?.runtimePolicy?.compatibleIds?.includes(id)) {
         return { supported: false, reason: `${params.label} does not own the ${provider} route` };

@@ -44,6 +44,7 @@ export type AgentHarnessSelectionCandidate = {
   supported?: boolean;
   priority?: number;
   reason?: string;
+  disabledInModels?: true;
 };
 
 export type AgentHarnessSelectionDecision = {
@@ -178,6 +179,7 @@ export function resolveAgentHarnessSelectionDecision(
       supported: support.supported,
       priority: support.supported ? support.priority : undefined,
       reason: support.reason,
+      disabledInModels: support.supported ? undefined : support.disabledInModels,
     })),
   });
 }

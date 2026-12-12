@@ -82,7 +82,7 @@ vi.mock("../../harness/selection.js", async (importOriginal) => {
   };
   return {
     ...(await importOriginal<typeof import("../../harness/selection.js")>()),
-    selectAgentHarness: () => harness,
+    selectAgentHarnessDecision: () => ({ harness, candidates: [] }),
     selectAgentHarnessForPreparedModelProviders: () => harness,
   };
 });
