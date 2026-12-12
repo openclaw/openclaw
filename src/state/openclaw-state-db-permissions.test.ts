@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveManagedGitHubProfileDir } from "../agents/github-tool-profile-path.js";
 import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-store.js";
 import { resolveClientCredentialStorePath } from "../infra/client-credential-paths.js";
 import { resolveUpdateCaptureRoot } from "../infra/update-capture-paths.js";
@@ -72,10 +73,10 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
       path.dirname(runtimePins),
       captures,
     ]) {
-      fs.chmodSync(directory, 0o2770);
+      fs.chmodSync(directory, directory === captures ? 0o2570 : 0o2770);
     }
     for (const store of [credentials, runtimePins]) {
-      fs.chmodSync(store, 0o660);
+      fs.chmodSync(store, 0o460);
     }
     const stateDirMode = mode(stateDir);
 
@@ -91,6 +92,34 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
       expect(mode(store)).toBe(0o600);
       expect(fs.readFileSync(store, "utf8")).toBe(`retained ${path.basename(store)}`);
     }
+  });
+
+  it.each(["system", "personal", "agent"] as const)("repairs managed %s profiles", (scope) => {
+    const env = { OPENCLAW_STATE_DIR: dirs.make("github-remount-") };
+    const profile = resolveManagedGitHubProfileDir({
+      agentId: "main",
+      env,
+      scope,
+      profileId: "ghp_" + "a".repeat(32),
+    });
+    fs.mkdirSync(profile, { recursive: true });
+    fs.chmodSync(profile, 0o2770);
+    const hosts = path.join(profile, "hosts.yml");
+    const files = [hosts, path.join(profile, "config.yml"), path.join(profile, "note")];
+    for (const file of files) {
+      fs.writeFileSync(file, "retained");
+      fs.chmodSync(file, file === hosts ? 0o460 : 0o660);
+    }
+    restorePrivateStateStoreModes(env);
+    expect([profile, ...files].map(mode)).toEqual([0o700, 0o400, 0o600, 0o660]);
+
+    // The same generation behind a symlinked ancestor is not ours to repair.
+    const credentials = path.join(env.OPENCLAW_STATE_DIR, "credentials");
+    fs.renameSync(credentials, credentials + "-outside");
+    fs.symlinkSync(credentials + "-outside", credentials);
+    fs.chmodSync(hosts, 0o460);
+    restorePrivateStateStoreModes(env);
+    expect(mode(hosts)).toBe(0o460);
   });
 
   it("restores the sqlite sidecars a remount broadened alongside their database", () => {
@@ -183,7 +212,7 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
       // Owner-class permissions are checked first, so this denies read to the
       // owner too. Admission has to open the object to verify its identity, so
       // an unopenable store is left alone rather than mutated unverified -- and
-      // permission hardening stays best-effort, never fatal to a start (#91919).
+      // permission hardening stays best-effort, never fatal to a start.
       fs.chmodSync(directory, 0o2070);
       const before = mode(directory);
 
@@ -219,7 +248,7 @@ describe.runIf(process.platform !== "win32")("restorePrivateStateStoreModes", ()
 
   // Kept deliberately. PRIVATE_STATE_STORES repeats these path literals, and
   // nothing else fails if a resolver moves a store while that constant stays
-  // put: the restore would quietly stop covering it and #192959 would come back.
+  // put: the restore would quietly stop covering it.
   // Every repair test above reaches its paths through the resolvers, so none of
   // them can see that drift. Review flagged this as low value; this records why
   // it is here, so the next reader removes it on purpose rather than by default.

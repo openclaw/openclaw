@@ -52,7 +52,7 @@ before changing property transport, content custody, connection, or context.
 ## Bindings and types
 
 - Never destructure props: read `props.foo` where reactivity is needed. Use `merge` for defaults (`undefined` overrides) and `omit` for a remainder.
-- Use `prop:value={value}` for explicit native or custom-element property assignment; a bare `prop:active` means `true`. Removed `on:x`, `oncapture:`, `attr:x`, `bool:x`, `classList`, and `use:` forms are compile errors on native elements in rc.18. Spreads still need the lint guard. XML namespaces remain supported.
+- Use `prop:value={value}` for explicit native or custom-element property assignment; a bare `prop:active` means `true`. Removed `on:x`, `oncapture:`, `attr:x`, `bool:x`, `classList`, and `use:` forms are compile errors on native elements in Solid 2. Spreads still need the lint guard. XML namespaces remain supported.
 - Native events use camelCase (`onClick`); dashed custom events keep their dash (`onSession-change`). Use a ref factory when native listener options are needed.
 - Custom tags with properties need typings: augment `@solidjs/web`'s `JSX.IntrinsicElements` in a `.d.ts` (see `ui/src/types/solid-elements.d.ts`). Keep that file a module with a side-effect `import "@solidjs/web";`. Lint forbids `export {}`, and without a module marker `declare module` silently becomes an ambient declaration instead of an augmentation. Inside the augmented `namespace JSX`, refer to `HTMLAttributes` unqualified.
 - Native ARIA attributes are typed enumerations: `aria-pressed={on() ? "true" : "false"}`.
@@ -82,6 +82,5 @@ identities out of store proxies; preserve existing WeakMap caches.
 ## Size
 
 Preserve behavior with the simplest code that keeps the contract. Add no wrapper
-layers or helpers unless two callers need them. Refactors should reduce
-production LOC; explain necessary growth. Formatter-expanded JSX is a common
-source of growth: extract a subcomponent instead of nesting ternaries.
+layers or helpers unless two callers need them. If nested ternaries obscure
+what a view renders, extract a subcomponent.

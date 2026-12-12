@@ -40,22 +40,15 @@ extension OnboardingView {
     /// Introduces OpenClaw and asks where it runs. "On this Mac" is preselected, so
     /// the navigation button commits local setup in one action.
     func welcomePage() -> some View {
-        onboardingPage {
+        // Keep the shorter welcome copy anchored under the mascot in taller windows.
+        onboardingPage(centeringBottomInset: 48) {
             VStack(spacing: 8) {
                 Text("Welcome to OpenClaw")
                     .font(.largeTitle.weight(.semibold))
-                Text("Your personal AI assistant, living on your own Mac.")
+                Text("Your own AI assistant, running on your computer.")
                     .font(.title3)
                     .foregroundStyle(.secondary)
             }
-            Text(
-                "It answers questions, works with your files and apps, and can chat with you " +
-                    "on WhatsApp or Telegram. Setup takes about two minutes.")
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 520)
-                .fixedSize(horizontal: false, vertical: true)
             self.onboardingCard(spacing: 12, padding: 14) {
                 self.connectionChoiceButton(
                     title: "On this Mac",
@@ -599,11 +592,8 @@ extension OnboardingView {
             self.onboardingCard(spacing: 14, padding: 16) {
                 self.installStepRow(
                     title: bundled ? "Prepare OpenClaw" : "Install OpenClaw",
-                    detail: self.cliExecutableReady
-                        ? (self.cliInstallLocation ?? "Installed")
-                        : "A private copy inside your user folder.",
-                    state: self.installStepStates.install,
-                    monospacedDetail: self.cliExecutableReady && self.cliInstallLocation != nil)
+                    detail: "A private copy inside your user folder.",
+                    state: self.installStepStates.install)
                 self.installStepRow(
                     title: bundled ? "Start the Gateway" : "Start the background service",
                     detail: bundled
@@ -733,8 +723,7 @@ extension OnboardingView {
     private func installStepRow(
         title: String,
         detail: String,
-        state: InstallStepState,
-        monospacedDetail: Bool = false) -> some View
+        state: InstallStepState) -> some View
     {
         HStack(alignment: .top, spacing: 12) {
             Group {
@@ -761,11 +750,9 @@ extension OnboardingView {
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(state == .pending ? Color.secondary : Color.primary)
                 Text(detail)
-                    .font(monospacedDetail ? .caption.monospaced() : .caption)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
                     .lineLimit(2)
-                    .truncationMode(.middle)
             }
             Spacer(minLength: 0)
         }

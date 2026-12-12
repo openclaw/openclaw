@@ -323,13 +323,13 @@ describe("independent release child reuse", () => {
 
     comparison.status = "diverged";
     await expect(validateReusableReleaseChild(selection, request, data.deps)).rejects.toThrow(
-      "workflow SHA is not a main ancestor or the candidate SHA",
+      "workflow SHA is neither an eligible ancestor nor candidate-bound tooling",
     );
     expect(await discoverReusableReleaseChild(request, data.deps)).toBeNull();
   });
 
   it.each(["success", "failure"])(
-    "reuses raw %s execution after a Q-only grant commit",
+    "reuses raw %s execution from a sibling Q that changed only waivers",
     async (conclusion) => {
       const data = await fixture("normalCi", undefined, TOOLING, 3);
       const version = "2099.1.1";
@@ -339,6 +339,8 @@ describe("independent release child reuse", () => {
       data.jobs[0]!.name = "a synthetic failing test";
       data.jobs[0]!.conclusion = conclusion;
       data.jobs[0]!.steps = [{ name: "Run workload", status: "completed", conclusion }];
+      data.jobs[1]!.name = "openclaw/ci-gate";
+      data.jobs[1]!.conclusion = conclusion;
       data.receipt.workloadConclusion = conclusion;
       data.receipt.jobs = data.receipt.jobs.map((job, index) => ({
         ...job,
@@ -353,6 +355,9 @@ describe("independent release child reuse", () => {
       await data.seal();
       const originalBytes = JSON.stringify(data.receipt);
       const policy = { schema: "openclaw.release-validation-waivers/v1", waivers: [] as unknown[] };
+      const producerDiff = [
+        { filename: "scripts/lib/release-validation-waivers.json", status: "modified" },
+      ];
       const github = data.deps.github;
       data.deps.github = async (endpoint) => {
         if (endpoint.startsWith("contents/scripts/lib/release-validation-waivers.json?ref=")) {
@@ -370,12 +375,14 @@ describe("independent release child reuse", () => {
           };
         }
         if (endpoint === "compare/" + TOOLING + "..." + nextQ + "?per_page=1") {
+          return { status: "diverged", merge_base_commit: { sha: TARGET } };
+        }
+        if (endpoint === `compare/${TARGET}...${TOOLING}?per_page=1`) {
           return {
             status: "ahead",
-            merge_base_commit: { sha: TOOLING },
-            files: [
-              { filename: "scripts/lib/release-validation-waivers.json", status: "modified" },
-            ],
+            ahead_by: 1,
+            merge_base_commit: { sha: TARGET },
+            files: producerDiff,
           };
         }
         return github(endpoint);
@@ -396,14 +403,16 @@ describe("independent release child reuse", () => {
       expect(initial === null, data.deps.report.mock.calls.flat().join("\n")).toBe(
         conclusion === "failure",
       );
-      policy.waivers.push({
+      const grant = {
         targetVersion: version,
         targetSha: TARGET,
         childRole: "normalCi",
         jobName: "a synthetic failing test",
         ...(conclusion === "failure" ? { step: "Run workload" } : {}),
         reason: "Synthetic operator approval",
-      });
+      };
+      const gateGrant = { ...grant, jobName: "openclaw/ci-gate", step: undefined };
+      policy.waivers.push(grant, gateGrant);
       const request = { ...data.request, workflowSha: nextQ, policyTargetVersion: version };
       const selected = await discoverReusableReleaseChild(request, deps);
       expect(selected, data.deps.report.mock.calls.flat().join("\n")).toMatchObject({
@@ -473,7 +482,19 @@ else {
         expect(cli.status, cli.stderr).toBe(0);
         expect(cli.stdout).toContain("Reused ci.yml:");
         expect(readFileSync(outputPath, "utf8")).toContain("run_id=101\nrun_attempt=1");
-        policy.waivers = [];
+        for (const mismatch of [
+          { step: "Another step" },
+          { targetSha: "d".repeat(40) },
+          { targetVersion: "2099.1.2" },
+          { jobName: "Another job" },
+        ]) {
+          policy.waivers = [{ ...grant, ...mismatch }, gateGrant];
+          expect(await discoverReusableReleaseChild(request, deps)).toBeNull();
+        }
+        policy.waivers = [grant];
+        expect(await discoverReusableReleaseChild(request, deps)).toBeNull();
+        policy.waivers = [grant, gateGrant];
+        producerDiff.push({ filename: ".github/workflows/ci.yml", status: "modified" });
         expect(await discoverReusableReleaseChild(request, deps)).toBeNull();
       }
     },
@@ -840,14 +861,11 @@ else {
         await expect(discoverReusableReleaseChild(request, data.deps)).rejects.toThrow(reason);
         return;
       }
-      expect(await discoverReusableReleaseChild(request, data.deps)).toBeNull();
+      await expect(discoverReusableReleaseChild(request, data.deps)).rejects.toThrow(reason);
       expect(data.deps.report).toHaveBeenCalledWith(
         expect.stringContaining(
           `run 101 ${data.run.display_title}: rejected: Full release child evidence API GET`,
         ),
-      );
-      expect(data.deps.report).toHaveBeenCalledWith(
-        expect.stringContaining("evaluated 1; dispatching fresh work; skipped {}"),
       );
     },
   );
@@ -934,7 +952,7 @@ else {
     [
       "non-main-ancestor tooling",
       (data) => void (data.lineage.status = "diverged"),
-      "not a main ancestor",
+      "neither an eligible ancestor nor candidate-bound tooling",
     ],
     ["new child attempt", (data) => void (data.run.run_attempt = 2), "current successful attempt"],
     [
@@ -1175,4 +1193,85 @@ process.stdout.write(fs.readFileSync(${JSON.stringify(archivePath)}));
       clock?.mockRestore();
     }
   });
+});
+
+it("distinguishes a job-waived reuse miss from whole-role waivers and lookup errors", () => {
+  const directory = tempDirs.make("waived-reuse-miss-");
+  writeFileSync(
+    join(directory, "ci.yml"),
+    "on:\n  workflow_dispatch:\n    inputs:\n      target_ref:\n        type: string\n",
+  );
+  writeFileSync(
+    join(directory, "gh"),
+    `#!/bin/sh
+case "$2" in
+  */contents/*) cat "$(dirname "$0")/waiver-response.json" ;;
+  */runs[?]*) [ "$FRV_FAIL_LOOKUP" != 1 ] || exit 2; echo '{"workflow_runs":[]}' ;;
+  *) exit 2 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const waivers = join(directory, "waivers.json");
+  const run = (
+    entries: unknown[],
+    options: { waiverOnly?: boolean; failLookup?: boolean } = {},
+  ) => {
+    const bytes = Buffer.from(
+      JSON.stringify({ schema: "openclaw.release-validation-waivers/v1", waivers: entries }),
+    );
+    writeFileSync(waivers, bytes);
+    writeFileSync(
+      join(directory, "waiver-response.json"),
+      JSON.stringify({
+        path: "scripts/lib/release-validation-waivers.json",
+        type: "file",
+        encoding: "base64",
+        size: bytes.length,
+        content: bytes.toString("base64"),
+        sha: createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex"),
+      }),
+    );
+    return spawnSync(
+      testNodeExecPath,
+      [
+        "scripts/find-reusable-release-child.mjs",
+        "ci.yml",
+        ...(options.waiverOnly ? ["--waiver-only"] : ["-f", "target_ref=" + TARGET]),
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: directory + delimiter + process.env.PATH,
+          FRV_FAIL_LOOKUP: options.failLookup ? "1" : "0",
+          CHILD_WORKFLOW_KIND: "ci",
+          CHILD_WORKFLOW_DIRECTORY: directory,
+          OPENCLAW_RELEASE_WAIVERS_PATH: waivers,
+          GITHUB_REPOSITORY: REPOSITORY,
+          TARGET_SHA: TARGET,
+          TARGET_VERSION: "2026.9.23",
+          PARENT_WORKFLOW_SHA: TOOLING,
+          GITHUB_RUN_ID: "900",
+          GITHUB_OUTPUT: join(directory, "output"),
+        },
+      },
+    );
+  };
+  const wholeRole = {
+    targetVersion: "2026.9.23",
+    targetSha: TARGET,
+    childRole: "normalCi",
+    reason: "Synthetic operator approval",
+  };
+  const jobOnly = { ...wholeRole, jobName: "a synthetic failing test" };
+  expect(run([jobOnly], { waiverOnly: true }).status).toBe(3);
+  expect(run([wholeRole], { waiverOnly: true }).status).toBe(0);
+  const miss = run([jobOnly]);
+  expect(miss.status, miss.stderr).toBe(3);
+  expect(miss.stderr).toContain("dispatching fresh work");
+  const failure = run([jobOnly], { failLookup: true });
+  expect(failure.status, failure.stderr).toBe(1);
+  expect(failure.stderr).toContain("API GET");
+  expect(failure.stderr).not.toContain("dispatching fresh work");
 });

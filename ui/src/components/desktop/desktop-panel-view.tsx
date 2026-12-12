@@ -20,14 +20,24 @@ import {
   type DesktopConnectionRailOptions,
 } from "./desktop-panel-rail.tsx";
 import type { DesktopPanelState } from "./desktop-panel-state.ts";
-import { DesktopStatusSurface, DesktopViewerHint } from "./desktop-panel-status.tsx";
+import {
+  DesktopHostSetupNotice,
+  DesktopStatusSurface,
+  DesktopViewerHint,
+} from "./desktop-panel-status.tsx";
 import { desktopSourceForEnvironment } from "./desktop-source.ts";
-import { hostDesktopSetupCopy, type DesktopHostSetup } from "./host-desktop-setup.ts";
+import type { DesktopHostSetup } from "./host-desktop-setup.ts";
 
 export { DesktopSizing } from "./desktop-panel-rail.tsx";
 export type { DesktopSizingOptions } from "./desktop-panel-rail.tsx";
 
 registerEnglishCatalog(registerDesktopEnglish);
+
+function retainDesktopContentFocus(button: HTMLButtonElement): void {
+  if (button.ownerDocument.activeElement === button) {
+    button.closest<HTMLElement>(".desktop-content")?.focus({ preventScroll: true });
+  }
+}
 
 export function DesktopPanelView(props: {
   embedded: boolean;
@@ -164,7 +174,7 @@ export function DesktopPanelContent(props: {
 }) {
   const Notice = () => props.notice();
   return (
-    <div class="desktop-content">
+    <div class="desktop-content" role="group" aria-label={t("desktop.title")} tabindex={-1}>
       <Notice />
       <Show when={props.state === "picker"}>{(shown) => shown() && props.picker()}</Show>
       <Show when={props.state === "inventory-error" || props.state === "disconnected"}>
@@ -175,73 +185,6 @@ export function DesktopPanelContent(props: {
       <Show when={props.state === "connecting" || props.state === "connected"}>
         {(shown) => shown() && props.connection()}
       </Show>
-    </div>
-  );
-}
-
-// Systems hints sit under the selected machine's row; the panel names the Gateway host instead.
-const HOST_SETUP_HINTS: Record<string, string> = {
-  "systems.desktopSetupEnableHint": "desktop.hostDesktopEnableHint",
-  "systems.screenSharingSetupHint": "desktop.hostScreenSharingSetupHint",
-  "systems.desktopServerSetupHint": "desktop.hostDesktopServerSetupHint",
-};
-
-function DesktopHostSetupNotice(props: { setup: DesktopHostSetup; loading: boolean }) {
-  const state = () => props.setup.environment.desktopSetup?.state;
-  const ready = () => state() === "ready" || state() === "managed";
-  const mac = () => props.setup.environment.platform === "darwin";
-  const copy = () => hostDesktopSetupCopy(state(), mac(), false);
-  return (
-    <div class="desktop-status" role="status">
-      <div>{t("desktop.hostDesktopOff")}</div>
-      <h2>{t(copy().title)}</h2>
-      <div>{t(HOST_SETUP_HINTS[copy().hint] ?? copy().hint)}</div>
-      {state() === "needs-server" || state() === "ready" ? (
-        <div>{t(mac() ? "desktop.screenSharingNetwork" : "desktop.desktopServerNetwork")}</div>
-      ) : null}
-      {state() === "ready" ? (
-        <div>
-          {t(mac() ? "desktop.hostScreenSharingAccount" : "desktop.hostDesktopServerAccount")}
-        </div>
-      ) : null}
-      {state() === "unsupported" && props.setup.environment.desktopSetup?.detail ? (
-        <div>{props.setup.environment.desktopSetup.detail}</div>
-      ) : null}
-      {props.setup.error ? (
-        <div class="desktop-note--error" role="alert">
-          {props.setup.error}
-        </div>
-      ) : null}
-      {ready() ? (
-        <>
-          <button
-            class="desktop-button desktop-button--primary"
-            type="button"
-            disabled={!props.setup.canEnable || props.setup.busy}
-            onClick={() => props.setup.onEnable()}
-          >
-            {t(props.setup.busy ? "systems.desktopSetupEnabling" : "systems.enableDesktopAccess")}
-          </button>
-          <div>
-            {t(
-              props.setup.canEnable
-                ? "systems.desktopSetupApplyHint"
-                : "systems.desktopSetupAdminHint",
-            )}
-          </div>
-        </>
-      ) : null}
-      {/* Systems polls; the panel retests on request whenever it cannot enable here. */}
-      {!ready() || !props.setup.canEnable ? (
-        <button
-          class="desktop-button"
-          type="button"
-          disabled={props.loading}
-          onClick={() => props.setup.onCheckAgain()}
-        >
-          {t(props.loading ? "desktop.refreshing" : "systems.desktopSetupCheckAgain")}
-        </button>
-      ) : null}
     </div>
   );
 }
@@ -282,38 +225,34 @@ export function DesktopPicker(props: {
   });
   return (
     <>
-      {props.automatic ? (
-        <>
-          {props.openWindowHref && (
-            <div class="desktop-toolbar session-panel-rail" data-presentation="desktop">
-              <span class="desktop-toolbar__spacer" />
-              <DesktopOpenWindow href={props.openWindowHref} />
-            </div>
-          )}
-          {props.hostSetup ? (
-            <DesktopHostSetupNotice setup={props.hostSetup} loading={props.loading} />
-          ) : (
-            (props.loading || props.notice) && (
-              <PanelEmptyState
-                presentation={props.presentation}
-                icon={<Icon name="monitor" />}
-                heading={t("desktop.title")}
-                description={props.loading ? t("desktop.loading") : (props.notice ?? "")}
-                action={
-                  <button
-                    class="desktop-button desktop-source-retry"
-                    type="button"
-                    aria-label={props.loading ? t("desktop.disconnect") : undefined}
-                    onClick={() => (props.loading ? props.onDisconnect() : props.onRefresh())}
-                  >
-                    {t(props.loading ? "desktop.disconnect" : "common.retry")}
-                  </button>
-                }
-              />
-            )
-          )}
-        </>
-      ) : (
+      {props.automatic && props.openWindowHref && (
+        <div class="desktop-toolbar session-panel-rail" data-presentation="desktop">
+          <span class="desktop-toolbar__spacer" />
+          <DesktopOpenWindow href={props.openWindowHref} />
+        </div>
+      )}
+      {props.hostSetup && (
+        <DesktopHostSetupNotice setup={props.hostSetup} loading={props.loading} />
+      )}
+      {props.automatic && !props.hostSetup && (props.loading || props.notice) && (
+        <PanelEmptyState
+          presentation={props.presentation}
+          icon={<Icon name="monitor" />}
+          heading={t("desktop.title")}
+          description={props.loading ? t("desktop.loading") : (props.notice ?? "")}
+          action={
+            <button
+              class="desktop-button desktop-source-retry"
+              type="button"
+              aria-label={props.loading ? t("desktop.disconnect") : undefined}
+              onClick={() => (props.loading ? props.onDisconnect() : props.onRefresh())}
+            >
+              {t(props.loading ? "desktop.disconnect" : "common.retry")}
+            </button>
+          }
+        />
+      )}
+      {!props.automatic && (!props.hostSetup || props.environments.length > 0) && (
         <>
           <div
             class={["desktop-toolbar", { "session-panel-rail": props.presentation === "desktop" }]}
@@ -419,7 +358,10 @@ function DesktopEnvironment(props: {
         class="desktop-button desktop-button--primary"
         type="button"
         aria-describedby={nameId}
-        onClick={() => props.onConnect(props.environment.id)}
+        onClick={(event) => {
+          retainDesktopContentFocus(event.currentTarget);
+          props.onConnect(props.environment.id);
+        }}
       >
         {t("desktop.connect")}
       </button>
@@ -496,6 +438,7 @@ function DesktopConnection(
   props: DesktopConnectionControls & {
     surfaceRef: (element: HTMLElement | undefined) => void;
     pictureInPictureControl: JSX.Element;
+    clipboardControl?: JSX.Element;
     audioControl?: JSX.Element;
     presentationControls?: JSX.Element;
     rail?: DesktopConnectionRailOptions;
@@ -532,7 +475,9 @@ function DesktopConnection(
                     >
                       <Icon name={app() === "browser" ? "chrome" : "terminal"} />
                     </span>
-                    <span>{t(app() === "browser" ? "browser.title" : "terminal.title")}</span>
+                    <span class="desktop-app-button__label">
+                      {t(app() === "browser" ? "browser.title" : "terminal.title")}
+                    </span>
                   </button>
                 )}
               </For>
@@ -557,6 +502,7 @@ function DesktopConnection(
             )
           )}
           <DesktopSizing {...props.sizing} />
+          {props.clipboardControl}
           {props.audioControl}
           {props.pictureInPictureControl}
           {props.presentationControls}
@@ -565,7 +511,10 @@ function DesktopConnection(
             type="button"
             title={t("desktop.disconnect")}
             aria-label={t("desktop.disconnect")}
-            onClick={() => props.onDisconnect()}
+            onClick={(event) => {
+              retainDesktopContentFocus(event.currentTarget);
+              props.onDisconnect();
+            }}
           >
             {t("desktop.disconnect")}
           </button>
@@ -662,9 +611,26 @@ export function DesktopPanelRecovery(props: {
   onRetry: () => void;
   presentation?: "desktop" | "mobile";
   kind?: "error" | "lost" | "closed" | null;
+  reconnectRef?: (button: HTMLButtonElement) => void;
 }) {
+  const onRetry = (button: HTMLButtonElement) => {
+    if (!props.inventoryError) {
+      retainDesktopContentFocus(button);
+    }
+    props.onRetry();
+  };
+  const reconnectRef = (button: HTMLButtonElement) => {
+    if (!props.inventoryError && props.kind === "closed") {
+      props.reconnectRef?.(button);
+    }
+  };
   const retry = () => (
-    <button class="desktop-button" type="button" onClick={() => props.onRetry()}>
+    <button
+      ref={reconnectRef}
+      class="desktop-button"
+      type="button"
+      onClick={(event) => onRetry(event.currentTarget)}
+    >
       <Icon name="refresh" />
       {t(props.inventoryError ? "common.retry" : "desktop.reconnect")}
     </button>
@@ -682,9 +648,10 @@ export function DesktopPanelRecovery(props: {
             </div>
           )}
           <button
+            ref={reconnectRef}
             class="desktop-button desktop-button--primary"
             type="button"
-            onClick={() => props.onRetry()}
+            onClick={(event) => onRetry(event.currentTarget)}
           >
             {t(props.inventoryError ? "common.retry" : "desktop.reconnect")}
           </button>

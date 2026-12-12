@@ -152,7 +152,10 @@ async function visitApproval({ page }: ApprovalSurface, url = approvalUrl("")) {
 }
 
 async function expectLoadedApproval({ page, gateway }: ApprovalSurface): Promise<void> {
-  expect((await gateway.waitForRequest("approval.get")).params).toEqual({ id: APPROVAL_ID });
+  expect((await gateway.waitForRequest("approval.get")).params).toEqual({
+    id: APPROVAL_ID,
+    includeReviewEvidence: true,
+  });
   await expectStandaloneApprovalPage(page);
 }
 
@@ -519,6 +522,12 @@ suite.define(() => {
     await surface.page.getByRole("heading", { name: "Couldn’t load approval" }).waitFor();
     await expectStandaloneApprovalPage(surface.page);
     await expectNoDecisionButtons(surface.page);
+    const status = surface.page.locator('.approval-page [role="alert"]');
+    const link = status.getByRole("link", { name: "Open OpenClaw" });
+    expect(await link.getAttribute("href")).toBe("/chat");
+    const heading = await layoutBox(status.locator("h1"));
+    expect(heading.width).toBeGreaterThanOrEqual(MOBILE_VIEWPORT.width - 48);
+    expect((await layoutBox(link)).y).toBeGreaterThan(heading.y + heading.height);
     expect(surface.pageErrors).toEqual([]);
   });
 

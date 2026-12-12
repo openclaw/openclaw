@@ -1,7 +1,17 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { AsyncContext } from "../shared/async-context.js";
 
 const LOGGING_STATE_KEY = Symbol.for("openclaw.loggingState");
 export const APPLIED_LOGGING_CONFIG_UNOWNED = "unowned" as const;
+const fileLoggingSuppressed = new AsyncContext<true>(Symbol.for("openclaw.fileLoggingSuppressed"));
+
+export function withoutFileLogging<T>(operation: () => T): T {
+  return fileLoggingSuppressed.run(true, operation);
+}
+
+export function isFileLoggingSuppressed(): boolean {
+  return fileLoggingSuppressed.getStore() === true;
+}
 
 function createUnownedAppliedLoggingConfig():
   | OpenClawConfig["logging"]

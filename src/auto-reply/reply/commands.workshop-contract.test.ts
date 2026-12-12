@@ -106,6 +106,7 @@ function paramsFor(body: string): CommandDispatchParams {
     agentId: "main",
     agentDir: state.agentDir(),
     sessionKey: "agent:main:webchat:workshop-contract",
+    runtimePolicySessionKey: "agent:main:webchat:workshop-contract",
     workspaceDir: state.workspaceDir,
     provider: "openai",
     model: "gpt-5.5",

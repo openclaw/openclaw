@@ -14,6 +14,7 @@ import {
   extractToolResultMediaArtifact,
   filterToolResultMediaUrls,
 } from "../embedded-agent-tool-media.js";
+import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
 import { resolveToolResultFailureKind, type ToolResultFailureKind } from "../tool-result-error.js";
 
 export function recordAgentHarnessToolResultTelemetry(params: {
@@ -39,6 +40,11 @@ export function recordAgentHarnessToolResultTelemetry(params: {
 }): MessagingToolSend | MessagingToolSourceReplyPayload | undefined {
   if (!params.isError && params.toolName === "cron" && isCronAddAction(params.args)) {
     params.telemetry.successfulCronAdds = (params.telemetry.successfulCronAdds ?? 0) + 1;
+  }
+  // The reply's sign-in button; the address never enters model text.
+  const connectAction = readMcpConnectAction(params.result);
+  if (connectAction) {
+    params.telemetry.latestMcpConnectAction = connectAction;
   }
   // Only a live invocation may accept new media; committed effects remain evidence.
   if (!params.isError && params.result && !params.signal.aborted) {
@@ -181,7 +187,7 @@ export function recordAgentHarnessMessagingDelivery(
     text ?? target?.text,
     target?.[deliveredMessageTextKey],
   );
-  if (sentText.text) {
+  if (sentText.text && !params.progress) {
     facts.messagingToolSentTexts.push(sentText.text);
   }
   facts.messagingToolSentMediaUrls.push(...mediaUrls);
@@ -238,6 +244,7 @@ type AgentHarnessMessagingDeliveryParams = {
   text?: string;
   mediaUrls?: string[];
   sourceReplyFinal?: boolean;
+  progress?: boolean;
 };
 
 export type AgentHarnessMessagingDeliveryFacts = {
@@ -265,9 +272,13 @@ export type AgentHarnessToolResultTelemetry = AgentHarnessMessagingDeliveryFacts
       )
     >;
     successfulCronAdds?: number;
+    latestMcpConnectAction?: McpConnectAction;
   };
 
-function readFirstString(record: Record<string, unknown>, keys: string[]): string | undefined {
+export function readFirstString(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+): string | undefined {
   for (const key of keys) {
     const value = record[key];
     if (typeof value === "string" && value.trim()) {

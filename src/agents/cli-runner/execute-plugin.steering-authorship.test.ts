@@ -54,7 +54,7 @@ it.for(["opener", "other participant"] as const)(
         configSchema: { type: "object" },
         contracts: { tools: toolNames },
       });
-      // #209188: a factory remembers the direct owner's identity tuple. The hook does
+      // A factory remembers the direct owner's identity tuple. The hook does
       // not get input provenance; clearing only a later factory's provenance is insufficient.
       await writeFile(
         entry,

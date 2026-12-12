@@ -35,6 +35,10 @@ import {
   recordPairedNodeConnection,
   recordPairedNodeDisconnection,
 } from "../infra/device-pairing-node.js";
+import {
+  deviceAuthTokenForWire,
+  isPersonDeviceAuthToken,
+} from "../infra/device-pairing-token-utils.js";
 import { verifyDeviceToken } from "../infra/device-pairing-tokens.js";
 import {
   getPairedDevice,
@@ -524,6 +528,9 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
         authMethod: "token",
         sharedAuthOk: false,
         pendingSharedAuthFailure: false,
+        sharedSecretMatchesDeviceToken: false,
+        personalCredentialSupplied: isPersonDeviceAuthToken(deviceToken ?? undefined),
+        personalCredentialConflict: false,
         ...(bootstrapToken ? { bootstrapTokenCandidate: bootstrapToken } : {}),
         ...(deviceToken
           ? {
@@ -601,7 +608,7 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
           return;
         }
         bootstrapDeviceTokens.push({
-          deviceToken: operatorToken.token,
+          deviceToken: deviceAuthTokenForWire(operatorToken),
           role: operatorToken.role,
           scopes: operatorToken.scopes,
           issuedAtMs: operatorToken.rotatedAtMs ?? operatorToken.createdAtMs,
@@ -1086,4 +1093,3 @@ export function createWatchNodeHttpRuntime(options: WatchNodeHttpRuntimeOptions)
     },
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

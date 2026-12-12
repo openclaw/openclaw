@@ -305,11 +305,19 @@ export function createChatState<TState extends ChatPageHost>(
       };
       const navigateInputHistory = state.handleChatInputHistoryKey;
       state.handleChatInputHistoryKey = (input) => {
-        const result = navigateInputHistory(input);
-        if (result.handled) {
+        const handled = navigateInputHistory(input);
+        if (handled instanceof Promise) {
+          return handled.then((recalled) => {
+            if (recalled) {
+              publishComposerDraft();
+            }
+            return recalled;
+          });
+        }
+        if (handled) {
           publishComposerDraft();
         }
-        return result;
+        return handled;
       };
     },
 

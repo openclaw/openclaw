@@ -12,6 +12,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindSessionEffectTransition } from "../sessions/session-controller.owner-context.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { authorizeGatewaySessionCreation } from "./operator-role-policy.js";
+import { readSessionMemberProfile } from "./session-member-profile.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import {
@@ -454,7 +455,7 @@ export function resolveSessionSharingMembership(
   projection: SessionRowProjection | undefined,
 ): boolean | undefined {
   return members
-    ? Boolean(identityId && members.includes(identityId))
+    ? readSessionMemberProfile(identityId, members).present
     : projection &&
         Boolean(
           identityId && projection.hasMembership(target.storePath, target.storeKey, identityId),

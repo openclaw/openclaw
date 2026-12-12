@@ -1,10 +1,18 @@
 import { parse, postprocess, preprocess } from "micromark";
 import { gfmTable } from "micromark-extension-gfm-table";
 
-type MarkdownCodeRegion = { start: number; end: number; block: boolean };
+type MarkdownCodeRegion = {
+  start: number;
+  end: number;
+  block: boolean;
+  fence?: { openEnd: number; closeStart?: number };
+};
 
 /** Read exact original UTF-16 code ranges without building a Markdown tree. */
-export function findMarkdownCodeRegions(text: string): MarkdownCodeRegion[] {
+export function findMarkdownCodeRegions(
+  text: string,
+  options?: { includeFenceBounds?: boolean },
+): MarkdownCodeRegion[] {
   if (!/[`~\t]| {4}/u.test(text)) {
     return [];
   }
@@ -18,6 +26,17 @@ export function findMarkdownCodeRegions(text: string): MarkdownCodeRegion[] {
   for (const [phase, token] of events) {
     if (token.type === "image") {
       imageDepth += phase === "enter" ? 1 : -1;
+    }
+    if (options?.includeFenceBounds && phase === "enter" && token.type === "codeFencedFence") {
+      const region = regions.at(-1);
+      if (!region?.block) {
+        continue;
+      }
+      if (region.fence) {
+        region.fence.closeStart = token.start.offset;
+      } else {
+        region.fence = { openEnd: token.end.offset };
+      }
     }
     // Resolved image labels become alt text, so their inline code is not protected.
     if (

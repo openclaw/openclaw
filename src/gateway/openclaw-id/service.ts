@@ -14,18 +14,14 @@ import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 // process, opens no sockets and contacts no OpenClaw ID, Discovery or relay
 // service. Everything heavier is imported only after the switch turns on.
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
-import type {
-  LinkCommit,
-  LinkPreparation,
-  DeviceTokenRef,
-  OpenClawIdAuthority,
-} from "./authority.js";
+import type { LinkCommit, LinkPreparation, OpenClawIdAuthority } from "./authority.js";
 import type { ClawNameRequest } from "./claw-name-check.js";
 import type { OpenClawIdAccount, StoredClaw } from "./claw-store.js";
 import { createOpenClawIdConnectionAccess } from "./connection-identity.js";
 import { setDeviceTokenBindingOwner } from "./device-token-binding.js";
 import { createEndpointKeyPin } from "./endpoint-key-pin.js";
 import type { TunnelApiHandler } from "./ingress-listener.js";
+import type { InviteRegistration } from "./invite-profile.js";
 import { linkSummaryOf } from "./link-summary.js";
 import type { OpenClawIdPeerActivity } from "./member-activity.js";
 import { publishMemberProfileRoleChanges } from "./member-role-change.js";
@@ -44,6 +40,7 @@ import { openClawIdTunnelStatus, type OpenClawIdStatus } from "./service-status.
 import { createTokenBindingPublisher } from "./service-token-bindings.js";
 import { createTunnelPrincipalPublisher } from "./service-tunnel-principals.js";
 import { createServiceUnlink } from "./service-unlink.js";
+import type { DeviceTokenRef } from "./token-binding-operations.js";
 import {
   isOpenClawIdTunnelPrincipalAdmitted,
   notifyOpenClawIdTunnelPrincipalsChanged,
@@ -65,6 +62,8 @@ export type OpenClawIdEffects = {
    * the cut. Resolves with the number of runs it stopped.
    */
   cancelRuns?: (connectionIds: readonly string[]) => Promise<number>;
+  /** A committed canonical member-role reduction ends that person's work on every ingress. */
+  cancelProfileWork?: (profileId: string) => Promise<void>;
   /**
    * Closes these Gateway connections. The cause selects the close reason; it is
    * a membership removal unless the peer signed itself out.
@@ -138,6 +137,7 @@ export function createOpenClawIdService(params: {
   let lifecycle = new AbortController();
   // A full stop ends this Gateway's OpenClaw ID lifetime; late loads must not resume it.
   let closed = false;
+  let homeRelayUrl: string | undefined;
   const enabled = () => !closed && isOpenClawIdEnabled(params.getConfig());
   let stopAuthorityChanges: (() => void) | undefined;
   const peopleListeners = new Set<() => void>();
@@ -189,16 +189,15 @@ export function createOpenClawIdService(params: {
 
   // The persisted authority, created once and not yet observed for People changes.
   const createdAuthority = async (): Promise<OpenClawIdAuthority> => {
-    if (!authority) {
-      // Connection and run events can request the owner together during startup.
-      loadingAuthority ??= params.createAuthority
-        ? params.createAuthority()
-        : import("./authority.js").then(({ createOpenClawIdAuthority }) =>
-            createOpenClawIdAuthority(undefined, enabled),
-          );
-      authority = await loadingAuthority;
-    }
-    return authority;
+    // Connection and run events can request the owner together during startup.
+    loadingAuthority ??=
+      params.createAuthority?.() ??
+      import("./authority.js").then(({ createOpenClawIdAuthority }) =>
+        createOpenClawIdAuthority(undefined, enabled, async (profileId) =>
+          (await getEffects())?.cancelProfileWork?.(profileId),
+        ),
+      );
+    return (authority ??= await loadingAuthority);
   };
 
   const getAuthority = async (): Promise<OpenClawIdAuthority> => {
@@ -237,6 +236,7 @@ export function createOpenClawIdService(params: {
     lifecycle = new AbortController();
     const current = runtime;
     runtime = undefined;
+    homeRelayUrl = undefined;
     publicationRetry.stop();
     mailbox?.stop();
     mailbox = undefined;
@@ -318,6 +318,8 @@ export function createOpenClawIdService(params: {
       // A token issued over the tunnel must find its binding writer, so it exists first.
       await publishTokenBindings();
       const { startTunnelRuntime } = await import("./tunnel-runtime.js");
+      homeRelayUrl = settings.relayUrl;
+      const runtimeSignal = lifecycle.signal;
       runtime = await startTunnelRuntime({
         settings,
         gatewayServer: params.getGatewayServer,
@@ -325,6 +327,17 @@ export function createOpenClawIdService(params: {
         boundEndpointKey: () => endpointKeyPin.read(authority?.current()),
         log: params.log,
         onStatus: (tunnel) => {
+          if (runtimeSignal.aborted) {
+            return;
+          }
+          if (tunnel.state === "running" && tunnel.relayUrl !== homeRelayUrl) {
+            homeRelayUrl = tunnel.relayUrl;
+            void publicationRetry
+              .request()
+              .catch((error: unknown) =>
+                params.log.warn(`openclaw-id: relay publication failed: ${String(error)}`),
+              );
+          }
           status = openClawIdTunnelStatus(tunnel);
           ownerAttention.observeStatus(status);
         },
@@ -358,7 +371,8 @@ export function createOpenClawIdService(params: {
     }
     const owner = await getAuthority();
     let record = owner.current();
-    if (!config?.discoveryUrl || !config.relayUrl || !record?.authority) {
+    const relayUrl = homeRelayUrl ?? config?.relayUrls?.[0] ?? config?.relayUrl;
+    if (!config?.discoveryUrl || !relayUrl || !record?.authority) {
       return undefined;
     }
     const [{ publishClaw }, { createDiscoveryClient }] = await Promise.all([
@@ -388,7 +402,7 @@ export function createOpenClawIdService(params: {
       (await publishClaw({
         record,
         readMemberProfiles: owner.memberProfiles,
-        relayUrl: config.relayUrl,
+        relayUrl,
         client,
         signer,
         enrollmentCode: code,
@@ -818,10 +832,7 @@ export function createOpenClawIdService(params: {
      * Registers an owner-signed InviteCap with its proof key. Only directly from an
      * owner device (tunnel or loopback); Discovery never sees the proof key.
      */
-    async registerInvite(
-      channel: Channel | undefined,
-      input: { cap: unknown; proofKey: Uint8Array; existingProfileId?: string },
-    ): Promise<AuthorityAccepted | AuthorityRefusal> {
+    async registerInvite(channel: Channel | undefined, input: InviteRegistration) {
       if (!channel) {
         return refusal("not_direct", "invites are registered from an owner device on this claw");
       }

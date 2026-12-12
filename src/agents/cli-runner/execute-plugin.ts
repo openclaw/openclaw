@@ -221,6 +221,7 @@ function createPluginUserInputHandler(params: {
     const toolName = request.toolName.trim();
     if (
       !toolName ||
+      run.toolExecutionAllow ||
       (run.cliToolAvailability && !run.cliToolAvailability.native.includes(toolName))
     ) {
       return cancelUserInput(
@@ -315,10 +316,13 @@ export async function executePluginOwnedProcess(params: {
     beginCapture: (captureKey: string | undefined, assertCurrent: () => void) => void;
     registerTurnInterrupt?: (interrupt: CliBackendTurnInterrupt | undefined) => void;
     waitForTurnInterrupt?: () => Promise<void>;
-    onInputSubmitted?: () => void;
+    onInputSubmitted?: (
+      recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
+    ) => void;
   };
   liveSession?: {
     requiredGeneration?: string;
+    onProcessReused?: () => void;
   };
 }): Promise<RunExit> {
   const run = params.context.params;
@@ -410,7 +414,7 @@ export async function executePluginOwnedProcess(params: {
               recorder && getUserTurnTranscriptAdmissionOwner(recorder),
             );
           }
-          params.mcpCapture?.onInputSubmitted?.();
+          params.mcpCapture?.onInputSubmitted?.(recorder);
         },
       }),
     },
@@ -490,8 +494,12 @@ export async function executePluginOwnedProcess(params: {
       env: params.env,
       prompt: params.prompt,
       ...(params.promptContext ? { promptContext: params.promptContext } : {}),
-      ...(params.context.params.promptOrigin === "host" ||
-      isHostGeneratedInputProvenance(params.context.params.inputProvenance)
+      // The recorded fork task owns its chat row, including when the native image receipt
+      // is too large for history import to recover the task text.
+      ...(run.promptOrigin === "host" ||
+      isHostGeneratedInputProvenance(run.inputProvenance) ||
+      (params.promptContext?.forkInputImages?.length &&
+        run.userTurnTranscriptRecorder?.getAdmissionReceipt())
         ? { promptOrigin: "host" as const }
         : {}),
       modelId: params.context.normalizedModel,

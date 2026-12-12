@@ -154,6 +154,8 @@ function inspectDirectory(
   const members = new Map<string, NamespaceMember>();
   const directories = new Map<string, string>();
   const ancestors = new Set<string>();
+  const excludedOutputRoot =
+    outputRoot && isPathInside(directory, outputRoot) ? outputRoot : undefined;
   const resolve = createPluginDependencyResolver();
   const visit = (
     filename: string,
@@ -162,7 +164,7 @@ function inspectDirectory(
     admittedDependency = false,
   ) => {
     const source = fs.realpathSync(filename);
-    if (outputRoot && isPathInside(outputRoot, source)) {
+    if (excludedOutputRoot && isPathInside(excludedOutputRoot, source)) {
       return;
     }
     if (!isPathInside(packageBoundary, source)) {

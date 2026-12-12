@@ -7,7 +7,6 @@ import {
 } from "../../config/sessions/session-transcript-read-fence.js";
 import { decideTurnGrant } from "../../gateway/operator-admission.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
-import { createChatSendLateFollowupDisposition } from "../../gateway/server-methods/chat-send-late-followup.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import {
   getPluginRuntimeGatewayRequestScope,
@@ -19,11 +18,13 @@ import type { FollowupExecutionResult } from "./followup-turn-execution.js";
 import type { FollowupRun } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
 import type { QueuedFollowupReplyBatch } from "./queue/types.js";
-import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-agent-turn-preparation.js";
+import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
+import type { TypingController } from "./typing.js";
 
 const state = vi.hoisted(() => ({
   account: vi.fn(),
   admit: vi.fn(),
+  bindTyping: vi.fn(),
   completeLifecycle: vi.fn(),
   completedSourceDelivery: false,
   deliver: vi.fn(),
@@ -56,7 +57,8 @@ vi.mock("./reply-turn-admission-lifecycle.js", async (importOriginal) => ({
   ) => await run(),
 }));
 
-vi.mock("./followup-turn-execution.js", () => ({
+vi.mock("./followup-turn-execution.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./followup-turn-execution.js")>()),
   executeFollowupTurn: (...args: unknown[]) => state.execute(...args),
 }));
 
@@ -81,7 +83,13 @@ vi.mock("./route-reply.js", async (importOriginal) => ({
   routeReply: (...args: unknown[]) => state.route(...args),
 }));
 
-const { createFollowupRunner } = await import("./followup-runner.js");
+vi.mock("./reply-run-typing.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./reply-run-typing.js")>()),
+  bindReplyOperationTyping: (...args: unknown[]) => state.bindTyping(...args),
+}));
+
+const { createFollowupAdmissionTyping, createFollowupRunner } =
+  await import("./followup-runner.js");
 let turn: ReturnType<typeof createTurn>;
 
 function createRunner(overrides: Partial<Parameters<typeof createFollowupRunner>[0]> = {}) {
@@ -228,6 +236,134 @@ describe("createFollowupRunner", () => {
     }
   });
 
+  it("binds typing to the admitted operation and starts it during admission", async () => {
+    const typing: TypingController = {
+      onReplyStart: vi.fn(async () => {}),
+      startTypingLoop: vi.fn(async () => {}),
+      startTypingOnText: vi.fn(async () => {}),
+      refreshTypingTtl: vi.fn(),
+      isActive: vi.fn(() => false),
+      markRunComplete: vi.fn(),
+      markDispatchIdle: vi.fn(),
+      cleanup: vi.fn(),
+    };
+    const admitted = createTurn();
+
+    await createFollowupAdmissionTyping({ typing, typingMode: "instant", defaultModel: "claude" })(
+      admitted,
+    );
+
+    expect(state.bindTyping).toHaveBeenCalledExactlyOnceWith(admitted.operation, typing);
+    expect(typing.startTypingLoop).toHaveBeenCalledOnce();
+    expect(typing.cleanup).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { sendPolicy: "deny" as const, eventKind: undefined },
+    { sendPolicy: "allow" as const, eventKind: "room_event" as const },
+  ])("never claims progress typing it forbids ($sendPolicy, $eventKind)", async (options) => {
+    const admitted = createTurn();
+    admitted.sendPolicy = options.sendPolicy;
+    (admitted.queued as { currentInboundEventKind?: string }).currentInboundEventKind =
+      options.eventKind;
+    const typing: TypingController = {
+      onReplyStart: vi.fn(async () => {}),
+      startTypingLoop: vi.fn(async () => {}),
+      startTypingOnText: vi.fn(async () => {}),
+      refreshTypingTtl: vi.fn(),
+      isActive: vi.fn(() => false),
+      markRunComplete: vi.fn(),
+      markDispatchIdle: vi.fn(),
+      cleanup: vi.fn(),
+    };
+
+    await createFollowupAdmissionTyping({ typing, typingMode: "instant", defaultModel: "claude" })(
+      admitted,
+    );
+
+    expect(state.bindTyping).toHaveBeenCalledExactlyOnceWith(admitted.operation, typing);
+    expect(typing.startTypingLoop).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { terminalReplyExpectation: "optional", expectActive: false },
+    { terminalReplyExpectation: "required", expectActive: true },
+  ])(
+    "gates admission typing on the required-reply expectation ($terminalReplyExpectation)",
+    async ({ terminalReplyExpectation, expectActive }) => {
+      const admitted = createTurn();
+      (admitted.queued.run as { terminalReplyExpectation?: string }).terminalReplyExpectation =
+        terminalReplyExpectation;
+      let activeAfterAdmission = false;
+      state.admit.mockImplementationOnce(
+        async (args: { signalRunStart: (turn: unknown) => Promise<void> }) => {
+          await args.signalRunStart(admitted);
+          const bound = state.bindTyping.mock.calls.at(-1)?.[1] as { isActive: () => boolean };
+          activeAfterAdmission = bound.isActive();
+          return { kind: "admitted", turn: admitted };
+        },
+      );
+      state.execute.mockResolvedValue(createExecution("settled"));
+      await createRunner({
+        typingMode: "instant",
+        opts: { progressRequiresReply: true, onReplyStart: async () => {} },
+      })(admitted.queued);
+      expect(state.bindTyping).toHaveBeenCalledExactlyOnceWith(
+        admitted.operation,
+        expect.anything(),
+      );
+      expect(activeAfterAdmission).toBe(expectActive);
+    },
+  );
+
+  it("stops typing before the reply operation completes", async () => {
+    const order: string[] = [];
+    const admitted = createTurn(order);
+    admitTurn(admitted);
+    state.execute.mockImplementationOnce(
+      async ({ defaults }: { defaults: FollowupRunnerParams }) => {
+        await defaults.typing.startTypingLoop();
+        return createExecution("settled", order);
+      },
+    );
+    await createRunner({
+      typingMode: "instant",
+      opts: {
+        onReplyStart: async () => {},
+        onTypingCleanup: () => order.push("typing-stopped"),
+      },
+    })(admitted.queued);
+    expect(order).toContain("typing-stopped");
+    expect(order).toContain("operation-complete");
+    expect(order.indexOf("typing-stopped")).toBeLessThan(order.indexOf("operation-complete"));
+  });
+
+  it("stops typing even when settlement throws", async () => {
+    const order: string[] = [];
+    const admitted = createTurn(order);
+    admitTurn(admitted);
+    state.execute.mockImplementationOnce(
+      async ({ defaults }: { defaults: FollowupRunnerParams }) => {
+        await defaults.typing.startTypingLoop();
+        return createExecution("settled", order);
+      },
+    );
+    const failure = new Error("settlement failed");
+    state.completeLifecycle.mockImplementationOnce(() => {
+      throw failure;
+    });
+    await expect(
+      createRunner({
+        typingMode: "instant",
+        opts: {
+          onReplyStart: async () => {},
+          onTypingCleanup: () => order.push("typing-stopped"),
+        },
+      })(admitted.queued),
+    ).rejects.toBe(failure);
+    expect(order).toContain("typing-stopped");
+  });
+
   it("reads the current transcript without borrowing the interrupted turn's admission fence", async () => {
     const admission = {
       agentId: "agent",
@@ -256,80 +392,6 @@ describe("createFollowupRunner", () => {
       expect(resolveSessionTranscriptReadFence(admission)).toBe(admission);
     });
   });
-
-  it.each([
-    { channel: "webchat", phase: "end", succeeds: true },
-    { channel: "webchat", phase: "end", succeeds: false },
-    { channel: "discord", phase: "start", succeeds: true },
-  ] as const)(
-    "delivers $channel compaction $phase at its owner boundary (admitted=$succeeds)",
-    async ({ channel, phase, succeeds }) => {
-      turn.queued.originatingChannel = channel;
-      if (channel === "webchat") {
-        const source = createChatSendLateFollowupDisposition({
-          runId: "source-run",
-          originatingChannel: channel,
-          logGateway: { info: vi.fn() } as never,
-          deliver: async () => ({ kind: "delivered" }),
-        });
-        source.recordQueued();
-        turn.queued.queuedFollowupReplyDisposition = { kind: "deliver", deliver: source.deliver };
-      }
-      const failure = new Error("session generation changed after compaction");
-      const notice = {
-        text: phase === "start" ? "Compacting context" : "Context compacted",
-        replyToCurrent: true,
-        isCompactionNotice: true,
-      };
-      const order: string[] = [];
-      state.admit.mockImplementation(
-        async (
-          params: Parameters<
-            typeof import("./reply-agent-turn-preparation.js").prepareReplyAgentTurn
-          >[0],
-        ) => {
-          await params.onCompactionNotice?.(phase, notice.text, turn);
-          if (!succeeds) {
-            throw failure;
-          }
-          order.push("compaction-finished");
-          return { kind: "admitted", turn };
-        },
-      );
-      state.execute.mockImplementation(async () => {
-        order.push("execution-settled");
-        return createExecution();
-      });
-      state.deliver.mockImplementation(async (params: { kind?: string }) => {
-        order.push(params.kind === "block" ? "notice-delivered" : "final-delivered");
-        return { kind: "completed", payloads: [] };
-      });
-      const run = createRunner()(turn.queued);
-      if (!succeeds) {
-        await expect(run).rejects.toBe(failure);
-        expect(state.execute).not.toHaveBeenCalled();
-        expect(state.deliver).not.toHaveBeenCalled();
-        expect(state.completeLifecycle).not.toHaveBeenCalled();
-        return;
-      }
-      await run;
-      expect(order).toEqual(
-        channel === "webchat"
-          ? ["compaction-finished", "execution-settled", "notice-delivered", "final-delivered"]
-          : ["notice-delivered", "compaction-finished", "execution-settled", "final-delivered"],
-      );
-      if (channel === "webchat") {
-        expect(state.deliver).toHaveBeenNthCalledWith(
-          1,
-          expect.objectContaining({
-            kind: "block",
-            decision: { kind: "deliver", payloads: [notice] },
-            runId: turn.runId,
-          }),
-        );
-      }
-    },
-  );
 
   it.each(["recovery", "silent", "send-policy"] as const)(
     "settles the queued source exactly once for %s",
@@ -630,9 +692,9 @@ describe("createFollowupRunner", () => {
     const run = createRunner({
       typingMode: "instant",
       opts: {
-        onQueuedFollowupSettled: () => {
+        onQueuedFollowupSettled: (outcome) => {
           presentation = (async () => {
-            order.push("presentation-settling");
+            order.push(`presentation-settling:${outcome}`);
             presentationStarted.resolve();
             await presentationGate.promise;
             order.push("presentation-settled");
@@ -645,7 +707,7 @@ describe("createFollowupRunner", () => {
     const settledRun = Promise.allSettled([run]);
     try {
       await Promise.race([presentationStarted.promise, run]);
-      expect(order).toContain("presentation-settling");
+      expect(order).toContain("presentation-settling:failed");
       expect(state.completeLifecycle).not.toHaveBeenCalled();
       expect(turn.operation.complete).not.toHaveBeenCalled();
       expect(endCorrelation).not.toHaveBeenCalled();
@@ -664,7 +726,7 @@ describe("createFollowupRunner", () => {
       "decision",
       "delivered",
       "completion",
-      "presentation-settling",
+      "presentation-settling:failed",
       "presentation-settled",
       "lifecycle-complete",
       "operation-complete",

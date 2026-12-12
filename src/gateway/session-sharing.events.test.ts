@@ -247,5 +247,14 @@ it("checks prepared invited membership at final Gateway event delivery after rev
       [{ sessionKey, text: "permitted" }],
       [],
     ]);
+    const wait = { sessionKey, yieldWaitReasons: ["children"] };
+    broadcast("sessions.changed", wait, { sessionKeys: [sessionKey] });
+    expect(
+      peers.map((peer) =>
+        peer.frames
+          .filter((frame) => frame.event === "sessions.changed")
+          .map((frame) => frame.payload),
+      ),
+    ).toEqual([[wait], [], []]);
   });
 });

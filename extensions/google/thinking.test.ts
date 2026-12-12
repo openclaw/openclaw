@@ -63,6 +63,7 @@ describe("Google transport thinking config", () => {
     ...[
       { id: "gemini-pro-latest", thinkingLevel: "LOW" },
       { id: "gemini-flash-lite-latest", thinkingLevel: "MINIMAL" },
+      { id: "gemini-3.5-flash-lite", thinkingLevel: "MINIMAL" },
       { id: "gemini-3.6-flash", thinkingLevel: "MINIMAL" },
       { id: "gemini-3.7-flash", thinkingLevel: "LOW" },
       { id: "gemini-3.8-flash", thinkingLevel: "LOW" },
@@ -78,6 +79,12 @@ describe("Google transport thinking config", () => {
       model: { id: "gemini-3.8-flash" },
       options: { reasoning: "minimal" },
       expected: { includeThoughts: true, thinkingLevel: "LOW" },
+    },
+    {
+      name: "Gemini 3.5 Flash Medium uses native thinking level",
+      model: { id: "gemini-3.5-flash" },
+      options: { reasoning: "medium" },
+      expected: { includeThoughts: true, thinkingLevel: "MEDIUM" },
     },
     {
       name: "explicit Gemini 3 budget becomes a level",
@@ -104,6 +111,12 @@ describe("Google transport thinking config", () => {
       options: { reasoning },
       expected: { includeThoughts: true, ...(thinkingLevel ? { thinkingLevel } : {}) },
     })),
+    {
+      name: "fixture xhigh map stays HIGH on GenerateContent",
+      model: { id: "gemini-4-fixture", thinkingLevelMap: { xhigh: "xhigh" } },
+      options: { reasoning: "xhigh" },
+      expected: { includeThoughts: true, thinkingLevel: "HIGH" },
+    },
     {
       name: "adaptive Gemini 2.5 uses a dynamic budget",
       model: { id: "gemini-2.5-flash" },

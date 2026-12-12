@@ -12,7 +12,8 @@ function git(rootDir: string, args: string[]) {
   return execFileSync("git", args, {
     cwd: rootDir,
     encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
+    // Full-message logs across divergent stable baselines exceed 64 MiB.
+    maxBuffer: 1024 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   }).trimEnd();
 }

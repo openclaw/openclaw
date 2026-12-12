@@ -298,6 +298,7 @@ async function verifyInstalledPackageRetention(
     const siblingRecord = initial.pluginRegistry.plugins.find((record) => record.id === "sibling");
     const siblingHandler = initial.pluginRegistry.gatewayHandlers["sibling.probe"];
     const packageDir = writePackage("installed-probe");
+    const canonicalPackageDir = fs.realpathSync(packageDir);
     const config: OpenClawConfig = {
       ...initialConfig,
       plugins: {
@@ -431,7 +432,7 @@ async function verifyInstalledPackageRetention(
           isRecord(message) &&
           isRecord(message.input) &&
           message.input.operation === "capture" &&
-          message.input.rootDir === packageDir,
+          message.input.rootDir === canonicalPackageDir,
       );
       const worker = posts.mock.contexts[capture];
       assert.ok(
@@ -468,7 +469,7 @@ async function verifyInstalledPackageRetention(
       expect(unbuilt.runtime.generation).toBeGreaterThan(firstReceipt.runtime.generation);
       expect(unbuilt.runtime.sourceDigests).not.toEqual(firstReceipt.runtime.sourceDigests);
       expect(unbuilt.runtime.selectedEntries).toEqual({
-        "installed-probe": path.join(packageDir, "dist", "index.js"),
+        "installed-probe": path.join(canonicalPackageDir, "dist", "index.js"),
       });
     }
     const first = await probe("installed-probe");

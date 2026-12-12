@@ -113,6 +113,7 @@ export type Actor = {
   id: number;
   key: string;
   identity: DatabasePathIdentity;
+  createdIdentity?: DatabasePathIdentity;
   databasePath: string;
   pathReferences: Map<string, number>;
   moduleUrl: string;
