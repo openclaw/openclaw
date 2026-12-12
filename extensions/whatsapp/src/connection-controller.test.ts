@@ -755,4 +755,46 @@ describe("WhatsAppConnectionController", () => {
       await preAbortedController.shutdown();
     }
   });
+
+  it("keeps an idle connection alive when app-layer acks arrive without inflating handledMessages", async () => {
+    vi.useFakeTimers();
+    const controllerLocal = createController({
+      keepAlive: true,
+      heartbeatSeconds: 100,
+      transportTimeoutMs: 60_000,
+      messageTimeoutMs: 100,
+      watchdogCheckMs: 10,
+      presencePingPresence: "available",
+    });
+    try {
+      queueConnectedSocket();
+      const timeouts: string[] = [];
+      await controllerLocal.openConnection({
+        connectionId: "conn-idle-presence-acks",
+        createListener: async () => createListenerStub() as never,
+        onWatchdogTimeout: () => timeouts.push("timeout"),
+      });
+
+      const createArgs = createWaSocketMock.mock.calls.at(-1)?.[2] as
+        | { presencePingPresence?: string; onPresencePingSuccess?: () => void }
+        | undefined;
+      expect(createArgs?.presencePingPresence).toBe("available");
+      expect(createArgs?.onPresencePingSuccess).toBeTypeOf("function");
+
+      // Advance well past appSilenceTimeoutMs (4 * 100ms = 400ms) while presence acks succeed.
+      for (let step = 0; step < 8; step += 1) {
+        await vi.advanceTimersByTimeAsync(100);
+        createArgs?.onPresencePingSuccess?.();
+      }
+
+      expect(timeouts).toHaveLength(0);
+      const snapshot = controllerLocal.getCurrentSnapshot();
+      expect(snapshot?.handledMessages).toBe(0);
+      expect(snapshot?.lastInboundAt).toBeNull();
+      expect(snapshot?.lastAppActivityAt).not.toBeNull();
+    } finally {
+      await controllerLocal.shutdown();
+      vi.useRealTimers();
+    }
+  });
 });

@@ -802,4 +802,63 @@ describe("web session", () => {
 
     renameSpy.mockRestore();
   });
+
+  it("sends periodic presence pings when enabled, reports acks, and stops on close", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const onPresencePingSuccess = vi.fn();
+    try {
+      await createWaSocket(false, false, {
+        presencePingPresence: "unavailable",
+        presencePingIntervalMs: 5_000,
+        onPresencePingSuccess,
+      });
+      const sock = getLastSocket();
+      sock.ev.emit("connection.update", { connection: "open" });
+
+      vi.advanceTimersByTime(5_000);
+      await vi.waitFor(() => {
+        expect(sock.sendPresenceUpdate).toHaveBeenCalledWith("unavailable");
+        expect(onPresencePingSuccess).toHaveBeenCalledTimes(1);
+      });
+
+      vi.advanceTimersByTime(5_000);
+      await vi.waitFor(() => {
+        expect(sock.sendPresenceUpdate).toHaveBeenCalledTimes(2);
+        expect(onPresencePingSuccess).toHaveBeenCalledTimes(2);
+      });
+
+      sock.ev.emit("connection.update", {
+        connection: "close",
+        lastDisconnect: { error: new Error("bye") },
+      });
+      vi.advanceTimersByTime(20_000);
+      expect(sock.sendPresenceUpdate).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not report app activity when a presence ping rejects", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const onPresencePingSuccess = vi.fn();
+    try {
+      await createWaSocket(false, false, {
+        presencePingPresence: "available",
+        presencePingIntervalMs: 5_000,
+        onPresencePingSuccess,
+      });
+      const sock = getLastSocket();
+      sock.sendPresenceUpdate.mockRejectedValueOnce(new Error("iq timeout"));
+      sock.ev.emit("connection.update", { connection: "open" });
+
+      vi.advanceTimersByTime(5_000);
+      await vi.waitFor(() => {
+        expect(sock.sendPresenceUpdate).toHaveBeenCalledTimes(1);
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(onPresencePingSuccess).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

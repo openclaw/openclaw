@@ -64,6 +64,7 @@ const CREDS_FLUSH_TIMEOUT_MESSAGE =
   "Queued WhatsApp creds save did not finish before auth bootstrap; skipping repair and continuing with primary creds.";
 const OPENCLAW_WHATSAPP_WEB_SOCKET_URL_ENV = "OPENCLAW_WHATSAPP_WEB_SOCKET_URL";
 const LIVE_WA_WEB_VERSION_TIMEOUT_MS = 10_000;
+const DEFAULT_PRESENCE_PING_INTERVAL_MS = 10 * 60 * 1000;
 
 async function rejectUnsafeWebCredsPath(authDir: string): Promise<void> {
   await assertWebCredsPathRegularFileOrMissing(resolveWebCredsPath(authDir));
@@ -130,6 +131,9 @@ export async function createWaSocket(
     getMessage?: (key: WAMessageKey) => Promise<proto.IMessage | undefined>;
     cachedGroupMetadata?: (jid: string) => Promise<GroupMetadata | undefined>;
     waWebSocketUrl?: string | URL;
+    presencePingPresence?: "available" | "unavailable";
+    presencePingIntervalMs?: number;
+    onPresencePingSuccess?: () => void;
   } & WhatsAppSocketTimingOptions = {},
 ): Promise<ReturnType<typeof makeWASocket>> {
   return await createWaSocketInternal(printQr, verbose, opts, "normal");
@@ -329,6 +333,31 @@ async function createWaSocketInternal(
       },
     ),
   );
+  const presencePingPresence = opts.presencePingPresence;
+  const presencePingIntervalMs =
+    opts.presencePingIntervalMs && opts.presencePingIntervalMs > 0
+      ? opts.presencePingIntervalMs
+      : DEFAULT_PRESENCE_PING_INTERVAL_MS;
+  let presencePingTimer: ReturnType<typeof setInterval> | null = null;
+  const stopPresencePing = () => {
+    if (presencePingTimer) {
+      clearInterval(presencePingTimer);
+      presencePingTimer = null;
+    }
+  };
+  const sendPresencePing = () => {
+    if (!presencePingPresence || typeof sock.sendPresenceUpdate !== "function") {
+      return;
+    }
+    void Promise.resolve(sock.sendPresenceUpdate(presencePingPresence))
+      .then(() => {
+        opts.onPresencePingSuccess?.();
+      })
+      .catch((err: unknown) => {
+        sessionLogger.warn({ error: String(err) }, "WhatsApp presence-ping failed");
+      });
+  };
+
   sock.ev.on("connection.update", (update: Partial<import("baileys").ConnectionState>) => {
     try {
       const { connection, lastDisconnect, qr } = update;
@@ -342,6 +371,7 @@ async function createWaSocketInternal(
         }
       }
       if (connection === "close") {
+        stopPresencePing();
         agent?.destroy();
         fetchAgent?.destroy();
         const status = getStatusCode(lastDisconnect?.error);
@@ -353,8 +383,15 @@ async function createWaSocketInternal(
           );
         }
       }
-      if (connection === "open" && verbose) {
-        console.log(success("WhatsApp Web connected."));
+      if (connection === "open") {
+        if (verbose) {
+          console.log(success("WhatsApp Web connected."));
+        }
+        if (presencePingPresence) {
+          stopPresencePing();
+          presencePingTimer = setInterval(sendPresencePing, presencePingIntervalMs);
+          presencePingTimer.unref?.();
+        }
       }
     } catch (err) {
       sessionLogger.error({ error: String(err) }, "connection.update handler error");
@@ -364,6 +401,7 @@ async function createWaSocketInternal(
   // Handle WebSocket-level errors to prevent unhandled exceptions from crashing the process
   if (sock.ws && typeof (sock.ws as unknown as { on?: unknown }).on === "function") {
     sock.ws.on("error", (err: Error) => {
+      stopPresencePing();
       sessionLogger.error({ error: String(err) }, "WebSocket error");
     });
   }
