@@ -358,7 +358,9 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: required-caller question resolver V2 type; legacy operator/reaction contracts stay public.
       // +7: approved channel command-source types and projection helpers (#214012).
       // +2: resolveVendorModelRow and VendorModelRow on vendor-model-row-runtime.
-      3973,
+      // +1: INGRESS_SESSION_RESTART_REQUIRED_REASON, so a channel can tell an operator that a session
+      // needs a Gateway restart (pending owner approval).
+      3974,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(

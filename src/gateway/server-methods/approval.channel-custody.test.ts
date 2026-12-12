@@ -8,6 +8,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { SessionSharingAuthorityUnknownError } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ExecApprovalRequestPayload } from "../../infra/exec-approvals.js";
 import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.js";
@@ -373,6 +374,38 @@ describe("approval authority boundaries", () => {
     });
     await expect(pending.decision).resolves.toBe("allow-once");
     expect(stored?.resolver).toEqual({ kind: "channel", id: "telegram:ops" });
+  });
+
+  it("keeps a session's restart-required code when a channel reviewer's custody check hits it", async () => {
+    const { managers, resolve, read } = createFixture(true);
+    const pending = await registerSystemAgent(managers.systemAgent, "restart-required-reviewer");
+    prepareApprovalChannelCustodyMock.mockImplementation(
+      ({ approvalKind }: { approvalKind: string }) =>
+        approvalKind === "system-agent"
+          ? {
+              resolverId: "telegram:ops",
+              authorizes: async () => {
+                throw new SessionSharingAuthorityUnknownError();
+              },
+            }
+          : null,
+    );
+    const response = await resolve(pending.record.id, createClient({ internal: true }), {
+      kind: "system-agent",
+      decision: "deny",
+      reviewer: { channel: "telegram", accountId: "ops", senderId: "owner" },
+    });
+
+    expect(response).toMatchObject({
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message: "approval lookup unavailable",
+        retryable: false,
+        details: { code: "SESSION_RESTART_REQUIRED" },
+      },
+    });
+    expect((await read(pending.record.id))?.status).toBe("pending");
   });
 
   it("refuses a plugin reviewer revoked between lookup and the final decision write", async () => {

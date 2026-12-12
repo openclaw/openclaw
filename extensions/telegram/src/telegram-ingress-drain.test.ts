@@ -230,6 +230,45 @@ describe("createTelegramIngressMonitor", () => {
     });
   });
 
+  it("dead-letters a session that needs a Gateway restart instead of replaying it", async () => {
+    await withTempState(async ({ queue, monitor: makeMonitor, enqueue }) => {
+      await enqueue(3, true);
+      await enqueue(4);
+      // An approval tap resolves over the Gateway, so it sees the refusal's wire code.
+      const restartRequired = Object.assign(
+        new Error("Session access facts are unavailable after an uncertain write."),
+        {
+          name: "GatewayClientRequestError",
+          gatewayCode: "UNAVAILABLE",
+          retryable: false,
+          details: { code: "SESSION_RESTART_REQUIRED" },
+        },
+      );
+      const dispatch = vi
+        .fn<MonitorOptions["dispatch"]>()
+        .mockResolvedValue({ kind: "failed-retryable", error: restartRequired });
+      const onDeadLetter = vi.fn<NonNullable<MonitorOptions["onDeadLetter"]>>(async () => {});
+      const monitor = makeMonitor({ dispatch, onDeadLetter });
+
+      monitor.start();
+      await monitor.waitForIdle();
+
+      expect(dispatch).toHaveBeenCalledTimes(2);
+      expect(await queue.listPending({ limit: "all" })).toEqual([]);
+      expect(
+        (await queue.listFailed?.({ limit: "all" }))?.map((row) => [row.id, row.reason]),
+      ).toEqual([
+        ["0000000000000003", "session-restart-required"],
+        ["0000000000000004", "session-restart-required"],
+      ]);
+      expect(onDeadLetter.mock.calls.map(([update, failure]) => [update, failure.reason])).toEqual([
+        [callbackPayload(3).update, "session-restart-required"],
+        [updatePayload(4).update, "session-restart-required"],
+      ]);
+      await monitor.stop();
+    });
+  });
+
   it("keeps a fresh admission lane when the forum cache changes during ACK", async () => {
     await withTempState(async ({ queue, monitor: makeMonitor }) => {
       const update = {

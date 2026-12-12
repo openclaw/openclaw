@@ -2,10 +2,15 @@ import { expect, it } from "vitest";
 import { ErrorCodes } from "../../packages/gateway-protocol/src/index.js";
 import { formatPodmanNetworkBlockedMessage } from "../agents/sandbox/network-mode.js";
 import { toSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
+import {
+  SESSION_RESTART_REQUIRED_CODE,
+  SessionSharingAuthorityUnknownError,
+} from "../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { decodePostgresError } from "../infra/postgres-sync/protocol.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { IncognitoSessionEndedError } from "../state/incognito-session-error.js";
 import { errorShapeFromError } from "./error-shape.js";
+import { SessionMutationFactsUnavailableError } from "./session-sharing-preparation.js";
 
 it("preserves actionable sandbox recovery instead of its log summary", () => {
   const message = formatPodmanNetworkBlockedMessage("pasta:--map-gw");
@@ -112,6 +117,26 @@ it("renders PostgreSQL cancellation without granting automatic retry", () => {
     false,
     [/cancel|timeout/i, /check|retry/i],
   );
+});
+
+it("reports a session that needs a Gateway restart as not retryable", () => {
+  const restart = new SessionMutationFactsUnavailableError({
+    cause: new SessionSharingAuthorityUnknownError(),
+  });
+  expect(errorShapeFromError(ErrorCodes.UNAVAILABLE, restart, { retryable: true })).toMatchObject({
+    code: ErrorCodes.UNAVAILABLE,
+    message: expect.stringContaining("restart the Gateway"),
+    retryable: false,
+    details: { code: SESSION_RESTART_REQUIRED_CODE },
+  });
+  // Storage that only needs to become ready again keeps its retry advice.
+  const transient = errorShapeFromError(
+    ErrorCodes.UNAVAILABLE,
+    new SessionMutationFactsUnavailableError(),
+    { retryable: true },
+  );
+  expect(transient).toMatchObject({ retryable: true });
+  expect(transient).not.toHaveProperty("details");
 });
 
 it("reports ended incognito sessions through cleanup wrappers", () => {

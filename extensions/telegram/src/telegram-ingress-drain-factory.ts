@@ -1,8 +1,10 @@
+import type { Api } from "grammy";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TelegramBotInfo } from "./bot-info.js";
 import { runWithTelegramUpdateProcessingFrame } from "./bot-processing-outcome.js";
 import { startTelegramCallbackQueryAnswer } from "./callback-query-answer-state.js";
+import { createTelegramDeadLetterNotice } from "./telegram-ingress-dead-letter.js";
 import {
   createTelegramIngressMonitor,
   resolveTelegramAdoptionStallTimeoutMs,
@@ -14,6 +16,12 @@ type TelegramSpooledBot = {
   handleUpdate: (update: never) => Promise<void>;
   api: {
     answerCallbackQuery: (callbackQueryId: string) => Promise<unknown>;
+    sendMessage: (
+      chatId: number,
+      text: string,
+      other?: Record<string, unknown>,
+      signal?: Parameters<Api["sendMessage"]>[3],
+    ) => Promise<unknown>;
     raw: object;
   };
 };
@@ -52,6 +60,13 @@ export function createTelegramTransportIngressMonitor(
     ...(params.onLog ? { onLog: params.onLog } : {}),
     ...(params.onError ? { onError: params.onError } : {}),
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
+    onDeadLetter: createTelegramDeadLetterNotice({
+      api: params.bot.api,
+      accountId: params.accountId,
+      ...(params.botInfo?.username ? { botUsername: params.botInfo.username } : {}),
+      getConfig: getRuntimeConfig,
+      ...(params.onLog ? { onLog: params.onLog } : {}),
+    }),
     // Core runs this after append commit and before dispatch, so callback acknowledgement
     // cannot erase Telegram's redelivery path or wait behind the handler lane.
     onDurableAdmission: (update, context) => {

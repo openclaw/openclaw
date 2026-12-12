@@ -3,6 +3,10 @@ import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/inde
 import { renderStorageFailureSummary } from "../agents/failover/assistant-request-failure-copy.js";
 import { isSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
 import { ConfigReadOnlyError } from "../config/config-write-guard.js";
+import {
+  SESSION_RESTART_REQUIRED_CODE,
+  SessionSharingAuthorityUnknownError,
+} from "../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { copyErrorDiagnostic } from "../infra/error-diagnostics.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import {
@@ -17,6 +21,13 @@ import {
   createAgentDatabaseAdmissionErrorShape,
 } from "../state/agent-database-admission.js";
 import { IncognitoSessionEndedError } from "../state/incognito-session-error.js";
+
+/** True when a session that only a Gateway restart can restore is anywhere in the error's causes. */
+export function isSessionRestartRequiredError(error: unknown): boolean {
+  return collectNestedErrorCandidates(error).some(
+    (candidate) => candidate instanceof SessionSharingAuthorityUnknownError,
+  );
+}
 
 /** Preserve typed refusals while allowing each surface's existing error message. */
 export function errorShapeFromError(
@@ -34,6 +45,7 @@ export function errorShapeFromError(
     (candidate) => candidate instanceof GatewayOperatorAccessUnavailableError,
   );
   const ended = candidates.find((candidate) => candidate instanceof IncognitoSessionEndedError);
+  const restartRequired = isSessionRestartRequiredError(error);
   const held = candidates.find(isStateDatabaseAdmissionRefusal);
   const storageFailure = classifyGatewayStorageFailure(error);
   const storageMessage =
@@ -56,28 +68,34 @@ export function errorShapeFromError(
             retryable: false,
             details: { code: ended.code },
           })
-        : storageMessage
-          ? errorShape(ErrorCodes.UNAVAILABLE, storageMessage, {
+        : restartRequired
+          ? errorShape(ErrorCodes.UNAVAILABLE, message ?? formatErrorMessageWithCode(error), {
               ...metadata,
-              ...(storageFailure === "unavailable" && !outcomeUnknown
-                ? {}
-                : {
-                    retryable:
-                      storageFailure === "SQLITE_FULL" &&
-                      !outcomeUnknown &&
-                      metadata.retryable !== false,
-                  }),
-              details: { code: storageFailure },
+              retryable: false,
+              details: { code: SESSION_RESTART_REQUIRED_CODE },
             })
-          : errorShape(
-              code,
-              held?.holderPid !== undefined
-                ? `StateDatabaseAccessError: ${held instanceof StateDatabaseAdmissionPendingError ? "Schema lock" : "Offline maintenance"} (holder PID ${held.holderPid}). Wait for it to finish before trying again.`
-                : isSandboxProvisioningError(error)
-                  ? formatErrorMessageWithCode(error)
-                  : (message ?? formatErrorMessageWithCode(error)),
-              metadata,
-            );
+          : storageMessage
+            ? errorShape(ErrorCodes.UNAVAILABLE, storageMessage, {
+                ...metadata,
+                ...(storageFailure === "unavailable" && !outcomeUnknown
+                  ? {}
+                  : {
+                      retryable:
+                        storageFailure === "SQLITE_FULL" &&
+                        !outcomeUnknown &&
+                        metadata.retryable !== false,
+                    }),
+                details: { code: storageFailure },
+              })
+            : errorShape(
+                code,
+                held?.holderPid !== undefined
+                  ? `StateDatabaseAccessError: ${held instanceof StateDatabaseAdmissionPendingError ? "Schema lock" : "Offline maintenance"} (holder PID ${held.holderPid}). Wait for it to finish before trying again.`
+                  : isSandboxProvisioningError(error)
+                    ? formatErrorMessageWithCode(error)
+                    : (message ?? formatErrorMessageWithCode(error)),
+                metadata,
+              );
   if (outcomeUnknown) {
     shape.retryable = false;
   }
