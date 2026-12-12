@@ -3,12 +3,22 @@ import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { forkSessionEntryFromParent } from "../../auto-reply/reply/session-fork.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  replaceSessionEntrySync,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
+import { getSessionColdStorageStatus } from "../../config/sessions/session-cold-storage-status.js";
+import { runSessionColdStorageMaintenance } from "../../config/sessions/session-cold-storage.js";
+import { setTranscriptActivity } from "../../config/sessions/session-cold-storage.test-support.js";
+import * as transcriptAnchors from "../../config/sessions/session-transcript-anchor-read.js";
 import {
   attachManagedOutgoingMediaToMessage,
   createManagedOutgoingMediaBlocks,
 } from "../../gateway/managed-image-attachments.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
@@ -38,7 +48,7 @@ vi.mock("../../media/input-files.js", async (importOriginal) => {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("prepareHarnessContextMedia", () => {
-  it("restores a cold assistant image only for its owning source and image-capable host", () =>
+  it("restores saved assistant images for their owning reply and verified forks", () =>
     withOpenClawTestState({ label: "assistant-context-media" }, async (state) => {
       const target = {
         agentId: "main",
@@ -46,16 +56,24 @@ describe("prepareHarnessContextMedia", () => {
         sessionId: "saved-image-session",
         storePath: state.statePath("sessions.sqlite"),
       };
-      const config = { session: { store: target.storePath } };
+      const config = {
+        session: { store: target.storePath, maintenance: { coldStorage: { afterDays: 1 } } },
+      };
       await state.writeConfig(config);
       setRuntimeConfigSnapshot(config);
       await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-      const png = createSolidPngBuffer(2, 2, { r: 34, g: 51, b: 68 });
+      const pngs = [
+        createSolidPngBuffer(2, 2, { r: 34, g: 51, b: 68 }),
+        createSolidPngBuffer(2, 2, { r: 85, g: 102, b: 119 }),
+      ];
       const blocks = await createManagedOutgoingMediaBlocks({
         ...target,
-        items: [{ url: `data:image/png;base64,${png.toString("base64")}`, trustedLocal: false }],
+        items: pngs.map((png) => ({
+          url: `data:image/png;base64,${png.toString("base64")}`,
+          trustedLocal: false,
+        })),
       });
-      expect(blocks).toHaveLength(1);
+      expect(blocks).toHaveLength(2);
       const message = {
         ...makeAssistantMessageFixture({
           content: [{ type: "text", text: "Your saved badge." }],
@@ -66,12 +84,32 @@ describe("prepareHarnessContextMedia", () => {
         openclawDisplayContent: blocks,
       };
       const manager = await SessionManager.openAsync(target, state.workspaceDir);
+      const fork = async (sessionKey: string, parentSessionKey = target.sessionKey) => {
+        const result = await forkSessionEntryFromParent({
+          ...target,
+          parentSessionKey,
+          sessionKey,
+          fallbackEntry: { sessionId: sessionKey, updatedAt: 1 },
+        });
+        if (result.status !== "forked") {
+          throw new Error(`Fork failed: ${result.status}`);
+        }
+        return { sessionKey, sessionId: result.fork.sessionId };
+      };
+      const questionId = await manager.appendMessageAsync({
+        role: "user",
+        content: "Make a badge.",
+        timestamp: 1,
+      });
+      const earlierFork = await fork("agent:main:subagent:earlier");
       const messageId = await manager.appendMessageAsync(message);
       expect(messageId).toBeTruthy();
       expect(await attachManagedOutgoingMediaToMessage({ messageId: messageId!, blocks })).toBe(
         true,
       );
-      const [saved] = await SessionManager.readSessionContextAsync(target, (items) => [...items]);
+      const saved = await SessionManager.readSessionContextAsync(target, (items) =>
+        [...items].at(-1),
+      );
       expect(saved?.role).toBe("assistant");
       if (!saved) {
         throw new Error("Saved assistant answer was not reloaded");
@@ -106,9 +144,74 @@ describe("prepareHarnessContextMedia", () => {
       const request = { message: saved, maxChars: 10_000 };
       const prepare = bind();
       const restored = await prepare(request);
-      expect(restored.images).toEqual([
-        { type: "image", mimeType: "image/png", data: png.toString("base64") },
-      ]);
+      expect(restored.images).toEqual(
+        pngs.map((png) => ({
+          type: "image",
+          mimeType: "image/png",
+          data: png.toString("base64"),
+        })),
+      );
+      expect((await bind(earlierFork)(request)).images).toEqual([]);
+      await manager.appendMessageAsync({ role: "user", content: "Describe it.", timestamp: 2 });
+      const inherited = await fork("agent:main:subagent:inherited");
+      expect((await bind(inherited)(request)).images).toEqual(restored.images);
+      const child = await SessionManager.openAsync({ ...target, ...inherited }, state.workspaceDir);
+      await child.appendLeafControlAsync({ targetId: messageId!, appendParentId: messageId! });
+      const nested = await fork("agent:main:subagent:nested", inherited.sessionKey);
+      await child.appendLeafControlAsync({ targetId: questionId!, appendParentId: questionId! });
+      expect((await bind(inherited)(request)).images).toEqual([]);
+      const middle = { ...target, ...inherited };
+      const twoDaysAgo = Date.now() - 2 * 86_400_000;
+      replaceSessionEntrySync(middle, {
+        ...loadSessionEntry(middle)!,
+        updatedAt: twoDaysAgo,
+        lastActivityAt: twoDaysAgo,
+        lastInteractionAt: twoDaysAgo,
+      });
+      setTranscriptActivity(
+        { agentId: target.agentId, path: target.storePath },
+        middle.sessionId,
+        twoDaysAgo,
+      );
+      expect((await runSessionColdStorageMaintenance({ config })).archivedTranscripts).toBe(1);
+      expect((await bind(nested)(request)).images).toEqual(restored.images);
+      expect(await getSessionColdStorageStatus(config)).toMatchObject([{ coldTranscripts: 1 }]);
+      const { db } = openOpenClawAgentDatabase({ agentId: target.agentId, path: target.storePath });
+      const coldDir = state.statePath("cold");
+      await fs.rename(coldDir, `${coldDir}.offline`);
+      try {
+        expect((await bind(nested)(request)).images).toEqual(restored.images);
+        db.prepare("DELETE FROM transcript_events WHERE session_id = ?").run(middle.sessionId);
+        db.prepare("DELETE FROM session_transcript_index_state WHERE session_id = ?").run(
+          middle.sessionId,
+        );
+        expect(await bind(nested)(request)).toMatchObject({
+          text: "[2 referenced images not included in this context]",
+          images: [],
+        });
+      } finally {
+        await fs.rename(`${coldDir}.offline`, coldDir);
+      }
+      {
+        using reads = vi.spyOn(transcriptAnchors, "readSessionTranscriptAnchorsAsync");
+        expect((await bind(nested)(request)).images).toEqual(restored.images);
+        expect(
+          reads.mock.calls.filter(
+            ([, selection]) => selection.inheritedMessage?.sessionId === middle.sessionId,
+          ),
+        ).toHaveLength(1);
+      }
+      expect(await getSessionColdStorageStatus(config)).toMatchObject([{ coldTranscripts: 1 }]);
+      db.exec(
+        "ALTER TABLE session_transcript_cold_archive_chunks RENAME COLUMN first_seq TO offline_first_seq",
+      );
+      try {
+        await expect(bind(nested)(request)).rejects.toThrow(/no such column: "?first_seq"?/i);
+      } finally {
+        db.exec(
+          "ALTER TABLE session_transcript_cold_archive_chunks RENAME COLUMN offline_first_seq TO first_seq",
+        );
+      }
       for (const overrides of [
         { sessionId: "different-physical-session" },
         { sessionKey: "agent:main:other" },
@@ -133,6 +236,8 @@ describe("prepareHarnessContextMedia", () => {
         images: [],
         text: "[Attachment images omitted: this model does not support image input]",
       });
+      await manager.appendLeafControlAsync({ targetId: questionId!, appendParentId: questionId! });
+      expect((await bind(nested)(request)).images).toEqual([]);
       expect(JSON.stringify(saved)).toBe(source);
       active = false;
       await expect(prepare(request)).rejects.toThrow("host closed");

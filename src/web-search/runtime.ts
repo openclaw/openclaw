@@ -69,6 +69,7 @@ function hasEntryCredential(
       return hasAuthProfileForProvider({
         provider: providerId,
         authStore,
+        capability: "web-search",
       });
     },
   });

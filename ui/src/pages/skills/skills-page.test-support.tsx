@@ -138,6 +138,7 @@ export function mountSkills(
     gateway: connection.gateway,
     gatewaySnapshot: connection.gateway.snapshot,
     agents,
+    requestedAgentId: null,
     selectedAgentId: "main",
     selectionIntentRevision: selection.intentRevision,
     error: null,

@@ -35,6 +35,17 @@ export function codexPreparedInferenceAuthKind(
     : (prepared?.snapshot?.inferenceAuth ?? prepared?.snapshot?.loginParams.type);
 }
 
+/** Inference api id for subscription logins; the structural model api otherwise. */
+export function codexPreparedInferenceApi(
+  prepared: CodexAppServerPreparedAuth | undefined,
+  modelApi: string,
+): string {
+  const kind = codexPreparedInferenceAuthKind(prepared);
+  return kind === "chatgptAuthTokens" || kind === "host-oauth"
+    ? "openai-chatgpt-responses"
+    : modelApi;
+}
+
 export type CodexAppServerAuthRequirement =
   | "api-key"
   | "environment-api-key"

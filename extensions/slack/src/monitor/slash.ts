@@ -40,6 +40,7 @@ import { resolveSlackAccount, type ResolvedSlackAccount } from "../accounts.js";
 import { buildSlackCompleteBlocksFallbackText } from "../blocks-fallback.js";
 import { SLACK_MAX_BLOCKS } from "../blocks-input.js";
 import { requireSlackPostMessageTimestamp } from "../client-delivery.js";
+import { normalizeSlackRouteBindingConfig } from "../conversation-binding-route.js";
 import { formatSlackError } from "../errors.js";
 import { truncateSlackText } from "../truncate.js";
 import { resolveSlackCommandIngress, resolveSlackEffectiveAllowFrom } from "./auth.js";
@@ -506,7 +507,7 @@ export function createSlackCommandHandler(params: {
         }
         const { resolveAgentRoute } = await loadSlashDispatchRuntime();
         return resolveAgentRoute({
-          cfg,
+          cfg: normalizeSlackRouteBindingConfig(cfg),
           channel: "slack",
           accountId: account.accountId,
           teamId: routingTeamId,
@@ -903,12 +904,13 @@ export async function registerSlackMonitorSlashCommands(params: {
     return { mode: "disabled" };
   }
 
+  const skillNames = new Set<string>();
   const skillCommands = resolveNativeSkillsEnabled({
     providerId: "slack",
     providerSetting: account.config.commands?.nativeSkills,
     globalSetting: startupCfg.commands?.nativeSkills,
   })
-    ? await prepareSkillCommandsForAgents({ cfg: startupCfg })
+    ? await prepareSkillCommandsForAgents({ cfg: startupCfg, collectReservedNames: skillNames })
     : [];
   const coreCommands = listNativeCommandSpecsForConfig(startupCfg, {
     skillCommands,
@@ -919,6 +921,7 @@ export async function registerSlackMonitorSlashCommands(params: {
   const nativeCommands: SlackNativeCommandSpec[] = mergeNativeCommandSpecs({
     primary: coreCommands,
     secondary: pluginCommandRuntime.listNativeCandidates("slack"),
+    reservedSecondaryNames: skillNames,
   });
   if (nativeCommands.length === 0) {
     logVerbose("slack: slash commands disabled");

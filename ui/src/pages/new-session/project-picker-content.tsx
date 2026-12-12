@@ -266,10 +266,14 @@ export function ProjectPickerContent(props: ProjectChipProps) {
       }
     }
   };
+  // Retired catalogs clear immediately; remote search receipts don't change local matches.
+  const acceptedProjects = createMemo(() =>
+    !props.nativeTerminal && projectsReady() ? projects() : undefined,
+  );
+  const localQuery = createMemo(() => foldSearchCase(view().query).normalize("NFC"));
   const localProjects = createMemo(() => {
-    // Retired catalogs clear immediately; a live refresh keeps local filtering responsive.
-    const accepted = !props.nativeTerminal && projectsReady() ? projects() : [];
-    const query = foldSearchCase(view().query).normalize("NFC");
+    const accepted = acceptedProjects() ?? [];
+    const query = localQuery();
     // Search only the display name and the identity projected by the Gateway, never origins or paths.
     return query
       ? accepted.filter((project) =>

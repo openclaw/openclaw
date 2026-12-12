@@ -107,7 +107,7 @@ const publish = (name, value) => {
   socket.on("error", (error) => { console.error(error); process.exit(1); });
   socket.end(name);
 };
-if (process.argv.includes("--version")) { console.log("2.1.226 (fixture)"); process.exit(0); }
+if (process.argv.includes("--version")) { console.log("2.1.299 (Claude Code)"); process.exit(0); }
 if (process.argv.includes("auth")) { send({ loggedIn: true }); process.exit(0); }
 let sessionId;
 let turns = 0;

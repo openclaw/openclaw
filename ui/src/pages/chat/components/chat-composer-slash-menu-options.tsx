@@ -37,7 +37,7 @@ export function SlashMenuOptions(props: {
             style={{
               "mask-image": sessionIconMask(
                 childProps.command.source === "skill"
-                  ? "pencilSparkles"
+                  ? "sparkles"
                   : (childProps.command.icon ?? "terminal"),
                 1.6,
               ),
@@ -103,7 +103,7 @@ export function SlashArgumentOptions(props: {
               />
             </Show>
           }
-          name={arg}
+          name={arg || `/${state().slashMenuCommand?.name}`}
         />
       )}
     </For>

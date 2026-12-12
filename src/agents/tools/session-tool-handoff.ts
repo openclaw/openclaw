@@ -320,11 +320,14 @@ export async function handoffSessionTool(
               if (signal.aborted) {
                 return;
               }
+              // The yielding turn often already told the person this outcome; the model judges
+              // whether the result adds anything, so the resume prompt permits silence.
               const eventText =
                 params.name +
                 " result: " +
                 params.formatResult(result) +
-                "\nContinue the original task in this conversation. Do not repeat a completed operation.";
+                "\nContinue the original task in this conversation. Do not repeat a completed operation." +
+                "\nIf your earlier message in this conversation already told the person this outcome, reply NO_REPLY. If not, tell them the result. Always report a refusal or failure.";
               const completedToolCall = params.completedToolCall?.(result);
               // Retain the admitted Gateway, but let resume select the replacement plugin registry.
               const receipt = await enqueue(
@@ -339,6 +342,7 @@ export async function handoffSessionTool(
                     expectedTarget: target,
                     ...(resumeRoute ? { deliveryContext: resumeRoute } : {}),
                     assertCurrent: retained.assertCurrent,
+                    replyExpectation: "optional",
                     abortSignal: signal,
                   },
                   params.requestOwners,

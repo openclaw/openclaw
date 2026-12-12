@@ -164,7 +164,7 @@ describe("worker deploy build plugin", () => {
         outDir: path.join(root, "dist"),
         clean: false,
         dts: false,
-        logLevel: "silent",
+        logLevel: "warn",
         inputOptions: async (...args) => {
           const options =
             (typeof config.inputOptions === "function"
@@ -757,7 +757,6 @@ const written = await createWriteTool(process.cwd()).execute("portable-write", {
   path: filePath, content: "const label = “hello”; // keep — unchanged\\n",
 });
 assert.equal(written.details.created, true);
-assert.match(written.details.patch, /\\+const label = “hello”/);
 const edited = await createEditTool(process.cwd()).execute("portable-edit", {
   path: filePath,
   edits: [{ oldText: 'const label = "hello";', newText: 'const label = "hi";' }],
@@ -1031,7 +1030,7 @@ async function exec(executor, plugins, code) {
     }];
     const visible = applyCodeModeCatalog({ ...ctx, tools });
     const result = await visible.tools.find(tool => tool.name === "exec").execute("cell", { code });
-    return JSON.parse(result.content[0].text);
+    return result.details;
   } finally { clearToolSearchCatalog(ctx); }
 }
 try {

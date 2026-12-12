@@ -144,7 +144,10 @@ it.each(["base", "current"] as const)(
     fixture[invalid] = rejected;
     const error = await stageResult(fixture).catch((failure: unknown) => failure);
     expect(error).toBeInstanceOf(Error);
-    expect(error).toHaveProperty("message", "Worker workspace manifest contains an unsafe path");
+    expect(error).toHaveProperty(
+      "message",
+      expect.stringContaining("Rename invalid paths in the source workspace"),
+    );
     if (invalid === "current") {
       expect(error).toHaveProperty("code", "WORKSPACE_STAGE_CURRENT_PATH_UNSAFE");
     } else {

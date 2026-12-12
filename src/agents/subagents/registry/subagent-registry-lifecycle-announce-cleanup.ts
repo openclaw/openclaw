@@ -543,7 +543,9 @@ export const startSubagentAnnounceCleanupFlow = (
     expireDelivery();
     try {
       if (entry.expectsCompletionMessage === true && !requesterOwnsCompletion()) {
-        controllerInput = await reserveSubagentCompletionControllerSource(entry);
+        controllerInput = await reserveSubagentCompletionControllerSource(entry, undefined, {
+          signal: deadline.signal,
+        });
         assertCurrent();
         if (!controllerInput) {
           throw new Error("Subagent completion requester is unavailable");
@@ -573,7 +575,9 @@ export const startSubagentAnnounceCleanupFlow = (
               clearTimeout(deadlineTimer);
             },
           });
-        return authority?.requesterOrigin ? authority.runWithRequester(deliver) : deliver();
+        return authority?.requesterOrigin || authority?.runtimePolicySessionKey
+          ? authority.runWithRequester(deliver)
+          : deliver();
       });
     } catch (error) {
       if (hasSqliteWorkerOutcomeUnknown(error)) {

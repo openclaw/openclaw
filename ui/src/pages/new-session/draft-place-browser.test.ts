@@ -24,6 +24,7 @@ const project = (id: string, displayName = id, repoRoot = `/${id}`) => ({
   id,
   displayName,
   repoRoot,
+  source: "registered",
 });
 const nextTask = () =>
   new Promise<void>((resolve) => {
@@ -53,6 +54,7 @@ function createBrowser(
     // The real client retains hello identity before browser recovery migration settles.
     offlineRecoveryScope: "principal-a",
   };
+  const onCloudState = vi.fn();
   const onInvalidate = vi.fn((reset: boolean) => {
     browser?.resetProjects(reset);
   });
@@ -94,7 +96,7 @@ function createBrowser(
       updateComplete: () => Promise.resolve(),
       onInvalidate,
       onCloudProfileCleared: vi.fn(),
-      onCloudState: vi.fn(),
+      onCloudState,
       onPendingPlacementReset: vi.fn(),
       onRecoveryReady: vi.fn(),
       onAdoptAgentDefaults: vi.fn(),
@@ -120,6 +122,7 @@ function createBrowser(
     onProjectMissing,
     onSelectProject,
     onInvalidate,
+    onCloudState,
     gateway,
     client,
     context,
@@ -439,7 +442,7 @@ describe("DraftPlaceBrowser", () => {
       const request = vi.fn(async () => ({ projects: [selected] }));
       const fixture = createBrowser(request);
       await fixture.browser.refreshProjects();
-      fixture.browser.selectProject({ kind: "local", id: selected.id });
+      fixture.browser.selectProject({ kind: "local", project: selected });
 
       if (unavailable === "disconnect") {
         fixture.context.gateway.snapshot.phase = "reconnecting";
@@ -461,6 +464,27 @@ describe("DraftPlaceBrowser", () => {
 });
 
 describe("DraftGatewayState", () => {
+  it("explains when available cloud profiles require unsupported session recovery", async () => {
+    const request = requestFor({
+      "environments.list": () => ({
+        environments: [],
+        profiles: [{ id: "worker", providerId: "crabbox", executionModes: ["worker-turn"] }],
+      }),
+    });
+    const fixture = createBrowser(request);
+    fixture.hello.features.methods.push("environments.list");
+    fixture.context.gateway.snapshot.hello = {
+      ...fixture.hello,
+      auth: { role: "operator", scopes: ["operator.write"] },
+    };
+    fixture.update();
+    await waitForFast(() => expect(fixture.gateway.cloudProfilesReady).toBe(true));
+    expect(fixture.gateway.cloudProfiles).toEqual([]);
+    expect(fixture.onCloudState).toHaveBeenLastCalledWith(
+      "Cloud devices aren’t available on this connection because it doesn’t support session recovery.",
+    );
+  });
+
   it("does not start preference reads after the draft disconnects during module loading", async () => {
     const request = vi.fn(async () => ({ status: "ok", entries: {} }));
     const fixture = createBrowser(request);
@@ -535,7 +559,7 @@ describe("DraftGatewayState", () => {
     await waitForFast(() => expect(fixture.gateway.gatewayName).toBe("Gateway A"));
     await waitForFast(() => expect(fixture.browser.projects).toHaveLength(1));
     await waitForFast(() => expect(fixture.gateway.cloudProfilesReady).toBe(true));
-    fixture.browser.selectProject({ kind: "local", id: "project" });
+    fixture.browser.selectProject({ kind: "local", project: fixture.browser.projects[0]! });
 
     fixture.client.recoveryScope = "principal-a";
     fixture.client.recoveryScopeReady = true;

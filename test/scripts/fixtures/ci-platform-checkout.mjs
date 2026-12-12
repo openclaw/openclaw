@@ -108,7 +108,8 @@ function saveRef(cwd, ref, revision) {
   publish("refs.json", refs);
 }
 
-function recordCommand(tool, cwd, commandArgs, configuration) {
+function recordCommand(tool, cwd, rawCommandArgs, configuration) {
+  let commandArgs = rawCommandArgs;
   const envProbe = options.performance
     ? JSON.stringify({
         token: Boolean(process.env.CLAWGRIT_REPORTS_APP_TOKEN),
@@ -275,7 +276,9 @@ async function liveRecords(deadline = operationDeadline) {
       }
     }
     for (const identity of windowsCensus.values()) {
-      if (identity.alive) alive.add(identity.pid);
+      if (identity.alive) {
+        alive.add(identity.pid);
+      }
     }
   } else {
     // Linux can census the owned PID set in one ps call. Apple ps scans the
@@ -331,10 +334,13 @@ async function liveRecords(deadline = operationDeadline) {
   });
 }
 
-function isWorkflowDescendant(pid, shellPid, deadline = operationDeadline) {
+function isWorkflowDescendant(startPid, shellPid, deadline = operationDeadline) {
+  let pid = startPid;
   const visited = new Set();
   while (pid > 1 && !visited.has(pid)) {
-    if (pid === shellPid) return true;
+    if (pid === shellPid) {
+      return true;
+    }
     visited.add(pid);
     const result = spawnSync("/bin/ps", ["-o", "ppid=", "-p", String(pid)], {
       encoding: "utf8",
@@ -377,7 +383,9 @@ async function until(predicate, label, deadline) {
     if (Date.now() >= deadline) {
       throw new Error(`Timed out waiting for ${label}`);
     }
-    if (satisfied) return;
+    if (satisfied) {
+      return;
+    }
     await delay(Math.max(0, Math.min(10, deadline - Date.now())));
   }
 }
@@ -388,20 +396,30 @@ async function waitForReady(predicate, child, stopped = () => !fs.existsSync(lea
   return new Promise((resolve, reject) => {
     let finished = false;
     const finish = (ready, error) => {
-      if (finished) return;
+      if (finished) {
+        return;
+      }
       finished = true;
       child.off("exit", check);
       child.off("error", fail);
       child.off("message", published);
-      if (error) reject(error);
-      else resolve(ready);
+      if (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+      } else {
+        resolve(ready);
+      }
     };
     const fail = (error) => finish(false, error);
     const check = () => {
-      if (finished) return;
+      if (finished) {
+        return;
+      }
       try {
-        if (stopped() || child.exitCode !== null || child.signalCode !== null) finish(false);
-        else if (predicate()) finish(true);
+        if (stopped() || child.exitCode !== null || child.signalCode !== null) {
+          finish(false);
+        } else if (predicate()) {
+          finish(true);
+        }
       } catch (error) {
         fail(error);
       }
@@ -448,7 +466,9 @@ async function holdLease() {
     try {
       return fs.readFileSync(lease, "utf8") === actorLease;
     } catch (error) {
-      if (error.code === "ENOENT" || error.code === "EPERM") return false;
+      if (error.code === "ENOENT" || error.code === "EPERM") {
+        return false;
+      }
       throw error;
     }
   };
@@ -593,7 +613,9 @@ async function command() {
         const result = spawnSync(process.execPath, args, { stdio: "inherit" });
         process.exit(result.status ?? 1);
       }
-      if (args[0] === "-") process.exit(0); // OCM dependency check, no install in this fixture.
+      if (args[0] === "-") {
+        process.exit(0);
+      } // OCM dependency check, no install in this fixture.
       throw new Error("Unexpected performance Node command");
     }
     if (mode === "node" && args[0] === "-e") {
@@ -672,6 +694,30 @@ async function command() {
       }
       process.exit(0);
     }
+    if (mode === "gh" && options.pluginRelease) {
+      const endpoint = args[5] ?? "";
+      const prefix = "repos/" + process.env.GITHUB_REPOSITORY + "/compare/";
+      const query = "?per_page=1&page=2";
+      if (
+        args.length !== 6 ||
+        args.slice(0, 5).join(" ") !== "api -H Cache-Control: no-cache --jq .status" ||
+        !endpoint.startsWith(prefix) ||
+        !endpoint.endsWith(query)
+      ) {
+        throw new Error("Unexpected plugin release GitHub request: " + JSON.stringify(args));
+      }
+      const comparison = endpoint.slice(prefix.length, -query.length);
+      const response = options.pluginComparisons?.[comparison];
+      if (!response) {
+        throw new Error("Unconfigured plugin release comparison: " + comparison);
+      }
+      if ("error" in response) {
+        fs.writeSync(2, response.error + "\n");
+        process.exit(1);
+      }
+      fs.writeSync(1, response.status + "\n");
+      process.exit(0);
+    }
     if (mode === "gh") {
       fs.writeSync(
         1,
@@ -705,11 +751,15 @@ async function command() {
   recordCommand("git", cwd, args, configuration);
   let commandResult = options.commandResults?.[args.join(" ")];
   for (const [index, fault] of [options.gitFault, ...(options.gitFaults ?? [])].entries()) {
-    if (!fault || !new RegExp(fault.match).test(args.join(" "))) continue;
+    if (!fault || !new RegExp(fault.match).test(args.join(" "))) {
+      continue;
+    }
     const countFile = path.join(root, `fault-count-${index}.json`);
     const count = fs.existsSync(countFile) ? JSON.parse(fs.readFileSync(countFile, "utf8")) + 1 : 1;
     publish(`fault-count-${index}.json`, count);
-    if (count === (fault.occurrence ?? 1)) commandResult = fault;
+    if (count === (fault.occurrence ?? 1)) {
+      commandResult = fault;
+    }
   }
   const operation = args.shift();
   if (operation === "rev-parse" && args.join(" ") === "--git-path info/exclude" && !localGit) {
@@ -938,7 +988,9 @@ async function command() {
         fs.writeFileSync(path.join(root, "bin/ps"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
         process.exit(0);
       }
-      if (injectedResult === "cancel") return;
+      if (injectedResult === "cancel") {
+        return;
+      }
       if (injectedResult === "hang") {
         stall(attempt);
         return;
@@ -947,7 +999,9 @@ async function command() {
         const commandArgs = [...args];
         if (["fetch", "push"].includes(operation)) {
           const index = commandArgs.indexOf("origin");
-          if (index < 0) throw new Error("Unexpected local Git transport remote");
+          if (index < 0) {
+            throw new Error("Unexpected local Git transport remote");
+          }
           commandArgs[index] = localGit.remote;
         }
         // Only local file transport is allowed; never fall through to a live URL.
@@ -1004,7 +1058,9 @@ async function command() {
             ],
             { stdio: "inherit", env: hostEnv },
           );
-          if (update.status !== 0) process.exit(update.status ?? 1);
+          if (update.status !== 0) {
+            process.exit(update.status ?? 1);
+          }
         }
         process.exit(result.status ?? 1);
       }
@@ -1227,7 +1283,10 @@ async function supervise() {
   const output = fs.openSync(path.join(root, "workflow.log"), "w");
   let sentinel;
   let shell;
+  /** @type {Promise<void> | undefined} */
   let stopping;
+  // Callbacks assign `stopping`; read it through a function so control-flow narrowing stays current.
+  const pendingStop = () => stopping;
   let censusFailed = false;
   const pendingChildren = new Map();
   const track = (child) => {
@@ -1336,7 +1395,9 @@ async function supervise() {
           } catch (err) {
             cleanupError ??= err;
           }
-          if (censusFailed) report.error = census.diagnostics();
+          if (censusFailed) {
+            report.error = census.diagnostics();
+          }
         }
       }
       if (!cleanupError) {
@@ -1371,7 +1432,9 @@ async function supervise() {
             options.env.GH_TOKEN,
             options.env.CLAWGRIT_REPORTS_APP_TOKEN,
           ]) {
-            if (value) report.output = report.output.replaceAll(value, "[redacted]");
+            if (value) {
+              report.output = report.output.replaceAll(value, "[redacted]");
+            }
           }
         }
       }
@@ -1381,9 +1444,12 @@ async function supervise() {
       }
       if (cleanupError) {
         // Only the completed report releases the namespace; exit alone does not.
-        const detail = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+        const detail =
+          cleanupError instanceof Error ? cleanupError.message : JSON.stringify(cleanupError);
         console.error(`Fixture cleanup unverified; retaining ${root}: ${detail}`);
-        if (censusFailed) console.error(census.diagnostics());
+        if (censusFailed) {
+          console.error(census.diagnostics());
+        }
         fs.closeSync(output);
         process.exit(1);
       }
@@ -1400,7 +1466,9 @@ async function supervise() {
   // The owning test's signal bounds the run: a slow host must not lose a race
   // against a fixture deadline. Cancellation still runs this owned cleanup.
   process.on("message", (message) => {
-    if (message?.type === "ci-checkout:cancel") void stop("test cancelled");
+    if (message?.type === "ci-checkout:cancel") {
+      void stop("test cancelled");
+    }
   });
   operationDeadline = Date.now() + lifetimeCeilingMs;
   try {
@@ -1420,8 +1488,9 @@ async function supervise() {
       });
       // Interpreter startup belongs to the owning test's cancellation, not a query deadline.
       await census.ready;
-      if (stopping) {
-        await stopping;
+      const stopAfterCensus = pendingStop();
+      if (stopAfterCensus) {
+        await stopAfterCensus;
         return;
       }
     }
@@ -1538,10 +1607,11 @@ source "$2"`,
       await record(shell.pid, "shell");
     }
     const code = await closed;
-    if (stopping) {
+    const stopAfterShell = pendingStop();
+    if (stopAfterShell) {
       // A signal can start cleanup while the supervised shell is closing. Keep
       // the top-level module alive until that cleanup publishes report.json.
-      await stopping;
+      await stopAfterShell;
       return;
     }
     report.code = code;
@@ -1561,8 +1631,9 @@ source "$2"`,
           ["summary", "github-summary"],
         ]
       : []) {
-      if (fs.existsSync(path.join(root, file)) && fs.readFileSync(path.join(root, file), "utf8"))
+      if (fs.existsSync(path.join(root, file)) && fs.readFileSync(path.join(root, file), "utf8")) {
         await boundary(name);
+      }
     }
     await boundary("exit");
     await stop();

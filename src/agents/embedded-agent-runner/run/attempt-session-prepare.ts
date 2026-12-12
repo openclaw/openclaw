@@ -16,6 +16,7 @@ import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import { resolveUserTimezone } from "../../date-time.js";
 import { bootstrapHarnessContextEngine } from "../../harness/context-engine-lifecycle.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
+import { isOptionalTopLevelSettleWake } from "../../reply-completion.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
@@ -54,6 +55,7 @@ import { resolveExistingAttemptTranscriptState } from "./attempt-transcript-help
 import type { EmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 import { resolveAttemptTranscriptPolicy } from "./attempt-transcript-policy.js";
 import { createUserTranscriptContextRegistry } from "./attempt-user-transcript-context-registry.js";
+import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { installMessageToolTerminalHook } from "./message-tool-terminal.js";
 import {
   type InitialUserTurnReplayPreparation,
@@ -64,10 +66,9 @@ import {
 } from "./pre-persisted-user-turn.js";
 import { resolveSessionBoundaryPromptCacheKey } from "./session-boundary-prompt-cache-key.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
-import type { EmbeddedRunAttemptParams } from "./types.js";
 
 export async function prepareEmbeddedAttemptAgentSession(input: {
-  attempt: EmbeddedRunAttemptParams;
+  attempt: EmbeddedRunAttemptInternalParams;
   activeContextEngineInfo?: ContextEngine["info"];
   agentCoreThinkingLevel: CreateAgentSessionOptions["thinkingLevel"];
   agentDir: string;
@@ -78,6 +79,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
   effectiveWorkspace: string;
   getCurrentAttemptPluginMetadataSnapshot: () => PluginMetadataSnapshot | undefined;
   initialSystemPrompt: string;
+  preserveSignedThinkingBeforeCompaction?: boolean;
   markStage: (stage: string) => void;
   onSessionCreated: (session: AgentSession) => void;
   onSystemPromptChanged: (systemPrompt: string) => void;
@@ -112,6 +114,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
       sessionId: attempt.sessionId,
       sessionKey: attempt.sessionKey ?? attempt.sandboxSessionKey,
       runId: attempt.runId,
+      memoryScribe: attempt.completionCheck?.memoryScribe,
     }),
   });
   await resourceLoader.reload();
@@ -148,6 +151,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     resolveDeferredTool: createAttemptDeferredToolResolver(deferredToolInput),
     withSessionWriteSettlement: (operation) =>
       input.transcriptLifecycle.withTranscriptWrite(operation),
+    preserveSignedThinkingBeforeCompaction: input.preserveSignedThinkingBeforeCompaction,
     resolveCompactionThinkingLevel: createAttemptCompactionThinkingResolver(
       attempt,
       input.sessionAgentId,
@@ -196,6 +200,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     replyToMode: attempt.replyToMode,
     hasRepliedRef: attempt.hasRepliedRef,
     sessionKey: attempt.sessionKey,
+    isOptionalSettleWake: () => isOptionalTopLevelSettleWake(attempt),
   });
   input.markStage("agent-session");
 
@@ -357,6 +362,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(
     // window where metadata can evict previously sent provider input.
     const repairedMessages = sanitizeCompactionReplayMessages(
       (await sessionManager[sessionManagerReadInitialContext]()).messages,
+      { preserveSignedThinking: input.preserveSignedThinkingBeforeCompaction },
     );
     // A preserved orphan is the final message in this canonical context. Keep
     // it durable, but omit it from this provider call because prompt assembly includes it.
@@ -603,19 +609,14 @@ export async function prepareEmbeddedAttemptSessionManager(
       attempt.userTurnTranscriptRecorder?.markBlocked();
     },
   });
-  const forkPin = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
-  const detachedSourceSessionId =
-    attempt.sessionPersistence === "detached" &&
-    attempt.sessionManager &&
-    !attempt.sessionManager.getSessionTarget()
-      ? (forkPin?.sessionId ?? attempt.sessionManager.getSessionId())
-      : attempt.sessionId;
   attempt.promptCacheKey = resolveSessionBoundaryPromptCacheKey({
     api: attempt.model.api,
-    boundaryCount: forkPin?.boundaryCount ?? sessionManager.getBoundaryCount(),
+    agentId: input.sessionAgentId,
+    provider: attempt.provider,
+    modelId: attempt.modelId,
+    baseUrl: attempt.model.baseUrl,
+    authProfileId: attempt.authProfileId,
     promptCacheKey: attempt.promptCacheKey,
-    // A detached helper routes under its private identity but reads the caller's prompt bytes.
-    sessionId: detachedSourceSessionId,
   });
 
   await input.withOwnedTranscriptWrite(async () => {

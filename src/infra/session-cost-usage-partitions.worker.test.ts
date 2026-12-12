@@ -385,6 +385,56 @@ it("pairs quarter rows with their partitions through refresh, rollback writes, a
   });
 });
 
+it("does not materialize quarter partitions of unrequested sessions in the overview", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "main";
+    const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
+    const now = Date.UTC(2026, 10, 20, 12);
+    for (const [sessionId, tokens] of [
+      ["selected", 10],
+      ["unrelated", 20],
+    ] as const) {
+      const scope = {
+        agentId,
+        sessionKey: "agent:main:dashboard:" + sessionId,
+        sessionId,
+        storePath,
+      };
+      await upsertSessionEntryCore(scope, { sessionId, updatedAt: now });
+      await persistSessionTranscriptTurn(scope, {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: [{ message: usageMessage(tokens, now, tokens / 100, 2), now }],
+      });
+    }
+    const sessions = await discoverAllSessions({ agentId });
+    await refreshUsage({ config: {}, agentId, waitForRefresh: true });
+    const session = sessions.find(({ sessionId }) => sessionId === "selected");
+    assert(session);
+    const observer = await observeUsageWorkerReads(state.stateDir, []);
+    await observer.run(async () => {
+      const overview = overviewRows(
+        await loadSessionUsageOverviewFromCache({
+          config: {},
+          agentId,
+          families: [[session]],
+          startMs: Date.UTC(2026, 10, 7),
+          endMs: Date.UTC(2026, 11, 7) - 1,
+          dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+        }),
+      );
+      expect(overview).toMatchObject({
+        rows: [{ totalTokens: 10, totalCost: 0.1 }],
+        computing: [false],
+        cacheStatus: { status: "fresh", cachedFiles: 1, pendingFiles: 0 },
+      });
+      expect((await observer.read()).filter(({ kind }) => kind === "quarter-row")).toEqual([
+        { kind: "quarter-row", key: session.sessionFile },
+      ]);
+    });
+  });
+});
+
 const SOURCE_FACTS = `SELECT s.session_id, s.applied_seq, s.agent_id, s.created_actor_type,
     s.created_actor_id, s.private, s.family_key,
     (SELECT max(seq) FROM transcript_events e WHERE e.session_id = s.session_id) AS max_seq

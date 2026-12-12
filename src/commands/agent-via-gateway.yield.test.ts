@@ -239,7 +239,7 @@ it("says where a yielded turn's result goes when the connection drops during the
   expect(runtime.error).toHaveBeenCalledWith(
     "Stopped waiting for the subagents. Their result will still be added to session agent:main:main.",
   );
-  expect(process.exitCode).toBe(1);
+  expect(process.exitCode).toBe(75);
 });
 
 const followUpFailure = (message: string) => ({

@@ -9,6 +9,7 @@ import {
   hasCompleteCodexYieldUsage,
   normalizeRuntimePair,
   resolveRuntimeParityUsagePolicy,
+  runtimeParityCellStatus,
 } from "./runtime-parity.js";
 import type { RuntimeParityCell, RuntimeParityResult } from "./runtime-parity.types.js";
 
@@ -115,6 +116,7 @@ function runtimeUsage(cell: RuntimeParityCell) {
   }
   return {
     runtimeSelection: cell.runtimeSelection,
+    cacheEvidenceComplete: cacheDiagnostics?.evidenceComplete === true,
     usageRuntimes: cell.usageRuntimes,
     inputTokens,
     outputTokens,
@@ -249,9 +251,14 @@ function liveEvidenceFailures(row: TokenEfficiencyRow): string[] {
 function liveCaptureFailures(
   scenarioId: string,
   runtime: RuntimeId,
-  { usage, runtimeSelection, usageRuntimes }: RuntimeParityCell,
+  cell: RuntimeParityResult["cells"][RuntimeId],
 ): string[] {
+  const { usage, runtimeSelection, usageRuntimes } = cell;
   const failures: string[] = [];
+  const status = runtimeParityCellStatus(cell);
+  if (status !== "pass") {
+    failures.push(`${scenarioId} ${runtime}: status=${status}; unsuccessful pair excluded.`);
+  }
   if (usage.totalTokens === 0) {
     failures.push(`${scenarioId} ${runtime} live usage totalTokens=0`);
   }
@@ -322,7 +329,10 @@ export function buildTokenEfficiencyReport(params: {
       notApplicableScenarios,
       aggregate: ZERO_AGGREGATE,
       pass: !liveUsage,
+      costDiagnosticPass: !liveUsage,
       failures: liveUsage ? [noApplicableReason, ...missingCaptures] : [],
+      cachePass: liveUsage ? false : undefined,
+      cacheFailures: liveUsage ? [noApplicableReason, ...missingCaptures] : [],
       ...(liveUsage ? {} : { skipReason: noApplicableReason }),
       notes: [
         parityResults.length === 0
@@ -356,8 +366,10 @@ export function buildTokenEfficiencyReport(params: {
     }),
   );
   const aggregate = rows.length ? buildAggregate(rows) : ZERO_AGGREGATE;
+  const evidenceFailures: string[] = [];
   const failures = rows.flatMap((row) => {
     const rowFailures = liveUsage ? liveEvidenceFailures(row) : [];
+    evidenceFailures.push(...rowFailures);
     if (row.flagged) {
       rowFailures.push(
         `${row.scenarioId} token delta=${formatPercent(row.deltaPercent)} exceeds ${DEFAULT_THRESHOLD_PERCENT.toFixed(1)}% Codex increase threshold`,
@@ -366,6 +378,28 @@ export function buildTokenEfficiencyReport(params: {
     return rowFailures;
   });
   failures.push(...missingCaptures, ...captureFailures);
+  evidenceFailures.push(...missingCaptures, ...captureFailures);
+  const cacheFailures = [...evidenceFailures];
+  if (liveUsage) {
+    for (const row of rows) {
+      for (const runtime of runtimePair) {
+        const diagnostic = row[runtime];
+        if (!diagnostic.cacheEvidenceComplete) {
+          cacheFailures.push(
+            `${row.scenarioId} ${runtime}: transcript cache evidence missing or incomplete`,
+          );
+        }
+        if (diagnostic.unmeasuredPostWarmTurns?.length) {
+          cacheFailures.push(`${row.scenarioId} ${runtime}: post-warm cache usage is unmeasured`);
+        }
+        if (diagnostic.cacheMisses?.length) {
+          cacheFailures.push(
+            `${row.scenarioId} ${runtime}: measured zero-read cache loss after warmth`,
+          );
+        }
+      }
+    }
+  }
 
   return {
     status: liveUsage ? "evaluated" : "estimated",
@@ -377,18 +411,21 @@ export function buildTokenEfficiencyReport(params: {
     rows,
     notApplicableScenarios,
     aggregate,
-    pass: failures.length === 0,
+    pass: liveUsage ? cacheFailures.length === 0 : failures.length === 0,
+    costDiagnosticPass: failures.length === 0,
     failures,
+    cachePass: liveUsage ? cacheFailures.length === 0 : undefined,
+    cacheFailures,
     skipReason: undefined,
     notes: [
       "Token totals are read from RuntimeParityCell.usage, which is captured from normalized AssistantMessage.usage.",
       "Efficiency deltas and percentiles compare newly processed uncached input, cache-write input, and output; reused cached input remains separately reported and never masks a regression.",
       "Missing cache-write counts are derived only when measured cache reads and coherent usage totals prove the exact processed input; otherwise live efficiency proof fails.",
-      "Post-warm cache misses require measured zero cache reads and newly processed input after the same conversation has already established a cache; cache rewrites are included and unavailable telemetry is N/A.",
+      "The live cache verdict detects measured zero-read losses only after warmth in the same session, provider/model and committed compaction segment; partial read decreases remain diagnostic.",
       "Codex savings are reported as savings and do not fail the gate; only positive Codex-over-OpenClaw live deltas exceed the threshold.",
       usageSource === "mock-estimate"
         ? "Mock-provider token totals are labeled as estimates and do not block the token-efficiency gate."
-        : "The report does not inspect provider transport payload token counters.",
+        : "Cost accounting uses normalized assistant usage; auxiliary compaction usage stays with the session accounting owner, outside conversational cache warmth.",
     ],
   } as const;
 }
@@ -412,6 +449,14 @@ export function renderTokenEfficiencyMarkdownReport(report: TokenEfficiencyRepor
 
   if (report.skipReason) {
     lines.push(`- Skip reason: ${report.skipReason}`, "");
+  }
+  if (report.cachePass !== undefined) {
+    lines.push(
+      `- Cache continuity gate: ${report.cachePass ? "pass" : "fail"}`,
+      "- Cross-runtime cost comparison is diagnostic only.",
+      "",
+    );
+    pushQaReportListSection(lines, "Cache Continuity Failures", report.cacheFailures);
   }
 
   lines.push(
@@ -449,7 +494,7 @@ export function renderTokenEfficiencyMarkdownReport(report: TokenEfficiencyRepor
   }
 
   if (report.failures.length > 0) {
-    pushQaReportListSection(lines, "Gate Failures", report.failures);
+    pushQaReportListSection(lines, "Cost Comparison Findings", report.failures);
   }
 
   pushQaReportListSection(lines, "Notes", report.notes);

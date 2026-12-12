@@ -10,11 +10,15 @@ import {
   prepareSystemAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
 import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
+import { resolveSpawnRequesterConversationTarget } from "../agents/spawn-requester-origin.js";
+import { createAgentToolsSandboxContext } from "../agents/test-helpers/agent-tools-sandbox-context.js";
+import { createHostSandboxFsBridge } from "../agents/test-helpers/host-sandbox-fs-bridge.js";
 import {
   getGatewayToolCallerIdentity,
   wrapToolWithGatewayCallerIdentity,
 } from "../agents/tools/gateway-caller-context.js";
 import * as gatewayTools from "../agents/tools/gateway.js";
+import * as spawnTools from "../agents/tools/sessions-spawn-tool.js";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -39,7 +43,6 @@ import {
 } from "../test-utils/channel-plugins.js";
 import { computerCapabilities } from "./desktop/computer.test-support.js";
 import {
-  McpLoopbackToolCache,
   resolveMcpLoopbackPolicyTools,
   resolveMcpLoopbackScopedTools,
 } from "./mcp-http.runtime.js";
@@ -178,7 +181,6 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
       // The fixture implements the generic Gateway wire response boundary.
       return response as T;
     });
-  const cache = new McpLoopbackToolCache();
   const expectOrdinaryActions = (parameters: unknown) => {
     for (const action of restrictedActions) {
       expect(parameters).not.toMatchObject({
@@ -188,10 +190,9 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
   };
   const resolveComputer = async (index: number) => {
     const admittedRunContext = contexts[index]!;
-    const resolved = await cache.resolve({
+    const resolved = await resolveMcpLoopbackScopedTools({
       cfg,
       admittedRunContext,
-      grantToken: `computer-grant-${index}`,
       context: {
         sessionKey: "agent:main:computer",
         senderIsOwner: true,
@@ -220,7 +221,6 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
     releaseAgentRunDelegatedAuthority(approval);
     await first.execute("after-approval", { action: "screenshot" });
     expect(closes).toEqual([]);
-    cache.clear();
     const rebuilt = await resolveComputer(0);
     await rebuilt.execute("rebuilt-observation", { action: "screenshot", target: "node" });
     expectOrdinaryActions(rebuilt.parameters);
@@ -236,9 +236,22 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
   } finally {
     admissions.forEach((admission) => admission.close());
     await commands.get("screen.snapshot")?.onDisconnect?.();
-    cache.clear();
     transport.mockRestore();
   }
+});
+
+it("keeps the parent room when spawning from a threaded CLI turn", async () => {
+  using spawn = vi.spyOn(spawnTools, "createSessionsSpawnTool");
+  await resolveTools({
+    messageProvider: "matrix",
+    currentConversationOrigin: "run-bound-grant",
+    currentChannelId: "!room:example.org",
+    currentThreadTs: "t-123",
+  });
+  expect(resolveSpawnRequesterConversationTarget(spawn.mock.calls[0]?.[0] ?? {})).toEqual({
+    to: "!room:example.org",
+    threadId: "t-123",
+  });
 });
 
 it("adds the message tool for Telegram room delivery", async () => {
@@ -293,11 +306,10 @@ it("keeps default-agent credentials out of unbound gateway calls", async () => {
   expect(toolNames(grantBound)).toContain("view_image");
 });
 
-it("keeps unknown and disabled model vision distinct in cached tools", async () => {
-  const cache = new McpLoopbackToolCache();
+it("keeps unknown and disabled model vision distinct in loopback tools", async () => {
   const cfg = { tools: { allow: ["computer"] } };
   for (const modelHasVision of [undefined, false]) {
-    const result = await cache.resolve({
+    const result = await resolveMcpLoopbackScopedTools({
       cfg,
       context: {
         sessionKey: "agent:main:vision-context",
@@ -405,6 +417,46 @@ it("applies sandbox tool denies to sandboxed loopback turns", async () => {
   const names = toolNames(result);
   expect(names).not.toContain("sessions_list");
   expect(names).toContain("sessions_history");
+});
+
+it("keeps mediated filesystem tools on the prepared sandbox bridge", async () => {
+  const host = tempDirs.make("openclaw-mediated-host-");
+  const root = tempDirs.make("openclaw-mediated-sandbox-");
+  const outside = path.join(host, "outside.txt");
+  await fs.writeFile(outside, "host-only-secret");
+  await fs.writeFile(path.join(root, "inside.txt"), "sandbox-content");
+  const cfg: OpenClawConfig = {
+    plugins: { enabled: false },
+    agents: { defaults: { sandbox: { mode: "all" } } },
+    tools: { profile: "coding" },
+  };
+  const scope = {
+    cfg,
+    context: { sessionKey: "agent:main:contained", workspaceDir: host, senderIsOwner: true },
+    defaultMediatedToolNames: ["read", "write", "ls"],
+  };
+  expect(toolNames(await resolveMcpLoopbackScopedTools(scope))).not.toContain("read");
+  const preparedSandbox = createAgentToolsSandboxContext({
+    workspaceDir: root,
+    fsBridge: createHostSandboxFsBridge(root),
+  });
+  const projected = await resolveMcpLoopbackScopedTools({ ...scope, preparedSandbox });
+  const granted = await resolveMcpLoopbackScopedTools({
+    ...scope,
+    preparedSandbox,
+    context: { ...scope.context, toolsAllow: toolNames(projected) },
+  });
+  const read = granted.tools.find((tool) => tool.name === "read");
+  const write = granted.tools.find((tool) => tool.name === "write");
+  assert(read);
+  assert(write);
+  expect(JSON.stringify(await read.execute("inside", { path: "inside.txt" }))).toContain(
+    "sandbox-content",
+  );
+  await expect(read.execute("outside", { path: outside })).rejects.toThrow();
+  await write.execute("allowed-write", { path: "created.txt", content: "allowed" });
+  expect(await fs.readFile(path.join(root, "created.txt"), "utf8")).toBe("allowed");
+  await expect(fs.stat(path.join(host, "created.txt"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 // The Gateway runs a CLI chat's OpenClaw tools, so the session's mode bounds an owner's turn too.

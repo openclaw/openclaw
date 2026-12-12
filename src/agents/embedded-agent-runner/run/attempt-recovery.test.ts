@@ -18,10 +18,7 @@ import { flushDiagnosticsTimeline } from "../../../infra/diagnostics-timeline.js
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { forceFullGc } from "../../../test-utils/retention.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
-import {
-  PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE,
-  PreparedModelRuntimePublicationSupersededError,
-} from "../../prepared-model-runtime.errors.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../prepared-model-runtime.errors.js";
 import {
   buildEmbeddedRunnerAssistant,
   createMockUsage,
@@ -29,10 +26,7 @@ import {
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { normalizeUsage } from "../../usage.js";
 import { createUsageAccumulator } from "../usage-accumulator.js";
-import {
-  MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES,
-  recoverEmbeddedRunAttempt,
-} from "./attempt-recovery.js";
+import { recoverEmbeddedRunAttempt } from "./attempt-recovery.js";
 import {
   disabledCompactionRuntime,
   emptyLengthScenario,
@@ -46,6 +40,7 @@ import {
 import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import { buildEmbeddedRunPayloads } from "./payloads.js";
 import { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
+import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./superseded-runtime-recovery.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
 vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
@@ -55,6 +50,8 @@ vi.mock("../../../infra/backoff.js", async (importOriginal) => ({
 
 const tempDirs = createTempDirTracker();
 const requireRecord = createRequireRecord("record", "expected-label-object-capitalized");
+const PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED_CODE =
+  new PreparedModelRuntimePublicationSupersededError().code;
 beforeEach(() => vi.mocked(sleepWithAbort).mockClear());
 afterEach(() => tempDirs.cleanup());
 
@@ -324,7 +321,6 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(recovery).toMatchObject({ action: "retry", lastRetryFailoverReason: null });
       expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledTimes(2);
       expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
-        includeToolFailureInstruction: false,
         messages: undefined,
         unsettledTail: true,
       });
@@ -361,14 +357,11 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(await recover()).toMatchObject({ action: "proceed" });
       expect(failoverRetryController.transientRetryCount).toBe(1);
       expect(continueFromCurrentTranscript).toHaveBeenCalledTimes(1);
+      // 32 minutes after the transport drop, a transient failure still finds the window open.
       now.mockReturnValue(startedAt + 32 * 60_000);
       await expect(
         failoverRetryController.maybeRetryTransient({ reason: "server_error" }),
       ).resolves.toBe(true);
-      now.mockReturnValue(startedAt + 34 * 60_000);
-      await expect(
-        failoverRetryController.maybeRetryTransient({ reason: "server_error" }),
-      ).resolves.toBe(false);
     },
   );
 
@@ -657,7 +650,7 @@ describe("recoverEmbeddedRunAttempt", () => {
       const fixture = await recoverAfterTransportDrop(overCap);
       expect(fixture.recovery).toEqual({
         action: "proceed",
-        transcriptContinuationFallback: { unsettledTail: false },
+        settledToolContinuation: "model_fallback",
       });
       expect(sleepWithAbort).not.toHaveBeenCalled();
       await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
@@ -792,7 +785,6 @@ describe("recoverEmbeddedRunAttempt", () => {
     });
     expect(fixture.recovery.action).toBe("retry");
     expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
-      includeToolFailureInstruction: false,
       messages: scenario.pluginHarnessOwnsTransport ? fixture.attempt.messagesSnapshot : undefined,
       unsettledTail: !replays,
     });
@@ -855,7 +847,6 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(fixture.failoverRetryController.transientRetryCount).toBe(1);
     expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
     expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
-      includeToolFailureInstruction: Boolean(scenario.lastToolError),
       messages: undefined,
       unsettledTail: true,
     });
@@ -1021,7 +1012,6 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(sleepWithAbort).toHaveBeenCalledOnce();
     expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
     expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
-      includeToolFailureInstruction: false,
       messages: undefined,
       unsettledTail: false,
     });

@@ -3,47 +3,179 @@ import {
   formatMediaPlaceholderText,
   resolveInboundSupplementalSenderAllowed,
 } from "openclaw/plugin-sdk/channel-inbound";
-import type { HistoryMediaEntry } from "openclaw/plugin-sdk/reply-history";
+import type { HistoryEntry, HistoryMediaEntry } from "openclaw/plugin-sdk/reply-history";
 import { shouldIncludeSupplementalContext } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   getComparableIdentityValues,
   getReplyContext,
+  identitiesOverlap,
   type WhatsAppReplyContext,
 } from "../../identity.js";
-import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
+import type {
+  AdmittedWebInboundMessage,
+  WhatsAppGroupText,
+  groupText,
+} from "../../inbound/types.js";
 
-export type GroupHistoryEntry = {
+export type GroupHistoryEntry = WhatsAppGroupText & {
   sender: string;
-  body: string;
-  timestamp?: number;
-  id?: string;
+  batchedMessages?: WhatsAppGroupText[];
   senderJid?: string;
   senderE164?: string;
   media?: HistoryMediaEntry[];
 };
 
 const inFlightHistory = new WeakSet<GroupHistoryEntry>();
-const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, symbol>();
+type PendingWindow = () => readonly HistoryEntry[];
+type GroupHistoryOwner = {
+  id: symbol;
+  sources: WeakMap<HistoryEntry, GroupHistoryEntry>;
+  windows: Map<string, Set<PendingWindow>>;
+};
+const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistoryOwner>();
 
-/** The reply queue needs buffer identity, not access to this monitor's other chats. */
-export function groupHistoryOwner(histories: Map<string, GroupHistoryEntry[]>): symbol {
+export function groupHistoryScope(
+  histories: Map<string, GroupHistoryEntry[]>,
+  key: string,
+  authDir: string | undefined,
+  entries: HistoryEntry[],
+  visible: ReturnType<typeof resolveVisibleWhatsAppGroupHistory>,
+) {
+  const scope = JSON.stringify([key, authDir]);
   let owner = historyOwners.get(histories);
   if (!owner) {
-    owner = Symbol("whatsapp-group-history");
+    owner = { id: Symbol("whatsapp-group-history"), sources: new WeakMap(), windows: new Map() };
     historyOwners.set(histories, owner);
   }
-  return owner;
+  const { id, sources, windows } = owner;
+  const senders = new WeakMap(
+    entries.map((entry, i) => {
+      sources.set(entry, visible[i]!.entry);
+      return [entry, visible[i]!.senderIds] as const;
+    }),
+  );
+  return {
+    owner: id,
+    key: scope,
+    senders,
+    retainQueuedRows(pending: PendingWindow, until: AbortSignal) {
+      const active = windows.get(scope) ?? new Set<PendingWindow>();
+      windows.set(scope, active);
+      active.add(pending);
+      until.addEventListener(
+        "abort",
+        () => {
+          active.delete(pending);
+          if (!active.size) {
+            windows.delete(scope);
+          }
+        },
+        { once: true },
+      );
+      return (entry: HistoryEntry) => {
+        const source = sources.get(entry);
+        if (!source) {
+          return entry.body;
+        }
+        entry.structuredContext = source.structuredContext;
+        return source.body;
+      };
+    },
+  };
+}
+
+function matchesGroupHistoryEdit(
+  entry: GroupHistoryEntry,
+  messageId: string,
+  sender: Parameters<typeof identitiesOverlap>[1],
+  authDir?: string,
+): boolean {
+  const matchesId = entry.batchedMessages
+    ? entry.batchedMessages.some((part) => part.id === messageId)
+    : entry.id === messageId;
+  return (
+    matchesId &&
+    identitiesOverlap({ jid: entry.senderJid, e164: entry.senderE164 }, sender, authDir)
+  );
+}
+
+export function editGroupHistory(
+  histories: Map<string, GroupHistoryEntry[]>,
+  key: string,
+  authDir: string | undefined,
+  sender: Parameters<typeof identitiesOverlap>[1],
+  messageId: string,
+  replacement: ReturnType<typeof groupText>,
+) {
+  const rows = new Set(histories.get(key)?.filter((row) => !inFlightHistory.has(row)));
+  const owner = historyOwners.get(histories);
+  for (const pending of owner?.windows.get(JSON.stringify([key, authDir])) ?? []) {
+    for (const entry of pending()) {
+      const row = owner?.sources.get(entry);
+      if (row) {
+        rows.add(row);
+      }
+    }
+  }
+  let edited: { row: GroupHistoryEntry; messageId: string } | undefined;
+  for (const row of rows) {
+    if (matchesGroupHistoryEdit(row, messageId, sender, authDir)) {
+      editGroupHistoryEntry(row, messageId, replacement);
+      edited ??= { row, messageId };
+    }
+  }
+  return edited;
+}
+
+function joinGroupText(parts: WhatsAppGroupText[]) {
+  return {
+    body: parts.map((part) => part.body).join("\n"),
+    structuredContext: parts.flatMap((part) => part.structuredContext ?? []),
+  };
+}
+
+function editGroupHistoryEntry(
+  entry: GroupHistoryEntry,
+  messageId: string,
+  replacement: ReturnType<typeof groupText>,
+): void {
+  if (!entry.batchedMessages) {
+    Object.assign(entry, replacement);
+    return;
+  }
+  for (const part of entry.batchedMessages) {
+    if (part.id === messageId) {
+      Object.assign(part, replacement);
+    }
+  }
+  Object.assign(entry, joinGroupText(entry.batchedMessages));
 }
 
 export function snapshotGroupHistory(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
   reserve: boolean,
+  edit?: ReturnType<typeof editGroupHistory>,
 ) {
   const entries = histories.get(key)?.filter((entry) => !reserve || !inFlightHistory.has(entry));
   if (!entries?.length) {
     return undefined;
+  }
+  let contextEntries = entries;
+  const rowIndex = edit ? entries.indexOf(edit.row) : -1;
+  if (edit && rowIndex >= 0) {
+    const { row, messageId } = edit;
+    const siblings = row.batchedMessages?.filter((part) => part.id !== messageId) ?? [];
+    const lastSibling = siblings.at(-1);
+    contextEntries = lastSibling
+      ? entries.with(rowIndex, {
+          ...row,
+          ...lastSibling,
+          ...joinGroupText(siblings),
+          batchedMessages: siblings,
+        })
+      : entries.toSpliced(rowIndex, 1);
   }
   if (reserve) {
     for (const entry of entries) {
@@ -52,7 +184,7 @@ export function snapshotGroupHistory(
   }
   let consumed = false;
   return {
-    entries,
+    entries: contextEntries,
     markConsumed: () => {
       consumed = true;
     },

@@ -16,14 +16,8 @@ import type { TypingController } from "./typing.js";
 export function resolveProviderFailureAudience(
   command: Pick<CommandAuthorization, "ownerList" | "senderId" | "senderIsOwner">,
   channel: string | undefined,
-  chatType: string | undefined,
 ): "owner" | "member" | undefined {
-  if (
-    !channel ||
-    isInternalMessageChannel(channel) ||
-    (chatType !== "group" && chatType !== "channel") ||
-    !command.ownerList.length
-  ) {
+  if (!channel || isInternalMessageChannel(channel) || !command.ownerList.length) {
     return undefined;
   }
   return command.senderIsOwner ? "owner" : command.senderId ? "member" : undefined;

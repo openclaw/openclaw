@@ -60,7 +60,7 @@ it("retains the editor draft, filters and loaded jobs through reconnect while fe
   await page.settle();
   expect(page.cron.cronForm.name).toBe("Unsaved name");
   page.submitForm();
-  expect(page.cron.cronBusy).toBe(true);
+  expect(page.cron.cronMutations.size).toBe(1);
   gateway.emitSnapshot({ phase: "reconnecting" });
   gateway.emitSnapshot({ phase: "connected" });
   save.resolve({ ...job, name: "Saved by an old request" });
@@ -179,6 +179,8 @@ it.each([
   expect(page.querySelector(".cron-run-entry--highlighted")?.textContent ?? null).toEqual(
     intent === "keep" ? expect.stringContaining("Linked run") : null,
   );
-  // The original link remains in the URL even after a newer local selection.
-  expect(page.routeSearch).toBe("?job=linked&run=target");
+  // Reconnection does not overwrite the destination chosen with Show all activity.
+  expect(page.routeSearch).toBe(
+    intent === "show all runs" ? "?job=linked" : "?job=linked&run=target",
+  );
 });

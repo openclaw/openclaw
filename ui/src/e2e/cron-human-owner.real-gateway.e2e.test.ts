@@ -614,10 +614,11 @@ suite.define(() => {
       await page.goto(new URL("automations?job=" + job.id, urls[index]).toString());
       await waitForControlUiGatewayReady(page);
       await page.locator('[data-test-id="cron-edit"]').click();
-      await page.locator("#cron-name").waitFor();
+      await page.locator("#cron-payload-text").waitFor();
     }
     expect(await alice.locator("#cron-name").isDisabled()).toBe(false);
-    expect(await bob.locator("#cron-name").isDisabled()).toBe(true);
+    expect(await bob.locator("#cron-name").count()).toBe(0);
+    expect(await bob.locator("#cron-payload-text").isDisabled()).toBe(true);
     expect(await admin.locator("#cron-owner-profile-id").isDisabled()).toBe(false);
     const ownerPicker = alice.locator("openclaw-select-picker:has(#cron-owner-profile-id)");
     expect(await ownerPicker.textContent()).toContain("Alice Owner");
@@ -647,13 +648,13 @@ suite.define(() => {
     const transferred = await rpc<CronJob>(admin, "cron.get", { id: job.id });
     expect(transferred.enabled).toBe(false);
     await alice.locator('[data-test-id="cron-edit"]').click();
-    await expect.poll(() => alice.locator("#cron-name").isDisabled()).toBe(true);
+    await expect.poll(() => alice.locator("#cron-payload-text").isDisabled()).toBe(true);
+    expect(await alice.locator("#cron-name").count()).toBe(0);
     await expect(
       rpc(alice, "cron.update", { id: job.id, patch: { name: "Former owner cannot edit" } }),
     ).rejects.toThrow();
     await bob.reload();
     await waitForControlUiGatewayReady(bob);
-    await bob.locator('[data-test-id="cron-edit"]').click();
     await expect.poll(() => bob.locator("#cron-name").isDisabled()).toBe(false);
     await bob.locator("#cron-name").fill("Hourly ping edited by Bob");
     await bob.locator('[data-test-id="cron-submit"]').click();
@@ -665,13 +666,11 @@ suite.define(() => {
     await rpc(bob, "sessions.create", { key: sharedSession, agentId: "main" });
     for (const sessionTarget of ["isolated", `session:${sharedSession}`]) {
       await rpc(bob, "cron.update", { id: job.id, patch: { sessionTarget } });
+      const before = providerAuthorizations.length;
       expect(
         await rpc(bob, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 }),
-      ).toMatchObject({
-        run: { status: "error", error: expect.stringContaining("fresh execution authority") },
-      });
-      // Check only after the run settles: an enqueue acknowledgment cannot prove no I/O.
-      expect(providerAuthorizations).toEqual(Array(3).fill("Bearer synthetic-owner-test"));
+      ).toMatchObject({ run: { status: "ok" } });
+      expect(providerAuthorizations.slice(before)).toEqual(["Bearer synthetic-owner-test"]);
     }
 
     const boundWorkspace = path.join(instance.state.workspaceDir, "legacy-bound");
@@ -746,6 +745,9 @@ suite.define(() => {
     await withEnvAsync(instance.state.envVars, async () => {
       try {
         const stored = await loadCronStore(instance.state.statePath("cron", "jobs.json"));
+        expect(stored.jobs.find((entry) => entry.id === job.id)?.operatorSource).toMatchObject({
+          source: { kind: "gateway", snapshot: { profileId: profiles[2] } },
+        });
         for (const id of ["legacy-ui-edit", "legacy-agent-edit"]) {
           const saved = stored.jobs.find((entry) => entry.id === id)!;
           expect(saved).toBeDefined();
@@ -754,7 +756,13 @@ suite.define(() => {
           expect(saved.sessionTarget).toBe("session:" + legacyRunKey);
           expect(saved.scheduledToolPolicy).toEqual({ version: 1, mode: "trusted" });
           expect(saved.toolsAllowProvenance).toBeUndefined();
-          expect(saved.operatorSource).toBeUndefined();
+          if (id === "legacy-ui-edit") {
+            expect(saved.operatorSource).toMatchObject({
+              source: { kind: "gateway", snapshot: { profileId: profiles[0] } },
+            });
+          } else {
+            expect(saved.operatorSource).toBeUndefined();
+          }
         }
       } finally {
         closeOpenClawStateDatabaseForTest();

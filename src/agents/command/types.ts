@@ -228,6 +228,8 @@ export type AgentCommandOpts = {
   /** Gateway-owned exact operational instance shared with its abort controller. */
   operationalRunInstance?: import("../admitted-run-context.js").OperationalRunInstanceRef;
   skillLibraryAuthoring?: import("../../skills/library/authoring.js").SkillLibraryAuthoringCapability;
+  /** Host-issued message action authority bound to this agent, run, and session. */
+  messageActionTurnCapability?: string;
   /** Gateway-minted exact-run capability for late Codex creator-authority capture. */
   cronCreatorAuthorityCapability?: CronCreatorAuthorityCapability;
   /** Private exact-instance binding hook invoked after delegated authority admission. */
@@ -292,6 +294,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   replyExpectation: undefined,
   skillLibraryAuthoring: undefined,
   cronCreatorAuthorityCapability: undefined,
+  messageActionTurnCapability: undefined,
   onAdmittedRunContext: undefined,
   onPostAdmittedRunContext: undefined,
   beforeTerminalDelivery: undefined,

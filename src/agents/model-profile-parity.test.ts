@@ -4,12 +4,12 @@ import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "../../packages/ai/src/utils/system
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildAgentRuntimePlan } from "./runtime-plan/build.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
-import { resolveAgentToolSurfacePlan } from "./tool-surface-plan.js";
+import { resolveAgentToolSurfacePlan } from "./tool-surface-model-plan.js";
 import { prepareUtilityCompletionForAgent } from "./utility-completion.js";
 
 // SHA-256 of the complete UTF-8 provider blocks at the frozen baseline. The
 // expectations are independent of the constants used to render today's prompt.
-const behaviorBytes = "7aa45cf5d1085928271c571a6f9c412e1f9c40650e0a7eed28bb4081d89c4b78";
+const behaviorBytes = "6a9e3320e15d6d58960e695dc21aae290a69a7af0301d18de3cbd2e371cb8800";
 const friendlyBytes = "422408d5a57f46c94354f8cdc86e2ea2ca562179e8ba430985709bac29738ba3";
 const digest = (text: string | undefined) =>
   text === undefined ? undefined : createHash("sha256").update(text, "utf8").digest("hex");
@@ -101,7 +101,7 @@ const routes = [
     personality: "friendly",
     behavior: undefined,
     style: undefined,
-    extra: [undefined, undefined],
+    extra: [true, "low"],
   },
 ] as const;
 

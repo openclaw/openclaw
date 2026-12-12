@@ -24,21 +24,27 @@ export function readSessionsSendTarget(params: Record<string, unknown>) {
   };
 }
 
+function exceedsPreviewLength(text: string) {
+  const limit = SESSIONS_SEND_DESCRIPTION_MAX_LENGTH;
+  return text.length > limit * 2 || (text.length > limit && Array.from(text).length > limit);
+}
+
 export function readSessionsSendContent(params: Record<string, unknown>) {
   const message = readToolStringParam(params, "message", { required: true, trim: false });
   if (!message.trim()) {
     throw new ToolInputError("message required");
   }
   if (params.description === undefined) {
+    if (exceedsPreviewLength(message)) {
+      throw new ToolInputError(
+        `description is required for messages longer than ${SESSIONS_SEND_DESCRIPTION_MAX_LENGTH} characters`,
+      );
+    }
     return { message, description: undefined };
   }
   const description = readToolStringParam(params, "description", { required: true, trim: false });
   const trimmed = description.trim();
-  if (
-    !trimmed ||
-    (description.length > SESSIONS_SEND_DESCRIPTION_MAX_LENGTH &&
-      Array.from(description).length > SESSIONS_SEND_DESCRIPTION_MAX_LENGTH)
-  ) {
+  if (!trimmed || exceedsPreviewLength(description)) {
     throw new ToolInputError(
       `description must be non-blank and at most ${SESSIONS_SEND_DESCRIPTION_MAX_LENGTH} characters`,
     );
@@ -50,17 +56,14 @@ export function readSessionsSendTimeout(
   params: Record<string, unknown>,
   mode: ReturnType<typeof readSessionsSendMode>,
 ): number {
-  if (
-    mode === "resume" &&
-    (params.watch === true || (readNonNegativeIntegerParam(params, "timeoutSeconds") ?? 0) > 0)
-  ) {
+  if (mode === "resume" && (readNonNegativeIntegerParam(params, "timeoutSeconds") ?? 0) > 0) {
     throw new ToolInputError(
-      "mode=resume returns admission only; omit watch and timeoutSeconds or set timeoutSeconds=0. The task owner delivers completion.",
+      "mode=resume returns admission only; omit timeoutSeconds or set timeoutSeconds=0. The task owner delivers completion.",
     );
   }
   return mode === "steer" || mode === "resume"
     ? 0
-    : (readNonNegativeIntegerParam(params, "timeoutSeconds") ?? 30);
+    : (readNonNegativeIntegerParam(params, "timeoutSeconds") ?? 0);
 }
 
 export function readSessionsSendMode(params: Record<string, unknown>) {

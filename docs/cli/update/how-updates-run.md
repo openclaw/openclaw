@@ -533,7 +533,10 @@ temporary-copy removal (`candidate-state-cleanup`), including Git updates. Activ
 also records `post-stop-checks` (the schema, artifact, and configuration checks after the
 Gateway stops). Each Doctor the updater launches adds one
 `Doctor sections: …` diagnostic with its database preflight, configuration, and
-contribution times, plus the slowest contributions. Run history keeps these rows when
+contribution times, plus the slowest contributions. When the installed candidate launches
+its own Doctor, recording these timings does not run extra checks that predict whether
+each repair has work. An explicit startup trace still runs them. Drivers launching an
+unknown or older Doctor keep using its full trace. Run history keeps these rows when
 older diagnostics are trimmed. The updater that is already installed records these
 steps, so they first appear on the update after the one that installs this version.
 
@@ -1271,10 +1274,10 @@ operation. The original profile link, role, configured authority, installation
 ownership, and config-write checks still apply. A new update or triage request
 requires fresh authorization.
 
-Outside the resident launcher, a foreground Gateway with `OPENCLAW_NO_RESPAWN`
-enabled refuses `update.run` before starting the updater. Stop the Gateway, run
-`openclaw update`, and start it again, or relaunch it without
-`OPENCLAW_NO_RESPAWN` to allow control-plane updates.
+Outside the resident launcher, a Gateway with `OPENCLAW_NO_RESPAWN` enabled
+refuses `update.run` and scheduled automatic updates with `restart-unavailable`
+before starting the updater. Stop the Gateway, run `openclaw update`, and start
+it again, or relaunch it without `OPENCLAW_NO_RESPAWN` to allow Gateway updates.
 
 Each requested update checks the current local installation and Git upstream
 before accepting its target. Git updates build a detached release worktree;

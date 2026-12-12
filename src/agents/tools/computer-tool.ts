@@ -271,6 +271,7 @@ export function createComputerTool(options?: {
   transport?: ComputerToolTransport;
   /** Host-prepared effective paired-node action surface for pre-execution serialization. */
   pairedNodeComputerUse?: PreparedPairedComputerUse;
+  boundComputerClose?: true;
   /** Attempt owner for deterministic provider-execution cleanup. */
   registerRunCleanup?: (cleanup: (reason: string) => Promise<void>) => void;
 }): AnyAgentTool {
@@ -346,22 +347,27 @@ export function createComputerTool(options?: {
       })}`;
     },
     registerRunCleanup: options?.registerRunCleanup,
+    boundComputerClose: options?.boundComputerClose,
     getOperationQueue: () => opQueue,
   });
-  if (options?.computerExecutionId && !hasCleanupOwner) {
-    const context = getInProcessGatewayToolContext();
-    const stop = registerAgentRunDelegatedAuthorityClosedHandler((closed, approvalReason) => {
-      if (!approvalReason && closed.operationalRunInstance.instanceId === executionId) {
-        stop();
-        void runWithGatewayToolCleanupContext(
-          () => session.dispose("run-ended"),
-          () => context,
-        ).catch((error: unknown) =>
-          createSubsystemLogger("agents/computer").warn(formatErrorMessage(error)),
-        );
+  const disposesAtRunEnd = Boolean(options?.computerExecutionId) && !hasCleanupOwner;
+  const context = disposesAtRunEnd ? getInProcessGatewayToolContext() : undefined;
+  let watchRunEnd = disposesAtRunEnd
+    ? () => {
+        watchRunEnd = undefined;
+        const stop = registerAgentRunDelegatedAuthorityClosedHandler((closed, approvalReason) => {
+          if (!approvalReason && closed.operationalRunInstance.instanceId === executionId) {
+            stop();
+            void runWithGatewayToolCleanupContext(
+              () => session.dispose("run-ended"),
+              () => context,
+            ).catch((error: unknown) =>
+              createSubsystemLogger("agents/computer").warn(formatErrorMessage(error)),
+            );
+          }
+        });
       }
-    });
-  }
+    : undefined;
 
   const captureAndDeliverScreenshot = async (params: {
     noteLines: string[];
@@ -435,11 +441,13 @@ export function createComputerTool(options?: {
     executionMode: "sequential",
     // Observing a desktop repeats by design; input actions still count.
     repeatable: { actions: ["screenshot", "wait"] },
+    interruptible: (args) => isRecord(args) && args.action === "wait",
     description: buildComputerToolDescription(initialCapabilities, targetScope),
     parameters: parameterSchema,
     prepareArguments: prepareComputerArguments,
-    execute: (toolCallId, args, signal) =>
-      serialize(async () => {
+    execute: (toolCallId, args, signal) => {
+      watchRunEnd?.();
+      return serialize(async () => {
         signal?.throwIfAborted();
         const params = prepareComputerArguments(args) as Record<string, unknown>;
         const action = readToolStringParam(params, "action", {
@@ -624,7 +632,8 @@ export function createComputerTool(options?: {
             },
           );
         }
-      }),
+      });
+    },
   };
   return tool;
 }

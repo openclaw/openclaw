@@ -211,7 +211,6 @@ export async function runSessionToolActionWithConflictReceipt<T>(params: {
 /** Check one prepared target without re-listing the requester's spawned sessions. */
 export async function resolveSessionToolAccess(params: {
   action: Exclude<SessionAccessAction, "list">;
-  watch?: boolean;
   displayAction?: SessionAccessAction | "search";
   requesterAgentId: string;
   requesterSessionKey: string;
@@ -298,7 +297,6 @@ export async function resolveSessionToolAccess(params: {
           }).mainSessionKey
         : params.mainSessionKey,
       explicitTargetAgentOwnership: !parseAgentSessionKey(authorizationTargetSessionKey),
-      watch: params.watch,
       visibility: cfg
         ? resolveEffectiveSessionToolsVisibility({ cfg, sandboxed: params.sandboxed === true })
         : params.visibility,
@@ -397,7 +395,7 @@ export async function resolveSessionToolAccess(params: {
         const parentLineage =
           relationshipOwned &&
           (row.parentSessionKey ?? row.spawnedBy) === params.requesterSessionKey;
-        // Do not narrow an independently authorized peer send/watch to a temporary control grant.
+        // Do not narrow an independently authorized peer send to a temporary control grant.
         if (initial.allowed && !parentLineage) {
           return finish(false);
         }

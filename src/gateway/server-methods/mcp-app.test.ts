@@ -69,6 +69,7 @@ let policyServer: McpServerConfig | undefined;
 import type { McpAppPrepareToolCall } from "../../agents/mcp-ui-resource.js";
 import { resolveMcpAppAllowedToolNames } from "../mcp-app-operations.js";
 import { createRemoteControlUiIngressTestContext } from "../remote-control-ui.test-support.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { makeClient } from "../server-broadcast.test-helpers.js";
 import type { RemoteControlUiIngressContext } from "../server/client-identity-types.js";
@@ -118,7 +119,7 @@ async function invoke(
     "mcpAppHandlers[method] test invariant",
   )({
     respond,
-    params,
+    ...gatewayHandlerRequest(method, params),
     client: {
       connect: { scopes },
       remoteControlUiIngress,
@@ -262,7 +263,7 @@ describe("MCP App gateway bridge", () => {
     const respond = vi.fn();
     try {
       await mcpAppHandlers["mcp.app.view"]!({
-        params,
+        ...gatewayHandlerRequest("mcp.app.view", params),
         respond,
         client: {
           ...owner.client,

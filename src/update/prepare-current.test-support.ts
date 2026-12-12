@@ -164,7 +164,8 @@ export function registerAlreadyCurrentUpdateTests() {
         expect(plugins?.status).toBe(expected.result.status === "error" ? "failed" : "completed");
         expect(plugins?.detail).toBe(expected.detail);
         if (expected.result.status === "error") {
-          expect(record?.origin.nextAction).toBe("openclaw plugins update --all");
+          // The retry fact is the run's only plugin advice.
+          expect(record?.origin.nextAction).toBeUndefined();
           expect(plugins?.failureFacts).toContainEqual(
             expect.objectContaining({ message: "Run `openclaw plugins update --all` to retry." }),
           );

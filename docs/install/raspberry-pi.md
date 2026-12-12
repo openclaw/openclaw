@@ -124,7 +124,7 @@ Run a persistent, always-on OpenClaw Gateway on a Raspberry Pi. Since the Pi is 
     In a second terminal on your computer, get a one-time pairing link from the Pi:
 
     ```bash
-    ssh user@gateway-host 'openclaw dashboard --json'
+    ssh user@gateway-host 'openclaw dashboard --json --browser-only'
     ```
 
     Open the full `browserUrl` from the JSON output in your local browser within ten minutes.

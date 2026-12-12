@@ -1,10 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fsSync, { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { isMissingPathError } from "../../infra/errors.js";
-import { readRegularFile } from "../../infra/fs-safe.js";
+import { readRegularFile, root as fsRoot } from "../../infra/fs-safe.js";
 import { requestGitWorkerEffect } from "../../infra/git-worker-context.js";
 import { checkoutPathFromGitBytes, rawPathExists, rawPathStat } from "./git-path-inventory.js";
 import {
@@ -607,20 +607,53 @@ export async function restoreExactStateMetadata(params: {
   }
   await assertExactRestorePaths(cwd, metadata, params.temporaryRoot, assertCurrent);
   const destination = await resolveGitMetadataPath(cwd, "index");
+  const [indexRoot, stagingRoot] = await Promise.all([
+    fsRoot(path.dirname(destination)),
+    fsRoot(temporaryFiles),
+  ]);
   const atomicIndexFile = async (target: string, bytes: Buffer, mode: number, mtimeMs?: number) => {
     // Keep index.lock held by the caller; publish whole files without releasing
     // native Git exclusion before the registry commits the restored lifecycle.
-    const temporary = target + ".openclaw-" + path.basename(params.temporaryRoot);
+    // The source repository's Git directory can be writable by a sandbox. Stage
+    // in the restore workspace, then let the filesystem owner publish the file.
+    const temporary = `index-${randomUUID()}`;
     assertCurrent();
-    await fs.writeFile(temporary, bytes, { mode });
-    if (process.platform !== "win32") {
-      await fs.chmod(temporary, mode);
+    await stagingRoot.create(temporary, bytes, {
+      mode: 0o600,
+      mkdir: false,
+      durable: false,
+      assertBeforeMutation: assertCurrent,
+    });
+    try {
+      if (mtimeMs !== undefined) {
+        const opened = await stagingRoot.openWritable(temporary, {
+          writeMode: "update",
+          assertBeforeMutation: assertCurrent,
+        });
+        try {
+          assertCurrent();
+          await opened.handle.utimes(mtimeMs / 1000, mtimeMs / 1000);
+        } finally {
+          await opened.handle.close();
+        }
+      }
+      await indexRoot.copyIn(
+        path.basename(target),
+        { root: stagingRoot, relativePath: temporary },
+        {
+          mode,
+          preserveMetadata: mtimeMs !== undefined,
+          maxBytes: bytes.length,
+          mkdir: false,
+          durable: false,
+          overwrite: true,
+          signal: options?.signal,
+          assertBeforeMutation: assertCurrent,
+        },
+      );
+    } finally {
+      await stagingRoot.remove(temporary, { force: true });
     }
-    if (mtimeMs !== undefined) {
-      await fs.utimes(temporary, mtimeMs / 1000, mtimeMs / 1000);
-    }
-    assertCurrent();
-    await fs.rename(temporary, target);
   };
   if (metadata.sharedIndex) {
     const bytes = await requireGitBuffer(
