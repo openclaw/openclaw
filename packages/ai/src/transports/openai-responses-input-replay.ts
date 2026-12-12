@@ -2,6 +2,8 @@ import type { AssistantHistoryMessage, AssistantMessage, Model } from "@openclaw
 import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { ResponseInput } from "openai/resources/responses/responses.js";
+import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
+import { ResponsesPersistentChainError } from "./openai-responses-stream-errors.js";
 import { sha256Hex } from "./transport-utils.js";
 
 export type ResponsesInputReplay = { afterResponseId: string; before: string[]; after: string[] };
@@ -68,6 +70,30 @@ export function recordResponsesTiming(message: AssistantMessage, output: readonl
   }
 }
 
+function findCompactedDeadline(history: readonly AssistantHistoryMessage[], model: Model) {
+  for (const message of history) {
+    if (
+      message.provider !== model.provider ||
+      message.model !== model.id ||
+      message.api !== model.api ||
+      message.stopReason !== "toolUse" ||
+      !message.responseId
+    ) {
+      break;
+    }
+    const timing = readResponsesInputReplayState(message)?.timing;
+    if (!Array.isArray(timing)) {
+      break;
+    }
+    for (const entry of timing.toReversed()) {
+      if (isRecord(entry) && isTimingItem(entry.item) && entry.item.type === "reasoning_deadline") {
+        return entry.item;
+      }
+    }
+  }
+  return undefined;
+}
+
 function appendTimedOutput(
   input: Array<ResponseInput[number] | TimingItem>,
   output: ResponseInput,
@@ -103,7 +129,11 @@ export function responsesInputFingerprint(item: unknown): string {
 }
 
 /** Reconstruct delivery order without rewriting durable local completion events. */
-export function createResponsesInputReplay(model: Model, replayTiming = false) {
+export function createResponsesInputReplay(
+  model: Model,
+  replayTiming: boolean | OpenAIResponsesOptions["readCompactedToolHistory"] = false,
+) {
+  let firstAssistant = true;
   const starts = new Map<string, ResponseInput[number]>();
   const ends = new Map<string, ResponseInput[number]>();
   const fingerprints = new Map<ResponseInput[number], string>();
@@ -124,6 +154,32 @@ export function createResponsesInputReplay(model: Model, replayTiming = false) {
       message.model === model.id;
     const timing =
       replayTiming && sameRoute ? readResponsesInputReplayState(message)?.timing : undefined;
+    if (
+      firstAssistant &&
+      typeof replayTiming === "function" &&
+      message.responseId &&
+      Array.isArray(timing) &&
+      timing.some(
+        (entry) =>
+          isRecord(entry) &&
+          isTimingItem(entry.item) &&
+          entry.item.type === "current_time_reminder",
+      ) &&
+      !timing.some(
+        (entry) =>
+          isRecord(entry) && isTimingItem(entry.item) && entry.item.type === "reasoning_deadline",
+      )
+    ) {
+      const prior = replayTiming(message.responseId);
+      if (prior) {
+        const deadline = findCompactedDeadline(prior, model);
+        if (!deadline) {
+          throw new ResponsesPersistentChainError();
+        }
+        appendTimedOutput(input, [], [{ index: 0, item: deadline }]);
+      }
+    }
+    firstAssistant = false;
     if (Array.isArray(timing)) {
       appendTimedOutput(input, output, timing);
     } else {

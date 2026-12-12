@@ -3,7 +3,10 @@ import type { AssistantMessage, Context, Model } from "@openclaw/llm-core";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toToolDefinitions } from "../../../../src/agents/agent-tool-definition-adapter.js";
-import { wrapStreamFnWithProviderPromptState } from "../../../../src/agents/embedded-agent-runner/provider-prompt-state.js";
+import {
+  readCompactedToolHistory,
+  wrapStreamFnWithProviderPromptState,
+} from "../../../../src/agents/embedded-agent-runner/provider-prompt-state.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../../../../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
 import { SessionManager } from "../../../../src/agents/sessions/session-manager.js";
 import { wrapToolDefinition } from "../../../../src/agents/sessions/tools/tool-definition-wrapper.js";
@@ -163,6 +166,7 @@ async function run(
     reasoningEffort?: "low" | "medium" | "high";
     transport?: "sse" | "websocket-cached";
     persistentReasoning?: OpenAIResponsesOptions["persistentReasoning"];
+    readCompactedToolHistory?: OpenAIResponsesOptions["readCompactedToolHistory"];
     asyncToolExecution?: boolean;
     openclawCodeModeToolSurface?: boolean;
   },
@@ -180,6 +184,7 @@ async function run(
     transport: options.transport ?? "sse",
     reasoningEffort: options.reasoningEffort ?? "low",
     persistentReasoning: options.persistentReasoning,
+    readCompactedToolHistory: options.readCompactedToolHistory,
     asyncToolExecution: options.asyncToolExecution,
     openclawCodeModeToolSurface: options.openclawCodeModeToolSurface,
     onPayload: options.onPayload,
@@ -670,6 +675,270 @@ describe("native OpenAI Responses SSE continuation", () => {
     );
     expect(orphan.errorMessage).toContain("could not retain");
     expect(sseState.requests).toHaveLength(3);
+  });
+
+  it.each([
+    "committed",
+    "unmarked",
+    "other response",
+    "changed call",
+    "other result",
+    "duplicate",
+    "reordered",
+    "wrong name",
+    "missing",
+    "other task",
+    "other model",
+  ])("binds a compacted Persistent tool result to its original response: %s", async (scenario) => {
+    const requestModel = { ...astra, id: "gpt-6.3-astra" };
+    const task: { started: boolean; compactedResponseId?: string } = { started: false };
+    const options = {
+      persistentReasoning: task,
+      onPayload: (payload: Record<string, unknown>) => ({ ...payload, store: true }),
+    };
+    const tools = [functionTool("lookup")];
+    const reasoning = {
+      type: "reasoning",
+      id: "rs_cut",
+      summary: [],
+      encrypted_content: "opaque",
+    };
+    const batch = [
+      { ...wireCall("cut", "lookup"), status: "completed" },
+      { ...wireCall("second", "lookup"), status: "completed" },
+    ];
+    sseState.outcomes.push(
+      sdkEvents(
+        outputItem("added", reasoning),
+        outputItem("done", reasoning),
+        ...batch.flatMap((tool, i) => [
+          outputItem("added", { ...tool, arguments: "" }, i + 1),
+          outputItem("done", tool, i + 1),
+        ]),
+        completedResponse("resp_cut", [reasoning, ...batch]),
+      ),
+      sdkUncitedCompletion("resp_end", "done"),
+    );
+    const result = await run(
+      { messages: [userMessage("original task")], tools },
+      options,
+      requestModel,
+    );
+    expect(result.stopReason, result.errorMessage).toBe("toolUse");
+    const calls = result.content.filter((item) => item.type === "toolCall");
+    expect(calls).toHaveLength(2);
+    if (!calls[0] || !calls[1]) {
+      throw new Error("Incomplete tool batch");
+    }
+    const firstCall = calls[0];
+    if (scenario !== "unmarked") {
+      task.compactedResponseId = "resp_cut";
+    }
+    const results = calls.map((call, i) => ({
+      role: "toolResult" as const,
+      toolName: scenario === "wrong name" ? "different" : call.name,
+      toolCallId:
+        scenario === "other result"
+          ? "call_other"
+          : scenario === "duplicate"
+            ? firstCall.id
+            : call.id,
+      content: [{ type: "text" as const, text: `executed ${i}` }],
+      isError: false,
+      timestamp: 2,
+    }));
+    const messages: Context["messages"] = [
+      userMessage("checkpoint"),
+      {
+        ...result,
+        model: scenario === "other model" ? "other" : result.model,
+        responseId: scenario === "other response" ? "resp_other" : result.responseId,
+        content:
+          scenario === "changed call"
+            ? [{ ...calls[0], arguments: { changed: true } }, calls[1]]
+            : calls,
+      },
+      ...(scenario === "reordered"
+        ? results.toReversed()
+        : scenario === "missing"
+          ? results.slice(1)
+          : results),
+    ];
+    const active = scenario === "other task" ? { ...task } : task;
+    const answer = await run(
+      { messages, tools },
+      { ...options, persistentReasoning: active },
+      requestModel,
+    );
+    expect(active.compactedResponseId).toBeUndefined();
+    if (scenario !== "committed") {
+      expect(answer.errorCode).toBe("persistent_response_chain_lost");
+      expect(sseState.requests).toHaveLength(1);
+      return;
+    }
+    expect(answer.stopReason, answer.errorMessage).toBe("stop");
+    expect(sseState.requests).toHaveLength(2);
+    expect(sseState.requests[1]).toMatchObject({
+      previous_response_id: "resp_cut",
+      reasoning: { experimental: { persistent: { deadline: "24h" } } },
+      input: [
+        { type: "function_call_output", call_id: "call_cut", output: "executed 0" },
+        { type: "function_call_output", call_id: "call_second", output: "executed 1" },
+      ],
+    });
+  });
+
+  it.each([
+    "archived",
+    "already retained",
+    "other model",
+    "completed",
+    "no deadline",
+    "other turn",
+  ])("replays only the same compacted Persistent deadline: %s", async (scenario) => {
+    const requestModel = { ...astra, id: "gpt-6.3-astra" };
+    const deadline = {
+      type: "reasoning_deadline",
+      id: "rd_old",
+      deadline: "2026-12-08T14:00:00Z",
+      reason: "turn_start",
+    };
+    const assistant = (id: string, withDeadline = false) => ({
+      role: "assistant" as const,
+      responseId: id,
+      provider: requestModel.provider,
+      api: requestModel.api,
+      model: requestModel.id,
+      stopReason: "toolUse" as const,
+      timestamp: 1,
+      usage: {
+        input: 10,
+        output: 1,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 11,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      content: [{ type: "toolCall" as const, id: `call_${id}`, name: "lookup", arguments: {} }],
+      openclawResponsesInputReplay: {
+        timing: [
+          ...(withDeadline ? [{ index: 0, item: deadline }] : []),
+          {
+            index: withDeadline ? 1 : 0,
+            item: {
+              type: "current_time_reminder",
+              id: `ctr_${id}`,
+              current_time: "2026-12-07T14:01:00Z",
+            },
+          },
+        ],
+      },
+    });
+    const original = assistant("original", scenario !== "no deadline");
+    const first = assistant("one", scenario === "already retained");
+    const last = assistant("two");
+    const timestamp = "2026-12-07T14:01:00Z";
+    const history = (id: string) =>
+      readCompactedToolHistory(
+        [
+          {
+            type: "message",
+            id: "a",
+            parentId: null,
+            timestamp,
+            message: {
+              ...original,
+              model: scenario === "other model" ? "other" : original.model,
+              stopReason: scenario === "completed" ? "stop" : "toolUse",
+            },
+          },
+          ...(scenario === "other turn"
+            ? [
+                {
+                  type: "message" as const,
+                  id: "b",
+                  parentId: "a",
+                  timestamp,
+                  message: userMessage("unrelated"),
+                },
+              ]
+            : []),
+          {
+            type: "message",
+            id: "c",
+            parentId: scenario === "other turn" ? "b" : "a",
+            timestamp,
+            message: first,
+          },
+          {
+            type: "compaction",
+            id: "d",
+            parentId: "c",
+            timestamp,
+            firstKeptEntryId: "c",
+            summary: "summary",
+            tokensBefore: 100,
+          },
+        ],
+        id,
+      );
+    const messages: Context["messages"] = [userMessage("summary")];
+    for (const message of [first, last]) {
+      messages.push(message, {
+        role: "toolResult",
+        toolName: "lookup",
+        toolCallId: `call_${message.responseId}`,
+        content: [{ type: "text", text: "done" }],
+        timestamp: 2,
+        isError: false,
+      });
+    }
+    for (const text of ["resume", "follow-up"]) {
+      const rejected = {
+        ...last,
+        content: [],
+        responseId: undefined,
+        openclawResponsesInputReplay: undefined,
+        stopReason: "error" as const,
+        errorMessage: "rejected",
+      };
+      messages.push(userMessage(text), rejected);
+    }
+    messages.push(userMessage("continue"));
+    sseState.outcomes.push(sdkUncitedCompletion("resp_new", "ack"));
+    const answer = await run(
+      { messages, tools: [functionTool("lookup")] },
+      {
+        persistentReasoning: { started: false },
+        readCompactedToolHistory: history,
+        onPayload: (payload) => ({ ...payload, store: true }),
+      },
+      requestModel,
+    );
+    if (scenario !== "archived" && scenario !== "already retained") {
+      expect(answer.errorCode).toBe("persistent_response_chain_lost");
+      expect(sseState.requests).toHaveLength(0);
+      return;
+    }
+    expect(answer.stopReason, answer.errorMessage).toBe("stop");
+    const input = sseState.requests[0]?.input;
+    if (!Array.isArray(input)) {
+      throw new Error("Expected full history");
+    }
+    expect(
+      input.filter(
+        (item) =>
+          item.type === "reasoning_deadline" ||
+          item.type === "current_time_reminder" ||
+          item.type === "configuration_update",
+      ),
+    ).toMatchObject([deadline, { id: "ctr_one" }, { id: "ctr_two" }]);
+    expect(input.slice(1, 4)).toMatchObject([
+      deadline,
+      { id: "ctr_one" },
+      { type: "function_call", call_id: "call_one" },
+    ]);
+    expect(JSON.stringify(input)).not.toContain("call_original");
   });
 
   it("replays the original Persistent clock on a wake after sessions_yield and a rejected follow-up", async () => {

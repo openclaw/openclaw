@@ -219,7 +219,7 @@ export { createAssistantOutput as createOpenAIResponsesAssistantOutput } from ".
 
 export type ConvertResponsesMessagesOptions = {
   includeSystemPrompt?: boolean;
-  replayPersistentTiming?: boolean;
+  replayPersistentTiming?: Parameters<typeof createResponsesInputReplay>[1];
   replayResponsesItemIds?: boolean;
   sessionId?: string;
   replayMode?: OpenAIResponsesReplayMode;

@@ -1,4 +1,8 @@
-import { PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE, type Api } from "@openclaw/llm-core/types";
+import {
+  PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE,
+  type Api,
+  type AssistantHistoryMessage,
+} from "@openclaw/llm-core/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   FunctionTool,
@@ -165,7 +169,8 @@ export type ReplayableResponseReasoningItem = Omit<ResponseReasoningItem, "id"> 
 };
 
 export type OpenAIResponsesOptions = BaseOpenAIStreamOptions & {
-  persistentReasoning?: { started: boolean };
+  persistentReasoning?: { started: boolean; compactedResponseId?: string };
+  readCompactedToolHistory?: (responseId: string) => readonly AssistantHistoryMessage[] | undefined;
   reasoning?: OpenAIRequestReasoningEffort;
   reasoningEffort?: OpenAIReasoningEffort;
   reasoningSummary?: "auto" | "detailed" | "concise" | null;

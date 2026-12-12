@@ -136,12 +136,13 @@ export function buildOpenAIResponsesParams(
     (options?.replayResponsesItemIds ?? policyAllowsReplayIds);
   const conversion = {
     includeSystemPrompt: !payloadPolicy.usesInstructionsField,
-    replayPersistentTiming: Boolean(
+    replayPersistentTiming:
       options?.persistentReasoning &&
       !options.persistentReasoning.started &&
       options[PROVIDER_STATE_SCOPE] &&
-      context.messages.at(-1)?.role === "user",
-    ),
+      context.messages.at(-1)?.role === "user"
+        ? (options.readCompactedToolHistory ?? true)
+        : false,
     replayResponsesItemIds,
     authProfileId: options?.authProfileId,
     mutableInput: hasMutableModelPayloadHook(options?.onPayload),

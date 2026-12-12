@@ -753,12 +753,42 @@ export function readOpenAIResponsesHttpContinuation(
   return resolved.continuationStatus === "continued" ? resolved.request : undefined;
 }
 
+function compactedToolBaseline(
+  state: ResponsesContinuationState,
+  request: ResponsesContinuationRequest,
+): ResponsesContinuationState | undefined {
+  const input = request.input;
+  if (!input || state.pendingToolCalls?.length) {
+    return undefined;
+  }
+  const lastResponseItems = state.lastResponseItems.filter((item) => item.type !== "reasoning");
+  const calls = responseToolCalls(lastResponseItems);
+  const lastCall = input.findLastIndex((item) => item.type === "function_call");
+  const start = lastCall + 1 - lastResponseItems.length;
+  if (!calls.length || start < 0) {
+    return undefined;
+  }
+  const results = input.slice(lastCall + 1).filter((item) => item.type === "function_call_output");
+  if (
+    results.length !== calls.length ||
+    calls.some((call, i) => !toolCallReplayShapes(call).includes(results[i]?.call_id ?? ""))
+  ) {
+    return undefined;
+  }
+  return {
+    ...state,
+    lastRequest: { ...state.lastRequest, input: input.slice(0, start) },
+    lastResponseItems,
+  };
+}
+
 /** Only the conversation writer's scope reaches the slot; every other run sends full input. */
 export function claimOpenAIResponsesHttpContinuation(
   params: HttpContinuationIdentity & {
     scope: ProviderStateScope;
     request: ResponsesContinuationRequest;
     persistentTask?: OpenAIResponsesOptions["persistentReasoning"];
+    compactedResponseId?: string;
     restoreRequest?: () => ResponsesContinuationRequest;
   },
 ) {
@@ -776,7 +806,15 @@ export function claimOpenAIResponsesHttpContinuation(
     deleteHttpContinuationIfOwned(key, previous);
   }
   const request = previous ? params.request : (params.restoreRequest?.() ?? params.request);
-  const resolved = resolveResponsesContinuationRequest(previous?.state, request);
+  const priorState = previous?.state;
+  const baseline = !params.compactedResponseId
+    ? priorState
+    : priorState &&
+        params.persistentTask?.started &&
+        params.compactedResponseId === priorState.lastResponseId
+      ? compactedToolBaseline(priorState, request)
+      : undefined;
+  const resolved = resolveResponsesContinuationRequest(baseline, request);
   const fullRequest = resolved.fullRequest ?? request;
   const continuationRequest = params.request.store === false ? fullRequest : resolved.request;
   const claimed = { kind: "claimed", sessionId, owner } as const;

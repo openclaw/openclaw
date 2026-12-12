@@ -301,6 +301,36 @@ function createResponsesTransportExecutor(config: {
             ),
           );
         const buildItemConflictRequest = () => itemRecovery.retry(buildRequest);
+        const compactedResponseId = persistent?.compactedResponseId;
+        if (persistent && compactedResponseId) {
+          delete persistent.compactedResponseId;
+          const index = context.messages.findLastIndex((message) => message.role === "assistant");
+          const response = context.messages[index];
+          if (
+            !persistent.started ||
+            response?.role !== "assistant" ||
+            response.stopReason !== "toolUse" ||
+            response.responseId !== compactedResponseId ||
+            response.model !== model.id ||
+            response.api !== model.api ||
+            response.provider !== model.provider
+          ) {
+            throw new ResponsesPersistentChainError();
+          }
+          const calls = response.content.filter((item) => item.type === "toolCall");
+          const results = context.messages
+            .slice(index + 1)
+            .filter((message) => message.role === "toolResult");
+          if (
+            !calls.length ||
+            calls.length !== results.length ||
+            calls.some(
+              (call, i) => call.id !== results[i]?.toolCallId || call.name !== results[i]?.toolName,
+            )
+          ) {
+            throw new ResponsesPersistentChainError();
+          }
+        }
         let params = await buildRequest();
         const asyncTools =
           asyncToolExecutionEligible &&
@@ -336,6 +366,7 @@ function createResponsesTransportExecutor(config: {
               ...identity,
               scope: providerState,
               persistentTask: persistent,
+              compactedResponseId,
               request,
               restoreRequest,
             });

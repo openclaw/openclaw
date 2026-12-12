@@ -51,6 +51,7 @@ import { resolveCacheRetention } from "../prompt-cache-retention.js";
 import {
   getPersistentReasoningState,
   type ProviderPromptState,
+  readCompactedToolHistory,
   readSettledTurnRequest,
   wrapStreamFnWithProviderPromptState,
 } from "../provider-prompt-state.js";
@@ -585,6 +586,11 @@ export async function prepareEmbeddedAttemptTransport(input: {
       ...(persistentReasoning && !persistentSummary
         ? {
             persistentReasoning,
+            readCompactedToolHistory: (responseId: string) =>
+              readCompactedToolHistory(
+                session.sessionManager[sessionManagerReadTranscriptBranch](),
+                responseId,
+              ),
             transport: "sse" as const,
           }
         : {}),

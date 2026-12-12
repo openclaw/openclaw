@@ -22,6 +22,7 @@ import type {
 } from "../../sessions/session-fork-context.types.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
+import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { log } from "./logger.js";
 import {
   fingerprintMessage,
@@ -51,7 +52,7 @@ type ProviderPromptSnapshot = {
 };
 
 export type ProviderPromptState = {
-  persistentReasoning?: { started: boolean };
+  persistentReasoning?: { started: boolean; compactedResponseId?: string };
   lastAttempt?: ProviderPromptSnapshot;
   lastRejected?: ProviderPromptSnapshot;
 };
@@ -121,6 +122,57 @@ export function readSettledTurnRequest(attempt: {
     prepared.model.id === attempt.model.id
     ? prepared.body
     : undefined;
+}
+
+export function readCompactedToolHistory(branch: readonly SessionEntry[], responseId: string) {
+  const boundary = branch.findLast(
+    (entry) => entry.type === "compaction" || entry.type === "reset",
+  );
+  if (boundary?.type !== "compaction") {
+    return undefined;
+  }
+  const start = branch.findIndex((entry) => entry.id === boundary.firstKeptEntryId);
+  if (start < 0) {
+    return undefined;
+  }
+  const first = branch
+    .slice(start, branch.indexOf(boundary))
+    .find((entry) => entry.type === "message");
+  if (first?.message.role !== "assistant" || first.message.responseId !== responseId) {
+    return undefined;
+  }
+  const history = [];
+  for (let i = start - 1; i >= 0; i--) {
+    const entry = branch[i];
+    if (!entry) {
+      break;
+    }
+    if (entry.type === "custom" || entry.type === "label" || entry.type === "session_info") {
+      continue;
+    }
+    if (entry.type !== "message") {
+      break;
+    }
+    if (entry.message.role === "toolResult") {
+      continue;
+    }
+    if (entry.message.role !== "assistant" || entry.message.stopReason !== "toolUse") {
+      break;
+    }
+    history.push(entry.message);
+  }
+  return history;
+}
+
+export function recordPersistentCompaction(runId: string, messages: readonly Message[]) {
+  const task = providerPromptStates.get(runId)?.persistentReasoning;
+  if (!task?.started) {
+    return;
+  }
+  const latest = messages.findLast((message) => message.role === "assistant");
+  if (latest?.stopReason === "toolUse" && latest.responseId) {
+    task.compactedResponseId = latest.responseId;
+  }
 }
 
 export function clearProviderPromptState(runId: string): void {
