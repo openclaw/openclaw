@@ -959,11 +959,11 @@ final class RootSidebarModel {
         self.sessionChangesDuringLoad = [:]
         // The one roster owner for the sidebar, the Sessions list and search: hidden runs never list.
         // Their run state seeds the baseline that decides when a later event needs a reload.
-        self.hiddenRunActivity = Dictionary(
-            sessions.filter { CommandCenterTab.isSubagentSessionKey($0.key) }
-                .map { ($0.key, $0.hasActiveRun == true || $0.hasActiveSubagentRun == true) },
-            uniquingKeysWith: { first, _ in first })
-        sessions = CommandCenterTab.listedSessions(sessions)
+        var hiddenActivity: [String: Bool] = [:]
+        sessions = CommandCenterTab.listedSessions(sessions) { key, active in
+            if hiddenActivity[key] == nil { hiddenActivity[key] = active }
+        }
+        self.hiddenRunActivity = hiddenActivity
         let heldRows = Dictionary(self.sessions.map { ($0.key, $0) }, uniquingKeysWith: { _, latest in latest })
         self.sessions = sessions.map { row in
             guard row.sessionId != nil, row.kind != nil, let held = heldRows[row.key] else { return row }
