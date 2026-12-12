@@ -32,6 +32,8 @@ const READABLE = "openclaw/fix-the-publish-button-for-renamed-8a82bd";
 
 async function fallbackSession(entry: Partial<SessionEntry>) {
   let persisted: () => SessionEntry | undefined = () => undefined;
+  // The registry records the real checkout root; the session entry must name the same one.
+  let repoRoot = "/repo";
   const worktree = { ...publicationWorktree(), id: WORKTREE_ID, branch: FALLBACK };
   mocks.findWorktree.mockImplementation(() => worktree);
   const loadSession = mocks.loadSession.getMockImplementation()!;
@@ -45,7 +47,7 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
         worktree: {
           id: WORKTREE_ID,
           branch: FALLBACK,
-          repoRoot: "/repo",
+          repoRoot,
           // The PR a first publication binds, as the persisted session row carries it.
           githubPullRequest: persisted()?.worktree?.githubPullRequest,
         },
@@ -61,6 +63,7 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
     mocks,
     commandResult,
   });
+  repoRoot = workspace.cwd;
   const session = await persistPublicationTestSession();
   persisted = () => session.read();
   const registryRead = await vi.importActual<typeof import("../agents/worktrees/registry-read.js")>(
