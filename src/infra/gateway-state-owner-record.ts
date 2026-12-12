@@ -14,6 +14,7 @@ import {
 } from "../shared/pid-alive.js";
 import { resolveOpenClawStateDirForDatabasePath } from "../state/openclaw-state-db.paths.js";
 import { readProcessMachineIdentity } from "./current-machine-identity.js";
+import { readProcessInstance } from "./current-process-instance.js";
 import { acquireFileLockSync } from "./file-lock-manager.js";
 import {
   describeGatewayLockHolder,
@@ -174,6 +175,7 @@ export function defaultPayload(databasePath: string): LockPayload {
     processNamespace: readGatewayLockProcessNamespace(),
     pidNsInitStartTicks: getProcessStartTime(1) ?? undefined,
     machineIdentity: process.platform === "darwin" ? readProcessMachineIdentity() : undefined,
+    processInstance: readProcessInstance(),
     ...(parentPid === undefined ? {} : { parentPid }),
     ...(parentStartTime === null ? {} : { parentStartTime }),
     ...(startTime === null ? {} : { startTime }),
