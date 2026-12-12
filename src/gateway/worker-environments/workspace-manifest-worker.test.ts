@@ -23,7 +23,6 @@ import {
   captureWorkspaceSnapshot,
   parseWorkspaceManifestPair,
   prepareWorkspaceBaseRefresh,
-  workspaceManifestPaths,
 } from "./workspace-manifest-worker.js";
 import type { WorkerWorkspaceManifestEntry } from "./workspace-manifest.js";
 import { workspaceProcessTestEntrypoints } from "./workspace-process-runtime.test-support.js";
