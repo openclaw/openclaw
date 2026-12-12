@@ -159,12 +159,13 @@ describe("sendMessageSlack Enterprise listener scope", () => {
       ...enterpriseOptions(client, "T1", writeClient),
       mediaUrl: "https://example.com/image.png",
       textLimit: 8,
+      mediaMaxBytes: 5,
       threadTs: "1712345678.123456",
-      cfg: { channels: { slack: { unfurlLinks: true, unfurlMedia: true, mediaMaxMb: 1 } } },
+      cfg: { channels: { slack: { unfurlLinks: true, unfurlMedia: true } } },
     });
 
     expect(loadOutboundMediaFromUrl.mock.calls).toMatchObject([
-      ["https://example.com/image.png", { maxBytes: 1024 * 1024 }],
+      ["https://example.com/image.png", { maxBytes: 5 }],
     ]);
     expect(fetchWithSsrFGuard.mock.calls).toMatchObject([
       [{ auditContext: "slack-enterprise-immediate-upload" }],

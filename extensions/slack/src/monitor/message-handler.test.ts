@@ -500,7 +500,7 @@ describe("createSlackMessageHandler", () => {
     expect(context.cfg).toBe(startupConfig);
   });
 
-  it("downloads with the media limit published after the monitor started", async () => {
+  it("uses the media limits published after the monitor started", async () => {
     const startupConfig: OpenClawConfig = { channels: { slack: { mediaMaxMb: 20 } } };
     const raisedConfig: OpenClawConfig = { channels: { slack: { mediaMaxMb: 250 } } };
     setRuntimeConfigSnapshot(startupConfig, startupConfig);
@@ -510,8 +510,21 @@ describe("createSlackMessageHandler", () => {
     await handler(makeMessage("1.9004", "archive", { channel: "D1", user: "U1" }));
     await runOnFlush([queuedEntries()[0]!]);
 
-    expect(prepareMock.mock.calls.map(([params]) => params?.ctx.mediaLimit)).toEqual([
-      { maxBytes: 250 * 1024 * 1024, source: "channel", channel: "slack", accountId: "default" },
+    expect(
+      prepareMock.mock.calls.map(([params]) => ({
+        inbound: params?.ctx.mediaLimit,
+        outboundReplies: params?.ctx.mediaMaxBytes,
+      })),
+    ).toEqual([
+      {
+        inbound: {
+          maxBytes: 250 * 1024 * 1024,
+          source: "channel",
+          channel: "slack",
+          accountId: "default",
+        },
+        outboundReplies: 250 * 1024 * 1024,
+      },
     ]);
   });
 
