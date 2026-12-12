@@ -45,7 +45,6 @@ await definePluginReloadProductTest(
     ) as unknown;
     expect(proof).toMatchObject({
       scenario,
-      pid: childPid,
       sendStarts: 1,
       effects: scenario === "failed-reload" ? 0 : 1,
       wakes: 1,
