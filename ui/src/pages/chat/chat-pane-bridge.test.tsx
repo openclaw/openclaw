@@ -343,11 +343,11 @@ it.each([
       );
       expect(view.pane.querySelector(".agent-chat__input")).toBeNull();
       expect(view.pane.querySelector('[data-cached-session="true"]')).not.toBeNull();
-      if (outcome === "holding") {
-        // The existing held-warm split is inside the mounted pane, not before it.
+      if (warmFrame) {
+        // The warm-document split survives expiry of the visibility hold.
         expect(yieldTask).toHaveBeenCalledOnce();
         expect(view.pane.textContent).not.toContain("Stored conversation");
-        expect(view.pane.querySelector(".chat-conversation-loading")).toBeNull();
+        expect(view.pane.querySelector(".chat-conversation-loading")).not.toBeNull();
         yielding.resolve();
         await yielding.promise;
         flush();
