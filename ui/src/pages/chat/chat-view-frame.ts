@@ -17,7 +17,7 @@ import type {
   ChatSelectionAnnotation,
   ChatSelectionSource,
 } from "../../lib/chat/chat-types.ts";
-import { readDiscardedOutboxSendAt } from "../../lib/chat/outbox-store.ts";
+import { readRetiredOutboxFailureRuns } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import {
@@ -274,29 +274,30 @@ export function createChatViewFrame(
   const startupLabel = createMemo(() =>
     chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
   );
-  const failureRetirement = createMemo(() => {
-    const olderRuns = new Set<string>();
+  const retiredFailureRuns = createMemo(() => {
+    const retired = new Set(
+      historyState
+        ? readRetiredOutboxFailureRuns(
+            historyState,
+            resolveUiConversationIdentity(historyState, props.sessionKey),
+          )
+        : [],
+    );
+    for (const item of queue) {
+      if (item.supersededFailureRunId) {
+        retired.add(item.supersededFailureRunId);
+      }
+    }
     let laterUserInput = false;
     for (let i = props.messages.length - 1; i >= 0; i--) {
       const message = asNullableRecord(props.messages[i]);
       const runId = laterUserInput && asNullableRecord(message?.openclawRunError)?.runId;
       if (typeof runId === "string") {
-        olderRuns.add(runId);
+        retired.add(runId);
       }
       laterUserInput ||= message?.role === "user" && message.display !== false;
     }
-    const discardedAt =
-      historyState &&
-      readDiscardedOutboxSendAt(
-        historyState,
-        resolveUiConversationIdentity(historyState, props.sessionKey),
-      );
-    const submittedAt = Math.max(
-      discardedAt ?? -Infinity,
-      ...queue.map((item) => item.createdAt),
-      ...(pendingInputs?.page.items.map((input) => input.acceptedAt) ?? []),
-    );
-    return (runId: string, timestamp: number) => olderRuns.has(runId) || timestamp <= submittedAt;
+    return retired;
   });
   const threadProps: ChatThreadProps = merge(presentation ?? props, {
     asyncQuestions,
@@ -316,7 +317,7 @@ export function createChatViewFrame(
     failureActionsRunId: props.runActive
       ? undefined
       : chatFailureRunId(props.runError, props.selectedSession),
-    isFailureRetired: (runId, timestamp) => failureRetirement()(runId, timestamp),
+    isFailureRetired: (runId) => retiredFailureRuns().has(runId),
     questionPrompts: props.gatewayQuestionPrompts,
     agents: props.agentsList?.agents,
     onOpenImage: openImage,

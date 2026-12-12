@@ -15,6 +15,7 @@ import {
 } from "../sessions/session-key.ts";
 import type { ChatQueueItem } from "./chat-types.ts";
 import {
+  MAX_STORED_QUEUE_ITEMS,
   MAX_STORED_SESSIONS,
   normalizeStoredSession,
   type StoredComposerRecovery,
@@ -395,12 +396,10 @@ export function readStoredOutboxStore(
       observeDraftRevision(session.draftRevision);
       rememberDraftRevision(storage, target.key, key, session.draftRevision);
     }
-    if (store.discardedSendAt) {
-      const discarded = Object.entries(store.discardedSendAt)
-        .filter(([key, at]) => parseStoredChatOutboxScope(key) && Number.isFinite(at))
-        .toSorted((a, b) => b[1] - a[1])
-        .slice(0, MAX_STORED_SESSIONS);
-      store.discardedSendAt = discarded.length ? Object.fromEntries(discarded) : undefined;
+    if (isRecord(store.retiredFailureRuns)) {
+      store.retiredFailureRuns = retainOutboxFailureRetirements(store.retiredFailureRuns);
+    } else {
+      delete store.retiredFailureRuns;
     }
   }
   if (target.recoveryScope) {
@@ -574,18 +573,36 @@ export function readProjectedOutboxStore(
   return store;
 }
 
-export function readDiscardedOutboxSendAt(state: ChatComposerScope, scope: StoredChatOutboxScope) {
+function retainOutboxFailureRetirements(retirements: Record<string, unknown>) {
+  return Object.fromEntries(
+    Object.entries(retirements)
+      .flatMap(([key, value]) => {
+        if (!parseStoredChatOutboxScope(key) || !Array.isArray(value)) {
+          return [];
+        }
+        const runIds = value
+          .filter((runId): runId is string => typeof runId === "string" && !!runId.trim())
+          .slice(-MAX_STORED_QUEUE_ITEMS);
+        return runIds.length ? [[key, runIds] as const] : [];
+      })
+      .slice(-MAX_STORED_SESSIONS),
+  );
+}
+
+export function readRetiredOutboxFailureRuns(
+  state: ChatComposerScope,
+  scope: StoredChatOutboxScope,
+): readonly string[] {
   const storage = getSafeSessionStorage();
-  if (!storage) {
-    return undefined;
+  if (storage) {
+    try {
+      const store = readProjectedOutboxStore(storage, storageTargetForComposer(state));
+      return store.retiredFailureRuns?.[storedChatOutboxScopeKey(scope)] ?? [];
+    } catch {
+      return [];
+    }
   }
-  try {
-    return readProjectedOutboxStore(storage, storageTargetForComposer(state)).discardedSendAt?.[
-      storedChatOutboxScopeKey(scope)
-    ];
-  } catch {
-    return undefined;
-  }
+  return [];
 }
 
 export function writeStoredOutboxStore(
@@ -659,12 +676,11 @@ export function writeStoredOutboxStore(
       throw new Error("Required chat outbox destination exceeds retention; source retained");
     }
   }
-  const discarded = Object.entries(store.discardedSendAt ?? {})
-    .toSorted((a, b) => b[1] - a[1])
-    .slice(0, MAX_STORED_SESSIONS);
+  const retiredFailureRuns = retainOutboxFailureRetirements(store.retiredFailureRuns ?? {});
+  const hasRetiredFailureRuns = Object.keys(retiredFailureRuns).length > 0;
   if (
     retained.length === 0 &&
-    discarded.length === 0 &&
+    !hasRetiredFailureRuns &&
     Object.keys(store.recovery).length === 0 &&
     !pendingLegacyTransfers.has(store) &&
     !store.legacyReceipts
@@ -682,7 +698,7 @@ export function writeStoredOutboxStore(
     gatewayOwner: target.gatewayOwner,
     sessions: Object.fromEntries(retained),
     recovery: store.recovery,
-    ...(discarded.length ? { discardedSendAt: Object.fromEntries(discarded) } : {}),
+    ...(hasRetiredFailureRuns ? { retiredFailureRuns } : {}),
     ...(store.legacyReceipts ? { legacyReceipts: store.legacyReceipts } : {}),
   };
   const payload = JSON.stringify(retainedStore);

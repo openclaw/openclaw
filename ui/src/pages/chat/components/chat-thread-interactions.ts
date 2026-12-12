@@ -210,7 +210,7 @@ export type ChatThreadProps = Omit<
     onRefreshRunFailure?: (runId: string) => void;
     failureActionsRunId?: string;
     failurePresentationPending?: boolean;
-    isFailureRetired?: (runId: string, timestamp: number) => boolean;
+    isFailureRetired?: (runId: string) => boolean;
     onDismissPendingInput?: (inputId: string) => void;
     waitingApproval?: boolean;
     questionPrompts?: readonly QuestionPrompt[];

@@ -6,7 +6,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   captureChatOutboxAdmission,
-  readDiscardedOutboxSendAt,
+  readRetiredOutboxFailureRuns,
 } from "../../lib/chat/outbox-store.ts";
 import { PRESENTATION_CHANGED_EVENT } from "../../lib/presentation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
@@ -232,6 +232,7 @@ it.each(["discard", "consumed"] as const)(
       sendRunId: "answer-run",
       sendAttempts: 1,
       sendError: "Synthetic rejection",
+      supersededFailureRunId: "superseded-failure",
     };
     const panes = ["first", "second"].map((paneId) => {
       const element = createComposerContainer();
@@ -295,7 +296,7 @@ it.each(["discard", "consumed"] as const)(
       discard().click();
       expect(rejectedWrite).toHaveBeenCalledOnce();
       rejectedWrite.mockRestore();
-      expect(readDiscardedOutboxSendAt(first.host, scope)).toBeUndefined();
+      expect(readRetiredOutboxFailureRuns(first.host, scope)).toEqual([]);
       for (const { element, host } of panes) {
         expect(host.chatQueue.map(({ id }) => id)).toEqual([row.id]);
         expect(dock(element)).toBeNull();
@@ -312,8 +313,8 @@ it.each(["discard", "consumed"] as const)(
           },
         );
       }
-      expect(readDiscardedOutboxSendAt(first.host, scope)).toBe(
-        outcome === "discard" ? row.createdAt : undefined,
+      expect(readRetiredOutboxFailureRuns(first.host, scope)).toEqual(
+        outcome === "discard" ? ["superseded-failure"] : [],
       );
       for (const { element, host, props } of panes) {
         expect(host.chatQueue).toEqual([]);

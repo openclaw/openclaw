@@ -34,13 +34,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 const legacy = { id: "legacy", text: "legacy private input", createdAt: 1 };
-function fixture() {
+function fixture(requestHandlers: Record<string, unknown> = {}) {
   const host = makeChatHost({
     settings: { gatewayUrl: "wss://gateway.example" },
     agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
     sessionKey: "agent:main:shared",
     chatMessage: "",
-    requestHandlers: {},
+    requestHandlers,
   });
   let account = "account-a";
   Object.defineProperty(host.client, "recoveryScope", { get: () => account });
@@ -143,6 +143,43 @@ it("never projects or drains unowned rows from an account-qualified bucket", asy
   expect(outboxes(host)).toEqual([]);
   expect(requestCalls(host.request, "chat.send")).toEqual([]);
   expect(sessionStorage.getItem(source.key)).toBe(source.raw);
+});
+
+it("delivers a stored v4 input that predates failure retirement markers", async () => {
+  const { host } = fixture({
+    "chat.send": { status: "started", runId: "legacy-run" },
+  });
+  const target = storageTargetForGateway(host.settings.gatewayUrl, "account-a");
+  const scope = capture(host, host.sessionKey).scope;
+  sessionStorage.setItem(
+    target.key,
+    JSON.stringify({
+      version: 4,
+      gatewayOwner: target.gatewayOwner,
+      recovery: {},
+      sessions: {
+        [storedChatOutboxScopeKey(scope)]: {
+          updatedAt: 1,
+          queue: [
+            {
+              ...legacy,
+              ...scope,
+              storageScope: JSON.stringify([target.gatewayOwner, "account-a"]),
+              sendRunId: "legacy-run",
+              sendState: "failed",
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await resume(host);
+  expect(host.chatQueue).toMatchObject([{ id: legacy.id, text: legacy.text, sendState: "failed" }]);
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+  await retry(host, legacy.id);
+  expect(requestCalls(host.request, "chat.send")).toEqual([
+    ["chat.send", expect.objectContaining({ message: legacy.text }), expect.anything()],
+  ]);
 });
 
 const accountState = (account = "account-a") => ({

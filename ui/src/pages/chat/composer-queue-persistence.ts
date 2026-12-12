@@ -242,9 +242,12 @@ export function updateStoredChatComposerQueueItems(
       }
       if (next === null) {
         const row = nextQueue[index]!;
-        if (discardRejected && row.sendState === "failed") {
-          const discarded = (store.discardedSendAt ??= {});
-          discarded[storeSessionKey] = Math.max(discarded[storeSessionKey] ?? 0, row.createdAt);
+        if (discardRejected && row.sendState === "failed" && row.supersededFailureRunId) {
+          const retired = (store.retiredFailureRuns ??= {});
+          const runId = row.supersededFailureRunId;
+          const older = retired[storeSessionKey]?.filter((id) => id !== runId) ?? [];
+          delete retired[storeSessionKey];
+          retired[storeSessionKey] = [...older, runId];
         }
         nextQueue.splice(index, 1);
       } else {

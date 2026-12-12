@@ -126,6 +126,9 @@ suite.define(() => {
       await offer.click();
       await page.getByText(/^Trying again at /).waitFor();
       await stop.waitFor();
+      // Escape belongs to the open tooltip until the pointer leaves its trigger.
+      await composer.hover();
+      await page.getByRole("tooltip").waitFor({ state: "hidden" });
       await composer.press("Escape");
       await offer.waitFor();
       await gateway.setMethodDelay("sessions.messages.subscribe", null);
@@ -398,9 +401,16 @@ suite.define(() => {
     "retires the failure at the $source send, before Gateway acceptance, then $disposition",
     async ({ source, disposition }) => {
       await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
+        const now = Date.now();
+        if (disposition === "discard") {
+          await page.addInitScript(() => {
+            Object.defineProperty(performance, "timeOrigin", {
+              value: performance.timeOrigin + 5 * 60_000,
+            });
+          });
+        }
         const { gateway, runId } = await openRun(page);
         await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
-        const now = Date.now();
         const historyMessages = [
           message("user", prompt, now - 3, ["input", 1, runId]),
           message("assistant", partial, now - 2, ["partial", 2, runId]),
@@ -549,6 +559,51 @@ suite.define(() => {
           await assertDismissed();
           expect(await paragraph(page, nextText).count()).toBe(0);
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+
+          const laterText = "A later request accepted by the Gateway";
+          await draft.fill(laterText);
+          await page.getByRole("button", { name: "Send message" }).click();
+          const later = await gateway.waitForRequest("chat.send", {
+            match: { message: laterText },
+          });
+          assert(isRecord(later.params) && typeof later.params.idempotencyKey === "string");
+          const laterRunId = later.params.idempotencyKey;
+          await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+          const laterFailedAt = now + 60_000;
+          const browserSendTime = await page.evaluate(
+            () => performance.timeOrigin + performance.now(),
+          );
+          expect(browserSendTime).toBeGreaterThan(laterFailedAt);
+          const laterFailed = {
+            key: sessionKey,
+            kind: "direct",
+            updatedAt: laterFailedAt,
+            endedAt: laterFailedAt,
+            status: "failed",
+            lastRunId: laterRunId,
+          };
+          const laterHistory = [
+            ...historyMessages,
+            message("user", laterText, laterFailedAt - 1, ["later-input", 4, laterRunId], {
+              __openclaw: { id: "later-input", seq: 4, idempotencyKey: laterRunId },
+            }),
+            message("custom", summary, laterFailedAt, ["later-failure", 5, laterRunId], {
+              customType: "run-failed-before-reply",
+              openclawRunError: { runId: laterRunId, summary },
+            }),
+          ];
+          await gateway.setSessionsListResponse({ sessions: [laterFailed] });
+          await gateway.setMethodResponse("chat.history", {
+            messages: laterHistory,
+            sessionInfo: laterFailed,
+          });
+          await chat(gateway, laterRunId, "error", { errorMessage: summary });
+          await page.reload();
+          await paragraph(page, laterText).waitFor();
+          await paragraph(page, partial).waitFor();
+          await retryAction.waitFor();
+          expect(await failureRow.count()).toBe(1);
+          expect(await oldSlot.locator(".chat-run-failure-row").count()).toBe(0);
           return;
         }
         await gateway.deferNext("chat.send");
