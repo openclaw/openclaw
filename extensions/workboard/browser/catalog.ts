@@ -21,9 +21,8 @@ export class WorkboardCatalog {
   private refused = false;
   private disposed = false;
   private readonly retry = new WorkboardReadRetry();
-  private load: Promise<boolean> | null = null;
+  private load: Promise<void> | null = null;
   private pending = false;
-  private generation = 0;
   private lastChange: ReturnType<typeof normalizeWorkboardChange> = null;
 
   constructor(
@@ -94,62 +93,46 @@ export class WorkboardCatalog {
     if (this.disposed || this.refused || this.retry.pending || !client || !this.access) {
       return;
     }
-    const generation = this.generation;
-    void this.ensure(client).then((loaded) => {
-      if (this.disposed || generation !== this.generation) {
-        return;
-      }
-      if (loaded || this.refused) {
-        this.retry.reset();
-        return;
-      }
-      this.retry.schedule(() => this.ensureAndRecover());
-    });
-  }
-
-  private async ensure(client: GatewayBrowserClient): Promise<boolean> {
     if (this.load) {
       this.pending = true;
-      return this.load;
+      return;
     }
-    const generation = this.generation;
     const load = Promise.resolve().then(async () => {
+      let loaded = false;
       try {
         do {
-          if (generation !== this.generation) {
-            return false;
+          if (this.load !== load) {
+            return;
           }
           this.pending = false;
           const payload = await client.request("workboard.boards.list", {});
-          if (
-            generation !== this.generation ||
-            !isRecord(payload) ||
-            !Array.isArray(payload.boards)
-          ) {
-            return false;
+          if (this.load !== load || !isRecord(payload) || !Array.isArray(payload.boards)) {
+            return;
           }
           const { boards } = normalizeCardsPayload({ boards: payload.boards });
           getWorkboardState(this.host).boards = boards;
           this.publishCatalog(boards, true);
         } while (this.pending);
-        return true;
+        loaded = true;
       } catch (error) {
-        if (generation === this.generation) {
+        if (this.load === load) {
           this.refused = isWorkboardReadRefused(error, "workboard.boards.list");
         }
-        return false;
       } finally {
         if (this.load === load) {
           this.load = null;
+          if (loaded || this.refused) {
+            this.retry.reset();
+          } else {
+            this.retry.schedule(() => this.ensureAndRecover());
+          }
         }
       }
     });
     this.load = load;
-    return load;
   }
 
   private invalidate(): void {
-    this.generation += 1;
     this.load = null;
     this.pending = false;
     this.lastChange = null;
