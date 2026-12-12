@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
-import type { OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
+import { ProviderAuthFailure, type OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
 import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
@@ -341,7 +341,7 @@ describe("loopback login", () => {
     expect(login).not.toHaveProperty("profileAccess");
     expect(server.complete).toHaveBeenCalledWith(expect.objectContaining({ status: 200 }));
     expect(server.close).toHaveBeenCalled();
-    expect(progress.stop).toHaveBeenCalledWith("Kilo Gateway sign-in complete");
+    expect(progress.stop).toHaveBeenCalledWith("Kilo Gateway authorization received");
     expect(release).toHaveBeenCalledTimes(2);
   });
 
@@ -600,6 +600,22 @@ describe("browser launch fallback", () => {
     );
     expect(requestAt(0).url).toBe("https://uts.kiloapps.io/device_authorization");
   });
+
+  it("closes the loopback listener and falls back to device sign-in when openUrl returns false", async () => {
+    const server = mockLoopbackServer();
+    reply(devicePayload);
+    reply(issuedTokens());
+    reply(profilePayload());
+    const { ctx } = authContext();
+    ctx.openUrl = vi.fn(async () => false as unknown as void);
+    const pending = loginKilocodeOAuth(ctx);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
+    const login = await pending;
+    expect(login.access).toBe("inference-access");
+    expect(server.close).toHaveBeenCalled();
+    expect(requestAt(0).url).toBe("https://uts.kiloapps.io/device_authorization");
+  });
 });
 
 describe("device code login", () => {
@@ -644,7 +660,7 @@ describe("device code login", () => {
       grant_type: "urn:ietf:params:oauth:grant-type:device_code",
       device_code: "d".repeat(43),
     });
-    expect(progress.stop).toHaveBeenCalledWith("Kilo Gateway sign-in complete");
+    expect(progress.stop).toHaveBeenCalledWith("Kilo Gateway authorization received");
   });
 
   it("opens the bare device URL before publishing the code in the hosted flow", async () => {
@@ -689,13 +705,33 @@ describe("device code login", () => {
     expect(requestAt(0).url).toBe("https://uts.kiloapps.io/device_authorization");
   });
 
-  it("rejects a device response whose verification URI is not the bare device page", async () => {
+  it("rejects a device response whose verification URI is not the bare device page as provider_unavailable", async () => {
     reply({
       ...devicePayload,
       verification_uri: "https://uts.kiloapps.io/device#user_code=ABCD-EFGH",
     });
     const { ctx } = authContext({ isRemote: true });
-    await expect(loginKilocodeOAuth(ctx)).rejects.toThrow(/invalid device authorization/u);
+    const error = await loginKilocodeOAuth(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "provider_unavailable", recovery: "wait" });
+    expect(ctx.prompter.note).not.toHaveBeenCalled();
+  });
+
+  it("maps a 503 from /device_authorization to provider_unavailable", async () => {
+    reply({ error: "server_error" }, 503);
+    const { ctx } = authContext({ isRemote: true });
+    const error = await loginKilocodeOAuth(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "provider_unavailable", recovery: "wait" });
+    expect(ctx.prompter.note).not.toHaveBeenCalled();
+  });
+
+  it("maps invalid_client from /device_authorization to client_misconfigured", async () => {
+    reply({ error: "invalid_client" }, 400);
+    const { ctx } = authContext({ isRemote: true });
+    const error = await loginKilocodeOAuth(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
     expect(ctx.prompter.note).not.toHaveBeenCalled();
   });
 
@@ -747,32 +783,37 @@ describe("device code login", () => {
     expect(guardedFetch).toHaveBeenCalledTimes(2);
   });
 
-  it("reports HTTP 429 from /device_authorization with Retry-After as rate limiting", async () => {
+  it("reports HTTP 429 from /device_authorization with Retry-After as typed rate_limited", async () => {
     reply({ error: "temporarily_unavailable" }, 429, { "Retry-After": "90" });
     const { ctx } = authContext({ isRemote: true });
     const pending = loginKilocodeOAuth(ctx).catch((caught: unknown) => caught);
     await vi.advanceTimersByTimeAsync(0);
     const error = await pending;
-    expect(error).toBeInstanceOf(Error);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({
+      reason: "rate_limited",
+      recovery: "wait",
+      retryAfterMs: 90_000,
+    });
     expect((error as Error).message).toMatch(
       /rate limited \(HTTP 429\)\. Wait 90 seconds, then request a fresh code/u,
     );
-    expect((error as Error).message).not.toMatch(/invalid device authorization/u);
     expect(ctx.prompter.note).not.toHaveBeenCalled();
     expect(guardedFetch).toHaveBeenCalledTimes(1);
   });
 
-  it("reports HTTP 429 from /device_authorization without Retry-After as rate limiting", async () => {
+  it("reports HTTP 429 from /device_authorization without Retry-After as typed rate_limited", async () => {
     reply({ error: "temporarily_unavailable" }, 429);
     const { ctx } = authContext({ isRemote: true });
     const pending = loginKilocodeOAuth(ctx).catch((caught: unknown) => caught);
     await vi.advanceTimersByTimeAsync(0);
     const error = await pending;
-    expect(error).toBeInstanceOf(Error);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "rate_limited", recovery: "wait" });
+    expect((error as ProviderAuthFailure).retryAfterMs).toBeUndefined();
     expect((error as Error).message).toMatch(
       /rate limited \(HTTP 429\)\. Wait a moment, then request a fresh code/u,
     );
-    expect((error as Error).message).not.toMatch(/invalid device authorization/u);
     expect(ctx.prompter.note).not.toHaveBeenCalled();
     expect(guardedFetch).toHaveBeenCalledTimes(1);
   });

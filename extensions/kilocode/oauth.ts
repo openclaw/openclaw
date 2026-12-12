@@ -565,8 +565,17 @@ async function loginLoopback(
     );
     assertCurrent();
     try {
-      await ctx.openUrl(authorizeUrl);
+      const openResult: unknown = await ctx.openUrl(authorizeUrl);
+      if (!ctx.prompter.openUrl && openResult === false) {
+        assertCurrent();
+        throw new LoopbackUnavailableError(
+          "Kilo Gateway browser could not be opened for sign-in.",
+        );
+      }
     } catch (cause) {
+      if (cause instanceof LoopbackUnavailableError) {
+        throw cause;
+      }
       assertCurrent();
       if (!ctx.prompter.openUrl) {
         throw new LoopbackUnavailableError(
@@ -629,7 +638,9 @@ async function loginLoopback(
     completed = true;
     return login;
   } finally {
-    progress.stop(completed ? "Kilo Gateway sign-in complete" : "Kilo Gateway sign-in stopped");
+    progress.stop(
+      completed ? "Kilo Gateway authorization received" : "Kilo Gateway sign-in stopped",
+    );
     await server.close();
   }
 }
@@ -728,11 +739,16 @@ async function loginDeviceCode(
   });
   assertCurrent();
   if (issued.status === 429) {
-    throw new Error(
+    const providerDetail =
       issued.retryAfterSeconds !== undefined
         ? `Kilo Gateway sign-in was rate limited (HTTP 429). Wait ${issued.retryAfterSeconds} seconds, then request a fresh code to sign in again.`
-        : "Kilo Gateway sign-in was rate limited (HTTP 429). Wait a moment, then request a fresh code to sign in again.",
-    );
+        : "Kilo Gateway sign-in was rate limited (HTTP 429). Wait a moment, then request a fresh code to sign in again.";
+    throw new ProviderAuthFailure("rate_limited", {
+      providerDetail,
+      ...(issued.retryAfterSeconds !== undefined
+        ? { retryAfterMs: issued.retryAfterSeconds * 1000 }
+        : {}),
+    });
   }
   const record = issued.record;
   const lifetimeMs =
@@ -762,7 +778,15 @@ async function loginDeviceCode(
     pollMs === undefined ||
     pollMs > MAX_TIMER_TIMEOUT_MS
   ) {
-    throw new Error("Kilo Gateway OAuth returned an invalid device authorization response.");
+    const oauthError = readNonBlankString(record?.error);
+    if (
+      oauthError === "invalid_client" ||
+      oauthError === "invalid_request" ||
+      oauthError === "invalid_scope"
+    ) {
+      throw providerAuthFailureFromOAuthError(oauthError);
+    }
+    throw new ProviderAuthFailure("provider_unavailable");
   }
   if (ctx.prompter.deviceCode) {
     try {
@@ -825,7 +849,9 @@ async function loginDeviceCode(
     }
     throw new ProviderAuthFailure("device_code_expired");
   } finally {
-    progress.stop(completed ? "Kilo Gateway sign-in complete" : "Kilo Gateway sign-in stopped");
+    progress.stop(
+      completed ? "Kilo Gateway authorization received" : "Kilo Gateway sign-in stopped",
+    );
   }
 }
 

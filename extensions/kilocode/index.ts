@@ -82,7 +82,7 @@ export default defineSingleProviderPluginEntry({
           const login = await (await loadOAuth()).loginKilocodeOAuth(ctx);
           ctx.assertCurrent?.();
           const notes = [
-            "Kilo Gateway sign-in complete. Tokens refresh automatically. Disconnecting in OpenClaw removes the local sign-in; Gateway Disconnect also revokes the grant at Kilo.",
+            "Kilo Gateway OAuth tokens refresh automatically. Disconnecting in OpenClaw removes the local sign-in; Gateway Disconnect also revokes the grant at Kilo.",
           ];
           const credentialExtra = {
             clientId: KILOCODE_OAUTH_CLIENT_ID,
