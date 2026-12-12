@@ -98,6 +98,30 @@ struct ChatViewModelOptimisticSendTests {
         #expect(vm.canSend)
     }
 
+    @Test func `a rejected live message returns above text typed while sending`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.sendGate = gate
+            $0.sendResponseErrors = true
+        }
+        let vm = await Self.loadedViewModel(transport, outbox: store)
+        defer { vm.detachTransport() }
+        await settleComposerDraft(vm)
+        vm.input = "first message"
+        let send = try #require(vm.send())
+        await gate.waitUntilStarted()
+        vm.input = "next draft"
+        await gate.release()
+        await send.value
+
+        #expect(vm.input == "first message\n\nnext draft")
+        #expect(Self.userRows(vm).isEmpty)
+        #expect(await store.loadCommands().isEmpty)
+    }
+
     #if os(iOS)
     @Test func `send takes a tile still preparing and delivers it once staged`() async throws {
         let (store, _, directory) = try makeOutboxStore()
