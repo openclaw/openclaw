@@ -167,9 +167,23 @@ suite.define(() => {
           .poll(() => outboxPaneFor(page).locator(".chat-attachment-thumb").count())
           .toBe(3);
         await sendOutboxMessage(page);
-        await outboxPaneFor(page)
-          .getByText("Here is the diagram.", { exact: true })
-          .waitFor({ timeout: 30_000 });
+        // The transcript live region briefly repeats the reply text; wait on the reply bubble.
+        const reply = outboxPaneFor(page)
+          .locator(".chat-group.assistant .chat-bubble")
+          .filter({ hasText: "Here is the diagram." });
+        await expect.poll(() => reply.count(), { timeout: 30_000 }).toBeGreaterThan(0);
+        await page
+          .getByRole("button", { name: "Stop", exact: true })
+          .waitFor({ state: "detached" });
+        await expect.poll(() => reply.count()).toBe(1);
+        await expect
+          .poll(
+            async () =>
+              JSON.stringify(await client.request("chat.history", { sessionKey })).split(
+                "Here is the diagram.",
+              ).length - 1,
+          )
+          .toBe(1);
 
         // A tool result screenshot and remote/cross-origin media, stored as real transcript rows.
         const append = (message: Record<string, unknown>) =>
