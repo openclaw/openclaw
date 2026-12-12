@@ -4046,7 +4046,7 @@ prepare_stopped_git_gateway() {
         owner="${selection#stopped }"
     fi
     if [[ -f "$owner/$entry" ]]; then
-        selection="$(cd "$owner" && "$node" --import tsx/esm "$entry" \
+        selection="$(cd "$owner/src/update" && "$node" --import tsx/esm "$owner/$entry" \
             "$checkout" "${gateway_status_before:-}" "$current" "$revision" "$changes" "$invocation_dir")" || return $?
     elif [[ "$changes" == dirty ]]; then
         selection=dirty
