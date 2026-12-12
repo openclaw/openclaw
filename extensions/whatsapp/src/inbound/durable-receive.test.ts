@@ -9,7 +9,11 @@ import {
   deserializeWhatsAppDurableInboundMessage,
   serializeWhatsAppDurableInboundMessage,
 } from "./durable-payload.js";
-import { createWhatsAppIngressMonitor, type WhatsAppIngressAdmission } from "./durable-receive.js";
+import {
+  createWhatsAppIngressMonitor,
+  type WhatsAppDurableInboundMetadata,
+  type WhatsAppIngressAdmission,
+} from "./durable-receive.js";
 import { resolveWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
 import { createWhatsAppInboundMessageDebouncer } from "./message-debounce.js";
 import { createTestWebInboundMessage } from "./test-message.test-helper.js";
@@ -32,7 +36,7 @@ let currentTime: number | undefined;
 let queue: ReturnType<typeof createQueue>;
 const monitors: ReturnType<typeof createWhatsAppIngressMonitor>[] = [];
 function createQueue() {
-  return createChannelIngressQueueForTests<Payload>({
+  return createChannelIngressQueueForTests<Payload, WhatsAppDurableInboundMetadata>({
     channelId: "whatsapp",
     accountId: "acct",
     stateDir,

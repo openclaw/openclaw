@@ -318,6 +318,22 @@ export function fanInChannelIngressLifecycles(
       ...(deferredHeartbeatIntervals.length > 0
         ? { deferredHeartbeatIntervalMs: Math.min(...deferredHeartbeatIntervals) }
         : {}),
+      ...(lifecycles.some((lifecycle) => lifecycle.updateMetadata)
+        ? {
+            updateMetadata: async (metadata: unknown) => {
+              if (settledAll) {
+                return false;
+              }
+              let updated = false;
+              for (const lifecycle of lifecycles) {
+                if (await lifecycle.updateMetadata?.(metadata)) {
+                  updated = true;
+                }
+              }
+              return updated;
+            },
+          }
+        : {}),
       onAdoptionFinalizing: () => {
         for (const lifecycle of lifecycles) {
           lifecycle.onAdoptionFinalizing();

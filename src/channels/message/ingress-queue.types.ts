@@ -205,6 +205,10 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
     claim: ChannelIngressQueueClaimRef,
     options?: { refreshedAt?: number },
   ): Promise<boolean>;
+  updateMetadata?(
+    claim: ChannelIngressQueueClaimRef,
+    options: { metadata?: TMetadata; updatedAt?: number },
+  ): Promise<boolean>;
   complete(
     idOrClaim: string | ChannelIngressQueueClaimRef,
     options?: { metadata?: TCompletedMetadata; completedAt?: number },
@@ -215,7 +219,7 @@ export type ChannelIngressQueue<TPayload, TMetadata = unknown, TCompletedMetadat
   ): Promise<boolean>;
   fail(
     idOrClaim: string | ChannelIngressQueueClaimRef,
-    options: { reason: string; message?: string; failedAt?: number },
+    options: { reason: string; message?: string; failedAt?: number; clearMetadata?: boolean },
   ): Promise<boolean>;
   /** Additive SDK seam; actual runtime queues support operator resubmission. */
   resubmit?(

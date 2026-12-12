@@ -432,6 +432,19 @@ export function completeChannelIngressInDatabase(
   );
 }
 
+export function updateChannelIngressMetadataInDatabase(
+  db: EngineConnection,
+  input: ChannelIngressMutation & { metadataJson: string | null },
+): boolean {
+  return executeMutation(
+    db,
+    selectedMutation(db, input).set({
+      metadata_json: input.metadataJson,
+      updated_at: input.now,
+    }),
+  );
+}
+
 export function releaseChannelIngressInDatabase(
   db: EngineConnection,
   input: ChannelIngressMutation & { recordAttempt?: boolean; lastError?: string },
@@ -454,7 +467,7 @@ export function releaseChannelIngressInDatabase(
 
 export function failChannelIngressInDatabase(
   db: EngineConnection,
-  input: ChannelIngressMutation & { reason: string; message?: string },
+  input: ChannelIngressMutation & { reason: string; message?: string; clearMetadata?: boolean },
 ): boolean {
   return executeMutation(
     db,
@@ -462,6 +475,7 @@ export function failChannelIngressInDatabase(
       status: "failed",
       failed_at: input.now,
       failed_reason: input.reason,
+      ...(input.clearMetadata ? { metadata_json: null } : {}),
       last_error: input.message ?? null,
       payload_json: eb
         .case()

@@ -46,11 +46,12 @@ export function bindReplyOperationQueueDisposition(
 type QuietGroupRow = {
   line: string;
   senderIds: readonly string[];
+  entry?: unknown;
   editable?: { entry: HistoryEntry; format: (body: string) => string | undefined };
 };
 export type QueuedGroupHistory = Pick<
   NonNullable<GetReplyOptions["pendingGroupHistory"]>,
-  "owner" | "key" | "includesSender" | "retainQueuedRows"
+  "owner" | "key" | "includesSender" | "onCarried" | "retainQueuedRows"
 > & {
   own: QuietGroupRow[];
   ownBlock?: string;

@@ -1034,4 +1034,54 @@ describe("ingress listing access", () => {
       },
     );
   });
+
+  it("clears recovery metadata only when the owning claim fails with clearMetadata", async () => {
+    await withIsolatedState(async (stateDir) => {
+      const queue = createTestIngressQueue<{ text: string }>(stateDir);
+      await queue.enqueue("queued", { text: "question" }, { metadata: { note: "Thursday" } });
+      const claim = expectDefined(await queue.claim("queued"), "claimed event");
+      const options = { reason: "queue-cap-old", clearMetadata: true };
+      expect(await queue.fail({ id: claim.id, claim: { token: "stale" } }, options)).toBe(false);
+      expect((await queue.listClaims())[0]?.metadata).toEqual({ note: "Thursday" });
+      expect(await queue.fail(claim, options)).toBe(true);
+      const failed = await queue.listFailed?.();
+      expect(failed?.[0]?.reason).toBe("queue-cap-old");
+      expect(failed?.[0]?.metadata).toBeUndefined();
+    });
+  });
+
+  it("updates claim-fenced metadata across release and clears it on complete", async () => {
+    await withOpenClawTestState(
+      { layout: "state-only", prefix: "openclaw-ingress-update-meta-", applyEnv: false },
+      async ({ stateDir }) => {
+        const queue = createChannelIngressQueue<{ text: string }, { notes: string[] }>({
+          channelId: "whatsapp",
+          accountId: "default",
+          stateDir,
+        });
+        await queue.enqueue("evt-meta", { text: "question" }, { receivedAt: 100 });
+        const claim = await queue.claim("evt-meta");
+        expect(claim).not.toBeNull();
+
+        expect(
+          await queue.updateMetadata?.(
+            { id: claim!.id, claim: { token: "stale-token" } },
+            { metadata: { notes: ["ignored"] } },
+          ),
+        ).toBe(false);
+        expect(await queue.updateMetadata?.(claim!, { metadata: { notes: ["Thursday"] } })).toBe(
+          true,
+        );
+
+        expect(await queue.release(claim!, { recordAttempt: false })).toBe(true);
+        const replayed = await queue.claim("evt-meta");
+        expect(replayed?.metadata).toEqual({ notes: ["Thursday"] });
+
+        expect(await queue.complete(replayed!)).toBe(true);
+        expect(await queue.updateMetadata?.(replayed!, { metadata: { notes: ["late"] } })).toBe(
+          false,
+        );
+      },
+    );
+  });
 });
