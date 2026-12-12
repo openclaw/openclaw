@@ -407,6 +407,8 @@ A liveness check sent to your own number can therefore become agent input with `
   <Accordion title="Pending group history injection">
     If the original sender edits a group message without mentioning the bot, the next mention uses the corrected text. A queued follow-up uses the corrected text when it starts. To get a reply to the edit itself, @mention the bot while the original message is still pending. Once the bot has used the original, send a new message mentioning the bot. Later edits leave previously submitted history intact.
 
+    If someone shares a contact card, you can mention the assistant and ask for the name and phone numbers while the card is in pending group history. You can also quote the card in your question. The same sender visibility rules apply as for other messages.
+
     Unprocessed group messages are included as context when the bot is mentioned. A mention queued during a reply gets newly arrived messages, not a second copy of the history already included in that reply.
     If `drop: old` evicts a queued mention, its unread group history can move to the next queued mention in the same group and agent session, even if a different member sent it. The surviving mention’s visibility rules and history limit still apply; the evicted mention and its quote are not carried over.
 

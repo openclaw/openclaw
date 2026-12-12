@@ -54,7 +54,21 @@ export type WhatsAppStructuredContactContext = {
   }>;
 };
 
-export type WhatsAppGroupText = { id?: string; timestamp?: number; body: string };
+export type WhatsAppGroupText = {
+  id?: string;
+  timestamp?: number;
+  body: string;
+  structuredContext?: WebInboundCallbackMessage["payload"]["channelStructuredContext"];
+};
+
+export function groupText(payload: WebInboundCallbackMessage["payload"], body = payload.body) {
+  return {
+    body,
+    structuredContext: payload.channelStructuredContext?.filter(
+      (entry) => entry.type === "contact" || entry.type === "contacts",
+    ),
+  };
+}
 
 export type WebInboundCallbackMessage = {
   admission: WhatsAppInboundAdmission;

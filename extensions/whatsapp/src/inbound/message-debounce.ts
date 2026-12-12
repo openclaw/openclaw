@@ -4,7 +4,7 @@ import { getPrimaryIdentityId, identitiesOverlap } from "../identity.js";
 import { cacheInboundMessageEdit } from "../quoted-message.js";
 import type { WhatsAppIngressLifecycle, WhatsAppReadReceiptTarget } from "./durable-receive.js";
 import { attachWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
-import type { AdmittedWebInboundCallbackMessage } from "./types.js";
+import { groupText, type AdmittedWebInboundCallbackMessage } from "./types.js";
 
 export type WhatsAppQueuedInboundMessage = AdmittedWebInboundCallbackMessage & {
   debounceKey?: string;
@@ -179,7 +179,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                         batchedMessages: orderedEntries.map(({ event, payload }) => ({
                           id: event.id,
                           timestamp: event.timestamp,
-                          body: payload.body,
+                          ...groupText(payload),
                         })),
                       }
                     : last.group,
