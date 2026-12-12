@@ -773,7 +773,7 @@ it.each([
     );
     if (alreadyCurrent) {
       expect(output.mock.calls[0]?.[0]).toMatchObject({
-        downgradeRisk: intent === "implicit" ? false : true,
+        downgradeRisk: intent !== "implicit",
         actions: expect.arrayContaining([
           expect.stringContaining("is already current"),
           "Run plugin update sync on the serving release",

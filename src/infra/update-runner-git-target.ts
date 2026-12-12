@@ -806,6 +806,75 @@ type PreferredGitChannelTarget = {
   sha: string;
 };
 
+export type GitTagUpdate = { ref: string; before?: string; after: string };
+
+/** Read complete direct tag objects; peeled commits cannot preserve annotated tags. */
+export async function readGitTagSnapshot(params: {
+  root: string;
+  runCommand: CommandRunner;
+  timeoutMs: number;
+}): Promise<Map<string, string>> {
+  const result = await params.runCommand(
+    ["git", "-C", params.root, "for-each-ref", "--format=%(objectname)%00%(refname)", "refs/tags"],
+    { cwd: params.root, timeoutMs: params.timeoutMs, terminateOnOutputLimit: true },
+  );
+  assertCompleteGitCommand(result);
+  const refs = new Map<string, string>();
+  const invalid = () =>
+    new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "Git could not capture complete release tags. Check repository access and retry the update.",
+    );
+  if (result.code !== 0 || result.stderr) {
+    throw invalid();
+  }
+  for (const line of result.stdout.split("\n")) {
+    if (!line) {
+      continue;
+    }
+    const match = /^((?:[0-9a-f]{40}|[0-9a-f]{64}))\0(refs\/tags\/[^\x00-\x20\x7f]+)$/u.exec(line);
+    if (!match || refs.has(match[2]!)) {
+      throw invalid();
+    }
+    refs.set(match[2]!, match[1]!);
+  }
+  if (new Set([...refs.values()].map((oid) => oid.length)).size > 1) {
+    throw invalid();
+  }
+  return refs;
+}
+
+/** Publish only the accepted snapshot; a concurrent tag writer aborts the whole transaction. */
+export async function publishGitTagUpdates(params: {
+  root: string;
+  updates: readonly GitTagUpdate[];
+  runCommand: CommandRunner;
+  timeoutMs: number;
+}): Promise<void> {
+  if (!params.updates.length) {
+    return;
+  }
+  const input =
+    "start\0" +
+    params.updates
+      .map(({ ref, before, after }) =>
+        before ? `update ${ref}\0${after}\0${before}\0` : `create ${ref}\0${after}\0`,
+      )
+      .join("") +
+    "prepare\0commit\0";
+  const result = await params.runCommand(
+    ["git", "-C", params.root, "update-ref", "--no-deref", "--stdin", "-z"],
+    { cwd: params.root, timeoutMs: params.timeoutMs, input, terminateOnOutputLimit: true },
+  );
+  assertCompleteGitCommand(result);
+  if (result.code !== 0) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "Release tags could not be refreshed; another Git operation may have changed them. The accepted release remains available.",
+    );
+  }
+}
+
 /** Selection and preview share the same rule; explicit pins keep their existing behavior. */
 export function getImplicitGitDowngrade(params: {
   channel: UpdateChannel;

@@ -20,6 +20,7 @@ import {
 import { fetchGitUpdateTarget } from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
+import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { addGitCandidateWorktree } from "./target.js";
 
@@ -281,6 +282,9 @@ export async function prepareGit(params: {
     const buildId = await readBuiltGatewayBuildId(releaseRoot);
     return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
   } catch (error) {
+    if (hasCommandProcessCleanupError(error)) {
+      throw error;
+    }
     return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
   } finally {
     try {

@@ -1,15 +1,21 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createAbortError } from "../infra/abort-signal.js";
+import { resolveEffectiveUpdateChannel } from "../infra/update-channels.js";
+import { checkUpdateStatus } from "../infra/update-check.js";
 import {
   readGitTargetCommit,
   readGitRemoteChannelTarget,
+  publishGitTagUpdates,
+  readGitTagSnapshot,
   selectChannelTag,
 } from "../infra/update-runner-git-target.js";
+import { releaseGitCandidateTransferKeep } from "../infra/update-runner-git-transfer.js";
 import {
   CommandProcessCleanupError,
   readCommandProcessFailure,
@@ -21,6 +27,169 @@ import { resolveTarget } from "./target.js";
 
 const exec = promisify(execFile);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it.each([
+  createCommandResult({ code: 128, stderr: "unavailable" }),
+  createCommandResult({ stdout: `${"a".repeat(40)}\0refs/tags/v1\n`, stdoutTruncatedBytes: 1 }),
+  createCommandResult({ stdout: `${"a".repeat(40)}\0refs/tags/v1\n`, stderr: "warning" }),
+  createCommandResult({
+    stdout: `${"a".repeat(40)}\0refs/tags/v1\n${"b".repeat(40)}\0refs/tags/v1\n`,
+  }),
+])("refuses incomplete or contradictory tag snapshots before promotion (%j)", async (result) => {
+  await expect(
+    readGitTagSnapshot({ root: "/fixture", runCommand: async () => result, timeoutMs: 1000 }),
+  ).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+});
+
+it("preserves native control failure during tag promotion", async () => {
+  const failure = await publishGitTagUpdates({
+    root: "/fixture",
+    updates: [{ ref: "refs/tags/v1", after: "a".repeat(40) }],
+    timeoutMs: 1000,
+    runCommand: async () =>
+      createCommandResult({ code: null, termination: "signal", signal: "SIGTERM" }),
+  }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(readCommandProcessFailure(failure)?.termination).toBe("signal");
+});
+
+it.each(["advertisement-failed", "accepted", "conflict"] as const)(
+  "keeps installed tags until the exact snapshot is admitted (%s)",
+  async (scenario) => {
+    const base = tempDirs.make("tag-admission-");
+    const source = path.join(base, "source");
+    const checkout = path.join(base, "checkout");
+    await fs.mkdir(source);
+    const git = async (cwd: string, ...args: string[]) =>
+      (
+        await exec("git", [
+          "-c",
+          "commit.gpgsign=false",
+          "-c",
+          "tag.gpgsign=false",
+          "-C",
+          cwd,
+          ...args,
+        ])
+      ).stdout.trim();
+    await git(source, "init", "--initial-branch=main");
+    await git(source, "config", "user.name", "Tag Fixture");
+    await git(source, "config", "user.email", "tag@example.invalid");
+    await fs.writeFile(path.join(source, "package.json"), '{"version":"2026.9.2"}');
+    await git(source, "add", ".");
+    await git(source, "commit", "-m", "serving");
+    const beforeSha = await git(source, "rev-parse", "HEAD");
+    await git(source, "tag", "-a", "v2026.9.2", "-m", "original");
+    await git(base, "clone", "--depth=1", pathToFileURL(source).href, checkout);
+    await git(checkout, "checkout", "--detach");
+    await git(checkout, "tag", "operator-only");
+    await fs.writeFile(path.join(source, "package.json"), '{"version":"2026.9.1"}');
+    await git(source, "add", ".");
+    await git(source, "commit", "-m", "recreated tag");
+    const targetSha = await git(source, "rev-parse", "HEAD");
+    await git(source, "tag", "-f", "-a", "v2026.9.2", "-m", "recreated");
+    await git(source, "tag", "-a", "nonselected", "-m", "extra object");
+    await git(source, "tag", "-a", "nested", "nonselected", "-m", "nested object");
+    await git(source, "tag", "-a", 'quote"tag', "-m", "legal quote");
+    const expectedTag = await git(source, "rev-parse", "refs/tags/v2026.9.2");
+    const refs = await git(checkout, "show-ref");
+    const config = await fs.readFile(path.join(checkout, ".git", "config"));
+    const fetchHead = path.join(checkout, ".git", "FETCH_HEAD");
+    await fs.writeFile(fetchHead, "retained fetch head\n");
+    const actual = processExec.runCommandWithTimeout;
+    const failed =
+      scenario === "advertisement-failed"
+        ? vi
+            .spyOn(processExec, "runCommandWithTimeout")
+            .mockImplementation((argv, options) =>
+              argv.includes("ls-remote")
+                ? Promise.resolve(
+                    createCommandResult({ code: 128, stderr: "repository unavailable" }),
+                  )
+                : actual(argv, options),
+            )
+        : undefined;
+    const request = {
+      kind: "git" as const,
+      checkout,
+      channel: "stable" as const,
+      timeoutMs: 10_000,
+    };
+    if (failed) {
+      try {
+        await expect(resolveTarget(request)).rejects.toMatchObject({
+          reason: "git-target-lookup-failed",
+        });
+        expect(failed).toHaveBeenCalledWith(
+          expect.arrayContaining(["ls-remote"]),
+          expect.anything(),
+        );
+      } finally {
+        failed.mockRestore();
+      }
+    } else {
+      const target = await resolveTarget(request);
+      expect(target).toMatchObject({ sha: targetSha, version: "2026.9.1", checkout });
+      expect(await git(checkout, "show-ref")).toBe(refs);
+      if (target.kind !== "git" || !target.tagRefresh) {
+        throw new Error("Missing accepted tag snapshot");
+      }
+      expect(await git(checkout, "cat-file", "-t", expectedTag)).toBe("tag");
+      const step = {
+        cwd: checkout,
+        name: "cleanup",
+        argv: [],
+        runCommand: actual,
+        timeoutMs: 10_000,
+        stepIndex: 0,
+        totalSteps: 1,
+      };
+      try {
+        if (scenario === "conflict") {
+          await git(checkout, "update-ref", "refs/tags/v2026.9.2", beforeSha);
+        }
+        const beforePromotion = await git(checkout, "show-ref");
+        const promotion = publishGitTagUpdates({
+          root: checkout,
+          updates: target.tagRefresh.updates,
+          runCommand: actual,
+          timeoutMs: 10_000,
+        });
+        if (scenario === "conflict") {
+          await expect(promotion).rejects.toMatchObject({ reason: "git-target-lookup-failed" });
+          expect(await git(checkout, "show-ref")).toBe(beforePromotion);
+        } else {
+          await promotion;
+          expect(await git(checkout, "rev-parse", "refs/tags/v2026.9.2")).toBe(expectedTag);
+          expect(await git(checkout, "rev-parse", "nested^{}")).toBe(targetSha);
+          expect(await git(checkout, "rev-parse", 'quote"tag^{}')).toBe(targetSha);
+          expect(await git(checkout, "rev-parse", "operator-only")).toBe(beforeSha);
+        }
+      } finally {
+        await releaseGitCandidateTransferKeep({
+          keep: target.tagRefresh.keep,
+          target: step,
+          probeTimeoutMs: 10_000,
+        });
+      }
+    }
+    expect(await fs.readFile(path.join(checkout, ".git", "config"))).toEqual(config);
+    expect(await fs.readFile(fetchHead, "utf8")).toBe("retained fetch head\n");
+    if (scenario === "advertisement-failed") {
+      expect(await git(checkout, "show-ref")).toBe(refs);
+      const status = await checkUpdateStatus({
+        root: checkout,
+        includeRegistry: false,
+        fetchGit: false,
+      });
+      expect(resolveEffectiveUpdateChannel({ ...status, currentVersion: "2026.9.2" }).channel).toBe(
+        "stable",
+      );
+    }
+  },
+);
 
 it.each([
   new CommandProcessCleanupError(),

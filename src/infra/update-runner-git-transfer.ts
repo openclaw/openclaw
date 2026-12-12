@@ -2,10 +2,15 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { bindCommandStdinFile } from "../process/command-stdin-file.js";
-import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import {
+  hasCommandProcessCleanupError,
+  readCommandProcessFailure,
+} from "../process/exec-result.js";
+import { isAbortError } from "./abort-signal.js";
 import { tryReadDiskSpace } from "./disk-space.js";
 import { ignoreMissingPath } from "./errno.js";
 import { openLocalFileSafely, type OpenResult } from "./fs-safe.js";
+import { assertCompleteGitCommand } from "./update-git-metadata.js";
 import { isFailedUpdateStep } from "./update-run-step.js";
 import { reportUpdateStepCompletion, runStep } from "./update-runner-command.js";
 import { resolveGitNoLazyFetchArgs } from "./update-runner-git-commands.js";
@@ -15,6 +20,8 @@ import type { UpdateStepResult } from "./update-step-result.js";
 
 const LARGE_CANDIDATE_PACK_WARNING_BYTES = 256 * 1024 * 1024;
 const MAX_TRANSFER_INPUT_BYTES = 256 * 1024 * 1024;
+
+export type GitCandidateTransferKeep = { hash: string; message: string };
 
 function reportStep(step: RunStepOptions, result: UpdateStepResult, cleanup = false) {
   step.results?.push(result);
@@ -51,6 +58,7 @@ export async function prepareGitCandidateTransfer(params: {
   installedRoot: string;
   installedRunCommand: RunStepOptions["runCommand"];
   upstreamRef?: string;
+  additionalObjectRoots?: readonly string[];
   step: RunStepOptions;
   probeTimeoutMs: number;
 }) {
@@ -100,15 +108,22 @@ export async function prepareGitCandidateTransfer(params: {
   if (upstreamRef && !upstreamSha) {
     return undefined;
   }
-  const objects = await runGit("git-update-history", [
-    "rev-list",
-    "--objects",
-    "--no-object-names",
-    "--missing=allow-any",
-    candidateSha,
-    ...(upstreamSha ? [upstreamSha] : []),
-    ...(beforeSha ? [`^${beforeSha}`] : []),
-  ]);
+  const objects = await runGit(
+    "git-update-history",
+    [
+      "rev-list",
+      "--objects",
+      "--no-object-names",
+      "--missing=allow-any",
+      candidateSha,
+      ...(upstreamSha ? [upstreamSha] : []),
+      ...(beforeSha ? [`^${beforeSha}`] : []),
+      ...(params.additionalObjectRoots?.length ? ["--stdin"] : []),
+    ],
+    params.additionalObjectRoots?.length
+      ? `${params.additionalObjectRoots.join("\n")}\n`
+      : undefined,
+  );
   // An older/divergent target may reuse blobs omitted from the installed partial
   // clone. Include its entire tree separately, even when no new commits exist.
   const tree = await runGit("git-update-tree", [
@@ -177,7 +192,13 @@ export async function prepareGitCandidateTransfer(params: {
   }
   // Only physically available retained-HEAD objects are safe to borrow. Objects
   // left unreferenced by an earlier failed update can disappear during repack.
-  const input = [...new Set(`${objects}\n${tree}`.split("\n").filter(Boolean))]
+  const input = [
+    ...new Set([
+      ...`${objects}\n${tree}`.split("\n").filter(Boolean),
+      // Preserve direct annotated objects without hydrating nonselected historical trees.
+      ...(params.additionalObjectRoots ?? []),
+    ]),
+  ]
     .filter((oid) => !retained.has(oid))
     .map((oid) => `${oid}\n`)
     .join("");
@@ -260,6 +281,7 @@ export async function prepareGitCandidateTransfer(params: {
   const retainedPack = stagedPack.move();
   return {
     status: "ok" as const,
+    keep: { hash, message: keepMessage },
     [Symbol.asyncDispose]: () => retainedPack[Symbol.asyncDispose](),
     async importInto(target: RunStepOptions): Promise<boolean> {
       const imported = await runStep({
@@ -283,49 +305,67 @@ export async function prepareGitCandidateTransfer(params: {
       });
       return !isFailedUpdateStep(tracked);
     },
-    async cleanup(target: RunStepOptions): Promise<void> {
-      try {
-        // Resolve at cleanup time: publication may have moved the installed repo.
-        const location = await target.runCommand(
-          [
-            "git",
-            "-C",
-            target.cwd,
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-path",
-            `objects/pack/pack-${hash}.keep`,
-          ],
-          { cwd: target.cwd, timeoutMs: params.probeTimeoutMs },
-        );
-        if (location.code !== 0) {
-          throw new Error("Cannot locate the retained Git update pack");
-        }
-        const keepPath = location.stdout.trim();
-        const message = await fs.readFile(keepPath, "utf8").catch(ignoreMissingPath);
-        // index-pack never overwrites an existing keep file. Do not remove one
-        // created by another updater or operator, even for an identical pack.
-        if (message === `${keepMessage}\n`) {
-          await fs.unlink(keepPath);
-        }
-      } catch (error) {
-        if (hasCommandProcessCleanupError(error)) {
-          throw error;
-        }
-        const warning: UpdateStepResult = {
-          name: "git-update-pack-cleanup",
-          command: "release retained Git update pack",
-          cwd: target.cwd,
-          durationMs: 0,
-          exitCode: 1,
-          stderrTail: String(error),
-          advisory: {
-            kind: "recoverable-maintenance",
-            message: `Git update pack could not be removed: ${String(error)}`,
-          },
-        };
-        await reportStep(target, warning, true);
-      }
-    },
+    cleanup: (target: RunStepOptions) =>
+      releaseGitCandidateTransferKeep({
+        keep: { hash, message: keepMessage },
+        target,
+        probeTimeoutMs: params.probeTimeoutMs,
+      }),
   };
+}
+
+/** The imported pack outlives private inspection until its admitted refs are published. */
+export async function releaseGitCandidateTransferKeep(params: {
+  keep: GitCandidateTransferKeep;
+  target: RunStepOptions;
+  probeTimeoutMs: number;
+}): Promise<void> {
+  const { keep, target } = params;
+  try {
+    // Resolve at cleanup time: publication may have moved the installed repo.
+    const location = await target.runCommand(
+      [
+        "git",
+        "-C",
+        target.cwd,
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        `objects/pack/pack-${keep.hash}.keep`,
+      ],
+      { cwd: target.cwd, timeoutMs: params.probeTimeoutMs },
+    );
+    assertCompleteGitCommand(location);
+    if (location.code !== 0) {
+      throw new Error("Cannot locate the retained Git update pack");
+    }
+    const keepPath = location.stdout.trim();
+    const message = await fs.readFile(keepPath, "utf8").catch(ignoreMissingPath);
+    // index-pack never overwrites an existing keep file. Do not remove one
+    // created by another updater or operator, even for an identical pack.
+    if (message === `${keep.message}\n`) {
+      await fs.unlink(keepPath);
+    }
+  } catch (error) {
+    if (
+      hasCommandProcessCleanupError(error) ||
+      isAbortError(error) ||
+      readCommandProcessFailure(error)?.termination === "signal"
+    ) {
+      throw error;
+    }
+    const warning: UpdateStepResult = {
+      name: "git-update-pack-cleanup",
+      command: "release retained Git update pack",
+      cwd: target.cwd,
+      durationMs: 0,
+      exitCode: 1,
+      stderrTail: String(error),
+      advisory: {
+        kind: "recoverable-maintenance",
+        message: `Git update pack could not be removed: ${String(error)}`,
+      },
+    };
+    await reportStep(target, warning, true);
+  }
 }

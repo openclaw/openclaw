@@ -180,7 +180,16 @@ it
   await sourceGit("config", "user.email", "fixture@example.invalid");
   const baseBytes = payload("base", 4096);
   write("base", baseBytes);
-  const beforeSha = await commit("base");
+  let beforeSha = await commit("base");
+  let historicalSha = beforeSha;
+  let historicalBlob: string | undefined;
+  if (failure === "missing-before") {
+    write("historical-only", payload("unselected-history", 4096));
+    historicalSha = await commit("historical object");
+    historicalBlob = await sourceGit("rev-parse", "HEAD:historical-only");
+    fs.unlinkSync(path.join(source, "historical-only"));
+    beforeSha = await commit("remove historical object");
+  }
   await sourceGit("config", "uploadpack.allowFilter", "true");
   await git(
     root,
@@ -195,6 +204,12 @@ it
       commandOptions,
     );
     expect(missing.code).not.toBe(0);
+    assert(historicalBlob);
+    const historicalMissing = await runCommandWithTimeout(
+      ["git", "--no-lazy-fetch", "-C", install, "cat-file", "-e", historicalBlob],
+      commandOptions,
+    );
+    expect(historicalMissing.code).not.toBe(0);
   }
   for (let index = 0; index < 250; index++) {
     write(`object-${index}`, payload(String(index), failure === "configured-limit" ? 320 : 8));
@@ -206,6 +221,33 @@ it
     fs.truncateSync(path.join(source, "large-payload"), 257 * 1024 * 1024);
   }
   const candidateSha = await commit("candidate");
+  const tagObjects: string[] = [];
+  if (failure === "missing-before") {
+    await sourceGit(
+      "-c",
+      "tag.gpgsign=false",
+      "tag",
+      "-a",
+      "historical",
+      historicalSha,
+      "-m",
+      "historical",
+    );
+    await sourceGit("-c", "tag.gpgsign=false", "tag", "-a", "nested", "historical", "-m", "nested");
+    await sourceGit(
+      "-c",
+      "tag.gpgsign=false",
+      "tag",
+      "-a",
+      "candidate",
+      candidateSha,
+      "-m",
+      "candidate",
+    );
+    for (const tag of ["historical", "nested", "candidate"]) {
+      tagObjects.push(await sourceGit("rev-parse", `refs/tags/${tag}`));
+    }
+  }
   if (failure === "configured-limit") {
     await sourceGit("config", "pack.packSizeLimit", "1m");
   }
@@ -270,6 +312,7 @@ it
     prepareGitCandidateTransfer({
       candidateSha,
       beforeSha,
+      additionalObjectRoots: tagObjects,
       installedRoot: install,
       installedRunCommand: runCommand,
       probeTimeoutMs: 15_000,
@@ -299,6 +342,16 @@ it
   const packName = fs.readdirSync(source).find((name) => name.endsWith(".pack"))!;
   fs.unlinkSync(path.join(source, packName));
   expect(await admitted.importInto(step(install))).toBe(true);
+  for (const oid of tagObjects) {
+    expect(await git(install, "--no-lazy-fetch", "cat-file", "-t", oid)).toBe("tag");
+  }
+  if (historicalBlob) {
+    const historicalMissing = await runCommandWithTimeout(
+      ["git", "--no-lazy-fetch", "-C", install, "cat-file", "-e", historicalBlob],
+      commandOptions,
+    );
+    expect(historicalMissing.code).not.toBe(0);
+  }
   if (largePack) {
     expect(packBytes).toBeGreaterThan(256 * 1024 * 1024);
     expectStep(results, {

@@ -24,7 +24,10 @@ import * as gatewayLockProcess from "../infra/gateway-lock-process.js";
 import * as gatewayLock from "../infra/gateway-lock.js";
 import * as gatewayProcessArgv from "../infra/gateway-process-argv.js";
 import * as gitCommit from "../infra/git-commit.js";
+import { normalizeGitPathForFilesystem } from "../infra/git-exec.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
+import { resolveEffectiveUpdateChannel } from "../infra/update-channels.js";
+import { checkUpdateStatus } from "../infra/update-check.js";
 import * as gitMetadata from "../infra/update-git-metadata.js";
 import * as macosGit from "../infra/update-macos-git.js";
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
@@ -38,6 +41,8 @@ import {
   isolateGitIdentity,
   writeFixtureFiles,
 } from "../infra/update-runner-git-candidate.test-support.js";
+import * as gitTargetOwner from "../infra/update-runner-git-target.js";
+import * as gitTransfer from "../infra/update-runner-git-transfer.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import * as processExec from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
@@ -62,6 +67,237 @@ import { failTrialPublication } from "./trial-publication.test-support.js";
 const exec = promisify(execFile);
 const servingVersion = "2026.11.20";
 const targetVersion = "2026.11.21";
+
+it.each(["build", "support", "cleanup"] as const)(
+  "retains imported objects and reports cleanup uncertainty before success (%s)",
+  async (phase) => {
+    const fixture = await selectedRelease();
+    await fixture.git("tag", `v${targetVersion}`, fixture.targetSha);
+    await fixture.git("push", "origin", "--tags");
+    await fixture.git("tag", "-d", `v${targetVersion}`);
+    vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
+      root: fixture.serving,
+      version: phase === "cleanup" ? "2026.12.1" : servingVersion,
+    });
+    const failure = new CommandProcessCleanupError();
+    const resolve = targets.resolveTarget;
+    let retained: { root: string; keep: gitTransfer.GitCandidateTransferKeep } | undefined;
+    vi.spyOn(targets, "resolveTarget").mockImplementation(async (params) => {
+      const target = await resolve(params);
+      if (target.kind === "git" && target.tagRefresh) {
+        retained = { root: target.checkout, keep: target.tagRefresh.keep };
+      }
+      return target;
+    });
+    const command = processExec.runCommandWithTimeout;
+    let reached = false;
+    let candidateCwd: string | undefined;
+    if (phase !== "cleanup") {
+      vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+        if (
+          (phase === "build" && argv.includes("install") && argv.includes("--frozen-lockfile")) ||
+          (phase === "support" && argv.some((arg) => arg.endsWith(":src/update/check-release.ts")))
+        ) {
+          reached = true;
+          if (phase === "build") {
+            candidateCwd = options.cwd;
+          }
+          throw failure;
+        }
+        return command(argv, options);
+      });
+    }
+    const release = gitTransfer.releaseGitCandidateTransferKeep;
+    const cleanup =
+      phase === "cleanup"
+        ? vi.spyOn(gitTransfer, "releaseGitCandidateTransferKeep").mockImplementation(async () => {
+            reached = true;
+            throw failure;
+          })
+        : undefined;
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    try {
+      expect(
+        await prepareUpdate({
+          runId,
+          runningRoot: fixture.serving,
+          admittedInstallKind: "git",
+          runningVersion: servingVersion,
+          channel: "stable",
+          node,
+        }),
+      ).toMatchObject({ status: "failed", reason: "update-failed" });
+      expect(reached).toBe(true);
+      expect((await getUpdateRunAsync(runId))?.diagnostics?.failure?.detail).toContain(
+        failure.message,
+      );
+      assert(retained);
+      const keepPath = (
+        await fixture.git(
+          "rev-parse",
+          "--path-format=absolute",
+          "--git-path",
+          `objects/pack/pack-${retained.keep.hash}.keep`,
+        )
+      ).stdout.trim();
+      expect(await fs.readFile(keepPath, "utf8")).toBe(`${retained.keep.message}\n`);
+      if (phase === "build") {
+        assert(candidateCwd);
+        expect((await fs.stat(candidateCwd)).isDirectory()).toBe(true);
+        expect((await fs.stat(path.join(candidateCwd, "package.json"))).isFile()).toBe(true);
+        const registered = (await fixture.git("worktree", "list", "--porcelain", "-z")).stdout
+          .split("\0")
+          .filter((line) => line.startsWith("worktree "));
+        const canonicalRoots = await Promise.all(
+          registered.map((line) =>
+            fs.realpath(normalizeGitPathForFilesystem(line.slice("worktree ".length))),
+          ),
+        );
+        expect(canonicalRoots).toContain(await fs.realpath(candidateCwd));
+      } else {
+        expect(candidateCwd).toBeUndefined();
+      }
+    } finally {
+      cleanup?.mockRestore();
+      if (retained) {
+        await release({
+          keep: retained.keep,
+          probeTimeoutMs: 10_000,
+          target: {
+            cwd: retained.root,
+            argv: [],
+            name: "fixture-cleanup",
+            runCommand: command,
+            timeoutMs: 10_000,
+            stepIndex: 0,
+            totalSteps: 1,
+          },
+        });
+      }
+      if (candidateCwd) {
+        await command(
+          ["git", "-C", fixture.checkout, "worktree", "remove", "--force", candidateCwd],
+          { timeoutMs: 10_000 },
+        );
+        await fs.rm(path.dirname(candidateCwd), { recursive: true, force: true });
+      }
+    }
+  },
+);
+
+it.each(["live", "selected"] as const)(
+  "preserves serving tags and retry channel after a %s downgrade refusal",
+  async (authority) => {
+    const fixture = await selectedRelease({ serving: "2026.11.22", target: "2026.11.20" });
+    const tag = "v2026.11.22";
+    await fixture.git("tag", tag, fixture.servingSha);
+    await fixture.git("push", "origin", `refs/tags/${tag}`);
+    const remote = (await fixture.git("remote", "get-url", "origin")).stdout.trim();
+    await exec("git", ["--git-dir", remote, "update-ref", `refs/tags/${tag}`, fixture.targetSha]);
+    const refs = (await fixture.git("show-ref")).stdout;
+    const config = await fs.readFile(path.join(fixture.checkout, ".git", "config"));
+    const fetchPath = path.join(fixture.checkout, ".git", "FETCH_HEAD");
+    const fetchHead = await fs.readFile(fetchPath).catch(() => null);
+    vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
+      root: fixture.serving,
+      version: authority === "live" ? "2026.11.23" : "2026.11.1",
+    });
+    const build = vi.spyOn(prepareGitModule, "prepareGit");
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    expect(
+      await prepareUpdate({
+        runId,
+        runningRoot: fixture.serving,
+        admittedInstallKind: "git",
+        runningVersion: "2026.11.22",
+        channel: "stable",
+        node,
+      }),
+    ).toMatchObject({
+      status: "failed",
+      reason: "downgrade-confirmation-required",
+    });
+    expect(build).not.toHaveBeenCalled();
+    expect((await fixture.git("show-ref")).stdout).toBe(refs);
+    expect(await fs.readFile(path.join(fixture.checkout, ".git", "config"))).toEqual(config);
+    expect(await fs.readFile(fetchPath).catch(() => null)).toEqual(fetchHead);
+    const status = await checkUpdateStatus({
+      root: fixture.serving,
+      includeRegistry: false,
+      fetchGit: false,
+    });
+    expect(resolveEffectiveUpdateChannel({ ...status, currentVersion: "2026.11.22" }).channel).toBe(
+      "stable",
+    );
+    expect(await readTrial()).toBeNull();
+  },
+);
+
+it.each([false, true])(
+  "publishes accepted tag objects only after current success (conflict=%s)",
+  async (conflict) => {
+    const fixture = await selectedRelease();
+    await fixture.git("tag", "v2026.12.1", fixture.servingSha);
+    await fixture.git("tag", "-a", "v2026.11.1", fixture.servingSha, "-m", "previous");
+    await fixture.git("push", "origin", "--tags");
+    const remote = (await fixture.git("remote", "get-url", "origin")).stdout.trim();
+    await exec("git", [
+      "--git-dir",
+      remote,
+      "update-ref",
+      "refs/tags/v2026.11.1",
+      fixture.targetSha,
+    ]);
+    const old = (await fixture.git("rev-parse", "refs/tags/v2026.11.1")).stdout.trim();
+    await fs.writeFile(
+      path.join(fixture.serving, "openclaw.mjs"),
+      'console.log(JSON.stringify({status:"ok",changed:false,warnings:[],sync:{changed:false,switchedToBundled:[],switchedToNpm:[],warnings:[],errors:[]},npm:{changed:false,outcomes:[]}}));',
+    );
+    vi.spyOn(installationIdentity, "readGitUpdateInstallation").mockResolvedValue({
+      root: fixture.serving,
+      version: servingVersion,
+      buildId: "serving-build",
+    });
+    const publish = gitTargetOwner.publishGitTagUpdates;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const sync = vi
+      .spyOn(gitTargetOwner, "publishGitTagUpdates")
+      .mockImplementation(async (params) => {
+        expect((await getUpdateRunAsync(runId))?.status).toBe("skipped");
+        expect((await fixture.git("rev-parse", "refs/tags/v2026.11.1")).stdout.trim()).toBe(old);
+        if (conflict) {
+          await fixture.git("update-ref", "refs/tags/v2026.11.1", fixture.servingSha);
+        }
+        return publish(params);
+      });
+    const outcome = await prepareUpdate({
+      runId,
+      runningRoot: fixture.serving,
+      admittedInstallKind: "git",
+      runningVersion: servingVersion,
+      channel: "stable",
+      node,
+    });
+    expect(outcome).toMatchObject({ status: "current" });
+    expect(sync).toHaveBeenCalledOnce();
+    expect((await fixture.git("rev-parse", "refs/tags/v2026.11.1")).stdout.trim()).toBe(
+      conflict ? fixture.servingSha : fixture.targetSha,
+    );
+    if (conflict) {
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("accepted Git tags could not be refreshed"),
+      );
+    } else {
+      expect(warn).not.toHaveBeenCalled();
+    }
+    expect(
+      (await fs.readdir(path.join(fixture.checkout, ".git", "objects", "pack"))).filter((name) =>
+        name.endsWith(".keep"),
+      ),
+    ).toEqual([]);
+  },
+);
 
 async function observeMarkerCreates(failAt?: string) {
   const failedPath = failAt
@@ -603,10 +839,21 @@ it.each([undefined, "stable"] as const)(
   },
 );
 
-it.each(["rename", "directory-sync"] as const)(
-  "keeps publication ownership at the Git trial writer when %s fails",
-  async (phase) => {
+it.each([
+  { phase: "rename", implicit: false, tagFailure: false },
+  { phase: "directory-sync", implicit: false, tagFailure: false },
+  { phase: "rename", implicit: true, tagFailure: false },
+  { phase: "directory-sync", implicit: true, tagFailure: false },
+  { phase: "directory-sync", implicit: true, tagFailure: true },
+] as const)(
+  "keeps publication ownership at the Git trial writer ($phase, implicit=$implicit, tagFailure=$tagFailure)",
+  async ({ phase, implicit, tagFailure }) => {
     const fixture = await selectedRelease();
+    if (implicit) {
+      await fixture.git("tag", `v${targetVersion}`, fixture.targetSha);
+      await fixture.git("push", "origin", "--tags");
+      await fixture.git("tag", "-d", `v${targetVersion}`);
+    }
     const earlier = await createUpdateRunAsync({ trigger: "cli" });
     if (phase === "rename") {
       await writeTrial({
@@ -623,6 +870,16 @@ it.each(["rename", "directory-sync"] as const)(
     const prior = await readTrial();
     const fault = failTrialPublication(fixture.prefix, phase);
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const publish = gitTargetOwner.publishGitTagUpdates;
+    const tagSync = vi
+      .spyOn(gitTargetOwner, "publishGitTagUpdates")
+      .mockImplementation(async (params) => {
+        expect(fault.published()).toBe(true);
+        if (tagFailure) {
+          throw new Error("tag publication unavailable");
+        }
+        return publish(params);
+      });
     const { runId } = await createUpdateRunAsync({ trigger: "cli" });
     const read = updateStore.readTrial;
     const readTrialSpy = vi.spyOn(updateStore, "readTrial").mockImplementation(async (...args) => {
@@ -636,12 +893,18 @@ it.each(["rename", "directory-sync"] as const)(
       runningRoot: fixture.serving,
       admittedInstallKind: "git",
       runningVersion: servingVersion,
-      channel: "dev",
-      sha: fixture.targetSha,
+      channel: implicit ? "stable" : "dev",
+      ...(implicit ? {} : { sha: fixture.targetSha }),
       node,
     });
     readTrialSpy.mockRestore();
     expect(outcome.status).toBe(phase === "rename" ? "failed" : "pending");
+    expect(tagSync).toHaveBeenCalledTimes(implicit && phase !== "rename" ? 1 : 0);
+    if (tagFailure) {
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining("accepted Git tags could not be refreshed"),
+      );
+    }
     const trial = await readTrial();
     if (phase === "rename") {
       expect(trial).toEqual(prior);

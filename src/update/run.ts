@@ -43,6 +43,7 @@ import type {
   UpdateRunStep,
 } from "../infra/update-run-record.js";
 import { assertUpdateRecoveryAdmission } from "../infra/update-run-recovery-admission.js";
+import { isFailedUpdateStep } from "../infra/update-run-step.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
 import {
   finishUpdateRunAsync,
@@ -50,7 +51,12 @@ import {
   recordUpdateRunStepAsync,
 } from "../infra/update-run-write.async.js";
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
-import { getImplicitGitDowngrade } from "../infra/update-runner-git-target.js";
+import {
+  getImplicitGitDowngrade,
+  publishGitTagUpdates,
+} from "../infra/update-runner-git-target.js";
+import { releaseGitCandidateTransferKeep } from "../infra/update-runner-git-transfer.js";
+import type { RunStepOptions } from "../infra/update-runner-types.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
@@ -226,6 +232,15 @@ export async function prepareUpdate(params: {
           "The update failed and the saved update channel could not be restored. Check the saved update channel and run openclaw update status before retrying.";
       }
     }
+    try {
+      await releaseTagKeep();
+    } catch (error) {
+      cleanupUncertain = true;
+      output = `${output ?? message}\nGit object cleanup failed: ${formatErrorMessage(error)}`;
+      reason = "update-failed";
+      message =
+        "The update failed and retained Git object cleanup could not be confirmed. Check update status and repository storage before retrying.";
+    }
     // The ledger bounds detail from the head; preserve the command's final error first.
     const detail = output
       ? sliceUtf16Safe(stripAnsi(output).trim(), -UPDATE_RUN_TEXT_LIMIT)
@@ -251,6 +266,61 @@ export async function prepareUpdate(params: {
   let releaseRoot: string | undefined;
   let gitCheckout: string | undefined;
   let trialPublished = false;
+  let retainedGitTarget: Extract<UpdateTarget, { kind: "git" }> | undefined;
+  let cleanupUncertain = false;
+  let tagKeepReleased = false;
+  let successSettled = false;
+  const tagCleanupWarning =
+    "Release tag object retention could not be cleaned up. Check repository storage before retrying.";
+  const tagTransferStep = (root: string): RunStepOptions => ({
+    name: "git-release-tags",
+    argv: ["git"],
+    cwd: root,
+    runCommand: (argv, options) =>
+      runCommandWithTimeout(argv, { ...options, killProcessTree: true }),
+    timeoutMs: remainingMs(),
+    stepIndex: 0,
+    totalSteps: 1,
+    progress: {
+      onStepComplete: async (step) => {
+        if (isFailedUpdateStep(step)) {
+          console.warn(tagCleanupWarning);
+        }
+      },
+    },
+  });
+  const releaseTagKeep = async () => {
+    const target = retainedGitTarget;
+    if (!target?.tagRefresh || cleanupUncertain || tagKeepReleased) {
+      return;
+    }
+    await releaseGitCandidateTransferKeep({
+      keep: target.tagRefresh.keep,
+      target: tagTransferStep(target.checkout),
+      probeTimeoutMs: remainingMs(),
+    });
+    tagKeepReleased = true;
+  };
+  const publishAcceptedTags = async () => {
+    const target = retainedGitTarget;
+    if (!target?.tagRefresh) {
+      return;
+    }
+    try {
+      await publishGitTagUpdates({
+        root: target.checkout,
+        updates: target.tagRefresh.updates,
+        runCommand: tagTransferStep(target.checkout).runCommand,
+        timeoutMs: remainingMs(),
+      });
+    } catch (error) {
+      cleanupUncertain ||= hasCommandProcessCleanupError(error);
+      // Core success is already durable; metadata maintenance cannot roll it back.
+      console.warn(
+        "The release is ready, but its accepted Git tags could not be refreshed. Another Git operation may have changed them; inspect the repository before retrying.",
+      );
+    }
+  };
   try {
     const lock = await acquireUpdateLock({ runId: params.runId, deadlineMs: timeoutMs }, prefix);
     if (!lock.acquired) {
@@ -415,7 +485,9 @@ export async function prepareUpdate(params: {
           reason: "already-current",
           ...(restartDeferred ? { nextAction: restartDeferred } : {}),
         });
+        successSettled = true;
         undoChannel = undefined;
+        await publishAcceptedTags();
         return {
           status: "current",
           version,
@@ -556,6 +628,9 @@ export async function prepareUpdate(params: {
       } catch (error) {
         return await noTarget(error);
       }
+      if (target.kind === "git" && target.tagRefresh) {
+        retainedGitTarget = target;
+      }
       await recordPhase("staging", {
         target: {
           kind: target.kind,
@@ -619,7 +694,12 @@ export async function prepareUpdate(params: {
           target.checkout,
           target.sha,
           remainingMs(),
-        ).catch(() => undefined);
+        ).catch((error: unknown) => {
+          if (hasCommandProcessCleanupError(error)) {
+            throw error;
+          }
+          return undefined;
+        });
         if (supported === undefined) {
           return await fail(
             "git-target-lookup-failed",
@@ -858,8 +938,10 @@ export async function prepareUpdate(params: {
       }
       // Only the trial writer can report publication; never infer it from a later file read.
       trialPublished = true;
+      successSettled = true;
       const channelChange = undoChannel;
       undoChannel = undefined;
+      await publishAcceptedTags();
       if (publicationWarning) {
         console.warn(
           `${publicationWarning.message} ${formatErrorMessage(publicationWarning.cause)}`,
@@ -881,6 +963,7 @@ export async function prepareUpdate(params: {
         ...(channelChange ? { channelChange } : {}),
       };
     } catch (error) {
+      cleanupUncertain ||= hasCommandProcessCleanupError(error);
       if (error instanceof UpdatePreMutationError) {
         return await fail(error.reason, error.message);
       }
@@ -890,9 +973,18 @@ export async function prepareUpdate(params: {
         sliceUtf16Safe(formatUncaughtError(error), 0, UPDATE_RUN_TEXT_LIMIT),
       );
     } finally {
+      if (successSettled) {
+        try {
+          await releaseTagKeep();
+        } catch {
+          console.warn(tagCleanupWarning);
+        }
+      }
       const abandonedRoot = staging?.releaseRoot ?? releaseRoot;
       // Trial publication can succeed before its directory sync reports an error.
+      // An unresolved child may still use both its candidate files and retained pack.
       if (
+        !cleanupUncertain &&
         !trialPublished &&
         abandonedRoot &&
         (!releaseRoot || (await readTrial(prefix))?.target !== path.relative(prefix, releaseRoot))
