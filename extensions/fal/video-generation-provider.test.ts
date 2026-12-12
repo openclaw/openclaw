@@ -223,7 +223,7 @@ describe("fal video generation provider", () => {
     mockFalProviderRuntime();
     const fal = { baseUrl: "relay.example", models: [], headers: { "X-Tenant": "studio" } };
     await expect(generateVideo({ cfg: { models: { providers: { fal } } } })).rejects.toThrow(
-      /invalid URL/i,
+      "Invalid fal video URL. Enter a complete URL starting with https:// or http://.",
     );
     expect(fetchGuardMock).not.toHaveBeenCalled();
   });

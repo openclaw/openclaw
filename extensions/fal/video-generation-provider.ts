@@ -412,7 +412,12 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         }
       };
       const requestBody = buildFalVideoRequestBody(req, model);
-      const queueUrl = new URL(baseUrl);
+      const queueUrl = URL.parse(baseUrl);
+      if (!queueUrl || (queueUrl.protocol !== "https:" && queueUrl.protocol !== "http:")) {
+        throw new Error(
+          "Invalid fal video URL. Enter a complete URL starting with https:// or http://.",
+        );
+      }
       if (queueUrl.hostname === "fal.run") {
         queueUrl.hostname = "queue.fal.run";
       }

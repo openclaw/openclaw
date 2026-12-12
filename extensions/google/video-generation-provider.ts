@@ -33,6 +33,7 @@ import {
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import { resolveGoogleGenerativeAiSdkHttpOptions } from "./src/google-api-base-url.js";
 
+const GOOGLE_VIDEO_ORIGIN = "https://generativelanguage.googleapis.com";
 const DEFAULT_TIMEOUT_MS = 180_000;
 const POLL_INTERVAL_MS = 10_000;
 const MAX_POLL_ATTEMPTS = 120;
@@ -62,7 +63,7 @@ function exceedsGoogleVideoByteLimit(base64: string, maxBytes: number): boolean 
 
 function resolveGoogleVideoRestBaseUrl(configuredBaseUrl?: string): string {
   const { baseUrl, apiVersion } = resolveGoogleGenerativeAiSdkHttpOptions(configuredBaseUrl);
-  return `${baseUrl ?? "https://generativelanguage.googleapis.com"}${apiVersion ? `/${apiVersion}` : ""}`;
+  return `${baseUrl ?? GOOGLE_VIDEO_ORIGIN}${apiVersion ? `/${apiVersion}` : ""}`;
 }
 
 function parseVideoSize(size: string | undefined): { width: number; height: number } | undefined {
@@ -383,15 +384,13 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
           if (url?.protocol !== "https:") {
             return undefined;
           }
-          const allowedOrigins = new Set(["https://generativelanguage.googleapis.com"]);
-          const configuredOrigin = URL.parse(configuredBaseUrl ?? "")?.origin;
-          if (configuredOrigin?.startsWith("https://")) {
-            allowedOrigins.add(configuredOrigin);
-          }
-          if (!allowedOrigins.has(url.origin)) {
+          const sameOrigin = url.origin === http.origin;
+          if (!sameOrigin && url.origin !== GOOGLE_VIDEO_ORIGIN) {
             return undefined;
           }
-          if (http.useNativeAuth && !url.searchParams.has("key")) {
+          const useProviderHeaders =
+            sameOrigin && (!http.useNativeAuth || url.origin !== GOOGLE_VIDEO_ORIGIN);
+          if (sameOrigin && !useProviderHeaders && !url.searchParams.has("key")) {
             url.searchParams.set("key", apiKey);
           }
           const downloadUrl = url.toString();
@@ -399,19 +398,23 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
             provider: "google",
             stage: "download",
             operation: async () => {
-              const { response, release } = await fetchWithSsrFGuard({
-                url: downloadUrl,
-                timeoutMs,
-              });
+              const { response, release } = useProviderHeaders
+                ? await http.fetchGeneration(downloadUrl, { method: "GET" }, timeoutMs)
+                : await fetchWithSsrFGuard({ url: downloadUrl, timeoutMs });
               try {
                 if (!response.ok) {
                   // A debug-capture clone can keep the tee open, so waiting for cancel
                   // would hang before the HTTP error and dispatcher can be released.
                   void response.body?.cancel().catch(() => undefined);
+                  const errorHeaders = new Headers(http.headers);
+                  const downloadKey = url.searchParams.get("key");
+                  if (downloadKey) {
+                    errorHeaders.set("key", downloadKey);
+                  }
                   throw new Error(
                     redactProviderResponseErrorText(
                       `Failed to download Google generated video: ${response.status} ${response.statusText}`,
-                      { "x-goog-api-key": url.searchParams.get("key") ?? apiKey },
+                      errorHeaders,
                     ),
                   );
                 }

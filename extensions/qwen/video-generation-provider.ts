@@ -12,7 +12,12 @@ function isQwenVideoEndpointSupported(baseUrl: string | undefined): boolean {
 }
 
 function resolveDashscopeAigcApiBaseUrl(baseUrl: string): string {
-  const url = new URL(baseUrl);
+  const url = URL.parse(baseUrl);
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) {
+    throw new Error(
+      "Invalid Qwen video URL. Enter a complete URL starting with https:// or http://.",
+    );
+  }
   const hostname = url.hostname.toLowerCase().replace(/\.+$/u, "");
   if (
     /(?:^|\.)dashscope(?:-[^.]+)?\.aliyuncs\.com$/u.test(hostname) ||

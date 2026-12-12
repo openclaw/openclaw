@@ -66,6 +66,7 @@ export function resolveGoogleGenerationHttpConfig(
   };
   return {
     httpOptions: { ...options, fetch: sdkFetch },
+    origin,
     headers: http.headers,
     fetchGeneration,
     useNativeAuth,

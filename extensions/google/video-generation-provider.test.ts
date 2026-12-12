@@ -601,6 +601,25 @@ describe("google video generation provider", () => {
     expect(result.videos[0]?.fileName).toBe("video-1.mp4");
   });
 
+  it("authenticates file handles at the configured relay without adding a native key", async () => {
+    mockGoogleApiKeyAuth();
+    generateVideosMock.mockResolvedValue(completedVideo({ uri: "files/generated-video" }));
+    const fetchMock = vi.fn(async () => videoDownloadResponse("sdk-video"));
+    vi.stubGlobal("fetch", fetchMock);
+    const google = {
+      baseUrl: "https://proxy.example.com/v1beta",
+      models: [],
+      request: { auth: { mode: "authorization-bearer" as const, token: "override" } },
+    };
+    await generateVideo({ cfg: { models: { providers: { google } } } });
+    expect(fetchInputUrl(fetchMock, 0)).toBe(
+      `${google.baseUrl}/files/generated-video:download?alt=media`,
+    );
+    const headers = new Headers(requireFetchCall(fetchMock, 0)[1]?.headers);
+    expect(headers.get("authorization")).toBe("Bearer override");
+    expect(headers.has("x-goog-api-key")).toBe(false);
+  });
+
   it("rejects SDK file-handle downloads that exceed the configured media cap", async () => {
     mockGoogleApiKeyAuth();
     generateVideosMock.mockResolvedValue(
@@ -748,6 +767,9 @@ describe("google video generation provider", () => {
       });
       expect(fetchInputUrl(fetchMock, 1)).toBe(
         `https://generativelanguage.googleapis.com/v1beta/files/rest-video:download?alt=media${baseUrl ? "" : "&key=google-key"}`,
+      );
+      expect(new Headers(requireFetchCall(fetchMock, 1)[1]?.headers).has("authorization")).toBe(
+        false,
       );
       expect(downloadMock).not.toHaveBeenCalled();
       expect(result.videos[0]?.buffer).toEqual(Buffer.from("rest-video"));
