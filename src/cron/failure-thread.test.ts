@@ -98,15 +98,28 @@ describe("failure destination threads", () => {
     },
   );
 
-  it("keeps a moved thread-only alert direct instead of requesting owner repair", () => {
+  it.each([
+    [{ failureAlert: { threadId: 99 } }, {}],
+    [{}, { accountId: "other-bot" }],
+  ] as const)("keeps the new topic over other routing fields %j %j", (cronConfig, fields) => {
+    const job = makeCronJob({ delivery: primary, failureAlert: { threadId: 41, ...fields } });
+    const to = "telegram:-1002222222222";
+    applyJobPatch(job, { delivery: { to, threadId: 77 } }, { cronConfig });
+    expect(alert(cronConfig, job)).toMatchObject({ to, threadId: 77, ...fields });
+  });
+
+  it.each([
+    ["telegram:-1002222222222", 77, "both"],
+    ["telegram:-1002222222222:topic:77", undefined, "alert"],
+    ["telegram:-1002222222222", undefined, "destination"],
+  ] as const)("keeps a direct alert after moving to %s with topic %s", (to, threadId, layer) => {
     const job = makeCronJob({
       owner: { sessionKey: "agent:main:main" },
-      delivery: { ...primary, failureDestination: { threadId: 40 } },
-      failureAlert: { threadId: 41 },
+      delivery: layer === "alert" ? primary : { ...primary, failureDestination: { threadId: 40 } },
+      failureAlert: layer === "destination" ? undefined : { threadId: 41 },
       state: { consecutiveErrors: 1 },
     });
-    const to = "telegram:-1002222222222";
-    applyJobPatch(job, { delivery: { to, threadId: 77 } });
+    applyJobPatch(job, { delivery: threadId == null ? { to } : { to, threadId } });
     const deferredNotifications: DeferredCronNotifications = [];
     finalizeCronFailureNotifications(
       { deps: { nowMs: Date.now, log: createNoopLogger() } },
@@ -119,7 +132,7 @@ describe("failure destination threads", () => {
       },
     );
     expect(deferredNotifications).toMatchObject([
-      { kind: "failure-alert", route: { to, threadId: 77 } },
+      { kind: "failure-alert", route: { to, threadId } },
     ]);
   });
 

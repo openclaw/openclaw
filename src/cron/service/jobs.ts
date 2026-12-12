@@ -334,7 +334,7 @@ function retargetFailureThreads(
   patch: CronJobPatch,
   deps: { cronConfig?: CronConfig; defaultAgentId?: string },
 ) {
-  const moved = (layer: "alert" | "destination") => {
+  const movedChannel = (layer: "alert" | "destination") => {
     const route = (source: CronStoredJob) =>
       resolveFailureAlert(
         { deps },
@@ -342,50 +342,61 @@ function retargetFailureThreads(
       );
     const before = route(previous);
     const after = route(job);
-    return (
-      before?.mode === "announce" &&
-      after?.mode === "announce" &&
-      after.to &&
-      (before.channel !== after.channel ||
-        !before.to ||
-        (before.to !== after.to &&
-          !canKeepRecipientThread(before.to, after.to, after.channel, "failure")))
-    );
+    if (before?.mode !== "announce" || after?.mode !== "announce" || !after.to) {
+      return undefined;
+    }
+    if (
+      before.channel === after.channel &&
+      (before.to === after.to ||
+        (before.to && canKeepRecipientThread(before.to, after.to, after.channel, "failure")))
+    ) {
+      return undefined;
+    }
+    return after.channel;
   };
   const alert = job.failureAlert;
   const destination = job.delivery?.failureDestination;
-  if (
-    alert &&
-    !alert.to &&
-    alert.threadId != null &&
-    !(patch.failureAlert && "threadId" in patch.failureAlert) &&
-    moved("alert")
-  ) {
-    job.failureAlert = mergeCronFailureAlert(alert, {
-      threadId:
-        hasFailureRepairOwner(job) &&
-        destination?.threadId == null &&
-        !alert.channel &&
-        !alert.accountId
-          ? (job.delivery?.threadId ?? null)
-          : null,
-    });
-  }
+  const threadId = job.delivery?.threadId;
   if (
     job.delivery &&
     destination &&
     !destination.to &&
     destination.threadId != null &&
-    !(patch.delivery?.failureDestination && "threadId" in patch.delivery.failureDestination) &&
-    moved("destination")
+    !(patch.delivery?.failureDestination && "threadId" in patch.delivery.failureDestination)
   ) {
-    const { threadId: _threadId, ...rest } = destination;
-    job.delivery.failureDestination =
-      job.delivery.threadId != null && (hasFailureRepairOwner(job) || Object.keys(rest).length > 0)
-        ? { ...rest, threadId: job.delivery.threadId }
-        : Object.keys(rest).length
-          ? rest
-          : undefined;
+    const channel = movedChannel("destination");
+    if (channel) {
+      const next = { ...destination, threadId };
+      if (threadId == null && hasFailureRepairOwner(job) && !next.channel && !next.accountId) {
+        next.channel = channel;
+      }
+      job.delivery.failureDestination = next;
+    }
+  }
+  if (
+    alert &&
+    !alert.to &&
+    alert.threadId != null &&
+    !(patch.failureAlert && "threadId" in patch.failureAlert)
+  ) {
+    const channel = movedChannel("alert");
+    if (channel) {
+      job.failureAlert = mergeCronFailureAlert(alert, { threadId: null });
+      const direct =
+        hasFailureRepairOwner(job) &&
+        !alert.channel &&
+        !alert.accountId &&
+        job.delivery?.failureDestination?.threadId == null;
+      if (
+        !(patch.delivery?.failureDestination && "threadId" in patch.delivery.failureDestination) &&
+        (direct || resolveFailureAlert({ deps }, job)?.threadId !== threadId)
+      ) {
+        job.failureAlert = mergeCronFailureAlert(
+          job.failureAlert,
+          threadId != null ? { threadId } : { channel },
+        );
+      }
+    }
   }
 }
 
