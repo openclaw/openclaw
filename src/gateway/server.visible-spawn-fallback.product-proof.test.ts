@@ -679,13 +679,11 @@ describe("CLI model and tool inheritance through MCP", () => {
             const context = resolveMcpRequestContext(httpRequest, cfg, {
               senderIsOwner: true,
               boundClientGrant: currentGrant,
-              boundGrantToken: grant.token,
             });
             httpRequest.destroy();
             const scoped = await resolveMcpLoopbackScopedTools({
               cfg,
               context,
-              grantToken: grant.token,
               admittedRunContext,
               isGrantCurrent: currentGrant.isCurrent,
               bundledTools: [

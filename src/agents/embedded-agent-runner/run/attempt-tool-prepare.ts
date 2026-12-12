@@ -105,6 +105,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   skillsSnapshot: EmbeddedRunAttemptParams["skillsSnapshot"];
   codeModeSkills: readonly CodeModeSkill[];
   installedSkills?: OpenClawCodingToolsOptions["installedSkills"];
+  getCurrentUserMessages?: OpenClawCodingToolsOptions["getCurrentUserMessages"];
   reviewTranscript?: NonNullable<OpenClawCodingToolsOptions["exec"]>["reviewTranscript"];
   toolSearchCatalogExecutor: ToolSearchCatalogToolExecutor;
 }) {
@@ -404,6 +405,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         abortSignal,
       );
       const codingToolOptions: OpenClawCodingToolsOptions = {
+        getCurrentUserMessages: params.getCurrentUserMessages,
         awaitSessionDiffBaseline,
         getRunAbortDeadlineAtMs: toolHookContext.getRunAbortDeadlineAtMs,
         watchdogAttempt: toolHookContext.watchdogAttempt,

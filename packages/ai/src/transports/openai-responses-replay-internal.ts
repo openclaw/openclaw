@@ -365,7 +365,7 @@ export async function createResponsesStreamWithRecovery(params: {
       return undefined;
     }
     const tier = attempt.request.service_tier;
-    const next = nextResponsesServiceTier(tier, error);
+    const next = nextResponsesServiceTier(tier, error, params.model);
     if (!next || (tier !== "ultrafast" && tier !== "priority")) {
       return undefined;
     }
