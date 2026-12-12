@@ -8,8 +8,8 @@ import {
 } from "../../infra/update-channels.js";
 import { resolveUpdateInstallIdentity } from "../../infra/update-check.js";
 import { defaultRuntime } from "../../runtime.js";
+import { readUpdateChannelContext } from "../../update/channel-context.js";
 import { pathExists } from "../../utils.js";
-import { VERSION } from "../../version.js";
 import { reportHostOwnedUpdate } from "./host-owned.js";
 import {
   isEmptyDir,
@@ -37,14 +37,15 @@ export async function updateWizardCommand(opts: UpdateWizardOptions = {}): Promi
   const timeoutMs = parseUpdateTimeoutMs(opts.timeout);
 
   const root = await resolveUpdateRoot();
-  const [updateStatus, configSnapshot] = await Promise.all([
-    resolveUpdateInstallIdentity({
-      root,
-      timeoutMs: timeoutMs ?? 3500,
-    }),
+  const [context, configSnapshot] = await Promise.all([
+    readUpdateChannelContext({ root, timeoutMs: timeoutMs ?? 3500 }),
     readUpdateConfigFileSnapshot({ observe: false }),
   ]);
 
+  const updateStatus = await resolveUpdateInstallIdentity({
+    root: context.root,
+    timeoutMs: timeoutMs ?? 3500,
+  });
   if (updateStatus.installKind === "host") {
     reportHostOwnedUpdate(updateStatus.installOwner ?? null, {});
   }
@@ -60,7 +61,7 @@ export async function updateWizardCommand(opts: UpdateWizardOptions = {}): Promi
     : null;
   const channelInfo = resolveUpdateChannelDisplay({
     configChannel,
-    currentVersion: VERSION,
+    currentVersion: context.currentVersion,
     installKind: updateStatus.installKind,
     gitTag: updateStatus.git?.tag ?? null,
     gitBranch: updateStatus.git?.branch ?? null,

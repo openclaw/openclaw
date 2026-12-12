@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { validateUpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
@@ -6,6 +7,7 @@ import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-
 import { formatCliJsonFailure } from "../cli/failure-output.js";
 import * as terminal from "../cli/terminal-interactivity.js";
 import type * as UpdateCliShared from "../cli/update-cli/shared.js";
+import { withUpdateAdmissionReporting } from "../cli/update-cli/update-command-admission-report.js";
 import * as prompts from "../commands/configure.shared.js";
 import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
 import type * as ConfigMutate from "../config/mutate.js";
@@ -45,7 +47,11 @@ let home: TempHomeEnv;
 let root: string;
 const capabilities = vi.hoisted(() => [] as boolean[]);
 beforeEach(async () => {
-  home = await createTempHomeEnv("update-cli-identity-");
+  const account = os.userInfo();
+  home = await createTempHomeEnv(
+    "update-cli-identity-",
+    account.uid === 0 ? account.homedir : undefined,
+  );
   root = path.join(home.home, "checkout");
   await fs.mkdir(root);
   await runCommandWithTimeout(["git", "init", root], { timeoutMs: 10_000 });
@@ -59,6 +65,28 @@ const install = vi.hoisted(() => ({
   upstream: "origin/main" as string | undefined,
   error: undefined as string | undefined,
 }));
+// This suite supplies installation facts; context composition has its own owner tests.
+vi.mock("../infra/update-check.js", async (original) => {
+  const actual = await original<typeof import("../infra/update-check.js")>();
+  return {
+    ...actual,
+    resolveUpdateInstallKind: async () => install.kind,
+    resolveUpdateInstallIdentity: async (
+      params: Parameters<typeof actual.resolveUpdateInstallIdentity>[0],
+    ) =>
+      params.root === root
+        ? {
+            installKind: install.kind,
+            git: {
+              upstream: install.upstream,
+              tag: "v2026.11.6",
+              branch: null,
+              error: install.error,
+            },
+          }
+        : actual.resolveUpdateInstallIdentity(params),
+  };
+});
 const localRun = vi.hoisted((): Pick<UpdateRunRecord, "status" | "phase" | "origin"> => ({
   status: "skipped",
   phase: "finished",
@@ -498,7 +526,7 @@ it.each([
         channel: expected,
       }),
     ]);
-    expect(installationIdentity.readGitUpdateInstallation).toHaveBeenCalledWith(root);
+    expect(installationIdentity.readGitUpdateInstallation).toHaveBeenCalledWith(root, undefined);
     expect(createRun).toHaveBeenCalledWith(expect.objectContaining({ before: { version } }));
   },
 );
@@ -628,20 +656,30 @@ it.each(["rpc-fallback", "refused", "identity-refused", "failed", "rolled-back"]
     } else if (outcome !== "refused") {
       runsGet.push(() => ({ run: { status: outcome, phase: "finished" } }));
     }
-    const update = runReleaseUpdateCli({
-      json: true,
-      restart: true,
-      runningRoot: root,
-      channel: "dev",
-      storedChannel: "stable",
-    });
-    if (outcome === "rpc-fallback" || outcome === "refused" || outcome === "identity-refused") {
+    const json =
+      outcome === "identity-refused"
+        ? vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => undefined)
+        : undefined;
+    const run = () =>
+      runReleaseUpdateCli({
+        json: true,
+        restart: true,
+        runningRoot: root,
+        channel: "dev",
+        storedChannel: "stable",
+      });
+    const update =
+      outcome === "identity-refused" ? withUpdateAdmissionReporting({ json: true }, run) : run();
+    if (outcome === "identity-refused") {
+      await expect(update).rejects.toMatchObject({ code: 1 });
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({ status: "error", reason: "git-target-lookup-failed" }),
+      );
+      expect(createRun).not.toHaveBeenCalled();
+      expect(prepared).toEqual([]);
+    } else if (outcome === "rpc-fallback" || outcome === "refused") {
       await expect(update).rejects.toThrow(
-        outcome === "rpc-fallback"
-          ? "lookup failed"
-          : outcome === "identity-refused"
-            ? "Git tag identity could not be inspected"
-            : "refused for the test",
+        outcome === "rpc-fallback" ? "lookup failed" : "refused for the test",
       );
     } else {
       await update;
@@ -1720,9 +1758,15 @@ it.each(["package", "unknown"] as const)(
   "refuses local Git identity changing to %s before admission",
   async (kind) => {
     install.kind = kind;
-    for (const sha of [undefined, "a".repeat(40)]) {
+    for (const target of [{}, { sha: "a".repeat(40) }, { storedChannel: "dev" as const }]) {
       await expect(
-        runReleaseUpdateCli({ json: true, restart: false, runningRoot: root, sha }),
+        runReleaseUpdateCli({
+          json: true,
+          restart: false,
+          runningRoot: root,
+          admittedInstallKind: "git",
+          ...target,
+        }),
       ).rejects.toMatchObject({ reason: "installation-mismatch" });
       expect(createRun).not.toHaveBeenCalled();
       expect(prepared).toEqual([]);

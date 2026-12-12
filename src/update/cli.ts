@@ -28,10 +28,16 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
-import { requireGitUpdateIdentity, resolveUpdateInstallIdentity } from "../infra/update-check.js";
+import {
+  requireGitUpdateIdentity,
+  resolveUpdateInstallIdentity,
+  resolveUpdateInstallKind,
+} from "../infra/update-check.js";
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
+import type { UpdateInstallKind } from "../infra/update-install-kind.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
@@ -42,11 +48,10 @@ import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
 import { markForwarding } from "./attach-launcher.js";
+import { readUpdateChannelContext } from "./channel-context.js";
 import { updateSystemServicePackage } from "./cli-system-service.js";
 import {
   checkUpdateInstallationSlot,
-  detectUpdateInstall,
-  readGitUpdateInstallation,
   resolveInstalledPackageFrontend,
   resolveUpdateInstallationIdentity,
   UnverifiedForegroundUpdateOwnerError,
@@ -128,6 +133,8 @@ export type ReleaseUpdateOptions = {
   restart: boolean;
   /** The installation the update command admitted. */
   runningRoot: string;
+  /** The class established before delegation or local preparation. */
+  admittedInstallKind?: UpdateInstallKind;
   /** The invoking operator's environment, before selecting the managed service's state. */
   operatorEnv?: NodeJS.ProcessEnv;
   /** Only check prepared-update options when the winner belongs to the resident. */
@@ -341,6 +348,9 @@ export async function tryRunSystemServicePackageUpdate(
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
   assertGitUpdateOptions(opts);
   const startedAt = Date.now();
+  const admittedInstallKind =
+    opts.admittedInstallKind ??
+    (await resolveUpdateInstallKind(opts.runningRoot, { timeoutMs: opts.timeoutMs }));
   if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
     return;
   }
@@ -352,7 +362,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   const switchingToPackage =
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
-    (await detectUpdateInstall(opts.runningRoot)).kind === "git";
+    admittedInstallKind === "git";
   // The Gateway pin schema requires an upstream; pins without one prepare locally.
   const upstreamRef = opts.sha
     ? (await resolveStartupInstallStatus(false, new AbortController().signal)).status.git?.upstream
@@ -458,7 +468,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
           channelChange: undefined,
         }
       : await updateWithoutGateway(
-          opts,
+          { ...opts, admittedInstallKind },
           deadline,
           async () => {
             if (opts.restart && (prepareLocally || opts.sha || opts.tag || opts.gitTag)) {
@@ -679,6 +689,7 @@ async function requestGatewayUpdate(
     const response = await callGatewayBeforeDeadline<{
       runId: string | null;
       ok: boolean;
+      code?: string;
       message?: string;
     }>(requestDeadline, {
       ...connection,
@@ -709,6 +720,16 @@ async function requestGatewayUpdate(
     if (!response.runId) {
       if (opts.channel && !consentRetry) {
         await restoreUpdateChannel({ previous: opts.storedChannel, written: opts.channel });
+      }
+      if (
+        response.runId === null &&
+        response.ok === false &&
+        (response.code === "git-target-lookup-failed" || response.code === "installation-mismatch")
+      ) {
+        throw new UpdatePreMutationError(
+          response.code,
+          response.message ?? "The Gateway refused the update.",
+        );
       }
       throw new Error(response.message ?? "The Gateway refused the update.");
     }
@@ -797,23 +818,28 @@ async function updateWithoutGateway(
     opts.firstDevSwitch.assertOptions?.();
   }
   const restartConnection = await beforePreparation();
-  const install = !opts.firstDevSwitch ? await detectUpdateInstall(opts.runningRoot) : undefined;
-  const installation =
-    install?.kind === "git" ? await readGitUpdateInstallation(opts.runningRoot) : undefined;
-  const runningRoot = installation?.root ?? opts.runningRoot;
-  const currentVersion = installation ? installation.version : VERSION;
+  const context = !opts.firstDevSwitch
+    ? await readUpdateChannelContext({
+        root: opts.runningRoot,
+        admittedInstallKind: opts.admittedInstallKind,
+        timeoutMs: requireUpdateBudget(deadline),
+      })
+    : undefined;
+  const runningRoot = context?.root ?? opts.runningRoot;
+  const currentVersion = context ? context.currentVersion : VERSION;
   const inferChannel = async () => {
-    const identity = installation
-      ? await resolveUpdateInstallIdentity({
-          root: runningRoot,
-          timeoutMs: requireUpdateBudget(deadline),
-        })
-      : (await resolveStartupInstallStatus(false, new AbortController().signal)).status;
+    const identity =
+      context?.installKind === "git"
+        ? await resolveUpdateInstallIdentity({
+            root: runningRoot,
+            timeoutMs: requireUpdateBudget(deadline),
+          })
+        : (await resolveStartupInstallStatus(false, new AbortController().signal)).status;
     return resolveEffectiveUpdateChannel({
       ...identity,
-      ...(install?.kind === "git" ? { git: requireGitUpdateIdentity(identity) } : {}),
+      ...(context?.installKind === "git" ? { git: requireGitUpdateIdentity(identity) } : {}),
       currentVersion,
-      ...(install?.kind === "git"
+      ...(context?.installKind === "git"
         ? { gitTarget: { sha: opts.sha, tag: opts.gitTag ?? resolveGitReleaseTag(opts) } }
         : {}),
     }).channel;

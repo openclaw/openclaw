@@ -47,6 +47,7 @@ import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
+import { readUpdateChannelContext } from "../../update/channel-context.js";
 import {
   detectUpdateInstall,
   readGitUpdateInstallation,
@@ -278,8 +279,17 @@ export async function resolveUpdateCommandTarget(
           trial: trial?.phase === "pending" ? null : trial,
           env: opts.run?.env ?? process.env,
         });
-        const observed = await readGitUpdateInstallation(root, opts.run?.env);
-        gitUpdateInstallation = observed ?? { root: serving.root, version: serving.version };
+        const context = await readUpdateChannelContext({
+          root,
+          admittedInstallKind: installKind,
+          fallback: { root: serving.root, version: serving.version },
+          timeoutMs: updateStepTimeoutMs,
+          env: opts.run?.env,
+        });
+        gitUpdateInstallation = context.installation ?? {
+          root: context.root,
+          version: context.currentVersion,
+        };
         selectedGitVersion = serving.selection ? serving.version : undefined;
       }
       const inferredIdentity =

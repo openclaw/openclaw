@@ -31,12 +31,13 @@ export function toPublicUpdateCheckResult<T extends UpdateCheckResult>(update: T
 export function resolveStatusRegistryUpdateChannel(
   params: UpdateInstallIdentity & {
     configChannel?: UpdateChannel | null;
+    currentVersion?: string | null;
   },
 ): UpdateChannel | null {
   try {
     return resolveEffectiveUpdateChannel({
       configChannel: params.configChannel,
-      currentVersion: VERSION,
+      currentVersion: params.currentVersion === undefined ? VERSION : params.currentVersion,
       installKind: params.installKind,
       git: params.git,
     }).channel;
@@ -101,12 +102,15 @@ export async function getUpdateCheckResult(params: {
   return update;
 }
 
-export function resolveUpdateAvailability(update: UpdateCheckResult) {
+export function resolveUpdateAvailability(
+  update: UpdateCheckResult,
+  currentVersion: string | null = VERSION,
+) {
   const latestVersion =
     update.installKind === "host" || update.installKind === "immutable"
       ? null
       : (update.registry?.latestVersion ?? null);
-  const registryCmp = latestVersion ? compareSemverStrings(VERSION, latestVersion) : null;
+  const registryCmp = latestVersion ? compareSemverStrings(currentVersion, latestVersion) : null;
   const hasRegistryUpdate = !update.error && registryCmp != null && registryCmp < 0;
   const gitBehind =
     !update.error && update.installKind === "git" && typeof update.git?.behind === "number"
@@ -123,8 +127,11 @@ export function resolveUpdateAvailability(update: UpdateCheckResult) {
   };
 }
 
-export function formatUpdateAvailableHint(update: UpdateCheckResult): string | null {
-  const availability = resolveUpdateAvailability(update);
+export function formatUpdateAvailableHint(
+  update: UpdateCheckResult,
+  currentVersion: string | null = VERSION,
+): string | null {
+  const availability = resolveUpdateAvailability(update, currentVersion);
   if (!availability.available) {
     return null;
   }
@@ -142,7 +149,10 @@ export function formatUpdateAvailableHint(update: UpdateCheckResult): string | n
   return `Update available${suffix}. Run: ${formatCliCommand("openclaw update")}`;
 }
 
-export function formatUpdateOneLiner(update: UpdateCheckResult): string {
+export function formatUpdateOneLiner(
+  update: UpdateCheckResult,
+  currentVersion: string | null = VERSION,
+): string {
   if (update.installKind === "host" && update.installOwner) {
     return `Update: ${formatInstallOwnerMessage(update.installOwner)}`;
   }
@@ -210,8 +220,10 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
       ? `npm ${update.registry.tag}`
       : "npm latest";
   if (update.registry?.latestVersion) {
-    const cmp = compareSemverStrings(VERSION, update.registry.latestVersion);
-    if (cmp === 0) {
+    const cmp = compareSemverStrings(currentVersion, update.registry.latestVersion);
+    if (cmp === null) {
+      parts.push(`${registryLabel} ${update.registry.latestVersion} (current version unknown)`);
+    } else if (cmp === 0) {
       if (update.installKind !== "git") {
         parts.push("up to date");
       }

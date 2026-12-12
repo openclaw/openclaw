@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
@@ -24,7 +25,8 @@ import {
 import * as commandRun from "./update-command-run.js";
 import { updateCommand } from "./update-command.js";
 
-const { fixture } = installFreshUpdateFixture();
+const account = os.userInfo();
+const { fixture } = installFreshUpdateFixture(account.uid === 0 ? account.homedir : undefined);
 const inheritedRunIds = ["  1c5a25f3-f46a-408b-a87f-a0f0d1f80ee7  ", " \t "] as const;
 
 function writeConfig(config: unknown) {

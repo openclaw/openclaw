@@ -4,6 +4,7 @@ import { afterAll, aroundEach, describe, expect, it, vi } from "vitest";
 import { createSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createCommandResult as commandResult } from "../test-utils/npm-spec-install-test-helpers.js";
+import * as channelContext from "../update/channel-context.js";
 import * as release from "../update/cli.js";
 import { withConsoleLogsRoutedToStderrForJson } from "./json-output-mode.js";
 import * as check from "./update-cli-assertions.test-support.js";
@@ -245,6 +246,62 @@ describe("update-cli", () => {
       update: { git: { tag: "v2026.12.1" } },
     });
     expect(JSON.stringify(output)).not.toContain("identityKnown");
+  });
+
+  it("uses the serving channel context for the wizard and update status", async () => {
+    const context = vi.spyOn(channelContext, "readUpdateChannelContext").mockResolvedValue({
+      installKind: "git",
+      root: "/fixture/serving",
+      currentVersion: "2026.12.3-beta.1",
+      installation: { root: "/fixture/serving", version: "2026.12.3-beta.1" },
+    });
+    vi.mocked(cli.resolveUpdateInstallIdentity).mockResolvedValue({
+      installKind: "git",
+      git: { tag: "v2026.12.1", branch: "HEAD", identityKnown: true },
+    });
+    setTty(true);
+    mocks.select.mockResolvedValue(CANCEL_SYMBOL);
+    await cli.updateWizardCommand();
+    expect(cli.resolveUpdateInstallIdentity).toHaveBeenCalledWith(
+      expect.objectContaining({ root: "/fixture/serving" }),
+    );
+    expect(mocks.select).toHaveBeenCalledWith(
+      expect.objectContaining({
+        options: expect.arrayContaining([
+          expect.objectContaining({ value: "keep", label: "Keep current (beta)" }),
+        ]),
+      }),
+    );
+    vi.mocked(cli.checkUpdateStatus).mockResolvedValue({
+      root: "/fixture/serving",
+      installKind: "git",
+      packageManager: "pnpm",
+      registry: { latestVersion: "2026.12.2" },
+      git: {
+        root: "/fixture/serving",
+        sha: null,
+        tag: "v2026.12.1",
+        branch: "HEAD",
+        identityKnown: true,
+        upstream: null,
+        dirty: false,
+        ahead: null,
+        behind: null,
+        fetchOk: null,
+      },
+    });
+    await cli.updateStatusCommand({ json: true });
+    expect(cli.checkUpdateStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ root: "/fixture/serving" }),
+    );
+    expect(check.lastWriteJsonCall()).toMatchObject({
+      currentVersion: "2026.12.3-beta.1",
+      channel: { value: "beta" },
+      availability: { available: false },
+    });
+    expect(context).toHaveBeenCalledTimes(2);
+    expect(new Set(context.mock.calls.map(([params]) => params.root)).size).toBe(1);
+    expect(context.mock.calls[0]?.[0].root).not.toBe("/fixture/serving");
   });
 
   it("shows an unknown channel and requires an explicit wizard choice after Git inference fails", async () => {

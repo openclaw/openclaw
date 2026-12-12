@@ -204,6 +204,7 @@ export async function tryRunReleaseUpdateCommand(
       json: Boolean(opts.json),
       restart: prepared.shouldRestart,
       runningRoot: prepared.discoveredRoot,
+      admittedInstallKind: prepared.installKind,
       operatorEnv,
       firstDevSwitch: switching
         ? {
