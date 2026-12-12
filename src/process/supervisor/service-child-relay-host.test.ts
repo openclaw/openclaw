@@ -322,6 +322,91 @@ it("reports cleanup uncertainty when deferred start delivery fails after abort",
   stub.emitExit(null, "SIGKILL");
 });
 
+it("resolves a parked construction abort once the anchor's cancel receipt confirms extinction", async () => {
+  const stub = mockWritableRelay();
+  const writes = vi.spyOn(stub.control, "write");
+  const releasePreparation = createDeferredCore();
+  const prepareTargetSpawn = vi.fn(() => releasePreparation.promise);
+  const abort = new AbortController();
+  const starting = startRelay({
+    abortSignal: abort.signal,
+    prepareTargetSpawn,
+  });
+  const rejected = expect(starting).rejects.toThrow(/^service child construction aborted$/);
+  const { emit } = relayPeer(stub);
+  emit({ type: "prepared" });
+  await nextTurn();
+  expect(prepareTargetSpawn).toHaveBeenCalledOnce();
+  expect(stub.killMock).not.toHaveBeenCalled();
+  abort.abort();
+  await vi.waitFor(() =>
+    expect(writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"cancel"'))).toBe(
+      true,
+    ),
+  );
+  // The relay must not SIGKILL the OS process directly; it waits on the anchor's receipt.
+  expect(stub.killMock).not.toHaveBeenCalled();
+  vi.spyOn(process, "kill").mockImplementation(failGroup("ESRCH"));
+  emit({
+    type: "startup-error",
+    anchorPid: 1235,
+    error: "command startup cancelled before spawn",
+  });
+  emit({ type: "closing", reason: "lineage-lost" });
+  stub.control.push(null);
+  stub.stdout.end();
+  stub.stderr.end();
+  stub.lineage.end();
+  stub.disconnectMock();
+  stub.emitExit(0);
+  // A receipt-confirmed extinction keeps the rejection to the single abort cause,
+  // instead of compounding it with an unconfirmed-cleanup failure. (The caller's own
+  // post-rejection retire() still signals the already-exited child as a harmless
+  // no-op; that is unrelated to the identity-loss/hard-deadline compounding this
+  // test guards against, which is why that signal is checked above, before any
+  // receipt arrives, rather than after settlement.)
+  await rejected;
+  releasePreparation.resolve();
+  await nextTurn();
+  expect(writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"launch"'))).toBe(
+    false,
+  );
+});
+
+it("bounds a parked construction abort when the anchor never answers its cancel", async () => {
+  clock();
+  const stub = mockWritableRelay();
+  const writes = vi.spyOn(stub.control, "write");
+  const releasePreparation = createDeferredCore();
+  const prepareTargetSpawn = vi.fn(() => releasePreparation.promise);
+  const abort = new AbortController();
+  const outcome = startRelay({
+    abortSignal: abort.signal,
+    prepareTargetSpawn,
+  }).catch((error: unknown) => error);
+  await nextTurn();
+  relayPeer(stub).emit({ type: "prepared" });
+  await nextTurn();
+  expect(prepareTargetSpawn).toHaveBeenCalledOnce();
+  abort.abort();
+  await nextTurn();
+  await vi.advanceTimersByTimeAsync(GRACEFUL_CANCEL_TIMEOUT_MS * 2);
+  // Without the anchor's receipt the abort cannot prove extinction, so cleanup stays
+  // fenced and shutdown still fails closed instead of reporting a false clean exit.
+  expect(await outcome).toMatchObject({
+    message: "service child construction aborted",
+    errors: [
+      expect.objectContaining({ message: "service child construction aborted" }),
+      expect.objectContaining({ message: expect.stringContaining("hard deadline") }),
+    ],
+  });
+  releasePreparation.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(writes.mock.calls.some(([chunk]) => String(chunk).includes('"type":"launch"'))).toBe(
+    false,
+  );
+});
+
 it("keeps rejected Windows construction ownership failures visible to supervisor joins", async () => {
   mockProcessPlatform("win32");
   const stub = createWritableRelayChild();
