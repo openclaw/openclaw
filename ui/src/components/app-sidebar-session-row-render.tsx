@@ -29,7 +29,11 @@ import type {
 } from "./app-sidebar-session-catalogs.ts";
 import { renderSidebarSessionIndicators } from "./app-sidebar-session-indicators.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
-import { canWriteSidebarGroups, visibleSessionChildren } from "./app-sidebar-session-types.ts";
+import {
+  canWriteSidebarGroups,
+  countUnreadChildSessions,
+  visibleSessionChildren,
+} from "./app-sidebar-session-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import {
   resolveSidebarSessionSubtitle,
@@ -174,6 +178,10 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       ? (row.snapshot?.childCount ?? row.childSessionKeys.length)
       : 0;
   });
+  // Expanded children show their own dots; only a collapsed branch summarizes them.
+  const unreadChildren = createMemo(() =>
+    childrenExpanded() ? 0 : countUnreadChildSessions(session()),
+  );
   // Personal pins and rail shortcuts do not mutate shared session groups.
   const rowDraggable = createMemo(() => pinnable() || canWriteSidebarGroups(host()));
   const marqueeLabelTemplate = () =>
@@ -358,10 +366,13 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           aria-label={t(
             childrenExpanded()
               ? "sessionsView.hideChildSessions"
-              : "sessionsView.showChildSessions",
+              : unreadChildren() > 0
+                ? "sessionsView.showChildSessionsWithUnread"
+                : "sessionsView.showChildSessions",
             {
               count: String(childCount()),
               session: label(),
+              unread: String(unreadChildren()),
             },
           )}
           onClick={() => host().toggleSessionChildren(actionSession())}
@@ -370,6 +381,12 @@ function renderRecentSessionRow(params: RecentSessionParams) {
             <Icon name={childrenExpanded() ? "chevronDown" : "chevronRight"} />
           </span>
           <span class="sidebar-child-session-toggle__count">{childCount()}</span>
+          <Show when={unreadChildren() > 0}>
+            <span
+              class="session-unread-dot sidebar-child-session-toggle__unread"
+              aria-hidden="true"
+            />
+          </Show>
         </button>
       </Show>
       <span class="sidebar-recent-session__aside session-row-aside">

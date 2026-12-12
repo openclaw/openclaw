@@ -726,6 +726,7 @@ const startupEnglish = {
     waitingForSubagents: "Waiting for subagents",
     subagentsWorking: "Subagents working",
     showChildSessions: "Show {count} child sessions for {session}",
+    showChildSessionsWithUnread: "Show {count} child sessions for {session}, {unread} unread",
     hideChildSessions: "Hide {count} child sessions for {session}",
     childSessions: "Child sessions",
     showMoreChildren: "Show {count} more",

@@ -112,6 +112,7 @@ const enSessionOrganization = {
     waitingForSubagents: en.sessionsView.waitingForSubagents,
     subagentsWorking: en.sessionsView.subagentsWorking,
     showChildSessions: en.sessionsView.showChildSessions,
+    showChildSessionsWithUnread: en.sessionsView.showChildSessionsWithUnread,
     hideChildSessions: en.sessionsView.hideChildSessions,
     childSessions: en.sessionsView.childSessions,
     showMoreChildren: en.sessionsView.showMoreChildren,

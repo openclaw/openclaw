@@ -2055,6 +2055,19 @@ div.shell.shell--onboarding {
   line-height: 1;
 }
 
+/* A badge over the count keeps the toggle's fixed endcap width. */
+.sidebar-child-session-toggle:has(> .sidebar-child-session-toggle__unread) {
+  position: relative;
+}
+
+.sidebar-recent-session .sidebar-child-session-toggle__unread {
+  position: absolute;
+  top: calc(50% - 8px);
+  inset-inline-end: 1.5px;
+  width: 6px;
+  height: 6px;
+}
+
 .viewer-facepile {
   display: inline-flex;
   align-items: center;
