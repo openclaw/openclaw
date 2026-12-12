@@ -21,9 +21,12 @@ vi.mock("../../plugins/provider-runtime.js", () => ({
   },
 }));
 
+import type { Model } from "../../llm/types.js";
+import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
   isCacheTtlEligibleProvider as isEligible,
   readLastCacheTtlTimestamp,
+  resolveReplayCacheLifetimeMs,
 } from "./cache-ttl.js";
 
 describe("isCacheTtlEligibleProvider", () => {
@@ -224,5 +227,40 @@ describe("readLastCacheTtlTimestamp", () => {
     expect(
       readLastCacheTtlTimestamp(session, target, { ...prewarm, anchorEntryId: "entry-1" }),
     ).toBe(5_000);
+  });
+});
+
+describe("resolveReplayCacheLifetimeMs", () => {
+  const model = {
+    id: "claude-opus",
+    provider: "anthropic",
+    api: "anthropic-messages",
+  } as Model;
+  const route = { provider: "anthropic", model: "claude-opus" };
+  const replyWriting = (usage: { cacheWrite5m?: number; cacheWrite1h?: number }) => {
+    const message = makeAssistantMessageFixture({
+      provider: "anthropic",
+      model: "claude-opus",
+    });
+    return { ...message, usage: { ...message.usage, ...usage } };
+  };
+  const resolve = (
+    history: ReturnType<typeof replyWriting>[],
+    retention: "none" | "short" | "long" | undefined,
+  ) =>
+    resolveReplayCacheLifetimeMs({ model, route, history, retention, promptCacheTtl: undefined });
+
+  it("has no lifetime when the route's cache retention is none", () => {
+    expect(resolve([replyWriting({ cacheWrite1h: 100 })], "none")).toBeUndefined();
+  });
+
+  it("uses the shorter tier when a reply wrote both, and the newest written tier", () => {
+    expect(resolve([replyWriting({ cacheWrite5m: 10, cacheWrite1h: 100 })], "long")).toBe(
+      5 * 60_000,
+    );
+    expect(resolve([replyWriting({ cacheWrite1h: 100 }), replyWriting({})], "long")).toBe(
+      60 * 60_000,
+    );
+    expect(resolve([replyWriting({})], "short")).toBeUndefined();
   });
 });

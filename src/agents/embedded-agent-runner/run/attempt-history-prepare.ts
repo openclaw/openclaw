@@ -30,6 +30,7 @@ import {
 import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
 import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
+import { resolveReplayCacheLifetimeMs } from "../cache-ttl.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
 import { describePastProjectMoves } from "../project-move-replay.js";
@@ -92,6 +93,7 @@ export async function prepareEmbeddedAttemptHistory(
     isOpenAIResponsesApi,
     sessionManager,
     transcriptPolicy,
+    transport,
   } = input.prepared.sessionRuntime;
   const { capabilityToolNames, replayAllowedToolNames } =
     input.prepared.toolCatalog.toolSearchRunPlan;
@@ -324,6 +326,14 @@ export async function prepareEmbeddedAttemptHistory(
         pendingStart: historyLengthBeforeUser(limited, admission?.idempotencyKey),
         route: `${attempt.provider}/${attempt.modelId}`,
         now: Date.now(),
+        cacheLifetimeMs: (history) =>
+          resolveReplayCacheLifetimeMs({
+            model: attempt.model,
+            route: { provider: attempt.provider, model: attempt.modelId },
+            history,
+            retention: transport.effectivePromptCacheRetention,
+            promptCacheTtl: transport.effectiveExtraParams.promptCacheTtl,
+          }),
         maxBytes: handoffMaxBytes(
           attempt.contextTokenBudget ?? attempt.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
           resolveMaxActiveTranscriptBytes(attempt.config),

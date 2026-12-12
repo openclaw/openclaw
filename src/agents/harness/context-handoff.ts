@@ -305,9 +305,11 @@ type ReplayTurn = { start: number; end: number; route?: string; bytes: number };
  * (from `pendingStart`, the same boundary the next turn sees as a turn start) is never
  * selected from. The anchor is where this route's run began, or where its previous run
  * began when the turns it missed since fit the cap and its prompt cache was still alive
- * when this run began (a warm return reuses its prefix; a cold one gets the bounded view).
- * Cache lifetime comes from that previous run: 1h when its newest reply wrote a 1h cache,
- * else 5 minutes, so an unknown lifetime resolves cold.
+ * when this run's first request was sent (a warm return reuses its prefix; a cold one gets
+ * the bounded view). The cache clock starts at that route's last request in its previous
+ * run (an assistant timestamp marks its request start) and runs to `now` for a request not
+ * yet answered, or to this run's first reply of the route on later turns, so they repeat
+ * the decision. `cacheLifetimeMs` gives the lifetime; none, or a missing time, is cold.
  * History before the anchor that fits the cap is replayed whole; otherwise it becomes the
  * pointer plus `selectHandoff` over whole turn groups, so tool pairs never split.
  */
@@ -319,8 +321,10 @@ export function selectSwitchView(params: {
   /** `provider/model` of this request. */
   route: string;
   maxBytes: number;
-  /** Start time of a pending turn not yet in `messages`. */
+  /** Send time of this request when this route has not answered in the current run. */
   now: number;
+  /** This route's prompt-cache lifetime as of the given history, or undefined for none. */
+  cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined;
   /** Read only when a view is produced. */
   pointer: () => Omit<HandoffPointer, "previousModel" | "resumed">;
   /** Transcript entry id of a message, for the pointer's lookup ids; read only for a view. */
@@ -365,28 +369,38 @@ export function selectSwitchView(params: {
     const value = Reflect.get(messages[index] ?? {}, "timestamp");
     return typeof value === "number" ? value : undefined;
   };
+  const isRouteReply = (index: number) =>
+    messages[index]?.role === "assistant" && messageRoute(messages[index]!) === route;
   const cacheAliveAt = (run: { start: number; end: number }, startedAt: number | undefined) => {
-    const last = turns[run.end - 1]!.end - 1;
-    const endedAt = timestampOf(last);
-    let lifetimeMs = 5 * 60_000;
-    for (let index = last; index >= turns[run.start]!.start; index--) {
-      const message = messages[index]!;
-      if (message.role === "assistant" && messageRoute(message) === route) {
-        lifetimeMs = (message.usage?.cacheWrite1h ?? 0) > 0 ? 60 * 60_000 : lifetimeMs;
-        break;
+    let lastReply = turns[run.end - 1]!.end - 1;
+    while (lastReply >= turns[run.start]!.start && !isRouteReply(lastReply)) {
+      lastReply--;
+    }
+    const endedAt = timestampOf(lastReply);
+    const lifetimeMs =
+      lastReply >= turns[run.start]!.start
+        ? params.cacheLifetimeMs(messages.slice(0, lastReply + 1))
+        : undefined;
+    const gap =
+      startedAt === undefined || endedAt === undefined || lifetimeMs === undefined
+        ? Number.NaN
+        : startedAt - endedAt;
+    return Number.isFinite(gap) && gap >= 0 && gap <= lifetimeMs!;
+  };
+  const firstRequestAt = (start: number) => {
+    if (start >= turns.length) {
+      return params.now;
+    }
+    for (let index = turns[start]!.start; index < pendingStart; index++) {
+      if (isRouteReply(index)) {
+        return timestampOf(index);
       }
     }
-    const gap = startedAt === undefined || endedAt === undefined ? Number.NaN : startedAt - endedAt;
-    return gap >= 0 && gap <= lifetimeMs;
+    return undefined;
   };
   const anchorOf = (runIndex: number, start: number): number => {
     const previous = runs.findLastIndex((run, index) => index < runIndex && run.route === route);
-    const startedAt =
-      start < turns.length
-        ? timestampOf(turns[start]!.start)
-        : pendingStart < messages.length
-          ? timestampOf(pendingStart)
-          : params.now;
+    const startedAt = previous >= 0 ? firstRequestAt(start) : undefined;
     return previous >= 0 &&
       bytesBetween(runs[previous]!.end, start) <= maxBytes &&
       cacheAliveAt(runs[previous]!, startedAt)

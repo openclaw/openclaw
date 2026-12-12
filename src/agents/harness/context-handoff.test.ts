@@ -280,6 +280,53 @@ it("bounds a tool-heavy transcript without a model call and tolerates a failing 
   });
 });
 
+it("applies the caller's photo policy before charging restored pixels", async () => {
+  await withOpenClawTestState({ label: "handoff-photos" }, async (state) => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionId: "handoff-photos",
+      sessionKey: "agent:main:handoff-photos",
+      storePath: state.statePath("sessions.sqlite"),
+    };
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const manager = await SessionManager.openAsync(target, state.workspaceDir);
+    await manager.appendMessageAsync(makeUserMessage("caption: the blueprint album", 10));
+    await manager.appendMessageAsync(
+      makeAssistantMessageFixture({ content: [{ type: "text", text: "noted the blueprint" }] }),
+    );
+    const photo = { type: "image" as const, data: "A".repeat(100_000), mimeType: "image/png" };
+    const prepareContextMedia = vi.fn(async ({ message }: { message: AgentMessage }) =>
+      JSON.stringify(message).includes("blueprint album")
+        ? { images: [photo], imageOnly: true, hasImageAttachments: true }
+        : { images: [] },
+    );
+    const bound = bindHandoff(
+      {
+        sessionTarget: target,
+        workspaceDir: state.workspaceDir,
+        config: {},
+        contextTokenBudget: 1_000_000,
+      },
+      () => {},
+      async (run) => run(),
+      undefined,
+      { capabilities: { prepareContextMedia } },
+    );
+    // A current photo omits older album pixels, so the caption fits without them.
+    const seeded = await bound!.prepareBoundedSeed!({
+      assertCurrent: () => {},
+      imageHistory: "none",
+    });
+    const album = seeded.find((message) => JSON.stringify(message).includes("blueprint album"))!;
+    expect(album).toBeDefined();
+    expect((await bound!.prepareContextMedia!({ message: album, maxChars: 0 })).images).toEqual([]);
+    // Without the policy the 100 KB album does not fit the handoff cap.
+    const unpoliced = await bound!.prepareBoundedSeed!({ assertCurrent: () => {} });
+    expect(JSON.stringify(unpoliced)).not.toContain("blueprint album");
+  });
+});
+
 it("fits an active exchange against the delivery allowance, not the history cap", async () => {
   await withOpenClawTestState({ label: "handoff-active" }, async (state) => {
     setRuntimeConfigSnapshot({});
@@ -496,13 +543,22 @@ const exchange = (route: string, index: number, size = 3_000): AgentMessage[] =>
   userTurn(`question ${index}`),
   reply(route, `answer ${index} ${"a".repeat(size)}`),
 ];
-const viewOf = (messages: AgentMessage[], route: string, pendingStart = messages.length) =>
+// Synthetic replies write no cache tier, so the test policy defaults to 5 minutes.
+const lifetime = (history: readonly AgentMessage[]) =>
+  (Reflect.get(history.at(-1)!, "usage")?.cacheWrite1h ?? 0) > 0 ? 60 * 60_000 : 5 * 60_000;
+const viewOf = (
+  messages: AgentMessage[],
+  route: string,
+  pendingStart = messages.length,
+  cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined = lifetime,
+) =>
   selectSwitchView({
     messages,
     pendingStart,
     route,
     maxBytes: 20_000,
     now: clock,
+    cacheLifetimeMs,
     pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
     entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
   });
@@ -618,6 +674,46 @@ it("bounds a return after the returning model's cache expired, stable on its lat
   expect(viewOf(hourCache, A)?.switched).toBe(true);
 });
 
+it("treats a route without prompt caching as cold on return", () => {
+  const onB = [
+    ...Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat(),
+    ...exchange(B, 40),
+  ];
+  expect(viewOf(onB, A)).toBeUndefined();
+  expect(viewOf(onB, A, onB.length, () => undefined)?.switched).toBe(true);
+});
+
+it("starts the returning model's cache clock at its last reply, not a later tool result", () => {
+  const onA = Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat();
+  const call = reply(A, "running a long build", "call-long");
+  clock += 10 * 60_000;
+  const result = toolResult("call-long", "built");
+  const onB = [...onA, userTurn("build it"), call, result, ...exchange(B, 40)];
+  // A last read its cache when it asked for the tool, more than five minutes ago.
+  expect(viewOf(onB, A)?.switched).toBe(true);
+});
+
+it("checks the returning model's cache when the fallback request is sent", () => {
+  const onB = [
+    ...Array.from({ length: 30 }, (_, index) => exchange(A, index)).flat(),
+    ...exchange(B, 40),
+  ];
+  const pending = [userTurn("PENDING: retry on A")];
+  // Admitted while A's cache was warm; B's retries delayed the fallback past its lifetime.
+  expect(viewOf([...onB, ...pending], A, onB.length)).toBeUndefined();
+  clock += 10 * 60_000;
+  const delayed = viewOf([...onB, ...pending], A, onB.length)!;
+  expect(delayed.switched).toBe(true);
+  expect(delayed.messages.at(-1)).toEqual(pending[0]);
+  // A's later turns repeat the cold decision from its first reply, not the current time.
+  const answered = [...onB, ...pending, reply(A, "retried")];
+  clock += 2 * 60 * 60_000;
+  const later = viewOf([...answered, ...exchange(A, 41)], A)!;
+  expect(later.messages.slice(0, delayed.messages.length - 1)).toEqual(
+    delayed.messages.slice(0, -1),
+  );
+});
+
 it.each([400_000, 800_000])("bounds a %d-token transcript on switch and cold return", (tokens) => {
   const maxBytes = handoffMaxBytes(1_000_000);
   // About 4 bytes per token, in 20 KB tool-heavy turns. Serialized bytes include message
@@ -635,6 +731,7 @@ it.each([400_000, 800_000])("bounds a %d-token transcript on switch and cold ret
       route,
       maxBytes,
       now: clock,
+      cacheLifetimeMs: lifetime,
       pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
       entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
     });
@@ -696,6 +793,7 @@ it("reads a ready checkpoint and its kept turns instead of the history it summar
       route: B,
       maxBytes: 20_000,
       now: clock,
+      cacheLifetimeMs: lifetime,
       pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
       entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
       checkpoint: () => checkpoint,
@@ -717,6 +815,7 @@ it("reads a ready checkpoint and its kept turns instead of the history it summar
     route: B,
     maxBytes: 20_000,
     now: clock,
+    cacheLifetimeMs: lifetime,
     pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
     entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
     checkpoint: () => ({ ...checkpoint, firstKeptEntryId: "missing" }),

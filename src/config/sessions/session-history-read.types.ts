@@ -81,7 +81,8 @@ export type SessionContextSeedRequest = {
   admittedKey?: string;
   beforeAdmittedUser: boolean;
   /** Resumed native thread: only messages newer than this epoch-ms watermark. */
-  after?: number;
+  after?: number /** Model handoff: deliver tool results over the handoff limit as lookup stubs. */;
+  stubToolResults?: boolean;
 };
 
 export type SessionCompactionPreparation = {

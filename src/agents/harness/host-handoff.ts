@@ -24,6 +24,9 @@ import type {
   AgentHarnessHostCapabilities,
 } from "./host-capability-types.js";
 
+/** Upper bound for the note a caller writes in place of an omitted album's pixels. */
+const IMAGE_OMISSION_NOTE_BYTES = 128;
+
 function combineSignals(first?: AbortSignal, second?: AbortSignal) {
   return first && second ? AbortSignal.any([first, second]) : (first ?? second);
 }
@@ -129,6 +132,7 @@ export function bindHandoff(
           maxBytes: maxActiveBytes,
           admittedKey,
           beforeAdmittedUser: Boolean(handoff),
+          stubToolResults: true,
           ...(resumed ? { after: Number.isFinite(coveredThrough) ? coveredThrough : 0 } : {}),
         },
       },
@@ -148,23 +152,43 @@ export function bindHandoff(
       : [];
     const extraBytes = new Map<AgentMessage, number>();
     if (prepareMedia) {
+      const restored = new Map<AgentMessage, AgentHarnessContextMedia>();
       for (const message of [...history, ...active]) {
         if (message.role === "user" || message.role === "assistant") {
-          const prepared = await prepareMedia({ message, maxChars: allowanceBytes });
-          preparedMedia.set(message, prepared);
-          // Charge restored images at their encoded size, as Codex delivery measures them.
-          extraBytes.set(
-            message,
-            Buffer.byteLength(prepared.text ?? "") +
-              (prepared.text ? 2 : 0) +
-              prepared.images.reduce(
-                (bytes, image) =>
-                  bytes +
-                  Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(JSON.stringify(image))),
-                0,
-              ),
-          );
+          restored.set(message, await prepareMedia({ message, maxChars: allowanceBytes }));
         }
+      }
+      // The caller's photo policy drops older image-only pixels; drop them before charging.
+      const keepImagesOf =
+        request.imageHistory === "latest-turn"
+          ? [...history, ...active].findLast(
+              (message) => message.role === "user" && restored.get(message)?.imageOnly,
+            )
+          : undefined;
+      const historyMessages = new Set(history);
+      for (const [message, restoredMedia] of restored) {
+        const omitPixels =
+          request.imageHistory !== undefined &&
+          restoredMedia.imageOnly === true &&
+          message !== keepImagesOf;
+        const prepared =
+          omitPixels && historyMessages.has(message)
+            ? { ...restoredMedia, images: [] }
+            : restoredMedia;
+        preparedMedia.set(message, prepared);
+        // Charge restored images at their encoded size, as Codex delivery measures them, and
+        // an omitted album at the note the caller adds in place of its pixels.
+        extraBytes.set(
+          message,
+          Buffer.byteLength(prepared.text ?? "") +
+            (prepared.text ? 2 : 0) +
+            (omitPixels ? IMAGE_OMISSION_NOTE_BYTES : 0) +
+            prepared.images.reduce(
+              (bytes, image) =>
+                bytes + Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(JSON.stringify(image))),
+              0,
+            ),
+        );
       }
     }
     const ids = new Map(history.map((message, index) => [message, facts.messageIds[index]]));

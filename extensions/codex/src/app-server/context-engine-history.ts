@@ -169,6 +169,7 @@ export async function prepareCodexContextEngineHistory(params: {
               signal: params.runtimeParams.abortSignal,
               tokenBudget: params.historyTokenBudget,
               historyToolAvailable,
+              imageHistory: projectionParams.imageHistory,
             })
           ).filter(includeMessage);
           assertSeedCurrent();
@@ -192,6 +193,7 @@ export async function prepareCodexContextEngineHistory(params: {
             tokenBudget: params.historyTokenBudget,
             historyToolAvailable,
             historyCoveredThrough: coveredThrough,
+            imageHistory: projectionParams.imageHistory,
           })
         ).filter(includeMessage)
       : [];

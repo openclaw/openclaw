@@ -80,6 +80,11 @@ export type AgentHarnessHostCapabilities = Readonly<{
       historyToolAvailable?: boolean;
       /** Resumed thread: deliver only messages newer than this ISO watermark. */
       historyCoveredThrough?: string;
+      /**
+       * The caller's photo policy: "latest-turn" delivers pixels only for the newest image-only
+       * user message, "none" for no image-only message; others keep caption and reference.
+       */
+      imageHistory?: "latest-turn" | "none";
     }>,
   ) => Promise<readonly AgentMessage[]>;
   /**

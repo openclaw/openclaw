@@ -121,10 +121,20 @@ it("preserves full-fidelity seed selection, tool pairs, summary and admitted-tai
           { messages: history, estimatedTokens: 0 },
           maxBytes,
         ).messages;
-        expect(result.messages).toEqual(expected);
+        // The bounded suffix, after any fitting pin candidates from before it, in order.
+        const pins = result.messages.slice(0, result.messages.length - expected.length);
+        expect(result.messages.slice(pins.length)).toEqual(expected);
+        const prior = history.slice(0, history.length - expected.length);
+        const pinKeys = new Set(pins.map((message) => JSON.stringify(message)));
+        expect(pins).toEqual(prior.filter((message) => pinKeys.has(JSON.stringify(message))));
+        const summary = history.findLast((message) => message.role === "compactionSummary");
+        // The newest summary is returned beside the messages, so it is not counted as omitted.
+        const summaryOmitted =
+          summary !== undefined &&
+          !result.messages.some((message) => message.role === "compactionSummary");
         expect(result.seed).toMatchObject({
-          omittedCount: history.length - expected.length,
-          summary: history.findLast((message) => message.role === "compactionSummary"),
+          omittedCount: history.length - result.messages.length - (summaryOmitted ? 1 : 0),
+          summary,
         });
         expect(result.seed?.admittedUser).toEqual(beforeAdmittedUser ? full[current] : undefined);
         // Resident memory shares the exact same projection/selection owner.
@@ -184,5 +194,67 @@ it("hydrates the newest turns at the full allowance beside a near-cap goal", asy
       [{ type: "text", text: "recent answer" }],
     ]);
     expect(result.seed?.omittedCount).toBe(1);
+  });
+});
+
+it("stubs long tool results only for a handoff that asks", async () => {
+  await withSessionState("native-seed-tool-receipt", async ({ scope }) => {
+    const manager = SessionManager.open(scope);
+    manager.appendMessage(makeUserMessage("who finished the deploy?", 1));
+    manager.appendMessage(
+      makeAgentAssistantMessage({
+        content: [{ type: "toolCall", id: "log", name: "read", arguments: { path: "log" } }],
+      }),
+    );
+    const receipt = `deploy completed by the release job ${"r".repeat(5_000)}`;
+    manager.appendMessage(toolResult(receipt, "log", 2));
+    const bodyOf = (stubToolResults?: boolean) =>
+      JSON.stringify(
+        readSessionContextSeed(manager.getBranch(), {
+          maxBytes: 64_000,
+          beforeAdmittedUser: false,
+          stubToolResults,
+        }).messages.find((message) => message.role === "toolResult"),
+      );
+    // Group participation reads full receipts; a model handoff reads a lookup stub.
+    expect(bodyOf()).toContain(receipt);
+    expect(bodyOf(true)).not.toContain(receipt);
+  });
+});
+
+it("keeps the goal and newest reply when an oversized user turn sits between them", async () => {
+  await withSessionState("native-seed-oversized-user", async ({ scope }) => {
+    const manager = SessionManager.open(scope);
+    manager.appendMessage(makeUserMessage("GOAL: short goal", 1));
+    manager.appendMessage(makeUserMessage(`pasted log ${"x".repeat(8_000)}`, 2));
+    manager.appendMessage(
+      makeAgentAssistantMessage({ content: [{ type: "text", text: "the log shows a timeout" }] }),
+    );
+    const result = readSessionContextSeed(manager.getBranch(), {
+      maxBytes: 4_000,
+      beforeAdmittedUser: false,
+    });
+    expect(result.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+    expect(JSON.stringify(result.messages)).toContain("the log shows a timeout");
+    expect(result.seed?.omittedCount).toBe(1);
+  });
+});
+
+it("counts a separately returned compaction summary once", async () => {
+  await withSessionState("native-seed-summary-count", async ({ scope }) => {
+    const manager = SessionManager.open(scope);
+    const first = manager.appendMessage(makeUserMessage("old request", 1));
+    manager.appendCompaction("summary of the old work", first, 100);
+    for (let index = 0; index < 6; index++) {
+      manager.appendMessage(makeUserMessage(`turn ${index} ${"x".repeat(1_000)}`, index + 2));
+    }
+    const result = readSessionContextSeed(manager.getBranch(), {
+      maxBytes: 2_500,
+      beforeAdmittedUser: false,
+    });
+    expect(result.seed?.summary).toMatchObject({ role: "compactionSummary" });
+    expect(result.messages.some((message) => message.role === "compactionSummary")).toBe(false);
+    // Omitted: user turns only; the summary is delivered beside them, not omitted.
+    expect(result.seed?.omittedCount).toBe(result.seed?.omittedIds.length);
   });
 });
