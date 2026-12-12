@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
@@ -8,6 +8,7 @@ import {
   enableProofSessionOrchestrator,
   expectProofIdle,
   gateway,
+  observeProofSteeringAdmission,
   registerProofModelScript,
   waitForProofRun,
 } from "./gateway.sessions-send-provenance.test-support.js";
@@ -24,6 +25,46 @@ async function start(sessionKey: string, message: string) {
   expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
   await expectProofIdle();
 }
+
+it("keeps only contained creation available after steering", async ({ signal }) => {
+  const marker = "PROVENANCE_SOURCE_steered_creation";
+  const sessionKey = "agent:research:dashboard:steered-creation";
+  const guidance = `${marker}_guidance`;
+  using steering = await observeProofSteeringAdmission(guidance);
+  const outputs: unknown[] = [];
+  registerProofModelScript(marker, async ({ prompt, tools, result, output }) => {
+    if (!tools.length) {
+      return { text: "Session" };
+    }
+    if (!prompt.includes(guidance)) {
+      await gateway.client.request("chat.send", {
+        sessionKey,
+        message: guidance,
+        queueMode: "steer",
+        idempotencyKey: randomUUID(),
+      });
+      await steering.waitForAdmission(run, signal);
+      return { text: "Received" };
+    }
+    if (output !== undefined) {
+      outputs.push(result ?? output);
+    }
+    if (outputs.length === 0) {
+      return { tool: { name: "sessions_create", args: {} } };
+    }
+    if (outputs.length === 1) {
+      return { tool: { name: "sessions_create", args: { asUser: true } } };
+    }
+    return { text: "Done" };
+  });
+  const run = start(sessionKey, marker);
+  await run;
+  const [ordinary, required] = outputs;
+  assert(isRecord(ordinary) && typeof ordinary.sessionKey === "string", JSON.stringify(ordinary));
+  const child = loadSessionEntry({ agentId: "research", sessionKey: ordinary.sessionKey });
+  expect(child).toMatchObject({ createdVia: "spawn", parentSessionKey: sessionKey });
+  expect(JSON.stringify(required)).toContain("Ask for a session with this chat's limits");
+}, 60_000);
 
 it("lets only a direct owner turn create a top-level worker as the user and exchange messages", async () => {
   const marker = "PROVENANCE_SOURCE_orchestrator";
@@ -102,7 +143,7 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   for (const step of ["RESTRICTED", "PEER", "REPLACED"]) {
     const refusal = results.get(step);
     expect(refusal, step).toMatchObject({
-      error: expect.stringContaining("Only a trusted agent responding directly to its owner"),
+      error: expect.stringContaining("Ask for a session with this chat's limits"),
     });
     expect(refusal).not.toHaveProperty("sessionKey");
   }

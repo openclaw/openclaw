@@ -2,6 +2,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readAdmittedUnlinkedChannelRequester } from "../../auto-reply/requester-profile.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { hasSteeredReplyInput } from "../../sessions/session-controller.original-reply.js";
 import {
@@ -30,8 +31,7 @@ import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
 import { summarizeVisibleSessionSpawnError } from "./sessions-spawn-visible-cleanup.js";
 
-const asUserRefusal =
-  "Only a trusted agent responding directly to its owner can start sessions as that user.";
+const asUserRefusal = operatorRefusalText("session-owner-required", "start a session as you");
 
 function sessionCreated(sessionKey: unknown, created: Record<string, unknown>) {
   return jsonResult({
@@ -63,8 +63,15 @@ function captureSessionCreationGrant(
   if (!source || !grant || !operatorSource) {
     return undefined;
   }
+  const isOriginalInput = () => {
+    const claim = source.input.claim;
+    return Boolean(
+      claim?.inputs.length === 1 && claim.operation && !hasSteeredReplyInput(claim.operation),
+    );
+  };
   return {
     agentId,
+    isOriginalInput,
     profileId: grant.profileId,
     operatorSource,
     commitGuard: (signal?: AbortSignal) =>
@@ -73,14 +80,11 @@ function captureSessionCreationGrant(
         opts.signal?.throwIfAborted();
         check();
         const identity = getRpcSourceIdentity(source);
-        const claim = source.input.claim;
         if (
           gateway.resolveGatewayContext?.() !== gateway ||
           !gateway.isSessionOrchestrator?.(agentId) ||
           !isRpcSourceRegistered(source) ||
-          claim?.inputs.length !== 1 ||
-          !claim.operation ||
-          hasSteeredReplyInput(claim.operation) ||
+          !isOriginalInput() ||
           identity.agentId !== agentId ||
           identity.sessionKey !== opts.agentSessionKey ||
           identity.sessionId !== opts.expectedParentSessionId
@@ -140,7 +144,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
         throw new ToolInputError("message must not be blank");
       }
       const caller = getGatewayToolCallerIdentity();
-      if (asUser ?? (grant !== undefined && params.user === undefined)) {
+      if (asUser ?? (params.user === undefined && grant?.isOriginalInput())) {
         const run = caller?.operationalRunInstance;
         if (
           !grant ||

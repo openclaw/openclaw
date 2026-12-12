@@ -143,8 +143,10 @@ with `sessions_send` to send the brief later.
 
 Use `asUser: true` to require this permission and receive an error when it is
 unavailable. Omit `user` when acting as the owner. Use `asUser: false` to inherit
-the requesting chat's limits. Messages from other sessions cannot grant this
-permission. Leave out the flag when starting the Gateway to turn it off.
+the requesting chat's limits. If someone steers the agent while it works, ordinary
+session creation inherits the chat's limits and an explicit `asUser: true` request
+is refused. Messages from other sessions cannot grant this permission. Leave out
+the flag when starting the Gateway to turn it off.
 
 ## Listing and reading sessions
 
