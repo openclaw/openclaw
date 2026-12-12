@@ -92,4 +92,90 @@ suite.define(() => {
       );
     },
   );
+  it("shows the three most active people first and expands the rest", async () => {
+    const [owner, ...others] = ["Alex", "Blair", "Casey", "Devon", "Emery"].map((name) =>
+      sessionPerson(name.toLowerCase(), name),
+    );
+    const row = {
+      key: "agent:main:dashboard:participant-example",
+      sessionId: "session-team-example",
+      kind: "direct",
+      label: "Plugin review",
+      updatedAt: 1,
+      workspaceReadDisabledReason: null,
+      owner: { actor: owner },
+      createdActor: owner,
+      participants: others,
+      expandedParticipants: others,
+      participantCount: others.length,
+      worktree: { id: "review", repoRoot: "/workspace/openclaw", branch: "openclaw/plugin-review" },
+    };
+    const context = await suite.newBrowserContext({
+      reducedMotion: "reduce",
+      colorScheme: "dark",
+      deviceScaleFactor: 2,
+      viewport: { width: 1340, height: 860 },
+    });
+    const page = await context.newPage();
+    activePage = page;
+    const gateway = await installMockGateway(page, {
+      sessionKey: row.key,
+      historyMessages: [{ role: "assistant", content: [{ type: "text", text: "Ready." }] }],
+      presenceUsers: [{ self: true, id: owner!.id, identity: owner!.identity, name: owner!.label }],
+      methodResponses: {
+        "sessions.list": {
+          count: 1,
+          owners: [owner, ...others],
+          sessions: [row],
+          defaults: {},
+          path: "",
+          ts: 1,
+        },
+        "sessions.describe": {
+          session: row,
+          participantMessageCounts: { alex: 1, blair: 7, casey: 3, devon: 14, emery: 2 },
+        },
+      },
+    });
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, row.key));
+    const details = await openChatDetails(page);
+    const people = details.locator('[data-details-group="people"]');
+    await expectBrowser(people).toBeVisible();
+    const capture = async (name: string) => {
+      const frame = await takeControlUiScreenshotFrame(page, details, [], {
+        animations: "disabled",
+      });
+      await writeFile(path.join(suite.artifactDir, `${name}.png`), frame.png);
+    };
+    await expectBrowser(people.getByText("Participants", { exact: true })).toBeVisible();
+    const rows = people.getByRole("listitem");
+    await expectBrowser(rows).toHaveText([
+      /Devon.*14 messages/,
+      /Blair.*7 messages/,
+      /Casey.*3 messages/,
+    ]);
+    await capture("participant-details");
+    await people.getByRole("button", { name: "Show 2 more" }).click();
+    await expectBrowser(rows).toHaveCount(5);
+    await expectBrowser(rows.last()).toContainText("1 message");
+    await capture("participant-details-expanded");
+    await people.getByRole("button", { name: "Show less" }).click();
+    await expectBrowser(rows).toHaveCount(3);
+
+    const updated = { ...row, updatedAt: 2, lastRunId: "next-run" };
+    await gateway.setMethodResponse("sessions.describe", {
+      session: updated,
+      participantMessageCounts: { alex: 15, blair: 7, casey: 3, devon: 14, emery: 2 },
+    });
+    await gateway.emitGatewayEvent("sessions.changed", {
+      sessionKey: row.key,
+      agentId: "main",
+      sessionId: row.sessionId,
+      reason: "run",
+      ts: 2,
+      session: updated,
+      ancestorSessions: [],
+    });
+    await expectBrowser(rows.first()).toHaveText(/Alex.*15 messages/);
+  });
 });

@@ -1650,6 +1650,12 @@ When the pane becomes too narrow, automatically opened Details collapses. Select
 keeps it closed while that conversation remains open, including through progress
 updates, resizing, and temporarily hiding its pane. Selecting **Details** reopens it.
 
+On desktop, **Details → Participants** shows how many messages each person sent
+once at least two signed-in people have sent messages in the session. The three
+highest counts appear first, including yours if you are in the top three.
+Select **Show more** to see everyone who sent a message. Viewing a session or
+being assigned as its owner does not count as sending a message.
+
 Details groups the available environment, context, people, pull requests,
 subagents, automations, outputs, and task progress. Expandable sections keep
 independent disclosure choices and use the same actions and data as their panels.

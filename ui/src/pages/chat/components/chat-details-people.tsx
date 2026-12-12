@@ -22,6 +22,7 @@ type ChatDetailsPeopleFacts = {
 };
 
 export type ChatDetailsPeopleProps = ChatDetailsPeopleFacts & {
+  messageCounts?: ReadonlyMap<string, number>;
   ownerIdentity?: SessionParticipantIdentity;
   personActivity?: PersonActivityRouting;
 };
