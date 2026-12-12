@@ -2202,8 +2202,19 @@ function registeredTool(context: OpenClawPluginToolContext) {
   return tool;
 }
 
+it("declines sign-in before opening the panel on a connection-scoped tab", async () => {
+  setResolvedBrowserProfiles({ user: existingSessionProfile }, "user");
+  const tool = registeredTool({ agentId: "main", sessionKey: "agent:main:chat" });
+  await expect(
+    tool.execute("login", { action: "requestLogin", target: "host", targetId: "t1" }),
+  ).rejects.toThrow(/reconnect/);
+  expect(client.browserTabs).not.toHaveBeenCalled();
+  expect(gateway.callGatewayTool).not.toHaveBeenCalled();
+});
+
 it("reserves only the sign-in tab until handback and wakes the requesting conversation once", async () => {
   const sessionKey = "agent:main:chat";
+  setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
   const { captureSessionEventTarget: capture, enqueueSessionEvent: enqueue } = loginEvents;
   const tool = registeredTool({ agentId: "main", sessionKey });
   const tabs = [
