@@ -1,4 +1,3 @@
-import { getLoadedChannelPluginById } from "../../../channels/plugins/registry-loaded.js";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntrySourceAssertion } from "../../../config/sessions/session-entry-source-authority.js";
 import type { PreparedSessionSourceAuthority } from "../../../config/sessions/session-source-authority.js";
@@ -11,6 +10,7 @@ import { deliveryContextFromSession } from "../../../utils/delivery-context.read
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import type { SubagentCompletionCustody } from "./subagent-registry-memory.types.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
+import { resolveSubagentLifecycleTypingOwner } from "./subagent-registry-typing-owner.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 const log = createSubsystemLogger("agents/subagent-typing");
@@ -21,22 +21,12 @@ export async function startSubagentTyping(
   source: SubagentCompletionCustody["authority"] | undefined,
   currentEntry: () => SubagentRunRecord | undefined,
 ): Promise<void> {
-  const origin = entry.requesterOrigin;
   const resolveGatewayContext = getGatewayContextResolver(entry);
-  const runtime = resolveGatewayContext?.()?.lifecycleRuntime;
-  if (
-    !source ||
-    !origin?.channel ||
-    !origin.to ||
-    !getLoadedChannelPluginById(origin.channel)?.heartbeat?.sendTypingGuarded ||
-    entry.expectsCompletionMessage !== true ||
-    entry.collect ||
-    !entry.requesterAgentId ||
-    !entry.requesterStorePath ||
-    !runtime?.startTyping
-  ) {
+  const owner = resolveSubagentLifecycleTypingOwner(entry);
+  if (!source || !owner) {
     return;
   }
+  const { origin, runtime } = owner;
   let stopped = false;
   let stopTyping: (() => void) | undefined;
   let session: PreparedSessionSourceAuthority | undefined;
@@ -83,9 +73,9 @@ export async function startSubagentTyping(
   try {
     assertHostCurrent();
     const scope = {
-      agentId: entry.requesterAgentId,
+      agentId: owner.requesterAgentId,
       sessionKey: entry.requesterSessionKey,
-      storePath: entry.requesterStorePath,
+      storePath: owner.requesterStorePath,
     };
     const requester = await readSessionEntryReadOnlyInWorker(scope, assertHostCurrent);
     const route = deliveryContextFromSession(requester);
@@ -116,11 +106,9 @@ export async function startSubagentTyping(
     }
     session = prepared;
     assertHostCurrent();
-    stopTyping = runtime.startTyping({
+    stopTyping = owner.startTyping({
       ...origin,
-      channel: origin.channel,
-      to: origin.to,
-      agentId: entry.requesterAgentId,
+      agentId: owner.requesterAgentId,
       runId: entry.runId,
       isCurrent,
     });
