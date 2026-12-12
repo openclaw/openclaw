@@ -225,7 +225,8 @@ export async function workspaceImportClaimDates(claims: MemoryImportClaim[], exc
       const quote =
         proposal.date_clause ?? (excerpt.includes(proposal.text) ? proposal.text : excerpt);
       const tag =
-        /,\s*\p{L}[^,\n]*,/u.test(proposal.date_clause ?? excerpt) ||
+        proposal.date_clause !== undefined ||
+        dateFields.some((field) => proposal[field] !== undefined) ||
         dateMentions(proposal.text).length > 0
           ? (await import("compromise/two")).default
           : undefined;
@@ -351,8 +352,6 @@ function validClaimDate(field: ClaimDateField, value: unknown, kind: unknown): v
   );
 }
 
-const blocksDateBinding =
-  /[;\r\n|]|\b(?:whereas|while|although|unless|if|before|after|not|never)\b|n['’]t\b/iu;
 const sentenceBoundaries = new Intl.Segmenter(undefined, { granularity: "sentence" });
 
 function workspaceDateEvidence(
@@ -433,29 +432,25 @@ function workspaceDateEvidence(
   function binds(side: string, dateFirst: boolean) {
     const text = side.normalize("NFKC").toLowerCase();
     for (const match of text.matchAll(sourceAssertion)) {
-      const end = match.index + match[0].length;
-      const gap = (dateFirst ? text.slice(0, match.index) : text.slice(end)).trim();
-      const outside = dateFirst ? text.slice(end) : text.slice(0, match.index);
-      const between = gap.replace(dateFirst ? /^,/u : /,$/u, "");
-      if (!words(between)) {
+      const between = dateFirst
+        ? text.slice(0, match.index)
+        : text.slice(match.index + match[0].length);
+      const modifier = words(between);
+      if (!modifier) {
         return true;
       }
-      if (blocksDateBinding.test(between) || dateMentions(between, calendar).length) {
+      if (/[;\r\n|]/u.test(between) || dateMentions(between, calendar).length) {
         continue;
       }
-      if (!/,|\b(?:and|or|but)\b/u.test(between)) {
+      const parsed = tag?.(modifier);
+      if (
+        parsed &&
+        !parsed.has("(#Negative|#Condition|#Modal|#Superlative|#Comparative)") &&
+        !parsed.has("^#Adverb+$") &&
+        !parsed.has("#Noun * #Verb") &&
+        !parsed.has("^(#Conjunction|#Adverb) * #Verb")
+      ) {
         return true;
-      }
-      if (tag && !words(outside) && gap.startsWith(",") && gap.endsWith(",")) {
-        const parsed = tag(gap.slice(1, -1).trim());
-        if (
-          (parsed.has("^#Preposition") || (parsed.has("^#Conjunction") && !parsed.has("#Verb"))) &&
-          parsed.has("(#Noun|#PastTense|#Adjective)$") &&
-          !parsed.has("(#Date|#Time|#Superlative|#Comparative|#PresentTense|#Modal|#Negative)") &&
-          !(parsed.has("#Noun") && parsed.has("#Verb"))
-        ) {
-          return true;
-        }
       }
     }
     return false;
