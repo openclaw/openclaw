@@ -93,6 +93,7 @@ async function openSession(sessionId: string) {
       },
       toolCatalog: {
         installToolListingPin: async () => false,
+        readLegacyRefusalAliases: () => undefined,
         effectiveTools: [],
         toolSearchRunPlan: { capabilityToolNames: new Set() },
       },

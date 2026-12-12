@@ -145,10 +145,11 @@ describe("settled fork cache identity and fastMode propagation", () => {
     vi.restoreAllMocks();
   });
 
-  async function runSettledPrewarmFixture(params: {
+  async function runSettledForkFixture(params: {
     label: string;
     fastMode?: boolean;
     boundaryCount: number;
+    tools?: string[];
   }) {
     let capturedCall: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
     let sourceSessionId = "";
@@ -167,7 +168,9 @@ describe("settled fork cache identity and fastMode propagation", () => {
         historyId: null,
         boundaryCount: params.boundaryCount,
         prefix: "Pinned system prompt",
-        tools: [],
+        tools: [
+          { name: "history_tool", description: "Recorded tool", parameters: { type: "object" } },
+        ],
       });
       await manager.appendMessageAsync({
         role: "user",
@@ -205,12 +208,12 @@ describe("settled fork cache identity and fastMode propagation", () => {
           config: { agents: { defaults: { fastModeDefault: true } } },
           source: anchor!,
           prompt: " ",
-          tools: [],
+          tools: params.tools ?? [],
           runId: `test-prewarm-${params.label}`,
           owner: "core:prompt-cache-keep-warm",
           model: { provider: "openai", model: "gpt-5.6" },
           workspaceDir: fixtureState.workspaceDir,
-          cachePrewarm: true,
+          ...(params.tools ? {} : { cachePrewarm: true }),
           timeoutMs: 30_000,
         },
         async (res) => res,
@@ -224,8 +227,20 @@ describe("settled fork cache identity and fastMode propagation", () => {
     return { capturedCall, sourceSessionId };
   }
 
+  it("retains a legacy tool listing for an executing fork", async () => {
+    const { capturedCall } = await runSettledForkFixture({
+      label: "legacy-execution",
+      boundaryCount: 0,
+      tools: ["read"],
+    });
+    expect(capturedCall?.sessionForkRequest?.pin?.tools).toContainEqual(
+      expect.objectContaining({ name: "history_tool" }),
+    );
+    expect(capturedCall?.toolExecutionAllow).toEqual(["read"]);
+  });
+
   it("forwards fastModeDefault and the pinned prompt on settled prewarms", async () => {
-    const { capturedCall, sourceSessionId } = await runSettledPrewarmFixture({
+    const { capturedCall, sourceSessionId } = await runSettledForkFixture({
       label: "settled-fast-default",
       boundaryCount: 3,
     });
@@ -238,7 +253,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
   });
 
   it("respects session-level fastMode: false over agents.defaults.fastModeDefault: true", async () => {
-    const { capturedCall } = await runSettledPrewarmFixture({
+    const { capturedCall } = await runSettledForkFixture({
       label: "settled-fast-off",
       fastMode: false,
       boundaryCount: 1,

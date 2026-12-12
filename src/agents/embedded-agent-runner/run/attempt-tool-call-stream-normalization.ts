@@ -84,11 +84,14 @@ export function wrapStreamFnTrimToolCallNames(
           }
           usedIds ??= new Set<string>();
           const rawId = typeof block.id === "string" ? block.id : undefined;
-          const normalized = resolveToolCallName(
-            typeof block.name === "string" ? block.name : "",
-            allowedToolNames,
-            rawId,
-          );
+          const requested = typeof block.name === "string" ? block.name.trim() : "";
+          const exact =
+            requested !== "" &&
+            (allowedToolNames?.has(requested) ||
+              context.tools?.some((tool) => tool.name === requested));
+          const normalized = exact
+            ? requested
+            : resolveToolCallName(requested, allowedToolNames, rawId);
           if (normalized && normalized !== block.name) {
             block.name = normalized;
           }
@@ -97,11 +100,8 @@ export function wrapStreamFnTrimToolCallNames(
             usedIds.add(trimmedId);
           }
 
-          const rawBlockName = block.name;
-          const hasStringName = typeof rawBlockName === "string";
-          const rawName = hasStringName ? rawBlockName.trim() : "";
-          if (!rawName) {
-            if (hasStringName) {
+          if (!normalized) {
+            if (typeof block.name === "string") {
               sawBlankStringToolCall = true;
             } else {
               sawIncompleteToolCall = true;
@@ -111,12 +111,11 @@ export function wrapStreamFnTrimToolCallNames(
           if (!hasAllowedToolNames) {
             continue;
           }
-          // Resolution above returns the exact allowed spelling, including aliases.
-          if (hasStringName && allowedToolNames?.has(rawBlockName)) {
+          if (exact || allowedToolNames.has(normalized)) {
             sawAllowedToolCall = true;
             continue;
           }
-          const normalizedUnknownToolName = normalizeToolPolicyName(rawName);
+          const normalizedUnknownToolName = normalizeToolPolicyName(normalized);
           if (!unknownToolName) {
             unknownToolName = normalizedUnknownToolName;
           } else if (unknownToolName !== normalizedUnknownToolName) {

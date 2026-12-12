@@ -28,6 +28,7 @@ import { prepareCliRunContext } from "../src/agents/cli-runner/prepare.js";
 import { applyEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { gateEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { listSessionForkTools } from "../src/agents/embedded-agent-runner/session-fork-request.js";
+import { describeSessionToolDefinition } from "../src/agents/embedded-agent-runner/session-tool-definition.js";
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
 import { createPreparedAgentHarnessToolSurfaceRuntime } from "../src/agents/harness/tool-surface-runtime.js";
 import { MemoryScribeWork, wrapReadSourceCapture } from "../src/agents/knowledge-memory-scribe.js";
@@ -627,7 +628,10 @@ it("a later plugin grant cannot restore a denied snapshot through a direct pin o
     turnTools: permitted,
     ownerOnlyDenied: new Set(),
   }).tools;
-  const [pinned] = listSessionForkTools({ prefix: "pinned", tools: [original] }, gated);
+  const [pinned] = listSessionForkTools(
+    { prefix: "pinned", tools: [describeSessionToolDefinition(original)] },
+    gated,
+  );
   const catalogRef = createToolSearchCatalogRef();
   registerHeadlessToolSearchCatalog({ catalogRef, tools: [original] });
   const prompt = createAgentHarnessPromptToolPolicy({

@@ -34,7 +34,12 @@ import {
   type ToolDefinition,
   type ToolSurface,
 } from "./session-tool-checkpoint.js";
-import { describeSessionToolDefinition, sameToolParameters } from "./session-tool-definition.js";
+import {
+  describeSessionToolDefinition,
+  indexSessionTools,
+  sameToolParameters,
+  sessionToolMcpIdentity,
+} from "./session-tool-definition.js";
 
 export type ToolResultPromptProjectionState = CacheTtlProjectionInput & {
   /** Null means an uncertain append requires a checkpoint, including for empty state. */
@@ -277,10 +282,9 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
   return { known, historyId };
 }
 
-/** Tool names the series' current pin sends, or undefined before the series' first request. */
-export function readSessionPinnedToolNames(
+export function readSessionPinnedTools(
   params: Omit<ToolSurfaceInput, "tools"> & { requesterMcpListingKey?: string },
-): ReadonlySet<string> | undefined {
+): readonly ToolDefinition[] | undefined {
   const known = resolveSessionToolSurface({ ...params, tools: [] }).known;
   if (
     params.requesterMcpListingKey !== undefined &&
@@ -288,7 +292,17 @@ export function readSessionPinnedToolNames(
   ) {
     return undefined;
   }
-  return known?.tools && new Set(known.tools.map((tool) => tool.name));
+  return known?.tools;
+}
+
+export function readUnverifiedSessionToolNames(
+  params: Pick<ToolSurfaceInput, "entries" | "historyBoundaryCount" | "state">,
+): string[] | undefined {
+  const pin = readToolSurfaceCheckpoint(params.entries);
+  if (!pin || pin.historyId !== resolvePromptHistoryId(params)) {
+    return undefined;
+  }
+  return pin.tools.filter((tool) => tool.mcpIdentity === undefined).map((tool) => tool.name);
 }
 
 /** Discovery refreshes execution, not an established series' publication definition. */
@@ -308,13 +322,17 @@ export function prepareSessionPublicationToolListing(
     entries: params.getEntries(),
   });
   const previous = known?.publicationListing;
-  const pinnedDefinition = known?.tools?.find((tool) => tool.name === current.name);
+  const { name, description, parameters } =
+    known?.tools?.find((tool) => tool.name === current.name) ??
+    describeSessionToolDefinition(current);
   const listing =
     previous && (known?.tools !== undefined || (previous.scope === scope && !params.refresh))
       ? previous
       : {
           scope,
-          ...(pinnedDefinition ?? describeSessionToolDefinition(current)),
+          name,
+          description,
+          parameters,
           label: current.label,
           async: current.async,
           catalogMode: current.catalogMode,
@@ -379,27 +397,31 @@ function describeToolDefinitionDrift(pin: ToolDefinition, tool: AnyAgentTool): s
  * A turn that builds a pinned tool differently is served the pinned bytes on every listing.
  */
 export function prepareSessionToolSurface(
-  params: ToolSurfaceInput & { sessionId?: string; requesterMcpListingKey?: string },
+  params: ToolSurfaceInput & {
+    sessionId?: string;
+    requesterMcpListingKey?: string;
+    legacyRefusalAliases?: ReadonlySet<string>;
+  },
 ): AnyAgentTool[] {
   const { known, historyId } = resolveSessionToolSurface(params);
   // A turn without a requester has no new account observation. Keep declarations, not executors.
   const requesterMcpListingKey = params.requesterMcpListingKey ?? known?.requesterMcpListingKey;
   let pinned = requesterMcpListingKey === known?.requesterMcpListingKey ? known?.tools : undefined;
-  const previous = new Map(pinned?.map((pin) => [pin.name, pin]));
+  const built = indexSessionTools(params.tools);
   const reported = params.sessionId
     ? (reportedToolDefinitionDrift.get(params.sessionId) ?? new Set<string>())
     : new Set<string>();
-  for (const tool of params.tools) {
-    const pin = previous.get(tool.name);
+  for (const pin of pinned ?? []) {
+    const tool = built.get(pin.mcpIdentity ?? pin.name);
     // Computer discovery supplies live facts, never a new session definition.
-    if (!pin || tool.name === "computer" || reported.has(tool.name)) {
+    if (!tool || pin.name === "computer" || reported.has(pin.name)) {
       continue;
     }
     const fields = describeToolDefinitionDrift(pin, tool);
     if (fields.length > 0) {
-      reported.add(tool.name);
+      reported.add(pin.name);
       log.info(
-        `[prompt-cache] tool definition differs from the session pin; serving the pinned definition: tool=${tool.name} fields=${fields.join(",")}${params.sessionId ? ` sessionId=${params.sessionId}` : ""}`,
+        `[prompt-cache] tool definition differs from the session pin; serving the pinned definition: tool=${pin.name} fields=${fields.join(",")}${params.sessionId ? ` sessionId=${params.sessionId}` : ""}`,
       );
     }
   }
@@ -408,10 +430,29 @@ export function prepareSessionToolSurface(
     reportedToolDefinitionDrift.set(params.sessionId, reported);
     pruneMapToMaxSize(reportedToolDefinitionDrift, MAX_SESSION_PROMPT_STATES);
   }
-  if (!pinned) {
-    pinned = params.tools
-      .map(describeSessionToolDefinition)
-      .toSorted((a, b) => a.name.localeCompare(b.name));
+  if (!pinned || pinned.some((tool) => tool.mcpIdentity === undefined)) {
+    const legacy = pinned;
+    const refusals = legacy
+      ? []
+      : Array.from(params.legacyRefusalAliases ?? [], (name): ToolDefinition => ({
+          name,
+          description: "This saved tool name is no longer available. Choose a current tool.",
+          parameters: { type: "object", properties: {} },
+          mcpIdentity: null,
+        }));
+    const reserved = new Set((legacy ?? refusals).map((tool) => tool.name));
+    pinned = [
+      ...refusals,
+      ...(legacy?.map((definition) => {
+        const current = built.get(definition.name);
+        return definition.mcpIdentity !== undefined
+          ? definition
+          : current
+            ? describeSessionToolDefinition(current)
+            : Object.assign({}, definition, { mcpIdentity: null });
+      }) ?? []),
+      ...params.tools.filter((tool) => !reserved.has(tool.name)).map(describeSessionToolDefinition),
+    ].toSorted((a, b) => a.name.localeCompare(b.name));
     params.state.pendingToolSurface = {
       routeKey: params.routeKey,
       historyId,
@@ -421,16 +462,19 @@ export function prepareSessionToolSurface(
       tools: pinned,
     };
   }
-  const built = new Map(params.tools.map((tool) => [tool.name, tool]));
   return pinned.map((pin) => {
-    const tool = built.get(pin.name);
-    return tool ? copyAgentToolMetadata(tool, { ...tool, ...pin }) : refusePinnedTool(pin);
+    const tool = built.get(pin.mcpIdentity ?? pin.name);
+    const { mcpIdentity, ...definition } = pin;
+    return tool && mcpIdentity === sessionToolMcpIdentity(tool)
+      ? copyAgentToolMetadata(tool, { ...tool, ...definition })
+      : refusePinnedTool(pin);
   });
 }
 
 function refusePinnedTool(tool: ToolDefinition): AnyAgentTool {
+  const { mcpIdentity: _mcpIdentity, ...definition } = tool;
   return gateAgentToolExecution(
-    { ...tool, label: tool.name, execute: async () => ({ content: [], details: {} }) },
+    { ...definition, label: tool.name, execute: async () => ({ content: [], details: {} }) },
     `${tool.name} is not available in this turn. Do not retry ${tool.name}.`,
   );
 }

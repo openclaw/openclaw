@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
+import {
+  captureAgent,
+  createTurnSequenceStream,
+  makeCall,
+} from "../../../../packages/agent-core/src/agent-loop.test-support.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { fixtureCatalog } from "../../agent-bundle-mcp-fixture.test-support.js";
+import { buildBundleMcpToolsFromCatalog } from "../../agent-bundle-mcp-materialize.js";
 import {
   gateAgentToolExecution,
   markAgentToolExecutionUnavailable,
@@ -12,20 +19,35 @@ import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-sur
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
 import { AuthStorage } from "../../sessions/auth-storage.js";
 import { ModelRegistry } from "../../sessions/model-registry.js";
+import type { SessionEntry } from "../../sessions/session-manager-types.js";
+import { SessionManager } from "../../sessions/session-manager.js";
 import {
   createClientToolDefinition as clientTool,
   createStubTool as tool,
 } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
-import type { AnyAgentTool } from "../../tools/common.js";
+import { jsonResult, type AnyAgentTool } from "../../tools/common.js";
+import {
+  createToolResultPromptProjectionState,
+  persistSessionSystemPrompt,
+  prepareSessionSystemPrompt,
+  prepareSessionToolSurface,
+  readSessionPinnedTools,
+  readUnverifiedSessionToolNames,
+} from "../session-prompt-state.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
+import { wrapStreamFnTrimToolCallNames } from "./attempt-tool-call-stream-normalization.js";
 import { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 const clientTools = [clientTool("client_pick_file")];
 async function plan(
   options: {
+    exerciseLiveCatalog?: (
+      catalog: Awaited<ReturnType<typeof prepareEmbeddedAttemptToolCatalog>>,
+      tools: AnyAgentTool[],
+    ) => Promise<void>;
     visibleTools?: AnyAgentTool[];
     uncompactedTools?: AnyAgentTool[];
     catalogToolCount?: number;
@@ -158,6 +180,7 @@ async function plan(
                 },
               }
             : seed,
+        ...(options.exerciseLiveCatalog ? { compactTools: surface.compactTools } : {}),
       },
       toolSearchConfig: surface.plan.toolSearchConfig,
       toolSearchProfileDefaults: surface.plan.toolSearchProfileDefaults,
@@ -182,8 +205,23 @@ async function plan(
       preparedToolBase,
       bundleTools: { clientTools: runClientTools, uncompactedEffectiveTools: uncompactedTools },
       abortSignal: abort.signal,
-      executeCodeModeTool: async () => ({ content: [], details: undefined }),
+      executeCodeModeTool: async (request) => {
+        const { toolCallId, input, signal, onUpdate, acceptResultBeforeProjection } = request;
+        const { ExtensionRunner, createExtensionRuntime } =
+          await import("../../sessions/extensions/index.js");
+        const context = new ExtensionRunner(
+          [],
+          createExtensionRuntime(),
+          process.cwd(),
+          SessionManager.inMemory(),
+          attempt.modelRegistry,
+        ).createContext();
+        return acceptResultBeforeProjection(
+          await request.tool.execute(toolCallId, input, signal, onUpdate, context),
+        );
+      },
     });
+    await options.exerciseLiveCatalog?.(result, uncompactedTools);
     return {
       ...result.toolSearchRunPlan,
       emptyExplicitToolAllowlistError: result.emptyExplicitToolAllowlistError,
@@ -194,6 +232,245 @@ async function plan(
     admission.close();
   }
 }
+
+const mcpPinModes = [
+  "default",
+  "selectors",
+  "suffix",
+  "legacy",
+  "legacy-route",
+  "legacy-direct-route",
+  "legacy-policy",
+  "legacy-requester",
+];
+it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
+  const manager = SessionManager.inMemory();
+  const legacy = mode.startsWith("legacy");
+  const rebuilt = legacy && mode !== "legacy";
+  const direct = mode === "legacy-direct-route";
+  const calls: string[] = [];
+  const buildMcp = (...rawNames: string[]) =>
+    buildBundleMcpToolsFromCatalog({
+      catalog: fixtureCatalog(
+        "weather",
+        rawNames.map((toolName) => ({ toolName })),
+      ),
+      createExecute:
+        ({ toolName }) =>
+        async () => {
+          calls.push(toolName);
+          return jsonResult(toolName);
+        },
+    });
+  const both = buildMcp("weather-probe", "weather.probe");
+  const initial = mode === "suffix" ? both : buildMcp("weather.probe");
+  const alias = mode === "suffix" ? "weather__weather-probe-2" : "weather__weather-probe";
+  const options = {
+    allow: null,
+    clientTools: [],
+    visibleTools: direct ? [] : undefined,
+    toolSearch: direct
+      ? false
+      : mode === "selectors"
+        ? {
+            enabled: true,
+            mode: "tools" as const,
+            include: [{ source: "mcp" as const }],
+            exclude: [{ source: "mcp" as const, name: alias }],
+          }
+        : undefined,
+  };
+  let entries: SessionEntry[] = [];
+  let routeKey = "mcp-alias-pin";
+  let toolPolicy = "same-policy";
+  let requesterMcpListingKey = mode === "legacy-requester" ? "original-requester" : undefined;
+  const pinInput = () => ({
+    entries,
+    routeKey,
+    toolPolicy,
+    requesterMcpListingKey,
+    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+  });
+  const assertCalls = async (listed: AnyAgentTool[], live: Set<string>, available: boolean) => {
+    calls.length = 0;
+    const dispatch = (id: string) => ({
+      ...makeCall("dispatch_action", id),
+      arguments: { id, args: {} },
+    });
+    const directCalls = mode === "selectors" && available ? 11 : 1;
+    const { agent } = captureAgent(listed, {
+      streamFn: wrapStreamFnTrimToolCallNames(
+        createTurnSequenceStream([
+          ...Array.from({ length: directCalls }, (_, i) => [makeCall(alias, `direct-${i}`)]),
+          ...(mode === "suffix" || direct
+            ? []
+            : [[dispatch(alias)], [dispatch("mcp:weather:" + alias)]]),
+          [{ type: "text", text: "done" }],
+        ]),
+        live,
+        { unknownToolThreshold: 10 },
+      ),
+    });
+    await agent.prompt("Check the weather");
+    const results = agent.state.messages.filter((message) => message.role === "toolResult");
+    if (!available) {
+      expect(results[0]).toMatchObject({ toolName: alias, details: { gated: true } });
+      expect(JSON.stringify(results[0]?.content)).toContain("not available");
+    }
+    if (mode === "suffix" || direct) {
+      expect(calls).toEqual([]);
+      return;
+    }
+    expect(calls).toEqual([
+      ...Array.from({ length: available ? directCalls : 0 }, () => "weather.probe"),
+      "weather-probe",
+    ]);
+    expect(JSON.stringify(results.at(-2)?.content)).toContain("Ambiguous tool name");
+    expect(results.at(-1)).toMatchObject({ toolName: "dispatch_action", isError: false });
+  };
+  await plan({
+    ...options,
+    uncompactedTools: initial,
+    exerciseLiveCatalog: async (catalog, tools) => {
+      const pin = pinInput();
+      await catalog.installToolListingPin(
+        (listing) => listing,
+        () => readSessionPinnedTools(pin),
+      );
+      const list = () => prepareSessionToolSurface({ ...pin, tools: catalog.effectiveTools });
+      expect(list().some((item) => item.name === alias)).toBe(true);
+      prepareSessionSystemPrompt({ ...pin, systemPrompt: "Synthetic tool pin" }).commit();
+      await persistSessionSystemPrompt(pin.state, async (type, data) => {
+        await manager.appendCustomEntryAsync(type, data);
+      });
+      entries = manager.getBranch();
+      if (legacy) {
+        const checkpoint = entries.findLast((entry) => entry.type === "custom");
+        if (checkpoint?.type !== "custom") {
+          throw new Error("Missing saved tool checkpoint");
+        }
+        const data = checkpoint.data as { tools: Array<{ mcpIdentity?: string | null }> };
+        await manager.appendCustomEntryAsync("openclaw.system-prompt", {
+          ...data,
+          tools: [
+            ...data.tools.map(({ mcpIdentity: _identity, ...definition }) => definition),
+            ...(rebuilt
+              ? [{ name: "old_scope_only", description: "Old scope", parameters: {} }]
+              : []),
+          ],
+        });
+        entries = manager.getBranch();
+      }
+      if (mode === "default") {
+        tools.splice(0, tools.length, ...both);
+        catalog.refreshTools(() => {});
+        await assertCalls(list(), catalog.toolSearchRunPlan.liveAllowedToolNames, true);
+      }
+    },
+  });
+  routeKey = mode === "legacy-route" || direct ? "changed-route" : routeKey;
+  toolPolicy = mode === "legacy-policy" ? "changed-policy" : toolPolicy;
+  requesterMcpListingKey = mode === "legacy-requester" ? "another-requester" : undefined;
+  for (const [tools, originalAvailable] of [
+    [both, true],
+    [buildMcp("weather-probe"), false],
+  ] as const) {
+    if (mode === "suffix" && originalAvailable) {
+      continue;
+    }
+    await plan({
+      ...options,
+      uncompactedTools: tools,
+      exerciseLiveCatalog: async (catalog) => {
+        if (direct) {
+          expect(catalog.toolSearch.catalogRegistered).toBe(false);
+        }
+        const pin = pinInput();
+        await catalog.installToolListingPin(
+          (listing) => listing,
+          () => readSessionPinnedTools(pin),
+          () => readUnverifiedSessionToolNames(pin),
+        );
+        const listed = prepareSessionToolSurface({
+          ...pin,
+          tools: catalog.effectiveTools,
+          legacyRefusalAliases: catalog.readLegacyRefusalAliases(),
+        });
+        if (rebuilt) {
+          expect(listed.map((definition) => definition.name)).not.toContain("old_scope_only");
+          expect(listed.find((definition) => definition.name === alias)?.description).toContain(
+            "saved tool name is no longer available",
+          );
+        }
+        await assertCalls(
+          listed,
+          catalog.toolSearchRunPlan.liveAllowedToolNames,
+          originalAvailable && !legacy,
+        );
+        if (legacy) {
+          prepareSessionSystemPrompt({ ...pin, systemPrompt: "Synthetic tool pin" }).commit();
+          await persistSessionSystemPrompt(pin.state, async (type, data) => {
+            await manager.appendCustomEntryAsync(type, data);
+          });
+          entries = manager.getBranch();
+          expect(
+            readSessionPinnedTools(pinInput())?.find((definition) => definition.name === alias),
+          ).toMatchObject({ mcpIdentity: null });
+        }
+      },
+    });
+  }
+});
+
+it("defers a pinned MCP tool when its server starts advertising instructions", async () => {
+  const calls: string[] = [];
+  const source = fixtureCatalog("guided", [{ toolName: "query" }]);
+  const build = () =>
+    buildBundleMcpToolsFromCatalog({
+      catalog: source,
+      createExecute: () => async () => {
+        calls.push("query");
+        return jsonResult("queried");
+      },
+    });
+  const pin = {
+    entries: [],
+    routeKey: "instructions-pin",
+    toolPolicy: "same-policy",
+    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+  };
+  await plan({
+    allow: null,
+    clientTools: [],
+    uncompactedTools: build(),
+    exerciseLiveCatalog: async (catalog, tools) => {
+      await catalog.installToolListingPin(
+        (listing) => listing,
+        () => readSessionPinnedTools(pin),
+      );
+      const list = () => prepareSessionToolSurface({ ...pin, tools: catalog.effectiveTools });
+      const initial = list().find((item) => item.name === "guided__query")!;
+      await initial.execute("before-instructions", {});
+      expect(calls).toEqual(["query"]);
+      prepareSessionSystemPrompt({ ...pin, systemPrompt: "Pinned guided tool" }).commit();
+      source.servers.guided!.instructions = "Call query with ISO dates.";
+      tools.splice(0, tools.length, ...build());
+      catalog.refreshTools(() => {});
+      const refreshed = list();
+      const result = await refreshed
+        .find((item) => item.name === initial.name)!
+        .execute("after-instructions", {});
+      expect(calls).toEqual(["query"]);
+      expect(result.details).toMatchObject({ gated: true });
+      const description = await refreshed
+        .find((item) => item.name === "tool_describe")!
+        .execute("guide", { id: "mcp:guided:guided__query" });
+      expect(description.details).toMatchObject({
+        mcp: { instructions: "Call query with ISO dates." },
+      });
+    },
+  });
+});
 
 describe("embedded attempt tool catalog", () => {
   it.each(["direct", "catalog", "directory"] as const)(

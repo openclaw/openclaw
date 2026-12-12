@@ -41,6 +41,7 @@ export type AgentToolExecutionLocation =
 type ToolActionState = Readonly<{
   descriptor?: AgentToolActionDescriptor;
   executionLocation?: AgentToolExecutionLocation;
+  nodeInvocation?: { nodeId: string; command: string };
   gatewayPolicyControl?: true;
   listingScope?: string;
 }>;
@@ -108,6 +109,17 @@ export function getAgentToolExecutionLocation(tool: AnyAgentTool): AgentToolExec
       kind: resolveCoreToolExecutionLocation(tool.name),
     }
   );
+}
+
+export function bindAgentToolNodeInvocation(
+  tool: AnyAgentTool,
+  invocation: NonNullable<ToolActionState["nodeInvocation"]>,
+): void {
+  ToolActionMetadata.set(tool, { nodeInvocation: invocation });
+}
+
+export function getAgentToolNodeInvocation(tool: object): ToolActionState["nodeInvocation"] {
+  return ToolActionMetadata.get(tool)?.nodeInvocation;
 }
 
 export function bindAgentToolActionDescriptor(

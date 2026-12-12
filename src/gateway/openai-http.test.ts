@@ -1045,18 +1045,25 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
 
       {
         agentCommandMock.mockClear();
-        agentCommandMock.mockRejectedValueOnce(new Error("client tool name conflict: exec"));
+        agentCommandMock.mockRejectedValueOnce(
+          new Error("client tool name conflict: weather__weather-probe"),
+        );
         const res = await postChatCompletions(
           port,
           chatRequest({
             stream: false,
-            tools: [functionTool("exec", "conflicts with a built-in tool")],
+            tools: [
+              functionTool("get_time", "Get time"),
+              functionTool("weather__weather-probe", "Conflicts with a saved tool"),
+            ],
           }),
         );
         expect(res.status).toBe(400);
         const json = (await res.json()) as ErrorResponse;
         expect(json.error?.type).toBe("invalid_request_error");
-        expect(json.error?.message).toBe("invalid tool configuration");
+        expect(json.error?.message).toBe(
+          "client tool name conflict: weather__weather-probe Rename or omit the conflicting client function.",
+        );
       }
 
       {
@@ -2132,7 +2139,8 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
         (chunk) =>
           typeof chunk.error === "object" &&
           ((chunk.error as { type?: unknown }).type ?? "") === "invalid_request_error" &&
-          ((chunk.error as { message?: unknown }).message ?? "") === "invalid tool configuration",
+          ((chunk.error as { message?: unknown }).message ?? "") ===
+            "client tool name conflict: exec Rename or omit the conflicting client function.",
       );
       if (!protocolError) {
         throw new Error("expected invalid tool configuration protocol error");

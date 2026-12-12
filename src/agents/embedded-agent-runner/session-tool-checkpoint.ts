@@ -13,7 +13,7 @@ import type { SessionEntry } from "../sessions/session-manager-types.js";
 import type { describeSessionToolDefinition } from "./session-tool-definition.js";
 
 export type ToolDefinition = ReturnType<typeof describeSessionToolDefinition>;
-type PublicationListing = ToolDefinition &
+type PublicationListing = Omit<ToolDefinition, "mcpIdentity"> &
   Pick<AnyAgentTool, "label" | "async" | "catalogMode"> & { scope?: string };
 
 export type ToolSurface = {

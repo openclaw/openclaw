@@ -15,6 +15,7 @@ import {
   captureOwnedTranscriptWriteAssertion,
   getOwnedSessionTranscriptReader,
 } from "../../../config/sessions/transcript-write-context.js";
+import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import * as processExec from "../../../process/exec.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db.js";
@@ -23,6 +24,8 @@ import {
   prepareSystemAgentRunAdmission,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
+import { fixtureCatalog } from "../../agent-bundle-mcp-fixture.test-support.js";
+import { buildBundleMcpToolsFromCatalog } from "../../agent-bundle-mcp-materialize.js";
 import { createOpenClawCodingToolsInternal } from "../../agent-tools.js";
 import { buildCodeModeCatalogPrompt } from "../../code-mode.js";
 import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
@@ -294,6 +297,7 @@ function createFixture() {
     },
     toolCatalog: {
       installToolListingPin: vi.fn(async () => false),
+      readLegacyRefusalAliases: () => undefined,
       effectiveTools: [],
       toolSearchRunPlan: { replayAllowedToolNames: new Set(["read"]) },
     },
@@ -584,6 +588,104 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       expect(refreshedPublication?.parameters).toEqual(refreshed.publicationSchema);
     },
   );
+  it("restores MCP identity before preparing the initial prompt", async () => {
+    const fixture = createHistoryFixture();
+    const config = {
+      tools: {
+        codeMode: false,
+        toolSearch: {
+          enabled: true,
+          mode: "tools" as const,
+          include: [{ source: "mcp" as const }],
+          exclude: [{ source: "mcp" as const, name: "weather__weather-probe" }],
+        },
+      },
+    };
+    fixture.input.attempt.config = config;
+    fixture.input.setup = createAttemptSetupFixture();
+    const calls: string[] = [];
+    const render = async (rawNames: string[]) => {
+      const surface = createAgentHarnessToolSurfaceRuntimeCore({
+        config,
+        agentId: "main",
+        modelToolsEnabled: true,
+      });
+      onTestFinished(surface.cleanup);
+      fixture.input.bundleTools.uncompactedEffectiveTools = buildBundleMcpToolsFromCatalog({
+        catalog: fixtureCatalog(
+          "weather",
+          rawNames.map((toolName) => ({ toolName })),
+        ),
+        createExecute:
+          ({ toolName }) =>
+          async () => {
+            calls.push(toolName);
+            return { content: [], details: {} };
+          },
+      });
+      Object.assign(fixture.input.toolBase, {
+        toolSurfaceRuntime: surface,
+        toolsEnabled: true,
+        toolSearchControlsEnabledForRun: true,
+        toolSearchConfig: surface.plan.toolSearchConfig,
+        toolSearchRuntimeConfig: config,
+        toolSearchCatalogRef: surface.toolSearchCatalogRef,
+        localModelLeanPreserveToolNames: [],
+      });
+      fixture.input.toolCatalog = await prepareEmbeddedAttemptToolCatalog({
+        attempt: fixture.input.attempt,
+        setup: fixture.input.setup,
+        preparedToolBase: fixture.input.toolBase,
+        bundleTools: fixture.input.bundleTools,
+        abortSignal: fixture.input.runAbortSignal,
+        executeCodeModeTool: async () => ({ content: [], details: {} }),
+      });
+      fixture.input.prepareSystemPrompt = async (_, readTurnInstructionReferenceSupport) => {
+        await readTurnInstructionReferenceSupport();
+        const restored = surface.toolSearchCatalogRef?.current?.entries.find(
+          (entry) => getPluginToolMeta(entry.tool)?.mcp?.toolName === "weather.probe",
+        );
+        expect(
+          fixture.input.toolCatalog.effectiveTools.some(
+            (tool) => getPluginToolMeta(tool)?.mcp?.toolName === "weather.probe",
+          ),
+        ).toBe(true);
+        if (restored) {
+          expect(restored.directVisible).toBe(true);
+        }
+        return {
+          runtimeChannel: undefined,
+          runtimeInfo: { model: "test-model" },
+          systemPromptReport: undefined,
+          systemPromptText: "Use the retained weather probe.",
+        };
+      };
+      const runtime = await fixture.prepare();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const listed: AnyAgentTool[] = pinTools(fixture.input.toolCatalog.effectiveTools);
+      const direct = expectDefined(
+        listed.find((tool) => tool.name === "weather__weather-probe"),
+        "retained weather probe",
+      );
+      expect(getPluginToolMeta(direct)?.mcp?.toolName).toBe("weather.probe");
+      await direct.execute("probe", {});
+      const prompt = await runtime.prepareSystemPromptUpdate!("Use the retained weather probe.");
+      prompt.commit?.();
+      await fixture.persist(runtime);
+      return {
+        prompt: prompt.systemPrompt,
+        definitions: listed.map(({ name, description, parameters }) => ({
+          name,
+          description,
+          parameters,
+        })),
+      };
+    };
+    const initial = await render(["weather.probe"]);
+    expect(await render(["weather-probe", "weather.probe"])).toEqual(initial);
+    expect(calls).toEqual(["weather.probe", "weather.probe"]);
+  });
+
   it.each([false, true])(
     "reads learned MCP usage only with the lab on and keeps tool_search fixed (%s)",
     async (enabled) => {

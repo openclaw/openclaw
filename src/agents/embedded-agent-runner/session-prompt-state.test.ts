@@ -717,7 +717,7 @@ describe("session tool surface", () => {
       expect(definitions(changed)).toEqual(definitions([bob]));
       expect(changed[0]!.execute).toBe(bob.execute);
       expect(fixture.state.pendingToolSurface).not.toBe(previous);
-      expect(previous.tools).toEqual(definitions([alice]));
+      expect(previous.tools).toEqual([{ ...definitions([alice])[0], mcpIdentity: null }]);
       expect(fixture.prepare("Base.", entries).restart).toBe(false);
       await persist(entries);
       fixture.reload();
@@ -870,19 +870,36 @@ describe("session tool surface", () => {
     info.mockRestore();
   });
 
-  it("starts a pin when neither the session state nor the checkpoint has one", async () => {
-    const entries: SessionEntry[] = [];
-    await persist(entries);
-    expect(entries[0]).not.toHaveProperty("data.tools");
-    fixture.reload();
-    expect(names(surface([tool("read"), tool("message")], entries))).toEqual(["message", "read"]);
-    await persist(entries);
-    fixture.reload();
-    expect(names(surface([tool("read"), tool("message"), tool("computer")], entries))).toEqual([
-      "message",
-      "read",
-    ]);
-  });
+  it.each(["missing", "legacy"] as const)(
+    "re-pins a %s tool surface once without losing history",
+    async (kind) => {
+      const entries: SessionEntry[] = [];
+      await persist(entries);
+      expect(entries[0]).not.toHaveProperty("data.tools");
+      if (kind === "legacy") {
+        checkpointWriter(entries)("openclaw.system-prompt", {
+          prefix: "Base.",
+          routeKey,
+          historyId: null,
+          toolPolicy: "policy-a",
+          tools: definitions([tool("read", "Legacy description")]),
+        });
+        expect(readSessionSentTools(entries)?.[0]?.description).toBe("Legacy description");
+      }
+      const history = JSON.stringify(entries);
+      fixture.reload();
+      const current = surface([tool("read"), tool("message")], entries);
+      expect(names(current)).toEqual(["message", "read"]);
+      expect(JSON.stringify((await current[0]!.execute("upgraded", {})).content)).toContain("ran");
+      expect(JSON.stringify(entries)).toBe(history);
+      await persist(entries);
+      fixture.reload();
+      expect(names(surface([tool("read"), tool("message"), tool("computer")], entries))).toEqual([
+        "message",
+        "read",
+      ]);
+    },
+  );
 
   it("keeps the series when a bounded window starts after the compaction", async () => {
     const entries: SessionEntry[] = [historyEntry("compaction", "compaction-1")];

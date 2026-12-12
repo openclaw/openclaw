@@ -6,7 +6,12 @@ import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
-import { sameToolParameters } from "./session-tool-definition.js";
+import {
+  indexSessionTools,
+  sameToolParameters,
+  sessionToolMcpIdentity,
+  type SessionToolDefinition,
+} from "./session-tool-definition.js";
 
 const TOOL_CALL_ID_KEYS = new Set(["id", "call_id", "tool_use_id", "tool_call_id"]);
 // A tool-free fork sets tool_choice none, which also stops provider-hosted tools (for example
@@ -196,7 +201,7 @@ function requestToolNames(payload: Record<string, unknown>): Set<unknown> {
 /** The source session's last checkpointed system prompt, tool definitions, and cache identity. */
 export type SessionForkPin = {
   prefix: string;
-  tools: Array<Pick<AnyAgentTool, "name" | "description" | "parameters">>;
+  tools: SessionToolDefinition[];
   personalProfile?: string;
   /** Source session ID whose provider state a fork continues. */
   sessionId?: string;
@@ -226,11 +231,12 @@ export function listSessionForkTools(
   { cachePrewarm }: Pick<SessionForkRequest, "cachePrewarm"> = {},
 ): AnyAgentTool[] {
   const tools = cachePrewarm ? [] : builtTools;
-  const built = new Map(tools.map((tool) => [tool.name, tool]));
+  const built = indexSessionTools(tools);
+  const pinned = new Set(pin.tools.flatMap(({ name, mcpIdentity }) => [name, mcpIdentity ?? name]));
   return [
-    ...pin.tools.map((definition) => {
-      const tool = built.get(definition.name);
-      if (!tool) {
+    ...pin.tools.map(({ mcpIdentity, ...definition }) => {
+      const tool = built.get(mcpIdentity ?? definition.name);
+      if (!tool || (mcpIdentity ?? null) !== sessionToolMcpIdentity(tool)) {
         return gateAgentToolExecution(
           {
             ...definition,
@@ -243,12 +249,15 @@ export function listSessionForkTools(
       return sameToolParameters(definition.parameters, tool.parameters)
         ? copyAgentToolMetadata(tool, {
             ...tool,
-            description: definition.description,
-            parameters: definition.parameters,
+            ...definition,
           })
-        : tool;
+        : tool.name === definition.name
+          ? tool
+          : copyAgentToolMetadata(tool, { ...tool, name: definition.name });
     }),
-    ...tools.filter((tool) => !pin.tools.some((definition) => definition.name === tool.name)),
+    ...tools.filter(
+      (tool) => !pinned.has(tool.name) && !pinned.has(sessionToolMcpIdentity(tool) ?? tool.name),
+    ),
   ];
 }
 
