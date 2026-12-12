@@ -1,21 +1,15 @@
-import type {
-  SkillsWorkshopChangesResult,
-  SkillsWorkshopListResult,
-} from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import {
   decorativeEmoji,
   decorativePrefix,
 } from "../../packages/terminal-core/src/decorative-emoji.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
-import { formatTimeAgo } from "../infra/format-time/format-relative.ts";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import {
   hasMissingSkillRequirements,
   resolveSkillStatusEntry,
-  type SkillStatusEntry,
-  type SkillStatusReport,
-} from "../skills/discovery/status.js";
+} from "../skills/discovery/skill-index.js";
+import type { SkillStatusEntry, SkillStatusReport } from "../skills/discovery/status.types.js";
 import { displayPath } from "../utils.js";
 import { formatCliCommand } from "./command-format.js";
 import { formatCliJsonFailure } from "./failure-output.js";
@@ -23,6 +17,7 @@ import { quoteCliArg } from "./quote-cli-arg.js";
 import {
   formatCliRequirements,
   formatCliStatusTable,
+  formatInventoryListCommand,
   sanitizeCliDescriptorText,
 } from "./skills-hooks-cli.format.js";
 
@@ -107,7 +102,11 @@ function formatSkillCheckSection(
       ];
 }
 
-export function formatSkillsList(report: SkillStatusReport, opts: SkillsListOptions): string {
+export function formatSkillsList(
+  report: SkillStatusReport,
+  opts: SkillsListOptions,
+  agentId?: string,
+): string {
   const isReadyForAgent = (skill: SkillStatusEntry) =>
     skill.eligible && !skill.blockedByAgentFilter;
   const skills = opts.eligible ? report.skills.filter(isReadyForAgent) : report.skills;
@@ -138,7 +137,7 @@ export function formatSkillsList(report: SkillStatusReport, opts: SkillsListOpti
 
   if (skills.length === 0) {
     const message = opts.eligible
-      ? `No eligible skills found. Run \`${formatCliCommand("openclaw skills list")}\` to see all skills.`
+      ? `No eligible skills found. Run \`${formatInventoryListCommand("skills", agentId)}\` to see all skills.`
       : "No skills found.";
     return appendClawHubHint(message);
   }
@@ -169,6 +168,7 @@ export function formatSkillInfo(
   report: SkillStatusReport,
   skillName: string,
   opts: { json?: boolean },
+  agentId?: string,
 ): string {
   const requestedName = skillName.trim();
   const skill = resolveSkillStatusEntry(report.skills, requestedName);
@@ -181,7 +181,7 @@ export function formatSkillInfo(
       });
     }
     return appendClawHubHint(
-      terminalText`Skill "${requestedName}" not found. Run \`${formatCliCommand("openclaw skills list")}\` to see available skills.`,
+      terminalText`Skill "${requestedName}" not found. Run \`${formatInventoryListCommand("skills", agentId)}\` to see available skills.`,
     );
   }
 
@@ -368,48 +368,4 @@ export function formatSkillsCheck(report: SkillStatusReport, opts: SkillsCheckOp
   );
 
   return appendClawHubHint(lines.join("\n"));
-}
-
-export function formatSkillsWorkshopList(result: SkillsWorkshopListResult): string {
-  const lines = [
-    `${theme.muted("Agent:")} ${terminalText`${result.agentId}`}  ${theme.muted("Mode:")} ${terminalText`${result.mode}`}`,
-    `${theme.muted("Root:")} ${displayPath(result.root)}`,
-    "",
-  ];
-  if (result.skills.length === 0) {
-    lines.push("No learned skills.");
-  }
-  for (const skill of result.skills) {
-    const uses = skill.useCount === undefined ? "" : `  uses=${skill.useCount}`;
-    lines.push(
-      `${theme.command(terminalText`${skill.name}`)}${terminalText`  updated ${formatTimeAgo(Math.max(0, Date.now() - skill.updatedAtMs))}${uses}  ${skill.description}`}`,
-    );
-  }
-  const archived = result.archived.filter((entry) => !entry.live);
-  if (archived.length > 0) {
-    lines.push("", theme.heading("Archived:"));
-    for (const entry of archived) {
-      lines.push(terminalText`${entry.name}  versions=${entry.versions.length}`);
-    }
-  }
-  const drafts = result.drafts ?? [];
-  if (drafts.length > 0) {
-    lines.push("", theme.heading("Drafts (review with /learn drafts):"));
-    for (const draft of drafts) {
-      lines.push(terminalText`${draft.id}  for ${draft.skillName}  ${draft.summary}`);
-    }
-  }
-  return `${lines.join("\n")}\n`;
-}
-
-export function formatSkillsWorkshopChanges(result: SkillsWorkshopChangesResult): string {
-  if (result.changes.length === 0) {
-    return "No Workshop changes.\n";
-  }
-  return `${result.changes
-    .map((change) => {
-      const version = change.versionId ? `  version=${change.versionId}` : "";
-      return terminalText`${formatTimeAgo(Math.max(0, Date.now() - change.createdAtMs))}  ${change.actor}  ${change.action}  ${change.skillName}  ${change.summary}${version}`;
-    })
-    .join("\n")}\n`;
 }

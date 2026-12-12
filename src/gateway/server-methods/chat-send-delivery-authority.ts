@@ -74,8 +74,10 @@ export async function createChatSendReplyFinalizationAuthority(
     if (deliveryAuthorized()) {
       return true;
     }
+    // Ids only (never content), so a skip can be traced to its run and session.
     params.context.logGateway.warn(
       `webchat settled final reply skipped: session writer changed before ${stage}`,
+      { runId: params.session.clientRunId, sessionId: params.session.backingSessionId },
     );
     onUnauthorized?.();
     return false;

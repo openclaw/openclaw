@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, linkSync, readFileSync, unlinkSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
 import { getNodeSqliteKysely, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { isSqliteDatabaseAdmissionFactCurrent } from "../infra/sqlite-database-admission-record.js";
 import {
@@ -12,6 +13,7 @@ import * as operationAdmission from "../infra/sqlite-worker-operation-admission.
 import { runWithSqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
 import { getSqliteWorkerActorIdentity } from "../infra/sqlite-worker-store.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
+import { PLUGIN_LIFECYCLE_LEASE_IDENTITY } from "../plugins/plugin-lifecycle-lease-identity.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -60,6 +62,28 @@ afterEach(async () => {
   activeBackend = undefined;
   await closeOpenClawStateDatabaseAsync();
   await state.cleanup();
+});
+
+it("prepares plugin publication for a writer while artifact cleanup only acquires the lease", async () => {
+  const { backend } = await openBackend();
+  const prepare = backend[SQLITE_WORKER_PREPARE_COMMAND];
+  assert.isDefined(prepare);
+  const input = {
+    identity: { ...PLUGIN_LIFECYCLE_LEASE_IDENTITY, owner: "plugin-maintenance" },
+    leaseMs: 60_000,
+    operationLabel: "plugins.lifecycle.lease",
+  };
+  const cleanup = { type: "stateLease.acquire" as const, input };
+  expect(prepare(cleanup.type, cleanup)).toBeUndefined();
+  expect(backend.prepare?.(cleanup)).toBeUndefined();
+  const loading = prepare("stateLease.acquire", {
+    type: "stateLease.acquire",
+    input: { ...input, prepareCommand: "plugins.metadata.index.refresh" },
+  });
+  // The carrier schedules a compile-cache flush when this hook reports a cold load.
+  expect(loading).toBeInstanceOf(Promise);
+  await loading;
+  expect(prepare("plugins.metadata.index.refresh")).toBeUndefined();
 });
 
 it.each([false, true])(
@@ -167,10 +191,12 @@ it.each(["removed", "replaced"] as const)("refuses a %s locator with a hardlink"
     expect(() => run(() => backend.execute(command))).toThrow(
       kind === "removed" ? /ENOENT/ : /identity changed/,
     );
-    expect([
-      readFileSync(alias),
-      kind === "removed" ? existsSync(databasePath) : readFileSync(databasePath),
-    ]).toEqual([original, kind === "removed" ? false : original]);
+    expectBytesEqual(readFileSync(alias), original, "retained hardlink");
+    if (kind === "removed") {
+      expect(existsSync(databasePath)).toBe(false);
+    } else {
+      expectBytesEqual(readFileSync(databasePath), original, "replaced locator");
+    }
   }
 });
 

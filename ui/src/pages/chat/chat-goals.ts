@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   SessionsGoalClearParams,
   SessionsGoalUpdateParams,
@@ -8,20 +7,17 @@ import {
   splitCommandAction,
 } from "../../../../src/auto-reply/reply/commands-slash-parse.js";
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
-import type { SessionGoal } from "../../api/types.ts";
+import type { GatewaySessionRow, SessionGoal } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import type {
+  ChatGoalActionHandler,
   ChatGoalDraft,
   ChatGoalMutationAction,
-  ChatGoalRecovery,
+  ChatGoalPending,
 } from "../../lib/chat/chat-types.ts";
-import {
-  goalOperationExpired,
-  goalOperationScopePrefix,
-  goalOperationStorageGeneration,
-} from "../../lib/chat/goal-operation-storage.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   isSessionsGoalClearParams,
@@ -35,6 +31,7 @@ import {
 import { generateUUID } from "../../lib/uuid.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
+import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { chatSendHoldReason } from "./chat-send-support.ts";
 import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
@@ -51,15 +48,10 @@ type ChatGoalHost = ChatHost & {
   ) => Promise<boolean | void>;
 };
 
-type GoalParams = SessionsGoalUpdateParams | SessionsGoalClearParams;
-export type GoalOperation = {
-  params?: GoalParams;
-  retired?: "expired" | "invalid";
-  pending: boolean;
-};
+export type GoalParams = SessionsGoalUpdateParams | SessionsGoalClearParams;
 
 class GoalOperationOwner {
-  private readonly operations = new Map<string, GoalOperation>();
+  private readonly pending = new Map<string, ChatGoalPending>();
   private readonly listeners = createChangeListeners();
   private startedExecution?: {
     goalId: string;
@@ -68,7 +60,7 @@ class GoalOperationOwner {
   };
 
   recordStartedExecution(goalId: string, runId: string, isCurrent: () => boolean): void {
-    // Retain only the latest accepted receipt, not another run lifecycle or durable store.
+    // Retain only the latest accepted run, not another run lifecycle or durable store.
     this.startedExecution = { goalId, runId, isCurrent };
     this.publish();
   }
@@ -82,30 +74,19 @@ class GoalOperationOwner {
 
   readonly subscribe = this.listeners.subscribe;
 
-  get(signature: string): GoalOperation | undefined {
-    return this.operations.get(signature);
+  get(signature: string): ChatGoalPending | undefined {
+    return this.pending.get(signature);
   }
 
-  set(signature: string, operation: GoalOperation): void {
-    this.operations.set(signature, operation);
+  set(signature: string, pending: ChatGoalPending): void {
+    this.pending.set(signature, pending);
     this.publish();
   }
 
   delete(signature: string): void {
-    if (this.operations.delete(signature)) {
+    if (this.pending.delete(signature)) {
       this.publish();
     }
-  }
-
-  setPending(operation: GoalOperation, pending: boolean): void {
-    operation.pending = pending;
-    this.publish();
-  }
-
-  expire(operation: GoalOperation): void {
-    operation.params = undefined;
-    operation.retired = "expired";
-    this.publish();
   }
 
   private readonly publish = this.listeners.publish;
@@ -149,97 +130,55 @@ export function rejectGoalOperation(host: ChatHost, message: string): false {
 }
 
 function goalOperationTarget(host: ChatHost) {
-  if (!host.client?.recoveryScopeReady || !host.client.recoveryScope) {
-    return null;
-  }
-  const gatewayUrl = host.settings?.gatewayUrl ?? "";
   const sessionKey = host.sessionKey;
   const agentId = scopedAgentIdForSession(host, sessionKey);
   const sessionId = host.currentSessionId ?? undefined;
-  const incognito = Boolean(host.selectedChatSessionIncognito);
-  const storageKey = `${goalOperationScopePrefix(gatewayUrl, host.client.recoveryScope)}${JSON.stringify([sessionKey, agentId, sessionId, incognito])}`;
-  const signature = `${goalOperationStorageGeneration(gatewayUrl)}:${storageKey}`;
-  const operations = chatGoalOperations(host);
-  const storage = incognito ? undefined : globalThis.sessionStorage;
-  if (!incognito && !storage) {
-    throw new Error(t("chat.goals.recoveryUnavailable"));
-  }
-  let operation = operations.get(signature);
-  if (!operation) {
-    const raw = storage?.getItem(storageKey);
-    if (raw) {
-      let saved: unknown;
-      try {
-        saved = JSON.parse(raw);
-      } catch {
-        saved = "invalid";
-      }
-      const validate =
-        isRecord(saved) && "action" in saved
-          ? isSessionsGoalUpdateParams
-          : isSessionsGoalClearParams;
-      operation =
-        saved === "expired"
-          ? { retired: "expired", pending: false }
-          : isRecord(saved) &&
-              validate(saved) &&
-              saved.sessionKey === sessionKey &&
-              saved.agentId === agentId &&
-              saved.sessionId === sessionId
-            ? { params: saved, pending: false }
-            : { retired: "invalid", pending: false };
-      if (operation.retired) {
-        storage?.setItem(storageKey, JSON.stringify(operation.retired));
-      }
-      operations.set(signature, operation);
-    }
-  }
-  if (
-    operation &&
-    !operation.pending &&
-    operation.params &&
-    goalOperationExpired(operation.params.issuedAtMs)
-  ) {
-    operations.expire(operation);
-    storage?.setItem(storageKey, JSON.stringify("expired"));
-  }
   return {
-    client: host.client,
     sessionKey,
     agentId,
     sessionId,
-    signature,
-    storageKey,
-    storage,
-    operations,
-    operation,
+    signature: JSON.stringify([sessionKey, agentId, sessionId]),
+    operations: chatGoalOperations(host),
   };
 }
 
-export type GoalOperationTarget = NonNullable<ReturnType<typeof goalOperationTarget>>;
+export function chatGoalPending(host: ChatHost): ChatGoalPending | undefined {
+  const { operations, signature } = goalOperationTarget(host);
+  return operations.get(signature);
+}
 
-// Restoration is read-only. Checking is an explicit action, even if the original Goal pill
-// disappeared after Clear or changed its available actions after Pause/Resume.
-export function chatGoalRecovery(host: ChatHost): ChatGoalRecovery | undefined {
-  try {
-    const operation = goalOperationTarget(host)?.operation;
-    if (!operation) {
-      return undefined;
-    }
-    return {
-      pending: operation.pending,
-      goalId: operation.params?.goalId,
-      action: operation.params
-        ? "action" in operation.params
-          ? operation.params.action
-          : "clear"
-        : undefined,
-      retired: operation.retired,
-      onCheck: () => mutateChatGoal(host, undefined, operation),
-    };
-  } catch {
-    return undefined;
+const GOAL_CREATION_ACTIONS = ["start", "set", "create"];
+const GOAL_MANAGEMENT_ACTIONS = [
+  "status",
+  "edit",
+  "pause",
+  "resume",
+  "complete",
+  "done",
+  "block",
+  "blocked",
+  "clear",
+];
+
+/** Keep command completion until the draft unambiguously names an objective. */
+export function isChatGoalCreationDraft(message: string): boolean {
+  const match = /^\s*\/goal\s+(\S+)([\s\S]*)$/iu.exec(message);
+  if (!match?.[1]) {
+    return false;
   }
+  const action = match[1].toLowerCase();
+  if (GOAL_MANAGEMENT_ACTIONS.includes(action)) {
+    return false;
+  }
+  if (GOAL_CREATION_ACTIONS.includes(action)) {
+    return Boolean(match[2]);
+  }
+  return (
+    Boolean(match[2]) ||
+    ![...GOAL_CREATION_ACTIONS, ...GOAL_MANAGEMENT_ACTIONS].some((known) =>
+      known.startsWith(action),
+    )
+  );
 }
 
 /** Only creation syntax is intercepted; explicit management commands keep their normal path. */
@@ -249,36 +188,82 @@ export function chatGoalCreationObjective(message: string): string | undefined {
     return undefined;
   }
   const parsed = splitCommandAction(args);
-  if (["start", "set", "create"].includes(parsed.action)) {
+  if (GOAL_CREATION_ACTIONS.includes(parsed.action)) {
     return parsed.args || undefined;
   }
-  if (
-    ["status", "edit", "pause", "resume", "complete", "done", "block", "blocked", "clear"].includes(
-      parsed.action,
-    )
-  ) {
+  if (GOAL_MANAGEMENT_ACTIONS.includes(parsed.action)) {
     return undefined;
   }
   return args;
 }
 
-/** Undefined means first creation: leave it with the ordinary send/admission owner. */
+export function bindChatGoalActions(
+  host: ChatHost,
+  goal: SessionGoal | null | undefined,
+  isCurrentAgent: () => boolean,
+): ChatGoalActionHandler {
+  const { sessionKey, currentSessionId } = host;
+  const expectedResumeStatus = goal?.status;
+  const presentedId = goal?.id;
+  return (goalId, action, note) => {
+    if (
+      isCurrentAgent() &&
+      host.sessionKey === sessionKey &&
+      host.currentSessionId === currentSessionId &&
+      presentedId === goalId
+    ) {
+      void mutateChatGoal(host, {
+        goalId,
+        expectedResumeStatus,
+        ...(action === "resume" ? { action, note } : { action }),
+      });
+    }
+  };
+}
+
+export function currentChatGoalSession(host: ChatHost) {
+  return host.sessionsResult?.sessions.find(
+    (row) =>
+      row.sessionId === host.currentSessionId &&
+      visibleSessionMatches(host, row.key, row.agentId ?? host.sessionsResultAgentId ?? undefined),
+  );
+}
+
+export function chatGoalResumeBusy(host: ChatHost, row: GatewaySessionRow | undefined): boolean {
+  if (isChatBusy(host)) {
+    return true;
+  }
+  if (row?.goal?.status !== "active") {
+    return hasDirectSessionRun(host);
+  }
+
+  const pending = getChatPendingInputs(host);
+  // A stored "running" status can outlive the run; require an explicit live idle observation.
+  return Boolean(
+    !host.connected ||
+    !host.currentSessionId ||
+    row.sessionId !== host.currentSessionId ||
+    row.hasActiveRun !== false ||
+    row.activeRunIds?.length !== 0 ||
+    row.status === "queued" ||
+    row.hasActiveSubagentRun ||
+    row.backgroundProcessCount ||
+    row.swarm?.otherActiveGroups ||
+    row.swarm?.groups.some((group) => group.queued || group.running) ||
+    host.chatQueue.length ||
+    pending?.queuedCount ||
+    pending?.queuedInputs.length ||
+    host.gatewayWorkPaused,
+  );
+}
+
+/** New goals, including successors to completed goals, use ordinary send/admission. */
 export async function replaceExistingChatGoal(
   host: ChatHost,
   objective: string,
-): Promise<boolean | undefined> {
-  const currentRow = () =>
-    host.sessionsResult?.sessions.find(
-      (row) =>
-        row.sessionId === host.currentSessionId &&
-        visibleSessionMatches(
-          host,
-          row.key,
-          row.agentId ?? host.sessionsResultAgentId ?? undefined,
-        ),
-    );
-  const currentGoal = () => currentRow()?.goal;
-  const goal = currentGoal();
+): Promise<boolean | { id: string; updatedAt: number } | undefined> {
+  const row = currentChatGoalSession(host);
+  const goal = row?.goal;
   if (!goal) {
     return undefined;
   }
@@ -290,50 +275,12 @@ export async function replaceExistingChatGoal(
     connectionIsCurrent() &&
     host.currentSessionId === sessionId &&
     visibleSessionMatches(host, sessionKey, agentId);
-  const runId = () => host.chatRunId ?? currentRow()?.activeRunIds?.[0];
-  const expectedRunId = goal.status === "active" ? runId() : undefined;
-  // Capture values, not a renderer-owned row that may be replaced while the modal is open.
-  const { id: goalId, objective: previousObjective, status, updatedAt } = goal;
-  const unavailable = () => {
-    if (!host.connected || !host.client) {
-      return t("chat.goals.offline");
-    }
-    if (!sessionId || isInitialChatHistoryUnavailable(host)) {
-      return t("chat.thread.loading");
-    }
-    const hold = chatSendHoldReason(host, sessionKey, false, agentId);
-    if (hold) {
-      return hold;
-    }
-    const recovery = chatGoalRecovery(host);
-    if (recovery) {
-      return t(recovery.pending ? "chat.goals.actionPending" : "chat.goals.outcomeUnknown");
-    }
-    if (currentGoal()?.status === "complete") {
-      return t("chat.goals.editUnavailable");
-    }
-    if ((isChatBusy(host) || hasDirectSessionRun(host)) && !expectedRunId) {
-      return t("chat.goals.busy");
-    }
-    return null;
-  };
-  const initialError = unavailable();
-  if (initialError) {
-    return rejectGoalOperation(host, initialError);
-  }
+  const capture = { goal: { ...goal }, scopeIsCurrent, sessionKey, agentId };
   try {
-    const { confirmChatGoalReplacement } = await import("./chat-goal-operations.runtime.ts");
-    return await confirmChatGoalReplacement(host, objective, {
-      goalId,
-      previousObjective,
-      status,
-      updatedAt,
-      expectedRunId,
-      scopeIsCurrent,
-      currentGoal,
-      unavailable,
-      runId,
-    });
+    const { confirmChatGoalReplacement } = await retryControlUiImport(
+      () => import("./chat-goal-operations.runtime.ts"),
+    );
+    return await confirmChatGoalReplacement(host, objective, capture);
   } catch (error) {
     if (scopeIsCurrent()) {
       setChatError(host, formatUiError(error));
@@ -347,7 +294,7 @@ export async function submitChatGoalDraft(
   draft: ChatGoalDraft,
   submissionAction?: Event,
 ): Promise<boolean> {
-  if (!draft.objective.trim()) {
+  if (draft.action === "edit" && !draft.objective.trim()) {
     return false;
   }
   if (draft.sessionId && draft.sessionId !== host.currentSessionId) {
@@ -360,7 +307,7 @@ export async function submitChatGoalDraft(
       objective: draft.objective,
     });
   }
-  // The composer commits its literal objective before calling the normal admission owner.
+  // Goal mode owns a literal objective; normal admission owns cleanup and recovery.
   if (host.chatMessage !== draft.objective) {
     return false;
   }
@@ -377,145 +324,98 @@ export async function submitChatGoalDraft(
 
 export async function mutateChatGoal(
   host: ChatHost,
-  action?: ChatGoalMutationAction,
-  expectedOperation?: GoalOperation,
+  action: ChatGoalMutationAction & { expectedResumeStatus?: SessionGoal["status"] },
 ): Promise<boolean> {
   const client = host.client;
-  if (!client || !host.connected || !client.recoveryScopeReady) {
+  if (!client || !host.connected) {
     return rejectGoalOperation(host, t("chat.goals.offline"));
   }
-  if (!client.recoveryScope) {
-    return rejectGoalOperation(host, t("chat.goals.recoveryUnavailable"));
-  }
-  let target: ReturnType<typeof goalOperationTarget>;
-  try {
-    target = goalOperationTarget(host);
-  } catch (error) {
-    return rejectGoalOperation(
-      host,
-      `${t("chat.goals.recoveryUnavailable")} ${formatUiError(error)}`,
-    );
-  }
-  if (!target) {
-    return false;
-  }
-  const { sessionKey, agentId, sessionId, signature, storageKey, storage, operations } = target;
+  const { sessionKey, agentId, sessionId, signature, operations } = goalOperationTarget(host);
   const rowAgentId = scopedAgentListParamsForSession(host, sessionKey).agentId;
-  let { operation } = target;
-  // A rendered recovery control owns its captured request, not a later foreground target.
-  if (expectedOperation && operation !== expectedOperation) {
-    return false;
+  if (operations.get(signature)) {
+    return rejectGoalOperation(host, t("chat.goals.actionPending"));
+  }
+  // A descriptor can expose Goal actions before history binds the session.
+  if (!sessionId || isInitialChatHistoryUnavailable(host)) {
+    return rejectGoalOperation(host, t("chat.thread.loading"));
   }
   const epoch = host.connectionEpoch;
-  const recoveryScope = client.recoveryScope;
   const targetIsCurrent = () =>
     host.client === client &&
     host.connected &&
     host.connectionEpoch === epoch &&
-    client.recoveryScope === recoveryScope &&
     (host.currentSessionId ?? undefined) === sessionId &&
     visibleSessionMatches(host, sessionKey, agentId);
-  if (operation?.pending) {
-    return rejectGoalOperation(host, t("chat.goals.actionPending"));
-  }
-  if (operation?.retired && action) {
-    return false;
-  }
-  if (operation && action) {
-    const params = operation.params;
-    if (
-      !params ||
-      params.goalId !== action.goalId ||
-      ("action" in params ? params.action : "clear") !== action.action ||
-      ((action.action === "edit" || action.action === "replace") &&
-        (!("objective" in params) || params.objective !== action.objective)) ||
-      (action.action === "replace" &&
-        (!("action" in params) ||
-          params.action !== "replace" ||
-          params.expectedRunId !== action.expectedRunId ||
-          params.expectedGoalUpdatedAt !== action.expectedGoalUpdatedAt))
-    ) {
-      return rejectGoalOperation(host, t("chat.goals.outcomeUnknown"));
+  const note = action.action === "resume" ? action.note : undefined;
+  if (action.action === "resume") {
+    const row = currentChatGoalSession(host);
+    const goal = row?.goal;
+    const { expectedResumeStatus } = action;
+    const goalChanged = row
+      ? goal?.id !== action.goalId ||
+        (expectedResumeStatus !== undefined && goal.status !== expectedResumeStatus)
+      : expectedResumeStatus === "active";
+    if (goalChanged) {
+      return rejectGoalOperation(host, t("chat.goals.sessionChanged"));
     }
-  }
-  if (!operation) {
-    if (!action) {
-      return false;
+    if (goal?.status === "active") {
+      const hold = chatSendHoldReason(host, sessionKey, false, agentId);
+      if (hold) {
+        return rejectGoalOperation(host, hold);
+      }
     }
-    // A descriptor can expose Goal actions before history binds their recovery identity.
-    if (!sessionId || isInitialChatHistoryUnavailable(host)) {
-      return rejectGoalOperation(host, t("chat.thread.loading"));
-    }
-    if (action.action === "resume" && (isChatBusy(host) || hasDirectSessionRun(host))) {
+    if (chatGoalResumeBusy(host, row)) {
       return rejectGoalOperation(host, t("chat.goals.busy"));
     }
-    const identity = {
-      sessionKey,
-      ...(agentId ? { agentId } : {}),
-      sessionId,
-      goalId: action.goalId,
-      operationId: generateUUID(),
-      issuedAtMs: Date.now(),
-    };
-    operation = {
-      params:
-        action.action === "clear"
-          ? identity
-          : action.action === "replace"
-            ? {
-                ...identity,
-                sessionId,
-                action: "replace",
-                objective: action.objective,
-                expectedRunId: action.expectedRunId,
-                expectedGoalUpdatedAt: action.expectedGoalUpdatedAt,
-              }
-            : action.action === "edit"
-              ? { ...identity, action: "edit", objective: action.objective }
-              : { ...identity, action: action.action },
-      pending: false,
-    };
-    const validate =
-      action.action === "clear" ? isSessionsGoalClearParams : isSessionsGoalUpdateParams;
-    if (!validate(operation.params)) {
-      return rejectGoalOperation(host, t("chat.goals.invalidRequest"));
-    }
-    try {
-      // Persist before sending: a storage failure must not start an unrecoverable Resume.
-      storage?.setItem(storageKey, JSON.stringify(operation.params));
-    } catch (error) {
-      return rejectGoalOperation(
-        host,
-        `${t("chat.goals.recoveryUnavailable")} ${formatUiError(error)}`,
-      );
-    }
-    operations.set(signature, operation);
   }
-  const params = operation.params;
-  if (!params && !operation.retired) {
-    return false;
+  const identity = {
+    sessionKey,
+    ...(agentId ? { agentId } : {}),
+    sessionId,
+    goalId: action.goalId,
+    operationId: generateUUID(),
+    issuedAtMs: Date.now(),
+  };
+  const params: GoalParams =
+    action.action === "clear"
+      ? identity
+      : action.action === "replace"
+        ? {
+            ...identity,
+            action: "replace",
+            objective: action.objective,
+            expectedRunId: action.expectedRunId,
+            expectedGoalUpdatedAt: action.expectedGoalUpdatedAt,
+          }
+        : action.action === "edit"
+          ? { ...identity, action: "edit", objective: action.objective }
+          : { ...identity, action: action.action, ...(note ? { note } : {}) };
+  const validate =
+    action.action === "clear" ? isSessionsGoalClearParams : isSessionsGoalUpdateParams;
+  if (!validate(params)) {
+    return rejectGoalOperation(host, t("chat.goals.invalidRequest"));
   }
-  operations.setPending(operation, true);
-  if (!operation.retired) {
-    setChatError(host, null);
-  }
-  const admittedOperation = operation;
+  operations.set(signature, { goalId: action.goalId, action: action.action });
+  setChatError(host, null);
   try {
-    const { executeChatGoalOperation } = await import("./chat-goal-operations.runtime.ts");
-    return await executeChatGoalOperation(
-      host,
-      target,
-      admittedOperation,
-      targetIsCurrent,
-      () => goalOperationTarget(host)?.operation === admittedOperation,
-      rowAgentId,
+    const { executeChatGoalOperation } = await retryControlUiImport(
+      () => import("./chat-goal-operations.runtime.ts"),
     );
+    return await executeChatGoalOperation(host, {
+      client,
+      params,
+      sessionKey,
+      sessionId,
+      rowAgentId,
+      targetIsCurrent,
+      operations,
+    });
   } catch (error) {
     if (targetIsCurrent()) {
       setChatError(host, `${t("chat.goals.outcomeUnknown")} ${formatUiError(error)}`);
     }
     return false;
   } finally {
-    operations.setPending(admittedOperation, false);
+    operations.delete(signature);
   }
 }

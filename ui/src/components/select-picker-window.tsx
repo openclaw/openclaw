@@ -11,6 +11,8 @@ import { createLayoutMeasurement } from "../lib/reactive/layout-measurement.ts";
 import { createScrollPosition } from "../lib/reactive/scroll-state.ts";
 import type { PickerOption } from "./select-picker-types.ts";
 
+const ROW_ESTIMATE = 32;
+
 export type PickerWindowRow<Option> = {
   option: Option;
   index: number;
@@ -32,6 +34,11 @@ export default function PickerWindow<Option extends PickerOption>(props: {
   ) => JSX.Element;
 }) {
   let current: readonly Option[] = [];
+  // Absolute rows cannot take CSS margins, so the virtualizer spaces them from the menu token.
+  const rowGap =
+    Number.parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue("--menu-item-gap"),
+    ) || 0;
   const [window, setWindow] = createSignal<{
     source: readonly Option[];
     rows: PickerWindowRow<Option>[];
@@ -51,7 +58,8 @@ export default function PickerWindow<Option extends PickerOption>(props: {
   const virtualizer = new Virtualizer<HTMLDivElement, HTMLDivElement>({
     count: 0,
     getScrollElement: props.viewport,
-    estimateSize: () => 32,
+    estimateSize: () => ROW_ESTIMATE,
+    gap: rowGap,
     observeElementRect,
     observeElementOffset,
     scrollToFn: elementScroll,
@@ -70,8 +78,13 @@ export default function PickerWindow<Option extends PickerOption>(props: {
     const { _didMount: mount } = virtualizer;
     return mount();
   });
+  // The key extractor is a measurement input: a highlight alone does not reorder rows.
+  const itemKey = createMemo(() => {
+    const source = props.options;
+    return (index: number) => source[index]!.value;
+  });
   createLayoutMeasurement(
-    () => ({ rows: props.options, active: props.active }),
+    () => ({ rows: props.options, active: props.active, itemKey: itemKey() }),
     (next) => {
       if (!next) {
         return;
@@ -81,7 +94,7 @@ export default function PickerWindow<Option extends PickerOption>(props: {
       virtualizer.setOptions({
         ...virtualizer.options,
         count: current.length,
-        getItemKey: (index) => current[index]!.value,
+        getItemKey: next.itemKey,
         rangeExtractor: (range) =>
           [
             ...new Set([
@@ -98,7 +111,9 @@ export default function PickerWindow<Option extends PickerOption>(props: {
   );
   // The first spacer supplies a measurable viewport before the library has a range.
   const height = () =>
-    window().source === props.options ? window().height : props.options.length * 32;
+    window().source === props.options
+      ? window().height
+      : Math.max(0, props.options.length * (ROW_ESTIMATE + rowGap) - rowGap);
   const rows = () => (window().source === props.options ? window().rows : []);
   const activeTarget = createMemo(() => {
     const registered = registeredActive();

@@ -160,13 +160,16 @@ async function prepare(native = createNativeThread(), usesSupervisionConnection 
     prompt: {
       turnState,
       contextImageGroups: [],
-      buildRenderedCodexDeveloperInstructions: () => "developer instructions",
+      buildRenderedCodexInstructions: () => "developer instructions",
       refreshWorkspaceReferences: (include: boolean) => {
         turnState.codexTurnPromptText = include ? "workspace reference\nuser input" : "user input";
       },
       context: {
         workspaceBootstrapContext: { promptContext: "workspace reference" },
-        attemptTools: { tools: [], toolBridge: { availableTools: [], availableSpecs: [] } },
+        attemptTools: {
+          tools: [],
+          toolBridge: { availableTools: [], callableTools: [], availableSpecs: [] },
+        },
         runtime: {
           nativeExecutionPolicy: {},
           runtimeParams: { model: { api: "openai-chatgpt-responses" } },

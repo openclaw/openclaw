@@ -42,6 +42,7 @@ type GatewayReloadLog = {
 export type GatewayHotReloadPublication = {
   publish: (commit: () => Promise<void>, isCommitted: () => boolean) => Promise<void>;
   isCurrent: () => boolean;
+  hasNewerSourceObservation?: () => boolean;
   checkpoint?: () => Promise<void>;
   assertInvokerOwned?: () => void;
   sourceConfig: OpenClawConfig;
@@ -152,6 +153,7 @@ export type GatewayReloadHandlerParams = {
     sourceConfig: OpenClawConfig;
     changedPaths: readonly string[];
     reloadPluginIds?: ReadonlySet<string>;
+    restartServiceIds?: ReadonlySet<string>;
     pluginLifecycle?: GatewayReloadPlan["pluginLifecycle"];
     /** Fence execution before drain; retire active facts only when replacement can begin. */
     prepareConfigEffects: (replacement: {

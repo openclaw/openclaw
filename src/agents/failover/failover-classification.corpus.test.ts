@@ -37,6 +37,9 @@ const representativeCorpusIds = new Set([
   "billing-minimax-chinese-usage-limit",
   "billing-subscription-quota-refresh",
   "billing-org-period",
+  "patterns-claude-cli-session-limit",
+  "patterns-claude-cli-plain-limit",
+  "patterns-claude-cli-five-hour-limit",
   "retry-429-insufficient-quota-short",
   "billing-cloudflare-521",
   "retry-http-500",
@@ -130,7 +133,7 @@ it("preserves model-unavailable guidance from the canonical reason", () => {
   expect(classifyProviderRequestFacets({ message })).toBeNull();
   expect(classifyReplyRequest({ message })).toMatchObject({
     code: "provider_model_unavailable",
-    userMessage: expect.stringContaining("Choose another model in the Control UI"),
+    userMessage: expect.stringContaining("Choose another model in the OpenClaw app"),
   });
 });
 
@@ -144,7 +147,7 @@ it("preserves quota guidance for generic provider text with HTTP 429 evidence", 
 it("preserves authentication guidance for provider HTTP 401 failures", () => {
   const message =
     "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
-  expectClassification({ message, status: 401 }, "auth");
+  expect(classifyReplyRequest({ message, status: 401, code: "api_key_expired" })).toBeUndefined();
   expectRequest(message, null, "provider_authentication_error", 401);
 });
 it("preserves provider-internal guidance", () =>

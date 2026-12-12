@@ -147,7 +147,7 @@ it("keeps complete canonical user and tool-result images through the installed h
             imageBlock(` ${jpegData.slice(0, 80)}\n${jpegData.slice(80)} `, "image/png"),
           ],
         }),
-        ...toolExchange(toolImageContent(imageBlock(pngData.replace(/=+$/, ""), "image/jpeg"))),
+        ...toolExchange(toolImageContent(imageBlock(pngData.replace(/[=]+$/, ""), "image/jpeg"))),
       ],
     },
     { ...anthropicModel, input: ["text", "image"] },
@@ -214,7 +214,7 @@ it("carries original tool results into Anthropic and OpenAI-compatible payloads"
 });
 
 it.each(
-  ["EAI_AGAIN", "CERT_REVOKED"].flatMap((code) =>
+  ["EAI_AGAIN", "CERT_REVOKED", "OPENAI_ACCESS_PROGRAM_UNAVAILABLE"].flatMap((code) =>
     [false, true].map((registered) => ({ code, registered })),
   ),
 )("redacts nested fetch $code only when registered ($registered)", ({ code, registered }) => {

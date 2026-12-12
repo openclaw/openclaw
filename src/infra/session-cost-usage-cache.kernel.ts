@@ -1,3 +1,4 @@
+import { sql, type ExpressionBuilder } from "kysely";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import {
@@ -5,8 +6,13 @@ import {
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "./kysely-sync.js";
-import { boundedUsageCacheColumn, usageCacheJsonText } from "./session-cost-usage-expressions.js";
 import {
+  boundedUsageCacheColumn,
+  usageCacheJsonText,
+  UsageMemoryLimitError,
+} from "./session-cost-usage-expressions.js";
+import {
+  LEGACY_USAGE_COST_PARTITION_SCOPE,
   USAGE_COST_PARTITION_SCOPE,
   usageCostPartitionKey,
   type UsageCostPartition,
@@ -14,6 +20,7 @@ import {
 import {
   deleteSessionCostUsagePartitionsInDatabase,
   pruneSessionCostUsagePartitionsInDatabase,
+  writeSessionUsageRowsInDatabase,
 } from "./session-cost-usage-partitions.worker.js";
 import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import {
@@ -22,12 +29,20 @@ import {
   USAGE_COST_ROLLUP_SCOPE as ROLLUP_SCOPE,
   type UsageCostFreshnessCheckpoint,
 } from "./session-cost-usage-rollup-codec.js";
+import type { SessionUsageRows } from "./session-cost-usage-rows.js";
 import type { EngineConnection } from "./sql-connection.js";
+import { SQLITE_BYTE_PAGE_ROWS, takeSqliteBytePage } from "./sqlite-byte-page.js";
 import { withSqliteDatabaseWriteScope } from "./sqlite-database-admission.js";
+import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
 const LEGACY_CACHE_SCOPE = "session-cost-usage";
 const LEGACY_CACHE_KEY = "cache";
-const RETIRED_ROLLUP_SCOPES = ["session-cost-usage-rollup-v1", "session-cost-usage-rollup-v2"];
+// v1 projection partitions (2026.10.10 and earlier) are rebuilt as v2 from transcripts.
+const RETIRED_ROLLUP_SCOPES = [
+  "session-cost-usage-rollup-v1",
+  "session-cost-usage-rollup-v2",
+  LEGACY_USAGE_COST_PARTITION_SCOPE,
+];
 const ROLLUP_PRUNE_BATCH_SIZE = 32;
 
 type AgentCacheDatabase = Pick<OpenClawAgentKyselyDatabase, "cache_entries">;
@@ -49,6 +64,7 @@ export type SessionCostUsageRollupSnapshot = Omit<SessionCostUsageRollupRow, "va
 export type SessionCostUsageDeferredMetadata = {
   checkpoint: UsageCostFreshnessCheckpoint;
   scannedAt: number;
+  sqliteGenerationHash?: string;
 };
 
 type RollupReadOptions = {
@@ -139,6 +155,60 @@ export function readSessionCostUsageRollupRowsInDatabase(
   return result;
 }
 
+export type UsageCostRollupPageScope = {
+  key?: string;
+  archive?: { prefix: string; currentKey: string };
+  after?: string;
+  first?: true;
+  include?: (row: Pick<SessionCostUsageRollupRow, "key" | "updatedAt">) => boolean;
+};
+
+export function readSessionCostUsageRollupPageInDatabase(
+  db: EngineConnection,
+  { key, after, archive, first, include }: UsageCostRollupPageScope,
+) {
+  const limit = key !== undefined || first ? 1 : SQLITE_BYTE_PAGE_ROWS;
+  return runSqliteReadSnapshotSync(db, () => {
+    let query = getNodeSqliteKysely<AgentCacheDatabase>(db)
+      .selectFrom("cache_entries")
+      .select(["key", "updated_at as updatedAt"])
+      .select((eb) =>
+        /* kysely-allow-raw: Charge worst-case JS string bytes before reading rollup headers. */
+        sql<number>`2 * (octet_length(${eb.ref("key")}) + octet_length(${eb.ref("value_json")}))`.as(
+          "bytes",
+        ),
+      )
+      .where("scope", "=", ROLLUP_SCOPE)
+      .where("value_json", "is not", null)
+      .orderBy("key")
+      .limit(limit);
+    if (key !== undefined) {
+      query = query.where("key", "=", key);
+    }
+    if (after !== undefined) {
+      query = query.where("key", ">", after);
+    }
+    if (archive) {
+      query = query
+        .where("key", ">=", archive.prefix)
+        .where("key", "<", archive.prefix.slice(0, -1) + ".")
+        .where("key", "!=", archive.currentKey);
+    }
+    const identities = executeSqliteQuerySync(db, query).rows;
+    const { rows, deferred } = takeSqliteBytePage(
+      include ? identities.filter(include) : identities,
+      () => new UsageMemoryLimitError(),
+    );
+    return {
+      rows: readSessionCostUsageRollupRowsInDatabase(
+        db,
+        rows.map((row) => row.key),
+      ),
+      nextKey: (deferred ? rows : identities.length === limit ? identities : []).at(-1)?.key,
+    };
+  });
+}
+
 export function writeSessionCostUsageRollupsInDatabase(
   db: EngineConnection,
   params: {
@@ -149,6 +219,8 @@ export function writeSessionCostUsageRollupsInDatabase(
     partitions?: UsageCostPartition[];
     removedDates?: string[];
     replacePartitions?: boolean;
+    /** Report rows for the written partitions; without them the source reads as unsummarized. */
+    usage?: { pricingFingerprint: string; facts: string; untimestamped: SessionUsageRows };
   }[],
 ): boolean {
   return withSqliteDatabaseWriteScope(db, [ROLLUP_SCOPE], () => {
@@ -156,6 +228,27 @@ export function writeSessionCostUsageRollupsInDatabase(
     if (params.some((row) => row.partitions || row.removedDates || row.replacePartitions)) {
       deleteSessionCostUsagePartitionsInDatabase(db, params);
     }
+    writeSessionUsageRowsInDatabase(
+      db,
+      params.flatMap((row) =>
+        row.usage
+          ? [
+              {
+                rollupId: row.rollupId,
+                pricingFingerprint: row.usage.pricingFingerprint,
+                facts: row.usage.facts,
+                updatedAt: row.updatedAt,
+                months: (row.partitions ?? []).flatMap((partition) =>
+                  partition.rows ? [{ date: partition.date, rows: partition.rows }] : [],
+                ),
+                removedDates: row.removedDates,
+                replace: row.replacePartitions === true,
+                untimestamped: row.usage.untimestamped,
+              },
+            ]
+          : [],
+      ),
+    );
     const rows = params.flatMap((row) => [
       {
         scope: ROLLUP_SCOPE,
@@ -261,22 +354,42 @@ export function pruneSessionCostUsageRollupsInDatabase(
   });
 }
 
-/** Doctor owns retired scopes; ordinary refreshes only prune observed stale rows. */
-export function retireLegacySessionCostUsageCacheInDatabase(db: EngineConnection): void {
-  return withSqliteDatabaseWriteScope(db, [], () => {
-    const kysely = getNodeSqliteKysely<AgentCacheDatabase>(db);
+/** The rows Doctor retires: the v0 JSON cache entry and every retired projection scope. */
+function isRetiredSessionCostUsageCacheEntry(
+  eb: ExpressionBuilder<AgentCacheDatabase, "cache_entries">,
+) {
+  return eb.or([
+    eb.and([eb("scope", "=", LEGACY_CACHE_SCOPE), eb("key", "=", LEGACY_CACHE_KEY)]),
+    eb("scope", "in", RETIRED_ROLLUP_SCOPES),
+  ]);
+}
+
+/** Read-only: whether `retireLegacySessionCostUsageCacheInDatabase` would delete a row. */
+export function hasRetiredSessionCostUsageCacheEntriesInDatabase(db: EngineConnection): boolean {
+  const kysely = getNodeSqliteKysely<AgentCacheDatabase>(db);
+  // Select the key only: v1 rows carry a multi-megabyte value.
+  return (
     executeSqliteQuerySync(
       db,
       kysely
-        .deleteFrom("cache_entries")
-        .where("scope", "=", LEGACY_CACHE_SCOPE)
-        .where("key", "=", LEGACY_CACHE_KEY),
-    );
-    // v1 duplicated a multi-megabyte pricing catalog per row (#115282).
+        .selectFrom("cache_entries")
+        .select("key")
+        .where(isRetiredSessionCostUsageCacheEntry)
+        .limit(1),
+    ).rows.length > 0
+  );
+}
+
+/** Doctor owns retired scopes; ordinary refreshes only prune observed stale rows. */
+export function retireLegacySessionCostUsageCacheInDatabase(db: EngineConnection): void {
+  return withSqliteDatabaseWriteScope(db, [], () => {
+    // v1 duplicated a multi-megabyte pricing catalog per row.
     // Delete by scope so those values are never materialized during cleanup.
     executeSqliteQuerySync(
       db,
-      kysely.deleteFrom("cache_entries").where("scope", "in", RETIRED_ROLLUP_SCOPES),
+      getNodeSqliteKysely<AgentCacheDatabase>(db)
+        .deleteFrom("cache_entries")
+        .where(isRetiredSessionCostUsageCacheEntry),
     );
   });
 }

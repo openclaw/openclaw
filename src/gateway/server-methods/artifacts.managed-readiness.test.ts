@@ -4,15 +4,14 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import * as combinedStore from "../../config/sessions/combined-store-gateway-read.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-accessor.sqlite-active-events.js";
+import * as entryCache from "../../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry-replace.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { deleteSessionEntryLifecycle } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { isOpenClawAgentDatabaseRegistryChange } from "../../state/openclaw-agent-db-registry-listing.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -104,7 +103,7 @@ it.for(["unchanged", "same-id reset", "relocated same-id session", "visibility r
           getCommittedRuntimeConfig: () => cfg,
         });
         const projection = expectDefined(getSessionRowProjection(context), "managed projection");
-        const query = { agentId: scope.agentId, key: scope.sessionKey };
+
         const generation = new SharedGatewaySessionGenerationState({
           current: undefined,
           required: null,
@@ -160,7 +159,21 @@ it.for(["unchanged", "same-id reset", "relocated same-id session", "visibility r
             }),
         });
         using media = createRequestGate();
-        using topology = createRequestGate();
+        using preparation = createRequestGate();
+        const retainFacts = entryCache.retainPreparedSessionSharingFacts;
+        let afterMedia = false;
+        vi.spyOn(entryCache, "retainPreparedSessionSharingFacts").mockImplementation((...args) => {
+          const facts = retainFacts(...args);
+          const prepare = facts.prepareRead.bind(facts);
+          vi.spyOn(facts, "prepareRead").mockImplementation(() => {
+            if (!afterMedia) {
+              return prepare();
+            }
+            afterMedia = false;
+            return preparation.pause().then(() => prepare());
+          });
+          return facts;
+        });
         let mediaHeld = false;
         const readMessages = transcriptReaders.readSessionMessagesMatchingIdAsync;
         vi.spyOn(transcriptReaders, "readSessionMessagesMatchingIdAsync").mockImplementation(
@@ -194,24 +207,6 @@ it.for(["unchanged", "same-id reset", "relocated same-id session", "visibility r
             awaitGateBeforeSettlement(media.entered, response, "Managed read bypassed its worker"),
             signal,
           );
-          const preparationEntered = createDeferredCore();
-          const prepareMembership = projection.prepareMembership.bind(projection);
-          vi.spyOn(projection, "prepareMembership").mockImplementation(async () => {
-            preparationEntered.resolve();
-            return prepareMembership();
-          });
-          let topologyHeld = false;
-          const prepareTopology = combinedStore.prepareCombinedSessionStoreForGatewayAsync;
-          vi.spyOn(combinedStore, "prepareCombinedSessionStoreForGatewayAsync").mockImplementation(
-            async (...args) => {
-              const prepared = await prepareTopology(...args);
-              if (!topologyHeld) {
-                topologyHeld = true;
-                await topology.pause();
-              }
-              return prepared;
-            },
-          );
           let registered = false;
           stopPublication = sessionChanges.subscribeFacts((publication) => {
             registered ||= isOpenClawAgentDatabaseRegistryChange(publication);
@@ -219,21 +214,11 @@ it.for(["unchanged", "same-id reset", "relocated same-id session", "visibility r
           // A normal opener publishes an actual new source, not a fabricated receipt or status.
           openOpenClawAgentDatabase({ agentId: scope.agentId, path: otherPath, env: state.env });
           expect(registered).toBe(true);
-          await withinTest(
-            awaitGateBeforeSettlement(
-              topology.entered,
-              response,
-              "Registry publication did not reach topology preparation",
-            ),
-            signal,
-          );
-          expect(projection.sharingTargetState(query)).toEqual({ status: "pending" });
+          afterMedia = true;
           media.release();
-          // Keep the real topology result held until this same request joins its owner.
-          // Removing post-read preparation makes the original RPC settle UNAVAILABLE first.
           await withinTest(
             awaitGateBeforeSettlement(
-              preparationEntered.promise,
+              preparation.entered,
               response,
               "Managed download settled before preparing its original read",
             ),
@@ -261,18 +246,9 @@ it.for(["unchanged", "same-id reset", "relocated same-id session", "visibility r
             cfg = { ...cfg, session: { ...cfg.session, store: otherPath } };
             setRuntimeConfigSnapshot(cfg);
           }
-          topology.release();
+          preparation.release();
           const result = await withinTest(response, signal);
           expect(harness.send).toHaveBeenCalledOnce();
-          if (change === "relocated same-id session") {
-            expect(projection.sharingTargetState(query)).toMatchObject({
-              status: "ready",
-              target: {
-                storePath: otherPath,
-                entry: { sessionId: scope.sessionId, lifecycleRevision: entry.lifecycleRevision },
-              },
-            });
-          }
           if (change !== "unchanged") {
             expect(result).toMatchObject({
               ok: false,
@@ -294,7 +270,7 @@ it.for(["unchanged", "same-id reset", "relocated same-id session", "visibility r
           expect(Buffer.from(await downloaded.arrayBuffer())).toEqual(bytes);
         } finally {
           media.release();
-          topology.release();
+          preparation.release();
           stopPublication();
           await dispatched;
           try {

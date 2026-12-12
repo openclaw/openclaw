@@ -58,7 +58,10 @@ it.each([
       },
       { value: [], hashes: [], metrics: { contentHashCount: 0, memoHitCount: 0 } },
     ],
-    worktrees: [{ type: "worktree.directory-size", input: { root } }, 0],
+    worktrees: [
+      { type: "worktree.provisioning-inspection", input: { sourceRoot: root } },
+      { paths: [], estimatedBytes: 0 },
+    ],
     worktreeMaintenance: [{ type: "worktree.eviction-repositories", input: { repoRoots: [] } }, []],
   };
   const [command, expected] = cases[owner];
@@ -90,7 +93,14 @@ it.each([
   const idleMs = owner === "reads" ? 120_001 : 60_001;
   for (const [reason, retained, retire] of [
     ["idle_timeout", Number(floor), () => vi.advanceTimersByTimeAsync(idleMs)],
-    ["memory_pressure", 0, () => channel("openclaw.memory.critical").publish({})],
+    [
+      "memory_pressure",
+      0,
+      async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+        channel("openclaw.memory.critical").publish({});
+      },
+    ],
   ] as const) {
     const started = starts(),
       retired = exits(reason),

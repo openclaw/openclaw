@@ -1,12 +1,14 @@
 import type { ErrorShape, ResponseFrame } from "@openclaw/gateway-protocol";
+import { MAX_PREAUTH_PAYLOAD_BYTES } from "@openclaw/gateway-protocol/frame-guards";
 import {
   GATEWAY_SUSPEND_IDENTITY_RETRY_AFTER_MS,
   isGatewayRestartUnavailableError,
   isGatewaySuspendUnavailableError,
 } from "@openclaw/gateway-protocol/restart-unavailable";
 import { isRetryableGatewayStartupUnavailableError } from "@openclaw/gateway-protocol/startup-unavailable";
-import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
+import { toStringifiedError } from "@openclaw/normalization-core/stringified-error";
 import {
+  GatewayPayloadLimitError,
   GatewayProtocolRequestError,
   GatewayProtocolRequestTimeoutError,
   retainGatewayResponsePayload,
@@ -54,6 +56,7 @@ type GatewayPendingRequestsOptions = {
 
 /** Owns request deadlines, correlation, settlement, and generation-scoped IDs. */
 export class GatewayPendingRequests {
+  maxPayloadBytes: number | undefined = MAX_PREAUTH_PAYLOAD_BYTES;
   private pending = new Map<string, GatewayPendingRequest>();
   private requestSequence = 0;
   private bootstrapPause:
@@ -169,6 +172,7 @@ export class GatewayPendingRequests {
     return new Promise<T>((resolve, reject) => {
       let timeout: ReturnType<typeof setTimeout> | undefined;
       let startupRetry: ReturnType<typeof setTimeout> | undefined;
+      let startupRetryDelayMs = 0;
       let requestSent = false;
       let inFlight = false;
       const pending: GatewayPendingRequest = {
@@ -230,27 +234,35 @@ export class GatewayPendingRequests {
         return;
       }
       pending.cleanup = cleanup;
-      if (timeoutMs !== undefined) {
+      let timeoutStartedAtMs = pending.startedAtMs;
+      const armTimeout = (durationMs: number) => {
         timeout = setTimeout(() => {
           if (!retire("CLIENT_TIMEOUT")) {
             return;
           }
           reject(
-            this.opts.createRequestTimeoutError?.(method, timeoutMs, requestSent) ??
-              new GatewayProtocolRequestTimeoutError({ method, timeoutMs, requestSent }),
+            this.opts.createRequestTimeoutError?.(method, durationMs, requestSent) ??
+              new GatewayProtocolRequestTimeoutError({
+                method,
+                timeoutMs: durationMs,
+                requestSent,
+              }),
           );
-        }, timeoutMs);
+        }, durationMs);
         timeout.unref?.();
+      };
+      if (timeoutMs !== undefined) {
+        armTimeout(timeoutMs);
       }
       options?.signal?.addEventListener("abort", onAbort, { once: true });
       this.pending.set(id, pending);
       try {
         const frame = JSON.stringify({ type: "req", id, method, params });
-        const send = () => {
+        const send = (startInitialHistoryWindow = false) => {
           if (
             this.pending.get(id) !== pending ||
             options?.signal?.aborted ||
-            (timeoutMs !== undefined && this.opts.nowMs() - pending.startedAtMs >= timeoutMs)
+            (timeoutMs !== undefined && this.opts.nowMs() - timeoutStartedAtMs >= timeoutMs)
           ) {
             return;
           }
@@ -265,6 +277,11 @@ export class GatewayPendingRequests {
             return;
           }
           try {
+            const limit = this.maxPayloadBytes;
+            const bytes = new TextEncoder().encode(frame).byteLength;
+            if (limit !== undefined && bytes > limit) {
+              throw new GatewayPayloadLimitError(bytes, limit);
+            }
             inFlight = true;
             sender.send(frame);
             if (this.pending.get(id) !== pending) {
@@ -272,6 +289,11 @@ export class GatewayPendingRequests {
             }
             // A synchronous refusal can already have proved non-delivery.
             requestSent = inFlight;
+            if (startInitialHistoryWindow && requestSent && timeoutMs !== undefined) {
+              timeoutStartedAtMs = this.opts.nowMs();
+              clearTimeout(timeout);
+              armTimeout(timeoutMs);
+            }
             this.invoke("sent", () => options?.onSent?.(id));
           } catch (error) {
             if (retire("CLIENT_SEND_ERROR")) {
@@ -284,10 +306,12 @@ export class GatewayPendingRequests {
         pending.retryStartup = (retryAfterMs) => {
           pending.resend = send;
           clearTimeout(startupRetry);
-          startupRetry = setTimeout(
-            send,
+          // Startup can outlast many hints; back off without shortening the server's minimum.
+          startupRetryDelayMs = Math.max(
             resolveFiniteTimeoutDelayMs(retryAfterMs, GATEWAY_SUSPEND_IDENTITY_RETRY_AFTER_MS),
+            Math.min(8_000, startupRetryDelayMs * 2),
           );
+          startupRetry = setTimeout(send, startupRetryDelayMs);
           startupRetry.unref?.();
         };
         if (
@@ -300,7 +324,7 @@ export class GatewayPendingRequests {
           pending.resend = send;
         }
         if (deferUntilHello) {
-          pending.afterHello = send;
+          pending.afterHello = options?.initialHistoryResponseWindow ? () => send(true) : send;
         } else {
           send();
         }
@@ -396,6 +420,7 @@ export class GatewayPendingRequests {
   }
 
   flush(error: Error): void {
+    this.maxPayloadBytes = MAX_PREAUTH_PAYLOAD_BYTES;
     clearTimeout(this.bootstrapPause?.timer);
     this.bootstrapPause = undefined;
     const retired = this.pending;

@@ -115,10 +115,10 @@ suite.define(() => {
       const retry = initialTurn.getByRole("button", { name: "Retry queued message" });
       await retry.waitFor({ state: "visible" });
       await pollLocatorText(initialTurn.locator(".chat-send-status")).toContain("Not sent");
-      const alert = page.getByRole("alert").filter({ hasText: "startup needs attention" });
+      const alert = page.getByRole("alert").filter({ hasText: "Session setup needs attention" });
       await alert.waitFor({ state: "visible" });
       await alert.locator("summary").click();
-      const details = alert.locator(".chat-error__diagnostic");
+      const details = alert.locator(".lazy-view-error__detail");
       await details.waitFor({ state: "visible" });
       const composer = page.locator(".agent-chat__composer-combobox textarea");
       await pollDisabled(composer).toBe(false);
@@ -162,7 +162,7 @@ suite.define(() => {
       const messageId = "late-active-first-turn";
       const message = "Continue the saved cloud task";
       const diagnostic =
-        "Worker setup is still in progress. Retry to check the existing worker; your message has not been sent.";
+        "Device setup was still in progress at the last check. Your message hasn’t been sent. Retry checks setup first.";
       const placement = activePlacement("late-active-retry", "/workspace/cloud-proof");
       const sessions = createdSessionListResult(sessionKey);
       const session = { ...sessions.sessions[0], sessionId, placement };
@@ -206,7 +206,8 @@ suite.define(() => {
       await pollLocatorText(initialTurn.locator(".chat-send-status")).toContain("Not sent");
       const alert = page.getByRole("alert").filter({ hasText: diagnostic });
       await alert.waitFor({ state: "visible" });
-      await pollLocatorText(alert).toContain("startup needs attention");
+      await pollLocatorText(alert).toContain("Session setup needs attention");
+      expect(await alert.textContent()).not.toContain("Couldn’t start this session");
       expect(await composer.isDisabled()).toBe(false);
       await composer.fill("Follow-up waiting for startup recovery");
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
@@ -291,7 +292,7 @@ suite.define(() => {
     await expectPastedPngImage(page.getByRole("img", { name: "pixel.png" }));
     await openChatModelPicker(page);
     const picker = page.locator("[data-chat-account-selection]");
-    await picker.locator("[data-chat-account-group-toggle]").click();
+    await picker.locator(".chat-controls__account-trigger").click();
     await picker.locator(`[data-chat-account-option="account:${account.authProfileId}"]`).click();
     await pollAttribute(start, "aria-disabled").toBe("false");
     await page.keyboard.press("Escape");
@@ -586,11 +587,12 @@ suite.define(() => {
       expectedLeafEntryId: null,
     });
     await waitForCommittedChatRoute(page);
+    await gateway.deferNext("chat.send");
     await gateway.rejectDeferred("chat.send", unavailableError("send outcome unknown"));
 
     const retainedTurn = page.locator(".chat-group.user", { hasText: message });
-    await retainedTurn.locator("time.chat-group-timestamp").waitFor();
-    await pollCount(retainedTurn.locator(".chat-send-status")).toBe(0);
+    await pollLocatorText(retainedTurn.locator(".chat-send-status")).toContain("Waiting to send");
+    await pollCount(retainedTurn.locator("time, .chat-send-status button")).toBe(0);
     expect(new URL(page.url()).pathname).toBe(controlUiSessionPath(sessionKey));
     expect(await readRecovery(page)).toMatchObject({
       phase: "sending",
@@ -601,10 +603,11 @@ suite.define(() => {
       attachments: [{ fileName: "pixel.png", content: ONE_PIXEL_PNG_B64 }],
       target: { kind: "profile", profileId: "aws" },
     });
-    await gateway.deferNext("chat.send");
     await replaceGatewayClient(page);
     const replay = await gateway.waitForRequest("chat.send", { after: 1 });
     expect(replay.params).toEqual(firstSend.params);
+    await pollLocatorText(retainedTurn.locator(".chat-send-status")).toContain("Sending…");
+    await pollCount(retainedTurn.locator("time, .chat-send-status button")).toBe(0);
     await expectPastedPngImage(retainedTurn.locator("img.chat-message-image"));
     const followUp = page.locator(".agent-chat__composer-combobox textarea");
     await pollDisabled(followUp).toBe(false);

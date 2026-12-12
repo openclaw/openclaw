@@ -16,15 +16,14 @@ import type {
   WebPushNotificationPreferences,
 } from "../../../../packages/gateway-protocol/src/schema/push.js";
 import { Icon } from "../../components/solid/icon.tsx";
-import {
-  SettingsPage,
-  SettingsRow,
-  SettingsStatus,
-  SettingsValue,
-} from "../../components/solid/settings-ui.tsx";
+import { SettingsPage, SettingsRow, SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
-import { formatUiError, formatUiExternalText, UserFacingError } from "../../lib/format-error.ts";
+import { formatUiExternalText } from "../../lib/format-error.ts";
+import { t as errorText } from "../../lib/local-error-catalog.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
+import { ChatAppNotifications } from "./chat-app-notifications.tsx";
+import type { NotificationAgentCatalog } from "./notification-agents.tsx";
 import { COMMUNICATION_SETTINGS_TARGET_IDS } from "./settings-targets.ts";
 import type { ConfigProps } from "./view-types.ts";
 import {
@@ -47,27 +46,11 @@ export type NotificationsSectionProps = Pick<
   | "onWebPushTest"
   | "onWebPushSetUserPreferences"
   | "onWebPushSetDevicePreferences"
->;
+> & { notificationAgents?: NotificationAgentCatalog; onNotificationAgentsLoad?: () => void };
 
-function NotificationActions(props: { children: JSX.Element }) {
-  return (
-    <div class="settings-row">
-      <div class="settings-row__control">{props.children}</div>
-    </div>
-  );
-}
-function BlockedNotifications(props: { description: string }) {
-  return (
-    <SettingsRow
-      title={t("configView.notifications.blocked")}
-      description={props.description}
-      control={<SettingsStatus kind="danger" label={t("configView.notifications.denied")} />}
-    />
-  );
-}
 function NotificationSection(props: {
   title: string;
-  status: JSX.Element;
+  status?: JSX.Element;
   description?: JSX.Element;
   children: JSX.Element;
 }) {
@@ -75,7 +58,9 @@ function NotificationSection(props: {
     <section class="settings-section" id={COMMUNICATION_SETTINGS_TARGET_IDS.notifications}>
       <div class="settings-section__header">
         <h2 class="settings-section__heading">{props.title}</h2>
-        <div class="settings-section__actions">{props.status}</div>
+        <Show when={props.status}>
+          <div class="settings-section__actions">{props.status}</div>
+        </Show>
       </div>
       {props.description}
       <div class="settings-group">{props.children}</div>
@@ -83,20 +68,17 @@ function NotificationSection(props: {
   );
 }
 
-const NativeTestStatus = (props: { state: "pending" | "sent" | "error"; message?: string }) => (
+const NativeTestStatus = (props: { state: "pending" | "sent" }) => (
   <SettingsRow
+    info
     title={t("configView.notifications.testOutcome")}
-    description={props.message}
-    role={props.state === "error" ? "alert" : undefined}
     control={
       <SettingsStatus
-        kind={props.state === "pending" ? "accent" : props.state === "sent" ? "ok" : "danger"}
+        kind={props.state === "pending" ? "accent" : "ok"}
         label={t(
           props.state === "pending"
             ? "configView.notifications.sendingTest"
-            : props.state === "sent"
-              ? "configView.notifications.testQueued"
-              : "configView.notifications.testFailed",
+            : "configView.notifications.testQueued",
         )}
       />
     }
@@ -127,116 +109,103 @@ function NativeNotificationSection(props: {
     props.native.test?.state === "sent" ? t("configView.notifications.testQueued") : "";
   const [sending, setSending] = createOptimistic(false);
   const testPending = () => sending() || props.native.test?.state === "pending";
-  const presentTest = action(function* (pending: Promise<unknown> | void, retired: Promise<void>) {
+  const presentTest = action(function* (completion: Promise<unknown>, retired: Promise<void>) {
     if (retired === props.actions.presentationRetired()) {
       setSending(true);
     }
-    yield Promise.race([pending, retired]);
+    yield completion;
   });
+  let presentedTest: Promise<unknown> | undefined;
   const sendTest = async () => {
     const retired = props.actions.presentationRetired();
     const pending = props.actions.onNativeNotificationsSendTest?.();
+    // The native owner can return the same in-flight receipt to multiple callers.
+    if (!pending || pending === presentedTest) {
+      return;
+    }
+    presentedTest = pending;
+    const completion = Promise.race([pending, retired]);
     // Let the synchronous owner's pending outcome publish before joining its transition.
     await Promise.resolve();
-    return presentTest(pending, retired);
+    const [outcome] = await Promise.all([completion, presentTest(completion, retired)]);
+    if (outcome?.state === "error" && retired === props.actions.presentationRetired()) {
+      // TestNotificationAction.send() in the Mac app emits this fixed recovery
+      // message, not the underlying system error. No other bridge text is shown.
+      const fallback = errorText("notificationErrors.testFailed");
+      showToast({
+        severity: "error",
+        message:
+          outcome.message ===
+          "Notification could not be sent. Check System Settings → Notifications and try again."
+            ? formatUiExternalText(outcome.message, fallback)
+            : fallback,
+      });
+    }
   };
   return (
-    <NotificationSection
-      title={t("configView.notifications.nativeTitle")}
-      status={<SettingsStatus kind={status().kind} label={status().label} />}
-    >
+    <NotificationSection title={t("configView.notifications.nativeTitle")}>
       <span class="sr-only" role="status" aria-live="polite">
         {testAnnouncement()}
       </span>
       <SettingsRow
+        setting="notifications.permission"
         title={t("configView.notifications.permission")}
-        control={<SettingsValue value={status().label} />}
-      />
-      <Show
-        when={
-          props.native.permission === "notDetermined" ||
-          props.native.permission === "denied" ||
-          props.native.permission === "granted"
+        description={
+          props.native.permission === "denied"
+            ? t("configView.notifications.nativeBlockedHint")
+            : undefined
         }
-      >
-        <NotificationActions>
-          {props.native.permission === "granted" ? (
-            <button class="btn primary" disabled={testPending()} onClick={() => void sendTest()}>
-              <Icon name={testPending() ? "loader" : "send"} />
-              {testPending()
-                ? t("configView.notifications.sendingTest")
-                : t("configView.notifications.sendTest")}
-            </button>
-          ) : (
-            <button
-              class={["btn", { primary: props.native.permission === "notDetermined" }]}
-              onClick={() => props.actions.onNativeNotificationsRequestPermission?.()}
+        control={
+          <>
+            <SettingsStatus kind={status().kind} label={status().label} />
+            <Show
+              when={
+                props.native.permission === "notDetermined" ||
+                props.native.permission === "denied" ||
+                props.native.permission === "granted"
+              }
             >
-              {t(
-                props.native.permission === "notDetermined"
-                  ? "configView.notifications.enable"
-                  : "configView.notifications.openSystemSettings",
-              )}
-            </button>
-          )}
-        </NotificationActions>
-      </Show>
-      <Show when={props.native.permission === "denied"}>
-        <BlockedNotifications description={t("configView.notifications.nativeBlockedHint")} />
-      </Show>
-      <Show
-        when={testPending()}
-        fallback={
-          <Show when={props.native.test} keyed>
-            {(test) => {
-              // A new attempt retires the old error region without replacing the send control.
-              const outcome = createMemo(() => {
-                if (test.state === "error") {
-                  throw new UserFacingError(test.message);
-                }
-                return test.state;
-              });
-              return (
-                <Errored
-                  fallback={(error) => (
-                    <NativeTestStatus state="error" message={formatUiError(error())} />
+              {props.native.permission === "granted" ? (
+                <button class="btn" disabled={testPending()} onClick={() => void sendTest()}>
+                  {testPending() ? (
+                    <span class="btn__spinner" aria-hidden="true" />
+                  ) : (
+                    <Icon name="send" />
                   )}
+                  {testPending()
+                    ? t("configView.notifications.sendingTest")
+                    : t("configView.notifications.sendTest")}
+                </button>
+              ) : (
+                <button
+                  class={["btn", { primary: props.native.permission === "notDetermined" }]}
+                  onClick={() => props.actions.onNativeNotificationsRequestPermission?.()}
                 >
-                  <NativeTestStatus state={outcome()} />
-                </Errored>
-              );
-            }}
-          </Show>
+                  {t(
+                    props.native.permission === "notDetermined"
+                      ? "configView.notifications.enable"
+                      : "configView.notifications.openSystemSettings",
+                  )}
+                </button>
+              )}
+            </Show>
+          </>
         }
-      >
-        <NativeTestStatus state="pending" />
+      />
+      <Show when={testPending() || props.native.test?.state === "sent"}>
+        <NativeTestStatus state={testPending() ? "pending" : "sent"} />
       </Show>
     </NotificationSection>
   );
 }
-
-const renderWebPushError = (error: () => unknown) => (
-  <div class="settings-row">
-    <div class="settings-row__text">
-      <span class="cfg-field__error" role="alert">
-        {formatUiError(error())}
-      </span>
-    </div>
-  </div>
-);
 
 function WebPushSection(props: {
   push: NonNullable<NotificationsSectionProps["webPush"]>;
   actions: NotificationsSectionProps;
 }) {
   const read = createMemo(() => props.push.read);
-  const authoritativePreferences = createMemo(() => {
-    read();
-    return props.push.preferences;
-  });
-  const [preferences, setPreferences] = createOptimistic(() => authoritativePreferences());
+  const [preferences, setPreferences] = createOptimistic(() => props.push.preferences);
   const [saving, setSaving] = createOptimistic(false, { equals: false });
-  const commandOutcome = createMemo(() => props.push.command);
   const present = action(function* (
     completion: Promise<void>,
     edit?:
@@ -250,7 +219,7 @@ function WebPushSection(props: {
       );
     }
     yield completion;
-    void refresh(authoritativePreferences);
+    void refresh(preferences);
   });
   const submit = (
     completion: Promise<void> | undefined,
@@ -264,6 +233,7 @@ function WebPushSection(props: {
         void present(completion, edit).catch(() => {});
       });
     }
+    return completion;
   };
   const busy = () => saving() || props.push.loading;
   const registered = () => props.push.subscription === "registered";
@@ -271,42 +241,40 @@ function WebPushSection(props: {
     registered() ||
     props.push.subscription === "vapid-mismatch" ||
     props.push.subscription === "local";
-  const permissionLabel = () =>
-    t(
-      props.push.permission === "granted"
-        ? "configView.notifications.granted"
-        : props.push.permission === "denied"
-          ? "configView.notifications.denied"
-          : props.push.permission === "default"
-            ? "configView.notifications.notRequested"
-            : "configView.notifications.unsupported",
-    );
-  const subscriptionLabel = () =>
-    t(
-      registered()
-        ? "configView.notifications.subscribed"
-        : props.push.subscription === "unknown"
-          ? "configView.notifications.checking"
-          : props.push.subscription === "local"
-            ? "configView.notifications.localSubscription"
-            : "configView.notifications.notSubscribed",
-    );
   const statusLabel = () =>
     t(
       !props.push.supported
         ? "configView.notifications.unsupported"
-        : !props.push.canManage
-          ? "configView.notifications.unavailable"
-          : props.push.permission === "denied"
-            ? "configView.notifications.blocked"
-            : registered()
-              ? "configView.notifications.subscribed"
-              : props.push.subscription === "vapid-mismatch"
-                ? "configView.notifications.unavailable"
-                : props.push.subscription === "unknown"
-                  ? "configView.notifications.checking"
-                  : "configView.notifications.ready",
+        : props.push.subscription === "local"
+          ? "configView.notifications.localSubscription"
+          : !props.push.canManage
+            ? "configView.notifications.unavailable"
+            : props.push.permission === "denied"
+              ? "configView.notifications.blocked"
+              : registered()
+                ? "configView.notifications.subscribed"
+                : props.push.subscription === "vapid-mismatch"
+                  ? "configView.notifications.unavailable"
+                  : props.push.subscription === "unknown"
+                    ? "configView.notifications.checking"
+                    : "configView.notifications.ready",
     );
+  const statusHint = () => {
+    if (props.push.permission === "denied") {
+      return t("configView.notifications.blockedHint");
+    }
+    if (props.push.supported && !props.push.canManage) {
+      return t(
+        props.actions.connected
+          ? "configView.notifications.gatewayAccessRequired"
+          : "configView.notifications.gatewayDisconnected",
+      );
+    }
+    if (props.push.supported && props.push.canManage && registered()) {
+      return t("configView.notifications.testAllBrowsersHint");
+    }
+    return undefined;
+  };
   const statusKind = () =>
     !props.push.supported || !props.push.canManage
       ? "muted"
@@ -319,7 +287,6 @@ function WebPushSection(props: {
     <>
       <NotificationSection
         title={t("configView.notifications.title")}
-        status={<SettingsStatus kind={statusKind()} label={statusLabel()} />}
         description={
           props.push.permission === "install-required" ? (
             <p class="settings-section__desc">{t("configView.notifications.iosInstallRequired")}</p>
@@ -327,92 +294,62 @@ function WebPushSection(props: {
         }
       >
         <SettingsRow
-          title={t("configView.notifications.browserSupport")}
-          control={
-            <SettingsValue
-              value={t(
-                props.push.supported
-                  ? "configView.notifications.available"
-                  : "configView.notifications.notSupported",
-              )}
-            />
-          }
-        />
-        <SettingsRow
-          title={t("configView.notifications.permission")}
-          control={<SettingsValue value={permissionLabel()} />}
-        />
-        <SettingsRow
+          setting="notifications.pushSubscription"
           title={t("configView.notifications.status")}
+          description={statusHint()}
           control={
-            <SettingsStatus kind={registered() ? "ok" : "muted"} label={subscriptionLabel()} />
+            <>
+              <SettingsStatus kind={statusKind()} label={statusLabel()} />
+              <Show
+                when={
+                  props.push.supported &&
+                  props.push.permission !== "denied" &&
+                  (props.push.canManage || hasSubscription())
+                }
+              >
+                {hasSubscription() ? (
+                  <>
+                    <button
+                      class="btn"
+                      disabled={busy() || !props.actions.connected}
+                      onClick={() => void submit(props.actions.onWebPushUnsubscribe?.())}
+                    >
+                      <Icon name="x" /> {t("configView.notifications.unsubscribe")}
+                    </button>
+                    <Show when={registered() && props.push.canManage}>
+                      <button
+                        class="btn"
+                        disabled={busy() || !props.actions.connected}
+                        onClick={() => void submit(props.actions.onWebPushTest?.())}
+                      >
+                        <Icon name="send" /> {t("configView.notifications.testAllBrowsers")}
+                      </button>
+                    </Show>
+                  </>
+                ) : (
+                  <Show when={props.push.canManage}>
+                    <button
+                      class="btn primary"
+                      disabled={busy() || !props.actions.connected}
+                      onClick={() => void submit(props.actions.onWebPushSubscribe?.())}
+                    >
+                      <Show when={busy()}>
+                        <span class="btn__spinner" aria-hidden="true" />
+                      </Show>
+                      {t(
+                        busy()
+                          ? "configView.notifications.subscribing"
+                          : "configView.notifications.enable",
+                      )}
+                    </button>
+                  </Show>
+                )}
+              </Show>
+            </>
           }
         />
-        <Show when={props.push.supported && !props.push.canManage}>
-          <SettingsRow
-            title={t("configView.notifications.gatewayAccess")}
-            description={t(
-              props.actions.connected
-                ? "configView.notifications.gatewayAccessRequired"
-                : "configView.notifications.gatewayDisconnected",
-            )}
-            control={
-              <SettingsStatus kind="muted" label={t("configView.notifications.unavailable")} />
-            }
-          />
-        </Show>
-        <Show
-          when={
-            props.push.supported &&
-            props.push.permission !== "denied" &&
-            (props.push.canManage || hasSubscription())
-          }
-        >
-          <NotificationActions>
-            {hasSubscription() ? (
-              <>
-                <button
-                  class="btn"
-                  disabled={busy() || !props.actions.connected}
-                  onClick={() => submit(props.actions.onWebPushUnsubscribe?.())}
-                >
-                  <Icon name="x" /> {t("configView.notifications.unsubscribe")}
-                </button>
-                <Show when={registered() && props.push.canManage}>
-                  <button
-                    class="btn primary"
-                    disabled={busy() || !props.actions.connected}
-                    onClick={() => submit(props.actions.onWebPushTest?.())}
-                  >
-                    <Icon name="send" /> {t("configView.notifications.sendTest")}
-                  </button>
-                </Show>
-              </>
-            ) : (
-              <Show when={props.push.canManage}>
-                <button
-                  class="btn primary"
-                  disabled={busy() || !props.actions.connected}
-                  onClick={() => submit(props.actions.onWebPushSubscribe?.())}
-                >
-                  <Show when={busy()}>
-                    <Icon name="loader" />
-                  </Show>
-                  {t(
-                    busy()
-                      ? "configView.notifications.subscribing"
-                      : "configView.notifications.enable",
-                  )}
-                </button>
-              </Show>
-            )}
-          </NotificationActions>
-        </Show>
-        <Show when={props.push.permission === "denied"}>
-          <BlockedNotifications description={t("configView.notifications.blockedHint")} />
-        </Show>
         <Show when={props.push.error}>
-          <div class="settings-row">
+          <div class="settings-row" data-settings-info>
             <div class="settings-row__text">
               <span class="cfg-field__error" role="alert">
                 {formatUiExternalText(props.push.error)}
@@ -420,21 +357,32 @@ function WebPushSection(props: {
             </div>
           </div>
         </Show>
-        <Errored fallback={renderWebPushError}>
-          <Loading on={props.push.command} fallback={null}>
-            {(commandOutcome(), null)}
-          </Loading>
-        </Errored>
       </NotificationSection>
-      <Errored fallback={renderWebPushError}>
+      <Errored
+        fallback={() => (
+          <SettingsRow info title={t("configView.notifications.preferencesUnavailable")} />
+        )}
+      >
         <Loading on={props.push.read} fallback={null}>
-          <Show when={props.push.canReadPreferences ? latest(preferences) : (read(), undefined)}>
+          {(latest(read), null)}
+          <Show when={props.push.canReadPreferences && latest(preferences)}>
             {(current) => (
-              <div class="settings-stack" inert={busy() || isPending(authoritativePreferences)}>
+              <div class="settings-stack">
                 <Show when={current().durableIdentity}>
                   <UserNotificationPreferences
+                    submission={props.push.agentSelections?.user}
+                    writePending={busy() || isPending(read)}
+                    presentationScope={props.actions.presentationRetired()}
+                    agentCatalog={props.actions.notificationAgents}
+                    onLoadAgents={props.actions.onNotificationAgentsLoad}
                     disabled={!props.push.canManage || !props.actions.connected}
                     preferences={current().user}
+                    onSaveAgents={(ids) =>
+                      props.actions.onWebPushSetUserPreferences?.(
+                        { ...current().user, agentIds: ids ?? [] },
+                        "agentIds",
+                      )
+                    }
                     onChange={(value) =>
                       submit(props.actions.onWebPushSetUserPreferences?.(value), {
                         scope: "user",
@@ -444,8 +392,24 @@ function WebPushSection(props: {
                   />
                 </Show>
                 <DeviceNotificationPreferences
+                  submission={props.push.agentSelections?.device}
+                  writePending={busy() || isPending(read)}
+                  presentationScope={props.actions.presentationRetired()}
+                  agentCatalog={props.actions.notificationAgents}
+                  onLoadAgents={props.actions.onNotificationAgentsLoad}
+                  inheritedAgentIds={
+                    props.push.agentSelections?.user?.state === "pending"
+                      ? props.push.agentSelections.user.agentIds
+                      : current().user.agentIds
+                  }
                   disabled={!props.push.canManage || !props.actions.connected}
                   preferences={current().device}
+                  onSaveAgents={(agentIds) =>
+                    props.actions.onWebPushSetDevicePreferences?.(
+                      { ...current().device, agentIds },
+                      "agentIds",
+                    )
+                  }
                   onChange={(value) =>
                     submit(props.actions.onWebPushSetDevicePreferences?.(value), {
                       scope: "device",
@@ -477,7 +441,7 @@ export function NotificationsSection(props: NotificationsSectionProps) {
                   <SettingsStatus kind="muted" label={t("configView.notifications.unavailable")} />
                 }
               >
-                <div class="settings-row">
+                <div class="settings-row" data-settings-info>
                   <div class="settings-row__text">
                     <span class="settings-row__desc">
                       {t("configView.notifications.unavailableHint")}
@@ -493,6 +457,7 @@ export function NotificationsSection(props: NotificationsSectionProps) {
       >
         {(native) => <NativeNotificationSection native={native()} actions={props} />}
       </Show>
+      <ChatAppNotifications />
     </SettingsPage>
   );
 }

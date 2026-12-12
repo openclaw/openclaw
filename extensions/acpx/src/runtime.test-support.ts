@@ -15,7 +15,7 @@ import {
 import { AcpxRuntime } from "./runtime.js";
 import { resolveAcpxSessionResource } from "./session-owner.js";
 
-export type TestSessionStore = {
+type TestSessionStore = {
   load(sessionId: string): Promise<Record<string, unknown> | undefined>;
   save(record: Record<string, unknown>): Promise<void>;
 };
@@ -148,16 +148,25 @@ export function runtimeCommand(runtime: AcpxRuntime): AcpxAgentCommand {
   return registry.resolve("codex");
 }
 
+export function runtimeProcessLifecycle(runtime: AcpxRuntime) {
+  const delegate = Reflect.get(runtime, "delegate");
+  const options: AcpRuntimeOptions = Reflect.get(delegate, "options");
+  const lifecycle = options.processLifecycle;
+  if (!lifecycle?.onBeforeSpawn || !lifecycle.onSpawned || !lifecycle.onExit) {
+    throw new Error("Expected runtime process lifecycle hooks");
+  }
+  return {
+    onBeforeSpawn: lifecycle.onBeforeSpawn,
+    onSpawned: lifecycle.onSpawned,
+    onExit: lifecycle.onExit,
+  };
+}
+
 export async function observeLaunch(
   runtime: AcpxRuntime,
   input: { sessionKey?: string; command?: AcpxAgentCommand; pid?: number } = {},
 ) {
-  const delegate = Reflect.get(runtime, "delegate");
-  const options: AcpRuntimeOptions = Reflect.get(delegate, "options");
-  const lifecycle = options.processLifecycle;
-  if (!lifecycle?.onBeforeSpawn || !lifecycle.onSpawned) {
-    throw new Error("Expected runtime process lifecycle hooks");
-  }
+  const lifecycle = runtimeProcessLifecycle(runtime);
   const parts = splitCommandParts(input.command ?? runtimeCommand(runtime));
   const launch: AcpProcessLaunch = {
     launchId: "fixture-launch",

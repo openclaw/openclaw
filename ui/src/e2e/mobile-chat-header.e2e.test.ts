@@ -161,9 +161,13 @@ suite.define(() => {
 
           const project = header.locator(".chat-pane__workspace-chip", { hasText: "openclaw" });
           await project.waitFor();
+          const titleBox = (await header.locator(".mobile-header__title-text").boundingBox())!;
+          const projectBox = (await project.boundingBox())!;
+          expect(titleBox.y).toBeLessThan(projectBox.y);
+          // The project reads as the title's subtitle: line centers stay within 17px.
           expect(
-            (await header.locator(".mobile-header__title-text").boundingBox())!.y,
-          ).toBeLessThan((await project.boundingBox())!.y);
+            projectBox.y + projectBox.height / 2 - (titleBox.y + titleBox.height / 2),
+          ).toBeLessThanOrEqual(17);
           await header.getByRole("button", { name: "People", exact: true }).waitFor();
 
           const details = await openChatDetails(page);
@@ -228,7 +232,10 @@ suite.define(() => {
           await page.getByRole("menuitem", { name: "Rename", exact: true }).waitFor();
           await page.keyboard.press("Escape");
           await header.locator(".mobile-header__navigation").click();
-          await page.getByRole("link", { name: "New conversation", exact: true }).waitFor();
+          await page
+            .locator(".sidebar-session-toolbar")
+            .getByRole("link", { name: "New session", exact: true })
+            .waitFor();
         },
       );
     });
@@ -244,10 +251,23 @@ suite.define(() => {
       await header.getByRole("button", { name: "Panels", exact: true }).waitFor();
       expect(await header.getByRole("button", { name: "People", exact: true }).count()).toBe(0);
       expect(await header.locator(".chat-pane__workspace-chip").count()).toBe(0);
+      const menu = header.locator(".chat-header-session-menu__trigger");
+      await menu.focus();
       await page.setViewportSize({ width: 1280, height: 900 });
       const desktop = pane.locator(".chat-pane__header");
       await desktop.getByRole("button", { name: "Details", exact: true }).waitFor();
       expect(await desktop.locator(".chat-pane__workspace-chip").count()).toBe(0);
+      expect(
+        await desktop
+          .locator(".chat-header-session-menu__trigger")
+          .evaluate((trigger) => trigger === document.activeElement),
+      ).toBe(true);
+      await page.keyboard.press("Enter");
+      await expect
+        .poll(() =>
+          desktop.locator(".chat-header-session-menu__trigger").getAttribute("aria-expanded"),
+        )
+        .toBe("true");
     });
   });
 });

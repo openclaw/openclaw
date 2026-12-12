@@ -1,7 +1,12 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import {
+  isSharedWorkerHostIsolate,
+  type HostedWorkerStart,
+} from "../infra/shared-worker-host-endpoint.js";
 import { createSqliteWorkerTransferOwner } from "../infra/sqlite-worker-transfer.js";
 import { serveOwnedWorkerTasks } from "../infra/worker-task-server.js";
+import { assertOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import { withFreshOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly-open.js";
 import { OpenClawAgentDatabaseReadOnlyScope } from "../state/openclaw-agent-db-readonly-scope.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
@@ -9,8 +14,9 @@ import type {
   WorkerOperationHandlers,
   WorkerOperations,
 } from "../state/worker-operation-registry.js";
+import { legacyPluginModelCatalogWarning } from "./plugin-model-catalog-legacy-source.js";
 import type {
-  PluginModelCatalogReadInput,
+  PluginModelCatalogReadTask,
   PluginModelCatalogReadResult,
 } from "./plugin-model-catalog-read.types.js";
 import { stripPluginModelCatalogCredentials } from "./plugin-model-catalog-repair.js";
@@ -20,20 +26,35 @@ import {
   readPluginModelCatalogEntries,
 } from "./plugin-model-catalog.kernel.js";
 
-if (parentPort && workerData?.pluginCatalogRead === true) {
-  serveOwnedWorkerTasks<PluginModelCatalogReadResult, PluginModelCatalogReadInput>(
+let startHostedWorker: HostedWorkerStart | undefined;
+// The shared worker host starts this server per endpoint; other importers only need its types.
+if (parentPort && (workerData?.pluginCatalogRead === true || isSharedWorkerHostIsolate())) {
+  startHostedWorker = serveOwnedWorkerTasks<
+    PluginModelCatalogReadResult,
+    PluginModelCatalogReadTask
+  >(
     async (input, channel) => {
+      if ("legacyAgentDir" in input) {
+        return {
+          legacyWarning: legacyPluginModelCatalogWarning(input.legacyAgentDir, input.directories),
+        };
+      }
       if (!channel) {
         throw new Error("Plugin catalog read requires a result channel");
       }
       const scope = new OpenClawAgentDatabaseReadOnlyScope();
       let catalogs;
       try {
-        const result = scope.read(
-          ({ db }) =>
-            readPluginModelCatalogEntries(db, PLUGIN_MODEL_CATALOG_CACHE_SCOPE, input.pluginIds),
-          input,
-        );
+        const result = scope.read((database) => {
+          if (input.expectedIdentity) {
+            assertOpenClawAgentDatabaseIdentity(database, input.expectedIdentity);
+          }
+          return readPluginModelCatalogEntries(
+            database.db,
+            PLUGIN_MODEL_CATALOG_CACHE_SCOPE,
+            input.pluginIds,
+          );
+        }, input);
         catalogs = result.found ? result.value : [];
       } catch (error) {
         // Report ordinary refusal only after native cleanup succeeds; failed close retires the worker.
@@ -62,6 +83,7 @@ if (parentPort && workerData?.pluginCatalogRead === true) {
     { retireOnError: true },
   );
 }
+export { startHostedWorker };
 
 export type PluginModelCatalogCredentialCandidate = {
   agentId: string;

@@ -1,12 +1,32 @@
 import { spawnSync, type SpawnSyncOptionsWithBufferEncoding } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, delimiter } from "node:path";
-import { expect } from "vitest";
+import { afterAll, expect } from "vitest";
+import { copyTreeCloseOnExec } from "../helpers/close-on-exec-copy.js";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { validReview } from "./pr-review-artifact-fixture.js";
 import { copyPrWrapperSources, linkPrWrapperDependencies } from "./pr-wrapper.test-support.js";
 
 const cliFlags = (values: Record<string, string>) => Object.entries(values).flat();
+
+export function reuseBaselineFixture<T extends object>(create: (root: string) => T) {
+  const dirs = useAutoCleanupTempDirTracker(afterAll);
+  const root = dirs.make("openclaw-pr-baseline-");
+  const pristine = dirs.make("openclaw-pr-baseline-pristine-");
+  let context: T;
+  return () => {
+    if (!context) {
+      context = create(root);
+      copyTreeCloseOnExec(root, pristine);
+    }
+    // Captured JavaScript state must stay read-only after setup. Registered
+    // worktrees and evidence bind absolute paths, so restore the whole private root.
+    rmSync(root, { recursive: true, force: true });
+    copyTreeCloseOnExec(pristine, root);
+    return context;
+  };
+}
 
 export function failRestore(root: string, env: NodeJS.ProcessEnv) {
   const realGit = spawnSync("sh", ["-c", "command -v git"], {
@@ -109,6 +129,8 @@ export function createBaselineFixture(
   root: string,
   productCount = 16,
   incomingSeverity: "IMPORTANT" | "BLOCKER" = "IMPORTANT",
+  seedRepository?: (repo: string) => void,
+  reviewMode: "correction" | "ready" | "incoming" = "correction",
 ) {
   const repo = join(root, "repo");
   const home = join(root, "home");
@@ -176,6 +198,7 @@ export function createBaselineFixture(
   mkdirSync(join(repo, "docs"), { recursive: true });
   const product = Array.from({ length: productCount }, (_, i) => `docs/fix-${i}.md`);
   writeProduct(repo, product, "base\n");
+  seedRepository?.(repo);
   git(repo, "add", ".");
   git(repo, "commit", "-qm", "test: canonical fixture");
   const base = git(repo, "rev-parse", "HEAD");
@@ -277,6 +300,10 @@ if (args[0] === 'api' && args[1] === 'user') {
     area: product[0]!,
     fix: "Repair behavior",
   });
+  if (reviewMode !== "correction") {
+    review.recommendation = "READY FOR /prepare-pr";
+    review.findings = [];
+  }
   writeLocal("review.json", JSON.stringify(review));
   const run = (command: string, args: string[] = [], extra: NodeJS.ProcessEnv = {}) =>
     spawnSync(join(repo, "scripts/pr"), [command, "42", ...args], {
@@ -289,9 +316,16 @@ if (args[0] === 'api' && args[1] === 'user') {
     expect(result.status, result.stdout + result.stderr).toBe(0);
     return result;
   };
-  pass("prepare-correction-init");
-  writeProduct(worktree, product, "corrected\n");
-  commit(worktree, "fix: fixture correction");
+  if (reviewMode === "incoming") {
+    writeLocal("review-context.env", `MERGE_BASE=${base}\n`);
+    pass("review-validate-artifacts");
+  } else {
+    pass(reviewMode === "ready" ? "prepare-init" : "prepare-correction-init");
+  }
+  if (reviewMode === "correction") {
+    writeProduct(worktree, product, "corrected\n");
+    commit(worktree, "fix: fixture correction");
+  }
   const approve = () => {
     pass("prepare-correction-review-init");
     const file = local("correction-review.json");
@@ -303,7 +337,9 @@ if (args[0] === 'api' && args[1] === 'user') {
       "Verified the corrected fixture behavior.";
     writeFileSync(file, JSON.stringify(candidateReview));
   };
-  approve();
+  if (reviewMode === "correction") {
+    approve();
+  }
   const advanceMain = (label: string, changed = product) => {
     writeProduct(repo, changed, `${label}\n`);
     commit(repo, `test: ${label}`);

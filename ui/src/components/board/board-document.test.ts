@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -211,6 +212,38 @@ it("retains the board and selected tab across transport loss but retires them fo
   expect(element.querySelector("openclaw-board-view")).toBeNull();
 });
 
+it("replaces a dashboard that no longer exists with its error and recovers on reconnect", async () => {
+  const initial = snapshot({ widgets: [] });
+  const request = createGatewayRequestMock()
+    .mockResolvedValueOnce(initial)
+    .mockRejectedValueOnce(
+      new GatewayProtocolRequestError({
+        code: "INVALID_REQUEST",
+        message: "Session was not found.",
+      }),
+    )
+    .mockResolvedValue({ ...initial, revision: 2 });
+  const online = connected(createTestGatewayClient(request), gatewayHelloForMethods(["board.get"]));
+  const element = mountDocument({ preparedSession, gatewaySnapshot: online });
+  await waitForView(element);
+
+  const reconnect = async () => {
+    element.gatewaySnapshot = { ...online, phase: "reconnecting" };
+    await element.updateComplete;
+    element.gatewaySnapshot = online;
+  };
+  await reconnect();
+  await waitForSolid(() =>
+    expect(element.querySelector('[role="alert"]')?.textContent).toContain(
+      "Session was not found.",
+    ),
+  );
+  expect(element.querySelector("openclaw-board-view")).toBeNull();
+  await reconnect();
+  await waitForView(element, 2);
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
 it.each(["account", "recovery"] as const)(
   "retires the board when the same client's %s identity changes",
   async (identity) => {
@@ -302,7 +335,7 @@ it("retains failed Remove feedback after automatic unchanged dashboard reconcili
     widget: testId(view, "board-widget-action-error")?.textContent?.trim() ?? null,
   });
   await waitForSolid(() => {
-    expect(errors().board).toContain("could not be saved");
+    expect(errors().board).toContain("Couldn’t save the dashboard change. Try again.");
     expect(errors().widget).toContain("Dashboard write rejected");
   });
   const beforeRefresh = errors();

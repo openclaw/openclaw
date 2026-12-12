@@ -1,3 +1,4 @@
+import { isStateDatabaseMaintenanceContention } from "../infra/gateway-state-owner-record.js";
 import { isSqliteLockError, sqliteExtendedResultCode } from "../infra/sqlite-error-diagnostics.js";
 import { sleep } from "../utils.js";
 
@@ -10,12 +11,17 @@ export function isScheduledTaskSqliteSharingError(error: unknown): boolean {
   );
 }
 
-export async function retryScheduledTaskLeaseRead<T>(read: () => T): Promise<T> {
+export async function retryScheduledTaskLeaseRead<T>(read: () => T | Promise<T>): Promise<T> {
   for (const deadline = performance.now() + 15_000; ;) {
     try {
-      return read();
+      return await read();
     } catch (error) {
-      if (!isScheduledTaskSqliteSharingError(error) || performance.now() >= deadline) {
+      if (
+        !(
+          isScheduledTaskSqliteSharingError(error) || isStateDatabaseMaintenanceContention(error)
+        ) ||
+        performance.now() >= deadline
+      ) {
         throw error;
       }
       await sleep(Math.min(100, deadline - performance.now()));

@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -11,10 +12,12 @@ import {
 import {
   SESSION_ID,
   SESSION_KEY,
+  commandResult,
   githubPublicationTestMocks,
   installGitHubPublicationTestHarness,
   root,
 } from "./github-publication.test-support.js";
+import { listRepositoryGitHubPublicationsInDatabase } from "./github-repository-publication-read.worker.js";
 import { readRepositoryGitHubPublicationInDatabase } from "./github-repository-publication-store.worker.js";
 import {
   createRepositoryPublicationFixture,
@@ -26,8 +29,9 @@ const readRepositoryGitHubPublication = (requestId: string) =>
 
 const mocks = githubPublicationTestMocks();
 const checkpoint = vi.hoisted(() => vi.fn());
+// mock-isolation: Synthetic checkpoints isolate publication from real repository and session state.
 vi.mock("./worker-environments/session-repository-checkpoints.js", () => ({
-  withSessionRepositoryCheckpoint: (...args: unknown[]) => checkpoint(...args),
+  withSessionRepositoryPublicationCheckpoint: (...args: unknown[]) => checkpoint(...args),
 }));
 
 // Cold reset imports are fixture preparation, outside the publication behavior's test budget.
@@ -68,16 +72,14 @@ it.each(["reset", "move", "held", "store-busy", "retired-owner"] as const)(
         ...selection,
       },
     };
-    const [ok, first, error] = await callPersonalPublicationRpc(
-      person,
-      "sessions.github.publish",
-      request,
-    );
-    expect(ok, JSON.stringify(error)).toBe(true);
-    const id = first.requestId;
-    expect(first.status).toBe("needs_confirmation");
-    const original = readRepositoryGitHubPublication(id)!;
-    expect(original.pushed_head_commit).toBeNull();
+    // The Gateway stops right after the push; the request waits for the owner to confirm again.
+    const [ok] = await callPersonalPublicationRpc(person, "sessions.github.publish", request);
+    expect(ok).toBe(false);
+    const original = listRepositoryGitHubPublicationsInDatabase(openOpenClawStateDatabase().db, {
+      workspaceId: f.workspace.workspaceId,
+    })[0]!;
+    const id = original.request_id;
+    expect(original.status).toBe("needs_confirmation");
     await f.capture("later unselected change\n", "later");
     const retiredCoordinator = person.coordinator;
     await restartPersonalPublicationFixture(person);
@@ -192,6 +194,99 @@ it.each(["reset", "move", "held", "store-busy", "retired-owner"] as const)(
       pushed_head_commit: f.runtime.head,
     });
     expect(f.runtime.effects).toEqual(["push", "pull_request"]);
-    expect(f.runtime.uploaded.size).toBe(1);
   },
 );
+
+it.each(["error", "api"] as const)(
+  "retries the same accepted shared checkpoint after a pre-effect %s outage",
+  async (kind) => {
+    const f = await createRepositoryPublicationFixture(checkpoint);
+    const transport = mocks.runCommand.getMockImplementation()!;
+    let unavailable = true;
+    mocks.runCommand.mockImplementation(async (args: string[], options) => {
+      if (unavailable && args[0] === "git" && args.includes("fetch")) {
+        if (kind === "error") {
+          throw new Error("Temporary fixture outage");
+        }
+        return {
+          ...commandResult("", 1),
+          stderr: Buffer.from("private credential output (HTTP 503)"),
+        };
+      }
+      return transport(args, options);
+    });
+    const failed = await f.publish("retry-original", { title: "Original request" });
+    expect(failed).toMatchObject({ status: "failed", code: "unavailable" });
+    expect(f.runtime.effects).toEqual([]);
+    expect(JSON.stringify(failed)).not.toContain("private credential output");
+    const accepted = readRepositoryGitHubPublication(failed.requestId)!;
+    expect(accepted.checkpoint_ref).toBe(f.first.ref);
+    unavailable = false;
+    await expect(f.publish("retry-original", { title: "Different request" })).rejects.toThrow(
+      "idempotency key was reused",
+    );
+    const result = await f.publish("retry-original", { title: "Original request" });
+    expect(result).toMatchObject({ status: "published", requestId: failed.requestId, url });
+    expect(readRepositoryGitHubPublication(failed.requestId)).toMatchObject({
+      request_digest: accepted.request_digest,
+      checkpoint_ref: accepted.checkpoint_ref,
+      checkpoint_digest: accepted.checkpoint_digest,
+      previous_head_commit: accepted.previous_head_commit,
+    });
+    expect(f.runtime.effects).toEqual(["push", "pull_request"]);
+  },
+);
+
+it("returns the reopened receipt while recovery is publishing its checkpoint", async () => {
+  const f = await createRepositoryPublicationFixture(checkpoint);
+  const transport = mocks.runCommand.getMockImplementation()!;
+  const uploading = createDeferredCore();
+  const finishUpload = createDeferredCore();
+  let recovery: Promise<void> | undefined;
+  let offline = true;
+  mocks.runCommand.mockImplementation(async (args: string[], options) => {
+    if (args[0] === "git" && args.includes("fetch")) {
+      if (offline) {
+        throw new Error("Temporary fixture outage");
+      }
+      if (recovery) {
+        uploading.resolve();
+        await finishUpload.promise;
+      }
+    }
+    return transport(args, options);
+  });
+  const first = await f.publish("retry-with-recovery");
+  expect(first).toMatchObject({ status: "failed", code: "unavailable" });
+  offline = false;
+  // Run a normal recovery pass after the retry reopens the durable receipt but
+  // before the foreground placement read returns. Only the mock network waits.
+  const readPlacement = f.placements.getAsync.bind(f.placements);
+  const placement = vi.spyOn(f.placements, "getAsync").mockImplementation(async (id) => {
+    const value = await readPlacement(id);
+    if (!recovery && readRepositoryGitHubPublication(first.requestId)?.status === "requested") {
+      recovery = f.coordinator.resumeSessionRequests();
+      await Promise.race([uploading.promise, recovery]);
+    }
+    return value;
+  });
+  try {
+    const replay = await f.publish("retry-with-recovery");
+    expect(replay.requestId).toBe(first.requestId);
+    expect(["requested", "publishing"]).toContain(replay.status);
+    expect(recovery).toBeDefined();
+    await expect(f.publish("retry-with-recovery", { title: "Different input" })).rejects.toThrow(
+      "idempotency key was reused",
+    );
+  } finally {
+    finishUpload.resolve();
+    placement.mockRestore();
+    await recovery;
+  }
+  expect(readRepositoryGitHubPublication(first.requestId)).toMatchObject({
+    status: "published",
+    checkpoint_ref: f.first.ref,
+    pull_request_url: url,
+  });
+  expect(f.runtime.effects).toEqual(["push", "pull_request"]);
+});

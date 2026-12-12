@@ -6,8 +6,8 @@ import type { TtsAutoMode } from "../../config/types.tts.js";
 import { sleepWithAbort } from "../../infra/backoff.js";
 import {
   captureDeliveryQueueStateContext,
+  type DeliveryQueueStateContext,
   inspectDeliveryQueueReceipt,
-  type DeliveryQueueCompletionRetention,
 } from "../../infra/delivery-queue-sqlite.js";
 import * as deliveryRecovery from "../../infra/delivery-recovery.shared.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
@@ -15,23 +15,18 @@ import { normalizeTargetForProvider } from "../../infra/outbound/target-normaliz
 import { retryAsync } from "../../infra/retry.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { toAgentStoreSessionKey } from "../../routing/session-key.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
+import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
-import { createCronExecutionId } from "../run-id.js";
+import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../run-id.js";
 import { hasScheduledNextRunAtMs } from "../service/jobs-scheduling.js";
-import type { CronJob } from "../types.js";
 import type {
   DispatchCronDeliveryParams,
   SuccessfulCronDeliveryTarget,
 } from "./delivery-dispatch-types.js";
-
-export const DIRECT_CRON_DELIVERY_COMPLETION_RETENTION = {
-  idPrefix: "cron-direct-delivery:v1:",
-  maxAgeMs: 24 * 60 * 60_000,
-  maxEntries: 2_000,
-} as const satisfies DeliveryQueueCompletionRetention;
 
 /**
  * Returns the conversation key when a successful persistent-session run notified its own
@@ -81,15 +76,13 @@ export function resolveDirectCronDeliveryGeneration(
     params.sourceSessionKey &&
     params.sourceSessionGeneration &&
     !hasExplicitCronDeliveryTarget(params.deliveryPlan)
-    ? {
+    ? chatRef({
         agentId: params.agentId,
         storePath: resolveSessionStorePathCore(params.cfgWithAgentDefaults.session?.store, {
           agentId: params.agentId,
         }),
         sessionKey: params.sourceSessionKey,
-        sessionId: params.sourceSessionGeneration.sessionId,
-        lifecycleRevision: params.sourceSessionGeneration.lifecycleRevision ?? null,
-      }
+      })
     : undefined;
 }
 
@@ -205,16 +198,30 @@ export async function logCronDeliveryWarn(message: string): Promise<void> {
   logWarn(message);
 }
 
-export function resolveStaleCronDeliveryError(params: {
-  job: CronJob;
-  runStartedAt: number;
-}): string | undefined {
+export function resolveStaleCronDeliveryError(
+  params: Pick<DispatchCronDeliveryParams, "job" | "runStartedAt" | "cfgWithAgentDefaults">,
+): string | undefined {
   const scheduledAt = params.job.state?.nextRunAtMs;
   const scheduledAtMs = hasScheduledNextRunAtMs(scheduledAt) ? scheduledAt : params.runStartedAt;
-  const startDelayMs = params.runStartedAt - scheduledAtMs;
+  const activeHoursSinceMs = Math.max(
+    scheduledAtMs,
+    params.job.state?.admissionDeferred?.activeHoursEligibleAtMs ?? scheduledAtMs,
+  );
+  const eligibleAtMs =
+    params.job.schedule.kind === "at"
+      ? (firstCronActiveTimeInRange(
+          params.job.activeHours,
+          activeHoursSinceMs,
+          params.runStartedAt,
+          params.cfgWithAgentDefaults.agents?.defaults?.userTimezone,
+        ) ?? activeHoursSinceMs)
+      : scheduledAtMs;
+  const startDelayMs = params.runStartedAt - eligibleAtMs;
   if (startDelayMs > STALE_CRON_DELIVERY_MAX_START_DELAY_MS) {
     const nowMs = Date.now();
-    return `skipping stale delivery scheduled at ${new Date(scheduledAtMs).toISOString()}, started ${Math.round(startDelayMs / 60_000)}m late, current age ${Math.round((nowMs - scheduledAtMs) / 60_000)}m`;
+    const eligibility =
+      eligibleAtMs === scheduledAtMs ? "" : ` eligible at ${new Date(eligibleAtMs).toISOString()},`;
+    return `skipping stale delivery scheduled at ${new Date(scheduledAtMs).toISOString()},${eligibility} started ${Math.round(startDelayMs / 60_000)}m late, current age ${Math.round((nowMs - scheduledAtMs) / 60_000)}m`;
   }
   return undefined;
 }
@@ -228,14 +235,14 @@ export async function maybeApplyTtsToCronPayloads(params: {
 }): Promise<ReplyPayload[]> {
   const preparedTtsPreferences = await prepareTtsPreferences();
   if (
-    !shouldAttemptTtsPayload({
+    !(await shouldAttemptTtsPayload({
       cfg: params.cfg,
       preparedTtsPreferences,
       ttsAuto: params.ttsAuto,
       agentId: params.agentId,
       channelId: params.delivery.channel,
       accountId: params.delivery.accountId,
-    })
+    }))
   ) {
     return params.payloads;
   }
@@ -279,34 +286,30 @@ export function buildDirectCronDeliveryIdempotencyKey(params: {
 }
 
 /** Receipts own recipient delivery; projections never stand in for custody. */
-export async function isCompletedDirectCronDelivery(
+export async function readDirectCronDeliveryReceipt(
   id: string,
   queueName: string,
-): Promise<boolean> {
-  const context = captureDeliveryQueueStateContext();
-  const receipt = await inspectDeliveryQueueReceipt(queueName, id, false, context);
-  return receipt.status === "completed";
+  context = captureDeliveryQueueStateContext(),
+) {
+  return await inspectDeliveryQueueReceipt(queueName, id, false, context);
 }
 
 /** Wait only for an active recipient owner, never for crashed ambiguous sends. */
 export async function waitForCompletedDirectCronDelivery(params: {
   id: string;
   queueName: string;
+  context?: DeliveryQueueStateContext;
   signal?: AbortSignal;
-}): Promise<boolean> {
-  const context = captureDeliveryQueueStateContext();
+}): Promise<Awaited<ReturnType<typeof inspectDeliveryQueueReceipt>> | undefined> {
+  const context = params.context ?? captureDeliveryQueueStateContext();
   // SQLite producer leases fence cross-process sends for at most 30 seconds.
   for (let attempt = 0; attempt < 120; attempt += 1) {
     params.signal?.throwIfAborted();
-    const { status, pendingEntry: owner } = await inspectDeliveryQueueReceipt(
-      params.queueName,
-      params.id,
-      true,
-      context,
-    );
+    const receipt = await inspectDeliveryQueueReceipt(params.queueName, params.id, true, context);
     params.signal?.throwIfAborted();
+    const { status, pendingEntry: owner } = receipt;
     if (status === "completed") {
-      return true;
+      return receipt;
     }
     if (
       !owner ||
@@ -317,13 +320,13 @@ export async function waitForCompletedDirectCronDelivery(params: {
           typeof owner.availableAt !== "number" ||
           owner.availableAt <= Date.now())
     ) {
-      return false;
+      return undefined;
     }
     if (attempt < 119) {
       await sleepWithAbort(250, params.signal);
     }
   }
-  return false;
+  return undefined;
 }
 
 function summarizeDirectCronDeliveryError(error: unknown): string {

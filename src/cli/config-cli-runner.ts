@@ -17,6 +17,7 @@ import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import { resolveConfigPath } from "../config/paths.js";
 import { REDACTED_SENTINEL, restoreRedactedValues } from "../config/redact-snapshot.js";
 import type { ConfigSchemaResponse } from "../config/schema.js";
+import { findSkillWorkshopPolicyWriteRefusal } from "../config/skill-workshop-plugin-migration.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { visitConfigValueTree } from "../config/value-tree.js";
 import { diffConfigPaths } from "../gateway/config-diff.js";
@@ -24,6 +25,7 @@ import { buildGatewayReloadPlan } from "../gateway/config-reload-plan.js";
 import { resolveGatewayReloadSettings } from "../gateway/config-reload-settings.js";
 import { danger, info } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { withoutFileLogging } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { ExitError, writeRuntimeJson } from "../runtime.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
@@ -118,12 +120,13 @@ export async function runConfigOperations(params: {
   databaseOnly?: true;
   /**
    * Replaces the local file write when another process owns the state root.
-   * Receives the authored config before and after the change; may return a reload hint.
+   * Receives the authored config before and after the change; may return a reload hint and
+   * the owner's billing-route warnings.
    */
   commit?: (change: {
     previous: OpenClawConfig;
     next: OpenClawConfig;
-  }) => Promise<string | undefined>;
+  }) => Promise<{ hint?: string; warnings: readonly string[] }>;
 }) {
   const { runtime, operations, options } = params;
   if (
@@ -476,6 +479,15 @@ export async function runConfigOperations(params: {
       previousEnv: preparedPreviousValues.resolutionEnv,
     };
   }
+  // Refuse before any offline write or Gateway-routed patch, including an equal value.
+  const workshopPolicyRefusal = findSkillWorkshopPolicyWriteRefusal({
+    previousConfig: authoredPreviousConfig,
+    nextConfig: authoredNextConfig,
+    writesPlugins: appliedOperations.some(({ setPath }) => setPath[0] === "plugins"),
+  });
+  if (workshopPolicyRefusal) {
+    throw new Error(workshopPolicyRefusal);
+  }
   const validation = await validateConfigMutation({
     config: nextConfig,
     modelValidation,
@@ -517,7 +529,11 @@ export async function runConfigOperations(params: {
       unsetPaths: resolveManagedUnsetPathsForWrite(unsetPaths),
       env: resolutionEnv,
     });
-    committedHint = await params.commit(change);
+    const committed = await params.commit(change);
+    committedHint = committed.hint;
+    for (const warning of committed.warnings) {
+      runtime.error(warning);
+    }
     if (change.clearedSessionStoreOwner) {
       // The local writer reports this itself; the Gateway's writer reports only to its own log.
       runtime.error(
@@ -646,11 +662,13 @@ export function handleConfigMutationError(params: {
     writeRuntimeJson(params.runtime, formatCliJsonFailure(message));
   }
   if (isConfigValidationFailedError(params.err)) {
-    params.runtime.error("Config change declined. No settings were saved.");
-    params.runtime.error(terminalText`${message}`);
-    params.runtime.error(
-      `Correct the setting above and retry. Run ${formatCliCommand("openclaw config schema")} to inspect supported settings and values.`,
-    );
+    withoutFileLogging(() => {
+      params.runtime.error("Config change declined. No settings were saved.");
+      params.runtime.error(terminalText`${message}`);
+      params.runtime.error(
+        `Correct the setting above and retry. Run ${formatCliCommand("openclaw config schema")} to inspect supported settings and values.`,
+      );
+    });
   } else {
     params.runtime.error(
       danger(

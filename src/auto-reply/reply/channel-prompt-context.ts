@@ -31,7 +31,17 @@ export function neutralizeMarkdownFences(value: string): string {
   return value.replaceAll("```", "`\u200b``");
 }
 
-function sanitizeContextJsonString(value: string): string {
+function sanitizeContextJsonString(value: string, preserveSuffix?: string): string {
+  if (preserveSuffix && value.endsWith(preserveSuffix)) {
+    // Budget the rendered prefix: neutralizing a fence adds a character.
+    const prefix = neutralizeMarkdownFences(value.slice(0, MAX_CONTEXT_JSON_STRING_CHARS + 1));
+    const marker = `…[truncated]${preserveSuffix}`;
+    return truncateWithMarker(prefix, MAX_CONTEXT_JSON_STRING_CHARS, {
+      marker,
+      reserve: marker.length,
+      trimEnd: true,
+    });
+  }
   return neutralizeMarkdownFences(
     truncateWithMarker(value, MAX_CONTEXT_JSON_STRING_CHARS, {
       marker: "…[truncated]",
@@ -41,13 +51,18 @@ function sanitizeContextJsonString(value: string): string {
   );
 }
 
-export function formatContextJsonBlock(label: string, payload: unknown): string {
-  return [
-    label,
-    "```json",
-    JSON.stringify(mapNestedStrings(payload, sanitizeContextJsonString)),
-    "```",
-  ].join("\n");
+export function formatContextJson(payload: unknown, preserveSuffix?: string): string {
+  return JSON.stringify(
+    mapNestedStrings(payload, (value) => sanitizeContextJsonString(value, preserveSuffix)),
+  );
+}
+
+export function formatContextJsonBlock(
+  label: string,
+  payload: unknown,
+  preserveSuffix?: string,
+): string {
+  return [label, "```json", formatContextJson(payload, preserveSuffix), "```"].join("\n");
 }
 
 /** Preserve a platform-selected window; legacy pending buffers keep their defensive tail cap. */
@@ -65,6 +80,7 @@ export function selectInboundHistoryContext(
       ? resolvePromptHistoryLimit(configuredLimit, 20)
       : 20;
   return {
+    limit,
     boundedHistory: limit > 0 ? history.slice(-limit) : [],
     historyLabel: recent ? "Recent chat history:" : "Chat history since last reply:",
     truncated: history.length > limit,

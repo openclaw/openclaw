@@ -15,15 +15,41 @@ import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts"
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { createPluginSettingsDetailProps, createResult } from "./plugins-page.test-support.ts";
 import { PluginSettingsEditor } from "./settings-editor.tsx";
 import type { PluginSettingsEditorModel } from "./settings-model.ts";
 import { PluginSettingsReadStatus } from "./settings-read-status.tsx";
 
 afterEach(cleanupSolid);
 
+function editorModel(
+  overrides: Partial<PluginSettingsEditorModel> = {},
+): PluginSettingsEditorModel {
+  return {
+    pluginId: "fixture",
+    result: null,
+    connected: true,
+    configValue: {},
+    configSchema: {},
+    configHints: {},
+    configUnsupportedPaths: [],
+    canEditConfig: true,
+    configBusy: false,
+    configSchemaLoading: false,
+    configRead: undefined,
+    configSchemaRead: undefined,
+    configError: null,
+    onConfigPatch: vi.fn(),
+    onConfigRemove: vi.fn(),
+    onConfigReadRetry: vi.fn(),
+    onConfigWriteRetry: vi.fn(),
+    backHref: "/settings/plugins/fixture",
+    onBack: vi.fn(),
+    ...overrides,
+  };
+}
+
 function ReadStatus(props: { model: Partial<PluginSettingsEditorModel> }) {
-  const defaults = createPluginSettingsDetailProps(createResult(), { configSchema: {} });
+  const defaults = editorModel();
   return (
     <PluginSettingsReadStatus
       model={{ ...defaults, ...props.model }}
@@ -73,15 +99,12 @@ it("releases retired settings views while the completed config read remains curr
   expect(currentConfigRead(state)).toBe(read);
 });
 
-it("dispatches retained retry controls to the current settings operation", () => {
+it("keeps the current read retry and leaves write failures to the Settings save indicator", () => {
   const initialRead = vi.fn();
   const currentRead = vi.fn();
   const currentWrite = vi.fn();
   const [model, setModel] = createSignal<PluginSettingsEditorModel>(
-    createPluginSettingsDetailProps(createResult(), {
-      pluginId: "fixture",
-      result: null,
-      backHref: "/settings/plugins/fixture",
+    editorModel({
       configValue: null,
       configError: "Request failed",
       onConfigReadRetry: initialRead,
@@ -107,11 +130,32 @@ it("dispatches retained retry controls to the current settings operation", () =>
     onConfigWriteRetry: currentWrite,
   }));
   flush();
-  expect(container.querySelector('[role="alert"] button')).toBe(retry);
-  retry.click();
-  expect(currentWrite).toHaveBeenCalledOnce();
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(currentWrite).not.toHaveBeenCalled();
   expect(initialRead).toHaveBeenCalledOnce();
   expect(currentRead).toHaveBeenCalledOnce();
+});
+
+it("offers read-only retry for a current failed schema receipt even with cached data", async () => {
+  const readRetry = vi.fn();
+  const writeRetry = vi.fn();
+  const schemaRead = createDeferredCore<Result<void, string>>();
+  schemaRead.resolve({ ok: false, error: "Schema unavailable" });
+  const { container } = mountSolid(() => (
+    <PluginSettingsEditor
+      model={editorModel({
+        configSchemaRead: schemaRead.promise,
+        configError: "Schema unavailable",
+        onConfigReadRetry: readRetry,
+        onConfigWriteRetry: writeRetry,
+      })}
+    />
+  ));
+  const alert = () => container.querySelector('[role="alert"]');
+  await waitForSolid(() => expect(alert()?.textContent).toContain("Schema unavailable"));
+  alert()!.querySelector("button")!.click();
+  expect(readRetry).toHaveBeenCalledOnce();
+  expect(writeRetry).not.toHaveBeenCalled();
 });
 
 it("shows a later write failure after a caught configuration read failure", async () => {

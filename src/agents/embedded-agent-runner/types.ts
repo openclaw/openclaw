@@ -60,12 +60,17 @@ export type EmbeddedAgentRunResult = {
   /** Completed core yield settlement, not a requester-visible final reply. */
   requesterContinuationSettled?: true;
   successfulCronAdds?: number;
+  /**
+   * The latest plan this run saved still lists unfinished steps. The reply owner may queue one
+   * follow-up turn after this run's answer is delivered.
+   */
+  unfinishedPlanSaved?: true;
 };
 
 export type EmbeddedAgentCompactResult = {
   ok: boolean;
   compacted: boolean;
-  compactionKind?: "context-engine" | "native-harness" | "server-endpoint";
+  compactionKind?: "context-engine" | "native-harness";
   reason?: string;
   /** Structured failure metadata used by model fallback classification. */
   failure?: {
@@ -75,10 +80,8 @@ export type EmbeddedAgentCompactResult = {
     rawError?: string;
   };
   result?: {
-    /** Identifies summaryless provider compaction in RPC and UI consumers. */
-    kind?: "server-endpoint";
     sessionTarget?: ContextEngineSessionTarget;
-    /** Server-endpoint compaction has no transcript summary or first-kept entry. */
+    /** A context engine may omit the transcript summary and first-kept entry. */
     summary?: string;
     firstKeptEntryId?: string;
     tokensBefore: number;

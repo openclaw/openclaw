@@ -1,6 +1,6 @@
 import type { AcpServerOptions } from "@openclaw/acp-core/types";
 import { expect, it, vi } from "vitest";
-import type { GatewayClient } from "../gateway/client.js";
+import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import type { GatewaySessionRow } from "../gateway/session-utils.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createTestAcpEventLedger } from "./event-ledger.test-support.js";
@@ -50,10 +50,55 @@ function pagedFixture(rows: GatewaySessionRow[]) {
   });
 }
 
+it("keeps a loaded session's original route when a replacement observer is refused", async () => {
+  const { agent, sessionStore, request } = fixture();
+  const opened = await agent.newSession({
+    ...createNewSessionRequest(cwd),
+    _meta: { sessionKey },
+  });
+  const original = request.getMockImplementation();
+  request.mockImplementation(async (method, params) => {
+    if (method === "sessions.messages.subscribe" && params?.key === parentSessionKey) {
+      throw new Error("subscription refused");
+    }
+    return original?.(method, params);
+  });
+  await expect(
+    agent.loadSession({
+      ...createLoadSessionRequest(opened.sessionId, cwd),
+      _meta: { sessionKey: parentSessionKey },
+    }),
+  ).rejects.toThrow("subscription refused");
+  expect(sessionStore.getSession(opened.sessionId)?.sessionKey).toBe(sessionKey);
+  expect(request.mock.calls.some(([method]) => method === "sessions.messages.unsubscribe")).toBe(
+    false,
+  );
+});
+
 const defaultKey = { defaultSessionKey: "default" };
 const defaultLabel = { defaultSessionLabel: "label" };
 const explicitKey = { sessionKey: "explicit" };
 const existing = { ...defaultKey, requireExistingSession: true };
+
+it("opens a fresh explicit route when its observer requires a materialized session", async () => {
+  let materialized = false;
+  const { agent, sessionStore, request } = fixture([], async (method) => {
+    if (method === "sessions.create") {
+      materialized = true;
+    }
+    if (method === "sessions.messages.subscribe" && !materialized) {
+      throw new GatewayClientRequestError({
+        code: "INVALID_REQUEST",
+        message: `Session "${sessionKey}" was not found.`,
+      });
+    }
+    return method === "sessions.list" ? sessions([]) : { ok: true };
+  });
+  const opened = await agent.newSession({ ...createNewSessionRequest(cwd), _meta: { sessionKey } });
+  expect(sessionStore.getSession(opened.sessionId)?.sessionKey).toBe(sessionKey);
+  expect(request.mock.calls).toContainEqual(["sessions.create", { key: sessionKey }]);
+});
+
 type Route = [
   metadata: Record<string, unknown>,
   opts: AcpServerOptions,
@@ -93,6 +138,7 @@ it.each<Route>([
       ...(lookup ? [["sessions.resolve", lookup]] : []),
       ...(reset ? [["sessions.reset", { key: selectedKey }]] : []),
       ...(expected === undefined ? [["sessions.create", { key: selectedKey, cwd }]] : []),
+      ["sessions.messages.subscribe", { key: selectedKey, subscriptionId: expect.any(String) }],
       ["sessions.list", { limit: 200, search: selectedKey, includeDerivedTitles: true }],
     ]);
   },
@@ -241,6 +287,59 @@ it("rejects resume for a missing Gateway session without creating bridge state",
   expect(sessionStore.hasSession("missing")).toBe(false);
 });
 
+it.each([
+  ["resume", true],
+  ["resume", false],
+  ["load", true],
+  ["load", false],
+] as const)(
+  "%s keeps a bridge-created session after restart with complete replay=%s",
+  async (route, complete) => {
+    const ledger = createTestAcpEventLedger();
+    const rows: GatewaySessionRow[] = [];
+    const request: RequestHandler = async (method, params) => {
+      const target = `agent:main:${String(params?.key)}`;
+      if (method === "sessions.create") {
+        rows.push(row(target, { thinkingLevel: "adaptive" }));
+      }
+      if (method === "sessions.resolve") {
+        return { ok: true, key: rows.find((entry) => entry.key === target)?.key };
+      }
+      return method === "sessions.list" ? sessions(rows) : { ok: true };
+    };
+    const first = createTranslatorScenario(request, { eventLedger: ledger, sessions: [] }).agent;
+    const created = await first.newSession(createNewSessionRequest(cwd));
+    const key = `acp-bridge:${created.sessionId}`;
+    await ledger.recordUserPrompt({
+      sessionId: created.sessionId,
+      sessionKey: key,
+      runId: "remember",
+      prompt: [{ type: "text", text: "Remember the previous turn." }],
+    });
+    await first.shutdown();
+    if (!complete) {
+      await ledger.markIncomplete({ sessionId: created.sessionId, sessionKey: key });
+    }
+    const second = createTranslatorScenario(request, { eventLedger: ledger, sessions: [] });
+    try {
+      const response = await second.agent[route === "resume" ? "resumeSession" : "loadSession"](
+        createLoadSessionRequest(created.sessionId, cwd),
+      );
+      if (route === "resume") {
+        expect(response.modes?.currentModeId).toBe("adaptive");
+        expect(
+          second.sessionUpdate.mock.calls.some(([{ update }]) =>
+            ["user_message_chunk", "agent_message_chunk"].includes(update.sessionUpdate),
+          ),
+        ).toBe(false);
+      } else {
+        expect(second.sessionStore.getSession(created.sessionId)?.sessionKey).toBe(key);
+      }
+    } finally {
+      await second.agent.shutdown();
+    }
+  },
+);
 it.each(["resume", "load"] as const)(
   "publishes %s snapshots in the Gateway namespace",
   async (route) => {
@@ -266,7 +365,7 @@ it.each(["resume", "load"] as const)(
     expectConfigOption(result.configOptions, "thought_level", { currentValue: "adaptive" });
     expect(sessionStore.getSession(sessionId)?.sessionKey).toBe(sessionKey);
     if (resume) {
-      expect(request.mock.calls.map(([method]) => method)).not.toContain("sessions.get");
+      expect(request.mock.calls.map(([method]) => method)).not.toContain("chat.history");
     }
     expect(sessionUpdate).toHaveBeenCalledWith({
       sessionId,

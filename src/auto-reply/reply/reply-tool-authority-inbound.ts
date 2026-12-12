@@ -5,6 +5,7 @@ import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
+import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import {
   bindReplyInputChannel,
   isSharedGatewayOwnerRunAuthority,
@@ -17,6 +18,8 @@ import {
   resolveRequesterPrincipalKey,
 } from "../../agents/requester-origin.js";
 import { resolveRequesterConversationToolPolicy } from "../../agents/requester-tool-policy.js";
+import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
+import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { normalizeChatChannelId } from "../../channels/registry.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
@@ -25,7 +28,8 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
-import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
+import { isSubagentSessionKey } from "../../routing/session-key.js";
+import { CRON_EXECUTION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
 import type {
   ReplyToolAuthorityOverlay,
   ReplyToolAuthorityRequester,
@@ -47,6 +51,14 @@ import {
 } from "./message-injection-authority.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import type { ReplyToolAuthorityInput } from "./reply-tool-authority.types.js";
+
+export function assertIssuedOperatorAuthority(
+  authority: AdmittedRunOperatorAuthority | undefined,
+): void {
+  if (authority) {
+    assertAdmittedRunOperatorAuthority(authority);
+  }
+}
 
 /** Classify ordinary guidance without changing the selected execution's authority. */
 export function captureReplyToolAuthorityContinuation({
@@ -76,12 +88,16 @@ export function captureReplyToolAuthorityContinuation({
       ? caller
       : undefined;
   const incomingProfile = continuation && readTransferredRequesterProfile(continuation.caller);
+  const provenance = snapshot.run.inputProvenance;
   // Owner guidance joins background work without borrowing its principal or
-  // replacing the scheduled/delegated execution's permissions.
+  // permissions. Completion reports into a parent keep normal direct-command admission.
   const backgroundOwner =
     continuation &&
     readReplyInputChannel(continuation.caller) &&
-    isHostGeneratedInputProvenance(snapshot.run.inputProvenance) &&
+    (isSubagentSessionKey(snapshot.run.sessionKey) ||
+      (provenance?.kind === "internal_system" &&
+        (provenance.sourceTool === "cron" ||
+          provenance.sourceTool === CRON_EXECUTION_SOURCE_TOOL))) &&
     continuation.caller.operatorAuthority?.scopes.includes("operator.admin")
       ? continuation.caller.operatorAuthority
       : undefined;
@@ -106,7 +122,7 @@ export function captureReplyToolAuthorityContinuation({
       const incoming = continuation.caller;
       const incumbentShared = isSharedGatewayOwnerRunAuthority(snapshot.operatorAuthority);
       const incomingShared = isSharedGatewayOwnerRunAuthority(incoming.operatorAuthority);
-      // This is a continuation grant between a shared browser principal and a
+      // This is a continuation grant between a shared UI principal and a
       // channel participant, never equivalence between personal administrators.
       const channel =
         incumbentShared && !incomingShared
@@ -127,25 +143,46 @@ export function captureReplyToolAuthorityContinuation({
       ) {
         return undefined;
       }
-      return () => {
-        if (shared) {
-          assertAdmittedRunOperatorAuthority(shared);
-          shared.assertCurrent();
-        }
-        if (!collaborative && owner?.isCurrent() !== true) {
-          throw new MessageInjectionAuthorityError({
-            cause: new Error("Channel owner authority is no longer current"),
-          });
-        }
-      };
+      return () => assertIssuedOperatorAuthority(shared);
     })();
+  const ingressChannel = continuation && readReplyInputChannel(continuation.caller);
+  const origin = snapshot.run.requesterOrigin;
+  const completionRequester =
+    continuation &&
+    ingressChannel &&
+    !snapshot.disableTools &&
+    !snapshot.toolsAllow &&
+    isSubagentCompletionTurn(snapshot) &&
+    isSameReplyToolAuthorityConversation(
+      origin
+        ? {
+            ...snapshot,
+            run: {
+              ...snapshot.run,
+              messageProvider: origin.messageProvider ?? snapshot.run.messageProvider,
+              agentAccountId: origin.accountId ?? undefined,
+              conversationId: origin.conversationId ?? undefined,
+              messageThreadId: origin.messageThreadId ?? undefined,
+            },
+          }
+        : snapshot,
+      { ...continuation.caller, messageProvider: ingressChannel },
+    ) &&
+    requesterPrincipalKey &&
+    requesterPrincipalKey ===
+      resolveRequesterPrincipalKey({
+        ...continuation.caller,
+        messageChannel: continuation.caller.originatingChannel,
+      });
   const continuationKind = backgroundOwner
     ? "owner-guidance"
     : matchingProfile
       ? "verified-profile"
       : sharedOwner
         ? "shared-owner"
-        : undefined;
+        : completionRequester
+          ? "completion-requester"
+          : undefined;
   // Continuation permits guidance across scopes, not automatic question
   // answers or image cancellation under the incumbent's question authority.
   const allowPendingUserInputAnswer: false | undefined =
@@ -154,6 +191,7 @@ export function captureReplyToolAuthorityContinuation({
     "kind" in caller &&
     (backgroundOwner ||
       sharedOwner ||
+      completionRequester ||
       !isSameReplyToolAuthorityConversation(snapshot, caller.caller) ||
       requesterPrincipalKey !==
         resolveRequesterPrincipalKey({
@@ -166,10 +204,7 @@ export function captureReplyToolAuthorityContinuation({
     continuationKind,
     allowPendingUserInputAnswer,
     assertCurrent: () => {
-      if (backgroundOwner) {
-        assertAdmittedRunOperatorAuthority(backgroundOwner);
-        backgroundOwner.assertCurrent();
-      }
+      assertIssuedOperatorAuthority(backgroundOwner);
       if (matchingProfile && !matchingProfile.isCurrent()) {
         throw new MessageInjectionAuthorityError({
           cause: new Error("Requester profile binding is no longer current"),
@@ -208,6 +243,7 @@ export function projectReplyToolAuthorityInput(
     participant &&
     !("requesterOrigin" in participant) &&
     participant.allowCollaborativeSteering &&
+    !isSubagentCompletionTurn(snapshot) &&
     requesterPrincipalKey &&
     incomingRequester &&
     incomingRequester !== requesterPrincipalKey &&
@@ -216,7 +252,6 @@ export function projectReplyToolAuthorityInput(
   ) {
     if (participant.operatorAuthority) {
       assertAdmittedRunOperatorAuthority(participant.operatorAuthority);
-      participant.operatorAuthority.assertCurrent();
     }
     return snapshot;
   }
@@ -294,6 +329,11 @@ function applyReplyToolAuthorityOverlay(
     ...projected,
     run: {
       ...projected.run,
+      requesterOrigin: captureRequesterOrigin({
+        ...overlay,
+        operatorProfileId: overlay.operatorAuthority?.profileId,
+        sessionKey: snapshot.run.sessionKey,
+      }),
       conversationToolPolicy: overlay.conversationToolPolicy,
       inputProvenance: overlay.inputProvenance,
       trustedInternalHandoff: overlay.trustedInternalHandoff,
@@ -409,24 +449,67 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
   return overlay;
 }
 
+export function captureInboundRequesterOrigin(
+  ctx: RuntimeMsgContext,
+  sessionKey?: string,
+  commandSenderId?: string,
+) {
+  const overlay = resolveInboundReplyToolAuthorityOverlay({
+    ctx,
+    senderIsOwner: false,
+    disableTools: false,
+  });
+  return captureRequesterOrigin({
+    ...overlay,
+    senderId: normalizeOptionalString(ctx.SenderId) ?? commandSenderId ?? overlay.senderId,
+    sessionKey: sessionKey ?? ctx.SessionKey,
+  });
+}
+
 /** Resolve configured conversation policy from the same trusted ingress facts as steering. */
 export function resolveInboundConversationToolPolicy(params: {
   ctx: RuntimeMsgContext;
   config: OpenClawConfig;
   sessionKey?: string;
 }) {
-  const facts = resolveInboundReplyToolAuthorityOverlay({
-    ctx: params.ctx,
-    senderIsOwner: false,
-    disableTools: false,
-  });
   return resolveRequesterConversationToolPolicy({
-    ...facts,
+    requesterOrigin: captureInboundRequesterOrigin(params.ctx, params.sessionKey),
     config: params.config,
     sessionKey: params.sessionKey ?? params.ctx.SessionKey,
-    accountId: facts.agentAccountId,
-    conversationPolicy: facts.conversationToolPolicy,
+    conversationPolicy: params.ctx.ConversationToolPolicy,
   });
+}
+
+export function inboundRequesterRestrictsTools(params: {
+  ctx: RuntimeMsgContext;
+  config: OpenClawConfig;
+  sessionKey?: string;
+}): boolean {
+  const origin = captureInboundRequesterOrigin(params.ctx, params.sessionKey);
+  return (
+    toolPolicyRestrictsTools(resolveInboundConversationToolPolicy(params)) ||
+    (origin?.senderId
+      ? toolPolicyRestrictsTools(
+          resolveSenderToolPolicy({
+            ...origin,
+            config: params.config,
+            agentId: resolveSessionAgentId({
+              config: params.config,
+              sessionKey: origin.sessionKey,
+              fallbackAgentId: params.ctx.AgentId,
+            }),
+          }),
+        )
+      : false)
+  );
+}
+
+function isSubagentCompletionTurn(snapshot: ReplyToolAuthorityInput): boolean {
+  const provenance = snapshot.run.inputProvenance;
+  return (
+    provenance?.kind === "inter_session" &&
+    (provenance.sourceTool === "subagent_announce" || provenance.sourceTool === "subagent_settle")
+  );
 }
 
 /** Session sharing alone does not establish that two inputs belong to the same conversation. */

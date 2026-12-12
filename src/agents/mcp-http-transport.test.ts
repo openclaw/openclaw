@@ -150,6 +150,20 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     expect(redacted).toContain("[redacted response body]");
   });
 
+  it("keeps the HTTP status but redacts the body of a failed MCP connection", async () => {
+    const transport = new OpenClawStreamableHTTPClientTransport(new URL("http://mcp.invalid/mcp"), {
+      fetch: async () => new Response("upstream maintenance details", { status: 503 }),
+    });
+    const client = new Client({ name: "test", version: "1" });
+    try {
+      expect(await client.connect(transport).catch(redactMcpDiagnosticError)).toBe(
+        "Error POSTing to endpoint (HTTP 503): [redacted response body]",
+      );
+    } finally {
+      await disposeMcpClient({ client, transport, transportType: "streamable-http" });
+    }
+  });
+
   it("rejects an oversized JSON message before the SDK parses it", async () => {
     const fetchMock = initializedFetch({
       onGet: () => new Response(null, { status: 405 }),
@@ -823,11 +837,17 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     expect(onDelete).toHaveBeenCalledTimes(3);
   });
 
-  it("does not fetch another notification stream after close returns", async () => {
+  it("does not fetch another notification stream after close returns", async (ctx) => {
+    vi.useFakeTimers();
+    ctx.onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const notificationStarted = createDeferredCore();
     let getCount = 0;
     const fetchMock = initializedFetch({
       onGet: () => {
         getCount += 1;
+        notificationStarted.resolve();
         return new Response(new ReadableStream({ start: (controller) => controller.close() }), {
           headers: { "content-type": "text/event-stream" },
         });
@@ -843,13 +863,14 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       },
     });
     const client = new Client({ name: "test", version: "1" });
+    ctx.onTestFinished(() => client.close());
     await client.connect(transport);
-    await vi.waitFor(() => expect(getCount).toBe(1));
+    await notificationStarted.promise;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getCount).toBe(1);
 
     await client.close();
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 80);
-    });
+    await vi.advanceTimersByTimeAsync(80);
     expect(getCount).toBe(1);
   });
 

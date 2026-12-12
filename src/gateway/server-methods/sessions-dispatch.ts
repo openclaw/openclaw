@@ -1,3 +1,4 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -11,8 +12,10 @@ import { assertRequiredWorkerSelection } from "../../config/required-worker-prof
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import { ADMIN_SCOPE } from "../method-scopes.js";
 import { assertOperatorCloudProfileDispatchAllowed } from "../operator-role-policy.js";
+import { repositoryDispatchCredentialReader } from "../repository-dispatch.js";
 import {
   loadWorkerPlacementSessionRuntimeModule,
   resolveWorkerPlacementSessionTarget,
@@ -26,6 +29,7 @@ import { DEVICE_WORKER_PROVIDER_ID } from "../worker-environments/device-provide
 import { deviceUnavailableText } from "../worker-environments/device-provider.js";
 import { composePlacementAuthorization } from "../worker-environments/placement-authorization.js";
 import {
+  isPairedDeviceDestination,
   resolveProjectProfileDestination,
   resolveWorkerPlacementDestination,
 } from "../worker-environments/placement-destination.js";
@@ -58,6 +62,9 @@ function respondInvalidWorkerSession(respond: RespondFn, message: string): void 
 }
 
 const MAX_AUTO_DEVICE_PLACEMENT_ATTEMPTS = 3;
+// A paired device runs the session's tools on that machine, outside any sandbox.
+const REQUIRED_SANDBOX_DEVICE_ERROR =
+  "This session requires a sandbox, and a paired device runs its tools outside one. Keep it on the Gateway or choose a cloud worker.";
 
 async function withWorkerSessionTarget(
   method: "dispatch" | "move" | "reclaim",
@@ -209,6 +216,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
     context,
     client,
     signal,
+    hasCurrentClientAuthority,
     sessionMutationAuthorization,
   }) => {
     if (
@@ -244,6 +252,13 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         });
       assertCloudProfileAllowed();
       let { dispatchTarget } = resolved;
+      if (
+        entry.sandbox === "required" &&
+        (params.autoDevice === true || isPairedDeviceDestination(cfg, dispatchTarget))
+      ) {
+        respondInvalidWorkerSession(respond, REQUIRED_SANDBOX_DEVICE_ERROR);
+        return;
+      }
       if (
         entry.deviceFolder &&
         (params.autoDevice === true ||
@@ -413,6 +428,11 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
           respondWorkerDispatchError(error, respond);
           return;
         }
+        // The repository's default profile can be a paired device too.
+        if (entry.sandbox === "required" && isPairedDeviceDestination(cfg, dispatchTarget)) {
+          respondInvalidWorkerSession(respond, REQUIRED_SANDBOX_DEVICE_ERROR);
+          return;
+        }
       }
       if (!dispatchTarget) {
         respondInvalidWorkerSession(respond, "worker dispatch target is missing");
@@ -487,9 +507,22 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
                 ...candidateTarget,
                 ...(devicePlacement ? { devicePlacement } : {}),
               };
+              if (workspace.kind === "repository") {
+                request.readNativeCredential = repositoryDispatchCredentialReader({
+                  ...session,
+                  client,
+                  hasCurrentClientAuthority,
+                  requestDigest: sha256Hex(JSON.stringify(request)),
+                  assertCurrent: authorizeDispatch,
+                });
+              }
               const placement = await dispatchService.dispatch(
                 request,
                 (observed) => {
+                  if (request.readNativeCredential && observed.state === "requested") {
+                    // The durable placement retains the original authenticated source.
+                    acceptGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
+                  }
                   attemptedPlacement = { ...observed };
                   emitSessionsChanged(context, {
                     reason: "dispatch",
@@ -546,8 +579,16 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
       return;
     }
     return withWorkerSessionTarget("move", params, context, respond, async (resolved) => {
-      const { entry, session, service: placementService } = resolved;
+      const { cfg, entry, session, service: placementService } = resolved;
       const { sessionId, sessionKey } = session;
+      if (
+        entry.sandbox === "required" &&
+        params.target.kind !== "gateway" &&
+        isPairedDeviceDestination(cfg, params.target)
+      ) {
+        respondInvalidWorkerSession(respond, REQUIRED_SANDBOX_DEVICE_ERROR);
+        return;
+      }
       if (entry.deviceFolder) {
         respondInvalidWorkerSession(
           respond,

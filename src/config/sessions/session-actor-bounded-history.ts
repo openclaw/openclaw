@@ -36,12 +36,20 @@ export function readSessionActorBoundedHistory(
     .filter((node) => shouldProjectActiveEvent(node.entry))
     .map((node, activePosition) => {
       const row = state.events[node.index]!;
+      const event = row.event;
       return {
         rawSeq: row.rawSeq,
-        event: row.event,
+        event,
         node,
         activePosition,
         serialized_bytes: row.serializedBytes,
+        // Restart markers stay: they retire earlier prompt overrides for model context.
+        prompt_checkpoint: Number(
+          isRecord(event) &&
+            event.type === "custom" &&
+            event.customType === "openclaw.system-prompt" &&
+            !(isRecord(event.data) && event.data.restart === true),
+        ),
       };
     });
   const header = state.events.find((row) => isRecord(row.event) && row.event.type === "session");
@@ -81,13 +89,18 @@ export function readSessionActorBoundedHistory(
     }
     return transcriptEventContextEligibility(row.event) === 1 || retained.has(row.rawSeq);
   });
-  const selection = selectBoundedContextRows(eligible.toReversed(), headerBytes, boundedLimits);
-  const { selectedRows } = selection;
-  let { serializedBytes, truncated } = selection;
+  const selection = selectBoundedContextRows(
+    eligible.toReversed(),
+    headerBytes,
+    boundedLimits,
+    boundary && { serialized_bytes: boundary.serialized_bytes, matches: (row) => row === boundary },
+  );
+  const { selectedRows, boundaryReserved } = selection;
+  let { truncated } = selection;
   const rows = selectedRows.toSorted((left, right) => left.rawSeq - right.rawSeq);
   let injected: typeof boundary;
   if (boundary && !selectedRows.includes(boundary)) {
-    if (!boundedLimits || serializedBytes + boundary.serialized_bytes <= boundedLimits.maxBytes) {
+    if (!boundedLimits || boundaryReserved) {
       injected = boundary;
       rows.unshift(boundary);
     } else {
@@ -103,10 +116,11 @@ export function readSessionActorBoundedHistory(
     })),
     headerBytes,
     boundedLimits?.maxBytes,
+    boundaryReserved ? boundary?.rawSeq : undefined,
   );
   const bySequence = new Map(active.map((row) => [row.rawSeq, row]));
   rows.splice(0, rows.length, ...fitted.rows.map((row) => bySequence.get(row.seq)!));
-  serializedBytes = fitted.serializedBytes;
+  const serializedBytes = fitted.serializedBytes;
   truncated ||= fitted.truncated;
   if (injected && !rows.includes(injected)) {
     injected = undefined;
@@ -185,8 +199,8 @@ export function readSessionActorBoundedHistory(
       firstKeptRanges,
       persistedSuffixStartSeq: rows[0]?.rawSeq ?? (header ? header.rawSeq + 1 : 0),
       boundaryCount: boundaries.length,
-      events: structuredClone([...(header ? [header.event] : []), ...rows.map((row) => row.event)]),
-      cacheTtlProjectionPrefixes: structuredClone(cacheTtlProjectionPrefixes),
+      events: [...(header ? [header.event] : []), ...rows.map((row) => row.event)],
+      cacheTtlProjectionPrefixes,
       serializedBytes,
       totalEvents: active.length,
       transcriptMutationAt: version.updatedAt,

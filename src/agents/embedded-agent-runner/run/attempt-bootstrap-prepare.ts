@@ -12,7 +12,9 @@ import {
 } from "../../bootstrap-routing.js";
 import { buildBootstrapContextForFiles } from "../../embedded-agent-helpers/bootstrap.js";
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
+import { admittedWorkspaceMemoryPath } from "../../project-memory-bootstrap.js";
 import { isUnreadableWorkspaceBootstrapFile } from "../../workspace-bootstrap-read.js";
+import { resolveRunBootstrapWorkspaceDir } from "../../workspace-run.js";
 import {
   DEFAULT_BOOTSTRAP_FILENAME,
   isWorkspaceBootstrapPending,
@@ -25,7 +27,7 @@ import type { EmbeddedRunAttemptBase, EmbeddedRunAttemptParams } from "./types.j
 
 export async function prepareEmbeddedAttemptBootstrap(params: {
   attempt: Omit<EmbeddedRunAttemptBase, "workspaceDir" | "prompt" | "timeoutMs" | "runId"> &
-    Pick<EmbeddedRunAttemptParams, "operation">;
+    Pick<EmbeddedRunAttemptParams, "operation" | "preparedModelRuntime">;
   setup: Pick<
     EmbeddedAttemptSetup,
     "effectiveWorkspace" | "resolvedWorkspace" | "sessionAgentId"
@@ -36,9 +38,11 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
   isRawModelRun: boolean;
 }) {
   const { attempt } = params;
-  const bootstrapWorkspaceDir = attempt.bootstrapWorkspaceDir ?? params.setup.resolvedWorkspace;
-  // The selected session workspace owns execution. Agent bootstrap identity stays
-  // in the configured workspace; execution project instructions layer after it.
+  const bootstrapWorkspaceDir = await resolveRunBootstrapWorkspaceDir({
+    ...attempt,
+    workspaceDir: params.setup.resolvedWorkspace,
+    agentId: params.setup.sessionAgentId,
+  });
   const bootstrapPromptWorkspaceDir =
     bootstrapWorkspaceDir === params.setup.resolvedWorkspace
       ? params.setup.effectiveWorkspace
@@ -56,13 +60,13 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
   });
   const resolveWorkspaceBootstrapFiles = () =>
     resolveBootstrapFilesForRun({
-      bootstrapUserProfileId: attempt.bootstrapUserProfileId,
+      bootstrapUserProfileId: attempt.sessionUserProfileId,
       config: attempt.config,
       sessionKey: attempt.sessionKey,
       sessionId: attempt.sessionId,
       chatType: attempt.chatType,
       workspaceDir: bootstrapWorkspaceDir,
-      executionWorkspaceDir: params.setup.resolvedWorkspace,
+      executionWorkspaceDir: attempt.sessionRoot ?? params.setup.resolvedWorkspace,
       agentId: params.setup.sessionAgentId,
       warn: bootstrapWarn,
       contextMode: attempt.bootstrapContextMode,
@@ -169,9 +173,17 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     );
   }
 
+  const workspaceMemoryPath = admittedWorkspaceMemoryPath(
+    bootstrapWorkspaceDir,
+    hookAdjustedBootstrapFiles,
+    injectedContextFiles,
+    attempt.preparedModelRuntime?.activeProjectKeys,
+  );
   return {
     ...bootstrapBudget,
+    ...(workspaceMemoryPath && { workspaceMemoryPath }),
     bootstrapMode,
+    bootstrapCompleted: bootstrapRouting.bootstrapCompleted,
     contextFiles,
     bootstrapInjectionStats,
     shouldRecordCompletedBootstrapTurn,

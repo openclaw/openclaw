@@ -1,25 +1,34 @@
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { isStagedInputPath, stagedInputDirectoriesFromEntries } from "../../media/staged-inputs.js";
 import {
-  MAX_RECONCILIATION_ENTRIES,
+  MAX_WORKSPACE_RESULT_CHANGED_PATHS,
+  WorkspaceResultLimitError,
+} from "./workspace-inventory-limits.js";
+import {
   MAX_RECONCILIATION_FILE_BYTES,
   MAX_RECONCILIATION_TOTAL_BYTES,
   type WorkerWorkspaceManifest,
   type WorkerWorkspaceManifestEntry,
 } from "./workspace-manifest.js";
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
-import { isDerivedWorkspacePath, buildCacheInputPaths } from "./workspace-path-exclusions.js";
+import {
+  isDerivedWorkspacePath,
+  buildCacheInputPaths,
+  workspaceToolCacheHint,
+} from "./workspace-path-exclusions.js";
 
 type ManifestNode = WorkerWorkspaceManifestEntry | { path: string; type: "directory" };
 const OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX = "Cloud workspace result is too large: ";
+const WORKSPACE_FILE_LIMIT_GUIDANCE = "\nThe file limit is ";
 export const OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX =
   "Cloud workspace staged result exceeds its byte limit";
 const RECOVERY_CANDIDATES_PREFIX = "Largest new files: ";
-
 /** Worker errors preserve messages, not custom fields; these paths are advice, never authority. */
 export function workspaceSizeRecoveryPaths(error: Error): string[] {
   if (error.message.startsWith(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX)) {
-    return [error.message.slice(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX.length)];
+    const file = error.message.slice(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX.length);
+    const guidance = file.lastIndexOf(WORKSPACE_FILE_LIMIT_GUIDANCE);
+    return [guidance === -1 ? file.split("\nCache guidance: ", 1)[0]! : file.slice(0, guidance)];
   }
   if (!error.message.startsWith(OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX)) {
     return [];
@@ -39,6 +48,8 @@ export function workspaceSizeRecoveryPaths(error: Error): string[] {
 export type WorkspaceNode = ManifestNode | { path: string; type: "unsupported" } | undefined;
 
 type ManifestNodes = ReturnType<typeof manifestNodes>;
+type ComparisonNodes = { baseNodes: ManifestNodes; currentNodes: ManifestNodes };
+export type WorkspaceReconciliationPreparation = ReturnType<typeof prepareWorkspaceReconciliation>;
 export type WorkspacePreflightInput = {
   baseNodes: Array<[string, ManifestNode]>;
   currentNodes: WorkspacePreflightInput["baseNodes"];
@@ -109,9 +120,7 @@ export function hasPathAncestor(paths: ReadonlySet<string>, entryPath: string): 
 export function changedPaths(
   base: WorkerWorkspaceManifest,
   current: WorkerWorkspaceManifest,
-  signal?: AbortSignal,
 ): Set<string> {
-  signal?.throwIfAborted();
   return diffNodePaths(manifestNodes(base), manifestNodes(current));
 }
 
@@ -135,20 +144,12 @@ export function diffNodePaths(baseNodes: ManifestNodes, currentNodes: ManifestNo
 export function prepareWorkspaceReconciliation(
   base: WorkerWorkspaceManifest,
   current: WorkerWorkspaceManifest,
+  nodes?: ComparisonNodes,
 ) {
-  const baseNodes = manifestNodes(base);
-  const currentNodes = manifestNodes(current);
-  const changed = diffNodePaths(baseNodes, currentNodes);
-  const inspected = new Set(changed);
-  for (const entryPath of changed) {
-    for (const ancestor of workspacePathAncestors(entryPath)) {
-      inspected.add(ancestor);
-    }
-  }
   const preflight: WorkspacePreflightInput = {
     baseNodes: [],
     currentNodes: [],
-    changedPaths: [...changed],
+    changedPaths: [],
     buildCacheInputs:
       base.buildCacheInputs === undefined && current.buildCacheInputs === undefined
         ? undefined
@@ -159,6 +160,24 @@ export function prepareWorkspaceReconciliation(
             ]),
           ],
   };
+  if (!nodes && base === current) {
+    return {
+      preflight,
+      includePaths: current.baseCommit ? new Set(manifestNodes(current).keys()) : undefined,
+    };
+  }
+  const { baseNodes, currentNodes } = nodes ?? {
+    baseNodes: manifestNodes(base),
+    currentNodes: manifestNodes(current),
+  };
+  const changed = diffNodePaths(baseNodes, currentNodes);
+  preflight.changedPaths = [...changed];
+  const inspected = new Set(changed);
+  for (const entryPath of changed) {
+    for (const ancestor of workspacePathAncestors(entryPath)) {
+      inspected.add(ancestor);
+    }
+  }
   for (const entryPath of inspected) {
     const previous = baseNodes.get(entryPath);
     const next = currentNodes.get(entryPath);
@@ -169,22 +188,34 @@ export function prepareWorkspaceReconciliation(
       preflight.currentNodes.push([entryPath, next]);
     }
   }
-  return { baseNodes, currentNodes, changed, preflight };
+  return {
+    preflight,
+    includePaths: current.baseCommit
+      ? new Set([...baseNodes.keys(), ...currentNodes.keys()])
+      : undefined,
+  };
 }
 
 export function parseChangedWorkspaceResult(
   base: WorkerWorkspaceManifest,
   current: WorkerWorkspaceManifest,
-  enforceRecordLimit = true,
+  enforceChangeLimit = true,
+  nodes?: ComparisonNodes,
 ): { changed: boolean; entries: WorkerWorkspaceManifestEntry[] } {
-  const remainingBase = manifestNodes(base);
-  let recordCount = 0;
+  if (!nodes && base === current) {
+    return { changed: false, entries: [] };
+  }
+  const { baseNodes, currentNodes } = nodes ?? {
+    baseNodes: manifestNodes(base),
+    currentNodes: manifestNodes(current),
+  };
+  let changedPathCount = 0;
   const entries: WorkerWorkspaceManifestEntry[] = [];
   const newFiles: Array<Extract<WorkerWorkspaceManifestEntry, { type: "file" }>> = [];
-  for (const entry of manifestNodes(current).values()) {
-    const previous = remainingBase.get(entry.path);
+  for (const entry of currentNodes.values()) {
+    const previous = baseNodes.get(entry.path);
     if (!sameEntry(previous, entry)) {
-      recordCount += previous ? 2 : 1;
+      changedPathCount++;
       if (entry.type !== "directory") {
         entries.push(entry);
         if (!previous && entry.type === "file" && entry.size > 0) {
@@ -192,24 +223,33 @@ export function parseChangedWorkspaceResult(
         }
       }
     }
-    remainingBase.delete(entry.path);
   }
-  recordCount += remainingBase.size;
-  if (enforceRecordLimit && recordCount > MAX_RECONCILIATION_ENTRIES) {
-    throw new Error(
-      `Cloud workspace reconciliation exceeds the ${MAX_RECONCILIATION_ENTRIES} entry limit`,
+  for (const entryPath of baseNodes.keys()) {
+    if (!currentNodes.has(entryPath)) {
+      changedPathCount++;
+    }
+  }
+  if (enforceChangeLimit && changedPathCount > MAX_WORKSPACE_RESULT_CHANGED_PATHS) {
+    throw new WorkspaceResultLimitError(
+      `Workspace result changes ${changedPathCount} files/directories (limit ${MAX_WORKSPACE_RESULT_CHANGED_PATHS}).`,
     );
   }
   let totalBytes = 0;
   for (const entry of entries) {
     if (entry.type === "file" && entry.size > MAX_RECONCILIATION_FILE_BYTES) {
-      throw new Error(OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX + entry.path);
+      throw new Error(
+        OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX +
+          entry.path +
+          WORKSPACE_FILE_LIMIT_GUIDANCE +
+          `${MAX_RECONCILIATION_FILE_BYTES / (1024 * 1024)} MiB. Move this file outside the workspace or reduce its size, then retry.` +
+          workspaceToolCacheHint(entry.path),
+      );
     }
     totalBytes += entry.type === "file" ? entry.size : Buffer.byteLength(entry.target);
   }
   if (totalBytes > MAX_RECONCILIATION_TOTAL_BYTES) {
     const candidates = newFiles.toSorted((left, right) => right.size - left.size).slice(0, 5);
-    throw new Error(
+    throw new WorkspaceResultLimitError(
       OVERSIZED_WORKSPACE_TOTAL_ERROR_PREFIX +
         ": " +
         totalBytes +
@@ -219,8 +259,9 @@ export function parseChangedWorkspaceResult(
         MAX_RECONCILIATION_TOTAL_BYTES +
         " byte limit.\n" +
         RECOVERY_CANDIDATES_PREFIX +
-        JSON.stringify(candidates.map((entry) => entry.path)),
+        JSON.stringify(candidates.map((entry) => entry.path)) +
+        "\n",
     );
   }
-  return { changed: recordCount > 0, entries };
+  return { changed: changedPathCount > 0, entries };
 }

@@ -1,5 +1,11 @@
-/** Provider-declared execution mode; omission leaves the provider default unchanged. */
-export type DecisionReasoning = "auto" | "off" | "on";
+import type { ModelDecisionCapabilities } from "@openclaw/model-catalog-core/model-catalog-types";
+import type { DecisionEntry, DecisionReasoning } from "./input-types.js";
+
+/** Core-owned evidence preparation inside the admitted provider/model lifetime. */
+export type PrepareDecisionState = (
+  limits: ModelDecisionCapabilities["limits"] | undefined,
+  signal: AbortSignal,
+) => Promise<DecisionEntry | undefined>;
 
 export type DecisionExecutionLifetime = {
   /** Composed by host from caller, per-call deadline, and retirement. */
@@ -9,7 +15,7 @@ export type DecisionExecutionLifetime = {
 };
 
 export type DecisionExecutionContext = DecisionExecutionLifetime & {
-  /** Check synchronously at physical dispatch, including after DNS or worker queue waits.
+  /** Check synchronously when each request starts, and again after a queue wait or before a retry.
    * False closes this request; a thrown caller authority assertion remains terminal. */
   readonly isAdmissible: () => boolean;
 };
@@ -24,6 +30,12 @@ export type DecisionEvaluateOptions = {
   /** Budget includes preparation; provider cleanup remains physically awaited. */
   readonly timeoutMs: number;
   readonly signal: AbortSignal;
+  /**
+   * Caller-owned authority (for example a revocable data grant). The host calls it
+   * before preparation, at every physical dispatch and retry, and before completion;
+   * a throw ends the request and rejects with that error.
+   */
+  readonly assertCurrent?: () => void;
 };
 
 /** Adds only provider-declared reasoning to the established caller contract. */

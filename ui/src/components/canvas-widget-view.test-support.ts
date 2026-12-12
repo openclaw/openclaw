@@ -77,6 +77,7 @@ export function mount(
   docId = "cv_inline",
   parent: Element | ShadowRoot = document.body,
   operatorScopes?: string[],
+  inputPreview?: OpenClawCanvasWidgetView["inputPreview"],
 ) {
   const view = new CanvasWidgetView.Element();
   const listeners = new Set<GatewayEventListener>();
@@ -125,6 +126,7 @@ export function mount(
       } as unknown as ApplicationContext);
     }
   });
+  view.inputPreview = inputPreview;
   view.docId = docId;
   view.sessionKey = "agent:main:widget-test";
   view.messageTimestamp = Date.now();
@@ -194,7 +196,7 @@ export function expectRead(widgetClient: WidgetClient, docId: string) {
 
 export function expectRecovering(view: OpenClawCanvasWidgetView) {
   expect(alert(view)).toBeNull();
-  expect(notice(view)).toContain("recover automatically");
+  expect(notice(view)).toContain("reconnects automatically");
 }
 
 export const alert = (view: Element) => view.querySelector('[role="alert"]');

@@ -198,7 +198,9 @@ it("reports denial without disrupting the connection and permits a retry", async
   button.click();
   button.click();
   expect(f.requestWindow).toHaveBeenCalledOnce();
-  await waitForSolid(() => expect(f.alert()?.textContent).toContain("Check browser permissions"));
+  await waitForSolid(() =>
+    expect(f.alert()?.textContent).toContain("Couldn’t show the desktop in Picture-in-Picture."),
+  );
   expect(f.button().disabled).toBe(false);
   expect(f.button()).toBe(button);
   expect(f.panel.querySelector(".desktop-surface")).toBe(surface);
@@ -211,7 +213,9 @@ it("reports denial without disrupting the connection and permits a retry", async
     expect(button.disabled).toBe(true);
   });
   retry.reject(new DOMException("denied", "NotAllowedError"));
-  await waitForSolid(() => expect(f.alert()?.textContent).toContain("Check browser permissions"));
+  await waitForSolid(() =>
+    expect(f.alert()?.textContent).toContain("Couldn’t show the desktop in Picture-in-Picture."),
+  );
 });
 
 type Fixture = Awaited<ReturnType<typeof setup>>;
@@ -259,7 +263,9 @@ it("closes an active mirror on disconnect and stops failed frame copies instead 
   });
   f.tick(0);
   expect([f.popup.closed, f.frames.size, f.disconnect.mock.calls.length]).toEqual([true, 0, 0]);
-  await waitForSolid(() => expect(f.alert()?.textContent).toContain("Check browser permissions"));
+  await waitForSolid(() =>
+    expect(f.alert()?.textContent).toContain("Couldn’t show the desktop in Picture-in-Picture."),
+  );
   f.popup.closed = false;
   f.drawImage.mockReset();
   await f.panel.updateComplete;

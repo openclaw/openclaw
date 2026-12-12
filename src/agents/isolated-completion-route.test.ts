@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createOAuthRefreshCredential } from "./auth-profiles/credential-fixtures.test-support.js";
-import type { AgentHarnessIsolatedCompletionParamsV2 } from "./harness/types.js";
+import type { AgentHarness, AgentHarnessIsolatedCompletionParamsV2 } from "./harness/types.js";
 import {
   isolatedAssistant,
   isolatedCompletionMocks as mocks,
@@ -13,8 +13,17 @@ import {
 } from "./isolated-completion.test-support.js";
 import type * as RuntimeAuth from "./runtime-plan/prepare-auth.js";
 
+const nativeCatalog = vi.hoisted(() => ({ load: vi.fn() }));
+// mock-isolation: Native model/list rows come from the fixture, never a Codex app-server.
+vi.mock("./prepared-model-catalog.js", () => ({
+  getPublishedPreparedModelCatalogOwnerSnapshot: () => ({
+    loadNativeModelCatalog: nativeCatalog.load,
+  }),
+}));
+
 // The shared fixture must register mocks before other runtime modules load.
-const { resolveIsolatedCompletionRuntime } = await import("./isolated-completion-route.js");
+const { resolveIsolatedCompletionRuntime, resolveIsolatedCompletionAuthorizationOwner } =
+  await import("./isolated-completion-route.js");
 
 beforeEach(resetIsolatedCompletionTestState);
 
@@ -91,3 +100,81 @@ it.each([false, true])(
     expect(dispatch).toHaveBeenCalledOnce();
   },
 );
+
+it("retains OAuth ownership on an API destination without converting the grant to an API key", () => {
+  const plan = {
+    providerForAuth: "openai",
+    authProfileProviderForAuth: "openai",
+    harnessAuthProvider: "openai",
+    modelRoute: {
+      provider: "openai",
+      modelId: "gpt-test",
+      api: "openai-responses" as const,
+      baseUrl: "https://api.openai.com/v1",
+      authRequirement: "api-key" as const,
+      requestTransportOverrides: "none" as const,
+    },
+  };
+  expect(
+    resolveIsolatedCompletionAuthorizationOwner({
+      ...plan,
+      selectedAuthMode: "oauth",
+      selectedAuthFlow: "chatgpt-token-sharing",
+    }),
+  ).toBe("harness");
+  expect(
+    resolveIsolatedCompletionAuthorizationOwner({ ...plan, selectedAuthMode: "api-key" }),
+  ).toBe("host");
+});
+
+it("serves an implicit Codex completion on OpenClaw only when Codex does not list the model", async () => {
+  nativeCatalog.load.mockResolvedValue({
+    entries: [{ provider: "openai", id: "gpt-5.5", name: "GPT-5.5", nativeRuntime: "codex" }],
+    routeVariants: [],
+  });
+  const harness: AgentHarness = {
+    id: "codex",
+    label: "Codex",
+    supports: () => ({ supported: true }),
+    runAttempt: vi.fn(),
+    loadModelCatalog: vi.fn(),
+    runIsolatedCompletionV2: vi.fn(),
+  };
+  mocks.resolveAgentHarnessSelectionDecision.mockImplementation(
+    ({ agentHarnessRuntimeOverride }) =>
+      agentHarnessRuntimeOverride === "openclaw"
+        ? {
+            policy: { runtime: "openclaw", runtimeSource: "model" },
+            selectedHarnessId: "openclaw",
+            selectedReason: "forced_openclaw",
+            candidates: [],
+            builtIn: true,
+          }
+        : {
+            policy: {
+              runtime: "codex",
+              runtimeSource: agentHarnessRuntimeOverride ? "model" : "implicit",
+            },
+            selectedHarnessId: "codex",
+            selectedReason: "forced_plugin",
+            candidates: [],
+            builtIn: false,
+            harness,
+            ownerPluginId: "codex",
+          },
+  );
+  const route = (model: string, agentHarnessRuntimeOverride?: string) =>
+    resolveIsolatedCompletionRuntime({
+      config: {},
+      provider: "openai",
+      model,
+      ...(agentHarnessRuntimeOverride ? { agentHarnessRuntimeOverride } : {}),
+    });
+
+  await expect(route("gpt-5.4-mini")).resolves.toEqual({ id: "openclaw", kind: "api" });
+  await expect(route("gpt-5.5")).resolves.toMatchObject({ id: "codex", kind: "harness" });
+  await expect(route("gpt-5.4-mini", "codex")).resolves.toMatchObject({
+    id: "codex",
+    kind: "harness",
+  });
+});

@@ -1,15 +1,18 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { ok } from "@openclaw/normalization-core/result";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
-import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.js";
-import { createTalkFileTranscriptionSession } from "../gateway/talk/file-transcription.js";
+import {
+  createTalkFileTranscriptionSession,
+  resolveTalkFileTranscriptionConfig,
+} from "../gateway/talk/file-transcription.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { installPinnedHostnameTestHooks } from "./audio.test-helpers.js";
 import { transcribeOpenAiCompatibleAudio } from "./openai-compatible-audio.js";
-import type { MediaUnderstandingProvider } from "./types.js";
+import type { MediaUnderstandingProvider } from "./provider-types.js";
 
 const cli = vi.hoisted(() => vi.fn());
 vi.mock("../process/exec.js", async (importOriginal) => ({
@@ -102,16 +105,7 @@ it.each([
         const transcripts: string[] = [];
         let current = true;
         const session = createTalkFileTranscriptionSession(
-          {
-            cfg,
-            agentId: "main",
-            agentDir: resolveAgentDir(cfg, "main"),
-            workspaceDir: resolveAgentWorkspaceDir(cfg, "main"),
-            maxBytes: 8192,
-            ready: true,
-            provider: providerId,
-            providers: [{ id: providerId, models: ["whisper"], configured: true }],
-          },
+          expectDefined(await resolveTalkFileTranscriptionConfig(cfg), "file transcription config"),
           { onTranscript: (text) => transcripts.push(text) },
           () => {
             if (!current) {

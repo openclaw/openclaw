@@ -1,4 +1,5 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { showConfirmDialog, type ConfirmDialogOptions } from "../../components/confirm-dialog.ts";
 import { showSecretRevealDialog } from "../../components/secret-reveal-dialog.tsx";
 import { t } from "../../i18n/index.ts";
@@ -87,7 +88,9 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
       const controller = new AbortController();
       pending = controller;
       try {
-        const { showInputDialog } = await import("../../components/input-dialog.tsx");
+        const { showInputDialog } = await retryControlUiImport(
+          () => import("../../components/input-dialog.tsx"),
+        );
         await showInputDialog({
           signal: controller.signal,
           title: t("devices.inventory.renameTitle", { name: device.name }),
@@ -160,18 +163,21 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
           ),
       );
     },
-    confirmTokenRevoke(deviceId: string, role: string): Promise<void> {
+    confirmTokenRevoke(device: { id: string; name: string }, role: string): Promise<void> {
       return confirmDestructiveAction(
         {
-          title: t("devices.inventory.revokePromptTitle", { role }),
+          title:
+            device.name === device.id
+              ? t("devices.inventory.revokePromptTitle", { role })
+              : t("devices.inventory.revokeNamedPromptTitle", { name: device.name }),
           message: t("devices.inventory.revokePromptBody"),
-          details: t("devices.inventory.deviceId", { id: deviceId }),
+          details: t("devices.inventory.deviceId", { id: device.id }),
           confirmLabel: t("devices.inventory.revoke"),
         },
         () =>
           host.runInventoryTask((pageState) =>
             revokeDeviceToken(pageState, {
-              deviceId,
+              deviceId: device.id,
               gatewayUrl: host.gatewayUrl(),
               role,
             }),
@@ -205,7 +211,6 @@ export function createDevicesDialogs(host: DevicesDialogHost) {
           : showSecretRevealDialog({
               // The title names the device; the body reassures about the outcome.
               title: t("devices.inventory.rotateWithheldTitle", { device: device.name }),
-              status: "success",
               message: t("devices.inventory.rotateWithheldNext"),
               callout: t("devices.inventory.rotateWithheldException"),
               acknowledgeLabel: t("common.close"),

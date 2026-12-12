@@ -1,5 +1,6 @@
 import type { GitHubPublicationExecutionRow } from "../state/github-publication-read.types.js";
 import { captureResidentUserProfileAccess } from "../state/user-profile-list.js";
+import { OperatorRefusalError } from "./operator-refusal.js";
 
 type RecordedPublication = {
   url: string;
@@ -13,13 +14,35 @@ type RecordedPublication = {
   >;
 };
 
-/** Inspection verifies recorded publications are public; other readers require linked identity. */
+/** Full-write assistance retains live action authority; ordinary readers require linked identity. */
 export function captureOwnGitHubPullRequestReader(
-  profileId: string,
+  profileId: string | undefined,
   getHost: () => string,
   publication?: RecordedPublication,
+  assertOperatorWrite?: () => void,
 ) {
   const host = getHost();
+  if (assertOperatorWrite) {
+    const assertCurrent = () => {
+      assertOperatorWrite();
+      if (getHost() !== host) {
+        throw new Error("The GitHub host changed; retry inspection.");
+      }
+    };
+    assertCurrent();
+    const accountIds: number[] = [];
+    return {
+      host,
+      accountIds,
+      publication,
+      operatorWrite: true,
+      identity: JSON.stringify(["operator.write", profileId, host]),
+      assertCurrent,
+    };
+  }
+  if (!profileId) {
+    throw new OperatorRefusalError("channel-unverified", { action: "inspect this PR" });
+  }
   const profile = captureResidentUserProfileAccess(profileId);
   const accountIds = () => {
     const facts = profile.readCurrentFacts();
@@ -32,14 +55,13 @@ export function captureOwnGitHubPullRequestReader(
   };
   const admittedIds = accountIds();
   if (!admittedIds.length && !publication) {
-    throw new Error(
-      "Link a verified GitHub account on the configured host before inspecting your PR.",
-    );
+    throw new OperatorRefusalError("github-not-linked", { action: "inspect this PR" });
   }
   return {
     host,
     accountIds: admittedIds,
     publication,
+    operatorWrite: false,
     identity: JSON.stringify([
       profileId,
       host,

@@ -2,6 +2,7 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.R
+import ai.openclaw.app.gateway.formatGatewayAuthority
 import ai.openclaw.app.gateway.normalizeGatewayTlsFingerprintInput
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
@@ -43,6 +44,13 @@ internal fun GatewayTrustDialog(
         )
       }
 
+      prompt.systemTrustLost -> {
+        val fingerprint = prompt.fingerprintSha256.orEmpty()
+        nativeString(
+          "This saved Gateway now presents a certificate this device does not trust. The connection may be intercepted. Continue only after verifying the new fingerprint on the Gateway host.\n\nNew SHA-256:\n$fingerprint",
+        )
+      }
+
       prompt.previousFingerprintSha256.isNullOrBlank() -> {
         stringResource(R.string.gateway_trust_first_seen, prompt.fingerprintSha256)
       }
@@ -62,6 +70,13 @@ internal fun GatewayTrustDialog(
     title = stringResource(R.string.trust_this_gateway),
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+          text =
+            formatGatewayAuthority(prompt.endpoint.host, prompt.endpoint.port) +
+              prompt.endpoint.contextPath,
+          style = ClawTheme.type.body,
+          color = ClawTheme.colors.text,
+        )
         Text(message, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
         if (prompt.systemTrustAvailable) {
           Text(

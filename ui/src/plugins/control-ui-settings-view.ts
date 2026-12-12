@@ -1,7 +1,11 @@
 import { raceWithTimeout } from "@openclaw/retry";
 import type { ControlUiSettingsPlacement } from "../../../src/plugin-sdk/control-ui-settings.js";
+import { registerPluginManagementEnglish } from "../i18n/locales/en-plugin-management.ts";
+import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { controlUiPluginDistributions } from "./control-ui-distribution.ts";
+import { controlUiSettingsDistributions } from "./control-ui-settings-distribution.ts";
+
+registerEnglishCatalog(registerPluginManagementEnglish);
 
 function sameSettingsPlacement(a: ControlUiSettingsPlacement, b: ControlUiSettingsPlacement) {
   return (
@@ -17,13 +21,17 @@ export async function loadPackagedSettingsView(
   lifetimes: Set<AbortController>,
 ) {
   signal.throwIfAborted();
-  const matches = controlUiPluginDistributions.filter((entry) =>
-    entry.settingsViews?.some((item) => sameSettingsPlacement(item, placement)),
+  const matches = controlUiSettingsDistributions.filter((entry) =>
+    entry.settingsViews.some((item) => sameSettingsPlacement(item, placement)),
   );
   if (matches.length !== 1) {
     throw new Error("Settings presentation requires one packaged owner.");
   }
   const distribution = matches[0]!;
+  // The IDs this placement's view may draw, for the host rows to admit.
+  const settings = distribution.settingsViews.find((item) =>
+    sameSettingsPlacement(item, placement),
+  )!.settings;
   const abort = new AbortController();
   const lifetime = AbortSignal.any([signal, abort.signal]);
   const disposers = new Set<() => void>();
@@ -55,21 +63,21 @@ export async function loadPackagedSettingsView(
       ),
       15_000,
       () => {
-        throw new Error("Settings presentation timed out.");
+        throw new Error(t("pluginUi.settingsTimedOut"));
       },
     );
     lifetime.throwIfAborted();
     if (
       module.pluginId !== distribution.pluginId ||
       !Array.isArray(module.settingsViews) ||
-      module.settingsViews.length !== distribution.settingsViews?.length
+      module.settingsViews.length !== distribution.settingsViews.length
     ) {
       throw new Error("Settings presentation does not match its packaged owner and placements.");
     }
     const declared = module.settingsViews.every(
       (view) =>
         typeof view.mount === "function" &&
-        distribution.settingsViews?.some((item) => sameSettingsPlacement(item, view.placement)),
+        distribution.settingsViews.some((item) => sameSettingsPlacement(item, view.placement)),
     );
     const views = module.settingsViews.filter((view) =>
       sameSettingsPlacement(view.placement, placement),
@@ -81,7 +89,7 @@ export async function loadPackagedSettingsView(
     for (const style of styles) {
       style.media = "all";
     }
-    return { view, signal: lifetime, dispose };
+    return { view, settings, signal: lifetime, dispose };
   } catch (error) {
     dispose();
     throw error;

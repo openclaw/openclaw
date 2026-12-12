@@ -18,7 +18,6 @@ import {
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { sha256Hex } from "./crypto-digest.js";
 import { pinDirectory, sha256File } from "./directory-durability.js";
-import { formatErrorMessage } from "./errors.js";
 import { sameFileMutationFingerprint } from "./file-descriptor.js";
 import { root as safeRoot } from "./fs-safe.js";
 import { resolveRequiredHomeDir } from "./home-dir.js";
@@ -26,7 +25,6 @@ import { lstatIfExists } from "./path-existence.js";
 import { SQLITE_SIDECAR_SUFFIXES } from "./sqlite-files.js";
 import { resolveLegacyStateDirMigrationCandidates } from "./state-migrations.state-dir.js";
 import { resolveUpdateCaptureRoot } from "./update-capture-paths.js";
-import { UPDATE_CAPTURE_PRIVACY_MARKER } from "./update-capture-privacy-marker.js";
 import {
   assertUpdateRecoverySealComplete,
   hasPendingUpdateRecoverySeal,
@@ -72,10 +70,7 @@ export async function withVerifiedUpdateRecoveryBackup<T>(
           }
         }
       }
-      const actual = await fileDigest(pathname);
-      if (actual.sha256 !== entry.sha256 || actual.size !== entry.size) {
-        throw new Error(`Preservation payload does not match its manifest: ${entry.sourcePath}`);
-      }
+      await verifyRecoveryFile(pathname, entry);
     }
     await pin.assertCurrent();
     return await inspect(manifest);
@@ -107,6 +102,40 @@ async function fileDigest(pathname: string): Promise<{ size: number; sha256: str
   } finally {
     await source.handle.close();
   }
+}
+
+async function verifyRecoveryFile(
+  pathname: string,
+  entry: Extract<UpdateRecoveryBackupManifest["entries"][number], { kind: "file" }>,
+) {
+  const actual = await fileDigest(pathname);
+  if (actual.sha256 !== entry.sha256 || actual.size !== entry.size) {
+    throw new Error(`Preservation payload does not match its manifest: ${entry.sourcePath}`);
+  }
+  return pathname;
+}
+
+/** Verify only the authored file that Doctor changed, using the paths in the sealed capture. */
+export function readVerifiedOriginalConfigPath(
+  ref: UpdateRecoveryBackupRef,
+  writtenIncludePath?: string,
+): Promise<string | undefined> {
+  return withRecoveryMetadata(ref, async ({ manifest }) => {
+    const sourcePath = writtenIncludePath
+      ? path.resolve(path.dirname(manifest.configPath), writtenIncludePath)
+      : manifest.configPath;
+    if (!manifest.configPaths.includes(sourcePath)) {
+      return undefined;
+    }
+    const source = manifest.entries.find((entry) => entry.sourcePath === sourcePath);
+    const file =
+      source?.kind === "symlink"
+        ? manifest.entries.find((entry) => entry.sourcePath === source.contentPath)
+        : source;
+    return file?.kind === "file"
+      ? verifyRecoveryFile(path.join(ref.directory, file.archivePath), file)
+      : undefined;
+  });
 }
 
 const MAX_MANIFEST_BYTES = 128 * 1024 * 1024;
@@ -154,7 +183,10 @@ function assertManifestSelectedScope(
   manifest: UpdateRecoveryBackupManifest,
   scopes: Map<string, Set<string>>,
 ) {
-  if (!scopes.get(manifest.stateDir)?.has(manifest.configPath)) {
+  // Resolve directory aliases without rewriting sealed provenance or following the config entry.
+  const stateDir = resolvePathViaExistingAncestorSync(manifest.stateDir);
+  const configPath = canonicalEntryPath(manifest.configPath);
+  if (!scopes.get(stateDir)?.has(configPath)) {
     throw new Error("Update recovery backup belongs to another selected state or configuration.");
   }
 }
@@ -456,6 +488,16 @@ export async function readUpdateRecoveryBaselineIdentity(params: {
   if (present.length !== 1) {
     throw new Error("Multiple original update captures belong to this run; preserve all evidence.");
   }
+  if (
+    !expectedRef &&
+    !(await lstatIfExists(path.join(directory, "manifest.json"), "ENOENT")) &&
+    !(await hasPendingUpdateRecoverySeal(directory))
+  ) {
+    // Failed best-effort capture keeps unsealed evidence without a manifest.
+    // The updater already reported it; there is no baseline to reuse.
+    params.assertCurrent();
+    return undefined;
+  }
   let identity:
     | { ref: UpdateRecoveryBackupRef; manifest: UpdateRecoveryBackupManifest }
     | undefined;
@@ -536,82 +578,66 @@ type UpdateRecoveryBackupRead =
       run: UpdateRunRecord | undefined;
     }
   | { kind: "incomplete"; directory: string }
-  | { kind: "unreadable"; directory: string; error: string };
+  | { kind: "unreadable"; directory: string; error: unknown };
 
 export async function readUpdateRecoveryBackups(
-  readRun = getUpdateRunAsync,
+  readRun: typeof getUpdateRunAsync,
+  directories: readonly string[],
 ): Promise<UpdateRecoveryBackupRead[]> {
   const result: UpdateRecoveryBackupRead[] = [];
   const scopes = captureScopes(process.env);
-  for (const stateDir of scopes.keys()) {
-    const store = resolveUpdateCaptureRoot(stateDir);
-    if (!(await lstatIfExists(store, "ENOENT"))) {
-      continue;
-    }
-    for (const captureId of await fs.readdir(store)) {
-      const directory = path.join(store, captureId);
-      const entry = await lstatIfExists(directory, "ENOENT");
-      // Producers mark capture directories before staging payloads. Other entries
-      // (including OS metadata, schema archives, and rehearsal scratch) are unrelated.
+  for (const directory of directories) {
+    const captureId = path.basename(directory);
+    try {
+      const manifestPath = path.join(directory, "manifest.json");
+      const manifestEntry = await lstatIfExists(manifestPath, "ENOENT");
       if (
-        !entry?.isDirectory() ||
-        !(
-          await lstatIfExists(path.join(directory, UPDATE_CAPTURE_PRIVACY_MARKER), "ENOENT")
-        )?.isFile()
+        /^[a-zA-Z0-9_-]{1,128}$/u.test(captureId) &&
+        (!manifestEntry || (await hasPendingUpdateRecoverySeal(directory)))
       ) {
+        result.push({ kind: "incomplete", directory });
         continue;
       }
-      try {
-        const manifestPath = path.join(directory, "manifest.json");
-        const manifestEntry = await lstatIfExists(manifestPath, "ENOENT");
-        if (
-          /^[a-zA-Z0-9_-]{1,128}$/u.test(captureId) &&
-          (!manifestEntry || (await hasPendingUpdateRecoverySeal(directory)))
-        ) {
-          result.push({ kind: "incomplete", directory });
-          continue;
-        }
-        if (!manifestEntry?.isFile()) {
-          throw new Error(
-            `Unresolved update capture ${directory} has incomplete publication. Inspection only: openclaw update status --json; npx openclaw@latest doctor --fix. Earlier captures are retained.`,
-          );
-        }
-        const source = await safeRoot(directory, { symlinks: "reject", hardlinks: "reject" });
-        const raw = await source.readText("manifest.json", {
-          maxBytes: MAX_MANIFEST_BYTES,
-        });
-        const manifest = parseUpdateRecoveryBackupManifest(raw);
-        const ref = { directory, manifestPath, manifestSha256: sha256Hex(raw) };
-        assertManifestLocation(ref, manifest);
-        assertManifestSelectedScope(manifest, scopes);
-        const run = await readRun(manifest.runId);
-        const capture = run?.origin.updateRecoveryCapture;
-        if (capture && capture.manifestSha256 !== ref.manifestSha256) {
-          throw new Error(
-            `Update capture identity changed: ${manifestPath}. Inspect with openclaw update status --json; npx openclaw@latest doctor --fix.`,
-          );
-        }
-        const terminalPath = path.join(directory, "outcome.json");
-        let outcome: Outcome;
-        if (await lstatIfExists(terminalPath, "ENOENT")) {
-          const terminal = recordedOutcomeSchema.parse(
-            await source.readJson("outcome.json", {
-              maxBytes: MAX_UPDATE_RECOVERY_OUTCOME_BYTES,
-            }),
-          );
-          if (terminal.manifestSha256 !== ref.manifestSha256) {
-            throw new Error(`Update recovery outcome refers to another manifest: ${manifestPath}`);
-          }
-          outcome = terminal;
-        } else {
-          outcome = { status: capture?.status ?? "pending", error: capture?.error };
-        }
-        // One ledger observation owns this projection; known absence is not a reason to reread.
-        result.push({ kind: "sealed", ref, manifest, outcome, run });
-      } catch (error) {
-        // A damaged marked capture remains evidence; it cannot hide verified neighbors.
-        result.push({ kind: "unreadable", directory, error: formatErrorMessage(error) });
+      if (!manifestEntry?.isFile()) {
+        throw new Error(
+          `Unresolved update capture ${directory} has incomplete publication. Inspection only: openclaw update status --json; npx openclaw@latest doctor --fix. Earlier captures are retained.`,
+        );
       }
+      const source = await safeRoot(directory, { symlinks: "reject", hardlinks: "reject" });
+      const raw = await source.readText("manifest.json", {
+        maxBytes: MAX_MANIFEST_BYTES,
+      });
+      const manifest = parseUpdateRecoveryBackupManifest(raw);
+      const ref = { directory, manifestPath, manifestSha256: sha256Hex(raw) };
+      assertManifestLocation(ref, manifest);
+      assertManifestSelectedScope(manifest, scopes);
+      const run = await readRun(manifest.runId);
+      const capture = run?.origin.updateRecoveryCapture;
+      if (capture && capture.manifestSha256 !== ref.manifestSha256) {
+        throw new Error(
+          `Update capture identity changed: ${manifestPath}. Inspect with openclaw update status --json; npx openclaw@latest doctor --fix.`,
+        );
+      }
+      const terminalPath = path.join(directory, "outcome.json");
+      let outcome: Outcome;
+      if (await lstatIfExists(terminalPath, "ENOENT")) {
+        const terminal = recordedOutcomeSchema.parse(
+          await source.readJson("outcome.json", {
+            maxBytes: MAX_UPDATE_RECOVERY_OUTCOME_BYTES,
+          }),
+        );
+        if (terminal.manifestSha256 !== ref.manifestSha256) {
+          throw new Error(`Update recovery outcome refers to another manifest: ${manifestPath}`);
+        }
+        outcome = terminal;
+      } else {
+        outcome = { status: capture?.status ?? "pending", error: capture?.error };
+      }
+      // One ledger observation owns this projection; known absence is not a reason to reread.
+      result.push({ kind: "sealed", ref, manifest, outcome, run });
+    } catch (error) {
+      // A damaged marked capture remains evidence; it cannot hide verified neighbors.
+      result.push({ kind: "unreadable", directory, error });
     }
   }
   return result.toSorted((a, b) => {

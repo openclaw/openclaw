@@ -24,6 +24,7 @@ import path from "node:path";
 import { PerformanceObserver, performance } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { sampledOwnerBytes } from "../lib/sampled-owner-allocation.mjs";
 
 const [baseRoot, candidateRoot, callsArg = "5000"] = process.argv.slice(2);
 assert(baseRoot && candidateRoot, "expected BASE_ROOT CANDIDATE_ROOT");
@@ -42,10 +43,18 @@ async function load(root, side) {
     path.join(root, "src/agents/tool-source-reply-completion.ts"),
     "utf8",
   );
+  // Baseline revisions can predate the move into agent-core.
+  const provenanceModule = source.includes('from "./runtime/internal-hooks.js";')
+    ? "./runtime/internal-hooks.js"
+    : "../../packages/agent-core/src/internal-hooks.js";
   const imports = [
     'import { getAgentToolInputScope } from "../../packages/agent-core/src/tool-execution-context.js";',
-    'import {\n  attachInternalToolResultProvenance,\n  getInternalToolResultProvenance,\n} from "./runtime/internal-hooks.js";',
+    `import {\n  attachInternalToolResultProvenance,\n  getInternalToolResultProvenance,\n} from "${provenanceModule}";`,
   ];
+  const errorImport = 'import { isToolResultError } from "./tool-result-error.js";';
+  if (source.includes(errorImport)) {
+    imports.push(errorImport);
+  }
   let transformed = source;
   for (const statement of imports) {
     assert.equal(transformed.split(statement).length, 2, `expected one import: ${statement}`);
@@ -66,6 +75,7 @@ const provenance = new WeakMap();
 function getAgentToolInputScope() { return undefined; }
 function attachInternalToolResultProvenance(value, source) { provenance.set(value, source); return value; }
 function getInternalToolResultProvenance(value) { return provenance.get(value); }
+function isToolResultError() { throw new Error("Progress-card failure classification is outside this benchmark."); }
 `;
   const filename = path.join(generatedRoot, `${side}.mjs`);
   writeFileSync(filename, stripTypeScriptTypes(stubs + transformed));
@@ -77,6 +87,9 @@ const owners = {
   base: await load(baseRoot, "base"),
   candidate: await load(candidateRoot, "candidate"),
 };
+function deliveryBit(result) {
+  return Number(typeof result === "boolean" ? result : result.delivered);
+}
 function operation(owner) {
   const scope = {};
   const completion = owner.createSourceReplyBatchCompletion();
@@ -87,14 +100,14 @@ function operation(owner) {
   );
   // Observation and result delivery may both report the same control.
   completion.observe(results[0]);
-  let outcomes = Number(completion.complete(results, false, scope));
+  let outcomes = deliveryBit(completion.complete(results, false, scope));
   const settled = cells.at(-1).attach({}, "completed", scope);
-  outcomes |= Number(completion.complete([settled], false, scope)) << 1;
-  outcomes |= Number(completion.complete(results, false, scope)) << 2;
+  outcomes |= deliveryBit(completion.complete([settled], false, scope)) << 1;
+  outcomes |= deliveryBit(completion.complete(results, false, scope)) << 2;
   const nextScope = {};
   const late = cells[0].attach({}, "completed", nextScope);
-  outcomes |= Number(completion.complete([late], false, nextScope)) << 3;
-  outcomes |= Number(completion.complete([], true, nextScope)) << 4;
+  outcomes |= deliveryBit(completion.complete([late], false, nextScope)) << 3;
+  outcomes |= deliveryBit(completion.complete([], true, nextScope)) << 4;
   return outcomes;
 }
 const expectedOutcomes = 18;
@@ -103,24 +116,6 @@ for (const owner of Object.values(owners)) {
   for (let index = 0; index < Math.min(200, calls); index++) {
     operation(owner);
   }
-}
-
-function sampledOwnerBytes(profile, url) {
-  const ids = new Set();
-  function visit(node, inherited = false) {
-    const owned = inherited || node.callFrame.url === url;
-    if (owned) {
-      ids.add(node.id);
-    }
-    return (
-      (owned ? node.selfSize : 0) +
-      node.children.reduce((sum, child) => sum + visit(child, owned), 0)
-    );
-  }
-  return {
-    bytes: visit(profile.head),
-    samples: profile.samples.filter((sample) => ids.has(sample.nodeId)).length,
-  };
 }
 
 let gcEntries = [];
