@@ -1106,7 +1106,7 @@ try {
     }
     if (projectSelection) {
       const scratch = path.join(created.path, ".openclaw/tmp/placement-measure");
-      await fs.mkdir(scratch, { recursive: true });
+      const createdScratch = await fs.mkdir(scratch, { recursive: true });
       const bytes = 16 * 1024 * 1024;
       const file = path.join(scratch, "synthetic-build.bin");
       await fs.writeFile(file, Buffer.alloc(bytes, 0x61));
@@ -1116,9 +1116,8 @@ try {
         })?.size ?? 0;
       row.managedScratchBytes = created.path === repo ? 0 : statSync(file).size;
       assert.equal(row.baseScratchBytes + row.managedScratchBytes, bytes);
-      await fs.rm(scratch, { recursive: true });
-      await fs.rmdir(path.dirname(scratch));
-      await fs.rmdir(path.dirname(path.dirname(scratch)));
+      await fs.rm(createdScratch ?? scratch, { recursive: true });
+      assert.equal(await requireGit(created.path, ["status", "--porcelain"]), "");
     }
     if (values["alternate-policy"]) {
       assert.equal(
