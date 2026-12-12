@@ -23,10 +23,14 @@ function harness(params: {
   allowFrom: string[];
   admin: boolean;
   scopes?: string[];
+  hold?: { method: string; until: Promise<void> };
   stored?: unknown;
   unreachable?: Array<{ senderId: string; reason: string }>;
 }) {
   const request = vi.fn(async (method: string, body: Record<string, unknown>) => {
+    if (method === params.hold?.method) {
+      await params.hold.until;
+    }
     switch (method) {
       case "channels.status":
         return status(params.allowFrom);
@@ -53,7 +57,7 @@ function harness(params: {
   });
   const onActionError = vi.fn();
   const state = new ChatAppNotificationsState(() => {}, onActionError);
-  state.sync({
+  const snapshot = {
     phase: "connected",
     client: { request } as unknown as GatewayBrowserClient,
     selfUser: { id: "alice" },
@@ -64,8 +68,9 @@ function harness(params: {
         scopes: params.scopes ?? (params.admin ? ["operator.admin"] : ["operator.read"]),
       },
     },
-  } as unknown as ApplicationGatewaySnapshot);
-  return { state, request, onActionError };
+  } as unknown as ApplicationGatewaySnapshot;
+  state.sync(snapshot);
+  return { state, request, onActionError, snapshot };
 }
 
 describe("chat app notification settings", () => {
@@ -98,6 +103,35 @@ describe("chat app notification settings", () => {
     expect(state.available).toBe(false);
     expect(request).not.toHaveBeenCalled();
   });
+
+  it.each(["channels.status", "users.channelIdentity"])(
+    "starts no more reads when the load retires during %s",
+    async (method) => {
+      const gate = Promise.withResolvers<void>();
+      const { state, request, snapshot } = harness({
+        links: ["42"],
+        allowFrom: [],
+        admin: false,
+        hold: { method, until: gate.promise },
+      });
+      await vi.waitFor(() => expect(request).toHaveBeenCalledWith(method, expect.anything()));
+      if (method === "channels.status") {
+        state.sync({
+          ...snapshot,
+          hello: { ...snapshot.hello!, auth: { role: "operator", scopes: [] } },
+        });
+      } else {
+        state.dispose();
+      }
+      request.mockClear();
+      gate.resolve();
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      expect(request).not.toHaveBeenCalled();
+      expect(state.accounts).toEqual([]);
+    },
+  );
 
   it("offers only a concrete allowlist entry", async () => {
     const wildcard = harness({ links: [], allowFrom: ["*"], admin: true });
