@@ -17,6 +17,7 @@ import {
 import {
   pluginInstanceState,
   createPluginInstanceCallRefusal,
+  isAdmittedPluginToolCall,
   pluginInvocationContext,
   resolvePluginInstanceOwner,
   type PluginInstanceOwner,
@@ -192,7 +193,7 @@ export class PluginInstance {
     if (scoped) {
       return scoped.run(run);
     }
-    if (!this.accepting || this.owner?.revoked) {
+    if ((!this.accepting || this.owner?.revoked) && !this.allowsClosedAdmissionCall()) {
       throw this.refuseFreshCall(this.accepting);
     }
     return this.invoke(run);
@@ -208,10 +209,21 @@ export class PluginInstance {
       return this.invoke(run, { token: current.token, release: () => undefined });
     }
     // Fresh ordinary calls never inherit a scope's retained-consumer admission.
-    if (!this.accepting || this.owner?.revoked) {
+    if ((!this.accepting || this.owner?.revoked) && !this.allowsClosedAdmissionCall()) {
       throw this.refuseFreshCall(this.accepting);
     }
     return this.invoke(run, this.lease({ registry, joinDisposal: options?.joinDisposal }));
+  }
+
+  /** A turn's resolved tool ids keep serving while it already holds admitted work here. */
+  private allowsClosedAdmissionCall(): boolean {
+    return (
+      isAdmittedPluginToolCall() &&
+      !this.owner?.revoked &&
+      !this.disposing &&
+      !this.controller.signal.aborted &&
+      pluginInvocationContext.getStore()?.retainedInstances?.includes(this) === true
+    );
   }
 
   /** Associates an identity-sensitive public value without replacing it with a view. */
