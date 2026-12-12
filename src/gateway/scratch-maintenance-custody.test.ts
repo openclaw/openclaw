@@ -21,6 +21,7 @@ import {
   closeScratchCleanupCursor,
   type ScratchCleanupCursor,
 } from "../infra/scratch-cleanup.js";
+import { resolvePluginSourceCaptureFallbackPrefix } from "../plugins/plugin-source-capture-path.js";
 import {
   bindSessionControllerSource,
   reserveSessionControllerSource,
@@ -681,6 +682,62 @@ it("preserves a successor's existing project scratch while its changed binding i
     releaseAgentRunContext("successor", successor);
     await closeScratchCleanupCursor(cursor);
     prepared?.release();
+    await tempDirs.cleanup();
+  }
+});
+
+it("leaves Gateway runtime dirs and plugin captures to their owners when a home workspace shares the state temp dir", async () => {
+  const tempDirs = createTrackedTempDirs();
+  const root = await fs.realpath(await tempDirs.make("scratch-home-workspace-"));
+  const home = path.join(root, "home");
+  const other = path.join(root, "other");
+  const stateDir = path.join(home, ".openclaw");
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  const now = Date.now();
+  const expired = new Date(now - SCRATCH_TTL_MS - 1_000);
+  const write = async (file: string) => {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, "expired");
+    await fs.utimes(file, expired, expired);
+    return file;
+  };
+  const stateTemp = path.join(stateDir, "tmp");
+  const runtime = await Promise.all(
+    [
+      "plugin-captures/instance/captures/openclaw-plugin-build-a/package.json",
+      `${resolvePluginSourceCaptureFallbackPrefix(stateDir)}b/package.json`,
+      "openclaw-plugin-build-c/package.json",
+      "openclaw-model-catalog-d/catalog.json",
+      "agent-cli/openclaw",
+      "agent-git/git",
+      "node-workspace-transfer/.keep",
+    ].map((name) => write(path.join(stateTemp, name))),
+  );
+  const homeScratch = await write(path.join(stateTemp, "old-build/out.txt"));
+  // Outside the state dir the same name is ordinary workspace scratch.
+  const otherScratch = await write(path.join(other, ".openclaw/tmp/plugin-captures/out.txt"));
+  const prepared = await prepareScratchMaintenanceTargets({
+    agents: { entries: { main: { workspace: home }, other: { workspace: other } } },
+  });
+  const cursor: ScratchCleanupCursor = {};
+  try {
+    const result = await cleanScratch({
+      targets: prepared.targets.filter((target) => [home, other].includes(target.root)),
+      now,
+      assertCurrent: () => {},
+      pause: async () => {},
+      cursor,
+    });
+    expect(result).toMatchObject({ entriesRemoved: 2, skippedLive: 0, errors: [] });
+    for (const file of [homeScratch, otherScratch]) {
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    for (const file of runtime) {
+      expect(await fs.readFile(file, "utf8")).toBe("expired");
+    }
+  } finally {
+    await closeScratchCleanupCursor(cursor);
+    prepared.release();
     await tempDirs.cleanup();
   }
 });
