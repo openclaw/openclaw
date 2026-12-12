@@ -31,7 +31,6 @@ import { isColdArchivedSessionRow } from "./session-row-projection-archive.js";
 import { createSessionRowCapabilityReader } from "./session-row-projection-identities.js";
 import { readIncognitoSessionRow } from "./session-row-projection-memory.js";
 import * as records from "./session-row-projection-record.js";
-import type { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
 import { readSessionRowLookup, type prepareSessionRowScopes } from "./session-row-scope.js";
 import {
   createSessionRuntimeResolution,
@@ -54,7 +53,7 @@ export function createSessionRowModelFactsReader(params: {
   lookup: (query: records.Lookup) => records.Row | undefined;
   dirty: ReadonlySet<string>;
   rowsForKey: (key: string) => readonly records.Row[];
-  onFactsChange: ReturnType<typeof createSessionRowProjectionRevisions>["onFactsChange"];
+  onFactsChange: (listener: (change: records.FactsChange) => void) => void;
   readSourceEntry: (row: records.Row, key: string, prepared: boolean) => records.Row["storedEntry"];
   state: () => Pick<
     Parameters<typeof readSessionRowModelFacts>[0],
