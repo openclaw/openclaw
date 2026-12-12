@@ -82,7 +82,8 @@ export type VerifyErrorCode =
   | "rollback"
   | "bad_proof"
   | "expired"
-  | "audience_mismatch";
+  | "audience_mismatch"
+  | "incorrect_email";
 
 /** A verification failure. */
 export type VerifyFailure = { ok: false; code: VerifyErrorCode; detail: string };

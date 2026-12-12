@@ -644,6 +644,16 @@ export async function submitRedemption(
   if (!invite) {
     return refuse(state, "invite_unknown", "no such invite");
   }
+  const verified = await verifyInviteRedemption(
+    parsed.statement,
+    invite.cap,
+    hexToBytes(invite.proof_key),
+    identity,
+    now,
+  );
+  if (!verified.ok && verified.code === "incorrect_email") {
+    return refuse(state, verified.code, verified.detail);
+  }
   const body = parsed.statement.body;
   if (invite.status !== "open") {
     const member = ownMember(state.members, identity.account_id);
@@ -663,13 +673,6 @@ export async function submitRedemption(
       );
     }
   }
-  const verified = await verifyInviteRedemption(
-    parsed.statement,
-    invite.cap,
-    hexToBytes(invite.proof_key),
-    identity,
-    now,
-  );
   if (!verified.ok) {
     return refuse(state, verified.code, verified.detail);
   }
