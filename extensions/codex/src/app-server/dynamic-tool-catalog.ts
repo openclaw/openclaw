@@ -83,12 +83,6 @@ export function createCodexDynamicToolSpecs(params: {
       description: entry.description,
       inputSchema: entry.inputSchema,
     };
-    if (entry.name === "read") {
-      functionSpec.description += " In Codex Code Mode, text file reads return a plain string.";
-    } else if (entry.name === "memory_search") {
-      functionSpec.description +=
-        " In Codex Code Mode, a successful search returns a JSON string. Use JSON.parse(result).results for matches.";
-    }
     if (entry.name === "openclaw" && directToolNames.has(entry.name)) {
       // OpenClaw is ring-zero and its whole turn surface. Keep its canonical
       // root name even though generic direct-only tools use a model namespace.

@@ -69,6 +69,7 @@ import {
   type JsonValue,
 } from "./protocol.js";
 import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
+import { buildCodexToolResultGuidance } from "./thread-prompt.js";
 
 const CODEX_OPENCLAW_DYNAMIC_TOOL_NAMESPACE = "openclaw";
 
@@ -493,12 +494,14 @@ describe("createCodexDynamicToolBridge", () => {
         { loading },
       );
       const specs = flattenSpecsWithNamespace(bridge.specs);
-      expect
-        .soft(specs.find((tool) => tool.name === "read")?.description)
-        .toContain("plain string");
-      expect
-        .soft(specs.find((tool) => tool.name === "memory_search")?.description)
-        .toContain("JSON.parse(result).results");
+      expect(specs.find((tool) => tool.name === "read")?.description).toBe("Read a file.");
+      expect(specs.find((tool) => tool.name === "memory_search")?.description).toBe(
+        "Search memory.",
+      );
+      const guidance = buildCodexToolResultGuidance(bridge.availableSpecs);
+      expect(guidance).toContain("plain string");
+      expect(guidance).toContain("JSON.parse(result).results");
+      expect(guidance).toContain("If the text is truncated");
 
       const read = toCodexDynamicToolProtocolResponse(await callTool(bridge, "read"));
       const search = toCodexDynamicToolProtocolResponse(await callTool(bridge, "memory_search"));
