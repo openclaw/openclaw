@@ -14,6 +14,8 @@ const TELEGRAM_LONG_POLL_ABORT_MARGIN_SECONDS = 5;
 // while the file fits inside it; larger files get the time to move them at an
 // assumed 2 MiB/s plus a response margin, capped so a bad size cannot pin a lane.
 const TELEGRAM_UPLOAD_ASSUMED_BYTES_PER_SECOND = 2 * 1024 * 1024;
+const TELEGRAM_PROXIED_AUDIO_BYTES_PER_SECOND = 64 * 1024;
+const TELEGRAM_PROXIED_AUDIO_MAX_TIMEOUT_MS = 5 * 60_000;
 const TELEGRAM_UPLOAD_RESPONSE_MARGIN_MS = 15_000;
 const TELEGRAM_UPLOAD_MAX_TIMEOUT_MS = 30 * 60_000;
 // grammY races every API call against one client-wide timer (500 s unless
@@ -61,18 +63,35 @@ function resolveConfiguredTimeoutMs(timeoutSeconds: unknown, minimumMs: number):
   );
 }
 
-function resolveTelegramUploadTimeoutMs(uploadBytes: number | undefined): number {
+function resolveTelegramUploadTimeoutMs(
+  uploadBytes: number | undefined,
+  proxiedAudio: boolean,
+): number {
   if (typeof uploadBytes !== "number" || !Number.isFinite(uploadBytes) || uploadBytes <= 0) {
     return 0;
   }
-  const transferMs = Math.ceil(uploadBytes / TELEGRAM_UPLOAD_ASSUMED_BYTES_PER_SECOND) * 1000;
-  return Math.min(transferMs + TELEGRAM_UPLOAD_RESPONSE_MARGIN_MS, TELEGRAM_UPLOAD_MAX_TIMEOUT_MS);
+  const deadline = (bytesPerSecond: number, capMs: number) =>
+    Math.min(
+      Math.ceil(uploadBytes / bytesPerSecond) * 1000 + TELEGRAM_UPLOAD_RESPONSE_MARGIN_MS,
+      capMs,
+    );
+  const standardMs = deadline(
+    TELEGRAM_UPLOAD_ASSUMED_BYTES_PER_SECOND,
+    TELEGRAM_UPLOAD_MAX_TIMEOUT_MS,
+  );
+  return proxiedAudio
+    ? Math.max(
+        standardMs,
+        deadline(TELEGRAM_PROXIED_AUDIO_BYTES_PER_SECOND, TELEGRAM_PROXIED_AUDIO_MAX_TIMEOUT_MS),
+      )
+    : standardMs;
 }
 
 export function resolveTelegramRequestTimeoutMs(
   method: string | null,
   timeoutSeconds?: unknown,
   uploadBytes?: number,
+  explicitlyProxied = false,
 ): number | undefined {
   if (!method) {
     return undefined;
@@ -85,7 +104,10 @@ export function resolveTelegramRequestTimeoutMs(
     TELEGRAM_DEFAULT_REQUEST_TIMEOUT_MS;
   return resolveConfiguredTimeoutMs(
     timeoutSeconds,
-    Math.max(baseTimeoutMs, resolveTelegramUploadTimeoutMs(uploadBytes)),
+    Math.max(
+      baseTimeoutMs,
+      resolveTelegramUploadTimeoutMs(uploadBytes, explicitlyProxied && method === "sendaudio"),
+    ),
   );
 }
 
