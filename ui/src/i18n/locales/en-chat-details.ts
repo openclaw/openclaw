@@ -55,6 +55,8 @@ const enChatDetails = {
       owner: "Owner",
       participants: "{count} participants",
       participantHeading: "Participants ({count})",
+      partialParticipantHeading: "Participants ({count}+)",
+      recordedMessages: "Recorded messages only. Older sessions may have incomplete counts.",
       oneMessage: "1 message",
       messageCount: "{count} messages",
       peopleCount: "People: {count}.",

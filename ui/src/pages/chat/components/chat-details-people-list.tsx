@@ -41,7 +41,14 @@ export function ChatDetailsPeople(props: ChatDetailsPeopleProps) {
                 </span>
                 <PeopleName name={name()} />
                 <Show when={messages()}>
-                  {(text) => <span class="chat-details-people__messages">{text()}</span>}
+                  {(text) => (
+                    <span
+                      class="chat-details-people__messages"
+                      title={t("chat.sessionDetails.recordedMessages")}
+                    >
+                      {text()}
+                    </span>
+                  )}
                 </Show>
                 <Show when={isOwner() && !messages()}>
                   {" "}
@@ -61,6 +68,9 @@ export function ChatDetailsPeople(props: ChatDetailsPeopleProps) {
                       aria-label={[name(), isOwner() && t("chat.sessionDetails.owner"), messages()]
                         .filter(Boolean)
                         .join(" ")}
+                      aria-description={
+                        messages() ? t("chat.sessionDetails.recordedMessages") : undefined
+                      }
                       href={link().href}
                       onClick={(event) => link().open(event)}
                     >

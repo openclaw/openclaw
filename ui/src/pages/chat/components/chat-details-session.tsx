@@ -529,9 +529,14 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                             section="people"
                             title={
                               countedPeople()
-                                ? t("chat.sessionDetails.participantHeading", {
-                                    count: String(countedPeople()!.length),
-                                  })
+                                ? t(
+                                    partialPeople()
+                                      ? "chat.sessionDetails.partialParticipantHeading"
+                                      : "chat.sessionDetails.participantHeading",
+                                    {
+                                      count: String(countedPeople()!.length),
+                                    },
+                                  )
                                 : presentation().peopleLabel
                             }
                             expanded={sectionExpanded("people")}

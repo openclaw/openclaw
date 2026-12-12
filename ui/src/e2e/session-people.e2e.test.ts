@@ -160,6 +160,9 @@ suite.define(() => {
       /Blair.*7 messages/,
       /Casey.*3 messages/,
     ]);
+    await expectBrowser(rows.first().getByRole("link")).toHaveAccessibleDescription(
+      /Recorded messages only/,
+    );
     await capture("participant-details");
     await people.getByRole("button", { name: "Show 2 more" }).click();
     await expectBrowser(rows).toHaveCount(5);
@@ -171,7 +174,12 @@ suite.define(() => {
     await people.getByRole("button", { name: "Show less" }).click();
     await expectBrowser(rows).toHaveCount(3);
 
-    const updated = { ...row, updatedAt: 2, lastRunId: "next-run" };
+    const updated = {
+      ...row,
+      updatedAt: 2,
+      lastRunId: "next-run",
+      participantCount: others.length + 1,
+    };
     await gateway.setMethodResponse("sessions.describe", {
       session: updated,
       participantMessageCounts: { alex: 15, blair: 7, casey: 3, devon: 14, emery: 2 },
@@ -186,9 +194,12 @@ suite.define(() => {
       ancestorSessions: [],
     });
     await expectBrowser(rows.first()).toHaveText(/Alex.*15 messages/);
-    await heading.click();
+    const partialHeading = people.getByText("Participants (5+)", { exact: true });
+    await expectBrowser(partialHeading).toBeVisible();
+    await capture("participant-details-partial");
+    await partialHeading.click();
     await expectBrowser(people.locator(".chat-details-people__count")).toHaveCount(0);
-    await heading.click();
+    await partialHeading.click();
     await people.getByRole("link", { name: "Devon 14 messages" }).click();
     await expectBrowser(page).toHaveURL(/\/activity\/devon$/);
     await expectBrowser(page.locator('[data-activity-identity="devon"]')).toBeVisible();
