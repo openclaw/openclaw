@@ -653,7 +653,7 @@ extension OpenClawChatView {
                 in: self.viewModel.transcriptMessages,
                 keyboardUp: self.isKeyboardVisible)
         }
-        .onChange(of: self.showsWorkingIndicator && !self.hasVisibleStreamingAssistantText, initial: true) {
+        .onChange(of: self.viewModel.hasBlockingRunActivity && !self.hasVisibleStreamingAssistantText, initial: true) {
             self.scroll.readingPosition.workingRowOnly = $1
         }
         .onChange(of: self.viewModel.timelineRevision) { [snapshot = self.readerHistorySnapshot] _, revision in
@@ -784,7 +784,7 @@ extension OpenClawChatView {
             rows: transcript.rows,
             model: self.viewModel,
             liveRunID: runs.count == 1 ? runs.first : nil,
-            hasLive: self.showsWorkingIndicator || self.hasVisibleStreamingAssistantText,
+            hasLive: self.viewModel.hasBlockingRunActivity || self.hasVisibleStreamingAssistantText,
             search: self.isSearchPresented)
         let spacing = ChatRowSpacing(cells, peers: inputs.peers)
         // Keep the newest durable reply on the ordinary path while it takes over from the stream.
