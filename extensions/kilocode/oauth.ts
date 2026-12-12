@@ -789,7 +789,8 @@ function assertStoredRegistration(credential: OAuthCredential): void {
   if (
     credential.clientId !== KILOCODE_OAUTH_CLIENT_ID ||
     (credential.issuer !== undefined && credential.issuer !== KILOCODE_OAUTH_ISSUER) ||
-    (credential.tokenEndpoint !== undefined && credential.tokenEndpoint !== KILOCODE_OAUTH_TOKEN_URL)
+    (credential.tokenEndpoint !== undefined &&
+      credential.tokenEndpoint !== KILOCODE_OAUTH_TOKEN_URL)
   ) {
     throw createOAuthRefreshError("Kilo Gateway sign-in is no longer valid. Sign in again.", {
       version: 1,

@@ -15,8 +15,6 @@ import {
   asOptionalRecord,
   normalizeOptionalLowercaseString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { applyKilocodeConfig, KILOCODE_DEFAULT_MODEL_REF } from "./onboard.js";
-import manifest from "./openclaw.plugin.json" with { type: "json" };
 import {
   KILOCODE_OAUTH_CLIENT_ID,
   KILOCODE_OAUTH_DEVICE_URL,
@@ -24,6 +22,8 @@ import {
   KILOCODE_OAUTH_SCOPE,
   KILOCODE_OAUTH_TOKEN_URL,
 } from "./oauth-registration.js";
+import { applyKilocodeConfig, KILOCODE_DEFAULT_MODEL_REF } from "./onboard.js";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { buildKilocodeProvider, buildKilocodeProviderWithDiscovery } from "./provider-catalog.js";
 
 const PROVIDER_ID = "kilocode";
