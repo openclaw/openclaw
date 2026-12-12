@@ -115,8 +115,10 @@ export async function previewUpdateCommand(params: {
       : (run?.before?.version ?? target.currentVersion);
     const gitTarget = preflight.gitTarget;
     const gitAlreadyCurrent = preflight.gitAlreadyCurrent === true && gitTarget !== undefined;
+    // Explicit tags require consent before preparation's current-commit shortcut.
+    const implicitCurrent = gitAlreadyCurrent && !opts.sha && !preflight.releaseTag;
     const gitDowngrade =
-      !gitAlreadyCurrent && target.updateInstallKind === "git" && gitTarget?.version
+      !implicitCurrent && target.updateInstallKind === "git" && gitTarget?.version
         ? getImplicitGitDowngrade({
             channel: target.channel,
             explicit: Boolean(opts.sha || preflight.releaseTag),
@@ -299,7 +301,7 @@ export async function previewUpdateCommand(params: {
       ...(targetVersionReason ? { targetVersionReason } : {}),
       downgradeRisk:
         target.updateInstallKind === "git"
-          ? gitAlreadyCurrent
+          ? implicitCurrent
             ? false
             : gitDowngrade
               ? true
@@ -536,9 +538,7 @@ export async function preflightUpdateCommandSchemas(params: {
         opts.dryRun &&
         updateInstallKind === "git" &&
         !switchToGit &&
-        (channel === "stable" || channel === "beta") &&
-        !opts.sha &&
-        !releaseTag &&
+        (opts.sha || releaseTag || channel === "stable" || channel === "beta") &&
         gitTarget &&
         (await gitTargetIsCurrent(
           { checkout: root, sha: gitTarget.sha },

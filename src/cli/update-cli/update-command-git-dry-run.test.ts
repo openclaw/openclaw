@@ -455,16 +455,18 @@ it.each(["incompatible", "compatible", "uncached"] as const)(
 it.each([
   { channel: "stable", target: "implicit", tracked: true, selected: true },
   ...(["stable", "beta"] as const).flatMap((channel) =>
-    [true, false].map((restart) => ({
-      channel,
-      target: "implicit" as const,
-      tracked: true,
-      selected: true,
-      sameCommit: true,
-      pending: true,
-      restart,
-      risk: false,
-    })),
+    (["implicit", "sha", "release-tag"] as const).flatMap((target) =>
+      [true, false].map((restart) => ({
+        channel,
+        target,
+        tracked: true,
+        selected: true,
+        sameCommit: true,
+        pending: true,
+        restart,
+        risk: target !== "implicit",
+      })),
+    ),
   ),
   {
     channel: "stable",
@@ -728,7 +730,7 @@ it.each([
         shouldRestart:
           "restart" in scenario
             ? scenario.restart
-            : intent === "implicit" && "sameCommit" in scenario && !("unknownBuild" in scenario),
+            : "sameCommit" in scenario && !("unknownBuild" in scenario),
         installKind: "git",
         discoveredRoot: checkout,
         requestedChannel: null,
@@ -740,8 +742,7 @@ it.each([
       updateStepTimeoutMs: 5_000,
     };
     await previewUpdateCommand(preview);
-    const alreadyCurrent =
-      intent === "implicit" && "sameCommit" in scenario && !("unknownBuild" in scenario);
+    const alreadyCurrent = "sameCommit" in scenario && !("unknownBuild" in scenario);
     const refused = !alreadyCurrent && !legacy && channel !== "dev" && !opts.sha && !opts.tag;
     expect(output).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
@@ -772,7 +773,7 @@ it.each([
     );
     if (alreadyCurrent) {
       expect(output.mock.calls[0]?.[0]).toMatchObject({
-        downgradeRisk: false,
+        downgradeRisk: intent === "implicit" ? false : true,
         actions: expect.arrayContaining([
           expect.stringContaining("is already current"),
           "Run plugin update sync on the serving release",
@@ -790,6 +791,9 @@ it.each([
       const text = log.mock.calls.flat().join("\n");
       expect(text).toContain(scenario.restart ? "Defer any plugin restart" : "Skip restart");
       expect(text).not.toContain("Restart the running Gateway only if plugins change");
+      if (intent === "release-tag") {
+        expect(text).toContain("Downgrade confirmation would be required in a real run");
+      }
     }
     if (metadataFailure) {
       expect(output.mock.calls[0]?.[0]).toMatchObject({
@@ -814,14 +818,20 @@ it.each([
       expect(printed).not.toMatch(/confirmation|would be required/iu);
       if (opts.sha) {
         expect(printed).toContain(`Target commit: ${releasedSha}`);
-        const action = `Use Git commit ${releasedSha}; build and run doctor only if a new core release is needed`;
+        const action = alreadyCurrent
+          ? `Core Git commit ${releasedSha} is already current; check for plugin updates on the serving release`
+          : `Use Git commit ${releasedSha}; build and run doctor only if a new core release is needed`;
         expect(printed).toContain(action);
         expect(printed).not.toContain("fetch/rebase");
         expect(output.mock.calls[0]?.[0]).toMatchObject({
           actions: expect.arrayContaining([
             action,
-            "Run plugin update sync even if the current core is retained",
-            "Skip restart (because --no-restart is set)",
+            alreadyCurrent
+              ? "Run plugin update sync on the serving release"
+              : "Run plugin update sync even if the current core is retained",
+            "restart" in scenario && scenario.restart
+              ? expect.stringContaining("Defer any plugin restart")
+              : "Skip restart (because --no-restart is set)",
           ]),
         });
         await previewUpdateCommand({
@@ -830,7 +840,9 @@ it.each([
         });
         expect(output.mock.calls.at(-1)?.[0]).toMatchObject({
           actions: expect.arrayContaining([
-            "Restart the running Gateway only if core preparation or plugin maintenance requests it",
+            "pending" in scenario
+              ? expect.stringContaining("Defer any plugin restart")
+              : "Restart the running Gateway only if core preparation or plugin maintenance requests it",
           ]),
         });
       }
@@ -882,9 +894,13 @@ it.each(["empty", "tree-tag", "tree-sha", "uncached", "unreachable"] as const)(
   },
 );
 
-it.each([true, false])(
-  "checks candidate runtime and schema only for changed implicit Git core (current=%s)",
-  async (current) => {
+it.each(
+  (["implicit", "sha", "release-tag"] as const).flatMap((target) =>
+    [true, false].map((current) => ({ target, current })),
+  ),
+)(
+  "checks candidate runtime and schema only for changed $target Git core (current=$current)",
+  async ({ target, current }) => {
     const base = tempDirs.make("git-current-runtime-");
     const { checkout, source } = createGitFixture(base);
     commitFile(
@@ -918,7 +934,12 @@ it.each([true, false])(
       managedServiceRootRedirect: null,
       channel: "stable",
       servingGitSha: current ? sha : git(checkout, "rev-parse", "HEAD"),
-      opts: { dryRun: true, json: true },
+      opts: {
+        dryRun: true,
+        json: true,
+        ...(target === "sha" ? { sha } : {}),
+        ...(target === "release-tag" ? { tag: "v2026.9.2" } : {}),
+      },
       refuseUpdate: async () => {
         throw new Error("Preview is read-only");
       },

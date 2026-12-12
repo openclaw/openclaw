@@ -362,7 +362,10 @@ export async function readGitUpdateInstallation(
   env: NodeJS.ProcessEnv = process.env,
   remainingMs?: () => number,
   signal?: AbortSignal,
-) {
+): Promise<
+  | { root: string; version: string | null; buildId?: string | null; isCurrentProcess?: true }
+  | undefined
+> {
   const installation = await inspectInstallationOwner(root, env, true, remainingMs, signal);
   if (!installation) {
     return undefined;
