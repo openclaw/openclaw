@@ -54,7 +54,7 @@ const outcomes = [
   ["stopped", "The scheduler is stopped.", false, "cronError"],
   [
     "invalid-spec",
-    "OpenClaw couldn’t start this automation with its saved settings.",
+    "OpenClaw couldn’t start this automation with its saved settings. Activity history may show a skipped entry for this attempt.",
     true,
     "cronError",
   ],

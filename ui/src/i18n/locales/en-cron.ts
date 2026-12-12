@@ -26,7 +26,8 @@ const enCron = {
     adminRequired: "Only the owner with automation access or an admin can change this automation.",
     runNotStarted: {
       alreadyRunning: "This automation is already running.",
-      invalidSpec: "OpenClaw couldn’t start this automation with its saved settings.",
+      invalidSpec:
+        "OpenClaw couldn’t start this automation with its saved settings. Activity history may show a skipped entry for this attempt.",
       stopped: "The scheduler is stopped.",
       unknown: "Couldn’t start this automation. Try again.",
     },
@@ -114,7 +115,7 @@ const enCron = {
       title: "Last run failed",
       autoDisabledTitle: "Automatically stopped",
       causeUnknown:
-        "No failure details were recorded. Review the run history for available evidence.",
+        "There’s no error message here. Check Activity history to see if the run is listed.",
       nextRun: "Next run is scheduled for {time}.",
       noNextRun: "No further run is scheduled.",
       running: "A new run is in progress. Review its outcome before starting another run.",
