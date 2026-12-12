@@ -48,9 +48,32 @@ describe("applyMistralModelCompat", () => {
     },
   );
 
+  it.each(["mistral-large-latest", "mistral-large-4", "mistral-large-4-0"])(
+    "maps %s only to supported Large 4 reasoning efforts",
+    (id) => {
+      expect(applyMistralModelCompat({ id })).toEqual({
+        id,
+        compat: {
+          ...transportCompat,
+          supportsReasoningEffort: true,
+          reasoningEffortMap: {
+            off: "low",
+            minimal: "low",
+            low: "low",
+            medium: "medium",
+            high: "high",
+            xhigh: "high",
+            adaptive: "high",
+            max: "high",
+          },
+        },
+      });
+    },
+  );
+
   it("overrides explicit compat values that would trigger 422s", () => {
     const normalized = applyMistralModelCompat({
-      id: "mistral-large-latest",
+      id: "mistral-large-2512",
       compat: {
         supportsStore: true,
         supportsReasoningEffort: true,

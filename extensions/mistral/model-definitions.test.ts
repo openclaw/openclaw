@@ -5,13 +5,15 @@ import { buildMistralProvider } from "./provider-catalog.js";
 describe("mistral model definitions", () => {
   it("uses current OpenClaw pricing for the default model", () => {
     const model = buildMistralModelDefinition();
+    expect(model.name).toBe("Mistral Large 4 (latest)");
+    expect(model.reasoning).toBe(true);
     expect(model.id).toBe(MISTRAL_DEFAULT_MODEL_ID);
-    expect(model.contextWindow).toBe(262144);
+    expect(model.contextWindow).toBe(1_048_576);
     expect(model.maxTokens).toBe(16384);
     expect(model.cost).toEqual({
-      input: 0.5,
-      output: 1.5,
-      cacheRead: 0.05,
+      input: 0.7,
+      output: 2.1,
+      cacheRead: 0.07,
       cacheWrite: 0,
     });
   });

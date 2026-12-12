@@ -69,32 +69,44 @@ media understanding (Voxtral batch transcription), realtime STT for Voice Call
 
 ## Built-in LLM catalog
 
-| Model ref                        | Input       | Context | Max output | Notes                                                 |
-| -------------------------------- | ----------- | ------- | ---------- | ----------------------------------------------------- |
-| `mistral/mistral-large-latest`   | text, image | 262,144 | 16,384     | Default model                                         |
-| `mistral/mistral-medium-3-5`     | text, image | 262,144 | 8,192      | Mistral Medium 3.5; adjustable reasoning              |
-| `mistral/mistral-small-latest`   | text, image | 262,144 | 16,384     | Mistral Small 4 latest; adjustable `reasoning_effort` |
-| `mistral/mistral-small-2603`     | text, image | 262,144 | 16,384     | Mistral Small 4 pinned; adjustable `reasoning_effort` |
-| `mistral/codestral-latest`       | text        | 128,000 | 4,096      | Coding                                                |
-| `mistral/mistral-medium-2508`    | text, image | 128,000 | 8,192      | Deprecated; hidden; use Mistral Medium 3.5            |
-| `mistral/devstral-medium-latest` | text        | 262,144 | 32,768     | Deprecated; hidden; use Mistral Medium 3.5            |
+The table shows the models the plugin ships metadata for, not every model you can use.
+After you sign in, OpenClaw asks Mistral which models your API key can access.
+Your picker can include additional models such as Ministral 3, Z.ai GLM, or DeepSeek.
+Use the `mistral/` prefix for models served by Mistral, even if another company built them.
 
-Browse the plugin catalog row before changing config:
+Refresh and list your account's models:
 
 ```bash
-openclaw models list --all --provider mistral --plain
+openclaw models list --refresh --provider mistral
 ```
+
+| Model ref                      | Input       | Context   | OpenClaw output cap | Notes                                 |
+| ------------------------------ | ----------- | --------- | ------------------- | ------------------------------------- |
+| `mistral/mistral-large-latest` | text, image | 1,048,576 | 16,384              | Default; Mistral Large 4              |
+| `mistral/mistral-large-4`      | text, image | 1,048,576 | 16,384              | Mistral Large 4                       |
+| `mistral/mistral-large-4-0`    | text, image | 1,048,576 | 16,384              | Mistral Large 4.0                     |
+| `mistral/mistral-small-latest` | text, image | 262,144   | 16,384              | Mistral Small 4 latest                |
+| `mistral/mistral-small-2603`   | text, image | 262,144   | 16,384              | Mistral Small 4 pinned                |
+| `mistral/mistral-medium-3-5`   | text, image | 262,144   | 8,192               | Deprecated; retires April 30, 2027    |
+| `mistral/codestral-latest`     | text        | 128,000   | 4,096               | Deprecated; retires December 31, 2026 |
+
+[Mistral](https://docs.mistral.ai/models) has retired Medium 3.1 (`mistral-medium-2508`)
+and Devstral 2 (`devstral-medium-latest`). Switch existing chat configurations to
+`mistral/mistral-large-latest`.
 
 Smoke-test a model without starting the Gateway:
 
 ```bash
 openclaw infer model run --local \
-  --model mistral/mistral-medium-3-5 \
+  --model mistral/mistral-large-latest \
   --prompt "Reply with exactly: mistral-ok" \
   --json
 ```
 
 ## Audio transcription (Voxtral)
+
+Mistral schedules both Voxtral defaults below for retirement on April 30, 2027.
+See the [Voxtral 3 migration guide](https://docs.mistral.ai/studio/audio/migrate-from-voxtral-2) for changes to realtime sessions.
 
 Use Voxtral for batch audio transcription through the media understanding pipeline:
 
@@ -162,39 +174,34 @@ OpenClaw defaults Mistral realtime STT to `pcm_mulaw` at 8 kHz so Voice Call can
 
 <AccordionGroup>
   <Accordion title="Adjustable reasoning">
-    `mistral/mistral-small-latest`, `mistral/mistral-small-2603`, and `mistral/mistral-medium-3-5` support [adjustable reasoning](https://docs.mistral.ai/studio-api/conversations/reasoning) on the Chat Completions API via `reasoning_effort` (`none` minimizes extra thinking in the output; `high` surfaces full thinking traces before the final answer).
+    [Mistral Large 4](https://docs.mistral.ai/inference/conversations/reasoning#mistral-large-4-reasoning-effort)
+    always reasons. Choose **low**, **medium**, or **high** (default). OpenClaw sends
+    the selected value as `reasoning_effort`. Use **low** to minimize reasoning;
+    Large 4 does not accept `none`.
 
-    Thinking defaults to **off**. OpenClaw accepts these session thinking levels and maps them to Mistral's API:
-
-    | OpenClaw thinking level                                              | Mistral `reasoning_effort` |
-    | ----------------------------------------------------------------------- | --------------------------- |
-    | **off** / **minimal**                                                 | `none`                      |
-    | **low** / **medium** / **high** / **xhigh** / **adaptive** / **max** | `high`                       |
+    Mistral Small 4 and Medium 3.5 default to **off**. For these models, OpenClaw
+    sends `none` for **off** or **minimal** and `high` for all other thinking levels.
 
     <Warning>
     Avoid combining Medium 3.5 reasoning mode with `temperature: 0`. The Mistral HTTP API has been reported to reject `reasoning_effort="high"` plus `temperature: 0` with a 400 response. Leave temperature unset, or turn thinking off/minimal so OpenClaw sends `reasoning_effort: "none"` before you set a low temperature.
     </Warning>
 
-    Example model-scoped config for Medium 3.5 reasoning:
+    To use medium effort on Large 4:
 
     ```json5
     {
       agents: {
         defaults: {
-          model: { primary: "mistral/mistral-medium-3-5" },
+          model: { primary: "mistral/mistral-large-latest" },
           models: {
-            "mistral/mistral-medium-3-5": {
-              params: { thinking: "high" },
+            "mistral/mistral-large-latest": {
+              params: { thinking: "medium" },
             },
           },
         },
       },
     }
     ```
-
-    <Note>
-    Other Mistral catalog models do not use this parameter. Mistral's native Magistral models are deprecated. Use adjustable reasoning on Mistral Small 4 or Mistral Medium 3.5 for current API models.
-    </Note>
 
   </Accordion>
 
