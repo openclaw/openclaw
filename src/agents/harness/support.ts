@@ -1,11 +1,15 @@
 import { normalizeOptionalString as readStringParam } from "@openclaw/normalization-core/string-coerce";
 import {
   resolveMergedModelProviderConfig,
-  findConfiguredProviderModel,
+  createConfiguredProviderModelResolver,
   createModelProviderRouteOverrideResolver,
 } from "../../config/model-provider-config.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
-import type { ModelApi } from "../../config/types.models.js";
+import type {
+  ModelApi,
+  ModelDefinitionConfig,
+  ModelProviderConfig,
+} from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
   ProviderModelRouteRuntimePolicy,
@@ -15,9 +19,11 @@ import { resolveProviderModelRoutes } from "../../plugins/provider-model-routes.
 import { hasAuthoredProviderRequestParams } from "../model-extra-params.js";
 import { resolveNativeCommandAuthRoute } from "../model-native-command-auth.js";
 import {
+  getModelCatalogConfigCache,
   resolveAgentRuntimePolicyAgentId,
   resolveModelRouteIntent,
   type AgentRuntimePolicyScope,
+  type ModelCatalogConfigCache,
 } from "../model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "../model-selection-config.js";
 import { canonicalizeProviderModelId } from "../provider-model-route.js";
@@ -105,6 +111,20 @@ export function projectPreparedModelProvider(params: {
   };
 }
 
+type ProviderSupport = {
+  providerConfig?: ModelProviderConfig;
+  authoredProviderConfig?: ModelProviderConfig;
+  findRuntime?: ReturnType<typeof createConfiguredProviderModelResolver<ModelDefinitionConfig>>;
+  findAuthored?: ReturnType<typeof createConfiguredProviderModelResolver<ModelDefinitionConfig>>;
+  routeOverrides?: ReturnType<typeof createModelProviderRouteOverrideResolver>;
+};
+type SupportCache = {
+  authoredConfig?: OpenClawConfig;
+  providers: Map<string, ProviderSupport>;
+  defaults: Map<string, { model: ReturnType<typeof resolveDefaultModelForAgent> }>;
+};
+const supportCaches = new WeakMap<ModelCatalogConfigCache, SupportCache>();
+
 export function buildAgentHarnessSupportContext(
   params: {
     provider: string;
@@ -119,22 +139,33 @@ export function buildAgentHarnessSupportContext(
     providerOwnership?: HarnessProviderOwnership;
   } & AgentRuntimePolicyScope,
 ): AgentHarnessSupportContext {
-  const providerConfig = resolveMergedModelProviderConfig(params.config, params.provider);
-  const authoredConfig = params.config
-    ? projectConfigOntoRuntimeSourceSnapshot(params.config)
-    : undefined;
+  const { provider, config } = params;
+  const cache = getModelCatalogConfigCache(config);
+  const support: SupportCache = (cache && supportCaches.get(cache)) ?? {
+    authoredConfig: config && projectConfigOntoRuntimeSourceSnapshot(config),
+    providers: new Map(),
+    defaults: new Map(),
+  };
+  if (cache) {
+    supportCaches.set(cache, support);
+  }
+  const facts: ProviderSupport = support.providers.get(provider) ?? {
+    providerConfig: resolveMergedModelProviderConfig(config, provider),
+    authoredProviderConfig: resolveMergedModelProviderConfig(support.authoredConfig, provider),
+  };
+  support.providers.set(provider, facts);
+  const { providerConfig, authoredProviderConfig } = facts;
   const modelId = params.modelId?.trim();
+  const canonicalizeModelId = (id: string) => canonicalizeProviderModelId(provider, id);
+  const findModel = (cfg?: ModelProviderConfig) =>
+    createConfiguredProviderModelResolver(cfg, provider, canonicalizeModelId);
   const modelConfig = modelId
-    ? findConfiguredProviderModel(providerConfig, params.provider, modelId, (configuredModelId) =>
-        canonicalizeProviderModelId(params.provider, configuredModelId),
-      )
+    ? (facts.findRuntime ??= findModel(providerConfig))(modelId)
     : undefined;
-  const authoredProviderConfig = resolveMergedModelProviderConfig(authoredConfig, params.provider);
-  const authoredModelConfig = modelId
-    ? findConfiguredProviderModel(authoredProviderConfig, params.provider, modelId, (id) =>
-        canonicalizeProviderModelId(params.provider, id),
-      )
-    : undefined;
+  const authoredModelConfig =
+    params.modelProvider?.endpointOverrides == null && modelId
+      ? (facts.findAuthored ??= findModel(authoredProviderConfig))(modelId)
+      : undefined;
   const endpointOverrides: ProviderRouteOverridePresence =
     params.modelProvider?.endpointOverrides ??
     ([
@@ -160,12 +191,14 @@ export function buildAgentHarnessSupportContext(
           modelConfig?.params?.azureApiVersion ?? providerConfig.params?.azureApiVersion,
         ),
         request: providerConfig.request,
-        requestTransportOverrides: createModelProviderRouteOverrideResolver({
-          provider: params.provider,
-          authoredConfig,
-          canonicalizeModelId: (configuredModelId) =>
-            canonicalizeProviderModelId(params.provider, configuredModelId),
-        })(params.modelId),
+        requestTransportOverrides:
+          params.modelProvider?.requestTransportOverrides === "present"
+            ? "present"
+            : (facts.routeOverrides ??= createModelProviderRouteOverrideResolver({
+                provider,
+                authoredConfig: support.authoredConfig,
+                canonicalizeModelId,
+              }))(params.modelId),
       }
     : undefined;
   const requestTransportOverrides: ProviderRouteOverridePresence =
@@ -183,6 +216,13 @@ export function buildAgentHarnessSupportContext(
     preparedAuth: params.modelProvider?.preparedAuth,
     requestTransportOverrides,
     endpointOverrides,
+  };
+  const readPrimary = (input: Parameters<typeof resolveDefaultModelForAgent>[0]) => {
+    const fact = support.defaults.get(agentId ?? "") ?? {
+      model: resolveDefaultModelForAgent(input),
+    };
+    support.defaults.set(agentId ?? "", fact);
+    return fact.model;
   };
   // Finalized routes carry the owner decision. Earlier selection resolves the same provider
   // artifact once so an indeterminate route cannot regain provider-id-only native support.
@@ -202,7 +242,7 @@ export function buildAgentHarnessSupportContext(
             modelId: params.modelId,
             agentId,
             primaryModel: params.config
-              ? resolveDefaultModelForAgent({
+              ? readPrimary({
                   cfg: params.config,
                   agentId,
                   allowManifestNormalization: false,
