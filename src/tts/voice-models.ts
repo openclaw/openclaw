@@ -116,16 +116,13 @@ export function resolveVoiceProviderCandidates(params: {
     providers: params.providers,
   });
   const primaryRefs = refs.filter((ref) => ref.provider === primary);
-  for (const voiceModel of primaryRefs) {
-    addCandidate({ provider: primary, voiceModel });
-  }
   if (primaryRefs.length === 0) {
     addCandidate({ provider: primary });
   }
+  // Walk refs in configured order: a later model from the primary provider must not
+  // jump ahead of an earlier fallback from another provider.
   for (const voiceModel of refs) {
-    if (voiceModel.provider !== primary) {
-      addCandidate({ provider: voiceModel.provider, voiceModel });
-    }
+    addCandidate({ provider: voiceModel.provider, voiceModel });
   }
   for (const provider of params.providers) {
     if (!seenProviders.has(provider.id)) {
