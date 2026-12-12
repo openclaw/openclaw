@@ -225,6 +225,9 @@ export function createDispatchReplyOperationCoordinator(
       cfg: params.cfg,
       provider: params.ctx.Provider ?? params.ctx.Surface,
     });
+    if (input) {
+      input.resolvingControl = activeRunSafe;
+    }
     // Safe controls must never acquire a target turn or wait for its capacity.
     // A command which continues into model execution retargets its unclaimed
     // input there and uses the ordinary mailbox selector.

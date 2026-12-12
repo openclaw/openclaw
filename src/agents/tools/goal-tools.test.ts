@@ -11,6 +11,11 @@ import {
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sqliteSchedulerClock } from "../../infra/sqlite-maintenance-fixture.test-support.js";
+import {
+  claimSessionControllerTask,
+  releaseSessionControllerClaim,
+  reserveSessionControllerSource,
+} from "../../sessions/session-controller.mailbox.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { createCreateGoalTool, createGetGoalTool, createUpdateGoalTool } from "./goal-tools.js";
 
@@ -361,6 +366,31 @@ describe("goal tools", () => {
       expect(readGoal()?.status).toBe(row.refused ? "active" : "complete");
     },
   );
+
+  it("keeps the goal active for a visible task waiting to bind its reply source", async () => {
+    const { options, scope, readGoal } = await createStoreConfig("agent:ops:main", {
+      goal: makeGoal({}),
+    });
+    const tool = createUpdateGoalTool({
+      ...options,
+      inputProvenance: { kind: "internal_system", sourceTool: "session_goal_continue" },
+    });
+    const reserve = () =>
+      reserveSessionControllerSource(scope.sessionKey, {
+        policy: { mode: "followup" },
+        adapter: { scope: scope.storePath },
+      });
+    const active = await claimSessionControllerTask(reserve(), () => {});
+    const waiting = claimSessionControllerTask(reserve(), () => {}, "visible");
+    try {
+      const result = await tool.execute("early", { status: "complete" });
+      expect(result.details).toMatchObject({ status: "error" });
+      expect(readGoal()?.status).toBe("active");
+    } finally {
+      releaseSessionControllerClaim(active);
+      releaseSessionControllerClaim(await waiting);
+    }
+  });
 
   it("keeps missing-session failures on the generic error path", async () => {
     const dir = tempDirs.make();

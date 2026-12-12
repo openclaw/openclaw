@@ -183,6 +183,7 @@ export function retargetReplySourceForExecution(params: {
   if (!input || !params.sessionKey) {
     return;
   }
+  input.resolvingControl = false;
   const target = input.mailbox.owner.target;
   if (
     target?.storeScope === params.storePath &&

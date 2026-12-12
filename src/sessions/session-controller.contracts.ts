@@ -613,6 +613,7 @@ export type SessionControllerInput = {
   reject?: (error: unknown) => void;
   task?: (claim: SessionControllerMailboxClaim) => void;
   taskTurnKind?: SessionControllerTurnKind;
+  resolvingControl?: boolean;
   /** The active mutation whose own body submitted this direct task. */
   mutation?: Mutation;
   withdrawalHolds: number;

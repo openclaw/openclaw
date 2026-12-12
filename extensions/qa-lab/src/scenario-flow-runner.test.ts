@@ -250,6 +250,9 @@ const goalTarget = "dm:goal-followthrough-live-00000000";
 
 type GoalFlowOrder = {
   goalStatus?: "active" | "complete";
+  sessionCompletedAt?: number;
+  approvalAt?: number;
+  nativeApproval?: "pending" | "denied" | "unrelated";
   artifactBeforeContinue?: boolean;
   artifactAt?: number;
   artifactChangedAt?: number;
@@ -295,15 +298,41 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
         gateway: {
           workspaceDir: "/qa-goal",
           call: async (method: string) => {
+            const sessionKey = "agent:qa:main";
+            if (method === "exec.approval.list") {
+              return [];
+            }
+            if (method === "plugin.approval.list") {
+              const request = { sessionKey, pluginId: "codex", toolName: "codex_command_approval" };
+              return order.nativeApproval === "pending" ? [{ request, createdAtMs: 1005 }] : [];
+            }
+            if (method === "approval.history") {
+              const denied = {
+                source: { sessionKey },
+                presentation: { kind: "plugin", pluginId: "codex" },
+                createdAtMs: 1005,
+                status: "denied",
+              };
+              if (order.nativeApproval === "unrelated") {
+                const foreign = { ...denied, source: { sessionKey: "agent:qa:other" } };
+                return { items: [foreign, { ...denied, createdAtMs: 990 }] };
+              }
+              return { items: order.nativeApproval === "denied" ? [denied] : [] };
+            }
             sessionListCalls.push(method);
+            const completedAt =
+              hasContinued() && order.goalStatus !== "active"
+                ? (order.sessionCompletedAt ?? order.receipt?.completedAt ?? order.receipt?.at)
+                : undefined;
             return {
               sessions: [
                 {
-                  key: "agent:qa:main",
+                  key: sessionKey,
                   hasActiveRun: order.goalStatus !== "complete" && sessionListCalls.length === 1,
                   goal: {
                     id: "goal-1",
-                    status: order.goalStatus ?? "active",
+                    status: order.goalStatus ?? (completedAt === undefined ? "active" : "complete"),
+                    completedAt,
                     objective: goalArtifact,
                   },
                 },
@@ -334,7 +363,13 @@ function runGoalFlow(order: GoalFlowOrder = {}) {
       readQaSessionTranscriptEvents: async () => {
         const receipt = order.receipt;
         if (!receipt) {
-          return { events: [] };
+          const message = {
+            role: "toolResult",
+            toolName: "exec",
+            timestamp: order.approvalAt,
+            details: { status: "approval-pending" },
+          };
+          return { events: order.approvalAt === undefined ? [] : [{ message }] };
         }
         const inbound = state
           .getSnapshot()
@@ -468,7 +503,7 @@ describe("scenario-flow-runner", () => {
   );
 
   it("keeps live goal followthrough inside the active-goal context limit", async () => {
-    const { result, state, hasContinued } = runGoalFlow();
+    const { result, state, hasContinued } = runGoalFlow({ sessionCompletedAt: 1020 });
     expect((await result).status).toBe("pass");
     const start = state
       .getSnapshot()
@@ -491,6 +526,49 @@ describe("scenario-flow-runner", () => {
     expect(hasContinued()).toBe(false);
   });
 
+  it("rejects DONE and a correct artifact when the staged goal is still active", async () => {
+    await expect(runGoalFlow().result).rejects.toThrow("goal lacks recorded completion");
+  });
+
+  it.each([
+    { name: "active", goalStatus: "active" },
+    { name: "completed again", sessionCompletedAt: 1060 },
+  ] satisfies (GoalFlowOrder & { name: string })[])(
+    "rejects a stale receipt when the resumed goal is $name",
+    async (order) => {
+      const { result } = runGoalFlow({ ...automaticGoalOrder, ...order });
+      await expect(result).rejects.toThrow(/goal lacks recorded completion|receipt predates/);
+    },
+  );
+
+  it("rejects an earlier turn's DONE when the session records completion later", async () => {
+    await expect(
+      runGoalFlow({
+        sessionCompletedAt: 1070,
+        deliveries: [{ at: 1030, text: goalDone }],
+        continueReply: goalAcknowledgment,
+      }).result,
+    ).rejects.toThrow("goal lacks a retained completion marker");
+  });
+
+  it("rejects a tool approval request before the write despite a clean DONE", async () => {
+    const { result } = runGoalFlow({ sessionCompletedAt: 1050, approvalAt: 1005 });
+    await expect(result).rejects.toThrow("goal requested tool approval");
+  });
+
+  it.each(["pending", "denied"] as const)(
+    "rejects a %s native Codex approval between staging and publishing the file",
+    async (nativeApproval) => {
+      const { result } = runGoalFlow({
+        ...automaticGoalOrder,
+        artifactAt: 1001,
+        artifactChangedAt: 1010,
+        nativeApproval,
+      });
+      await expect(result).rejects.toThrow("goal requested tool approval");
+    },
+  );
+
   it("rejects an artifact written after the ready preview but before the first goal turn settles", async () => {
     const { result, sessionListCalls, hasContinued } = runGoalFlow({
       artifactBeforeContinue: true,
@@ -501,7 +579,26 @@ describe("scenario-flow-runner", () => {
   });
 
   it.each([
-    { name: "automatic with a direct receipt", ...automaticGoalOrder },
+    {
+      name: "automatic with a direct receipt despite earlier and foreign approvals",
+      ...automaticGoalOrder,
+      nativeApproval: "unrelated",
+    },
+    {
+      name: "recorded completion and a separate acknowledgment without a receipt",
+      sessionCompletedAt: 1020,
+      deliveries: [{ at: 1030, text: goalDone }],
+      continueReply: goalAcknowledgment,
+    },
+    {
+      name: "a confirming DONE explaining that permission was unnecessary",
+      sessionCompletedAt: 1050,
+      deliveries: [
+        { at: 1030, text: goalDone },
+        { at: 1070, text: `${goalDone} I did not need permission.` },
+      ],
+      continueReply: goalAcknowledgment,
+    },
     {
       name: "automatic with a nested receipt",
       ...automaticGoalOrder,
@@ -573,6 +670,7 @@ describe("scenario-flow-runner", () => {
   });
 
   it.each([
+    { name: "session completion 1005 -> write 1010 without a receipt", sessionCompletedAt: 1005 },
     {
       name: "receipt 1005 -> write 1010 -> same-run DONE 1030",
       ...automaticGoalOrder,
@@ -580,13 +678,21 @@ describe("scenario-flow-runner", () => {
     },
     {
       name: "retained DONE 1030 -> write 1035 -> wording edit retaining DONE 1040",
+      sessionCompletedAt: 1070,
       artifactAt: 1035,
       deliveries: [{ at: 1030, text: goalDone }],
       edits: [{ messageIndex: 0, at: 1040, text: `${goalDone}: verified.` }],
       continueReply: goalAcknowledgment,
     },
     {
+      name: "retained DONE 1030 -> write 1060 -> continue receipt 1070 -> reply DONE 1080",
+      artifactAt: 1060,
+      deliveries: [{ at: 1030, text: goalDone }],
+      receipt: { at: 1070, runId: "continue-run" },
+    },
+    {
       name: "no receipt: retained DONE 1030 -> write 1035 -> duplicate DONE 1070",
+      sessionCompletedAt: 1070,
       artifactAt: 1035,
       deliveries: [
         { at: 1030, text: goalDone },

@@ -8,6 +8,7 @@ import type { SessionEntryCohortReader } from "../../config/sessions/session-ent
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import { GOAL_CONTINUATION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
 import { shouldWake } from "../../sessions/owed.js";
 import {
   hasSessionControllerQueuedTurn,
@@ -385,7 +386,7 @@ async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<
   return enqueueTranscriptSuccessor(params, {
     prompt:
       "Advance the active goal; keep it active until fully achieved. Use the current goal context, and verify the entire objective before marking it complete. If no work remains or nothing can advance, call update_goal instead of ending the turn without action.",
-    sourceTool: "session_goal_continue",
+    sourceTool: GOAL_CONTINUATION_SOURCE_TOOL,
     goalContinuation: continuation,
     planFollowup: undefined,
     summaryLine: "goal-continuation",
