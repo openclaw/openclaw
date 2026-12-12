@@ -9,6 +9,7 @@ import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-r
 import { getPendingPreparedModelRuntimeReplacement } from "../../agents/prepared-model-catalog.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { resolveSwarmConfig } from "../../agents/subagents/swarm/swarm-config.js";
+import { resolveRuntimeModelConfigCacheKey } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
@@ -40,6 +41,7 @@ import {
 } from "./chat-metadata-facts.js";
 import {
   createChatMetadataModelList,
+  resolveSharedModelsListRequest,
   retainPublishedModelsList,
 } from "./chat-metadata-model-list.js";
 import {
@@ -431,8 +433,10 @@ export function createGatewayChatMetadataRuntime(params: {
     string,
     {
       result: ModelsListResult;
+      configKey: string;
       source: Parameters<typeof retainPublishedModelsList>[1];
-      readAuthStore: () => AuthProfileStore;
+      agentDir: string;
+      inheritedAuthDir?: string;
     }
   >();
   const retainedModelsList = async (key: string, request: PreparedModelsListRequest) => {
@@ -450,11 +454,25 @@ export function createGatewayChatMetadataRuntime(params: {
       return undefined;
     }
     assertAgentDatabaseReadAdmitted(request.agentId);
-    return retainPublishedModelsList(published.result, published.source, {
-      config: params.getConfig(),
+    const config = params.getConfig();
+    const retained = retainPublishedModelsList(published.result, published.source, {
+      config,
       agentId: published.source.agentId,
-      authStore: published.readAuthStore(),
+      authStore:
+        getPreparedRuntimeAuthProfileStoreSnapshot(
+          published.agentDir,
+          published.inheritedAuthDir,
+        ) ?? EMPTY_AUTH_STORE,
     });
+    if (
+      (retained.defaultModels || retained.utilityModel) &&
+      published.configKey !== resolveRuntimeModelConfigCacheKey(config)
+    ) {
+      // Rows remain available while config-dependent previews await republication.
+      const { defaultModels: _defaultModels, utilityModel: _utilityModel, ...rows } = retained;
+      return rows;
+    }
+    return retained;
   };
   const readModelsList = async (
     request: PreparedModelsListRequest,
@@ -462,14 +480,11 @@ export function createGatewayChatMetadataRuntime(params: {
   ): Promise<ModelsListResult | undefined> => {
     assertAgentDatabaseReadAdmitted(request.agentId);
     const agentId = normalizeAgentId(request.agentId);
-    const key = JSON.stringify([
-      agentId,
-      request.params,
-      request.includeManualSelection,
-      request.requesterProfileId,
-      request.readScope?.sessionKey,
-      request.readScope?.sessionEntry,
-    ]);
+    const selection = resolveSharedModelsListRequest(request);
+    if (!selection) {
+      return undefined;
+    }
+    const key = JSON.stringify([selection.key, request.requesterProfileId]);
     const rebuilding =
       pending !== undefined ||
       getPendingPreparedModelRuntimeReplacement() !== undefined ||
@@ -485,7 +500,11 @@ export function createGatewayChatMetadataRuntime(params: {
     const readPrepared = () =>
       readCurrent(request.agentId, async (read) => {
         generation = read;
-        const prepared = await read.modelLists.read(request);
+        const prepared = await read.modelLists.read(
+          selection,
+          request.requesterProfileId,
+          request.readScope,
+        );
         return prepared ?? { isCurrent: () => true, read: () => undefined };
       });
     try {
@@ -511,15 +530,15 @@ export function createGatewayChatMetadataRuntime(params: {
       const { agentDir, inheritedAuthDir, metadataSnapshot } = agent.owner;
       publishedModelLists.set(key, {
         result,
+        configKey: generation.facts.configKey,
         source: {
           config: generation.facts.config,
           agentId,
           authStore: agent.authStore,
           providerPlugins: metadataSnapshot.owners.providers,
         },
-        readAuthStore: () =>
-          getPreparedRuntimeAuthProfileStoreSnapshot(agentDir, inheritedAuthDir) ??
-          EMPTY_AUTH_STORE,
+        agentDir,
+        inheritedAuthDir,
       });
       pruneMapToMaxSize(publishedModelLists, CHAT_METADATA_CACHE_MAX_ENTRIES);
     }
