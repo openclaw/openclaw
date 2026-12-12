@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { AsyncWorkScope } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   appendMemoryHostEvent,
@@ -323,6 +324,88 @@ describe("dream narrative publication", () => {
       });
     return { subagent, logger, run };
   }
+
+  it("keeps one scheduled REM entry per local day across retries", async () => {
+    const { run, subagent } = narrativeHarness();
+    let publication: Promise<unknown> | undefined;
+    const runInBackground = <T>(job: () => Promise<T>) => {
+      const pending = job();
+      publication = pending;
+      return pending;
+    };
+    const sweep = async (time: string, text: string) => {
+      subagent.complete.mockResolvedValueOnce({ text });
+      await run({
+        runInBackground,
+        data: { phase: "rem", snippets: ["The archive."] },
+        nowMs: Date.parse(time),
+        timezone: "America/Los_Angeles",
+      });
+      await publication;
+    };
+    await sweep("2026-04-05T23:58:00Z", "First reflection.");
+    const first = await readDiary();
+    await sweep("2026-04-06T00:06:00Z", "Retry reflection.");
+    expect(await readDiary()).toBe(first);
+    await sweep("2026-04-06T07:01:00Z", "Next local day.");
+    expect(await readRecentDreamDiaryEntries({ workspaceDir })).toEqual([
+      "Next local day.",
+      "First reflection.",
+    ]);
+  });
+
+  it("stops an active narrative without retrying the model or publishing fallback", async () => {
+    const owner = new AsyncWorkScope();
+    const { run, subagent } = narrativeHarness();
+    const started = createDeferred<void>();
+    const response = createDeferred<{ text: string }>();
+    subagent.complete.mockImplementationOnce(({ signal }) => {
+      signal?.addEventListener("abort", () => response.reject(signal.reason), { once: true });
+      started.resolve();
+      return response.promise;
+    });
+    const pending = owner.run(() => run({ model: "example/configured" }));
+    try {
+      await started.promise;
+      owner.beginClose(new Error("unknown model during cancellation"));
+      expect(subagent.complete.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+    } finally {
+      response.resolve({ text: "Late result." });
+      await pending;
+      await owner.drain();
+    }
+    expect(subagent.complete).toHaveBeenCalledOnce();
+    await expect(readDiary()).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("cancels a pending scheduled REM completion when a same-day retry takes over", async () => {
+    const { run, subagent } = narrativeHarness("Retry reflection.");
+    const first = createDeferred<{ text: string }>();
+    subagent.complete.mockImplementationOnce(({ signal }) => {
+      signal?.addEventListener("abort", () => first.reject(signal.reason), { once: true });
+      return first.promise;
+    });
+    const publications: Promise<unknown>[] = [];
+    const params = {
+      data: { phase: "rem" as const, snippets: ["The archive."] },
+      nowMs: phaseDefaults.nowMs,
+      runInBackground: <T>(job: () => Promise<T>) => {
+        const pending = job();
+        publications.push(pending);
+        return pending;
+      },
+    };
+    try {
+      await run(params);
+      await run(params);
+      expect(subagent.complete.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+    } finally {
+      first.resolve({ text: "Stale reflection." });
+      await Promise.all(publications);
+    }
+    expect(await readRecentDreamDiaryEntries({ workspaceDir })).toEqual(["Retry reflection."]);
+    expect(await readDiary()).not.toContain("A memory trace surfaced");
+  });
 
   it.each([false, true])(
     "retries unavailable models but never denied selection (denied=%s)",

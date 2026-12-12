@@ -1,3 +1,4 @@
+import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import {
   extractErrorCode,
   formatErrorMessage,
@@ -5,6 +6,7 @@ import {
   readErrorName,
   SUBAGENT_RUNTIME_REQUEST_SCOPE_ERROR_CODE,
 } from "openclaw/plugin-sdk/error-runtime";
+import { formatMemoryDreamingDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import {
   appendNarrativeEntry,
@@ -74,17 +76,24 @@ export async function appendFallbackNarrativeEntry(params: {
   timezone?: string;
   logger: Logger;
   reason: string;
+  scheduledRemDay?: string;
+  signal?: AbortSignal;
 }): Promise<void> {
   try {
-    await appendNarrativeEntry({
+    const written = await appendNarrativeEntry({
       workspaceDir: params.workspaceDir,
       workspaceFileMode: params.workspaceFileMode,
       // Raw snippets and promotions are pre-processing memory staging fragments.
       // Keep fallback diary text generic so DREAMS.md never leaks staging content.
       narrative: FALLBACK_NARRATIVE,
+      scheduledRemDay: params.scheduledRemDay,
+      signal: params.signal,
       nowMs: params.nowMs,
       timezone: params.timezone,
     });
+    if (!written) {
+      return;
+    }
     params.logger.info(
       `memory-core: narrative generation used fallback for ${params.data.phase} phase because ${params.reason}.`,
     );
@@ -185,27 +194,29 @@ export type DreamNarrativeOutcome = {
 };
 
 async function generateAndAppendDreamNarrative(
-  params: DreamNarrativeRequest,
+  params: DreamNarrativeRequest & { signal?: AbortSignal; scheduledRemDay?: string; nowMs: number },
 ): Promise<DreamNarrativeOutcome> {
-  const nowMs =
-    typeof params.nowMs === "number" && Number.isFinite(params.nowMs) ? params.nowMs : Date.now();
+  const { nowMs, signal } = params;
   const message = buildNarrativePrompt(params.data);
   try {
     const attemptModels = params.model ? [params.model, undefined] : [undefined];
     let narrative = "";
     for (const model of attemptModels) {
       try {
+        signal?.throwIfAborted();
         const result = await params.subagent.complete({
           agentId: params.agentId,
           message,
           extraSystemPrompt: NARRATIVE_SYSTEM_PROMPT,
           ...(model ? { model } : {}),
           timeoutMs: params.timeoutMs,
+          signal,
         });
+        signal?.throwIfAborted();
         narrative = result.text.trim();
         break;
       } catch (error) {
-        if (!model || !isConfiguredModelUnavailableNarrativeError(error)) {
+        if (signal?.aborted || !model || !isConfiguredModelUnavailableNarrativeError(error)) {
           throw error;
         }
         params.logger.warn(
@@ -228,6 +239,8 @@ async function generateAndAppendDreamNarrative(
       workspaceDir: params.workspaceDir,
       workspaceFileMode: params.workspaceFileMode,
       narrative,
+      scheduledRemDay: params.scheduledRemDay,
+      signal,
       nowMs,
       timezone: params.timezone,
       sourceEntryKeys: params.data.sourceEntryKeys,
@@ -235,7 +248,7 @@ async function generateAndAppendDreamNarrative(
     });
     if (dreamsPath === undefined) {
       params.logger.info(
-        `memory-core: narrative publication skipped for ${params.data.phase} phase because source memory or diary context changed.`,
+        `memory-core: narrative publication skipped for ${params.data.phase} phase (already recorded, cancelled, or stale inputs).`,
       );
       return { status: "skipped" };
     }
@@ -243,6 +256,9 @@ async function generateAndAppendDreamNarrative(
       `memory-core: dream diary entry written for ${params.data.phase} phase [workspace=${params.workspaceDir}].`,
     );
   } catch (error) {
+    if (signal?.aborted) {
+      return { status: "skipped" };
+    }
     const requestScoped = isRequestScopedSubagentRuntimeError(error);
     if (!requestScoped) {
       params.logger.warn(
@@ -261,6 +277,12 @@ async function generateAndAppendDreamNarrative(
   return { status: "completed" };
 }
 
+// Each registered dreaming service has its own background dispatcher and pending completions.
+const pendingRem = new WeakMap<
+  NonNullable<DreamNarrativeRequest["runInBackground"]>,
+  Map<string, AbortController>
+>();
+
 /**
  * Cron sweeps return before inference, but their service retains completion and
  * publication until settlement. Heartbeat callers await the same work.
@@ -277,20 +299,49 @@ export async function runDreamNarrative(
   // Model and credential selection requires the workspace's owning agent.
   // Write the local diary fallback instead of skipping the entry without a trace, and
   // keep it on the same dispatch so a detached cron sweep never awaits a diary write.
-  const job = agentId
-    ? () => generateAndAppendDreamNarrative({ ...rest, agentId })
-    : async () => {
-        await appendFallbackNarrativeEntry({
-          ...rest,
-          nowMs:
-            typeof rest.nowMs === "number" && Number.isFinite(rest.nowMs) ? rest.nowMs : Date.now(),
-          reason: "the dreaming sweep has no owning agent id",
-        });
-        return { status: "completed" as const };
-      };
+  const nowMs =
+    typeof rest.nowMs === "number" && Number.isFinite(rest.nowMs) ? rest.nowMs : Date.now();
+  const scheduledRemDay =
+    runInBackground && rest.data.phase === "rem"
+      ? formatMemoryDreamingDay(nowMs, rest.timezone)
+      : undefined;
+  const job = async (retrySignal?: AbortSignal): Promise<DreamNarrativeOutcome> => {
+    // Look up the owner after dispatch: normal cron return must not cancel detached work.
+    const owner = getAsyncWorkSignal();
+    const signal =
+      retrySignal && owner ? AbortSignal.any([retrySignal, owner]) : (retrySignal ?? owner);
+    if (signal?.aborted) {
+      return { status: "skipped" };
+    }
+    const request = { ...rest, nowMs, scheduledRemDay, signal };
+    if (agentId) {
+      return await generateAndAppendDreamNarrative({ ...request, agentId });
+    }
+    await appendFallbackNarrativeEntry({
+      ...request,
+      reason: "the dreaming sweep has no owning agent id",
+    });
+    return { status: "completed" };
+  };
   if (runInBackground) {
-    // Keep completion and publication in the owning instance after the sweep returns.
-    void runInBackground(job).catch((error: unknown) => {
+    void runInBackground(async () => {
+      if (!scheduledRemDay) {
+        return await job();
+      }
+      const pending = pendingRem.get(runInBackground) ?? new Map<string, AbortController>();
+      pendingRem.set(runInBackground, pending);
+      const key = JSON.stringify([rest.workspaceDir, scheduledRemDay]);
+      pending.get(key)?.abort();
+      const current = new AbortController();
+      pending.set(key, current);
+      try {
+        return await job(current.signal);
+      } finally {
+        if (pending.get(key) === current) {
+          pending.delete(key);
+        }
+      }
+    }).catch((error: unknown) => {
       rest.logger.warn(
         `memory-core: detached dreaming narrative failed for ${rest.data.phase} phase: ${formatErrorMessage(error)}`,
       );
