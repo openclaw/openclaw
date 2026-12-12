@@ -100,7 +100,11 @@ import {
 } from "./run/runtime-resolution.js";
 import { prepareEmbeddedRunSession } from "./run/session-bootstrap.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
-import { createUsageAccumulator } from "./usage-accumulator.js";
+import {
+  buildRunToolSummary,
+  createUsageAccumulator,
+  mergeAttemptToolSummaryIntoAccumulator,
+} from "./usage-accumulator.js";
 
 const EMPTY_EMBEDDED_AGENT_CONFIG: OpenClawConfig = Object.freeze({});
 
@@ -673,18 +677,25 @@ async function runEmbeddedAgentForSession(
                 config: params.config ?? EMPTY_EMBEDDED_AGENT_CONFIG,
                 agentDir: params.agentDir,
               });
+              mergeAttemptToolSummaryIntoAccumulator(usage, result.meta.toolSummary);
             }
             if (!continuation) {
-              if (refreshed && result.meta.agentMeta) {
+              if (refreshed) {
+                const toolSummary = buildRunToolSummary(usage, result.meta.toolSummary);
                 result = {
                   ...result,
                   meta: {
                     ...result.meta,
                     durationMs: Date.now() - started,
-                    agentMeta: {
-                      ...result.meta.agentMeta,
-                      ...buildCompletedAgentUsageMeta(usage, diagnosticUsage),
-                    },
+                    ...(toolSummary ? { toolSummary } : {}),
+                    ...(result.meta.agentMeta
+                      ? {
+                          agentMeta: {
+                            ...result.meta.agentMeta,
+                            ...buildCompletedAgentUsageMeta(usage, diagnosticUsage),
+                          },
+                        }
+                      : {}),
                   },
                 };
               }

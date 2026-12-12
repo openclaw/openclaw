@@ -34,7 +34,7 @@ import {
 } from "./run/run-attempt-result.js";
 import { createPendingToolMediaCarry } from "./run/tool-media-payloads.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
-import { toNormalizedUsage } from "./usage-accumulator.js";
+import { buildRunToolSummary, toNormalizedUsage } from "./usage-accumulator.js";
 
 export type EmbeddedPluginRuntimeRefresh = ReturnType<
   typeof createEmbeddedAgentPluginRuntimeRefresh
@@ -112,10 +112,12 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       modelThinkingCapability: undefined,
       modelFallbackAvailability: undefined,
     };
+    const toolSummary = buildRunToolSummary(usage, undefined);
     return {
       meta: {
         durationMs: Date.now() - runInput.startedAtMs,
         terminalReply: { disposition: "empty" },
+        ...(toolSummary ? { toolSummary } : {}),
         agentMeta: {
           sessionId: session.sessionId,
           provider: input.provider,
