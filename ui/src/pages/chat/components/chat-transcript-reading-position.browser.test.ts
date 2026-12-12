@@ -69,6 +69,23 @@ it("queues reconciliation again after a hidden pane dropped the last request", (
   expect(queued).toHaveLength(1);
 });
 
+it("does not follow a lower row when scrolling up ahead of the painted range", () => {
+  const { viewport, rows, position } = readingPosition(800);
+  const parked = rows.slice(0, 4);
+  for (const row of parked) {
+    row.style.opacity = "0";
+  }
+  viewport.scrollTop = 200;
+  position.onScroll();
+  for (const row of parked) {
+    row.style.opacity = "";
+  }
+  position.reconcile();
+  rows[3]!.style.height = "240px";
+  position.reconcile();
+  expect(viewport.scrollTop).toBe(200);
+});
+
 it("keeps native zero when content above the reader grows at the transcript start", () => {
   const { viewport, rows, position } = readingPosition(0);
   rows[0]!.style.height = "165px";

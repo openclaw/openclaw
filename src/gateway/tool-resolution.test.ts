@@ -10,6 +10,8 @@ import {
   prepareSystemAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
 import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
+import { createAgentToolsSandboxContext } from "../agents/test-helpers/agent-tools-sandbox-context.js";
+import { createHostSandboxFsBridge } from "../agents/test-helpers/host-sandbox-fs-bridge.js";
 import {
   getGatewayToolCallerIdentity,
   wrapToolWithGatewayCallerIdentity,
@@ -399,6 +401,46 @@ it("applies sandbox tool denies to sandboxed loopback turns", async () => {
   const names = toolNames(result);
   expect(names).not.toContain("sessions_list");
   expect(names).toContain("sessions_history");
+});
+
+it("keeps mediated filesystem tools on the prepared sandbox bridge", async () => {
+  const host = tempDirs.make("openclaw-mediated-host-");
+  const root = tempDirs.make("openclaw-mediated-sandbox-");
+  const outside = path.join(host, "outside.txt");
+  await fs.writeFile(outside, "host-only-secret");
+  await fs.writeFile(path.join(root, "inside.txt"), "sandbox-content");
+  const cfg: OpenClawConfig = {
+    plugins: { enabled: false },
+    agents: { defaults: { sandbox: { mode: "all" } } },
+    tools: { profile: "coding" },
+  };
+  const scope = {
+    cfg,
+    context: { sessionKey: "agent:main:contained", workspaceDir: host, senderIsOwner: true },
+    defaultMediatedToolNames: ["read", "write", "ls"],
+  };
+  expect(toolNames(await resolveMcpLoopbackScopedTools(scope))).not.toContain("read");
+  const preparedSandbox = createAgentToolsSandboxContext({
+    workspaceDir: root,
+    fsBridge: createHostSandboxFsBridge(root),
+  });
+  const projected = await resolveMcpLoopbackScopedTools({ ...scope, preparedSandbox });
+  const granted = await resolveMcpLoopbackScopedTools({
+    ...scope,
+    preparedSandbox,
+    context: { ...scope.context, toolsAllow: toolNames(projected) },
+  });
+  const read = granted.tools.find((tool) => tool.name === "read");
+  const write = granted.tools.find((tool) => tool.name === "write");
+  assert(read);
+  assert(write);
+  expect(JSON.stringify(await read.execute("inside", { path: "inside.txt" }))).toContain(
+    "sandbox-content",
+  );
+  await expect(read.execute("outside", { path: outside })).rejects.toThrow();
+  await write.execute("allowed-write", { path: "created.txt", content: "allowed" });
+  expect(await fs.readFile(path.join(root, "created.txt"), "utf8")).toBe("allowed");
+  await expect(fs.stat(path.join(host, "created.txt"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 // The Gateway runs a CLI chat's OpenClaw tools, so the session's mode bounds an owner's turn too.
