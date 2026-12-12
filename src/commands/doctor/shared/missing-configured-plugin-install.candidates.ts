@@ -2,6 +2,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listRawChannelPluginCatalogEntries } from "../../../channels/plugins/catalog.js";
+import { resolveIsNixMode } from "../../../config/paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import {
@@ -471,6 +472,9 @@ export async function resolveConfiguredPluginInstallContext(params: {
       currentRecords: Record<string, PluginInstallRecord>,
       deferredPluginIds: ReadonlySet<string>,
     ) {
+      if (resolveIsNixMode(params.env)) {
+        return [];
+      }
       const missingPluginIds = [...params.configuredPluginIds].filter((pluginId) => {
         if (operatorManagedPluginIds.has(pluginId) || deferredPluginIds.has(pluginId)) {
           return false;
