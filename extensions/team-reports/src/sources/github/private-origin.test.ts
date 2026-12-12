@@ -1,4 +1,7 @@
-import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "openclaw/plugin-sdk/ssrf-runtime";
+import {
+  type fetchWithSsrFGuard,
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
+} from "openclaw/plugin-sdk/ssrf-runtime";
 import { expect, it, vi } from "vitest";
 import type { SourceStatus } from "../../types.js";
 import { readApiResponse } from "../http.js";
@@ -7,7 +10,7 @@ import { config, json, logger } from "./responses.fixtures.js";
 
 const network = vi.hoisted(() => ({
   address: "10.20.30.40",
-  fetch: vi.fn<(url: string) => Promise<Response>>(),
+  fetch: vi.fn<NonNullable<Parameters<typeof fetchWithSsrFGuard>[0]["fetchImpl"]>>(),
 }));
 
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
