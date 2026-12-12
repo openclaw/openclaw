@@ -227,7 +227,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         // A caller render can replace the queued redraw without replacing this geometry receipt.
         // Retiring a reader correction can grow the native extent without changing row totals.
         this.#scheduleEndReconcile(view.getTotalSize() + top - this.layout.rowShift);
-        if (this.#position.ownsReader) {
+        if (offsetState.scrollCommand?.target !== "end") {
           this.#position.syncVirtual();
         }
         this.#position.queueReconcile();
