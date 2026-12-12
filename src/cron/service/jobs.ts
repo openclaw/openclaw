@@ -387,14 +387,22 @@ function retargetFailureThreads(
         !alert.channel &&
         !alert.accountId &&
         job.delivery?.failureDestination?.threadId == null;
-      if (
-        !(patch.delivery?.failureDestination && "threadId" in patch.delivery.failureDestination) &&
-        (direct || resolveFailureAlert({ deps }, job)?.threadId !== threadId)
-      ) {
-        job.failureAlert = mergeCronFailureAlert(
-          job.failureAlert,
-          threadId != null ? { threadId } : { channel },
-        );
+      if (patch.delivery?.failureDestination?.threadId != null) {
+        return;
+      }
+      const fallback = resolveFailureAlert({ deps }, job)?.threadId;
+      if (threadId != null && (direct || fallback !== threadId)) {
+        job.failureAlert = mergeCronFailureAlert(job.failureAlert, { threadId });
+      } else if (threadId == null) {
+        if (fallback != null && job.delivery) {
+          job.delivery.failureDestination = {
+            ...job.delivery.failureDestination,
+            threadId: undefined,
+          };
+        }
+        if (direct) {
+          job.failureAlert = mergeCronFailureAlert(job.failureAlert, { channel });
+        }
       }
     }
   }

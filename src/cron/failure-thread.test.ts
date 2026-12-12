@@ -12,6 +12,7 @@ import { finalizeCronFailureNotifications, resolveFailureAlert } from "./service
 import { applyJobPatch } from "./service/jobs.js";
 import type { DeferredCronNotifications } from "./service/state.js";
 import { deliveryToJson } from "./store/delivery-codec.js";
+import { projectCronJobThroughStorageCodec } from "./store/row-codec.js";
 import type { CronDelivery, CronJob } from "./types.js";
 
 const target = { channel: "telegram", to: "-100123456789" };
@@ -108,8 +109,20 @@ describe("failure destination threads", () => {
     expect(alert(cronConfig, job)).toMatchObject({ to, threadId: 77, ...fields });
   });
 
+  it("does not mask an encoded topic with the default failure topic after readback", () => {
+    const cronConfig = { failureAlert: { channel: "telegram", threadId: 99 } };
+    const job = makeCronJob({ delivery: primary, failureAlert: { threadId: 41 } });
+    const to = "telegram:-1002222222222:topic:77";
+    applyJobPatch(job, { delivery: { to } }, { cronConfig });
+    expect(alert(cronConfig, projectCronJobThroughStorageCodec(job))).toMatchObject({
+      to,
+      threadId: undefined,
+    });
+  });
+
   it.each([
     ["telegram:-1002222222222", 77, "both"],
+    ["telegram:-1002222222222", 77, "clear"],
     ["telegram:-1002222222222:topic:77", undefined, "alert"],
     ["telegram:-1002222222222", undefined, "destination"],
   ] as const)("keeps a direct alert after moving to %s with topic %s", (to, threadId, layer) => {
@@ -119,7 +132,13 @@ describe("failure destination threads", () => {
       failureAlert: layer === "destination" ? undefined : { threadId: 41 },
       state: { consecutiveErrors: 1 },
     });
-    applyJobPatch(job, { delivery: threadId == null ? { to } : { to, threadId } });
+    applyJobPatch(job, {
+      delivery: {
+        to,
+        ...(threadId == null ? {} : { threadId }),
+        ...(layer === "clear" ? { failureDestination: { threadId: null } } : {}),
+      },
+    });
     const deferredNotifications: DeferredCronNotifications = [];
     finalizeCronFailureNotifications(
       { deps: { nowMs: Date.now, log: createNoopLogger() } },
