@@ -11,7 +11,6 @@ public struct OpenClawChatView: View {
     // The caller owns model lifetime; transport replacement can preserve presentation identity.
     private let viewModel: OpenClawChatViewModel
     private let resolveComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
     @State private var contentWidth: CGFloat = 0
     @Environment(\.openClawChatUsesFloatingComposer) private var usesFloatingComposer
@@ -177,7 +176,10 @@ public struct OpenClawChatView: View {
         .onChange(of: ObjectIdentifier(self.viewModel)) { _, _ in
             self.viewModel.refreshSourceContext()
         }
-        .modifier(ChatPresentationActivity(viewModel: self.viewModel, isOnScreen: self.isOnScreen))
+        .modifier(ChatPresentationActivity(
+            viewModel: self.viewModel,
+            isOnScreen: self.isOnScreen,
+            speech: self.speech))
         .modifier(ChatTranscriptRoom.Provider())
         #if !os(iOS)
         .onChange(of: self.showsTurnRecap ? self.turnRecapObservation : nil, initial: true) { _, observation in
@@ -619,13 +621,6 @@ extension OpenClawChatView {
         }
         .onChange(of: self.viewModel.currentSessionTarget) { _, _ in
             self.resetTranscriptSession()
-        }
-        .onChange(of: self.scenePhase) { _, newValue in
-            if newValue == .background {
-                self.speech?.stop()
-            }
-            guard newValue == .active else { return }
-            self.viewModel.resumeFromForeground()
         }
         .onDisappear {
             self.isOnScreen = false
