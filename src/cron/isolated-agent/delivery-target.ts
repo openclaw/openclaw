@@ -14,7 +14,11 @@ import { isReservedTargetLiteralError } from "../../infra/outbound/target-errors
 import type { ResolvedMessagingTarget } from "../../infra/outbound/target-resolver.js";
 import { tryResolveLoadedOutboundTarget } from "../../infra/outbound/targets-loaded.js";
 import { resolveSessionDeliveryTarget } from "../../infra/outbound/targets-session.js";
-import { buildAgentMainSessionKey, normalizeAccountId } from "../../routing/session-key.js";
+import {
+  buildAgentMainSessionKey,
+  normalizeAccountId,
+  parseSessionDeliveryRoute,
+} from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -241,11 +245,16 @@ export async function resolveDeliveryTarget(
     options?.boundConversationKey ||
     jobPayload.sessionTarget === "current" ||
     jobPayload.sourceConversation !== undefined;
+  const effectiveSessionKey = threadSessionKey ?? rawSessionKey;
+  const sourceHasNativeRoute = Boolean(
+    effectiveSessionKey && parseSessionDeliveryRoute(effectiveSessionKey),
+  );
   // A conversation-bound job without an explicit external target completes in its
   // creating conversation and must not inherit unrelated external routes from session history.
   const main =
-    (hasConversationCompletion && usedSharedMainFallback) ||
-    (hasConversationCompletion && !hasExplicitCronDeliveryTarget(jobPayload))
+    hasConversationCompletion &&
+    (usedSharedMainFallback ||
+      (!hasExplicitCronDeliveryTarget(jobPayload) && !sourceHasNativeRoute))
       ? undefined
       : sessionContext.main;
 

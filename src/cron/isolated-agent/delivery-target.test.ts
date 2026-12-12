@@ -684,4 +684,18 @@ describe("resolveDeliveryTarget", () => {
     });
     expect(result.ok).toBe(false);
   });
+
+  it("preserves creating conversation native route when sessionTarget is current and source is native channel", async () => {
+    const telegramSessionKey = `agent:${AGENT_ID}:telegram:direct:123456`;
+    setSessionEntry(telegramSessionKey, { channel: "telegram", to: "123456" });
+    const result = await resolveTarget({
+      sessionTarget: "current",
+      sessionKey: telegramSessionKey,
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      channel: "telegram",
+      to: "123456",
+    });
+  });
 });
