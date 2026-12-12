@@ -8,6 +8,7 @@ import {
 } from "openclaw/plugin-sdk/media-runtime";
 import { logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
+import { usesLocalTelegramMedia } from "../api-root.js";
 import { TelegramBotApiFileTooLargeError } from "../bot-handlers.media.js";
 import {
   resolveTelegramApiBase,
@@ -15,7 +16,11 @@ import {
   type TelegramTransport,
 } from "../fetch.js";
 import type { TelegramResolvedMedia } from "../message-cache-persistence.js";
-import { isRetryableTelegramApiError, readTelegramRetryAfterMs } from "../network-errors.js";
+import {
+  hasTelegramLocalGetFileDeadline,
+  isRetryableTelegramApiError,
+  readTelegramRetryAfterMs,
+} from "../network-errors.js";
 import { cacheSticker, getCachedSticker } from "../sticker-cache.js";
 import { resolveTelegramPrimaryMedia } from "./helpers.js";
 import type { TelegramContext } from "./types.js";
@@ -104,24 +109,42 @@ function resolveMediaMetadata(msg: TelegramMediaContext["message"]) {
 async function resolveTelegramFileWithRetry(
   ctx: Pick<TelegramContext, "getFile">,
   signal: AbortSignal,
+  localBotApi: boolean,
+  localBackendHeartbeat?: { heartbeat: () => void; intervalMs: number },
 ): Promise<{ file_path?: string }> {
   // grammY ships a compatible AbortSignal runtime with a structurally distinct
   // declaration, so keep the cast at this dependency boundary.
   const getFileSignal = signal as Parameters<TelegramContext["getFile"]>[0];
+  const requestFile = async () => {
+    if (!localBackendHeartbeat || !(localBackendHeartbeat.intervalMs > 0)) {
+      return ctx.getFile(getFileSignal);
+    }
+    const { heartbeat, intervalMs } = localBackendHeartbeat;
+    heartbeat();
+    const timer = setInterval(heartbeat, intervalMs);
+    timer.unref?.();
+    try {
+      return await ctx.getFile(getFileSignal);
+    } finally {
+      clearInterval(timer);
+    }
+  };
   try {
     for (let attempt = 1; ; attempt += 1) {
       try {
-        return await ctx.getFile(getFileSignal);
+        return await requestFile();
       } catch (err) {
-        if (attempt >= TELEGRAM_GET_FILE_RETRY_ATTEMPTS || !isRetryableGetFileError(err)) {
+        if (
+          (localBotApi && hasTelegramLocalGetFileDeadline(err)) ||
+          attempt >= TELEGRAM_GET_FILE_RETRY_ATTEMPTS ||
+          !isRetryableGetFileError(err)
+        ) {
           throw err;
         }
         logVerbose(`telegram: getFile retry ${attempt}/${TELEGRAM_GET_FILE_RETRY_ATTEMPTS}`);
         try {
           await sleepWithAbort(readTelegramRetryAfterMs(err) ?? 1000 * 2 ** (attempt - 1), signal);
         } catch {
-          // Cancellation must not erase the retryable Telegram/network error
-          // that caused this wait; the spool classifier needs its status/cause.
           throw err;
         }
       }
@@ -230,6 +253,7 @@ export async function resolveMedia(params: {
   abortSignal?: AbortSignal;
   /** Time left for every fetch in the caller's batch; covers getFile, its retries and the download. */
   budget: AbortSignal;
+  localBackendHeartbeat?: { heartbeat: () => void; intervalMs: number };
 }): Promise<(TelegramResolvedMedia & { path: string; fileName?: string }) | null> {
   const { ctx, ...downloadOptions } = params;
   const msg = ctx.message;
@@ -250,7 +274,17 @@ export async function resolveMedia(params: {
   const telegramFileName = metadata.fileName;
   const mimeType = metadata.mimeType;
   const saved = await (async (): Promise<Awaited<ReturnType<typeof saveRemoteMedia>>> => {
-    const file = await resolveTelegramFileWithRetry(ctx, signal);
+    const localBotApi = usesLocalTelegramMedia(
+      downloadOptions.apiRoot,
+      downloadOptions.trustedLocalFileRoots,
+    );
+    const localBackendHeartbeat = localBotApi ? downloadOptions.localBackendHeartbeat : undefined;
+    const file = await resolveTelegramFileWithRetry(
+      ctx,
+      signal,
+      localBotApi,
+      localBackendHeartbeat,
+    );
     if (!file.file_path) {
       throw new Error(`Telegram getFile returned no file_path${sticker ? " for sticker" : ""}`);
     }

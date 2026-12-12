@@ -401,9 +401,7 @@ export function createTelegramInboundMedia({
       }
       const allMedia: TelegramMediaRef[] = [];
       const selection = new Map<string, "include" | "exclude">();
-      const mediaRuntime = resolveMediaRuntime(
-        ...entry.spooledReplayParticipants.map((participant) => participant.abortSignal),
-      );
+      const mediaRuntime = resolveMediaRuntime(entry.spooledReplayParticipants);
       let skippedCount = 0;
       const albumMediaKinds = new Set<TelegramMediaKind>();
       for (const { ctx, msg } of entry.messages) {

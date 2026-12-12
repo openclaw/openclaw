@@ -1,6 +1,10 @@
 // Telegram tests cover request timeouts plugin behavior.
-import { describe, expect, it } from "vitest";
-import { resolveTelegramRequestTimeoutMs } from "./request-timeouts.js";
+import { describe, expect, it, vi } from "vitest";
+import { asTelegramClientFetch, createTelegramClientFetch } from "./client-fetch.js";
+import {
+  resolveTelegramRequestTimeoutMs,
+  TelegramLocalGetFileDeadlineError,
+} from "./request-timeouts.js";
 
 const MIB = 1024 * 1024;
 
@@ -26,5 +30,55 @@ describe("resolveTelegramRequestTimeoutMs", () => {
     expect(resolveTelegramRequestTimeoutMs("getupdates", undefined, 100 * MIB)).toBe(45_000);
     expect(resolveTelegramRequestTimeoutMs("sendvideo", undefined, Number.NaN)).toBe(30_000);
     expect(resolveTelegramRequestTimeoutMs("sendvideo", undefined, -1)).toBe(30_000);
+  });
+});
+
+describe("getFile transport deadline", () => {
+  it.each([
+    { mode: "healthy local", localBotApi: true, replyAt: 129_000, settlesAt: 129_000 },
+    { mode: "stalled local", localBotApi: true, replyAt: undefined, settlesAt: 150_000 },
+    { mode: "public", localBotApi: false, replyAt: 129_000, settlesAt: 30_000 },
+  ])("settles a $mode request at $settlesAt ms", async ({ localBotApi, replyAt, settlesAt }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const result = { ok: true, result: { file_path: "/synthetic/video.mp4" } };
+    const fetchImpl: typeof fetch = (_, init) =>
+      new Promise((resolve, reject) => {
+        const abort = () => {
+          clearTimeout(response);
+          reject(init?.signal?.reason);
+        };
+        const response =
+          replyAt === undefined
+            ? undefined
+            : setTimeout(() => {
+                init?.signal?.removeEventListener("abort", abort);
+                resolve(Response.json(result));
+              }, replyAt);
+        init?.signal?.addEventListener("abort", abort, { once: true });
+      });
+    try {
+      const client = createTelegramClientFetch({
+        fetchImpl: asTelegramClientFetch(fetchImpl),
+        localBotApi,
+      });
+      const api = localBotApi ? "http://127.0.0.1:8081" : "https://api.telegram.org";
+      const settled = vi.fn();
+      const outcome = client(`${api}/bot123:fixture/getFile`).then(
+        async (response) => settled(await response.json()),
+        (error: unknown) => settled(error),
+      );
+      await vi.advanceTimersByTimeAsync(settlesAt - 1);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await outcome;
+      if (localBotApi && replyAt === undefined) {
+        expect(settled.mock.calls[0]?.[0]).toBeInstanceOf(TelegramLocalGetFileDeadlineError);
+      }
+      expect(settled).toHaveBeenCalledExactlyOnceWith(
+        replyAt === settlesAt ? result : expect.objectContaining({ code: "ETIMEDOUT" }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
