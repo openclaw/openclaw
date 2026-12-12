@@ -628,7 +628,7 @@ async function assertReceiptAndContinuity(rig: Awaited<ReturnType<typeof setup>>
     [rig.owner, rig.session],
     [rig.observer, rig.observerSession],
   ] as const) {
-    expect.soft(await client.requestResult("Page.getFrameTree", {}, session)).toEqual({});
+    expect.soft(await client.requestResult("Page.getLayoutMetrics", {}, session)).toEqual({});
     const detached = client
       .events("Target.detachedFromTarget")
       .filter((frame) => frame.params?.targetId === targetId);
@@ -662,7 +662,7 @@ describe("tab-scoped relay completions", () => {
     ["Network.setCacheDisabled", "all", { cacheDisabled: true }, "result"],
     ["Network.setCacheDisabled", "selected", { cacheDisabled: true }, "result"],
     ["Network.setExtraHTTPHeaders", "selected", { headers: { "X-Test": "synthetic" } }, "result"],
-    ["Network.setBypassServiceWorker", "selected", { bypass: true }, "result"],
+    ["Network.setBypassServiceWorker", "selected", { bypass: false }, "result"],
     ["Network.getResponseBody", "selected", { requestId: "synthetic" }, "error"],
     ["Network.getResponseBody", "all", { requestId: "synthetic" }, "error"],
     ["Fetch.getResponseBody", "selected", { requestId: "synthetic" }, "error"],
