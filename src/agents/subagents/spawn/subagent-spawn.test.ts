@@ -16,6 +16,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { DispatchGatewayMethodInProcessOptions } from "../../../gateway/server-plugin-in-process-dispatch.types.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { resolveUserPath } from "../../../utils.js";
+import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.shared.js";
 import { resolveSandboxRuntimeStatus } from "../../sandbox/runtime-status.js";
 import { installAcceptedSubagentGatewayMock } from "../../test-helpers/subagent-gateway.js";
 import type { RegisterSubagentRunOptions } from "../registry/subagent-registry.types.js";
@@ -801,27 +802,21 @@ describe("spawnSubagentDirect seam flow", () => {
   });
 
   it.each([
-    ["telegram:5550001", "direct", "default"],
-    ["telegram:5550001", "group", "jira"],
-    ["telegram:-1001234567890", "group", "jira"],
-  ] as const)(
-    "resolves Telegram topic child account (%s, %s -> %s)",
-    async (to, chatType, accountId) => {
-      configOverride = createConfigOverride({
-        agents: { entries: { main: { subagents: { allowAgents: ["jira"] } }, jira: {} } },
-        bindings: [
-          { type: "route", agentId: "jira", match: { channel: "telegram", accountId: "jira" } },
-        ],
-      });
-      hoisted.loadSessionStoreMock.mockReturnValue({ "agent:main:main": { chatType } });
-      const ctx = {
-        agentChannel: "telegram",
-        agentAccountId: "default",
-        agentTo: to,
-        agentThreadId: "42",
-      };
-      expect((await spawn({ task: "check ticket", agentId: "jira" }, ctx)).status).toBe("accepted");
-      expect(agentParams()).toMatchObject({ channel: "telegram", accountId, to, threadId: "42" });
-    },
-  );
+    ["telegram:5550001", "direct", "telegram:5550001", "default"],
+    ["telegram:5550001", "group", "telegram:-1001234567890", "default"],
+    ["telegram:tg:-1001234567890", "direct", "telegram:5550001", "jira"],
+    ["telegram:@otherchat", "direct", "telegram:5550001", "jira"],
+  ] as const)("resolves Telegram topic child (%s, %s/%s -> %s)", async (to, ct, sTo, accountId) => {
+    const match = { channel: "telegram", accountId: "jira" };
+    configOverride = createConfigOverride({
+      agents: { entries: { main: { subagents: { allowAgents: ["jira"] } }, jira: {} } },
+      bindings: [{ type: "route", agentId: "jira", match }],
+    });
+    const delivery = normalizeSessionDeliveryState({ context: { channel: "telegram", to: sTo } });
+    hoisted.loadSessionStoreMock.mockReturnValue({ "agent:main:main": { chatType: ct, delivery } });
+    const ctx = { agentChannel: "telegram", agentAccountId: "default", agentTo: to };
+    const res = await spawn({ task: "check", agentId: "jira" }, { ...ctx, agentThreadId: "42" });
+    expect(res.status).toBe("accepted");
+    expect(agentParams()).toMatchObject({ channel: "telegram", accountId, to, threadId: "42" });
+  });
 });
