@@ -1,10 +1,13 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import type { ExecAllowlistAnalysis } from "../infra/exec-approvals-allowlist.js";
-import type { ExecAutoReviewDecision } from "../infra/exec-auto-review.js";
+import { resolveKnownPackageManagerExecInvocation } from "../infra/package-manager-exec-wrapper.js";
 import { tail } from "./bash-process-registry.js";
 import { formatExecApprovalContinuationSourceOutput } from "./bash-tools.exec-approval-output.js";
-import type { ProcessGatewayAllowlistParams } from "./bash-tools.exec-host-gateway.types.js";
+import type {
+  ProcessGatewayAllowlistParams,
+  ProcessGatewayAllowlistResult,
+} from "./bash-tools.exec-host-gateway.types.js";
 import { appendExecTimeoutRetryGuidance, normalizeNotifyOutput } from "./bash-tools.exec-output.js";
 import type {
   ExecApprovalFollowupOutcome,
@@ -139,13 +142,23 @@ export function buildGatewayExecAllowlistDeniedMessage(evaluation: ExecAllowlist
         resolution !== null &&
         !resolution.execution.resolvedPath,
     );
-  return unresolved
-    ? "exec denied: executable could not be resolved; check command spelling and Gateway PATH or use an absolute executable path"
+  if (unresolved) {
+    return "exec denied: executable could not be resolved; check command spelling and Gateway PATH or use an absolute executable path";
+  }
+  const packageManagerMiss = evaluation.segments.some(
+    (segment, index) =>
+      evaluation.segmentSatisfiedBy[index] === null &&
+      resolveKnownPackageManagerExecInvocation(segment.resolution?.effectiveArgv ?? segment.argv)
+        .kind === "unwrapped",
+  );
+  return packageManagerMiss
+    ? "exec denied: allowlist miss; package-manager commands need their own approval. Ask the operator to approve this command or add an appropriate package-manager allowlist entry."
     : "exec denied: allowlist miss";
 }
 
 export function buildGatewayExecApprovalDeniedToolResult(params: {
   approvalId?: string;
+  policyDenied?: boolean;
   deniedReason: string;
   command: string;
   cwd: string;
@@ -159,6 +172,7 @@ export function buildGatewayExecApprovalDeniedToolResult(params: {
     details: {
       status: "failed",
       exitCode: null,
+      ...(params.policyDenied === false ? {} : { code: "SYSTEM_RUN_DENIED" }),
       durationMs: 0,
       aggregated: text,
       timedOut: params.deniedReason.includes("timeout"),
@@ -192,27 +206,17 @@ export async function resolveGatewayExecApprovalFollowupText(params: {
 
 export function publishGatewayGuardianReview(
   params: ProcessGatewayAllowlistParams,
-  status: ExecToolApprovalReview["status"],
-  decision?: ExecAutoReviewDecision,
+  review: ExecToolApprovalReview | undefined,
 ): void {
-  if (!params.toolCallId) {
+  if (!review || !params.runId) {
     return;
   }
   const approvalReviewOutcome =
-    status === "in_progress" ? "reviewing" : status === "approved" ? "approved" : "denied";
-  const review: ExecToolApprovalReview = {
-    id: `guardian:${params.toolCallId}`,
-    label: "Guardian",
-    status,
-    ...(decision ? { riskLevel: decision.risk, rationale: decision.rationale } : {}),
-  };
-  // Preserve terminal evidence before synchronous listeners can change reviewed operands.
-  if (status !== "in_progress") {
-    params.onApprovalReview?.(review);
-  }
-  if (!params.runId) {
-    return;
-  }
+    review.status === "in_progress"
+      ? "reviewing"
+      : review.status === "approved"
+        ? "approved"
+        : "denied";
   emitAgentEvent({
     runId: params.runId,
     sessionKey: params.sessionKey,
@@ -224,7 +228,25 @@ export function publishGatewayGuardianReview(
       toolCallId: params.toolCallId,
       hideFromChannelProgress: true,
       approvalReviewOutcome,
-      review,
+      review: { ...review },
     },
+  });
+}
+
+export function createGatewayExecDenial(
+  params: Pick<ProcessGatewayAllowlistParams, "command" | "workdir">,
+) {
+  return (
+    deniedReason: string,
+    approvalId?: string,
+    { policyDenied = true } = {},
+  ): ProcessGatewayAllowlistResult => ({
+    deniedResult: buildGatewayExecApprovalDeniedToolResult({
+      approvalId,
+      policyDenied,
+      deniedReason,
+      command: params.command,
+      cwd: params.workdir,
+    }),
   });
 }

@@ -11,6 +11,7 @@ import {
   bindWorkerTurnCapabilities,
 } from "../gateway/worker-environments/placement-turn-claim-events.js";
 import { createWorkerGatewayToolRuntime } from "../gateway/worker-environments/worker-gateway-tool-runtime.js";
+import { createWorkerModelObserver } from "../gateway/worker-environments/worker-model-observer.js";
 import { prepareWorkerTurnTranscriptSource } from "../gateway/worker-environments/worker-turn-transcript-target.js";
 import {
   claimAgentRunDelegatedAuthority,
@@ -25,6 +26,7 @@ export async function bindWorkerFixtureTurnSource(
   claim: WorkerSessionTurnClaim,
   target: BoundAgentRunSessionTarget,
   inference: WorkerInferenceExecutor,
+  modelRef?: WorkerLaunchPlan["assignment"]["modelRef"],
 ) {
   const entry = loadSessionEntry(target);
   if (!entry || entry.sessionId !== claim.sessionId) {
@@ -57,6 +59,9 @@ export async function bindWorkerFixtureTurnSource(
   }
   let assignment: WorkerLaunchPlan["assignment"];
   bindWorkerTurnCapabilities(store, claim, {
+    observeModel:
+      modelRef &&
+      createWorkerModelObserver({ sessionId: claim.sessionId, runId: claim.runId, ...modelRef }),
     inference,
     // Fault scenarios start with admitted input and exercise later transport failures.
     admitTurn: async (_request, assertAdmissionCurrent, recordApproval) => {

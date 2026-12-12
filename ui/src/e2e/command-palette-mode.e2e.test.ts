@@ -1,6 +1,11 @@
 import { expect, it } from "vitest";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
+  desktopSafari,
+  emulateDesktopSafariTouch,
+  pressOriginalActionCenter,
+} from "./browser-dictation-phone-proof.test-support.ts";
+import {
   foregroundKey,
   foregroundDraft,
   scenario,
@@ -16,15 +21,75 @@ import {
 const suite = createControlUiE2eSuite({ name: "command palette mode and submit" });
 
 suite.define(() => {
-  it("remembers explicit mode choices across reloads without saving automatic switches", async () => {
+  it("keeps the physical-right iPad accessory clearance when the compose editor blurs", async () => {
+    await suite.withPage(
+      { viewport: { width: 900, height: 1000 }, hasTouch: true, userAgent: desktopSafari },
+      async ({ page }) => {
+        await emulateDesktopSafariTouch(page);
+        const gateway = await installMockGateway(page, scenario());
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, foregroundKey));
+        await page.locator(".agent-chat__composer-combobox textarea:visible").waitFor();
+        await page.keyboard.press("Meta+K");
+        const palette = page.locator("openclaw-command-palette");
+        const input = palette.locator(".cmd-palette__input");
+        await palette.getByRole("tab", { name: "Compose", exact: true }).click();
+        const footer = palette.locator(".agent-chat__composer-footer");
+        const right = () =>
+          footer.evaluate((el) => Number.parseFloat(getComputedStyle(el).paddingRight));
+        await footer.waitFor();
+        await input.focus();
+        expect(
+          await page.locator("html[data-ipad-browser]:not([data-shell-keyboard])").count(),
+        ).toBe(1);
+        await expect.poll(right).toBeGreaterThanOrEqual(36);
+        await page.evaluate(() => (document.documentElement.dir = "rtl"));
+        await expect.poll(right).toBeGreaterThanOrEqual(36);
+        await input.blur();
+        await expect.poll(right).toBeGreaterThanOrEqual(36);
+        await page.evaluate(() => (document.documentElement.dir = "ltr"));
+        const draft = "Review the agenda in the background.";
+        await input.fill(draft);
+        await expect.poll(right).toBeGreaterThanOrEqual(36);
+        await pressOriginalActionCenter(palette.locator(".cmd-palette__create"));
+        expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+          message: draft,
+        });
+        expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
+      },
+    );
+  });
+  it("applies each mode's writing policy and remembers only explicit mode choices", async () => {
     await suite.withPage({}, async ({ page }) => {
       await installMockGateway(page, scenario());
       const { palette, input } = await openFromForeground(page, suite.server.baseUrl);
       const selected = (name: string) =>
         palette.getByRole("tab", { name, exact: true }).getAttribute("aria-selected");
+      const expectWritingPolicy = async (field: typeof input, spellcheck: boolean) => {
+        expect(
+          await field.evaluate((element: HTMLTextAreaElement) => ({
+            autocorrect: element.getAttribute("autocorrect"),
+            autocapitalize: element.getAttribute("autocapitalize"),
+            writingsuggestions: element.getAttribute("writingsuggestions"),
+            spellcheck: element.spellcheck,
+          })),
+        ).toEqual({
+          autocorrect: "off",
+          autocapitalize: "off",
+          writingsuggestions: "false",
+          spellcheck,
+        });
+      };
+      await expectWritingPolicy(input, false);
+      await input.pressSequentially("test");
       await input.press("Tab");
       await expect.poll(() => selected("Compose")).toBe("true");
+      await expectWritingPolicy(input, true);
+      expect(await input.inputValue()).toBe("test");
       await input.press("Escape");
+      await input.waitFor({ state: "hidden" });
+      await page.keyboard.press("ControlOrMeta+K");
+      await input.waitFor({ state: "visible" });
+      expect(await input.inputValue()).toBe("test");
       await page.reload();
       await page.locator(".agent-chat__composer-combobox textarea:visible").waitFor();
       const held = await holdModuleResponse(
@@ -40,10 +105,14 @@ suite.define(() => {
             cold.getByRole("tab", { name: "Compose", exact: true }).getAttribute("aria-selected"),
           )
           .toBe("true");
+        await expectWritingPolicy(cold.locator(".cmd-palette__input"), true);
         held.release();
         await input.waitFor({ state: "visible" });
         await expect.poll(() => selected("Compose")).toBe("true");
+        await expectWritingPolicy(input, true);
         await palette.getByRole("tab", { name: "Search", exact: true }).click();
+        await expect.poll(() => selected("Search")).toBe("true");
+        await expectWritingPolicy(input, false);
         await input.fill(
           "A long prompt that automatically moves into Compose without changing the chosen Search preference.",
         );

@@ -15,12 +15,12 @@ import {
   loadSessionEntryReadOnly,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
-import { prepareGitHubPublicationTaskRequester } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   createGitHubPublicationRequesterFixture,
   createRequesterPublicationFixture,
 } from "./github-publication-requester.test-support.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -81,12 +81,11 @@ export async function createPublicationActionFixture(
       profileId: f.guestProfile,
       scopes: f.guest.snapshot.scopes,
     });
-    const transferred = await prepareGitHubPublicationTaskRequester(
-      original.requester,
-      f.guestSource.session,
+    const transferred = await admitGitHubPublicationRequester(f.guestSource.session, {
+      transfer: original.requester,
       origin,
-      original.context.getCommittedRuntimeConfig,
-    );
+      getCommittedRuntimeConfig: original.context.getCommittedRuntimeConfig,
+    });
     onTestFinished(transferred.release);
     requester = transferred.requester;
   }
@@ -237,7 +236,7 @@ export function createPublicationActionInvoker(
       ...principal.context,
       githubPublicationService: f.coordinator,
     } as GatewayRequestContext;
-    const operator = await captureGatewayOperatorRunAuthority({ client, context });
+    const operator = await prepareGatewayOperatorRunAuthority({ client, context });
     const callGateway: InProcessGatewayCaller = async <T>(
       method: string,
       params: Record<string, unknown>,

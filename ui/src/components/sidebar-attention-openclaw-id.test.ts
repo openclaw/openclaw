@@ -15,8 +15,11 @@ import type {
 } from "../lib/openclaw-id/types.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import { bindJoinRequestPrompt } from "./openclaw-id/join-request-prompt.tsx";
-import { readOpenClawIdAttention } from "./sidebar-attention-openclaw-id.ts";
-import { createStore, cronPage } from "./sidebar-attention-store.test-support.ts";
+import {
+  createStore,
+  cronPage,
+  readSidebarOpenClawIdAttention,
+} from "./sidebar-attention-store.test-support.ts";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 
 const status: OpenClawIdStatusResult = {
@@ -154,7 +157,11 @@ it("shows binding_superseded and clears after recovery", async () => {
   const current = { ...status, status: { state: "on" as const } };
   const h = setup(async () => current);
   await waitForFast(() =>
-    expect(store?.entries[0]).toMatchObject({ label: "Newer keys are in use for this claw" }),
+    expect(store?.entries[0]).toMatchObject({
+      label: "Newer keys are in use for this claw",
+      detail:
+        "Moving the Claw or restoring a backup can leave its keys out of sync with OpenClaw ID. If you didn’t move the keys, use your recovery kit to move to new keys on the computer running the Claw.",
+    }),
   );
   store?.refreshOpenClawId();
   await waitForFast(() =>
@@ -208,7 +215,7 @@ it("never offers local key recovery to a tunnel caller or an off feature", async
     { ...status, status: { state: "off" as const } },
   ]) {
     const gateway = client(vi.fn(async () => unavailable));
-    expect((await readOpenClawIdAttention(gateway, () => true))?.items(Date.now())).toEqual([]);
+    expect((await readSidebarOpenClawIdAttention(gateway))?.items(Date.now())).toEqual([]);
   }
 });
 
@@ -245,11 +252,15 @@ it("tells an owner about join requests and a non-owner nothing", async () => {
         meta: { status: "2d left to decide" },
         action: {
           kind: "navigate",
-          routeId: "plugin",
-          search: "?plugin=openclaw-id-access&id=access",
+          routeId: "access",
+          search: "?request=member%3Aada",
         },
       },
-      { kind: "openClawIdRequest", label: "Mac mini asked to join as a node" },
+      {
+        kind: "openClawIdRequest",
+        label: "Mac mini asked to join as a node",
+        action: { search: "?request=node%3Amini" },
+      },
     ]),
   );
   await waitForFast(() => expect(promptTitle()).toBe("Ada asked to join"));
@@ -280,8 +291,8 @@ it("prompts once per new request and clears when requests resolve or expire", as
   await waitForFast(() => expect(promptTitle()).toBe("Bo asked to join"));
   press("Review");
   await waitForFast(() =>
-    expect(navigate).toHaveBeenCalledWith("plugin", {
-      search: "?plugin=openclaw-id-access&id=access",
+    expect(navigate).toHaveBeenCalledWith("access", {
+      search: "?request=member%3Abo",
     }),
   );
 
@@ -313,7 +324,7 @@ it("schedules the next time-left change, not only the expiry", async () => {
       method === "openclawId.status" ? tunnelOwner : { link: { invites: [ada] } },
     ),
   );
-  const attention = await readOpenClawIdAttention(gateway, () => true);
+  const attention = await readSidebarOpenClawIdAttention(gateway);
   // Days left: the Inbox re-renders hourly, so an idle row's time left stays current.
   expect(attention?.nextChangeAt(now)).toBe(now + 3_600_000);
   // The last hour counts down every few seconds, then the row expires.
@@ -343,7 +354,7 @@ it.each(["local_operator", "tunnel"] as const)(
           : { link: { browserRequests: [request] } },
       ),
     );
-    const attention = await readOpenClawIdAttention(gateway, () => true);
+    const attention = await readSidebarOpenClawIdAttention(gateway);
     expect(attention?.items(now)).toMatchObject([
       {
         kind: "openClawIdBrowserRequest",
@@ -363,7 +374,7 @@ it.each(["local_operator", "tunnel"] as const)(
 
 it("does not read browser requests for a non-owner, even with administrative scopes", async () => {
   const request = vi.fn(async () => ({ ...tunnelOwner, owner: false }));
-  const attention = await readOpenClawIdAttention(client(request), () => true);
+  const attention = await readSidebarOpenClawIdAttention(client(request));
   expect(attention?.items(Date.now())).toEqual([]);
   expect(request.mock.calls).toEqual([["openclawId.status", {}]]);
 });
@@ -396,8 +407,8 @@ it("shows each recovery use with a literal time and dismisses only that use acro
     meta: { status: expect.stringMatching(/2027/) },
     action: {
       kind: "navigate",
-      routeId: "plugin",
-      search: `?plugin=openclaw-id-access&id=access&${new URLSearchParams({ "p.member": recoveryUse.accountId, "p.device": recoveryUse.peerKey })}`,
+      routeId: "access",
+      search: `?${new URLSearchParams({ member: recoveryUse.accountId, device: recoveryUse.peerKey })}`,
     },
   });
   expect(entry.dismissal).toEqual({

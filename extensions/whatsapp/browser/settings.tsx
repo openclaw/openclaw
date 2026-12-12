@@ -90,14 +90,19 @@ export function WhatsAppCard(props: {
   }
   async function logout() {
     const account = props.context.login!.captureLogout();
+    if (!account) {
+      return;
+    }
+    const name = props.snapshot.accounts.find((row) => row.accountId === account.accountId)?.name;
     if (
-      account &&
-      (await props.context.confirm!({
-        title: t("channels.whatsapp.logoutConfirmTitle", { accountId: account.accountId }),
+      await props.context.confirm!({
+        title: name
+          ? t("channels.whatsapp.logoutNamedTitle", { name })
+          : t("channels.whatsapp.logoutConfirmTitle", { accountId: account.accountId }),
         message: t("channels.whatsapp.logoutConfirmMessage", { accountId: account.accountId }),
         confirmLabel: t("common.logout"),
         danger: true,
-      }))
+      })
     ) {
       await account.logout();
     }
@@ -122,9 +127,9 @@ export function WhatsAppCard(props: {
         {(error) => <ErrorCallout error={error()} />}
       </Show>
       <div class="settings-group">
-        <div class="settings-row">
+        <div class="settings-row" id="plugin.whatsapp.linkedPhone">
           <div class="settings-row__text">
-            <span class="settings-row__title">
+            <span class="settings-row__title" id="plugin.whatsapp.linkedPhone-title">
               {phone() ? t("channels.whatsapp.phoneNumber") : t("common.linked")}
             </span>
             <span class="settings-row__desc">
@@ -160,7 +165,7 @@ export function WhatsAppCard(props: {
         </div>
         <Show when={login()?.message}>
           {(message) => (
-            <div class="settings-row" role="status">
+            <div class="settings-row" role="status" data-settings-info>
               <div class="settings-row__text">
                 <span class="settings-row__desc">{message()}</span>
               </div>
@@ -169,20 +174,14 @@ export function WhatsAppCard(props: {
         </Show>
         <Show when={login()?.qrDataUrl}>
           {(qr) => (
-            <div class="settings-row settings-row--stacked">
+            <div class="settings-row settings-row--stacked" data-settings-info>
               <div class="qr-wrap">
                 <img src={qr()} alt={t("channels.setup.whatsappQrAlt")} />
               </div>
-              <div class="settings-row__control">
-                <button
-                  type="button"
-                  class="btn primary"
-                  disabled={login()?.busy}
-                  onClick={() => run(() => props.context.login!.wait())}
-                >
-                  {t("common.waitForScan")}
-                </button>
-              </div>
+              {/* The application keeps waiting while the code shows; a scan links on its own. */}
+              <span class="settings-row__desc" role="status">
+                {t("channels.whatsapp.waitingForScan")}
+              </span>
             </div>
           )}
         </Show>
@@ -194,7 +193,10 @@ export function WhatsAppCard(props: {
         }}
       />
       <details class="settings-group settings-disclosure" hidden={facts().length === 0}>
-        <summary class="settings-row settings-row--nav settings-disclosure__summary">
+        <summary
+          class="settings-row settings-row--nav settings-disclosure__summary"
+          data-settings-info
+        >
           <div class="settings-row__text">
             <span class="settings-row__title">{t("common.details")}</span>
           </div>

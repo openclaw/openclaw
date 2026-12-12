@@ -9,6 +9,7 @@ export function maybeHandleQueueDirective(params: {
   directives: InlineDirectives;
   cfg: OpenClawConfig;
   channel: string;
+  chatType?: string;
   sessionEntry?: SessionEntry;
 }): ReplyPayload | undefined {
   const { directives } = params;
@@ -29,6 +30,7 @@ export function maybeHandleQueueDirective(params: {
     const settings = resolveQueueSettingsCore({
       cfg: params.cfg,
       channel: params.channel,
+      chatType: params.chatType,
       sessionEntry: params.sessionEntry,
     });
     const debounceLabel =

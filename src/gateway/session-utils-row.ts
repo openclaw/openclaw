@@ -4,14 +4,19 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readAgentConfigEntry } from "../agents/agent-scope-config.js";
-import { countRunningBackgroundProcesses } from "../agents/bash-process-observation.js";
+import { readBackgroundProcessActivity } from "../agents/bash-process-observation.js";
 import { resolveModelContextTokenProjection } from "../agents/context.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/types.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
 import { buildSubagentRunReadIndexFromRuns } from "../agents/subagents/registry/subagent-registry-queries.js";
-import { resolveSelectedAndActiveModel } from "../auto-reply/model-runtime.js";
+import { readLiveSessionSubagentYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
+import { buildSessionSwarmSummary } from "../agents/subagents/registry/subagent-session-swarm-summary.js";
+import {
+  sessionWorktreeAvailability,
+  type SessionWorktreeObservation,
+} from "../agents/worktrees/session-lifecycle.js";
 import { resolveQueueSettingsCore } from "../auto-reply/reply/queue/settings.js";
 import { resolveEffectiveResponseUsage } from "../auto-reply/thinking.js";
 import {
@@ -26,11 +31,7 @@ import { resolveSessionModelOverrideSource } from "../config/sessions/model-over
 import { sessionEntryForkedFromParent } from "../config/sessions/session-entry-lineage.js";
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  buildProjectedAgentRunIndex,
-  resolveProjectedAgentRunModel,
-  type ProjectedAgentRunIndex,
-} from "../infra/agent-run-registry.js";
+import { buildProjectedAgentRunIndex } from "../infra/agent-run-registry.js";
 import { projectPluginSessionExtensionsSync } from "../plugins/host-hook-state.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -39,8 +40,6 @@ import { resolveActiveSessionAgentStatus } from "../sessions/session-agent-statu
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { deriveSessionUnread } from "../shared/session-unread.js";
 import type { SessionRepositoryWorkspaceRecord } from "../state/session-repository-workspaces.types.js";
-import { resolveActiveFallbackState } from "../status/fallback-notice-state.js";
-import { readSessionFallbackModel } from "../status/session-fallback-model.js";
 import { projectSessionDeliveryFields } from "../utils/delivery-context.shared.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { channelAvatarRevision } from "./channel-avatar-reference.js";
@@ -57,10 +56,12 @@ import {
   freezeSessionRow,
   freezeSessionRowPatch,
 } from "./session-row-identity.js";
-import { readSessionRowModelFacts } from "./session-row-model-facts.js";
+import {
+  readSessionRowModelFacts,
+  resolveGatewaySessionActiveModel,
+} from "./session-row-model-facts.js";
 import { projectSessionRowProviderReview } from "./session-row-provider-review.js";
 import type { SessionRuntimeResolution } from "./session-runtime-resolution.js";
-import { buildSessionSwarmSummary } from "./session-swarm-summary.js";
 import type { SessionTranscriptUsageSnapshot } from "./session-transcript-derived-readers.js";
 import type {
   GatewaySessionModelSource,
@@ -68,6 +69,7 @@ import type {
   SessionListRowContext,
 } from "./session-utils-contracts.js";
 import {
+  applySessionYieldWait,
   resolveEstimatedSessionCostUsd,
   prepareGatewaySessionBackgroundProcessScope,
   readStoreChildSessionLinks,
@@ -108,6 +110,7 @@ export function readSessionRowInputs(params: {
   runtimeResolution?: SessionRuntimeResolution;
   preparedModelMetadata?: PluginMetadataSnapshot | null;
   preparedRepositoryWorkspace?: Readonly<SessionRepositoryWorkspaceRecord> | null;
+  preparedWorktree?: SessionWorktreeObservation | null;
   modelCatalog?: SessionListModelCatalog | ModelCatalogEntry[];
   now?: number;
   preparedTitle?: Pick<
@@ -167,7 +170,7 @@ export function readSessionRowInputs(params: {
           transcriptUsage: params.transcriptUsage,
         })
       : undefined;
-  const { provider, model } = selectedModel;
+  const { provider, model } = selectedModel ?? {};
   // Display aliases do not change the selected route's catalog or runtime policy.
   const activeModel = resolveGatewaySessionActiveModel({
     cfg,
@@ -208,8 +211,13 @@ export function readSessionRowInputs(params: {
 
   return {
     inputs: {
+      worktreeState:
+        entry?.worktree && params.preparedWorktree
+          ? sessionWorktreeAvailability(params.preparedWorktree, key)
+          : undefined,
       cfg,
       key,
+      storePath,
       entry,
       lightweight,
       preparedRuntimeOwnership: params.preparedRuntimeOwnership,
@@ -246,13 +254,11 @@ export function readSessionRowInputs(params: {
         thinkingProjection.agentRuntime,
       ),
       contextWindowProfile,
-      fastModeState: resolveFastModeState({
-        cfg,
-        provider,
-        model,
-        agentId,
-        sessionEntry: entry,
-      }),
+      // Fast mode is a model property; a session without a model has none.
+      fastModeState:
+        provider && model
+          ? resolveFastModeState({ cfg, provider, model, agentId, sessionEntry: entry })
+          : undefined,
       hasAutomation: sessionHasAutomation(key, cfg, agentId) ? true : undefined,
       rowModelIdentity,
       selectedModel,
@@ -308,72 +314,17 @@ export function buildGatewaySessionRow(
   return presentSessionRow(materializeSessionRow(inputs), presentation);
 }
 
-export function resolveGatewaySessionActiveModel(params: {
-  cfg: OpenClawConfig;
-  active?: boolean;
-  activeModel?: { provider: string; model: string } | null;
-  terminalModel?: { modelProvider: string; model: string } | null;
-  agentId: string;
-  storeAgentId?: string;
-  sessionId?: string;
-  sessionKey: string;
-  projectedAgentRuns: ProjectedAgentRunIndex;
-  selectedModel: { provider: string; model: string };
-  entry?: InternalSessionEntry;
-  storePath: string;
-}): { provider: string; model: string } | undefined {
-  const liveModel = resolveProjectedAgentRunModel({
-    agentId: params.agentId,
-    sessionId: params.sessionId,
-    index: params.projectedAgentRuns,
-  });
-  if (params.active ?? liveModel !== undefined) {
-    return liveModel ?? undefined;
-  }
-  if (!params.entry?.fallbackNotice) {
-    return undefined;
-  }
-  const { selectedModel } = params;
-
-  const fallbackEntry =
-    params.activeModel === undefined
-      ? readSessionFallbackModel({
-          selectedProvider: selectedModel.provider,
-          selectedModel: selectedModel.model,
-          sessionEntry: params.entry,
-          config: params.cfg,
-          terminalModel: params.terminalModel ?? null,
-          sessionScope: {
-            agentId: params.storeAgentId ?? params.agentId,
-            sessionKey: params.sessionKey,
-            storePath: params.storePath,
-          },
-        })
-      : params.activeModel
-        ? { modelProvider: params.activeModel.provider, model: params.activeModel.model }
-        : undefined;
-  const { selected, active } = resolveSelectedAndActiveModel({
-    selectedProvider: selectedModel.provider,
-    selectedModel: selectedModel.model,
-    sessionEntry: fallbackEntry ?? params.entry,
-  });
-  return resolveActiveFallbackState({
-    selectedModelRef: selected.label,
-    activeModelRef: active.label,
-    config: params.cfg,
-    state: params.entry,
-  }).active
-    ? { provider: active.provider, model: active.model }
-    : undefined;
-}
-
 export function refreshSessionRowProfiles(materialized: ReturnType<typeof materializeSessionRow>) {
   return replaceSessionRowFacts(materialized, projectSessionRowProfiles(materialized.source));
 }
 
 export function materializeSessionRow(
   input: ReturnType<typeof readSessionRowInputs>["inputs"],
-  previous?: { publicationIdentity: object; row: Readonly<GatewaySessionRow> },
+  previous?: {
+    publicationIdentity: object;
+    row: Readonly<GatewaySessionRow>;
+    source: { childLinks?: Readonly<ReturnType<typeof projectSessionRowChildLinks>> };
+  },
 ) {
   const { cfg, key, entry } = input;
   const observerDigest =
@@ -388,9 +339,7 @@ export function materializeSessionRow(
   const storedOrigin = deliveryFields.origin;
   const avatar = normalizeOptionalString(storedOrigin?.avatar);
   const controlUiBasePath = normalizeControlUiBasePath(cfg.gateway?.controlUi?.basePath);
-  // Snooze shares the pin root-session rule.
-  const pinnable = isPinnableSessionEntry(key, entry);
-  const pinnedAt = pinnable ? entry?.pinnedAt : undefined;
+  const pinnedAt = isPinnableSessionEntry(key, entry) ? entry?.pinnedAt : undefined;
   const classification = sessionClassificationForRow(cfg, key, input.agentId, entry);
   // Custody identifiers stay in storage for recovery; clients receive their friendly display name.
   // Explicit human labels and ordinary conversations retain normal label precedence.
@@ -422,6 +371,7 @@ export function materializeSessionRow(
       ? { sessionRoot: entry.sessionRoot }
       : {}),
     ...definedSessionRowField("worktree", entry?.worktree),
+    ...definedSessionRowField("worktreeState", input.worktreeState),
     ...definedSessionRowField("deviceFolder", entry?.deviceFolder),
     ...definedSessionRowField("repositoryWorkspaceId", entry?.repositoryWorkspaceId),
     ...(input.repository ? { repository: input.repository } : {}),
@@ -481,8 +431,8 @@ export function materializeSessionRow(
     pinned: pinnedAt !== undefined,
     sidebarRoot: entry?.sidebarRoot === true,
     ...definedSessionRowField("pinnedAt", pinnedAt),
-    ...definedSessionRowField("snoozedUntil", pinnable ? entry?.snoozedUntil : undefined),
-    ...definedSessionRowField("snoozedAt", pinnable ? entry?.snoozedAt : undefined),
+    ...definedSessionRowField("snoozedUntil", entry?.snoozedUntil),
+    ...definedSessionRowField("snoozedAt", entry?.snoozedAt),
     unread: deriveSessionUnread(entry),
     ...definedSessionRowField("lastReadAt", entry?.lastReadAt),
     ...definedSessionRowField("markedUnreadAt", entry?.markedUnreadAt),
@@ -501,6 +451,7 @@ export function materializeSessionRow(
     ),
     ...definedSessionRowField("lastInteractionAt", entry?.lastInteractionAt),
     ...definedSessionRowField("lastActivityAt", entry?.lastActivityAt),
+    ...definedSessionRowField("promptCacheExpiresAt", entry?.promptCacheExpiresAt),
     ...definedSessionRowField("sessionId", entry?.sessionId),
     ...definedSessionRowField("lifecycleRevision", entry?.lifecycleRevision),
     ...definedSessionRowField("systemSent", entry?.systemSent),
@@ -518,9 +469,9 @@ export function materializeSessionRow(
     ...definedSessionRowField("cyberAccessProgram", entry?.cyberAccessProgram),
     ...definedSessionRowField("fastMode", entry?.fastMode),
     ...definedSessionRowField("toolOverrides", entry?.toolOverrides),
-    ...definedSessionRowField("effectiveFastMode", input.fastModeState.mode),
-    ...definedSessionRowField("effectiveFastModeSource", input.fastModeState.source),
-    ...definedSessionRowField("fastAutoOnSeconds", input.fastModeState.fastAutoOnSeconds),
+    ...definedSessionRowField("effectiveFastMode", input.fastModeState?.mode),
+    ...definedSessionRowField("effectiveFastModeSource", input.fastModeState?.source),
+    ...definedSessionRowField("fastAutoOnSeconds", input.fastModeState?.fastAutoOnSeconds),
     ...definedSessionRowField("verboseLevel", entry?.verboseLevel),
     ...definedSessionRowField("traceLevel", entry?.traceLevel),
     ...definedSessionRowField("reasoningLevel", entry?.reasoningLevel),
@@ -553,9 +504,10 @@ export function materializeSessionRow(
     }).mode,
     ...definedSessionRowField("modelProvider", input.rowModelIdentity.provider),
     ...definedSessionRowField("model", input.rowModelIdentity.model),
+    ...definedSessionRowField("modelDisplayName", input.thinkingProjection.catalogEntry?.name),
     ...definedSessionRowField(
       "modelOverrideSource",
-      input.selectedModel.storedOverrideSource === "parent"
+      input.selectedModel?.storedOverrideSource === "parent"
         ? "inherited"
         : resolveSessionModelOverrideSource(entry),
     ),
@@ -570,8 +522,8 @@ export function materializeSessionRow(
       "contextBudgetStatus",
       resolveProjectedSessionContextBudgetStatus({
         entry,
-        provider: input.selectedModel.provider,
-        model: input.selectedModel.model,
+        provider: input.selectedModel?.provider,
+        model: input.selectedModel?.model,
         contextTokens: input.contextTokens,
       }),
     ),
@@ -591,6 +543,7 @@ export function materializeSessionRow(
     source: Object.freeze({
       parsedKey: parseAgentSessionKey(key),
       backgroundProcessScope: prepareGatewaySessionBackgroundProcessScope(input),
+      storePath: input.storePath,
       // Materialization already owns config and workspace-entry invalidation.
       unscopedHostRoot: Boolean(
         entry &&
@@ -613,28 +566,53 @@ export function materializeSessionRow(
       freshSessionTotalTokens: input.freshSessionTotalTokens,
       estimatedCostUsd: input.estimatedCostUsd,
       subagentRunInputs: input.subagentRunInputs,
-      lastMessagePreview: input.lastMessagePreview,
-      lastAssistantMessage: input.lastAssistantMessage,
-      childLinks: freezeTrustedJsonSnapshot<
-        Readonly<ReturnType<typeof projectSessionRowChildLinks>>
-      >(projectSessionRowChildLinks(input.childLinks)),
+      // The relation reader returns the previous frozen list when its child facts match.
+      childLinks:
+        input.childLinks === previous?.source.childLinks
+          ? previous?.source.childLinks
+          : freezeTrustedJsonSnapshot(
+              projectSessionRowChildLinks(input.childLinks, previous?.source.childLinks),
+            ),
     }),
   });
 }
 
 /** Writers replace published facts; config and live indexes keep their own owners. */
 export function replaceSessionRowFacts(
-  materialized: ReturnType<typeof materializeSessionRow>,
+  materialized: SessionRowMaterialization,
   row?: Partial<GatewaySessionRow>,
   source?: Partial<ReturnType<typeof materializeSessionRow>["source"]>,
-): ReturnType<typeof materializeSessionRow> {
-  const nextSource = source ? { ...materialized.source, ...source } : materialized.source;
+): SessionRowMaterialization {
+  const nextRow = row ? freezeSessionRowPatch(materialized.row, row) : materialized.row;
+  if (!source && nextRow === materialized.row) {
+    return materialized;
+  }
   freezeTrustedJsonSnapshot(source?.childLinks);
   return Object.freeze({
     publicationIdentity: materialized.publicationIdentity,
-    row: row ? freezeSessionRowPatch(materialized.row, row) : materialized.row,
-    source: Object.freeze(nextSource),
+    row: nextRow,
+    source: source ? Object.freeze({ ...materialized.source, ...source }) : materialized.source,
+    rowPatched: materialized.rowPatched || nextRow !== materialized.row,
   });
+}
+
+type SessionRowMaterialization = ReturnType<typeof materializeSessionRow> & {
+  rowPatched?: boolean;
+};
+
+export function readSessionRowYieldWait(
+  { row, source }: SessionRowMaterialization,
+  background = readBackgroundProcessActivity(source.backgroundProcessScope),
+) {
+  return {
+    background,
+    subagent: readLiveSessionSubagentYieldWait({
+      sessionKey: row.key,
+      agentId: source.agentId,
+      storePath: source.storePath,
+      entry: source.entry,
+    }),
+  };
 }
 
 export function presentSessionRow(
@@ -642,7 +620,7 @@ export function presentSessionRow(
   options: Partial<ReturnType<typeof readSessionRowInputs>["presentation"]> & {
     now: number;
     childActivity?: SessionChildActivity;
-    backgroundProcessCount?: number;
+    yieldWait?: ReturnType<typeof readSessionRowYieldWait>;
     preparedRunState?: ReturnType<typeof projectGatewaySessionRunState>;
   },
 ): GatewaySessionRow {
@@ -653,15 +631,10 @@ export function presentSessionRow(
   // Stamp the temporal projection, not the reusable materialized inputs.
   // Completed list caches retain this sample when they replay the finished row.
   row.snapshotAt = now;
-  const backgroundProcessCount =
-    options.backgroundProcessCount ??
-    countRunningBackgroundProcesses(source.backgroundProcessScope);
-  if (backgroundProcessCount > 0) {
-    row.backgroundProcessCount = backgroundProcessCount;
-  }
+  applySessionYieldWait(row, options.yieldWait ?? readSessionRowYieldWait(materialized));
   const subagentRuns =
     options.subagentRuns ?? buildSubagentRunReadIndexFromRuns({ ...source.subagentRunInputs, now });
-  const { subagentRun, fields } =
+  const { subagent, fields } =
     options.preparedRunState ??
     projectGatewaySessionRunState({
       key: row.key,
@@ -675,7 +648,7 @@ export function presentSessionRow(
       },
     });
   Object.assign(row, fields);
-  const usage = source.usageByFallbackModel?.get(subagentRun?.model);
+  const usage = source.usageByFallbackModel?.get(subagent?.model);
   row.usageReport ??= usage?.usageReport;
   row.totalTokens = freshSessionTotalTokens ?? asNonNegativeFiniteNumber(usage?.totalTokens);
   row.totalTokensFresh =
@@ -708,7 +681,7 @@ export function presentSessionRow(
       });
       if (contribution.included) {
         keys.push(child.key);
-        active ||= contribution.active === true;
+        active ||= contribution.active;
       }
     }
     children = { childSessions: keys.length ? keys : undefined, hasActiveSubagentRun: active };

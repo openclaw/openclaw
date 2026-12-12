@@ -118,8 +118,9 @@ it.each([
     expect(button.getAttribute("aria-disabled")).toBe("true");
     const tooltip = () =>
       panel.querySelector<HTMLElement & { content: string }>("openclaw-tooltip");
-    expect(tooltip()?.content).toContain("PulseAudio and pulseaudio-utils");
-    expect(tooltip()?.content).toContain("restart this desktop");
+    expect(tooltip()?.content).toBe(
+      "You can still use the desktop without sound. If you need audio, ask whoever manages the desktop to check pulseaudio and pulseaudio-utils, then restart it.",
+    );
     expect(tooltip()?.hasAttribute("open-on-click")).toBe(true);
     expect(panel.querySelector("[role='alert']")).toBeNull();
     button.focus();
@@ -129,7 +130,7 @@ it.each([
     await panel.updateComplete;
     updatePanel(panel, { presented: true });
     await panel.updateComplete;
-    expect(tooltip()?.content).toContain("restart this desktop");
+    expect(tooltip()?.content).toContain("then restart it.");
     expect(panel.querySelector("[role='alert']")).toBeNull();
     expect(AudioSocketMock.instances).toHaveLength(0);
     expect(AudioContextMock.instances).toHaveLength(0);

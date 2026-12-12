@@ -133,7 +133,9 @@ never needs the agent.
 ## The board
 
 - **Fluid grid.** Drag widgets by their handle; everything reflows and
-  compacts automatically. Resize by handle or pick a size preset (small,
+  compacts automatically. When you drop or resize a widget within a tab, it
+  stays where you left it while the change saves. If the save fails, the board
+  shows the saved layout and an error. Resize by handle or pick a size preset (small,
   medium, large, extra large) from the widget menu. Nobody places pixels —
   not you, not the agent. On narrow boards, widgets stack at full width in
   their saved order; widening the board restores their saved column widths.
@@ -151,6 +153,8 @@ never needs the agent.
   documents can still scroll inside a widget when they reach its size limit.
 - **Tabs.** A board can have several pages — say, an overview tab and a
   focused tab with one big widget. Each tab remembers its widget layout.
+  Tabs that do not fit in the available space move into **More dashboard tabs**.
+  The selected tab stays in the row.
   Visited tabs stay loaded while the dashboard is retained, preserving local
   filters and widget interactions when you switch back. Unvisited tabs load on
   demand; changed content still refreshes, and removed tabs release their widgets.

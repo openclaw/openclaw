@@ -14,9 +14,9 @@ import { statePortProvider } from "../infra/database-engine/state-port.js";
 import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
 import { createPluginDoctorStateMigrationInput } from "../infra/state-migrations.plugin-doctor.js";
-import { preparePluginDoctorContractModules } from "../plugins/doctor-contract-preparation.js";
+import type { PluginDoctorStateMigrationEntry } from "../plugins/doctor-contract-module.js";
 import {
-  listPluginDoctorStateMigrationEntries,
+  readPluginDoctorContracts,
   PluginDoctorStateMigrationDeclarationError,
 } from "../plugins/doctor-contract-registry.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
@@ -134,19 +134,29 @@ export async function assertDatabasePortPluginMigrationsComplete(params: {
   }
   await withArtifactPreservingStateReads(
     async () => {
-      let entries: ReturnType<typeof listPluginDoctorStateMigrationEntries>;
+      let entries: PluginDoctorStateMigrationEntry[];
+      const unavailable: string[] = [];
       try {
-        await preparePluginDoctorContractModules({
+        entries = await readPluginDoctorContracts({
+          surface: "stateMigrations",
           ...params,
           includeDisabled: true,
-          surfaces: ["stateMigrations"],
+          onUnavailablePlugin: (pluginId, reason) => {
+            unavailable.push(
+              `Could not load the Doctor migration contract for plugin "${pluginId}": ${reason}`,
+            );
+          },
         });
-        entries = listPluginDoctorStateMigrationEntries({ ...params, includeDisabled: true });
       } catch (error) {
         const detail =
           error instanceof PluginDoctorStateMigrationDeclarationError ? ` ${error.message}` : "";
         throw new DatabasePortError(
           `Database port could not inspect registered plugin migrations.${detail} Run openclaw doctor --fix first, then retry port.`,
+        );
+      }
+      if (unavailable.length > 0) {
+        throw new DatabasePortError(
+          `Database port could not inspect registered plugin migrations.\n${unavailable.join("\n")}\nFix or remove each named plugin, then retry the port.`,
         );
       }
       const pending: string[] = [];

@@ -17,6 +17,7 @@ import {
   formatValidationErrors,
   validateRequestFrame,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { isRetryableGatewayStartupUnavailableError } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import {
   createChildDiagnosticTraceContext,
@@ -42,12 +43,17 @@ import {
 } from "../../openclaw-id/tunnel-principal.js";
 import { hasCurrentGatewayOperatorAccess } from "../../operator-access-policy.js";
 import { onOperatorRolePolicyChanged } from "../../operator-role-policy.js";
-import { isPublicationReaderCurrent } from "../../publication-reader.js";
-import { bindWebSocketRequestMutationAuthority } from "../../server-methods/session-mutation-guards.js";
+import { isPublicationTransportCurrent } from "../../publication-reader.js";
 import type { GatewayRequestEntry } from "../../server-request-entry.js";
 import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
 import { classifyGatewayStaleInstall } from "../../stale-install.js";
-import { formatForLog, logWs, summarizeSessionListForWsLog } from "../../ws-log.js";
+import { workerCapacityErrorShape } from "../../worker-overload-error.js";
+import {
+  formatForLog,
+  formatRequestHandlerErrorForLog,
+  logWs,
+  summarizeSessionListForWsLog,
+} from "../../ws-log.js";
 import {
   hasCurrentGatewayPolicyClientSource,
   invalidateGatewayPolicyClient,
@@ -199,16 +205,17 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         ? client.internal.operatorDeviceTokenIdentity
         : undefined;
     const reconnectProfile = client.authenticatedUserProfile?.profileId;
-    const hasCurrentPublicationReader = () => {
-      const reader = client.internal?.publicationReader;
-      if (!reader || isPublicationReaderCurrent(reader)) {
+    const hasCurrentPublicationTransport = () => {
+      const reader = client.internal?.publicationTransport;
+      if (!reader || isPublicationTransportCurrent(reader)) {
         return true;
       }
       invalidateGatewayPolicyClient(client, {
-        reason: "publication-reader-authority-changed",
+        reason: "publication-transport-authority-changed",
         code: 4001,
-        message: "publication reader authority changed",
-        close: () => close(4001, "publication reader authority changed"),
+        message: "Publication transport credentials changed. Reconnect and try again.",
+        close: () =>
+          close(4001, "Publication transport credentials changed. Reconnect and try again."),
       });
       return false;
     };
@@ -216,7 +223,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       context,
       { deviceId: client.connect.device?.id, role: client.connect.role },
       () => {
-        if (!hasCurrentPublicationReader() || !hasCurrentIngress()) {
+        if (!hasCurrentPublicationTransport() || !hasCurrentIngress()) {
           return false;
         }
         if (!hasCurrentGatewayOperatorAccess(client.internal?.operatorAccessAuthority)) {
@@ -287,7 +294,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                 : {}),
             },
             isCurrent: () =>
-              hasCurrentPublicationReader() &&
+              hasCurrentPublicationTransport() &&
               hasCurrentIngress() &&
               hasCurrentGatewayPolicyClientSource(client) &&
               isCommittedGrantCurrent(),
@@ -363,11 +370,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       const expectedProfileBinding =
         req.expectedProfileId === undefined
           ? undefined
-          : await createExpectedProfileBinding(req.expectedProfileId, client, () => {
-              if (!hasCurrentClientAuthority()) {
-                throw new Error("Gateway requester authority changed");
-              }
-            });
+          : await createExpectedProfileBinding(req.expectedProfileId, client);
       const publishResponse = (
         initialOk: boolean,
         initialPayload?: unknown,
@@ -568,29 +571,25 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           }
           await runOutsideGatewayRootWorkAdmission(() =>
             handleGatewayRequest(
-              bindWebSocketRequestMutationAuthority(
-                {
-                  req,
-                  respond,
-                  acceptsSerializedJson: true,
-                  acceptsDeflatedSegments: params.handler.socket.acceptsDeflatedSegments,
-                  client,
-                  isWebchatConnect: params.isWebchatConnect,
-                  hasCurrentClientAuthority,
-                  expectedProfileBinding,
-                  extraHandlers,
-                  methodRegistry: getMethodRegistry?.(),
-                  context,
-                  ...(admission ? { admission } : {}),
-                  requestEntry: entry,
-                  onHandlerStart: () => {
-                    handlerStarted = true;
-                  },
-                  ...(signal ? { signal } : {}),
-                },
+              {
+                req,
+                respond,
+                acceptsSerializedJson: true,
+                acceptsDeflatedSegments: params.handler.socket.acceptsDeflatedSegments,
                 client,
-                getRequiredSharedGatewaySessionGeneration,
-              ),
+                isWebchatConnect: params.isWebchatConnect,
+                hasCurrentClientAuthority,
+                expectedProfileBinding,
+                extraHandlers,
+                methodRegistry: getMethodRegistry?.(),
+                context,
+                ...(admission ? { admission } : {}),
+                requestEntry: entry,
+                onHandlerStart: () => {
+                  handlerStarted = true;
+                },
+                ...(signal ? { signal } : {}),
+              },
               diagnostics,
             ),
           );
@@ -600,22 +599,28 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           // Failure diagnostics and responses belong to the same request trace as the handler.
           if (!startTimedOut && client.connectionSignal?.aborted) {
             // The requester has gone and its close is already logged; nobody can act on this.
-            logGateway.debug(`request handler failed after disconnect: ${formatForLog(err)}`);
+            logGateway.debug(
+              `request handler failed after disconnect: ${formatRequestHandlerErrorForLog(err)}`,
+            );
           } else if (!startTimedOut) {
-            logGateway.error(`request handler failed: ${formatForLog(err)}`);
+            logGateway.error(`request handler failed: ${formatRequestHandlerErrorForLog(err)}`);
           }
           const staleInstall = classifyGatewayStaleInstall(err);
           respond(
             false,
             undefined,
             staleInstall?.error ??
+              workerCapacityErrorShape(err, req.method) ??
               errorShapeFromError(ErrorCodes.UNAVAILABLE, err, {
                 message: formatForLog(err),
                 ...(err instanceof GatewayClientRequestError
                   ? {
                       retryable: err.retryable,
                       retryAfterMs: err.retryAfterMs,
-                      details: err.details,
+                      // Clients retry a startup refusal only when it names their request's method.
+                      details: isRetryableGatewayStartupUnavailableError(err)
+                        ? { ...asOptionalRecord(err.details), method: req.method }
+                        : err.details,
                     }
                   : startTimedOut
                     ? { retryable: true, details: { reason: "request-start-timeout" } }

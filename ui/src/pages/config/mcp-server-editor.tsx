@@ -1,10 +1,11 @@
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, Show } from "solid-js";
 import { ConfigNode } from "../../components/config-form.node.tsx";
 import { ConfigTierGroups } from "../../components/config-form.render.tsx";
 import type { JsonSchema } from "../../components/config-form.shared.ts";
 import { SettingsRow, SettingsSegmented } from "../../components/solid/settings-ui.tsx";
 import { containsRedactedSentinel } from "../../lib/config-form-utils.ts";
+import { configSettingId } from "../../lib/config-setting-id.ts";
 import { MCP_SERVER_NAME_PATTERN, type McpServerSummary } from "../../lib/config/mcp-servers.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
@@ -58,6 +59,7 @@ function editArgs(saved: readonly unknown[], text: string): unknown[] {
 /** One server's saved fields, using the same autosave and redaction as every config form. */
 export function McpServerEditor(props: {
   config: ConfigProps;
+  linkedSetting?: string | null;
   server: McpServerSummary;
   onRenamed: (name: string) => void;
 }) {
@@ -105,6 +107,8 @@ export function McpServerEditor(props: {
     return typeof command === "string" ? command : "";
   };
   const commandValue = liveValue<HTMLInputElement>(commandText);
+  const [commandRestored, setCommandRestored] = createSignal(false);
+  const commandErrorId = createUniqueId();
   // One argument per line keeps long paths readable and needs no shell quoting.
   const argsValue = liveValue<HTMLTextAreaElement>(() => {
     const args = value()?.args;
@@ -143,6 +147,7 @@ export function McpServerEditor(props: {
             schema={fields()}
             path={path()}
             hints={hints()}
+            linkedSetting={props.linkedSetting}
             revealAdvanced={
               props.config.forceShowAdvanced === true || props.config.showAdvancedSettings
             }
@@ -151,6 +156,7 @@ export function McpServerEditor(props: {
             commonPrelude={
               <>
                 <SettingsRow
+                  setting={configSettingId(path())}
                   title={t("mcpServers.nameLabel")}
                   description={
                     <Show when={renameError()}>
@@ -175,18 +181,28 @@ export function McpServerEditor(props: {
                 />
                 <Show when={stdio()}>
                   <SettingsRow
+                    setting={configSettingId([...path(), "command"])}
                     title={t("mcpServers.fieldCommand")}
+                    description={
+                      <Show when={commandRestored()}>
+                        <span id={commandErrorId} class="cfg-field__error" role="alert">
+                          {t("mcpServers.commandRequired")}
+                        </span>
+                      </Show>
+                    }
                     control={
                       <input
                         type="text"
                         class="settings-input"
                         aria-label={t("mcpServers.fieldCommand")}
+                        aria-describedby={commandRestored() ? commandErrorId : undefined}
                         spellcheck="false"
                         autocomplete="off"
                         ref={commandValue}
                         disabled={disabled()}
                         onChange={(event) => {
                           const command = event.currentTarget.value.trim();
+                          setCommandRestored(!command);
                           if (command) {
                             props.config.onFormPatch([...path(), "command"], command);
                           } else {
@@ -198,6 +214,7 @@ export function McpServerEditor(props: {
                     }
                   />
                   <SettingsRow
+                    setting={configSettingId([...path(), "args"])}
                     stacked
                     title={t("mcpServers.fieldArgs")}
                     description={t("mcpServers.fieldArgsHint")}
@@ -227,6 +244,7 @@ export function McpServerEditor(props: {
                 </Show>
                 <Show when={!stdio()}>
                   <SettingsRow
+                    setting={configSettingId([...path(), "transport"])}
                     title={t("mcpServers.transportLabel")}
                     control={
                       <SettingsSegmented<"streamable-http" | "sse">

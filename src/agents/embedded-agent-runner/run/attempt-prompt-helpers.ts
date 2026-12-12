@@ -6,6 +6,7 @@ import type {
   ContextEngineSessionTarget,
 } from "../../../context-engine/types.js";
 import type { HookRunner } from "../../../plugins/hooks.js";
+import type { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
 import type {
   PluginHookAgentContext,
   PluginHookBeforePromptBuildResult,
@@ -17,6 +18,7 @@ import {
 } from "../../../sessions/input-provenance.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { truncateUtf16Safe } from "../../../utils.js";
+import { readAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { listActiveProcessSessionReferences } from "../../bash-process-references.js";
 import { resolveProcessToolScopeKey } from "../../bash-process-scope.js";
 import { wrapPluginSystemContextSection } from "../../hook-system-context-boundary.js";
@@ -28,6 +30,7 @@ import { buildEmbeddedCompactionRuntimeContext } from "../compaction-runtime-con
 import { resolveContextEngineCapabilities } from "../context-engine-capabilities.js";
 import { log } from "../logger.js";
 import type { DecisionPromptBuildFields } from "./attempt-decision-prefilter.js";
+import { attachCompactionAccountingRecorder } from "./compaction-accounting-bridge.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 export type ResolvedPromptBuildHookResult = PluginHookBeforePromptBuildResult & {
@@ -47,6 +50,7 @@ export async function resolvePromptBuildHookResult(params: {
   hookCtx: PluginHookAgentContext;
   hookRunner?: PromptBuildHookRunner | null;
   refreshContinuation?: boolean;
+  projectMemoryBudget?: ProjectMemoryBudget;
 }): Promise<ResolvedPromptBuildHookResult> {
   const turnContext = await resolvePluginTurnContext(params);
   const logHookFailure = (hookName: string) => (hookErr: unknown) => {
@@ -61,6 +65,7 @@ export async function resolvePromptBuildHookResult(params: {
             messages: params.messages,
           },
           params.hookCtx,
+          params.projectMemoryBudget,
         )
         .catch(logHookFailure("before_prompt_build"))
     : undefined;
@@ -325,14 +330,26 @@ export function mergeOrphanedTrailingUserPrompt(params: {
   };
 }
 
+/**
+ * Whether an attempt's file and media reads stay inside its workspace: a participation ceiling, a
+ * required workspace or configured `tools.fs.workspaceOnly`.
+ */
 export function resolveAttemptFsWorkspaceOnly(params: {
   config?: OpenClawConfig;
-  sessionAgentId: string;
+  sessionAgentId?: string;
+  requireWorkspaceOnly?: boolean;
+  thinkLevel?: EmbeddedRunAttemptParams["thinkLevel"];
+  admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
 }): boolean {
-  return resolveEffectiveToolFsWorkspaceOnly({
-    cfg: params.config,
-    agentId: params.sessionAgentId,
-  });
+  return (
+    params.requireWorkspaceOnly === true ||
+    readAdmittedRunOperatorAuthority(params.admittedRunContext)?.participationCeiling !==
+      undefined ||
+    resolveEffectiveToolFsWorkspaceOnly({
+      cfg: params.config,
+      agentId: params.sessionAgentId,
+    })
+  );
 }
 
 type AfterTurnRuntimeContextAttempt = Pick<
@@ -362,7 +379,6 @@ type AfterTurnRuntimeContextAttempt = Pick<
   | "modelId"
   | "agentHarnessId"
   | "modelSelectionLocked"
-  | "thinkLevel"
   | "reasoningLevel"
   | "bashElevated"
   | "extraSystemPrompt"
@@ -372,6 +388,8 @@ type AfterTurnRuntimeContextAttempt = Pick<
   | "runtimePlan"
   | "userTurnTranscriptRecorder"
 > & {
+  thinkLevel?: EmbeddedRunAttemptParams["thinkLevel"];
+  admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
   sessionId?: EmbeddedRunAttemptParams["sessionId"];
 };
 
@@ -402,7 +420,7 @@ export function buildAfterTurnRuntimeContext(params: {
       : undefined;
   const tokenBudget = floorPositiveFiniteNumber(params.tokenBudget);
   const currentTokenCount = floorPositiveFiniteNumber(params.currentTokenCount);
-  return {
+  const runtimeContext: ContextEngineRuntimeContext = {
     ...buildEmbeddedCompactionRuntimeContext(
       {
         sessionKey: params.attempt.sessionKey,
@@ -458,6 +476,10 @@ export function buildAfterTurnRuntimeContext(params: {
     transcriptStorage: { kind: "sqlite" },
     ...(sessionTarget ? { sessionTarget } : {}),
   };
+  attachCompactionAccountingRecorder(runtimeContext, {
+    operatorAuthority: readAdmittedRunOperatorAuthority(params.attempt.admittedRunContext),
+  });
+  return runtimeContext;
 }
 
 export function buildAfterTurnRuntimeContextFromUsage(

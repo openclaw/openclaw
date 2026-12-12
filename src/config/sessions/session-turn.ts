@@ -7,16 +7,6 @@ import {
 } from "../../infra/sqlite-lifecycle-errors.js";
 import { retainSqliteWorkerErrorCode } from "../../infra/sqlite-worker-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
-import {
-  answerCliHistoryOwnerProbe,
-  cliHistoryWriterFacts,
-  getCliHistoryWriter,
-} from "./cli-history-boundary.js";
-import {
-  assertSessionGoalOperationTime,
-  prepareSessionTurnGoalMessage,
-} from "./goals-operation-policy.js";
-import { publishCommittedSessionIdentity } from "./session-accessor.sqlite-identity.js";
 import { captureSessionPendingInputWorkerCustody } from "./session-accessor.sqlite-pending-inputs.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
 import {
@@ -30,10 +20,7 @@ import type {
   SessionTranscriptTurnMessageAppend,
   SessionTranscriptTurnWriteContext,
 } from "./session-accessor.types.js";
-import type {
-  SessionActorAuthority,
-  SessionActorAuthorityFacts,
-} from "./session-actor-contract.js";
+import type { SessionActorAuthority } from "./session-actor-contract.js";
 import type { SessionActorMemoryTurnReads } from "./session-actor-memory-turn-contract.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { getSessionInputActor, throwSessionInputActorFailure } from "./session-input-actor.js";
@@ -90,7 +77,6 @@ export async function appendSessionTurnInWorker(
   const execution = inputActor ? undefined : captureOpenClawAgentDatabaseExecution(database);
   const ownerSource = options.ownerSource;
   const custody = captureSessionPendingInputWorkerCustody();
-  const cliWriter = getCliHistoryWriter({ ...scope, storePath: scope.path });
   let custodyRequired = false;
   const freshCommitGuards = new Set<() => void>();
   const mentionCommitGuards: Array<(() => void) | undefined> = [];
@@ -102,11 +88,6 @@ export async function appendSessionTurnInWorker(
     execution?.assertCurrent();
     inputActor?.storageAuthority?.assertCurrent();
     options.assertCurrent?.();
-    options.sessionTurnMutation?.assertCurrent?.();
-    if (options.sessionTurnMutation) {
-      assertSessionGoalOperationTime(options.sessionTurnMutation.operation, Date.now());
-    }
-    cliWriter?.assertCurrent();
     for (const guard of freshCommitGuards) {
       guard();
     }
@@ -115,7 +96,6 @@ export async function appendSessionTurnInWorker(
     onMessageCommitted: _onMessageCommitted,
     onCommittedSource: _onCommittedSource,
     assertCurrent: _assertCurrent,
-    sessionTurnMutation,
     messages,
     config: _config,
     ownerSource: _ownerSource,
@@ -130,17 +110,7 @@ export async function appendSessionTurnInWorker(
         ? structuredClone(options.initialSessionEntry)
         : undefined,
       messages: [],
-      sessionTurnMutation: sessionTurnMutation
-        ? {
-            kind: sessionTurnMutation.kind,
-            operation: sessionTurnMutation.operation,
-            runId: sessionTurnMutation.runId,
-            routingPredicate: sessionTurnMutation.routingPredicate,
-          }
-        : undefined,
     },
-    // The worker asks the host to confirm the owner inside its commit transaction.
-    cliWriter: cliWriter && cliHistoryWriterFacts(cliWriter),
     ownerSources: ownerSource?.checks.map(({ predicate }) => predicate),
     custody: custody?.facts,
     relocation: custody?.relocation,
@@ -170,8 +140,6 @@ export async function appendSessionTurnInWorker(
     !actor &&
     !memory &&
     !custody &&
-    !cliWriter &&
-    !options.sessionTurnMutation &&
     !options.sessionLifecyclePatch &&
     !options.initialSessionEntry &&
     messages.every(
@@ -191,7 +159,6 @@ export async function appendSessionTurnInWorker(
     !fixedVoiceTranscript &&
     !messages.some((append) => append.shouldAppend) &&
     ((actor && options.resolveRuntimeTarget) ||
-      Boolean(sessionTurnMutation) ||
       messages.some(
         (append) =>
           append.workerPreparation ||
@@ -245,9 +212,6 @@ export async function appendSessionTurnInWorker(
       assertCurrent,
       candidateKind: "session-turn",
       onTransactionFacts(this: void, facts) {
-        if (answerCliHistoryOwnerProbe(facts, cliWriter)) {
-          return true;
-        }
         if (isRecord(facts) && facts.kind === "session-turn-owner") {
           if (!ownerSource) {
             throw new Error("Session turn omitted its owner source authority");
@@ -278,7 +242,7 @@ export async function appendSessionTurnInWorker(
         custodyRequired = true;
         return true;
       },
-      assertCandidate(candidate) {
+      assertCandidate(candidate: Pick<SessionTurnCommitted, "authority">) {
         // The transaction has supplied source facts; admit the real write once here.
         assertOwnerCurrent();
         if (custodyRequired) {
@@ -347,7 +311,6 @@ export async function appendSessionTurnInWorker(
         // Keyed user messages may already own accepted bytes and skip host preparation.
         const needsPreparation =
           actor ||
-          sessionTurnMutation ||
           accepted.some(
             (append) =>
               append.workerPreparation ||
@@ -416,7 +379,6 @@ export async function appendSessionTurnInWorker(
             }
           }
         }
-        plan.options.preparedGoalId = preparation?.goalId;
         phase.mark("persist.turn.message");
         for (const [index, append] of plan.options.messages.entries()) {
           const hooks = accepted[index]!.workerPreparation;
@@ -424,11 +386,7 @@ export async function appendSessionTurnInWorker(
           const prepare =
             hooks?.prepareMessageAfterIdempotencyCheckAsync ??
             hooks?.prepareMessageAfterIdempotencyCheck;
-          let message = prepareSessionTurnGoalMessage(
-            append.message,
-            sessionTurnMutation,
-            preparation?.goalId,
-          );
+          let message = append.message;
           if (!facts?.pending && !facts?.existing && prepare) {
             if (hooks?.prepareMessageAfterIdempotencyCheckAsync) {
               append.preparationVersion = preparation?.version;
@@ -494,7 +452,6 @@ export async function appendSessionTurnInWorker(
     const run = () => {
       if (actor && inputActor) {
         let authorityFailure: unknown;
-        let previousEntry: SessionActorAuthorityFacts["entry"];
         const checkAuthority = (check: () => void) => {
           try {
             check();
@@ -513,14 +470,11 @@ export async function appendSessionTurnInWorker(
           assertCurrent: () => checkAuthority(assertCurrent),
           authorize(stage, state, publication) {
             checkAuthority(() => {
-              if (stage === "transaction" && publication === undefined) {
-                previousEntry = state.entry;
-              }
               inputActor.storageAuthority?.authorize(stage, state, publication);
               operation.onTransactionFacts(publication);
               if (isRecord(publication) && publication.kind === "session-turn") {
-                // SAFETY: the actor's typed phase kernel publishes this discriminated commit.
-                operation.assertCandidate(publication as SessionTurnCommitted);
+                // SAFETY: The paired actor publishes the transaction's pending-input custody facts.
+                operation.assertCandidate(publication as Pick<SessionTurnCommitted, "authority">);
               }
               assertCurrent();
             });
@@ -566,18 +520,7 @@ export async function appendSessionTurnInWorker(
                 throw new Error("Input actor omitted its committed turn");
               }
               candidate = turn;
-              try {
-                operation.onAcknowledged(turn);
-              } finally {
-                if (!memory && turn.result.sessionEntry && inputActor.target.readSource) {
-                  publishCommittedSessionIdentity(
-                    scope.agentId,
-                    inputActor.target.readSource.databaseIdentity,
-                    new Map(previousEntry ? [[scope.sessionKey, previousEntry]] : []),
-                    new Map([[scope.sessionKey, turn.result.sessionEntry]]),
-                  );
-                }
-              }
+              operation.onAcknowledged(turn);
             };
             const phase = options.initialSessionEntry ? "acceptInput" : inputActor.phase;
             const command = {

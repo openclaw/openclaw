@@ -90,11 +90,10 @@ list the ops agent's sessions first. Call `sessions_send` with:
 - **Changes before delivery:** the Gateway rechecks the current send policy after
   asynchronous preparation and immediately before accepting the target input.
   Withdrawing a destination blocks sends that have not been accepted; it does
-  not retract already accepted input or its owed reply.
-- **Replies, not history:** the reply belongs to the authorized sent turn.
+  not retract already accepted input.
+- **Replies, not history:** the reply belongs to the authorized sent turn and comes
+  back only inline, within `timeoutSeconds`; a later reply is not delivered.
   `send` does not grant list, history, search, status, or session-control access.
-  `watch: true` additionally requires normal status visibility; send-only access
-  cannot subscribe to otherwise hidden session state.
 
 <Warning>
 Send-only access is permission to ask the target agent to act. It does not prevent
@@ -192,7 +191,7 @@ Controls inline attachment support for `sessions_spawn`.
     defaults: {
       subagents: {
         allowAgents: ["research"],
-        model: "minimax/MiniMax-M2.7",
+        model: "minimax/MiniMax-M3",
         maxConcurrent: 8,
         runTimeoutSeconds: 900,
         announceTimeoutMs: 120000,

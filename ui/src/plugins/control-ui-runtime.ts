@@ -36,6 +36,7 @@ import type {
   ControlUiContributions,
   ControlUiPluginCapability,
   ControlUiRegistration,
+  LoadedSettingsView,
 } from "./control-ui-capability.ts";
 
 export type ControlUiPluginOwner = {
@@ -62,6 +63,7 @@ const UI_CAPABILITY_BY_CONTRIBUTION = {
   accessories: "accessory",
   widgets: "widget",
   inlineViews: "inline",
+  noticeViews: "inline",
   replacements: "replacement",
 } as const satisfies Record<
   keyof ControlUiContributions,
@@ -91,6 +93,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private firstConnection = true;
   private diagnostics: PluginControlUiDiagnostic[] = [];
   private grantTimer: ReturnType<typeof setInterval> | null = null;
+  private ungranted: PluginControlUiModule[] = [];
 
   constructor(private readonly getContext: () => ApplicationContext) {}
 
@@ -117,11 +120,11 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   loadSettingsView(
     placement: ControlUiSettingsView["placement"],
     signal: AbortSignal,
-  ): Promise<{ view: ControlUiSettingsView; signal: AbortSignal; dispose: () => void }>;
+  ): Promise<LoadedSettingsView<ControlUiSettingsView>>;
   loadSettingsView(
     placement: ControlUiChannelSettingsView["placement"],
     signal: AbortSignal,
-  ): Promise<{ view: ControlUiChannelSettingsView; signal: AbortSignal; dispose: () => void }>;
+  ): Promise<LoadedSettingsView<ControlUiChannelSettingsView>>;
   async loadSettingsView(placement: ControlUiSettingsPlacement, signal: AbortSignal) {
     const { loadPackagedSettingsView } = await import("./control-ui-settings-view.ts");
     if (this.disposed) {
@@ -195,10 +198,23 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
 
   start(): void {
     const context = this.getContext();
-    const preload = () =>
+    const preload = () => {
       this.preloads.sync(context.config.current, context.resourceBasePath, (id, error) =>
         this.reportError(id, error),
       );
+      if (
+        this.ungranted.some(
+          (descriptor) =>
+            !controlUiPluginAssetGrantError(
+              descriptor,
+              context.config.current,
+              context.resourceBasePath,
+            ),
+        )
+      ) {
+        void this.refresh(true);
+      }
+    };
     // Owner publications drive asset preloads and revoke obsolete plugin activations synchronously.
     this.stops.push(
       context.config.subscribe(preload),
@@ -299,6 +315,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       }
       this.publish();
       const reports: PluginControlUiActivation[] = [];
+      this.ungranted = [];
       if (catalog.plugins.length) {
         const gatewayUrl = new URL(client.gatewayUrl, window.location.href);
         gatewayUrl.protocol = gatewayUrl.protocol.replace(/^ws/u, "http");
@@ -313,6 +330,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
               : controlUiPluginAssetGrantError(descriptor, bootstrap, context.resourceBasePath);
           if (grantError) {
             installed.delete(descriptor.pluginId);
+            if (sameOrigin) {
+              this.ungranted.push(descriptor);
+            }
             const error = new Error(grantError);
             this.reportError(descriptor.pluginId, error);
             reports.push({
@@ -384,7 +404,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       return;
     }
     this.grantTimer = setInterval(() => {
-      if (this.client && this.owners.size) {
+      if (this.client && (this.owners.size || this.ungranted.length)) {
         const context = this.getContext();
         void context.config
           .refresh({ signal: context.lifecycleAbortSignal })
@@ -414,6 +434,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         accessories: new Map(),
         widgets: new Map(),
         inlineViews: new Map(),
+        noticeViews: new Map(),
       },
       selections: new Map<ControlUiSurface, string | null>(),
     };
@@ -569,7 +590,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     for (const owner of this.owners.values()) {
       for (const [id, entry] of owner.contributions[kind]) {
         if (
-          kind === "inlineViews" &&
+          (kind === "inlineViews" || kind === "noticeViews") &&
           !this.inlineLabels.has(owner.descriptor.pluginId + "/" + id)
         ) {
           continue;
@@ -577,9 +598,13 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         values.push({
           key: `${owner.descriptor.pluginId}/${id}`,
           pluginId: owner.descriptor.pluginId,
+          pluginName: owner.descriptor.name,
           value: entry.value,
           ...(kind === "panels" && owner.descriptor.panelIcon
             ? { panelIcon: owner.descriptor.panelIcon }
+            : {}),
+          ...(kind === "navigation" && owner.descriptor.navigationIcon
+            ? { navigationIcon: owner.descriptor.navigationIcon }
             : {}),
           host: owner.host,
           signal: entry.signal,

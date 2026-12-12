@@ -4,6 +4,7 @@ import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { Browser, BrowserContext, CDPSession } from "playwright-core";
 import { redactCdpErrorText } from "./cdp.helpers.js";
 import { processCommandUsesHeadlessChrome } from "./chrome.executables.js";
+import { PASSKEY_DISMISSAL_MESSAGE } from "./errors.js";
 
 const log = createSubsystemLogger("browser").child("webauthn");
 
@@ -59,7 +60,8 @@ type PasskeyPageScope = {
  * (autofill) requests open no dialog and keep the browser's behavior.
  * Playwright serializes this function, so it must stay self-contained.
  */
-function cancelModalPasskeyRequests(scope: PasskeyPageScope = globalThis): void {
+function cancelModalPasskeyRequests(dismissalMessage: string): void {
+  const scope: PasskeyPageScope = globalThis;
   const prototype = scope.CredentialsContainer?.prototype;
   const NotAllowed = scope.DOMException;
   if (!prototype || !NotAllowed) {
@@ -69,10 +71,7 @@ function cancelModalPasskeyRequests(scope: PasskeyPageScope = globalThis): void 
   const nativeCreate: CredentialsContainer["create"] = Reflect.get(prototype, "create");
   const opensDialog = (options?: { publicKey?: unknown; mediation?: string }) =>
     Boolean(options?.publicKey) && options?.mediation !== "conditional";
-  const dismissed = () =>
-    Promise.reject(
-      new NotAllowed("The operation either timed out or was not allowed.", "NotAllowedError"),
-    );
+  const dismissed = () => Promise.reject(new NotAllowed(dismissalMessage, "NotAllowedError"));
   // Patch the prototype like the native methods, with their names and arities.
   const methods = {
     get(this: CredentialsContainer, ...args: [CredentialRequestOptions?]) {
@@ -92,12 +91,14 @@ export function refuseHeadlessPasskeyDialogs(context: BrowserContext): Promise<v
   if (existing) {
     return existing;
   }
-  const install = context.addInitScript(cancelModalPasskeyRequests).then(
+  const install = context.addInitScript(cancelModalPasskeyRequests, PASSKEY_DISMISSAL_MESSAGE).then(
     () => {
       for (const page of context.pages()) {
         for (const frame of page.frames()) {
           // Existing documents need the patch too; a closing frame must not block setup.
-          void frame.evaluate(cancelModalPasskeyRequests, undefined).catch(() => {});
+          void frame
+            .evaluate(cancelModalPasskeyRequests, PASSKEY_DISMISSAL_MESSAGE)
+            .catch(() => {});
         }
       }
     },

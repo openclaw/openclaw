@@ -1,3 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { Worker } from "node:worker_threads";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { StoreConfig } from "./real-vault.js";
 import { KnowledgeRestartError } from "./restart-error.js";
 import { StorageClient } from "./storage-client.js";
@@ -8,19 +11,31 @@ const retired = () =>
     "Knowledge store runtime was retired; retry the original request.",
   );
 
-/** Everything one physical store owns at runtime: its storage worker, its
- * serialized lane and its live-state watcher. Every agent using the store
- * shares this one runtime, so the store has one writer and one publication
- * coordinator (spec §5.3). */
+type LaneEntry = {
+  start: () => Promise<void>;
+  settled: Promise<unknown>;
+};
+type LaneOptions = { signal?: AbortSignal; background?: boolean };
+type ReadWaiter = { check: () => void; reject: (reason: unknown) => void };
+type QueuedRead = {
+  waiters: Set<ReadWaiter>;
+  controller: AbortController;
+  result: Promise<unknown>;
+};
+
 export class StoreRuntime {
   readonly client: StorageClient;
-  private pending: Promise<void> = Promise.resolve();
+  private readonly reads = new Map<string, QueuedRead>();
+  private readonly interactive = new Set<LaneEntry>();
+  private readonly background = new Set<LaneEntry>();
+  private active?: LaneEntry;
   private retiredAt?: Promise<void>;
   constructor(
     readonly config: StoreConfig,
     changed?: () => void,
+    takePrepared?: () => Worker | undefined,
   ) {
-    this.client = new StorageClient(config, changed);
+    this.client = new StorageClient(config, changed, takePrepared);
   }
   get vaultId() {
     return this.config.vaultId;
@@ -29,37 +44,164 @@ export class StoreRuntime {
     return this.retiredAt !== undefined;
   }
 
-  /** Run one operation in this store's lane. RealVault fences each operation's
-   * manifest/checkpoint snapshot, and a sibling publication advances it, so
-   * reads share the lane with writes. `check` runs when the operation starts,
-   * so queued work fails once its authority or assignment is gone. */
-  enqueue<T>(check: () => void, operation: () => Promise<T>): Promise<T> {
-    if (this.retiredAt) {
-      return Promise.reject(retired());
+  enqueue<T>(check: () => void, operation: () => Promise<T>, options?: LaneOptions): Promise<T> {
+    if (!options?.background) {
+      this.reads.clear();
     }
-    const result = this.pending.then(() => {
-      if (this.retiredAt) {
-        throw retired();
-      }
-      check();
-      return operation();
-    });
-    // A rejected operation must not poison subsequent reads, writes or recovery.
-    this.pending = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
-  }
-  /** Settles once every operation queued so far has finished or failed. */
-  drain(): Promise<void> {
-    return this.pending;
+    return this.schedule(check, operation, options);
   }
 
-  /** Stop accepting work, let queued work settle, then release the worker.
-   * Resolves once the worker has exited. */
+  private async schedule<T>(
+    check: () => void,
+    operation: () => Promise<T>,
+    { signal, background }: LaneOptions = {},
+  ): Promise<T> {
+    if (this.retiredAt) {
+      throw retired();
+    }
+    signal?.throwIfAborted();
+    const queue = background ? this.background : this.interactive;
+    const context = AsyncLocalStorage.snapshot();
+    const { promise, resolve, reject } = createDeferred<T>();
+    const entry: LaneEntry = {
+      settled: promise,
+      start: async () => {
+        signal?.removeEventListener("abort", abort);
+        try {
+          const result = await context(async () => {
+            if (this.retiredAt) {
+              throw retired();
+            }
+            signal?.throwIfAborted();
+            check();
+            return await operation();
+          });
+          resolve(result);
+        } catch (error) {
+          reject(error);
+        }
+      },
+    };
+    const abort = () => {
+      if (queue.delete(entry)) {
+        reject(signal?.reason);
+      }
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    queue.add(entry);
+    queueMicrotask(() => this.advance());
+    return promise;
+  }
+
+  read<T>(
+    key: string,
+    check: () => void,
+    operation: (checkWaiters: () => void, seal: () => void) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T>;
+  async read(
+    key: string,
+    check: () => void,
+    operation: (checkWaiters: () => void, seal: () => void) => Promise<unknown>,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    signal?.throwIfAborted();
+    check();
+    let read = this.reads.get(key);
+    if (!read || read.controller.signal.aborted) {
+      const waiters = new Set<ReadWaiter>();
+      const controller = new AbortController();
+      const unlist = () => {
+        if (this.reads.get(key)?.controller === controller) {
+          this.reads.delete(key);
+        }
+      };
+      const checkWaiters = () => {
+        for (const waiter of waiters) {
+          try {
+            waiter.check();
+            return;
+          } catch (error) {
+            waiter.reject(error);
+          }
+        }
+        controller.signal.throwIfAborted();
+      };
+      const result = this.schedule(checkWaiters, () => operation(checkWaiters, unlist), {
+        signal: controller.signal,
+      }).finally(unlist);
+      read = { waiters, controller, result };
+      this.reads.set(key, read);
+    }
+    const { waiters, controller, result } = read;
+    const current = AsyncLocalStorage.snapshot();
+    const { promise, resolve, reject } = createDeferred<unknown>();
+    const leave = () => {
+      signal?.removeEventListener("abort", abort);
+      waiters.delete(waiter);
+      if (!waiters.size) {
+        controller.abort(new Error("Knowledge read has no active callers."));
+      }
+    };
+    const waiter = {
+      check: () => current(check),
+      reject: (error: unknown) => {
+        leave();
+        reject(error);
+      },
+    };
+    const abort = () => waiter.reject(signal?.reason);
+    waiters.add(waiter);
+    signal?.addEventListener("abort", abort, { once: true });
+    void result.then(
+      (value) => {
+        try {
+          waiter.check();
+          leave();
+          resolve(value);
+        } catch (error) {
+          waiter.reject(error);
+        }
+      },
+      (error: unknown) => {
+        try {
+          waiter.check();
+          waiter.reject(error);
+        } catch (revoked) {
+          waiter.reject(revoked);
+        }
+      },
+    );
+    return promise;
+  }
+
+  private advance(): void {
+    if (this.active) {
+      return;
+    }
+    const queue = this.interactive.size ? this.interactive : this.background;
+    const entry = queue.values().next().value;
+    if (!entry) {
+      return;
+    }
+    queue.delete(entry);
+    this.active = entry;
+    void entry.start().then(() => {
+      this.active = undefined;
+      this.advance();
+    });
+  }
+
+  async drain(): Promise<void> {
+    await Promise.allSettled([
+      this.active?.settled,
+      ...Array.from(this.interactive, (entry) => entry.settled),
+      ...Array.from(this.background, (entry) => entry.settled),
+    ]);
+  }
+
   retire(): Promise<void> {
-    this.retiredAt ??= this.pending.then(() => this.client.close());
+    this.retiredAt ??= this.drain().then(() => this.client.close());
     return this.retiredAt;
   }
 }

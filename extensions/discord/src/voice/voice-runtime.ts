@@ -4,8 +4,8 @@ import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { createSubsystemLogger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import type { APIVoiceState, Client } from "../internal/discord.js";
-import { formatMention } from "../mentions.js";
 import type { DiscordLivePolicyReader } from "../monitor/live-policy.js";
+import { formatMention } from "../target-parsing.js";
 import { resolveDiscordVoiceEnabled } from "./config.js";
 import { DiscordVoiceMembershipTracker } from "./membership.js";
 import { resolveDiscordVoiceAccess, resolveDiscordVoiceAccessTarget } from "./owner-access.js";
@@ -165,14 +165,26 @@ export class DiscordVoiceManager {
       getTranscripts: this.getTranscripts,
       membership: this.membership,
       onLeaveFollowState: (guildId) => this.following.clearFollowedGuild(guildId),
-      onSessionStopped: (entry, reason) => {
+      onSessionStopped: (entry, reason, selfStopped) => {
         const lifecycle = this.guildLifecycles.get(entry.guildId);
-        if (lifecycle?.status === "active" && lifecycle.instance === entry) {
-          this.guildLifecycles.set(entry.guildId, {
-            status: "stopped",
-            generation: lifecycle.generation,
-            reason,
-          });
+        if (lifecycle?.status !== "active" || lifecycle.instance !== entry) {
+          return;
+        }
+        this.guildLifecycles.set(entry.guildId, {
+          status: "stopped",
+          generation: lifecycle.generation,
+          reason,
+        });
+        if (!selfStopped || this.destroyed) {
+          return;
+        }
+        const autoJoin = this.resolveAutoJoinTarget(entry.guildId);
+        const rejoin = autoJoin?.channelId === entry.channelId;
+        logger.warn(
+          `discord voice: session ended guild=${entry.guildId} channel=${entry.channelId}: ${reason}${rejoin ? "; rejoining autoJoin channel" : ""}`,
+        );
+        if (rejoin) {
+          void this.enqueueAutoJoin(autoJoin);
         }
       },
       receive: this.receive,
@@ -619,7 +631,7 @@ export class DiscordVoiceManager {
       ? lifecycle.instance === entry
       : lifecycle.status === "starting" &&
           lifecycle.instance.channelId === entry.channelId &&
-          this.sessions.get(entry.guildId) === entry;
+          (this.sessions.get(entry.guildId) === entry || entry.pendingRealtime !== undefined);
   }
 
   private resolveAutoJoinTarget(guildId: string): VoiceChannelResidency | undefined {

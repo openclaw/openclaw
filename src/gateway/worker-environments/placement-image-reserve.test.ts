@@ -54,7 +54,6 @@ describe("runtime image reserve repository dispatch", () => {
     reserve: boolean,
     kind: "app-installation" | "pat" | "oauth" = "app-installation",
   ) {
-    vi.stubEnv("OPENCLAW_STATE_DIR", support.testState.root);
     const effects = await imageReserveEffectsFixture();
     if (kind !== "app-installation") {
       await createManagedRepositoryProfile({

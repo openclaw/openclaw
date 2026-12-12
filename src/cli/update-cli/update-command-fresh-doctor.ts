@@ -171,7 +171,11 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
   let result: { stdout?: unknown; stderr?: unknown } | undefined;
   let warning: PluginUpdateWarning | undefined;
   let failure: { error: unknown } | undefined;
-  const sectionTiming = createUpdateDoctorSectionTiming(process.env, createUpdateDoctorProgress());
+  const sectionTiming = createUpdateDoctorSectionTiming(
+    process.env,
+    createUpdateDoctorProgress(),
+    params.doctorCapabilities !== undefined,
+  );
   let doctorStep: UpdateStepResult | undefined;
   let doctorStartedAt: number | undefined;
   assertCurrent();

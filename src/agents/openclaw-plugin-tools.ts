@@ -39,10 +39,11 @@ import { resolvePluginTools, resolvePluginToolsSteps } from "../plugins/tools.js
 import type { OpenClawPluginToolContext } from "../plugins/types.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { sanitizeNodeIdFragment, sanitizeServerName } from "./agent-bundle-mcp-names.js";
+import { gateAgentToolExecution } from "./agent-tool-availability.js";
 import { bindAgentToolExecutionLocation } from "./agent-tool-metadata.js";
 import { resolveApiKeyForProfile, resolveAuthProfileOrder } from "./auth-profiles.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
-import { bindRequesterOwnerIdentity } from "./cron-creator-authority-context.js";
+import { isKnownCoreToolId } from "./core-tool-facts.js";
 import { compileGlobPatterns, matchesAnyGlobPattern } from "./glob-pattern.js";
 import {
   createMcpClientElicitationHandler,
@@ -65,11 +66,9 @@ import { preparePluginToolExecutionCapabilities } from "./plugin-tool-execution.
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
+import { listsFixedToolSet } from "./tool-search-config.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
-import {
-  captureGatewayToolCallerAssertion,
-  getGatewayToolCallerIdentity,
-} from "./tools/gateway-caller-context.js";
+import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { callGatewayTool } from "./tools/gateway.js";
 import { hasProviderAuthForTool } from "./tools/model-config.helpers.js";
 import { captureAgentWorkspaceReadiness } from "./workspace-readiness.js";
@@ -89,8 +88,7 @@ function registerNodeToolElicitation(
   signal?: AbortSignal,
 ) {
   const caller = getGatewayToolCallerIdentity();
-  const assertCurrent = captureGatewayToolCallerAssertion();
-  if (!caller || !assertCurrent || caller.sessionKey !== sessionKey) {
+  if (!caller?.operationalRunInstance || caller.sessionKey !== sessionKey) {
     return undefined;
   }
   const registry = getInProcessGatewayRequestContext(caller.gatewayContextResolver)?.nodeRegistry;
@@ -98,19 +96,18 @@ function registerNodeToolElicitation(
   if (!registry || !node) {
     return undefined;
   }
-  assertCurrent();
+  const stopSignal = AbortSignal.any([
+    ...(caller.approvalSignals ?? []),
+    ...(signal ? [signal] : []),
+  ]);
+  stopSignal.throwIfAborted();
   const id = randomUUID();
   const handle = createMcpClientElicitationHandler({
     sessionKey,
     agentId: caller.agentId,
-    assertCurrent,
+    assertCurrent: () => stopSignal.throwIfAborted(),
   });
-  const release = registry.mcpElicitation.register({
-    id,
-    node,
-    signal: AbortSignal.any([...(caller.approvalSignals ?? []), ...(signal ? [signal] : [])]),
-    handle,
-  });
+  const release = registry.mcpElicitation.register({ id, node, signal: stopSignal, handle });
   return { id, [Symbol.dispose]: release };
 }
 
@@ -170,8 +167,12 @@ function createPluginToolDelivery(params: {
     sessionKey: policySessionKey,
     sessionId,
   };
-  const messageActionAuthorization = resolveMessageActionTurnAuthorization(turnIdentity);
-  if (messageActionAuthorization?.scheduled || messageActionAuthorization?.deliveryAttempt) {
+  const bindingAuthorization = resolveMessageActionTurnAuthorization(turnIdentity);
+  const bindingConfig = params.bindingConfig;
+  if (!bindingAuthorization || !bindingConfig) {
+    return undefined;
+  }
+  if (bindingAuthorization.scheduled || bindingAuthorization.deliveryAttempt) {
     // Cron capabilities are consumed by individual message actions. They do not
     // delegate the source conversation's plugin delivery capability.
     return undefined;
@@ -204,11 +205,6 @@ function createPluginToolDelivery(params: {
     }
     return authorization;
   };
-  const bindingAuthorization = resolveAuthorization();
-  const bindingConfig = params.bindingConfig;
-  if (!bindingConfig) {
-    return undefined;
-  }
   const mediaAccess = resolveAgentScopedOutboundMediaAccess({
     cfg: bindingConfig,
     agentId,
@@ -273,14 +269,17 @@ function createPluginToolDelivery(params: {
 
 /**
  * A run's personal-library grant also governs the agent's own skills, which plugins author
- * through their manifest `agentSkillsDir`. A personal-default requester (several profiles, or
- * not an administrator) never gets those plugins' tools; a workspace-default requester keeps
- * them, rechecked against the grant's current administrator authority before every call.
+ * through their manifest `agentSkillsDir`. A personal-default grant (the turn is not an
+ * administrator's, or its runtime authors only the personal library) never runs those plugins'
+ * tools: a session that lists one tool set keeps them listed and refuses the call; a run without
+ * one leaves them out. A workspace-default grant keeps them; only a grant that carries a
+ * workspace gate checks it before each call.
  */
 function applySkillLibraryGrant(
   tools: AnyAgentTool[],
   options: ResolveOpenClawPluginToolsOptions | undefined,
   registry: ReturnType<typeof getActivePluginRegistry> | undefined,
+  fixedListing: boolean,
 ): AnyAgentTool[] {
   const grant = options?.skillLibraryAuthoring;
   if (!grant) {
@@ -295,12 +294,24 @@ function applySkillLibraryGrant(
       return [tool];
     }
     if (grant.defaultTarget === "personal") {
-      return [];
+      if (!fixedListing) {
+        return [];
+      }
+      const refused = gateAgentToolExecution(
+        tool,
+        `${tool.name} authors the agent's shared skills, and this turn's requester authors only their personal library. Use skill_library instead.`,
+      );
+      copyPluginToolMeta(tool, refused);
+      return [refused];
+    }
+    const assertWorkspaceCurrent = grant.assertWorkspaceCurrent;
+    if (!assertWorkspaceCurrent) {
+      return [tool];
     }
     const guarded: AnyAgentTool = {
       ...tool,
       execute: (...args) => {
-        grant.assertWorkspaceCurrent?.({ sandboxed: options?.sandboxed });
+        assertWorkspaceCurrent({ sandboxed: options?.sandboxed });
         return tool.execute(...args);
       },
     };
@@ -355,15 +366,6 @@ function* resolveOpenClawPluginToolSteps(
     getRuntimeConfig: resolveCurrentRuntimeConfig,
   });
   const authProfileStore = params.options?.authProfileStore;
-  const requesterOwner =
-    pluginToolInputs.context.senderIsOwner === true
-      ? undefined
-      : bindRequesterOwnerIdentity({
-          runId: params.options?.runId,
-          sessionKey: pluginToolInputs.context.sessionKey,
-          sessionId: pluginToolInputs.context.sessionId,
-          agentId: pluginToolInputs.context.agentId,
-        });
   const delivery = createPluginToolDelivery({
     options: params.options,
     context: pluginToolInputs.context,
@@ -495,22 +497,37 @@ function* resolveOpenClawPluginToolSteps(
     : requestRegistry;
   const loadContext = getPluginRuntimeLoadContext(preparedRegistry);
   const metadataSnapshot = preparedModelRuntime?.metadataSnapshot ?? loadContext?.metadataSnapshot;
-  const assertCallerCurrent = captureGatewayToolCallerAssertion();
+  const caller = getGatewayToolCallerIdentity();
+  const assertCallerCurrent = caller?.operationalRunInstance
+    ? () => caller.approvalSignals?.forEach((signal) => signal.throwIfAborted())
+    : undefined;
   const assertRequestCurrent = params.options?.assertInvocationCurrent;
-  const resolution = {
+  const scopedSandbox = params.options?.pluginToolSandbox;
+  const sandbox = scopedSandbox?.context ?? params.options?.sandbox;
+  const bindExecutionCapabilities = preparePluginToolExecutionCapabilities({
+    sandbox: sandbox?.enabled ? sandbox : undefined,
+    skillsSnapshot: params.options?.pluginExecutionSkillsSnapshot,
+    signal: params.options?.abortSignal,
+    authority: params.options?.pluginExecutionAuthority,
+    modelContextWindowTokens: params.options?.modelContextWindowTokens,
+    preparedModelRuntime,
+    config: availabilityConfig,
+    agentId: pluginToolInputs.context.agentId,
+    sessionKey: pluginToolInputs.context.sessionKey,
+    sessionId: pluginToolInputs.context.sessionId,
+  });
+  const resolution: Parameters<typeof resolvePluginTools>[0] = {
     ...pluginToolInputs,
-    bindExecutionCapabilities: preparePluginToolExecutionCapabilities({
-      sandbox: params.options?.sandbox?.enabled ? params.options.sandbox : undefined,
-      skillsSnapshot: params.options?.pluginExecutionSkillsSnapshot,
-      signal: params.options?.abortSignal,
-      authority: params.options?.pluginExecutionAuthority,
-      modelContextWindowTokens: params.options?.modelContextWindowTokens,
-      preparedModelRuntime,
-      config: availabilityConfig,
-      agentId: pluginToolInputs.context.agentId,
-      sessionKey: pluginToolInputs.context.sessionKey,
-      sessionId: pluginToolInputs.context.sessionId,
-    }),
+    bindExecutionCapabilities(assertCurrent, signal, entry) {
+      const capabilities = bindExecutionCapabilities(assertCurrent, signal);
+      if (
+        scopedSandbox &&
+        (entry.pluginId !== scopedSandbox.pluginId || !entry.names.includes(scopedSandbox.toolName))
+      ) {
+        delete capabilities.sandbox;
+      }
+      return capabilities;
+    },
     context: {
       ...pluginToolInputs.context,
       ...(delivery ? { delivery } : {}),
@@ -524,8 +541,6 @@ function* resolveOpenClawPluginToolSteps(
           assertRequestCurrent();
         }
       : assertCallerCurrent,
-    ownerContinuation: requesterOwner,
-    clientCaps: params.options?.clientCaps,
     toolAllowlist: params.options?.pluginToolAllowlist,
     toolDenylist: params.options?.pluginToolDenylist,
     allowGatewaySubagentBinding: params.options?.allowGatewaySubagentBinding,
@@ -547,12 +562,14 @@ function* resolveOpenClawPluginToolSteps(
       : resolvePluginTools(resolution),
     params.options,
     runtimeRegistry,
+    listsFixedToolSet(pluginToolInputs.context.sessionKey),
   );
   for (const tool of pluginTools) {
     existingToolNames.add(tool.name);
   }
   const nodeAgentSessionKey = pluginToolInputs.context.sessionKey;
   const existingNormalized = new Set([...existingToolNames].map(normalizeToolPolicyName));
+  const isTakenToolName = (name: string) => existingNormalized.has(name) || isKnownCoreToolId(name);
   const allowlist = createPluginToolAllowlist(params.options?.pluginToolAllowlist);
   const denylist = compileGlobPatterns({
     raw: params.options?.pluginToolDenylist,
@@ -576,7 +593,7 @@ function* resolveOpenClawPluginToolSteps(
     let toolName: string | undefined = descriptor.name;
     if (
       (nameCounts.get(entry.normalizedName) ?? 1) !== 1 ||
-      existingNormalized.has(entry.normalizedName)
+      isTakenToolName(entry.normalizedName)
     ) {
       toolName = undefined;
       const prefix = `${sanitizeNodeIdFragment(entry.nodeId)}_`;
@@ -591,7 +608,7 @@ function* resolveOpenClawPluginToolSteps(
         if (
           NODE_PLUGIN_TOOL_NAME_RE.test(candidate) &&
           normalized &&
-          !existingNormalized.has(normalized)
+          !isTakenToolName(normalized)
         ) {
           toolName = candidate;
           break;
@@ -667,7 +684,11 @@ function* resolveOpenClawPluginToolSteps(
             idempotencyKey: assistantTurnId ? `${assistantTurnId}:${toolCallId}` : toolCallId,
             ...(nodeAgentSessionKey ? { sessionKey: nodeAgentSessionKey } : {}),
           },
-          { scopes: ["operator.write"], ...(signal ? { signal } : {}) },
+          {
+            scopes: ["operator.write"],
+            nodeInvokeToolCallId: toolCallId,
+            ...(signal ? { signal } : {}),
+          },
         );
         const payload = isRecord(raw) && "payload" in raw ? raw.payload : raw;
         if (mcpTool) {

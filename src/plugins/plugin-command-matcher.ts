@@ -5,10 +5,15 @@ import {
 import type { RegisteredPluginCommand } from "./command-registry-state.js";
 import { pluginCommandSupportsChannel } from "./plugin-command-metadata.js";
 
+type MatchablePluginCommand = Pick<
+  RegisteredPluginCommand,
+  "name" | "nativeNames" | "channels" | "acceptsArgs"
+>;
+
 type PluginCommandAliasScope = { kind: "all" } | { kind: "provider"; provider: string };
 
 function matchesInvocationName(
-  command: RegisteredPluginCommand,
+  command: MatchablePluginCommand,
   aliasScope: PluginCommandAliasScope,
   candidateName: string,
 ): boolean {
@@ -41,12 +46,12 @@ export function parsePluginInvocation(commandBody: string) {
   };
 }
 
-export function matchRegisteredPluginCommand(params: {
-  commands: readonly RegisteredPluginCommand[];
+export function matchRegisteredPluginCommand<T extends MatchablePluginCommand>(params: {
+  commands: readonly T[];
   commandBody: string;
   channel?: string;
   aliasScope: PluginCommandAliasScope;
-}): { command: RegisteredPluginCommand; args?: string } | null {
+}): { command: T; args?: string } | null {
   const invocation = parsePluginInvocation(params.commandBody);
   if (!invocation) {
     return null;

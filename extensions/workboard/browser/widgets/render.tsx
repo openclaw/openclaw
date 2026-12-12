@@ -6,8 +6,10 @@ import {
   matchesBoardFilter,
   WORKBOARD_ALL_BOARDS_FILTER,
 } from "../lib/workboard/board-filter.ts";
+import { workboardBoardName } from "../lib/workboard/board-presentation.ts";
 import { groupWorkboardCardsByStatus } from "../lib/workboard/derived.ts";
 import { WORKBOARD_STATUSES } from "../lib/workboard/types.ts";
+import { agentDisplayName, workboardAgentsList } from "../pages/workboard/agent-filter.ts";
 import { workboardPageTarget } from "../pages/workboard/page-target.ts";
 import { WorkboardColumn } from "../pages/workboard/view-column.tsx";
 import type { WorkboardProps } from "../pages/workboard/view-helpers.tsx";
@@ -62,12 +64,48 @@ function WidgetPagination(props: WidgetProps) {
   );
 }
 
+function OpenBoardLink(props: { model: WorkboardWidgetModel; boardId: string | undefined }) {
+  const target = () => workboardPageTarget(props.boardId);
+  return (
+    <a
+      href={props.model.host.navigation.pageHref(target())}
+      onClick={(event: MouseEvent) => {
+        // Modified and middle clicks keep the native link so new tabs and windows still work.
+        if (
+          event.button !== 0 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.altKey
+        ) {
+          return;
+        }
+        event.preventDefault();
+        props.model.host.navigation.openPage(target());
+      }}
+    >
+      {t("workboard.widget.openBoard")}
+    </a>
+  );
+}
+
 function isAvailable(model: WorkboardWidgetModel) {
   return model.connected && model.loaded && !model.error;
 }
 
+function boardTitle(model: WorkboardWidgetModel, boardId: string | undefined) {
+  if (!boardId) {
+    return t("workboard.allBoards");
+  }
+  return workboardBoardName(model.boards.find((board) => board.id === boardId) ?? { id: boardId });
+}
+
 export function WorkboardMiniWidget(props: WidgetProps) {
   const boardId = () => props.model.readStringProp("boardId");
+  const title = createMemo(() => {
+    void props.revision;
+    return boardTitle(props.model, boardId());
+  });
   const cards = createMemo(() => {
     void props.revision;
     return boardId()
@@ -89,10 +127,8 @@ export function WorkboardMiniWidget(props: WidgetProps) {
     <Show when={isAvailable(props.model)} fallback={<WidgetAvailability {...props} />}>
       <section class="workboard-widget-mini" data-test-id="workboard-mini-widget">
         <header>
-          <strong>{boardId() ?? t("workboard.allBoards")}</strong>
-          <a href={props.model.host.navigation.pageHref(workboardPageTarget(boardId()))}>
-            {t("workboard.widget.openBoard")}
-          </a>
+          <strong>{title()}</strong>
+          <OpenBoardLink model={props.model} boardId={boardId()} />
         </header>
         <WidgetPagination {...props} />
         <div class="workboard-widget-mini__counts" aria-label={t("workboard.widget.statusCounts")}>
@@ -144,6 +180,22 @@ export function WorkboardCardWidget(props: WidgetProps) {
     void props.revision;
     return props.model.canMutate;
   };
+  const assignee = createMemo(() => {
+    void props.revision;
+    const id = card()?.agentId;
+    if (!id || !props.model.isActive()) {
+      return id ?? t("workboard.widget.unassigned");
+    }
+    const agents = props.model.host.agents.rows;
+    const name = agentDisplayName(
+      agents.find((agent) => agent.id === id),
+      id,
+    );
+    return name !== id &&
+      agents.some((agent) => agent.id !== id && agentDisplayName(agent, agent.id) === name)
+      ? `${name} (${id})`
+      : name;
+  });
   return (
     <Show
       when={cardId()}
@@ -189,7 +241,7 @@ export function WorkboardCardWidget(props: WidgetProps) {
                 </div>
                 <div>
                   <dt>{t("workboard.fieldAgent")}</dt>
-                  <dd>{current().agentId ?? t("workboard.widget.unassigned")}</dd>
+                  <dd title={current().agentId}>{assignee()}</dd>
                 </div>
               </dl>
               <Show when={statuses().length > 1}>
@@ -225,9 +277,17 @@ export function WorkboardBoardWidget(props: WidgetProps) {
   const filter = () => boardId() ?? WORKBOARD_ALL_BOARDS_FILTER;
   const cards = createMemo(() => {
     void props.revision;
-    return props.model.cards.filter((card) => matchesBoardFilter(card, filter()));
+    return props.model.boardCards.filter((card) => matchesBoardFilter(card, filter()));
   });
   const byStatus = createMemo(() => groupWorkboardCardsByStatus(cards(), props.model.statuses));
+  const title = createMemo(() => {
+    void props.revision;
+    return boardTitle(props.model, boardId());
+  });
+  const agentsList = createMemo(() => {
+    void props.revision;
+    return workboardAgentsList(props.model.host.agents);
+  });
   const workboard: WorkboardProps = {
     get host() {
       return props.model.workboardStateHost;
@@ -245,8 +305,10 @@ export function WorkboardBoardWidget(props: WidgetProps) {
       void props.revision;
       return props.model.canMutate;
     },
-    agentsList: null,
-    sessions: [],
+    get agentsList() {
+      return agentsList();
+    },
+    sessions: new Map(),
     onOpenSession: (target) => props.model.host.sessions.open(target),
     onRequestUpdate: () => props.model.runtime.notify(),
   };
@@ -254,11 +316,9 @@ export function WorkboardBoardWidget(props: WidgetProps) {
     <Show when={isAvailable(props.model)} fallback={<WidgetAvailability {...props} />}>
       <section class="workboard-widget-board" data-test-id="workboard-board-widget">
         <header class="workboard-widget-board__header">
-          <strong>{boardId() ?? t("workboard.allBoards")}</strong>
+          <strong>{title()}</strong>
           <span>{t("workboard.widget.cardCount", { count: String(cards().length) })}</span>
-          <a href={props.model.host.navigation.pageHref(workboardPageTarget(boardId()))}>
-            {t("workboard.widget.openBoard")}
-          </a>
+          <OpenBoardLink model={props.model} boardId={boardId()} />
         </header>
         <WidgetPagination {...props} />
         <div class="workboard-board workboard-board--compact workboard-widget-board__columns">
@@ -268,6 +328,7 @@ export function WorkboardBoardWidget(props: WidgetProps) {
                 workboard={workboard}
                 status={status()}
                 cards={byStatus().get(status()) ?? []}
+                unfilteredCards={cards()}
                 options={{ surface: "widget", boardFilter: filter() }}
               />
             )}

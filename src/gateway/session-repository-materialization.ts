@@ -45,6 +45,7 @@ import {
   withSessionRepositoryCheckpoint,
 } from "./worker-environments/session-repository-checkpoints.js";
 import { applyStagedWorkerWorkspace } from "./worker-environments/workspace-reconcile-apply.js";
+import { inspectAcceptedWorkerWorkspace } from "./worker-environments/workspace-reconcile-core.js";
 import { restoreWorkerWorkspaceHistory } from "./worker-environments/workspace-result-history.js";
 import { workerWorkspaceResultRef } from "./worker-environments/workspace-result-staging.js";
 
@@ -278,13 +279,7 @@ async function materializeCapturedRepositoryWorkspace(
     branch: repository.branch,
     pushRepository: `${remote.owner}/${remote.repo}`,
   };
-  const selected = await readRepositoryGitHubPublicationBranchAsync(branchInput);
-  const published = selected.head;
-  if (selected.unsettled) {
-    throw new Error(
-      "Repository publication is awaiting a GitHub effect observation; retry the Gateway move after publication settles",
-    );
-  }
+  const published = await readRepositoryGitHubPublicationBranchAsync(branchInput);
   const assertOtherOwners = () => {
     params.signal?.throwIfAborted();
     if (preparedRepository.current()?.revision !== repository.revision) {
@@ -483,7 +478,23 @@ async function materializeCapturedRepositoryWorkspace(
           }
           const applied = await applyStagedWorkerWorkspace({
             ...payload,
-            acceptance: { kind: "reconcile" },
+            acceptance: {
+              kind: "exact-target",
+              verify: async () => {
+                // Recovery restores the accepted checkpoint, including files that
+                // a previous import already installed before session binding.
+                const restored = await inspectAcceptedWorkerWorkspace({
+                  ...payload,
+                  root,
+                  expectedManifestRef: payload.currentManifestRef,
+                });
+                if (!restored || restored.conflictPaths.length) {
+                  throw new Error(
+                    "Repository changes could not be fully restored; retry the Gateway move",
+                  );
+                }
+              },
+            },
             root,
             // The checkout is unbound until verification. Failed preparation rolls it
             // back; a crash leaves the immutable checkpoint available for a fresh retry.

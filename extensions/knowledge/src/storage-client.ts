@@ -31,6 +31,7 @@ type Call = {
 // SDK modules reachable from storage and registry code in the workers.
 const SDK_MODULES = [
   "openclaw/plugin-sdk/feature-contract",
+  "openclaw/plugin-sdk/file-access-runtime",
   "openclaw/plugin-sdk/routing",
   "openclaw/plugin-sdk/sqlite-worker-runtime",
   "openclaw/plugin-sdk/text-utility-runtime",
@@ -55,6 +56,17 @@ export function sdkUrls(): Record<string, string> {
   return urls;
 }
 
+export type StorageWorkerInit = { config: StoreConfig; signal: SharedArrayBuffer; watch: boolean };
+
+/** Unbound workers only import code. The first accepted store call supplies its configuration. */
+export function createStorageWorker(init?: StorageWorkerInit): Worker {
+  const worker = createCpuTrackedWorker(resolveRuntimeWorkerUrl(storageEntrypoint), {
+    workerData: { sdk: sdkUrls(), files: pluginFilesLocation(), ...init },
+  });
+  worker.unref();
+  return worker;
+}
+
 /** Main-thread handle to one store's storage worker. Authorization stays here: the
  * worker receives only the resolved scope and asks this thread to re-check the
  * caller's live authority whenever storage calls `access.assertCurrent`. */
@@ -67,6 +79,7 @@ export class StorageClient {
   constructor(
     readonly config: StoreConfig,
     private readonly changed?: () => void,
+    private readonly takePrepared?: () => Worker | undefined,
   ) {}
   invalidate() {
     this.worker?.postMessage({ type: "invalidate" } satisfies HostMessage);
@@ -121,16 +134,9 @@ export class StorageClient {
     if (this.worker) {
       return this.worker;
     }
-    const worker = createCpuTrackedWorker(resolveRuntimeWorkerUrl(storageEntrypoint), {
-      workerData: {
-        sdk: sdkUrls(),
-        files: pluginFilesLocation(),
-        config: this.config,
-        signal: this.signal.buffer,
-        watch: Boolean(this.changed),
-      },
-    });
-    worker.unref();
+    const init = { config: this.config, signal: this.signal.buffer, watch: Boolean(this.changed) };
+    const prepared = this.takePrepared?.();
+    const worker = prepared ?? createStorageWorker(init);
     worker.on("message", (message: WorkerMessage) => this.receive(message, worker));
     worker.on("error", (error) => {
       if (this.worker === worker) {
@@ -145,6 +151,9 @@ export class StorageClient {
       }
     });
     this.worker = worker;
+    if (prepared) {
+      worker.postMessage(init, []);
+    }
     return worker;
   }
   private receive(message: WorkerMessage, worker: Worker) {
@@ -160,6 +169,7 @@ export class StorageClient {
       let current = false;
       try {
         if (call) {
+          call.access.onWorkerCheck?.();
           call.inCallerContext(() => call.access.assertCurrent());
         }
         current = Boolean(call);

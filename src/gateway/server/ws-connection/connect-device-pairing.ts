@@ -27,7 +27,10 @@ import {
 import { roleScopesAllow } from "../../../shared/operator-scope-compat.js";
 import { isBrowserCopilotClient } from "../../../utils/message-channel.js";
 import { pruneSupersededSilentPairingsAfterApproval } from "../../device-pairing-prune.js";
-import { retireDeviceTokenClients } from "../../device-token-client-lifecycle.js";
+import {
+  retireDeviceTokenClients,
+  retireSupersededDeviceTokenClients,
+} from "../../device-token-client-lifecycle.js";
 import { normalizeNodeHostCompatibilityMetadata } from "../../node-legacy-protocol-filter.js";
 import { isScopelessNodePairingRequest } from "../../node-pairing-auto-approve.js";
 import { recordDeviceTokenPeer } from "../../openclaw-id/device-token-binding.js";
@@ -35,7 +38,8 @@ import { approveOpenClawIdNodePairing } from "../../openclaw-id/node-pairing.js"
 import { isNamedOperatorRoleEnforcementEnabled } from "../../operator-role-enforcement.js";
 import { normalizeChromeExtensionOrigin } from "../../origin-check.js";
 import { broadcastRejectedDevicePairing } from "../../pairing-events.js";
-import { preparePublicationReaderAdmission } from "../../publication-reader.js";
+import { preparePublicationTransportAdmission } from "../../publication-reader.js";
+import { TICK_INTERVAL_MS } from "../../server-constants.js";
 import { formatForLog } from "../../ws-log.js";
 import { truncateCloseReason } from "../close-reason.js";
 import {
@@ -52,10 +56,13 @@ import {
 import { createGatewayConnectDeviceTokenPreparation } from "./connect-device-tokens.js";
 import { authorizeExistingGatewayDevice } from "./connect-existing-device.js";
 import { startGatewayNodePairingSshApproval } from "./connect-node-pairing-ssh.js";
+import { prepareOpenClawIdMemberConnect } from "./connect-openclaw-id-member-grant.js";
 import {
   resolveLocalPairingApproval,
   resolvePairingApprovalPlan,
+  resolveTrustedProxyDeviceGrantScopes,
 } from "./connect-pairing-approval-plan.js";
+import { rejectPublicationTransportAdmission } from "./connect-publication-transport.js";
 import type {
   AuthenticatedGatewayConnect,
   DeviceAuthorizedGatewayConnect,
@@ -66,14 +73,14 @@ export async function authorizeGatewayConnectDevice(
   context: GatewayConnectPhaseContext,
   state: AuthenticatedGatewayConnect,
 ): Promise<DeviceAuthorizedGatewayConnect | undefined> {
-  // Reserved service-reader admission precedes delegation and human-owner fallback.
-  let publicationReader;
+  // Reserved service-transport admission precedes delegation and human-owner fallback.
+  let publicationTransport;
   try {
-    publicationReader = await preparePublicationReaderAdmission({
+    publicationTransport = await preparePublicationTransportAdmission({
       role: state.role,
       authMethod: state.authMethod,
       scopes: state.scopes,
-      requestedScopes: state.publicationReadScopes ?? context.connectParams.scopes ?? [],
+      requestedScopes: state.publicationTransportScopes ?? context.connectParams.scopes ?? [],
       deviceId: state.device?.id,
       publicKey: state.devicePublicKey,
       token: context.connectParams.auth?.deviceToken ?? context.connectParams.auth?.token,
@@ -84,17 +91,14 @@ export async function authorizeGatewayConnectDevice(
         state.remoteIngressPrincipal,
       ),
     });
-  } catch {
-    const message = "publication reader requires an exact singleton paired device token";
-    context.markHandshakeFailure("publication-reader-denied");
-    context.sendHandshakeErrorResponse(ErrorCodes.FORBIDDEN, message);
-    context.handler.close(1008, message);
+  } catch (error) {
+    rejectPublicationTransportAdmission(context, error);
     return undefined;
   }
-  if (publicationReader) {
+  if (publicationTransport) {
     return {
       ...state,
-      publicationReader,
+      publicationTransport,
       handoffBootstrapProfile: null,
       deviceToken: null,
       bootstrapDeviceTokens: [],
@@ -141,6 +145,18 @@ export async function authorizeGatewayConnectDevice(
   } = state;
   const isConnectAuthorizationCurrent = () =>
     resolveGatewayConnectPolicyFailure(context, state) === undefined;
+  const memberRoleScopes = await prepareOpenClawIdMemberConnect(
+    context,
+    state,
+    isConnectAuthorizationCurrent,
+  );
+  if (memberRoleScopes === undefined) {
+    return undefined;
+  }
+  if (memberRoleScopes) {
+    scopes = memberRoleScopes;
+    connectParams.scopes = scopes;
+  }
   const failPairingHandshake = (params: {
     message: string;
     details?:
@@ -179,6 +195,7 @@ export async function authorizeGatewayConnectDevice(
     return undefined;
   }
   let hasServerApprovedDeviceTokenBaseline = false;
+  let pairedDeviceForTokens: Awaited<ReturnType<typeof getPairedDevice>> = null;
   let pairedClientId: string | undefined;
   let pairedBrowserOrigin: string | undefined;
   // Canonicalize protocol-v3 desktop aliases before pairing persistence and comparison.
@@ -245,6 +262,25 @@ export async function authorizeGatewayConnectDevice(
         connectionScopeCap: (capped: string[]) =>
           applyConnectionScopeCap({ role, scopes: capped, upgradeReq: context.handler.upgradeReq }),
       };
+      if (
+        reason === "scope-upgrade" &&
+        configSnapshot.gateway?.auth?.trustedProxy?.narrowToDeviceGrant === true
+      ) {
+        // Last await before the decision: the live row, not the pre-connect snapshot.
+        const grantScopes = resolveTrustedProxyDeviceGrantScopes({
+          state,
+          hasBrowserOriginHeader,
+          pairedDevice: await getPairedDevice(device.id),
+          devicePublicKey,
+          scopes,
+        });
+        const capped = grantScopes ? pairingPlanParams.connectionScopeCap(grantScopes) : [];
+        if (capped.length > 0) {
+          scopes = capped;
+          connectParams.scopes = scopes;
+          return true;
+        }
+      }
       const plan = await resolvePairingApprovalPlan(pairingPlanParams);
       // Same-key reconnects reuse paired grants without pairing or false upgrade audits.
       if (
@@ -369,6 +405,8 @@ export async function authorizeGatewayConnectDevice(
             approvedVia: plan.operatorApprovalKind,
             autoApproveNewDeviceScopes: operatorApprovalScopes,
             isApprovalCurrent: isConnectAuthorizationCurrent,
+            onTokensRetired: (tokens) =>
+              retireSupersededDeviceTokenClients(context.handler.clients, tokens),
           });
         } else if (plan.bootstrapApprovalProfile) {
           approved = await approveBootstrapDevicePairing(
@@ -396,6 +434,8 @@ export async function authorizeGatewayConnectDevice(
             // trusted-CIDR approvals cross hosts and must never be
             // auto-pruned, so they carry their own provenance.
             approvedVia: plan.localApproval,
+            onTokensRetired: (tokens) =>
+              retireSupersededDeviceTokenClients(context.handler.clients, tokens),
             isApprovalCurrent: ({ pending, existing }) => {
               const currentConfig = getRuntimeConfigSnapshot();
               if (
@@ -549,7 +589,7 @@ export async function authorizeGatewayConnectDevice(
                 pauseReconnect: false,
               }
             : {}),
-          ...(resolution ? { waitForResolution: true } : {}),
+          ...(resolution ? { waitForResolution: true, tickIntervalMs: TICK_INTERVAL_MS } : {}),
           deviceId: device.id,
           // Approval grants the merged pending request, which can carry an earlier role.
           requestedRole:
@@ -567,7 +607,13 @@ export async function authorizeGatewayConnectDevice(
             buildPairingConnectErrorMessage(reason),
             { details },
           );
+          // Pending sockets cannot issue health RPCs or receive admitted-client broadcasts.
+          const tick = setInterval(() => {
+            context.handler.send({ type: "event", event: "tick", payload: { ts: Date.now() } });
+          }, TICK_INTERVAL_MS);
+          tick.unref();
           void resolution.then((decision) => {
+            clearInterval(tick);
             if (!decision || context.handler.isClosed()) {
               return;
             }
@@ -603,6 +649,7 @@ export async function authorizeGatewayConnectDevice(
         return false;
       }
       cancelPairingWait();
+      pairedDeviceForTokens = livePaired;
       pairedClientId = livePaired?.clientId;
       pairedBrowserOrigin = livePaired?.browserOrigin;
       return true;
@@ -612,6 +659,9 @@ export async function authorizeGatewayConnectDevice(
     const paired = await getPairedDevice(device.id);
     context.recordAttachTiming?.("deviceLookupMs", lookupStartedAt);
     const isPaired = paired?.publicKey === devicePublicKey;
+    if (isPaired) {
+      pairedDeviceForTokens = paired;
+    }
     if (paired && !isPaired && state.remoteIngressPrincipal) {
       failPairingHandshake({
         message:
@@ -689,7 +739,7 @@ export async function authorizeGatewayConnectDevice(
     context,
     { ...state, scopes, handoffBootstrapProfile },
     hasServerApprovedDeviceTokenBaseline,
-    isConnectAuthorizationCurrent,
+    pairedDeviceForTokens,
   );
   const tokens =
     role === "operator"
