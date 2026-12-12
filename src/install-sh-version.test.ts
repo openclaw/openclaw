@@ -11,7 +11,7 @@ const installerPath = path.join(process.cwd(), "scripts", "install.sh");
 const installerBash = process.platform === "darwin" ? "/bin/bash" : "bash";
 const installerSource = fs.readFileSync(installerPath, "utf-8");
 const versionHelperStart = installerSource.indexOf("load_install_version_helpers() {");
-const versionHelperEnd = installerSource.indexOf("\nis_gateway_daemon_loaded() {");
+const versionHelperEnd = installerSource.indexOf("\ngateway_service_refresh_mode() {");
 
 if (versionHelperStart < 0 || versionHelperEnd < 0) {
   throw new Error("install.sh version helper block not found");
