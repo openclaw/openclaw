@@ -1,10 +1,14 @@
+import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
+import { MAX_DOCUMENT_BYTES, mediaKindFromMime } from "@openclaw/media-core/constants";
+import type { SessionsRewindResult } from "../../api/types.ts";
+import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import {
   scopedAgentParamsForSession,
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
-import { restoreChatEditorDraft } from "./attachment-payload-store.ts";
+import { generateAttachmentId, releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
@@ -113,6 +117,44 @@ export function captureChatHistoryView(
   const sameView = () => sameConnection() && viewMatches();
   const viewIsCurrent = () => state.connected && sameView();
   return { sessionKey, agentParams, connectionIsCurrent, viewMatches, sameView, viewIsCurrent };
+}
+
+const RESTORED_MEDIA_MAX_BYTES = 5 * 1024 * 1024;
+const RESTORED_ATTACHMENT_MIME = /^[\w.+-]+\/[\w.+-]+(?:;[^,\r\n]*)?$/u;
+
+export function restoreChatEditorDraft(
+  { editorText = "", editorAttachments = [], editorAttachmentsIncomplete }: SessionsRewindResult,
+  current?: readonly ChatAttachment[],
+) {
+  releaseChatAttachmentPayloads(current);
+  const attachments = editorAttachments.flatMap(({ mimeType, data, fileName }) => {
+    const bytes = estimateBase64DecodedBytes(data);
+    const limit =
+      mediaKindFromMime(mimeType) === "document" ? MAX_DOCUMENT_BYTES : RESTORED_MEDIA_MAX_BYTES;
+    if (
+      !RESTORED_ATTACHMENT_MIME.test(mimeType) ||
+      data.length > Math.ceil(limit / 3) * 4 ||
+      bytes > limit ||
+      !isValidBase64(data)
+    ) {
+      return [];
+    }
+    return [
+      {
+        id: generateAttachmentId(),
+        mimeType,
+        ...(fileName ? { fileName } : {}),
+        dataUrl: `data:${mimeType};base64,${data}`,
+      },
+    ];
+  });
+  return {
+    draft: editorText,
+    attachments,
+    ...(editorAttachmentsIncomplete || attachments.length < editorAttachments.length
+      ? { editorAttachmentsIncomplete: true }
+      : {}),
+  };
 }
 
 export async function rewindChatHistory(

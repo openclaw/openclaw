@@ -1,6 +1,3 @@
-import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
-import { MAX_DOCUMENT_BYTES, mediaKindFromMime } from "@openclaw/media-core/constants";
-import type { SessionsRewindResult } from "../../api/types.ts";
 import { base64ToBytes } from "../../lib/bytes-base64.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import {
@@ -160,44 +157,6 @@ export function releaseDisplacedChatAttachmentPayloads(
 
 export function generateAttachmentId(): string {
   return `att-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-}
-
-const RESTORED_MEDIA_MAX_BYTES = 5 * 1024 * 1024;
-const RESTORED_ATTACHMENT_MIME = /^[\w.+-]+\/[\w.+-]+(?:;[^,\r\n]*)?$/u;
-
-export function restoreChatEditorDraft(
-  { editorText = "", editorAttachments = [], editorAttachmentsIncomplete }: SessionsRewindResult,
-  current?: readonly ChatAttachment[],
-) {
-  releaseChatAttachmentPayloads(current);
-  const attachments = editorAttachments.flatMap(({ mimeType, data, fileName }) => {
-    const bytes = estimateBase64DecodedBytes(data);
-    const limit =
-      mediaKindFromMime(mimeType) === "document" ? MAX_DOCUMENT_BYTES : RESTORED_MEDIA_MAX_BYTES;
-    if (
-      !RESTORED_ATTACHMENT_MIME.test(mimeType) ||
-      data.length > Math.ceil(limit / 3) * 4 ||
-      bytes > limit ||
-      !isValidBase64(data)
-    ) {
-      return [];
-    }
-    return [
-      {
-        id: generateAttachmentId(),
-        mimeType,
-        ...(fileName ? { fileName } : {}),
-        dataUrl: `data:${mimeType};base64,${data}`,
-      },
-    ];
-  });
-  return {
-    draft: editorText,
-    attachments,
-    ...(editorAttachmentsIncomplete || attachments.length < editorAttachments.length
-      ? { editorAttachmentsIncomplete: true }
-      : {}),
-  };
 }
 
 export function discardChatAttachmentDataUrls(attachments: readonly ChatAttachment[] = []): void {
