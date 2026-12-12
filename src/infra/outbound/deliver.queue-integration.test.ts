@@ -40,6 +40,7 @@ import { registerMatrix } from "./delivery-completion.shard-test-support.js";
 import { collectEntrySpoolPaths, stageQueuePayloadMedia } from "./delivery-queue-media-spool.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "./delivery-queue-media-staging.js";
 import { recoverPendingDeliveries, type DeliverFn } from "./delivery-queue-recovery.js";
+import * as queueStorage from "./delivery-queue-storage.js";
 import {
   claimDeliveryPlatformSendAttempt,
   reserveDeliveryAttempt,
@@ -118,6 +119,43 @@ describe("durable outbound queue delivery", () => {
       producerClaimId,
       attemptCount: 1,
     });
+  });
+
+  it("keeps a retained delivery pending when its best-effort pre-send marker fails", async () => {
+    const deliveryIntentId = "cron-direct-delivery:v1:before-send";
+    const sendMatrix = vi.fn().mockResolvedValue({ messageId: "recovered" });
+    const status = () =>
+      getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, deliveryIntentId, tmpDir);
+    const recover = () =>
+      drainMatrixReconnect({
+        stateDir: tmpDir,
+        deliver: (params) => deliverOutboundPayloads({ ...params, deps: { matrix: sendMatrix } }),
+      });
+    const marker = vi
+      .spyOn(queueStorage, "markDeliveryPlatformSendAttemptStarted")
+      .mockRejectedValue(new Error("marker unavailable"));
+    try {
+      await expect(
+        deliverMatrix({
+          payloads: [{ text: "scheduled result" }],
+          deps: { matrix: sendMatrix },
+          deliveryIntentId,
+          queuePolicy: "best_effort",
+          completionRetention: boundedCronCompletionRetention,
+        }),
+      ).rejects.toThrow("marker unavailable");
+      expect(status()).toBe("pending");
+      await recover();
+      expect(marker).toHaveBeenCalledTimes(2);
+      expect(status()).toBe("pending");
+      expect(sendMatrix).not.toHaveBeenCalled();
+    } finally {
+      marker.mockRestore();
+    }
+
+    await recover();
+    expect(sendMatrix).toHaveBeenCalledOnce();
+    expect(status()).toBe("completed");
   });
 
   it("retains permanent receipts when stable delivery is intentionally suppressed", async () => {
