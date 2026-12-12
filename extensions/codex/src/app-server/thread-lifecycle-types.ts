@@ -74,6 +74,8 @@ export type CodexStartOrResumeThreadParams = Omit<
   abandonClient?: () => Promise<void>;
   reserveResumeThread?: (threadId: string) => { release: () => void };
   bindingStore: CodexAppServerBindingStore;
+  /** Durable predecessor retained while token-pressure rotation prepares its successor. */
+  replacementPredecessor?: CodexAppServerThreadBinding;
   params: AgentHarnessSessionRuntimeParamsV1;
   /**
    * This thread is not the session's thread: the lifecycle neither reads nor writes the saved
