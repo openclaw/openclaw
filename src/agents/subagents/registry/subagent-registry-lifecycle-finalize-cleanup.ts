@@ -71,17 +71,15 @@ export function resumeSubagentAfterDrain(
   }
 }
 
-const UNRESOLVED_CONTINUATION_ELECTION_MARKER = "continuation_bracket_election_unresolved";
-
 export function hasUnresolvedContinuationElection(
-  entry: Pick<SubagentRunRecord, "delivery">,
+  entry: Pick<SubagentRunRecord, "continuationElectionPending">,
 ): boolean {
-  return entry.delivery?.lastError === UNRESOLVED_CONTINUATION_ELECTION_MARKER;
+  return entry.continuationElectionPending === true;
 }
 
 function clearUnresolvedContinuationElection(draft: SubagentRunRecord): void {
-  if (draft.delivery?.lastError === UNRESOLVED_CONTINUATION_ELECTION_MARKER) {
-    draft.delivery.lastError = undefined;
+  if (draft.continuationElectionPending) {
+    draft.continuationElectionPending = undefined;
   }
 }
 
@@ -249,12 +247,11 @@ export const finalizeSubagentCleanup = async (
   if (action === "retry_election") {
     // A bracket election whose custody commit failed must be retried by the
     // registry rather than settled into requester history, even if a later
-    // retry fails during preparation before coordination runs.
+    // retry commits a handoff or fails during preparation before coordination.
     await commit(
       (draft) => {
-        const delivery = ensureDeliveryState(draft);
-        delivery.lastAttemptAt = Date.now();
-        delivery.lastError = UNRESOLVED_CONTINUATION_ELECTION_MARKER;
+        ensureDeliveryState(draft).lastAttemptAt = Date.now();
+        draft.continuationElectionPending = true;
         draft.cleanupHandled = false;
       },
       () => params.resumedRuns.delete(runtimeKey),

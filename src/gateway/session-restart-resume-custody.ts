@@ -223,6 +223,7 @@ async function recoverRequesterCompletionCustody(params: {
       child.requesterAgentId === agentId &&
       subagentRuns.isCompletionAuthorityRetired(child) &&
       ((isYieldedSubagentRun(child) && owesRequesterCompletion(child)) ||
+        child.continuationElectionPending === true ||
         child.requesterSettleWake !== undefined ||
         child.delivery?.status === "pending" ||
         child.delivery?.status === "in_progress" ||

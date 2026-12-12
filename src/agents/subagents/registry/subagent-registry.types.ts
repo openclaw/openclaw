@@ -228,6 +228,8 @@ export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "colle
   spawnMode?: SpawnSubagentMode;
   archiveAtMs?: number;
   cleanupHandled?: boolean;
+  /** Durable bracket-election retry obligation, independent of delivery diagnostics. */
+  continuationElectionPending?: true;
   suppressAnnounceReason?: "steer-restart" | "killed";
   /** Accepted child awaiting exact termination before failed spawn ownership can retire. */
   acceptedSpawnRollback?: SubagentAcceptedSpawnRollback;
