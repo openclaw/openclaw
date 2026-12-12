@@ -35,7 +35,7 @@ import {
   retainEmbeddedSessionPromptState,
   beginSessionSystemPrompt,
   buildSystemPromptRouteKey,
-  parseSystemPromptRouteKey,
+  readSessionPromptSurface,
   prepareSessionSystemPrompt,
   prepareSessionToolUsageRanking,
   prepareSessionToolSurface,
@@ -44,10 +44,7 @@ import {
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
-import {
-  readToolSurfaceCheckpoint,
-  resolveSessionToolPolicyDigest,
-} from "../session-tool-checkpoint.js";
+import { resolveSessionToolPolicyDigest } from "../session-tool-checkpoint.js";
 import { restoreCacheTtlToolResultProjections } from "../tool-result-truncation.js";
 import type { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import type { SystemPromptUpdatePreparation } from "./attempt-permission-prompt.js";
@@ -190,6 +187,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       entries: sessionManager[sessionManagerReadTranscriptBranch](),
       historyBoundaryCount: sessionManager.getBoundaryCount(),
       enabled: rankingEnabled,
+      toolFree: toolBase.toolFree,
       catalogIds: toolSearchCatalogRef?.current?.entries.map((entry) => entry.id) ?? [],
       inherited: inheritedRanking,
       now,
@@ -250,13 +248,15 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     resources.promptStateLease = promptStateLease;
     const sessionPromptState = promptStateLease.state;
     if (toolBase.toolFree) {
-      const prior =
-        sessionPromptState.systemPrompt?.routeKey ??
-        readToolSurfaceCheckpoint(prepared.sessionManager[sessionManagerReadTranscriptBranch]())
-          ?.routeKey;
-      const surface = parseSystemPromptRouteKey(prior)?.surface;
-      if (typeof surface === "string") {
-        promptRoute.surface = surface;
+      const surface = readSessionPromptSurface(
+        sessionPromptState,
+        prepared.sessionManager[sessionManagerReadTranscriptBranch](),
+      );
+      if (surface) {
+        promptRoute.surface =
+          attempt.sessionProjectMoveEligible === false
+            ? surface.replace(/:project-move$/, "")
+            : surface;
       }
     }
     promptRouteKey = buildSystemPromptRouteKey(promptRoute);

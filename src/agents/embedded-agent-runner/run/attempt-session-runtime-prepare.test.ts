@@ -385,6 +385,9 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     fixture.input.attempt.config = { tools: { profile: "minimal" } };
     expect(await turn("New policy", true)).toEqual({ prefix, listed: [] });
     expect(fixture.agentState.messages.length).toBeGreaterThan(0);
+    fixture.input.attempt.sessionProjectMoveEligible = false;
+    expect(await turn("Moved", true)).toEqual({ prefix: "## Policy\nMoved", listed: [] });
+    expect(fixture.agentState.messages).toEqual([]);
     fixture.input.attempt.model.baseUrl = "https://example.test/other";
     expect(await turn("New route", true)).toEqual({ prefix: "## Policy\nNew route", listed: [] });
     expect(fixture.agentState.messages).toEqual([]);
