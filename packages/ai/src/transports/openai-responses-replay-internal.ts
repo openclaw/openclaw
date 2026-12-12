@@ -368,7 +368,9 @@ export async function createResponsesStreamWithRecovery(params: {
     const next = supportsNativeOpenAIResponsesEndpoint(params.model)
       ? nextResponsesServiceTier(tier, error, params.model)
       : phase === "request" &&
-          params.model.provider === "clawrouter" &&
+          params.model.compat &&
+          "retryOnServiceTierNotAllowed" in params.model.compat &&
+          params.model.compat.retryOnServiceTierNotAllowed &&
           error instanceof APIError &&
           error.status === 400 &&
           error.code === "service_tier_not_allowed"
