@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { ROOT_VALUE_FLAGS } from "../../cli-root-options.mjs";
 import { GATEWAY_RUN_VALUE_FLAGS } from "../../gateway-run-argv.mjs";
+import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../../gateway-shutdown-budget.mjs";
 import { hasErrnoCode } from "../infra/errno.js";
 import { LAUNCHER_CONFIG_URL } from "./launcher-config.generated.js";
 import { LEGACY_ROLLBACK_SOURCE } from "./legacy-rollback-source.js";
@@ -163,16 +164,16 @@ if (!gatewayRun) {
       try { process.kill(-child.pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
     }
   }
-  function stopChild() {
+  function stopChild(timeoutMs) {
     if (!child) return;
     if (child.connected) child.send({ type: "openclaw.stop" }, () => {});
-    killTimer ??= setTimeout(forceKill, 15000);
+    killTimer ??= setTimeout(forceKill, timeoutMs);
   }
   function shutdown() {
     if (stopping) return;
     stopping = true;
     clearTimeout(restartTimer);
-    if (child) stopChild();
+    if (child) stopChild(${GATEWAY_SERVICE_STOP_TIMEOUT_MS});
     else process.exit(0);
   }
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, shutdown);
@@ -232,7 +233,7 @@ if (!gatewayRun) {
     let budgetReason = "new build did not become ready in " + budget / 60000 + " min";
     let budgetExpired = false;
     let usageExitCode;
-    const expireBudget = () => { budgetExpired = true; stopChild(); };
+    const expireBudget = () => { budgetExpired = true; stopChild(15000); };
     child = fork(path.join(slot, "dist", "index.js"), childArgs, {
       stdio: ["inherit", "inherit", "pipe", "ipc"],
       env: { ...process.env, OPENCLAW_LAUNCHER_IPC: "1", OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" },

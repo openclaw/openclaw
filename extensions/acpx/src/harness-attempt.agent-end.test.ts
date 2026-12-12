@@ -528,7 +528,7 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
   });
 });
 
-it("sends only the screenshots a native session has missed", async () => {
+it("sends only the screenshots a native session has missed across compaction", async () => {
   const historical: AgentMessage = { role: "user", content: "Earlier screenshot", timestamp: 1 };
   const currentImage = { type: "image" as const, mimeType: "image/png", data: "current-image" };
   const input = makeInput({
@@ -540,6 +540,9 @@ it("sends only the screenshots a native session has missed", async () => {
     prepareBoundedSeed: async () => [historical],
     prepareContextMedia: async ({ message, maxChars }) => {
       assert(Number.isFinite(maxChars) && maxChars > 0);
+      if (message.role !== "user") {
+        return { images: [] };
+      }
       return { images: [{ ...currentImage, data: `saved-image-${message.timestamp}` }] };
     },
   };
@@ -567,6 +570,15 @@ it("sends only the screenshots a native session has missed", async () => {
     getBranch: () => [
       { type: "message", id: "previous-user", message: historical },
       { type: "message", id: "missed", parentId: "previous-user", message: missed },
+      {
+        type: "compaction",
+        id: "checkpoint",
+        parentId: "missed",
+        firstKeptEntryId: "previous-user",
+        summary: "Older context",
+        tokensBefore: 100,
+        timestamp: new Date(3).toISOString(),
+      },
     ],
     buildSessionContext: () => ({ messages: [historical, missed] }),
   });
@@ -576,6 +588,8 @@ it("sends only the screenshots a native session has missed", async () => {
   );
   const continuation = streamMock.consume.mock.calls[1]?.[0];
   assert(continuation, "The continuation must reach the ACP boundary");
+  expect(continuation.turn.text).toMatch(/Older context.*Screenshot for another model/s);
+  expect(continuation.turn.text).not.toContain("Earlier screenshot");
   expect(continuation.turn.attachments).toEqual([
     { data: "saved-image-2", mediaType: "image/png" },
   ]);
