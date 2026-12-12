@@ -1,13 +1,13 @@
 /* @vitest-environment jsdom */
 
 import { describe, expect, it } from "vitest";
+import { readAgentReferences } from "../../lib/chat/agent-references.ts";
+import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import {
   getChatAttachmentDataUrl,
   getChatAttachmentPreviewUrl,
   releaseChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
-import { readAgentReferences } from "../../lib/chat/agent-references.ts";
-import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { queuedSendThreadMessage } from "./chat-thread-items.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
