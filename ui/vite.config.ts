@@ -620,7 +620,7 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
         ),
         ...routes.chat,
         ...routes.new,
-        ...routes.login,
+        ...routes.offline,
       ]);
       const logger = this.environment.logger;
       let completed = 0;
@@ -761,7 +761,7 @@ function controlUiBuildOutputPlugin(
         const deferred = await refreshControlUiBuildOutput(
           buildOutDir,
           buildInfo,
-          [...bootAssets.chat, ...bootAssets.new, ...bootAssets.login],
+          [...bootAssets.chat, ...bootAssets.new, ...bootAssets.offline],
           publicDir,
           copiedInputs,
         );
