@@ -329,7 +329,9 @@ const RECONCILED_TAG = "[continuation:bracket-election-reconciled]";
 const rootSessionKey = "agent:main:root";
 let stateDir: string;
 
-function makeConfig(overrides: { maxDelegatesPerTurn?: number } = {}): OpenClawConfig {
+function makeConfig(
+  overrides: { maxDelegatesPerTurn?: number; continuationEnabled?: boolean } = {},
+): OpenClawConfig {
   return {
     ...baseCommandTestConfig,
     session: { mainKey: "main", scope: "per-sender" as const },
@@ -340,7 +342,7 @@ function makeConfig(overrides: { maxDelegatesPerTurn?: number } = {}): OpenClawC
         model: { primary: "openai/gpt-5.5" },
         subagents: { maxSpawnDepth: 10, maxChildrenPerAgent: 10 },
         continuation: {
-          enabled: true,
+          enabled: overrides.continuationEnabled ?? true,
           maxChainLength: 10,
           costCapTokens: 500_000,
           minDelayMs: 25,
@@ -1222,6 +1224,61 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       });
       expect(getSubagentRunByRunId(grandChild.runId)?.continuationElectionPending).toBeUndefined();
       expect(await receiptRows(grandChild)).toHaveLength(1);
+      expect(dispatchesOf(task)).toBe(0);
+    },
+  );
+
+  it(
+    "retains continuationElectionPending when continuation is disabled between retry attempts, then resolves once when re-enabled",
+    { timeout: 45_000 },
+    async () => {
+      const run = await spawnRun();
+      const task = "QR-DISABLED-BETWEEN";
+      const runEndedAt = await markRunEnd();
+      const earlier = await writeEarlierBuildToolRow(run, task);
+      await closeOpenClawStateDatabaseAsync();
+      const db = new DatabaseSync(resolveContinuationCustodyDatabasePath());
+      db.prepare(
+        "UPDATE continuation_records SET status = 'succeeded', ended_at = ?, phase = 'Already dispatched' WHERE record_id = ?",
+      ).run(runEndedAt + 1, earlier.recordId);
+      db.close();
+      resetContinuationCustodyProjection();
+      await hydrateContinuationCustody();
+
+      const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
+      custodyFault.recordId = run.bracketRecordId;
+      custodyFault.at = "before";
+
+      // Attempt 1 fails quarantine commit -> persists continuationElectionPending and schedules retry 1.
+      endRun(run, runEndedAt, findings);
+      await waitFor(() => custodyFault.at === undefined, 10_000);
+      await settle(200);
+      expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBe(true);
+      expect(coordinatorTracker.callsByRunId.get(run.runId)).toBe(1);
+
+      // Disable continuation before automatic retry 1 runs.
+      setRuntimeConfigSnapshot(makeConfig({ continuationEnabled: false }));
+      await waitFor(() => (coordinatorTracker.callsByRunId.get(run.runId) ?? 0) >= 2, 20_000);
+      await settle(200);
+
+      // Returning with continuation disabled is NOT an election resolution: field must stay set.
+      expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBe(true);
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toBeUndefined();
+
+      // Re-enable continuation: automatic retry 2 resolves the election once with no duplicates.
+      setRuntimeConfigSnapshot(makeConfig({ continuationEnabled: true }));
+      await waitFor(
+        async () => (await readCustodyRecordForTest(run.bracketRecordId))?.status === "failed",
+        20_000,
+      );
+      await settle(200);
+
+      expect(coordinatorTracker.callsByRunId.get(run.runId)).toBeGreaterThanOrEqual(3);
+      expect(getSubagentRunByRunId(run.runId)?.continuationElectionPending).toBeUndefined();
+      expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+        status: "failed",
+      });
+      expect(await receiptRows(run)).toHaveLength(1);
       expect(dispatchesOf(task)).toBe(0);
     },
   );
