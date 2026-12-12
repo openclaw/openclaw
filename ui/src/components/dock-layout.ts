@@ -180,6 +180,8 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     resize(event: CustomEvent<{ splitRatio: number }>) {
+      // Window resize listeners would publish every dock's reservation mid-drag.
+      event.stopPropagation();
       const { sidebar, horizontal, min, max, size } = resizeBounds();
       const next = Math.min(max, Math.max(min, (1 - event.detail.splitRatio) * size));
       if (sidebar) {

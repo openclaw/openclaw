@@ -238,6 +238,12 @@ it("exposes keyboard-operable separator semantics for right and bottom docks", a
 });
 
 it("previews a drag on reservation readers and writes <html> once on release", async () => {
+  vi.stubGlobal("innerWidth", 1600);
+  const home = createDock("assistant", {
+    rightSidebar: () => ({ width: 400, minWidth: 360, maxWidth: 480, persist: vi.fn() }),
+  });
+  home.connect();
+  home.setOpen(true, false);
   const root = document.documentElement.style;
   root.setProperty("--oc-browser-reserve-right", "100px");
   document.body.insertAdjacentHTML(
@@ -291,6 +297,7 @@ it("previews a drag on reservation readers and writes <html> once on release", a
   }
   setRoot.mockRestore();
   disposeReaders();
+  home.dispose();
   controller.dispose();
   unmount();
   document.body.replaceChildren();
