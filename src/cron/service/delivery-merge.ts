@@ -10,6 +10,8 @@ import type {
   CronDeliveryPatch,
   CronFailureAlert,
   CronFailureAlertPatch,
+  CronStoredJob,
+  FailureThreadMove,
 } from "../types.js";
 
 export function clearRetargetedCronDeliveryAccount(
@@ -36,7 +38,12 @@ export function clearRetargetedCronDeliveryAccount(
   return false;
 }
 
-function canKeepRecipientThread(before: string, after: string, channel?: string): boolean {
+export function canKeepRecipientThread(
+  before: string,
+  after: string,
+  channel?: string,
+  scope: "delivery" | "failure" = "delivery",
+): boolean {
   const prefixes = ["telegram", "tg"];
   const from = stripPrefixes(before, prefixes);
   const to = stripPrefixes(after, prefixes);
@@ -51,7 +58,7 @@ function canKeepRecipientThread(before: string, after: string, channel?: string)
     const next = conversation(to);
     return (
       previous?.baseConversationId === next?.baseConversationId &&
-      (!next?.threadId || previous?.threadId === next.threadId)
+      (scope === "failure" || !next?.threadId || previous?.threadId === next.threadId)
     );
   }
   return channel
@@ -202,6 +209,26 @@ export function mergeCronDelivery(
   }
 
   return next;
+}
+
+export function applyFailureThreadMove(job: CronStoredJob, move: FailureThreadMove) {
+  const destination = job.delivery?.failureDestination;
+  if (move.destination && destination && job.delivery) {
+    const { threadId: _threadId, ...rest } = destination;
+    job.delivery.failureDestination = Object.keys(rest).length ? rest : undefined;
+  }
+  if (move.alert) {
+    job.failureAlert = mergeCronFailureAlert(job.failureAlert, { threadId: null });
+  }
+  if (
+    job.failureAlert !== false &&
+    !job.failureAlert?.to &&
+    job.failureAlert?.threadId == null &&
+    !job.delivery?.failureDestination?.to &&
+    job.delivery?.failureDestination?.threadId == null
+  ) {
+    job.directFailureAlert = true;
+  }
 }
 
 export function mergeCronFailureAlert(

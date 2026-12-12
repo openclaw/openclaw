@@ -19,6 +19,7 @@ import {
   assertValidCronAnnounceDelivery,
   assertValidCronFailureAlert,
 } from "../../cron/delivery-channel-validation.js";
+import { resolveCronStoredDeliveryContext } from "../../cron/delivery-context.js";
 import { resolveCronDeliveryDefaultsScope } from "../../cron/delivery-defaults.js";
 import {
   resolveCronDeliveryAccountRoute,
@@ -40,7 +41,12 @@ import {
   authorizeCronScriptTools,
 } from "../../cron/script-activation.js";
 import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
-import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
+import {
+  failureThreadSessionKey,
+  hasStoredFailureThread,
+  resolveFailureAlert,
+  retargetFailureThreads,
+} from "../../cron/service/failure-alerts.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
@@ -50,6 +56,7 @@ import {
 } from "../../cron/session-target.js";
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
+import { listConfiguredMessageChannels } from "../../infra/outbound/channel-selection.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import {
@@ -177,6 +184,25 @@ export async function assertValidCronUpdatePatch(params: {
   const alertDeps = {
     deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId },
   };
+  const sessionKey = failureThreadSessionKey(params.currentJob, params.patch);
+  retargetFailureThreads(params.currentJob, nextJob, params.patch, {
+    ...alertDeps.deps,
+    configuredChannels:
+      params.patch.delivery &&
+      hasStoredFailureThread(params.currentJob) &&
+      [params.currentJob, nextJob].some(
+        (job) => !job.delivery?.channel || job.delivery.channel === "last",
+      )
+        ? await listConfiguredMessageChannels(params.cfg)
+        : undefined,
+    rememberedDelivery: sessionKey
+      ? await resolveCronStoredDeliveryContext({
+          cfg: params.cfg,
+          agentId: resolveCronJobEffectiveAgentId(params.currentJob, params.defaultAgentId),
+          sessionKey,
+        })
+      : undefined,
+  });
   if (params.patch.delivery) {
     clearRetargetedCronDeliveryAccount(
       nextJob.delivery,

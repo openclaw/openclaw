@@ -22,7 +22,11 @@ import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch } from "../types.js";
 import { clearRetargetedCronDeliveryAccount } from "./delivery-merge.js";
-import { resolveFailureAlert } from "./failure-alerts.js";
+import {
+  failureThreadSessionKey,
+  resolveFailureAlert,
+  retargetFailureThreads,
+} from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
 import { persistUpdatedJob } from "./jobs-mutation-persistence.js";
 import { findJobOrThrow } from "./jobs-scheduling.js";
@@ -291,6 +295,13 @@ async function updateLoadedJob(params: {
     : undefined;
   await precondition?.(structuredClone(job), now);
   source.assertCurrent();
+  const sessionKey = failureThreadSessionKey(job, patch);
+  const rememberedDelivery = sessionKey
+    ? await state.deps.resolveOriginDeliveryContext?.({
+        agentId: resolveCronJobEffectiveAgentId(job, resolveCurrentDefaultAgentId(state)),
+        sessionKey,
+      })
+    : undefined;
   const mutation: CronJobMutation = {
     kind: "update",
     id,
@@ -325,6 +336,12 @@ async function updateLoadedJob(params: {
     mutation,
     mutationSnapshot,
     (previousJob, nextJob) => {
+      mutation.options.failureThreadMove = retargetFailureThreads(previousJob, nextJob, patch, {
+        cronConfig: state.deps.cronConfig,
+        defaultAgentId: resolveCurrentDefaultAgentId(state),
+        rememberedDelivery,
+        configuredChannels,
+      });
       if (
         patch.delivery &&
         nextJob.delivery?.accountId &&

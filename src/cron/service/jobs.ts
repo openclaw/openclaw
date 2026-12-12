@@ -24,8 +24,13 @@ import type {
   CronStoredJob,
   CronToolsAllowExecTarget,
   CronToolsAllowProvenance,
+  FailureThreadMove,
 } from "../types.js";
-import { mergeCronDelivery, mergeCronFailureAlert } from "./delivery-merge.js";
+import {
+  applyFailureThreadMove,
+  mergeCronDelivery,
+  mergeCronFailureAlert,
+} from "./delivery-merge.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
 import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
 import { cloneCronJobForMutation } from "./jobs-mutation.js";
@@ -331,6 +336,7 @@ export function applyJobPatch(
     defaultAgentId?: string;
     scheduleValidationNowMs?: number;
     cronConfig?: CronConfig;
+    failureThreadMove?: FailureThreadMove;
     scheduledToolPolicy?: CronScheduledToolPolicy | null;
     toolsAllowProvenance?: CronToolsAllowProvenance;
     toolsAllowExecTarget?: CronToolsAllowExecTarget;
@@ -514,6 +520,25 @@ export function applyJobPatch(
   }
   if ("sessionKey" in patch) {
     job.sessionKey = normalizeOptionalString(patch.sessionKey);
+  }
+  if (
+    job.directFailureAlert &&
+    [patch.failureAlert, patch.delivery?.failureDestination].some(
+      (route) =>
+        route === false ||
+        route === null ||
+        (route &&
+          ("channel" in route ||
+            "to" in route ||
+            "threadId" in route ||
+            "accountId" in route ||
+            "mode" in route)),
+    )
+  ) {
+    delete job.directFailureAlert;
+  }
+  if (opts?.failureThreadMove) {
+    applyFailureThreadMove(job, opts.failureThreadMove);
   }
   if (previousScheduleKind === "stream" && job.schedule.kind !== "stream") {
     job.state.streamStatus = undefined;
