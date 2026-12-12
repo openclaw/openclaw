@@ -24,8 +24,9 @@ export function diaryHeading(label: string): string {
     .trim()
     .replace(/^\*|\*$/g, "")
     .replace(/\s+/gu, " ");
-  const named = /^(\w+) (\d{1,2}), (\d{4})(.*)$/.exec(date);
-  const month = named ? months.indexOf(named[1]!) + 1 : 0;
+  const named = /^([A-Z][a-z]+) (\d{1,2}), (\d{4})(.*)$/.exec(date);
+  const matches = named ? months.filter((name) => name.startsWith(named[1]!)) : [];
+  const month = matches.length === 1 ? months.indexOf(matches[0]!) + 1 : 0;
   const normalized =
     named && month
       ? `${named[3]}-${String(month).padStart(2, "0")}-${named[2]!.padStart(2, "0")}${named[4]}`
@@ -130,17 +131,15 @@ export function diaryEntries(source: string): DiaryEntry[] {
       }
       continue;
     }
-    const dated = /^\*(?:[A-Z][a-z]+ \d{1,2}, \d{4}|\d{4}-\d{2}-\d{2})(?:[,T\s][^*]*)?\*$/.test(
-      marker,
-    );
+    const date = /^\*[^*]+\*$/.test(marker) ? diaryHeading(marker) : "";
     if (
-      dated ||
+      /^\d{4}-\d{2}-\d{2}(?:[ ,].*)?$/.test(date) ||
       marker === "---" ||
       marker === "# Dream Diary" ||
       /^<!-- openclaw:dreaming:diary:(?:start|end) -->$/.test(marker)
     ) {
       finish();
-      heading = dated ? diaryHeading(marker) : "";
+      heading = date;
       firstLine = index + 2;
     } else {
       lines.push(line);

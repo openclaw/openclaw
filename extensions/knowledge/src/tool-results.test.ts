@@ -336,7 +336,7 @@ it.each([
   ["9:00 AM AKST", "18", "19"],
   ["2:00 PM AST", "18", "19"],
 ])(
-  "preserves a withdrawal when the same instant is written in ISO format (%s)",
+  "preserves a withdrawal across abbreviated month and ISO headings (%s)",
   async (time, hour, laterHour) => {
     const { diaryPath, progress, tool, write } = selectDiary(await registered());
     const quote = "The west gate stuck during rehearsal.";
@@ -344,13 +344,16 @@ it.each([
     await progress(diaryReview(undefined, review(1, quote)));
     const [claim] = (await tool("knowledge_grep", { query: "west gate", kind: "claim" })).hits;
     await write("knowledge_withdraw", { ...fence(claim), reason: "Retire this observation." });
+    const abbreviated = `*Dec 1, 2026, ${time}*\n` + quote;
     const source = `*2026-12-01T${hour}:00:00Z*\n` + quote;
-    writeFileSync(diaryPath, source);
-    expect(await progress(diaryReview(sha(source), review(1, quote)))).toMatchObject({
-      saved: 0,
-      alreadyKnown: 1,
-      completed: ["DREAMS.md"],
-    });
+    for (const version of [abbreviated, source]) {
+      writeFileSync(diaryPath, version);
+      expect(await progress(diaryReview(sha(version), review(1, quote)))).toMatchObject({
+        saved: 0,
+        alreadyKnown: 1,
+        completed: ["DREAMS.md"],
+      });
+    }
     const later = source + `\n*2026-12-01T${laterHour}:00:00Z*\n` + quote;
     writeFileSync(diaryPath, later);
     expect(
