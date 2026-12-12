@@ -4,13 +4,17 @@ import type {
   UsersListModelAccountsResult,
 } from "../../../../../packages/gateway-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
-import type { ModelAuthStatusResult } from "../../../api/types.ts";
+import type { ModelAuthStatusProfile, ModelAuthStatusResult } from "../../../api/types.ts";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerModelAccountListEnglish } from "../../../i18n/locales/en-model-account-list.ts";
 import { normalizeChatModelProviderId } from "../../../lib/chat/model-ref.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
-import { canonicalModelAuthProviderId } from "../../../lib/model-auth.ts";
+import {
+  canonicalModelAuthProviderId,
+  isAccessTokenExpiry,
+  isOAuthRefreshPending,
+} from "../../../lib/model-auth.ts";
 import { projectChatFields } from "../chat-field-projection.ts";
 
 registerModelAccountListEnglish();
@@ -108,6 +112,15 @@ export function prefetchChatModelAccounts(scope: AccountInventoryScope) {
   }
 }
 
+function isSelectableSharedProfile(profile: ModelAuthStatusProfile): boolean {
+  if (profile.status === "ok" || profile.status === "expiring" || profile.status === "static") {
+    return true;
+  }
+  return (
+    profile.status === "expired" && (isAccessTokenExpiry(profile) || isOAuthRefreshPending(profile))
+  );
+}
+
 export type ChatModelAccountSection = NonNullable<ReturnType<typeof renderChatModelAccountControl>>;
 
 export function renderChatModelAccountControl(
@@ -131,14 +144,51 @@ export function renderChatModelAccountControl(
     ? normalizeChatModelProviderId(params.model.slice(0, params.model.indexOf("/")))
     : "";
   const currentId = selection.kind === "automatic" ? undefined : selection.authProfileId;
-  const profiles =
-    params.modelAuthStatusResult?.providers
-      .filter(
-        (p) =>
-          canonicalModelAuthProviderId(normalizeChatModelProviderId(p.provider)) ===
-          canonicalModelAuthProviderId(provider),
+  const statusProviders = params.modelAuthStatusResult?.providers ?? [];
+  const profiles = statusProviders
+    .filter(
+      (p) =>
+        canonicalModelAuthProviderId(normalizeChatModelProviderId(p.provider)) ===
+        canonicalModelAuthProviderId(provider),
+    )
+    .flatMap((p) => p.profiles);
+  const personalAccounts = currentInventory.accounts.filter(
+    (account) => account.provider === provider,
+  );
+  const seenAccountIds = new Set(personalAccounts.map((account) => account.authProfileId));
+  const matchedStatusProvider = provider
+    ? statusProviders.find((p) => normalizeChatModelProviderId(p.provider) === provider)
+    : undefined;
+  const targetAuthProvider = matchedStatusProvider
+    ? normalizeChatModelProviderId(
+        matchedStatusProvider.authProvider ?? matchedStatusProvider.provider,
       )
-      .flatMap((p) => p.profiles) ?? [];
+    : provider;
+  const sharedAccounts: UserModelAccount[] = [];
+  if (targetAuthProvider) {
+    for (const statusProvider of statusProviders) {
+      if (
+        normalizeChatModelProviderId(statusProvider.authProvider ?? statusProvider.provider) !==
+        targetAuthProvider
+      ) {
+        continue;
+      }
+      for (const profile of statusProvider.profiles) {
+        if (!isSelectableSharedProfile(profile) || seenAccountIds.has(profile.profileId)) {
+          continue;
+        }
+        seenAccountIds.add(profile.profileId);
+        sharedAccounts.push({
+          authProfileId: profile.profileId,
+          provider,
+          label: profile.displayName || profile.profileId,
+          authType: profile.type,
+          selected: profile.profileId === currentId,
+        });
+      }
+    }
+  }
+  const selectableAccounts = [...personalAccounts, ...sharedAccounts];
   const email = (profileId: string | undefined) =>
     profiles.find((profile) => profile.profileId === profileId)?.email;
   const selectedProfile = profiles.find((profile) => profile.profileId === currentId);
@@ -152,7 +202,7 @@ export function renderChatModelAccountControl(
   const description = (account: UserModelAccount | undefined) =>
     email(account?.authProfileId) ??
     (account &&
-    currentInventory.accounts.some(
+    selectableAccounts.some(
       (candidate) =>
         candidate.authProfileId !== account.authProfileId &&
         candidate.provider === account.provider &&
@@ -172,12 +222,10 @@ export function renderChatModelAccountControl(
       label: selectedLabel,
       description:
         email(currentId) ??
-        description(
-          currentInventory.accounts.find((account) => account.authProfileId === currentId),
-        ),
+        description(selectableAccounts.find((account) => account.authProfileId === currentId)),
     },
-    ...currentInventory.accounts
-      .filter((account) => account.provider === provider && account.authProfileId !== currentId)
+    ...selectableAccounts
+      .filter((account) => account.authProfileId !== currentId)
       .map((account) => ({
         value: `account:${account.authProfileId}`,
         label: account.label,
@@ -201,9 +249,8 @@ export function renderChatModelAccountControl(
       event.preventDefault();
       void loadAccounts(currentInventory, client, currentInventory.nextCursor);
     } else {
-      const account = currentInventory.accounts.find(
-        (candidate) =>
-          `account:${candidate.authProfileId}` === value && candidate.provider === provider,
+      const account = selectableAccounts.find(
+        (candidate) => `account:${candidate.authProfileId}` === value,
       );
       if (account) {
         void params.onSelect(account);
