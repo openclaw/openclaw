@@ -134,14 +134,17 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     const providerModelRecovery =
       notice.cause?.failoverReason === "rate_limit" || notice.cause?.failoverReason === "billing";
     const deadline = notice.cause?.rateLimitResetAt;
-    const retry = recovery.onRetryRun && (() => activeRecovery()?.onRetryRun?.(initialRunId));
-    const resetRetry = deadline === undefined ? undefined : retry;
+    const retry = () => activeRecovery()?.onRetryRun?.(initialRunId);
+    const resetRetry = deadline !== undefined && Boolean(recovery.onRetryRun);
     const presentation = resolvedPresentation();
     const requested: readonly RunFailureRecovery[] = presentation
       ? (presentation.recoveries ?? [])
       : ["retry"];
     const handler = {
-      retry: !providerModelRecovery && (props.item.repeatCount ?? 1) === 1 ? retry : undefined,
+      retry:
+        !providerModelRecovery && recovery.onRetryRun && (props.item.repeatCount ?? 1) === 1
+          ? retry
+          : undefined,
       choose_model:
         (providerModelRecovery || requested.includes("choose_model")) &&
         recovery.onChooseRunFailureModel
@@ -185,10 +188,10 @@ export function ChatFailedReply(props: ChatNoticeProps) {
           id: "schedule_retry",
           label: t("chat.recovery.tryAt", { time: retryTime() }),
           title: retryDate(),
-          run: () => timer.schedule(initialRunId, deadline, resetRetry),
+          run: () => timer.schedule(initialRunId, deadline, retry),
         });
       }
-      admitted.push({ id: "retry", run: resetRetry });
+      admitted.push({ id: "retry", run: retry });
     }
     return admitted;
   });
