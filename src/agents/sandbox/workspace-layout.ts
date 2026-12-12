@@ -47,18 +47,19 @@ export async function ensureSandboxWorkspaceLayout(
   const { rawSessionKey, runtime, localWorkspace } = selected;
   const assertCurrent = localWorkspace?.assertCurrent ?? params.assertCurrent;
   const cfg = localWorkspace ? { ...selected.cfg, workspaceAccess: "rw" as const } : selected.cfg;
+  const layout = resolveSandboxWorkspaceLayoutPaths({
+    cfg,
+    dockerDaemonId: params.dockerDaemonId,
+    rawSessionKey,
+    agentId: runtime.agentId,
+    isolationSubject:
+      localWorkspace && runtime.isolationSubject?.kind !== "session"
+        ? { kind: "session", sessionKey: rawSessionKey }
+        : runtime.isolationSubject,
+    workspaceDir: localWorkspace?.workspaceDir ?? params.workspaceDir,
+  });
   const { agentWorkspaceDir, sandboxWorkspaceDir, scopeKey, skillsWorkspaceDir, workspaceDir } =
-    resolveSandboxWorkspaceLayoutPaths({
-      cfg,
-      dockerDaemonId: params.dockerDaemonId,
-      rawSessionKey,
-      agentId: runtime.agentId,
-      isolationSubject:
-        localWorkspace && runtime.isolationSubject?.kind !== "session"
-          ? { kind: "session", sessionKey: rawSessionKey }
-          : runtime.isolationSubject,
-      workspaceDir: localWorkspace?.workspaceDir ?? params.workspaceDir,
-    });
+    layout;
 
   assertCurrent?.();
   if (lifetime) {
@@ -122,7 +123,7 @@ export async function ensureSandboxWorkspaceLayout(
         sourceWorkspaceDir: agentWorkspaceDir,
         targetWorkspaceDir,
         readOnlyTarget:
-          Boolean(params.dockerDaemonId) || cfg.backend === "docker" || cfg.backend === "podman",
+          layout.reusableSkills || cfg.backend === "docker" || cfg.backend === "podman",
         config,
         agentId,
         eligibility,
@@ -139,7 +140,7 @@ export async function ensureSandboxWorkspaceLayout(
       }
       const message = error instanceof Error ? error.message : JSON.stringify(error);
       defaultRuntime.error?.(`Sandbox skill sync failed: ${message}`);
-      if (skillsSnapshot?.librarySelections?.length) {
+      if (layout.reusableSkills || skillsSnapshot?.librarySelections?.length) {
         throw error;
       }
       return {};

@@ -3,14 +3,18 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
+import { pinRuntimePaths } from "../config/paths.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { AgentSandboxConfig } from "../config/types.agents-shared.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { registerSandboxBackend, type SandboxBackendHandle } from "./sandbox/backend.js";
+import { resolveSandboxConfigForAgent } from "./sandbox/config.js";
 import { createConfig as createCustodyConfig } from "./sandbox/context-custody.test-support.js";
 import { ensureSandboxWorkspaceForSession, resolveSandboxContext } from "./sandbox/context.js";
 import { isSandboxProvisioningError } from "./sandbox/provisioning-error.js";
+import { resolvePreparedSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
+import { ensureSandboxWorkspaceLayout } from "./sandbox/workspace-layout.js";
 import { resolveWorkspaceMounts } from "./sandbox/workspace-mounts.js";
 
 const readRegisteredSandboxRuntimeIdsMock = vi.hoisted(() => vi.fn(async () => [] as string[]));
@@ -522,6 +526,34 @@ describe("resolveSandboxContext", () => {
     expect(result?.skillsWorkspaceDir).toContain(
       path.join(".openclaw", "sandbox", "skills-workspaces"),
     );
+  }, 15_000);
+
+  it("stops reusable temporary sandboxes when refreshing the previous skills fails", async () => {
+    const workspaceDir = await createSandboxFixtureDir("exec-workspace");
+    const reusableSandboxStateDir = await createSandboxFixtureDir("exec-state");
+    const config = sandboxConfig("docker", { scope: "agent", workspaceAccess: "rw" });
+    const rawSessionKey = "agent:main:exec";
+    const runtime = resolvePreparedSandboxRuntimeStatus({
+      cfg: config,
+      sessionKey: rawSessionKey,
+      preparedSessionEntry: null,
+    });
+    const cfg = resolveSandboxConfigForAgent(config, runtime.agentId);
+    const prepare = () =>
+      ensureSandboxWorkspaceLayout(
+        { config, workspaceDir, dockerDaemonId: "local" },
+        { rawSessionKey, runtime, cfg },
+      );
+    pinRuntimePaths(process.env, { reusableSandboxStateDir });
+    try {
+      const initial = await prepare();
+      const failure = new Error("cannot remove .openclaw-sync.json");
+      syncSkillsToWorkspaceMock.mockRejectedValueOnce(failure);
+      await expect(prepare()).rejects.toBe(failure);
+      await expect(prepare()).resolves.toEqual(initial);
+    } finally {
+      pinRuntimePaths();
+    }
   }, 15_000);
 
   it("materializes skills for shared writable sandboxes even when roots match", async () => {

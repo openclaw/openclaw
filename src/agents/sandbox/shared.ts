@@ -177,6 +177,7 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
     scopeKey,
     sandboxWorkspaceDir,
     skillsWorkspaceDir,
+    reusableSkills: Boolean(reusableRoot && docker),
     workspaceDir,
     workspaceSource: params.cfg.workspaceAccess === "rw" ? "agent" : "sandbox",
   } as const;
