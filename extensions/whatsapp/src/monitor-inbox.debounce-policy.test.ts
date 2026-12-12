@@ -144,39 +144,52 @@ function tagged(text: string): proto.IMessage {
   };
 }
 
-it("marks only group edits on inbox callbacks and keeps the original ID", async () => {
-  const onMessage = vi.fn<InboxOnMessage>(async () => {});
-  const { sock, listener } = await startInboxMonitor(onMessage, { debounceMs: 0 });
-  try {
-    sock.ev.emit("messages.upsert", {
-      type: "notify",
-      messages: [
-        groupMessage("original", "draft", 0),
-        {
-          ...groupMessage("edit-event", "", 1),
-          message: {
-            protocolMessage: {
-              type: 14,
-              key: { id: "original" },
-              editedMessage: tagged("updated @123"),
+it.each([undefined, true])(
+  "preserves group edit IDs and gates withdrawals (receiveGroupRevokes: %s)",
+  async (receiveGroupRevokes) => {
+    const onMessage = vi.fn<InboxOnMessage>(async () => {});
+    const { sock, listener } = await startInboxMonitor(onMessage, {
+      debounceMs: 0,
+      receiveGroupRevokes,
+    });
+    try {
+      sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          groupMessage("original", "draft", 0),
+          {
+            ...groupMessage("edit-event", "", 1),
+            message: {
+              protocolMessage: {
+                type: 14,
+                key: { id: "original" },
+                editedMessage: tagged("updated @123"),
+              },
             },
           },
-        },
-        revoke("withdraw-event", "original", "123", 2),
-      ],
-    });
-    await waitForInboundWorkDrained();
-  } finally {
-    await listener.close();
-  }
-  expect(
-    onMessage.mock.calls.map(([{ event, payload }]) => [event.id, event.isEdit, payload.body]),
-  ).toEqual([
-    ["original", undefined, "draft"],
-    ["original", true, "updated @123"],
-    ["original", undefined, ""],
-  ]);
-});
+          groupMessage("newer", "keep this detail", 2),
+          revoke("withdraw-event", "original", "123", 3),
+        ],
+      });
+      await waitForInboundWorkDrained();
+    } finally {
+      await listener.close();
+    }
+    expect(
+      onMessage.mock.calls.map(([{ event, payload }]) => [
+        event.id,
+        event.isEdit,
+        payload.body,
+        event.revision,
+      ]),
+    ).toEqual([
+      ["original", undefined, "draft", undefined],
+      ["original", true, "updated @123", "edit"],
+      ["newer", undefined, "keep this detail", undefined],
+      ...(receiveGroupRevokes ? [["original", undefined, "", "revoke"]] : []),
+    ]);
+  },
+);
 
 it("uses the latest text and native mention for edits to buffered group messages", async () => {
   const cfg: OpenClawConfig = {
@@ -217,7 +230,8 @@ it("uses the latest text and native mention for edits to buffered group messages
       },
       1,
     );
-  const { sock, listener } = await startInboxMonitor(handler, { cfg });
+  const onMessage = vi.fn(handler);
+  const { sock, listener } = await startInboxMonitor(onMessage, { cfg });
   try {
     sock.ev.emit("messages.upsert", {
       type: "notify",
@@ -237,6 +251,7 @@ it("uses the latest text and native mention for edits to buffered group messages
     await listener.close();
     await Promise.allSettled(backgroundTasks);
   }
+  expect(onMessage.mock.calls.some(([msg]) => msg.event.revision === "revoke")).toBe(false);
   expect(lookupInboundMessageMeta(DEFAULT_ACCOUNT_ID, "404@g.us", "withdraw")).toBeUndefined();
   expect(turns.toSorted(([left], [right]) => (left ?? "").localeCompare(right ?? ""))).toEqual([
     ["control", "control @123"],
@@ -274,6 +289,7 @@ it("keeps corrections to unread group text and dispatches only the edit with a n
     },
   });
   const { sock, listener } = await startInboxMonitor(handler, {
+    receiveGroupRevokes: true,
     cfg,
     debounceMs: 60_000,
     shouldDebounce: (msg) => msg.event.id !== "control",
@@ -380,7 +396,7 @@ it.each([false, true])("handles queued edits (withdraw: %s)", async (withdraw) =
         current = cfg;
       }
     },
-    { cfg, loadConfig: () => current, debounceMs: 0 },
+    { cfg, loadConfig: () => current, debounceMs: 0, receiveGroupRevokes: true },
   );
   try {
     for (const [sender, group] of [

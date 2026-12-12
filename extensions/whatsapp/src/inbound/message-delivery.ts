@@ -79,6 +79,8 @@ type WhatsAppMessageDeliveryOptions = {
   socketSession: WhatsAppAttachedSocketSession;
   groupMetadata: WhatsAppGroupMetadataCacheOwner;
   onMessage: (msg: WebInboundCallbackMessage) => Promise<void>;
+  /** Legacy callbacks treat a group withdrawal as an empty ordinary message. */
+  receiveGroupRevokes?: boolean;
   mediaMaxMb?: number;
   /** Send read receipts for incoming messages (default true). */
   sendReadReceipts?: boolean;
@@ -181,7 +183,11 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         channel: "whatsapp",
         overrideMs: options.debounceMs,
       }),
-    onMessage: options.onMessage,
+    onMessage: async (msg) => {
+      if (msg.event.revision !== "revoke" || options.receiveGroupRevokes) {
+        await options.onMessage(msg);
+      }
+    },
     shouldDebounce: options.shouldDebounce,
     markRead: maybeMarkInboundAsRead,
     onPendingWorkChanged: publishPendingWorkState,
