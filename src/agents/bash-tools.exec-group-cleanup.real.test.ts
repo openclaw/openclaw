@@ -885,49 +885,63 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "a stop retry clears only the adopted child whose exit was confirmed",
+  "ordinary Stop joins late adoption and can retry each failed child after the turn ends",
   async () => {
     const cwd = tempDirs.make("exec-stop-retry-");
     const identity = { sessionKey: "agent:main:stop-retry" };
-    await withEnvAsync(testEnv(cwd, "stop-retry"), () =>
-      withExecRequestTurn({ identity }, async () => {
-        const launch = async (id: string) => {
-          const result = await hostExec(cwd, identity.sessionKey).execute(id, {
-            command: `${sleeper} >/dev/null 2>&1 & echo PID=$!`,
-          });
-          return firstPid(aggregated(result.details));
-        };
-        const first = await launch("first");
-        const second = await launch("second");
-        const blocked = new Set([first, second]);
-        const kill = process.kill.bind(process);
-        using _ = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
-          if (blocked.has(pid) && signal !== 0) {
-            throw Object.assign(new Error("denied"), { code: "EPERM" });
-          }
-          return kill(pid, signal);
-        });
+    await withEnvAsync(testEnv(cwd, "stop-retry"), async () => {
+      const blocked = new Set<number>();
+      const kill = process.kill.bind(process);
+      using killSpy = vi.spyOn(process, "kill");
+      killSpy.mockImplementation((pid, signal) => {
+        if (blocked.has(pid) && signal !== 0) {
+          throw Object.assign(new Error("denied"), { code: "EPERM" });
+        }
+        return kill(pid, signal);
+      });
+      const spawn = supervisor.spawn.bind(supervisor);
+      const retry = async (first: boolean) => {
         const stop = captureExecRequestCancellation(identity);
-        stop.cancel();
-        await expect(stop.settle()).rejects.toThrow(/cleanup could not be confirmed/);
-        const retry = () => {
-          const next = captureExecRequestCancellation(identity, undefined, {
-            includeIndependentServices: true,
-          });
-          next.cancel();
-          return next.settle();
-        };
-        blocked.delete(first);
-        await expect(retry()).rejects.toThrow(/cleanup could not be confirmed/);
-        expect(isPidAlive(first)).toBe(false);
-        expect(isPidAlive(second)).toBe(true);
-        await expect(stop.settle()).rejects.toThrow(/cleanup could not be confirmed/);
-        blocked.clear();
-        await retry();
-        expect(isPidAlive(second)).toBe(false);
+        expect(stop.cancel()).toBe(first);
         await stop.settle();
-      }),
-    );
+      };
+      const unconfirmed = /cleanup could not be confirmed/;
+      let settlement: Promise<void> | undefined;
+      using spawnSpy = vi.spyOn(supervisor, "spawn");
+      spawnSpy.mockImplementationOnce(async (input) => {
+        const run = await spawn(input);
+        const wait = run.waitForExtinction!;
+        run.waitForExtinction = async () => {
+          const result = await wait();
+          if (result?.status === "released") {
+            for (const child of result.survivors) {
+              blocked.add(child.pid);
+              started.push(child.pid);
+            }
+            settlement = expect(retry(true)).rejects.toThrow(unconfirmed);
+          }
+          return result;
+        };
+        return run;
+      });
+      await withExecRequestTurn({ identity }, async () => {
+        const launch = `${sleeper} >/dev/null 2>&1 &`;
+        await hostExec(cwd, identity.sessionKey).execute("launch", {
+          command: `${launch} ${launch}`,
+        });
+        expect(blocked.size).toBe(2);
+        await settlement;
+      });
+      const [first, second] = [...blocked];
+      blocked.delete(first!);
+      await expect(retry(false)).rejects.toThrow(unconfirmed);
+      expect(isPidAlive(first!)).toBe(false);
+      expect(isPidAlive(second!)).toBe(true);
+      blocked.clear();
+      await retry(false);
+      expect(isPidAlive(second!)).toBe(false);
+      await retry(false);
+    });
   },
 );
 

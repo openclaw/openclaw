@@ -2,6 +2,7 @@ import {
   execRequestAbortSignal,
   readExecRequestOwners,
   retainExecRequestProcess,
+  withExecRequestOwners,
 } from "../infra/exec-request-context.js";
 import { adoptReleasedProcess } from "../process/supervisor/released-processes.js";
 import type { ReleasedProcess } from "../process/supervisor/types.js";
@@ -73,8 +74,10 @@ function formatProcess({ pid, command }: ReleasedProcess): string {
 }
 
 function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
-  const owners = parent.accessLossOwners ?? readExecRequestOwners(parent);
+  const requestOwners = readExecRequestOwners(parent);
+  const owners = parent.accessLossOwners ?? requestOwners;
   const session = createProcessSession({
+    ...withExecRequestOwners({}, requestOwners),
     id: createProcessSessionId(),
     command: survivor.command ?? `pid ${survivor.pid}`,
     scopeKey: parent.scopeKey,
@@ -95,7 +98,7 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     exited: false,
     truncated: false,
     backgrounded: true,
-    accessLossOwners: owners,
+    accessLossOwners: parent.accessLossOwners,
     cursorKeyMode: "normal",
     pid: survivor.pid,
     processActivity: { resultSettled: false, lastOutputAtMs: Date.now() },
@@ -112,9 +115,6 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
   const adopted = adoptReleasedProcess(parent.scopeKey ?? "", survivor, () => {
     signal?.removeEventListener("abort", cancel);
     session.cleanupUncertain = false;
-    for (const owner of owners ?? []) {
-      owner.unconfirmedProcessIds?.delete(session.id);
-    }
     markExited(
       session,
       null,
@@ -133,11 +133,6 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
         const outcome = await adopted.stop();
         if (outcome.status === "uncertain") {
           session.cleanupUncertain = true;
-          for (const owner of owners ?? []) {
-            if (owner.signal.aborted) {
-              (owner.unconfirmedProcessIds ??= new Set()).add(session.id);
-            }
-          }
           appendOutput(
             session,
             "stderr",
