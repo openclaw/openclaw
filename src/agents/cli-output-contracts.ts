@@ -86,6 +86,7 @@ export type CliOutput = {
     compactionTokensAfter?: number;
   };
   errorText?: string;
+  planLimitResetAt?: number;
   terminalFailure?: CliTerminalFailure;
   /** A caller interruption that ended the turn after usable assistant text was streamed. */
   terminalInterruption?: CliTerminalInterruption;

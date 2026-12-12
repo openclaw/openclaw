@@ -44,6 +44,7 @@ import {
   createCliFailoverError,
   createCliStreamRefusalError,
   markCliReusedProcessAuthFailure,
+  recordCliPlanLimitReset,
   resolveCliResumeAtError,
 } from "./exit-error.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
@@ -157,7 +158,7 @@ export async function executeCliProcess(params: {
       : reason === "context_overflow"
         ? "cli_context_overflow"
         : outputErrorContext.classifyErrorCode?.(output.errorText);
-    return new FailoverError(message, {
+    const error = new FailoverError(message, {
       reason,
       provider: outputErrorContext.provider,
       model: outputErrorContext.model,
@@ -167,6 +168,7 @@ export async function executeCliProcess(params: {
       code,
       rawError: output.errorText,
     });
+    return recordCliPlanLimitReset(error, output);
   };
   const hasJsonlOutput = params.outputMode === "jsonl";
   // Live turns pinned to a warm generation cannot move to a fresh process.
@@ -587,6 +589,9 @@ export async function executeCliProcess(params: {
   }
 
   const streamedJsonlOutput = streamingParser?.getOutput();
+  if (nodeRunTruncated && streamedJsonlOutput) {
+    delete streamedJsonlOutput.planLimitResetAt;
+  }
   const parseOutput = () =>
     parseCliOutput({
       raw: readStdout(),
@@ -684,7 +689,7 @@ export async function executeCliProcess(params: {
     }
     const retryEmptyFailure = result.reason === "exit" && !params.events.hasObservedCliActivity();
     const stderr = Buffer.concat(stderrCapture.chunks, stderrCapture.bytes).toString("utf8").trim();
-    throw createCliExitFailoverError({
+    const exitError = createCliExitFailoverError({
       context: failoverContext,
       classifyErrorCode: context.backendResolved.classifyErrorCode,
       candidates: [stderr, readStdout(), stderrDiagnostic, stdoutDiagnostic],
@@ -694,6 +699,7 @@ export async function executeCliProcess(params: {
       // safe after observed CLI activity (a rejection result record counts).
       resumeCheckpointId,
     });
+    throw recordCliPlanLimitReset(exitError, streamedJsonlOutput);
   }
 
   if (stdoutCapture.truncatedBytes > 0 && !streamedJsonlOutput && !compactionValidator) {

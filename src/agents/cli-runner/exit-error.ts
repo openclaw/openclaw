@@ -9,6 +9,7 @@ import {
   isFailoverError,
   resolveFailoverStatus,
 } from "../failover-error.js";
+import { isPeriodicUsageLimitErrorMessage } from "../failover/message-patterns.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 type CliResumeAttempt = {
@@ -82,6 +83,28 @@ export function recordCliStreamRefusalToolEffects(
   if (output && error instanceof FailoverError) {
     refusedStreamOutputs.set(error, { ...output, ...effects });
   }
+}
+
+const planLimitResets = new WeakMap<FailoverError, number>();
+
+export function recordCliPlanLimitReset(
+  error: FailoverError,
+  output: Pick<CliOutput, "errorText" | "planLimitResetAt"> | null | undefined,
+): FailoverError {
+  if (
+    output?.planLimitResetAt !== undefined &&
+    error.reason === "rate_limit" &&
+    isPeriodicUsageLimitErrorMessage(output.errorText ?? "")
+  ) {
+    planLimitResets.set(error, output.planLimitResetAt);
+  }
+  return error;
+}
+
+export function readCliPlanLimitRetryAfterMs(error: unknown): number | undefined {
+  const resetAt = error instanceof FailoverError ? planLimitResets.get(error) : undefined;
+  const retryAfterMs = (resetAt ?? 0) - Date.now();
+  return retryAfterMs > 0 ? retryAfterMs : undefined;
 }
 
 // Auth refusals of a warm process before any model or tool work; a fresh process may retry once.
