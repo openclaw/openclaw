@@ -18,6 +18,7 @@ export type ChatSendStatusActions = {
   queuedMessageAction?: {
     id: string;
     label?: string;
+    waitingForPlacement?: boolean;
     onAction?: () => void;
     onDiscard?: () => void;
   };
@@ -96,7 +97,11 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
             : "chat.queue.states.waitingToSend",
         );
       case "sending":
-        return t("chat.queue.states.sending");
+        return t(
+          action()?.waitingForPlacement
+            ? "chat.queue.states.waitingToSend"
+            : "chat.queue.states.sending",
+        );
     }
     return state satisfies never;
   };

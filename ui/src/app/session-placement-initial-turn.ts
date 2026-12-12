@@ -25,11 +25,11 @@ export function buildPlacementStartupInitialTurn(params: {
     sendAttempts: 1,
     sendState: reconnecting
       ? "waiting-reconnect"
-      : error || recovery.phase === "paused"
+      : error
         ? "failed"
-        : recovery.phase === "sending"
-          ? "sending"
-          : "waiting-idle",
+        : recovery.phase === "paused"
+          ? "failed"
+          : "sending",
     ...(error || recovery.phase === "paused"
       ? { sendError: error ?? (recovery.phase === "paused" ? recovery.error : undefined) }
       : {}),
