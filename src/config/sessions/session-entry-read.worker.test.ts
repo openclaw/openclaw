@@ -847,6 +847,33 @@ it("settles header-only history without a bounded transcript read", () =>
       ["agent:main:messaged", true],
     ]);
     expect(derive.mock.calls.map(([, params]) => params.sessionId)).toEqual(["messaged"]);
+
+    for (const { sessionKey, sessionId } of sessions) {
+      runOpenClawAgentWriteTransaction(
+        (writer) =>
+          transcriptBackfillWorker.backfillSessionRowTranscriptFieldsInDatabase(writer, {
+            agentId: "main",
+            storePath: database.path,
+            sessionKey,
+            sessionId,
+          }),
+        { agentId: "main", env },
+      );
+    }
+    await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+    derive.mockClear();
+    const stored = readSessionRowDatabaseFacts({
+      kind: "session-row-facts",
+      database: target,
+      env,
+      sessionKeys: sessions.map((session) => session.sessionKey),
+      transcript: true,
+    });
+    expect(stored.rows.map((row) => [row.sessionKey, row.transcriptHasMessages])).toEqual([
+      ["agent:main:header-only", false],
+      ["agent:main:messaged", true],
+    ]);
+    expect(derive).not.toHaveBeenCalled();
   }));
 
 it.each(["unsettled marker", "missing window"] as const)(
