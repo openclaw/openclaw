@@ -322,8 +322,9 @@ export async function applyShortTermPromotions(
   });
   const rehydratedSelected: PromotionCandidate[] = [];
   const plannedSourceFingerprints = new Map<string, string>();
+  let selectedCount = 0;
   for (const candidate of eligible) {
-    if (rehydratedSelected.length >= limit) {
+    if (selectedCount >= limit) {
       reject(candidate.key, "selection limit", `selection limit (${limit})`);
       continue;
     }
@@ -340,6 +341,7 @@ export async function applyShortTermPromotions(
       reject(candidate.key, "source rehydration", detail);
       continue;
     }
+    selectedCount += 1;
     const sourceFingerprintAfter = await promotionSourceFingerprint(workspaceDir, candidate);
     // Integrity is guarded by source-fingerprint stability during rehydration,
     // successful rehydration (the snippet still exists in the live file), the

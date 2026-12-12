@@ -2674,6 +2674,35 @@ describe("short-term promotion", () => {
       }
     });
 
+    it("keeps a stale source from pulling an oversized candidate into a fitting batch", async (workspaceDir) => {
+      const small = "Keep the Tuesday deployment window.";
+      const large = "Retain the detailed operational record. ".repeat(80).trim();
+      await writeDailyMemoryNote(workspaceDir, "2026-04-02", [small]);
+      await writeDailyMemoryNote(workspaceDir, "2026-04-03", [large]);
+      const candidates = [
+        promotionCandidateFixture({ path: "memory/2026-04-01.md", snippet: "A removed note." }),
+        promotionCandidateFixture({ path: "memory/2026-04-02.md", snippet: small }),
+        promotionCandidateFixture({ path: "memory/2026-04-03.md", snippet: large }),
+      ];
+
+      const result = await applyAllCandidates(workspaceDir, candidates, {
+        limit: 2,
+        memoryFileMaxChars: 1_000,
+        maxPromotedSnippetTokens: 0,
+        nowMs: Date.parse("2026-04-29T10:00:00.000Z"),
+      });
+
+      expect(result.applied).toBe(1);
+      expect(result.rejectedCandidates).toEqual([
+        expect.objectContaining({ candidate: candidates[0], category: "source rehydration" }),
+        expect.objectContaining({ candidate: candidates[2], category: "selection limit" }),
+      ]);
+      const memory = await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf8");
+      expect(memory).toContain(small);
+      expect(memory).not.toContain(large);
+      expect(memory.length).toBeLessThanOrEqual(1_000);
+    });
+
     it("defers promotion when preserved content leaves no room in the file budget", async (workspaceDir) => {
       await seedDeploymentWindowRecall(workspaceDir);
       const ranked = await rankAllCandidates(workspaceDir);
