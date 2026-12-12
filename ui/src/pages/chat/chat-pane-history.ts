@@ -294,10 +294,11 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       this.historyViewportFillAttempted = true;
     }
     this.historyReaderIntent = false;
-    void this.loadOlderMessages(
-      readerIntent,
-      !readerIntent && (beforeInitialReveal || this.hasCompactOpening()),
-    );
+    if (!readerIntent && (beforeInitialReveal || this.hasCompactOpening())) {
+      void this.loadOlderMessages(false, true);
+    } else {
+      void this.loadOlderMessages(readerIntent);
+    }
     return true;
   }
 
