@@ -40,8 +40,6 @@ unset OPENCLAW_INSTALLER_REEXEC_FILE
 # shellcheck source=scripts/install-policy.sh
 source "${BASH_SOURCE[0]%${BASH_SOURCE[0]##*/}}./install-policy.sh"
 
-GIT_REINSTALL_SOURCE="$(<"${BASH_SOURCE[0]%${BASH_SOURCE[0]##*/}}../src/update/git-reinstall.ts")"
-
 installer_node() { node "$@"; }
 installer_npm() { npm "$@"; }
 installer_step() { run_quiet_step "$@"; }
@@ -4016,7 +4014,7 @@ function runtime() {
   if (service?.targetRole === "diagnostic-only") return "unknown";
   const root = service?.layout?.packageRootReal;
   if (root === installRoot) return state;
-  if (method !== "git" || !service?.loaded || state !== "stopped" || !/\/git-install\/releases\/[^/]+\/openclaw$/.test(root)) return "unknown";
+  if (method !== "git" || state !== "stopped" || !/\/git-install\/releases\/[^/]+\/(?:lib\/node_modules\/)?openclaw$/.test(root)) return "unknown";
   const commonDir = dir => fs.realpathSync(require("node:child_process").execFileSync("git",
     ["--git-dir", dir + "/.git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
     {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]}).trimEnd());
@@ -4041,8 +4039,32 @@ prepare_stopped_git_gateway() {
     revision="$(git -C "$checkout" rev-parse --verify HEAD)" || return 1
     if [[ -n "$changes" ]]; then changes=dirty; fi
     ui_info "Checking the saved Gateway for the next start"
-    selection="$(cd "$checkout/src/update" && "$node" --import tsx/esm --input-type=module-typescript - \
-        "$checkout" "${gateway_status_before:-}" "$current" "$revision" "$changes" "$invocation_dir" <<< "$GIT_REINSTALL_SOURCE")" || return $?
+    local owner="$checkout" entry="src/update/git-reinstall.ts"
+    if [[ ! -f "$owner/$entry" ]]; then
+        selection="$(macos_gateway_runtime_from_status "$node" "$checkout" git < "$current")"
+        [[ "$selection" == "stopped "* ]] || return 0
+        owner="${selection#stopped }"
+    fi
+    if [[ -f "$owner/$entry" ]]; then
+        selection="$(cd "$owner" && "$node" --import tsx/esm "$entry" \
+            "$checkout" "${gateway_status_before:-}" "$current" "$revision" "$changes" "$invocation_dir")" || return $?
+    elif [[ "$changes" == dirty ]]; then
+        selection=dirty
+    else
+        local receipt
+        mktempfile receipt
+        if ! "$node" "$owner/dist/entry.js" update --sha "$revision" --no-restart --yes --json >"$receipt" ||
+            ! "$node" -e '
+                const run = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+                const pending = run.status === "running" && run.phase === "activating" && run.after?.buildId;
+                const current = run.reason === "already-current" && run.before?.sha === process.argv[1];
+                if (run.target?.sha !== process.argv[1] || !(pending || current)) process.exit(1);
+            ' "$revision" < "$receipt"; then
+            ui_error "The installed updater could not confirm this Git revision. Run openclaw update status before retrying."
+            return 1
+        fi
+        selection=prepared
+    fi
     case "$selection" in
         dirty) ui_warn "The CLI was rebuilt with your local changes. Commit the changes and rerun the installer to prepare a Gateway release." ;;
         prepared|current) ui_info "The Gateway will use the requested Git revision the next time it starts." ;;

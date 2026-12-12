@@ -3391,6 +3391,7 @@ PROBE
       git init -q source
       mkdir -p source/src/daemon source/src/update
       ln -s "$project/src/infra" source/src/infra
+      cp "$project/src/update/git-reinstall.ts" source/src/update/
       for owner in store launcher installation-identity; do
         ln -s "$project/src/update/$owner.ts" source/src/update/
       done
@@ -3500,6 +3501,11 @@ CLI
       mv correct-service-env.json service-env.json
       ln -sfn "$PWD/linked" "$GIT_DIR"
       node -e 'const fs=require("fs"), s=require("./status.json");s.service.loaded=true;s.service.runtime={status:"stopped"};fs.writeFileSync("status.json",JSON.stringify(s))'
+      git -C linked rm -q src/update/git-reinstall.ts src/update/launcher.ts
+      echo 'export function writeLauncher() {}' > linked/src/update/launcher.ts
+      git -C linked add src/update/launcher.ts
+      git -C linked -c user.name=test -c user.email=test@example.invalid commit -qm older
+      OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)"
       LEGACY_CHECKOUT=1 MISSING_INITIAL_STATUS=1 main
       test "$(cat prepared)" = "$OPENCLAW_VERSION"
       grep -Fxq "$PWD/linked/dist/entry.js update" runtime-calls
