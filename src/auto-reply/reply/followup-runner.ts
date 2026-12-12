@@ -43,7 +43,7 @@ import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js
 import { accountFollowupTurn } from "./agent-runner-result-accounting.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
-import { executeFollowupTurn } from "./followup-turn-execution.js";
+import { executeFollowupTurn, resolveFollowupTypingMode } from "./followup-turn-execution.js";
 import { enqueueTurnSuccessor } from "./goal-continuation.js";
 import { completeFollowupRunLifecycle, type FollowupRun } from "./queue.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
@@ -53,6 +53,7 @@ import {
   type QueuedFollowupReplyBatch,
 } from "./queue/types.js";
 import { prepareReplyAgentTurn } from "./reply-agent-turn-preparation.js";
+import { bindReplyOperationTyping } from "./reply-run-typing.js";
 import { runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission-lifecycle.js";
 import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
@@ -60,6 +61,7 @@ import {
   isReplyOperationStalledBeforeOutput,
   resolveStalledTurnNoticeText,
 } from "./stalled-turn-recovery.js";
+import { createTypingSignaler } from "./typing-mode.js";
 import { createTypingController, type TypingController } from "./typing.js";
 
 type FollowupDrainDisposition = { kind: "consumed" } | { kind: "retry"; error: unknown };
@@ -124,6 +126,21 @@ export function createFollowupTyping(
     keepalive: opts?.typingKeepalive ?? true,
     log: defaultRuntime.log,
   });
+}
+
+function createFollowupAdmissionTyping(
+  defaults: FollowupRunnerParams,
+): (turn?: AdmittedFollowupTurn) => Promise<void> {
+  return async (turn) => {
+    if (!turn) {
+      return;
+    }
+    bindReplyOperationTyping(turn.operation, defaults.typing);
+    await createTypingSignaler({
+      typing: defaults.typing,
+      mode: resolveFollowupTypingMode(turn, defaults),
+    }).signalRunStart();
+  };
 }
 
 export function createFollowupRunner(
@@ -222,6 +239,7 @@ export function createFollowupRunner(
         onOperationOwned: (owned) => {
           operation = owned;
         },
+        signalRunStart: createFollowupAdmissionTyping(defaults),
       });
       if (admission.kind === "skipped") {
         operation = admission.operation;
@@ -432,6 +450,8 @@ export function createFollowupRunner(
         disposition = { kind: "retry", error };
       }
     } finally {
+      defaults.typing.markRunComplete();
+      defaults.typing.markDispatchIdle();
       const claim = queued.controllerClaim ?? queued.controllerInput?.claim;
       if (
         disposition.kind === "retry" &&
@@ -625,8 +645,6 @@ export function createFollowupRunner(
         await admittedTurn?.releaseSourceAdmission?.();
       } finally {
         operation?.complete();
-        defaults.typing.markRunComplete();
-        defaults.typing.markDispatchIdle();
       }
     }
 
