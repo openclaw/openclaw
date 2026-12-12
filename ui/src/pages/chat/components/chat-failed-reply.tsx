@@ -43,11 +43,12 @@ export function ChatFailedReply(props: ChatNoticeProps) {
   const retryTime = createMemo(() =>
     new Date(resetAt() ?? 0).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }),
   );
+  const retryDate = createMemo(() => new Date(resetAt() ?? 0).toLocaleString());
   const waiting = () => {
     const timer = activeRecovery()?.retryTimer;
     const deadline = resetAt();
     return timer?.runId === failure().runId && deadline !== undefined
-      ? { resetAt: deadline, time: retryTime(), cancel: timer.cancel }
+      ? { resetAt: deadline, time: retryTime(), title: retryDate(), cancel: timer.cancel }
       : undefined;
   };
   const modelsLink = createMemo(() => {
@@ -174,13 +175,14 @@ export function ChatFailedReply(props: ChatNoticeProps) {
       admitted.push({ id: "open_models", href: link.href, run: () => modelsLink()?.open() });
     }
     const deadline = notice.cause?.rateLimitResetAt;
-    if (deadline !== undefined && recovery.onRetryRun && (futureReset || !handler.continue)) {
+    if (deadline !== undefined && recovery.onRetryRun) {
       const run = () => activeRecovery()?.onRetryRun?.(initialRunId);
       const timer = recovery.retryTimer;
       if (futureReset && timer) {
         admitted.push({
           id: "schedule_retry",
           label: t("chat.recovery.tryAt", { time: retryTime() }),
+          title: retryDate(),
           run: () => timer.schedule(initialRunId, deadline, run),
         });
       }

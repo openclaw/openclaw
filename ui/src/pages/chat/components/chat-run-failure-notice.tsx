@@ -20,7 +20,7 @@ const RECOVERY_LABELS = {
 
 export type ChatRunFailureAction = (
   | { id: keyof typeof RECOVERY_LABELS }
-  | { id: "schedule_retry"; label: string }
+  | { id: "schedule_retry"; label: string; title: string }
 ) & {
   run: () => void;
   href?: string;
@@ -31,7 +31,7 @@ export function ChatRunFailureNotice(props: {
   title: string;
   description?: string;
   actions: readonly ChatRunFailureAction[];
-  waiting?: { resetAt: number; time: string; cancel: () => void };
+  waiting?: { resetAt: number; time: string; title: string; cancel: () => void };
   onFocusComposer?: () => void;
 }) {
   const waiting = () => (props.description ? props.waiting : undefined);
@@ -70,6 +70,7 @@ export function ChatRunFailureNotice(props: {
                   <button
                     type="button"
                     class="btn btn--sm chat-run-failure__action"
+                    title={waiting()?.title}
                     onClick={(event) => {
                       if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) {
                         props.onFocusComposer?.();
@@ -102,6 +103,7 @@ export function ChatRunFailureNotice(props: {
                     ) : (
                       <button
                         type="button"
+                        title={action.id === "schedule_retry" ? action.title : undefined}
                         class={[
                           "btn btn--sm chat-run-failure__action",
                           {

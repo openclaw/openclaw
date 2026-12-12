@@ -173,7 +173,9 @@ it("offers same-route continuation when the reset elapses without sending anythi
   );
   expect(part("retry")?.textContent).toBe("Try again");
   await vi.advanceTimersByTimeAsync(1_000);
-  expect(part("retry")?.textContent).toBe("Continue");
+  expect(
+    [...container.querySelectorAll(".chat-run-failure__retry")].map((action) => action.textContent),
+  ).toEqual(["Continue", "Try again"]);
   expect(handleSendChat).not.toHaveBeenCalled();
   retry();
   expect(handleSendChat).toHaveBeenCalledExactlyOnceWith(

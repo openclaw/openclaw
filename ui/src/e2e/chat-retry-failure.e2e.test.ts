@@ -205,6 +205,10 @@ suite.define(() => {
       await row.waitFor({ state: "detached" });
       await rejected.getByRole("button", { name: "Discard", exact: true }).click();
       await rejected.waitFor({ state: "hidden" });
+      await gateway.setMethodResponse("chat.history", {
+        messages: historyMessages,
+        sessionInfo: failed,
+      });
       await page.reload();
       await paragraph(page, partial).waitFor();
       await row.waitFor({ state: "detached" });

@@ -111,14 +111,15 @@ it("retires a local wait when its scope changes without losing manual retry or t
   await vi.advanceTimersByTimeAsync(120_000);
   expect(retry).not.toHaveBeenCalled();
   vi.setSystemTime(now);
-  setResetAt(now + 30 * 24 * 60 * 60 * 1_000);
+  const longReset = now + 30 * 24 * 60 * 60 * 1_000;
+  setResetAt(longReset);
   flush();
   view.getByRole("button", { name: /^Try at / }).click();
   flush();
   await vi.advanceTimersByTimeAsync(2_147_483_647);
   expect(retry).not.toHaveBeenCalled();
   expect(view.queryByRole("button", { name: "Cancel" })).not.toBeNull();
-  await vi.advanceTimersByTimeAsync(resetAt() - Date.now());
+  await vi.advanceTimersByTimeAsync(longReset - Date.now());
   expect(retry).toHaveBeenCalledExactlyOnceWith("failed-run");
   retry.mockClear();
   vi.setSystemTime(now);
