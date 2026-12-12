@@ -14,6 +14,10 @@ export type SessionMessageCutPreconditions = {
   assertUpstreamCurrent?: () => void;
   /** Validate the actual fresh destination against current creation policy before commit. */
   assertForkVisibilityAllowed?: (visibility: SessionEntry["visibility"]) => void;
+  assertEditorCurrent?: (
+    result: Extract<SessionMessageCutMutationResult, { status: "created" }>,
+  ) => void;
+  rewindEditorProfileId?: string;
 };
 
 export type SessionMessageCutResult =
@@ -29,6 +33,7 @@ export type SessionMessageCutIntent = {
   expectedState: SessionMessageCutExpectedState | undefined;
   mode: "fork" | "rewind" | "switch";
   repositoryWorkspaceId?: string;
+  rewindEditorProfileId?: string;
   settledLocalWorkspace?: {
     worktreeId: string;
     sessionId: string;

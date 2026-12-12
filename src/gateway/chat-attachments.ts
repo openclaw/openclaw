@@ -47,6 +47,7 @@ type InlineImageMetadata = {
 const inlineImageMetadata = new WeakMap<ChatImageContent, InlineImageMetadata>();
 
 export type OffloadedRef = {
+  borrowed?: true;
   mediaRef: string;
   id: string;
   path: string;
@@ -85,17 +86,18 @@ function projectOffloadedMediaFact(ref: OffloadedRef, durable: boolean): MediaFa
 
 /** Deletes prepared inbound files that never reached a durable owner. */
 export async function discardPreparedInboundMedia(
-  refs: readonly Pick<OffloadedRef, "id">[],
+  refs: readonly Pick<OffloadedRef, "id" | "borrowed">[],
   log?: { warn: (message: string) => void },
 ): Promise<void> {
-  const deletion = Promise.allSettled(refs.map((ref) => deleteMediaBuffer(ref.id, "inbound")));
+  const owned = refs.filter((ref) => !ref.borrowed);
+  const deletion = Promise.allSettled(owned.map((ref) => deleteMediaBuffer(ref.id, "inbound")));
   // Request cleanup can detach after ACK or rejection; shutdown still owns its file removals.
   registerMediaCleanupDrain(deletion.then(() => undefined));
   const results = await deletion;
   for (const [index, result] of results.entries()) {
     if (result.status === "rejected" && log) {
       log.warn(
-        `failed to discard prepared inbound media ${refs[index]?.id}: ${formatErrorMessage(result.reason)}`,
+        `failed to discard prepared inbound media ${owned[index]?.id}: ${formatErrorMessage(result.reason)}`,
       );
     }
   }
@@ -120,6 +122,7 @@ type PersistInboundImagesResult = {
     id: string;
     path: string;
     sourceIndex: number;
+    borrowed?: true;
     imageKind?: PromptImageOrderEntry;
     fact: MediaFact;
   }>;
@@ -234,6 +237,7 @@ export async function persistInboundImagesForTranscript(params: {
     const fact = projectOffloadedMediaFact(ref, true);
     entries.push({
       id: ref.id,
+      ...(ref.borrowed ? { borrowed: true } : {}),
       path: ref.path,
       sourceIndex: ref.sourceIndex,
       ...(ref.mimeType.startsWith("image/") ? { imageKind: "offloaded" as const } : {}),
@@ -312,6 +316,10 @@ export async function parseMessageWithAttachments(
     log?: AttachmentLog;
     supportsImages?: boolean | (() => Promise<boolean>);
     claimVideo?: (id: string) => Promise<SavedMedia & { contentType: string }>;
+    reuseVideo?: (
+      source: NonNullable<ChatAttachment["storedVideo"]>,
+      index: number,
+    ) => Promise<OffloadedRef>;
     supportsInlineImages?: boolean;
     acceptNonImage?: boolean | { allowedMimes: ReadonlySet<string>; maxBytes: number };
     /** Ephemeral image-only callers keep bounded image bytes in their request, not the media store. */
@@ -363,6 +371,16 @@ export async function parseMessageWithAttachments(
     opts?.assertCurrent?.();
     for (const [idx, att] of attachments.entries()) {
       if (!att) {
+        continue;
+      }
+
+      if (att.storedVideo) {
+        if (!opts?.reuseVideo || att.content !== undefined || att.videoUploadId !== undefined) {
+          throw new Error("This message cannot reuse a stored video.");
+        }
+        const ref = await opts.reuseVideo(att.storedVideo, idx);
+        offloadedRefs.push({ ...ref, borrowed: true });
+        updatedMessage += "\n[media attached: " + ref.mediaRef + "]";
         continue;
       }
 

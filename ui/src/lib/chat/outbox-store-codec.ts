@@ -9,6 +9,7 @@ import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { normalizeAgentId } from "../sessions/session-key.ts";
+import { canSteerChatAttachments } from "./chat-queue-order.ts";
 import type {
   ChatAttachment,
   ChatGoalDraftMode,
@@ -16,6 +17,7 @@ import type {
   ChatQueueItem,
   HumanMention,
 } from "./chat-types.ts";
+import { isStoredAttachment } from "./composer-draft-store-codec.ts";
 import { isChatGoalDraftMode } from "./goal-draft.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
@@ -63,6 +65,12 @@ export type StoredComposerSession = {
 };
 
 export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueItem): boolean {
+  const storedSelections = (item: ChatQueueItem) =>
+    stableStringify(
+      item.attachments?.flatMap(({ storedVideo }, index) =>
+        storedVideo ? [[index, storedVideo]] : [],
+      ) ?? [],
+    );
   return (
     left.id === right.id &&
     left.storageScope === right.storageScope &&
@@ -79,6 +87,7 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     left.sessionKey === right.sessionKey &&
     left.orderKey === right.orderKey &&
     left.widgetPrompt === right.widgetPrompt &&
+    storedSelections(left) === storedSelections(right) &&
     left.attachmentPayload?.key === right.attachmentPayload?.key
   );
 }
@@ -108,6 +117,12 @@ function normalizeChatAttachment(entry: unknown): ChatAttachment | null {
     restored.sizeBytes = entry.sizeBytes;
   }
   const dataUrl = normalizeOptionalString(entry.dataUrl);
+  if (entry.storedVideo !== undefined) {
+    if (dataUrl || !isStoredAttachment(entry)) {
+      return null;
+    }
+    restored.storedVideo = entry.storedVideo;
+  }
   if (dataUrl) {
     restored.dataUrl = dataUrl;
   }
@@ -135,6 +150,15 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
         .map(normalizeChatAttachment)
         .filter((item): item is ChatAttachment => item !== null)
     : [];
+  if (
+    Array.isArray(entry.attachments) &&
+    entry.attachments.some(
+      (attachment) => isRecord(attachment) && attachment.storedVideo !== undefined,
+    ) &&
+    attachments.length !== entry.attachments.length
+  ) {
+    return null;
+  }
   const item: ChatQueueItem = { id, text, createdAt };
   const storageScope = normalizeOptionalString(entry.storageScope);
   if (storageScope) {
@@ -240,7 +264,7 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
   const queueMode = legacySteer
     ? "steer"
     : normalizeQueueMode(typeof entry.queueMode === "string" ? entry.queueMode : undefined);
-  if (queueMode) {
+  if (queueMode && (queueMode !== "steer" || canSteerChatAttachments(attachments))) {
     item.queueMode = queueMode;
   }
   if (attachments.length) {

@@ -50,6 +50,7 @@ import type {
   VisibleHistoryBoundary,
   VisibleHistoryProjection,
 } from "./session-accessor.sqlite-history-projection.types.js";
+import { readRewindEditorMessage } from "./session-accessor.sqlite-history-projection.worker.js";
 import {
   getActiveTranscriptKysely,
   readSnapshotEventRows,
@@ -577,6 +578,9 @@ export function readSessionTranscriptHistoryEventByIdFromProjection(
   options: SessionTranscriptMessageByIdOptions = {},
   needsPreceding?: (event: SessionTranscriptMessageEvent) => boolean,
 ): (SessionTranscriptMessageById & { preceding?: SessionTranscriptMessageEvent }) | undefined {
+  if (options.currentOnly && options.rewindEditor) {
+    return readRewindEditorMessage(projection, eventId, options.rewindEditor, options.maxBytes);
+  }
   const history = resolveVisibleHistoryProjection(projection);
   const resolved = resolveHistoryEventById(projection, eventId, history, options.maxBytes);
   const event: SessionTranscriptMessageById | undefined =

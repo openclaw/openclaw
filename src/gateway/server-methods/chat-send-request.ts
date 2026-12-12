@@ -363,6 +363,17 @@ export function normalizeChatSendRequest(params: {
   const turnKind =
     !commandInterpretationSuppressed && isBtwRequestText(inboundMessage) ? "btw" : "main";
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(p.attachments);
+  if (
+    p.attachments?.some(
+      (attachment) =>
+        (attachment.storedVideo !== undefined || attachment.videoUploadId !== undefined) &&
+        ((attachment.storedVideo !== undefined && attachment.videoUploadId !== undefined) ||
+          attachment.content !== undefined ||
+          Object.hasOwn(attachment, "source")),
+    )
+  ) {
+    return reject("Choose one way to attach each video.");
+  }
   const rawMessage = hasGoalOperation || providerReview ? inboundMessage : inboundMessage.trim();
   if (!rawMessage && normalizedAttachments.length === 0) {
     return reject("message or attachment required");
@@ -430,6 +441,15 @@ export function normalizeChatSendRequest(params: {
     ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
     ...(providerReview ? [providerReview.review.id, providerReview.target.sessionId] : []),
     ...(targetPrecondition ? [targetPrecondition.requestIdentity] : []),
+    ...(normalizedAttachments.some(({ storedVideo }) => storedVideo)
+      ? [
+          {
+            storedVideos: stableStringify(
+              normalizedAttachments.map(({ storedVideo }) => storedVideo ?? null),
+            ),
+          },
+        ]
+      : []),
   ]);
 
   const value: NormalizedChatSendRequest = {

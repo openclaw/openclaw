@@ -27,11 +27,12 @@ type PayloadOwner = {
 type PayloadResult<T> =
   | { status: "ready"; value: T }
   | { status: "failed"; reason: OutboxPayloadFailure };
+type OutboxBlobAttachment = DurableComposerDraftAttachment & { blob: Blob; storedVideo?: never };
 type StoredPayload = {
   key: string;
   owner: PayloadOwner;
   bytes: number;
-  attachments: DurableComposerDraftAttachment[];
+  attachments: OutboxBlobAttachment[];
 };
 
 function storageFailure(error: unknown): { status: "failed"; reason: OutboxPayloadFailure } {
@@ -46,7 +47,7 @@ function storageFailure(error: unknown): { status: "failed"; reason: OutboxPaylo
 
 export async function writeOutboxPayload(
   owner: PayloadOwner,
-  attachments: DurableComposerDraftAttachment[],
+  attachments: OutboxBlobAttachment[],
 ): Promise<PayloadResult<PayloadReference>> {
   const bytes = attachments.reduce((total, attachment) => total + attachment.blob.size, 0);
   if (bytes > MAX_PAYLOAD_BYTES) {
@@ -101,7 +102,7 @@ export async function writeOutboxPayload(
 export async function readOutboxPayload(
   owner: PayloadOwner,
   reference: PayloadReference,
-): Promise<PayloadResult<DurableComposerDraftAttachment[]>> {
+): Promise<PayloadResult<OutboxBlobAttachment[]>> {
   if (reference.recoveryScope !== owner.recoveryScope) {
     return { status: "failed", reason: "missing" };
   }
@@ -126,7 +127,7 @@ export async function readOutboxPayload(
     ) {
       return { status: "failed", reason: "missing" };
     }
-    const attachments: DurableComposerDraftAttachment[] = [];
+    const attachments: OutboxBlobAttachment[] = [];
     for (const entry of value.attachments) {
       if (
         !isRecord(entry) ||

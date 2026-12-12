@@ -176,6 +176,7 @@ export const HelloOkSchema = closedObject({
         maxBytes: Type.Integer({ minimum: 1 }),
         maxImageBytes: Type.Integer({ minimum: 1 }),
         maxVideoUploadBytes: Type.Optional(Type.Integer({ minimum: 1 })),
+        maxStoredVideoBytes: Type.Optional(Type.Integer({ minimum: 1 })),
       }),
     ),
     allowedSessionVisibilities: Type.Optional(Type.Array(SessionVisibilitySchema)),

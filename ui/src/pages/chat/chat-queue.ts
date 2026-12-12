@@ -1,4 +1,8 @@
-import { compareChatQueueOrder, isMovableChatQueueItem } from "../../lib/chat/chat-queue-order.ts";
+import {
+  canSteerChatAttachments,
+  compareChatQueueOrder,
+  isMovableChatQueueItem,
+} from "../../lib/chat/chat-queue-order.ts";
 import type {
   ChatAttachment,
   ChatQueueDisplayItem,
@@ -32,6 +36,7 @@ export function isSteerableQueuedMessage(item: ChatQueueDisplayItem): boolean {
     return Boolean(item.pendingRunId) && !item.cancelled && !item.removing;
   }
   return (
+    canSteerChatAttachments(item.attachments) &&
     isMovableChatQueueItem(item) &&
     (item.sendState === undefined || item.sendState === "waiting-idle") &&
     !item.localCommandName

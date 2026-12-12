@@ -386,6 +386,21 @@ export const ChatMessageGetResultSchema = closedObject({
 /** Typed result shape for callers that branch on message availability. */
 export type ChatMessageGetResult = Static<typeof ChatMessageGetResultSchema>;
 
+export const StoredVideoReferenceSchema = Type.Object(
+  {
+    sessionKey: NonEmptyString,
+    agentId: Type.Optional(NonEmptyString),
+    sessionId: NonEmptyString,
+    entryId: NonEmptyString,
+    mediaId: NonEmptyString,
+    targetSessionKey: NonEmptyString,
+    targetSessionId: NonEmptyString,
+    rewindControlId: Type.Optional(NonEmptyString),
+  },
+  { additionalProperties: false },
+);
+export type StoredVideoReference = Static<typeof StoredVideoReferenceSchema>;
+
 /** Permissive attachment envelope shared by chat and session entrypoints. */
 export const ChatAttachmentSchema = Type.Object(
   {
@@ -395,6 +410,7 @@ export const ChatAttachmentSchema = Type.Object(
     origin: Type.Optional(stringLiteralUnion(["paste", "file"])),
     // Only an admitted chat.send can claim a video staged on this connection.
     videoUploadId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+    storedVideo: Type.Optional(StoredVideoReferenceSchema),
     // Runtime normalization also accepts ArrayBuffer views from native/browser callers.
     content: Type.Optional(Type.Unknown()),
     sizeBytes: Type.Optional(Type.Number()),

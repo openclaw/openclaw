@@ -80,11 +80,18 @@ async function preparePayload(
       ? { status: "failed", reason: "unavailable" }
       : { status: "ready", update: {} };
   }
+  const metadata = item.attachments ?? [];
+  const inline = metadata.filter((attachment) => !attachment.storedVideo);
   const recoveryScope = readOfflineStorageScope(host);
   if (!recoveryScope) {
     return { status: "failed", reason: "unavailable" };
   }
   const isCurrent = captureOutboxPayloadOwner(host, scope);
+  if (!item.attachmentPayload && inline.length === 0) {
+    return item.attachmentStorageError
+      ? { status: "failed", reason: item.attachmentStorageError }
+      : { status: "ready", update: {} };
+  }
   let tabId: string;
   try {
     tabId = await outboxPayloadTab();
@@ -105,11 +112,10 @@ async function preparePayload(
     if (result.status === "failed") {
       return result;
     }
-    const metadata = item.attachments ?? [];
     if (
-      result.value.length !== metadata.length ||
+      result.value.length !== inline.length ||
       result.value.some((attachment, index) => {
-        const expected = metadata[index]!;
+        const expected = inline[index]!;
         return (
           attachment.mimeType !== expected.mimeType ||
           attachment.fileName !== expected.fileName ||
@@ -125,14 +131,20 @@ async function preparePayload(
     }
     try {
       // Restore into isolated objects; no consumer sees a partially hydrated batch.
+      let index = 0;
       const attachments = await Promise.all(
-        result.value.map(async (attachment, index) => ({
-          ...metadata[index]!,
-          ...(attachment.selectionAnnotation
-            ? { selectionAnnotation: attachment.selectionAnnotation }
-            : {}),
-          dataUrl: await readBlobAsDataUrl(attachment.blob),
-        })),
+        metadata.map(async (expected) => {
+          if (expected.storedVideo) {
+            return expected;
+          }
+          const attachment = result.value[index++]!;
+          return Object.assign({}, expected, {
+            ...(attachment.selectionAnnotation
+              ? { selectionAnnotation: attachment.selectionAnnotation }
+              : {}),
+            dataUrl: await readBlobAsDataUrl(attachment.blob),
+          });
+        }),
       );
       if (!isCurrent()) {
         return { status: "failed", reason: "unavailable" };
@@ -170,8 +182,11 @@ async function preparePayload(
   if (purpose === "handoff" || item.attachmentStorageError === "missing") {
     return { status: "failed", reason: "missing" };
   }
-  const attachments = captureDurableChatAttachments(item.attachments ?? []);
+  const attachments = captureDurableChatAttachments(inline);
   if (!attachments) {
+    return { status: "failed", reason: "missing" };
+  }
+  if (!attachments.every((attachment) => attachment.blob !== undefined)) {
     return { status: "failed", reason: "missing" };
   }
   const result = await writeOutboxPayload(owner, attachments);
@@ -211,11 +226,12 @@ export async function prepareOutboxPayload(
     host.settings?.gatewayUrl,
     readOfflineStorageScope(host),
     purpose,
-    item.attachments?.map(({ mimeType, fileName, sizeBytes, origin }) => [
+    item.attachments?.map(({ mimeType, fileName, sizeBytes, origin, storedVideo }) => [
       mimeType,
       fileName,
       sizeBytes,
       origin,
+      storedVideo,
     ]),
   ]);
   const isCurrent = captureOutboxPayloadOwner(host, scope);

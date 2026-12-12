@@ -734,6 +734,7 @@ export type SessionMessageCutMutationResult =
       editorAttachments?: Array<{ mimeType: string; data: string; fileName?: string }>;
       editorAttachmentsIncomplete?: boolean;
       editorMediaRefs?: Array<{ path: string; contentType: string; fileName?: string }>;
+      editorRewindControlId?: string;
     }
   | { status: "missing-session" }
   | { status: "missing-entry" }

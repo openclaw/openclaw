@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionsForkResult } from "../../../packages/gateway-protocol/src/schema/sessions.js";
@@ -539,7 +539,10 @@ describe("session message-cut methods", () => {
     const profileId = "profile-fork-creator";
     const fork = await invoke("sessions.fork", "user-entry", {
       client: {
-        connect: { scopes: ["operator.write"] },
+        connect: {
+          scopes: ["operator.write"],
+          caps: [GATEWAY_CLIENT_CAPS.SESSION_EDITOR_STORED_VIDEO],
+        },
         authenticatedUserProfile: {
           profileId,
           displayName: "Fork Operator",
@@ -612,6 +615,7 @@ describe("session message-cut methods", () => {
       expect(payload.editorAttachments).toHaveLength(11);
       const pdf = expectDefined(payload.editorAttachments?.at(-1), "restored PDF");
       expect(pdf.fileName).toBe("notes.pdf");
+      assert("data" in pdf);
       expect(Buffer.from(pdf.data, "base64").equals(bytes)).toBe(true);
     },
   );
@@ -658,8 +662,10 @@ describe("session message-cut methods", () => {
     const payload = dashboard.mock.calls[0]![1] as SessionsForkResult;
     expect(payload).not.toHaveProperty("editorAttachmentsIncomplete");
     const image = expectDefined(payload.editorAttachments?.[0], "restored image");
+    assert("data" in image);
     expect(Buffer.from(image.data, "base64").equals(bytes)).toBe(true);
     const pdf = expectDefined(payload.editorAttachments?.[1], "restored PDF");
+    assert("data" in pdf);
     expect(Buffer.from(pdf.data, "base64").equals(document)).toBe(true);
   });
 

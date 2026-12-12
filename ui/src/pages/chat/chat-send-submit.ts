@@ -7,6 +7,7 @@ import { normalizeChatFollowUpModeOverride } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
+import { canSteerChatAttachments } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { canSubmitBeforeChatHistory, parseSlashCommand } from "../../lib/chat/commands.ts";
 import { extractCompanionCommandQuestion } from "../../lib/chat/companion-question.ts";
@@ -604,7 +605,11 @@ export async function handleSendChat(
         : (opts?.followUpMode ??
           host.chatFollowUpMode ??
           normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
-    const allowActiveRunSend = !intent && applyRunPolicy && followUpMode !== "queue";
+    const allowActiveRunSend =
+      !intent &&
+      applyRunPolicy &&
+      followUpMode !== "queue" &&
+      (followUpMode !== "steer" || canSteerChatAttachments(deliveredAttachments));
     const activeRunQueueMode = allowActiveRunSend ? followUpMode : undefined;
     const sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     const queuedText = trimHumanMentions(quotedMessage, effectiveMentions);

@@ -6,7 +6,10 @@ import { createSqliteQueryCache, executeSqliteQuerySync } from "../../infra/kyse
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
-import { isVisibleHistoryNonMessageEventSql } from "./session-accessor.sqlite-history-interval.js";
+import {
+  isVisibleHistoryNonMessageEventSql,
+  parseStoredTranscriptEvent,
+} from "./session-accessor.sqlite-history-interval.js";
 import { buildVisibleHistoryProjection } from "./session-accessor.sqlite-history-projection.js";
 import type {
   VisibleHistoryBoundary,
@@ -14,11 +17,17 @@ import type {
 } from "./session-accessor.sqlite-history-projection.types.js";
 import {
   getActiveTranscriptKysely,
+  readSnapshotEventRows,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
+import { parseOpaqueLeafEntry } from "./session-entry-codec.js";
 import { prepareSessionTranscriptProjectionAppend } from "./session-transcript-projection-append.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
-import { transcriptEventResetNavigationSql, transcriptPredicateSql } from "./transcript-payload.js";
+import {
+  readTranscriptPayload,
+  transcriptEventResetNavigationSql,
+  transcriptPredicateSql,
+} from "./transcript-payload.js";
 
 type CachedHistoryProjection = {
   generation: string;
@@ -169,4 +178,72 @@ export function resolveWorkerVisibleHistoryProjection(
   });
   pruneMapToMaxSize(sessions, 16);
   return history;
+}
+
+export function readRewindEditorMessage(
+  projection: CurrentTranscriptProjection,
+  eventId: string,
+  { controlId, profileId }: { controlId: string; profileId: string },
+  maxBytes: number,
+) {
+  const db = getActiveTranscriptKysely(projection.database);
+  const identities = db
+    .selectFrom("transcript_event_identities")
+    .select(["seq", "event_type"])
+    .where("session_id", "=", projection.resolved.sessionId);
+  const control = executeSqliteQuerySync(
+    projection.database.db,
+    identities
+      .where("event_type", "in", ["leaf", "reset"])
+      .orderBy("seq", "desc")
+      .select("event_id")
+      .limit(1),
+  ).rows[0];
+  if (control?.event_type !== "leaf" || control.event_id !== controlId) {
+    return undefined;
+  }
+  const selection = executeSqliteQuerySync(
+    projection.database.db,
+    identities
+      .where("event_type", "=", "message")
+      .where("event_id", "=", eventId)
+      .where("seq", "<", control.seq),
+  ).rows[0];
+  if (!selection) {
+    return undefined;
+  }
+  const sizes = executeSqliteQuerySync(
+    projection.database.db,
+    db
+      .selectFrom("transcript_events as event")
+      .select("event.seq")
+      .select(transcriptEventReadBytesSql("event").as("payload_bytes"))
+      .where("event.session_id", "=", projection.resolved.sessionId)
+      .where("event.seq", "in", [control.seq, selection.seq]),
+  ).rows;
+  if (
+    sizes.length !== 2 ||
+    sizes.some(
+      (row) =>
+        row.payload_bytes === null ||
+        row.payload_bytes > (row.seq === control.seq ? 4096 : maxBytes),
+    )
+  ) {
+    return undefined;
+  }
+  const rows = readSnapshotEventRows(projection, [control.seq, selection.seq]);
+  const controlRow = rows.find((row) => row.seq === control.seq);
+  const messageRow = rows.find((row) => row.seq === selection.seq);
+  const binding =
+    controlRow &&
+    parseOpaqueLeafEntry(parseStoredTranscriptEvent(readTranscriptPayload(controlRow)))
+      ?.editorRestore;
+  if (binding?.entryId !== eventId || binding.profileId !== profileId || !messageRow) {
+    return undefined;
+  }
+  return {
+    event: parseStoredTranscriptEvent(readTranscriptPayload(messageRow)),
+    eventSeq: selection.seq,
+    seq: selection.seq,
+  };
 }

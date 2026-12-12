@@ -17,6 +17,26 @@ The session control RPC family: session listing and filtering, message send and 
 `agents.defaults.timeoutSeconds`; keep a client's acknowledgment or reply wait
 budget separate. Ending a client-side wait does not abort accepted work.
 
+Clients advertising `session-editor-stored-video` can receive a stored video reference
+from `sessions.fork` or `sessions.rewind` when the video does not fit as an inline
+attachment. Smaller videos still use inline bytes. The reference is bound to the
+original message, the receiving conversation, and the person who restored it. It
+does not grant access to the original or support forwarding to another conversation.
+A later Rewind, branch switch, or reset invalidates an earlier Rewind reference. A
+replacement conversation cannot reuse references from its previous session.
+Incognito uses its existing in-memory session owner for these references. Staged video uploads remain unavailable in Incognito. If a managed video cannot be read or carried in the
+reply, the cut returns `UNAVAILABLE` without changing history.
+
+Send the selector from the editor reply as `chat.send` attachment `storedVideo`,
+without inline `content` or a `videoUploadId`. `hello-ok.policy.attachments.maxStoredVideoBytes`
+sets the current total attachment-byte limit for a send containing a reference.
+Only inline bytes use the attachment space in the WebSocket frame. A lower send
+limit does not prevent restoring a video into a draft, but can prevent resending it.
+If the original video disappears before Send is accepted, the message stays
+in the conversation marked **Not sent**. Choose **Retry** if the video is
+available again. Otherwise, choose **Discard** and attach the video to a new message.
+An accepted same-key retry reconciles the recorded input without reading the original again.
+
 Command replies can include requester-private display text. On the original
 requesting connection, `chat` events carry the display in the message's ordinary
 `content` and `text` fields and its canonical redacted form in

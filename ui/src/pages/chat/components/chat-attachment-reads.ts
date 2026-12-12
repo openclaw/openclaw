@@ -16,7 +16,6 @@ import {
   chatAttachmentBatchBytes,
   type ChatAttachmentLimits,
 } from "./chat-attachment-admission.ts";
-import { resizeChatAttachmentImage } from "./chat-attachment-image.ts";
 
 registerChatComposerEnglish();
 
@@ -419,10 +418,11 @@ export function readChatAttachmentFile(
     };
     reads.updateProgress(entry, 0);
   } else if (imageLimit !== undefined && file.type.startsWith("image/") && file.size > imageLimit) {
-    void resizeChatAttachmentImage(file, imageLimit, preparation.signal, setProcessing).then(
-      readPreparedFile,
-      () => finish("error"),
-    );
+    void retryControlUiImport(() => import("./chat-attachment-image.ts"), preparation.signal)
+      .then(({ resizeChatAttachmentImage }) =>
+        resizeChatAttachmentImage(file, imageLimit, preparation.signal, setProcessing),
+      )
+      .then(readPreparedFile, () => finish("error"));
   } else {
     readPreparedFile(file);
   }

@@ -1,4 +1,6 @@
 import { asNonNegativeFiniteNumber as normalizeAttachmentNumber } from "@openclaw/normalization-core/number-coercion";
+import { Value } from "typebox/value";
+import { StoredVideoReferenceSchema } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { ChatAttachment } from "../chat-attachments.js";
 
 /** RPC attachment payload shape accepted by chat-like gateway methods. */
@@ -44,6 +46,9 @@ export function normalizeRpcAttachmentsToChatAttachments(
 
         return {
           ...(typeof a?.videoUploadId === "string" ? { videoUploadId: a.videoUploadId } : {}),
+          ...(a?.storedVideo !== undefined && Value.Check(StoredVideoReferenceSchema, a.storedVideo)
+            ? { storedVideo: a.storedVideo }
+            : {}),
           type: typeof a?.type === "string" ? a.type : undefined,
           mimeType: typeof a?.mimeType === "string" ? a.mimeType : sourceMimeType,
           fileName: typeof a?.fileName === "string" ? a.fileName : undefined,
@@ -55,6 +60,9 @@ export function normalizeRpcAttachmentsToChatAttachments(
           ...(height !== undefined ? { height } : {}),
         };
       })
-      .filter((a) => a.content !== undefined || a.videoUploadId !== undefined) ?? []
+      .filter(
+        (a) =>
+          a.content !== undefined || a.videoUploadId !== undefined || a.storedVideo !== undefined,
+      ) ?? []
   );
 }

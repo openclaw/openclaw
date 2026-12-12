@@ -2,6 +2,7 @@ import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import {
+  canSteerChatAttachments,
   chatQueueMovableSegments,
   compareChatQueueOrder,
   isMovableChatQueueItem,
@@ -10,25 +11,31 @@ import {
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
+import { requestChatAbort } from "./chat-abort-request.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
   setChatError,
 } from "./chat-history-state.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import type { QueuedChatSendOptions } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
-import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
+import { getChatPendingInputs, mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import { readQueuedMessageById, removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
+import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { canSendVolatileQueueItem, reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
 import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
+import type { ChatHistoryHost } from "./chat-state-contract.ts";
+import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
 import {
   isQueuedMessageBeingEdited,
   QUEUED_MESSAGE_RETRY_CONFLICT_ERROR,
@@ -76,6 +83,58 @@ const resetRetryState = (
   };
 };
 
+export function cancelPendingQueuedChatInput(state: ChatHistoryHost, id: string): boolean {
+  const view = getChatPendingInputs(state);
+  const cancelled = view?.page.items.find(
+    (item) =>
+      `pending-input:${item.id}` === id &&
+      item.state === "cancelled" &&
+      item.endCause === "revoked",
+  );
+  if (cancelled) {
+    void mutateChatPendingInput(state, { kind: "dismiss", inputId: cancelled.id });
+    return true;
+  }
+  const input = view?.queuedInputs.find(
+    (item) => `pending-input:${item.id}` === id && item.queued && item.state === "queued",
+  );
+  const client = state.client;
+  if (!view || !input?.runId) {
+    return false;
+  }
+  if (!client || !state.connected || view.cancelling?.has(input.id)) {
+    return true;
+  }
+  const cancelling = (view.cancelling ??= new Set());
+  cancelling.add(input.id);
+  chatRunPresentation(state).publish();
+  const connectionIsCurrent = captureChatConnectionOwner(state);
+  const current = () => getChatPendingInputs(state) === view && connectionIsCurrent();
+  void requestChatAbort(client, {
+    sessionKey: view.sessionKey,
+    agentId: view.agentId,
+    runId: input.runId,
+    ...(isIncognitoComposerScope(state, view) ? {} : { discardPendingInput: true }),
+  })
+    .then(async (result) => {
+      if (!current()) {
+        return;
+      }
+      if (!result.ok) {
+        state.chatError = formatUiError(result.error);
+        return;
+      }
+      await loadChatHistory(state, { supersedeInFlight: true });
+    })
+    .finally(() => {
+      cancelling.delete(input.id);
+      if (getChatPendingInputs(state) === view) {
+        chatRunPresentation(state).publish();
+      }
+    });
+  return true;
+}
+
 export async function steerQueuedChatMessage(host: ChatHost, id: string): Promise<void> {
   if (id.startsWith("pending-input:")) {
     return mutateChatPendingInput(host, {
@@ -86,7 +145,11 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
   if (chatProviderReviewRow(host)?.providerReview || isInitialChatHistoryUnavailable(host)) {
     return;
   }
-  if (readQueuedMessageById(host, id)?.intent) {
+  const queued = readQueuedMessageById(host, id);
+  if (!canSteerChatAttachments(queued?.attachments)) {
+    return;
+  }
+  if (queued?.intent) {
     setChatError(host, t("chat.goals.admissionImmutable"));
     return;
   }

@@ -352,6 +352,8 @@ export async function sendGatewayHello(
         context.configSnapshot,
         connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.CHAT_VIDEO_UPLOAD) &&
           context.configSnapshot.gateway?.uploads?.enabled !== false,
+        connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_EDITOR_STORED_VIDEO) &&
+          context.configSnapshot.gateway?.uploads?.enabled !== false,
       ),
       allowedSessionVisibilities: allowedSessionVisibilities(context.configSnapshot),
       hasMultipleSessionSharingIdentities: hasMultipleResidentSessionSharingIdentities(),

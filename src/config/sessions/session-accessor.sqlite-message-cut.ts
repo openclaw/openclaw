@@ -132,6 +132,9 @@ export async function mutateSqliteSessionAtMessage(
     expectedState: expectedState ? { ...expectedState } : undefined,
     mode,
     repositoryWorkspaceId: params.repositoryWorkspaceId,
+    ...(mode === "rewind" && preconditions?.rewindEditorProfileId
+      ? { rewindEditorProfileId: preconditions.rewindEditorProfileId }
+      : {}),
     sourceKey,
     targetKey,
   };
@@ -184,6 +187,9 @@ export async function mutateSqliteSessionAtMessage(
               },
               {
                 beforeCommit(receipt) {
+                  if (receipt.value.status === "created") {
+                    preconditions?.assertEditorCurrent?.(receipt.value);
+                  }
                   if (mode === "fork" && receipt.value.status === "created") {
                     // The actor rechecks authority after this observer's await, before install.
                     forkVisibility = receipt.value.entry.visibility;
@@ -418,6 +424,9 @@ function mutatePreparedSqliteSessionAtMessage(
           );
           if (intent.mode === "fork" && mutationResult.status === "created") {
             preconditions?.assertForkVisibilityAllowed?.(mutationResult.entry.visibility);
+          }
+          if (mutationResult.status === "created") {
+            preconditions?.assertEditorCurrent?.(mutationResult);
           }
           const currentIdentity = readSessionIdentitySnapshot(database, identityKeys);
           const publishIdentity = prepareSessionIdentityPublication(

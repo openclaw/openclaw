@@ -6,6 +6,7 @@ import {
 } from "../../../app/settings.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../../i18n/locales/en-chat-goals.ts";
+import { canSteerChatAttachments } from "../../../lib/chat/chat-queue-order.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
 import "../../../components/tooltip.ts";
 import {
@@ -224,7 +225,9 @@ export function createChatComposerContext(
   };
   const sendShortcut = normalizeChatSendShortcut(props.sendShortcut);
   // Keyboard and tooltip share the opposite action, including inherited queue modes.
+  const canSteer = canSteerChatAttachments(props.attachments);
   const alternateFollowUpMode: ChatFollowUpMode | undefined =
+    canSteer &&
     props.connected &&
     sendShortcut === "enter" &&
     showAbortableUi &&
@@ -571,7 +574,7 @@ export function createChatComposerContext(
     preparingAttachments:
       (props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0) > 0,
     isBusy,
-    followUpMode: props.followUpMode,
+    followUpMode: !canSteer && props.followUpMode === "steer" ? "queue" : props.followUpMode,
     alternateFollowUpMode,
     sendShortcut,
     suggestionComposer: props.suggestionComposer,

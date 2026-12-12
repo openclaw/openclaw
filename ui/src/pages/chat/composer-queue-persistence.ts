@@ -77,7 +77,7 @@ export function serializeQueueItemForScope(
     const { dataUrl: _dataUrl, previewUrl: _previewUrl, ...metadata } = attachment;
     // A failed migration owns no Blob yet: retain its inline bytes across reload.
     // Only a payload reference permits removing bytes from the stored queue row.
-    if (item.attachmentPayload) {
+    if (item.attachmentPayload || attachment.storedVideo) {
       return metadata;
     }
     const dataUrl = getChatAttachmentDataUrl(attachment);

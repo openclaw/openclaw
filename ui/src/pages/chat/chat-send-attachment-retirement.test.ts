@@ -7,6 +7,7 @@ import { extractText } from "../../lib/chat/message-extract.ts";
 import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
@@ -19,8 +20,12 @@ import { makeChatHost, makeRequestMock } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { admitHostQueueItems } from "./chat-outbox-recovery.test-support.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
-import { keepVolatileQueuedMessage } from "./chat-queue.ts";
-import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { isSteerableQueuedMessage, keepVolatileQueuedMessage } from "./chat-queue.ts";
+import {
+  flushChatQueueForEvent,
+  resumeStoredChatOutboxes,
+  steerQueuedChatMessage,
+} from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import * as chatSendSupport from "./chat-send-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
@@ -71,6 +76,63 @@ function deliveredAttachmentUrls(message: unknown): unknown[] {
         : [],
   );
 }
+
+it("queues a restored video through an active reply and retires it without local bytes", async () => {
+  const sessionKey = "agent:main:ack-stored-video";
+  const storedVideo = {
+    sessionKey: "agent:main:video-source",
+    agentId: "main",
+    sessionId: "source",
+    entryId: "message",
+    mediaId: "original.mp4",
+    targetSessionKey: sessionKey,
+    targetSessionId: "fork",
+  };
+  const host = makeChatHost({
+    sessionKey,
+    chatRunId: "active",
+    chatMessage: "Watch the original",
+    chatAttachments: [{ id: "video", mimeType: "video/mp4", sizeBytes: 25_000_000, storedVideo }],
+    hello: {
+      ...sessionMutationGatewayHello(),
+      policy: {
+        maxPayload: 25 * 1024 * 1024,
+        attachments: {
+          maxBytes: 19_464_192,
+          maxImageBytes: 6_291_456,
+          maxStoredVideoBytes: 40_000_000,
+        },
+      },
+    },
+    requestHandlers: {
+      "chat.history": idleChatHistory(sessionKey),
+      "chat.send": ({ idempotencyKey }: { idempotencyKey: string }) => ({
+        runId: idempotencyKey,
+        status: "started",
+      }),
+    },
+  });
+  const stop = chatOutboxOwner(host).subscribe(host);
+  try {
+    await handleSendChat(host, undefined, { followUpMode: "steer" });
+    const row = expectDefined(host.chatQueue[0], "queued video");
+    expect(isSteerableQueuedMessage(row)).toBe(false);
+    await steerQueuedChatMessage(host, row.id);
+    expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+    host.chatRunId = null;
+    await flushChatQueueForEvent(host);
+    const sends = host.request.mock.calls.filter(([method]) => method === "chat.send");
+    expect(sends.map(([, params]) => params)).toMatchObject([
+      { message: "Watch the original", attachments: [{ storedVideo }] },
+    ]);
+    expect(sends[0]![1]).not.toHaveProperty("queueMode", "steer");
+    expect(listStoredChatOutboxes(host)).toEqual([]);
+    expect(host.chatError).toBeNull();
+    expect(deliveredAttachmentUrls(host.chatMessages[0])).toEqual(["media://inbound/original.mp4"]);
+  } finally {
+    stop();
+  }
+});
 
 it.each(["visible", "inactive"])(
   "pins attachment bytes before ACK retires the %s outbox",

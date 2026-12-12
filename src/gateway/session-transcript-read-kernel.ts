@@ -387,9 +387,10 @@ export async function filterSessionMessageHistoryVisibility(
     const message = projected.messages.find(
       (entry) => readChatHistoryMessageId(entry) === messageId,
     );
-    return message
-      ? { ...result, message }
-      : { found: false, oversized: false, historyHidden: true };
+    if (!message) {
+      return { found: false, oversized: false, historyHidden: true };
+    }
+    return visibility.requireVisible === "editor" ? result : { ...result, message };
   }
   return result;
 }

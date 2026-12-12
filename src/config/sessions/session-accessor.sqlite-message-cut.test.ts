@@ -33,6 +33,8 @@ import {
   upsertSessionEntryCore as upsertEntry,
 } from "./session-accessor.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
+import { readSessionTranscriptHistoryEventById } from "./session-accessor.sqlite-history.test-support.js";
+import { mutateSqliteSessionAtMessage } from "./session-accessor.sqlite-message-cut.js";
 import {
   agentId,
   sessionKey,
@@ -43,6 +45,7 @@ import { recordSessionParticipant } from "./session-accessor.sqlite-participants
 import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptGenerationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { parseOpaqueLeafEntry } from "./session-entry-codec.js";
 import { refuseInPlaceSessionMessageCutInDatabase } from "./session-message-cut-in-place.kernel.js";
 import { SESSION_MESSAGE_CUT_MAX_BYTES } from "./session-message-cut-read.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir } from "./session-transcript-reconcile.js";
@@ -342,6 +345,40 @@ it("rewinds in place and voids the pre-rewind transcript generation", async () =
     generationRotated: true,
     rotatedSessionIds: [],
   });
+});
+
+it("only the newest matching Rewind control can restore its displaced user message", async () => {
+  const { scope, params } = await createSession();
+  const read = (controlId: string, profileId = "profile-1", entryId = params.entryId) =>
+    readSessionTranscriptHistoryEventById(scope, entryId, {
+      currentOnly: true,
+      maxBytes: SESSION_MESSAGE_CUT_MAX_BYTES,
+      rewindEditor: { controlId, profileId },
+    });
+  const old = await rewind(params);
+  assert(old.status === "created");
+  expect(old.editorRewindControlId).toBeUndefined();
+  const oldControl = (await readEvents(scope)).map(parseOpaqueLeafEntry).findLast(Boolean);
+  assert(oldControl);
+  expect(read(oldControl.id)).toBeUndefined();
+  expect((await switchBranch({ ...params, leafEntryId: "assistant-2" })).status).toBe("created");
+  const cut = await mutateSqliteSessionAtMessage(params, "rewind", undefined, {
+    rewindEditorProfileId: "profile-1",
+  });
+  assert(cut.status === "created" && cut.editorRewindControlId);
+  const controlId = cut.editorRewindControlId;
+  expect(read(controlId)?.event).toMatchObject({ id: params.entryId, message: { role: "user" } });
+  expect(read(controlId, "profile-2")).toBeUndefined();
+  expect(read(controlId, "profile-1", "user-1")).toBeUndefined();
+  expect(
+    readSessionTranscriptHistoryEventById(scope, params.entryId, {
+      currentOnly: true,
+      maxBytes: SESSION_MESSAGE_CUT_MAX_BYTES,
+    }),
+  ).toBeUndefined();
+  expect((await switchBranch({ ...params, leafEntryId: "assistant-2" })).status).toBe("created");
+  expect(read(controlId)).toBeUndefined();
+  expect(readEntry(scope)?.sessionId).toBe(scope.sessionId);
 });
 
 it("refuses a valid physical store replacement before rewind preparation resumes", async () => {

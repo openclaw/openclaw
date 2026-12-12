@@ -354,6 +354,10 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return undefined;
     case "ui/src/pages/chat/components/chat-outputs.tsx":
       return "chat-outputs";
+    case "ui/src/pages/chat/chat-history-actions.ts":
+      return "chat-history-actions";
+    case "ui/src/pages/chat/components/chat-attachment-image.ts":
+      return "chat-attachment-resize";
     case "ui/src/pages/chat/components/chat-attachment-file.tsx":
     case "ui/src/pages/chat/components/chat-attachment-preview-chip.tsx":
     case "ui/src/pages/chat/components/chat-attachment-preview-strip.tsx":

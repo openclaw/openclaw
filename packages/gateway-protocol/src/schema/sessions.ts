@@ -7,7 +7,11 @@ import {
 import { closedObject } from "./closed-object.js";
 import { ErrorShapeSchema } from "./error-shape.js";
 import { HumanMentionsSchema } from "./human-mentions.js";
-import { ChatAttachmentsSchema, ChatHistoryParamsSchema } from "./logs-chat.js";
+import {
+  ChatAttachmentsSchema,
+  ChatHistoryParamsSchema,
+  StoredVideoReferenceSchema,
+} from "./logs-chat.js";
 import { PluginJsonValueSchema } from "./plugin-json-value.js";
 import { NonEmptyString, SessionLabelString } from "./primitives.js";
 import { SessionOwnerSchema } from "./sessions-row.js";
@@ -540,17 +544,27 @@ const SessionEditorAttachmentSchema = closedObject({
   data: Type.String(),
   fileName: Type.Optional(Type.String()),
 });
+const StoredSessionEditorAttachmentSchema = closedObject({
+  mimeType: Type.String(),
+  fileName: Type.Optional(Type.String()),
+  storedVideo: StoredVideoReferenceSchema,
+  sizeBytes: Type.Integer({ minimum: 1 }),
+});
+const SessionEditorAttachmentPayloadSchema = Type.Union([
+  SessionEditorAttachmentSchema,
+  StoredSessionEditorAttachmentSchema,
+]);
 
 export const SessionsRewindResultSchema = closedObject({
   editorText: Type.Optional(Type.String()),
-  editorAttachments: Type.Optional(Type.Array(SessionEditorAttachmentSchema)),
+  editorAttachments: Type.Optional(Type.Array(SessionEditorAttachmentPayloadSchema)),
   editorAttachmentsIncomplete: Type.Optional(Type.Boolean()),
 });
 
 export const SessionsForkResultSchema = closedObject({
   sessionKey: NonEmptyString,
   editorText: Type.Optional(Type.String()),
-  editorAttachments: Type.Optional(Type.Array(SessionEditorAttachmentSchema)),
+  editorAttachments: Type.Optional(Type.Array(SessionEditorAttachmentPayloadSchema)),
   editorAttachmentsIncomplete: Type.Optional(Type.Boolean()),
 });
 

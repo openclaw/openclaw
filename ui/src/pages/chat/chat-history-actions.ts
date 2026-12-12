@@ -2,6 +2,7 @@ import { estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
 import { MAX_DOCUMENT_BYTES, mediaKindFromMime } from "@openclaw/media-core/constants";
 import type { SessionsRewindResult } from "../../api/types.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import { isStoredAttachment } from "../../lib/chat/composer-draft-store-codec.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import {
@@ -10,13 +11,10 @@ import {
 } from "../../lib/sessions/navigation.ts";
 import { generateAttachmentId, releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { RESTORED_ATTACHMENT_BASE64 } from "./attachment-restoration.ts";
-import { requestChatAbort } from "./chat-abort-request.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
 import { resetChatHistoryProjection, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import { getChatPendingInputs, mutateChatPendingInput } from "./chat-pending-inputs.ts";
-import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import type { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import {
@@ -25,63 +23,10 @@ import {
   persistChatComposerState,
 } from "./composer-draft-storage.ts";
 import { chatAttachmentDraftSignature } from "./composer-draft.ts";
-import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
 import { getChatSessionProjection } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { clearChatMessagesFromCache } from "./session-message-cache.ts";
 import type { SessionSnapshotInvalidationReason } from "./session-snapshot-invalidation-events.ts";
-
-export function cancelPendingQueuedChatInput(state: ChatHistoryHost, id: string): boolean {
-  const view = getChatPendingInputs(state);
-  const cancelled = view?.page.items.find(
-    (item) =>
-      `pending-input:${item.id}` === id &&
-      item.state === "cancelled" &&
-      item.endCause === "revoked",
-  );
-  if (cancelled) {
-    void mutateChatPendingInput(state, { kind: "dismiss", inputId: cancelled.id });
-    return true;
-  }
-  const input = view?.queuedInputs.find(
-    (item) => `pending-input:${item.id}` === id && item.queued && item.state === "queued",
-  );
-  const client = state.client;
-  if (!view || !input?.runId) {
-    return false;
-  }
-  if (!client || !state.connected || view.cancelling?.has(input.id)) {
-    return true;
-  }
-  const cancelling = (view.cancelling ??= new Set());
-  cancelling.add(input.id);
-  chatRunPresentation(state).publish();
-  const connectionIsCurrent = captureChatConnectionOwner(state);
-  const current = () => getChatPendingInputs(state) === view && connectionIsCurrent();
-  void requestChatAbort(client, {
-    sessionKey: view.sessionKey,
-    agentId: view.agentId,
-    runId: input.runId,
-    ...(isIncognitoComposerScope(state, view) ? {} : { discardPendingInput: true }),
-  })
-    .then(async (result) => {
-      if (!current()) {
-        return;
-      }
-      if (!result.ok) {
-        state.chatError = formatUiError(result.error);
-        return;
-      }
-      await loadChatHistory(state, { supersedeInFlight: true });
-    })
-    .finally(() => {
-      cancelling.delete(input.id);
-      if (getChatPendingInputs(state) === view) {
-        chatRunPresentation(state).publish();
-      }
-    });
-  return true;
-}
 
 type RewindChatHistoryState = ChatHistoryHost &
   Parameters<typeof persistChatComposerState>[0] &
@@ -130,7 +75,17 @@ export function restoreChatEditorDraft(
   releaseChatAttachmentPayloads(current);
   const attachments: ChatAttachment[] = [];
   let incomplete = result.editorAttachmentsIncomplete;
-  for (const { mimeType, data, fileName } of result.editorAttachments ?? []) {
+  for (const attachment of result.editorAttachments ?? []) {
+    if ("storedVideo" in attachment) {
+      if ("data" in attachment || !isStoredAttachment(attachment)) {
+        incomplete = true;
+        continue;
+      }
+      const { mimeType, fileName, sizeBytes, storedVideo } = attachment;
+      attachments.push({ id: generateAttachmentId(), mimeType, fileName, sizeBytes, storedVideo });
+      continue;
+    }
+    const { mimeType, data, fileName } = attachment;
     const limit =
       mediaKindFromMime(mimeType) === "document" ? MAX_DOCUMENT_BYTES : RESTORED_MEDIA_MAX_BYTES;
     if (

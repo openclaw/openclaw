@@ -5,6 +5,7 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { Menu, type MenuHandle } from "../../../components/solid/menu.tsx";
 import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
 import {
+  canSteerChatAttachments,
   chatQueueMovableSegments,
   isMovableChatQueueItem,
 } from "../../../lib/chat/chat-queue-order.ts";
@@ -361,7 +362,8 @@ function ChatQueueItem(rowProps: {
     !editing() &&
     !item().localCommandName &&
     !item().intent &&
-    (isSteerableQueuedMessage(item()) || item().sendState === "waiting-model");
+    (isSteerableQueuedMessage(item()) ||
+      (item().sendState === "waiting-model" && canSteerChatAttachments(item().attachments)));
   const segment = createMemo(() => reorder().segments.find((ids) => ids.includes(item().id)) ?? []);
   const moveIndex = () => segment().indexOf(item().id);
   const move = () => rowProps.controls.onQueueMove;

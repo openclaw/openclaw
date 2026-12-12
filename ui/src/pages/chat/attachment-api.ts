@@ -28,6 +28,14 @@ function dataUrlToBase64(dataUrl: string): { content: string; mimeType: string }
 export function buildChatApiAttachments(attachments?: readonly ChatAttachment[]) {
   return attachments?.length
     ? attachments.map((attachment) => {
+        if (attachment.storedVideo) {
+          return {
+            type: "file",
+            mimeType: attachment.mimeType,
+            fileName: attachment.fileName,
+            storedVideo: attachment.storedVideo,
+          };
+        }
         const dataUrl = getChatAttachmentDataUrl(attachment);
         const parsed = dataUrl ? dataUrlToBase64(dataUrl) : null;
         if (!parsed) {

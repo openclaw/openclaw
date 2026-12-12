@@ -86,10 +86,13 @@ export function buildLocalUserMessage(
     // Retained content owns inline bytes before outbox cleanup releases Blob URLs.
     // Initial prompts allow available previews; delivered turns require every byte.
     const dataUrl = retention ? getChatAttachmentDataUrl(attachment) : undefined;
-    if (retention === "complete" && !dataUrl) {
+    const storedUrl = attachment.storedVideo
+      ? `media://inbound/${encodeURIComponent(attachment.storedVideo.mediaId)}`
+      : undefined;
+    if (retention === "complete" && !dataUrl && !storedUrl) {
       return null;
     }
-    const previewUrl = dataUrl || getChatAttachmentPreviewUrl(attachment);
+    const previewUrl = dataUrl || storedUrl || getChatAttachmentPreviewUrl(attachment);
     if (!previewUrl) {
       continue;
     }
