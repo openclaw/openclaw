@@ -4,6 +4,7 @@ import {
   format,
   type FormattingOptions,
   modify,
+  type Node as JsoncParserNode,
   parseTree,
 } from "jsonc-parser/lib/esm/main.js";
 import { OcPathEditError } from "../edit-error.js";
@@ -83,26 +84,75 @@ export function insertJsoncOcPath(
   }
   const segment = typeof indexOrKey === "number" && indexOrKey < 0 ? -1 : indexOrKey;
   const editPath = [...target.path, segment];
-  return applyJsoncEdit(ast, editPath, newValue, typeof segment === "number", parentPath.file);
-}
-
-function applyJsoncEdit(
-  ast: JsoncAst,
-  path: JsoncEditPath,
-  newValue: JsoncValue,
-  isArrayInsertion: boolean,
-  file: string,
-): JsoncAst {
-  const edits = modify(
-    ast.raw,
-    path,
-    jsoncValueToJson(newValue, `oc://${file}/${path.join("/")}`),
-    { formattingOptions: FORMATTING, isArrayInsertion },
-  );
+  const value = jsoncValueToJson(newValue, `oc://${parentPath.file}/${editPath.join("/")}`);
+  const container = tree && findEffectiveJsoncNode(tree, target.path);
+  const ownLine = container && insertEntryOnOwnLine(ast.raw, container, segment, value);
+  if (ownLine) {
+    return reparse(ownLine);
+  }
+  const edits = modify(ast.raw, editPath, value, {
+    formattingOptions: FORMATTING,
+    isArrayInsertion: typeof segment === "number",
+  });
   if (edits.length === 0) {
     throw new OcPathEditError("unresolved");
   }
   return reparse(applyEdits(ast.raw, edits));
+}
+
+// modify() inserts beside the neighboring entry and reformats that whole line, which moves the
+// neighbor's trailing comment onto the new entry. When the neighbor owns its line, the new entry
+// gets its own line instead and every existing byte stays in place. Other layouts use modify().
+function insertEntryOnOwnLine(
+  raw: string,
+  container: JsoncParserNode,
+  segment: string | number,
+  value: unknown,
+): string | undefined {
+  const entries = container.children ?? [];
+  const appending = typeof segment === "string" || segment < 0 || segment >= entries.length;
+  const anchor = appending ? entries.at(-1) : entries[segment];
+  if (!anchor) {
+    return undefined;
+  }
+  const lineStart = raw.lastIndexOf("\n", anchor.offset - 1) + 1;
+  const indent = raw.slice(lineStart, anchor.offset);
+  const anchorEnd = anchor.offset + anchor.length;
+  const newline = raw.indexOf("\n", anchorEnd);
+  if (!/^[ \t]*$/.test(indent) || newline < 0) {
+    return undefined;
+  }
+  const lineEnd = raw[newline - 1] === "\r" ? newline - 1 : newline;
+  const eol = raw.slice(lineEnd, newline + 1);
+  const text = JSON.stringify(value, null, FORMATTING.tabSize).replaceAll("\n", eol + indent);
+  const entry = typeof segment === "string" ? `${JSON.stringify(segment)}: ${text}` : text;
+  if (!appending) {
+    // Comment lines directly above an entry describe it, so the new entry goes above them.
+    let insertAt = lineStart;
+    for (
+      let above = raw.lastIndexOf("\n", insertAt - 2) + 1;
+      insertAt > 0 && /^[ \t]*\/\/.*\r?\n$/.test(raw.slice(above, insertAt));
+      above = raw.lastIndexOf("\n", above - 2) + 1
+    ) {
+      insertAt = above;
+    }
+    return `${raw.slice(0, insertAt)}${indent}${entry},${eol}${raw.slice(insertAt)}`;
+  }
+  // Only a comma, whitespace and one comment may follow the last entry on its line.
+  const tail = /^[ \t]*(,?)[ \t]*(?:\/\/.*|\/\*(?:(?!\*\/).)*\*\/[ \t]*)?$/.exec(
+    raw.slice(anchorEnd, lineEnd),
+  );
+  if (!tail) {
+    return undefined;
+  }
+  const trailingComma = tail[1] === ",";
+  return [
+    raw.slice(0, anchorEnd),
+    trailingComma ? "" : ",",
+    raw.slice(anchorEnd, lineEnd),
+    `${eol}${indent}${entry}${trailingComma ? "," : ""}`,
+    raw.slice(lineEnd),
+  ].join("");
 }
 
 function reparse(nextRaw: string): JsoncAst {

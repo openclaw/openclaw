@@ -217,6 +217,63 @@ describe("setOcPath", () => {
     expect(md).toEqual(before);
   });
 
+  const commentedJsonc = [
+    "{",
+    '  "items": [',
+    '    { "id": "a" }, // first',
+    "    // fallback",
+    '    { "id": "b" } // second',
+    "  ],",
+    '  "plugins": {',
+    '    "github": { "enabled": true } // vcs',
+    "  }",
+    "}",
+    "",
+  ];
+  it.each([
+    [
+      "appended array item",
+      "items/+",
+      '{"id":"c"}',
+      [4, 5, ['    { "id": "b" }, // second', "    {", '      "id": "c"', "    }"]],
+    ],
+    [
+      "indexed array item",
+      "items/+1",
+      '{"id":"new"}',
+      [3, 3, ["    {", '      "id": "new"', "    },"]],
+    ],
+    [
+      "object key",
+      "plugins/+slack",
+      '{"enabled":false}',
+      [
+        7,
+        8,
+        [
+          '    "github": { "enabled": true }, // vcs',
+          '    "slack": {',
+          '      "enabled": false',
+          "    }",
+        ],
+      ],
+    ],
+  ] as const)(
+    "keeps neighboring JSONC comments on their own entries when inserting an %s",
+    (_kind, path, value, [from, to, lines]) => {
+      const expected = commentedJsonc.toSpliced(from, to - from, ...lines).join("\n");
+      const raw = commentedJsonc.join("\n");
+      expect(edit(parseJsonc(raw), `oc://config.jsonc/${path}`, value).raw).toBe(expected);
+    },
+  );
+
+  it("appends a JSONC array item after a CRLF trailing comment", () => {
+    const raw = '{\r\n  "items": [\r\n    1 // one\r\n  ]\r\n}\r\n';
+    expect(edit(parseJsonc(raw), "oc://config.jsonc/items/+", "2").raw).toBe(
+      '{\r\n  "items": [\r\n    1, // one\r\n    2\r\n  ]\r\n}\r\n',
+    );
+  });
+
   it.each([
     [parseMd("---\nn: x\n---\n"), "oc://X.md/[frontmatter]/n", "new", "---\nn: new\n---\n"],
     [parseJsonc('{"k":1}'), "oc://config/k", "99", '{"k":99}'],
