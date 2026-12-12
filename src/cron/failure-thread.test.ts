@@ -6,6 +6,7 @@ import type { CronConfig } from "../config/types.cron.js";
 import { resolveFailureDestination } from "./delivery-plan.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
 import { normalizeCronJobPatch } from "./normalize.js";
+import { toPublicCronJob } from "./public-job.js";
 import { createNoopLogger } from "./service.test-harness.js";
 import { mergeCronDelivery, mergeCronFailureAlert } from "./service/delivery-merge.js";
 import { finalizeCronFailureNotifications, resolveFailureAlert } from "./service/failure-alerts.js";
@@ -139,20 +140,27 @@ describe("failure destination threads", () => {
         ...(layer === "clear" ? { failureDestination: { threadId: null } } : {}),
       },
     });
+    const stored = projectCronJobThroughStorageCodec(job);
+    expect(alert({}, stored)).toMatchObject({ to, threadId });
+    expect(toPublicCronJob(stored)).not.toHaveProperty("directFailureAlert");
+    applyJobPatch(stored, { delivery: { channel: "slack", to: "C123" } });
+    const moved = projectCronJobThroughStorageCodec(stored);
     const deferredNotifications: DeferredCronNotifications = [];
     finalizeCronFailureNotifications(
       { deps: { nowMs: Date.now, log: createNoopLogger() } },
       {
-        job,
-        alertConfig: alert({}, job),
+        job: moved,
+        alertConfig: alert({}, moved),
         result: { status: "error", startedAt: Date.now() },
         completionStatus: "failed",
         deferredNotifications,
       },
     );
     expect(deferredNotifications).toMatchObject([
-      { kind: "failure-alert", route: { to, threadId } },
+      { kind: "failure-alert", route: { channel: "slack", to: "C123", threadId: undefined } },
     ]);
+    applyJobPatch(moved, { failureAlert: null });
+    expect(moved.directFailureAlert).toBeUndefined();
   });
 
   it("normalizes, merges and persists explicit threads and clears", () => {
