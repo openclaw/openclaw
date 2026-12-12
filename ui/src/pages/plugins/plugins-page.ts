@@ -360,6 +360,13 @@ export function createPluginsPage(options: {
     ) {
       return;
     }
+    if (
+      event.target instanceof HTMLInputElement &&
+      event.target.value &&
+      event.target.closest(".search-field")
+    ) {
+      return;
+    }
     const progress = targets.openInstallAction();
     if (progress) {
       progress.dismiss();
