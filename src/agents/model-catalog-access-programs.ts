@@ -31,24 +31,6 @@ export function resolveModelCatalogAccessPrograms(params: {
 }): CyberAccessProgram[] | undefined {
   const { snapshot, entry, evaluation, runtimeId } = params;
   const provider = normalizeProviderId(entry.provider);
-  // Another provider's failed refresh says nothing about this account. A failure without a
-  // provider scope (or a bare flag) still counts for every provider: stale rows never grant.
-  const failures: NonNullable<ModelCatalogSnapshot["refreshFailures"]> = snapshot.refreshFailures
-    ?.length
-    ? snapshot.refreshFailures
-    : snapshot.refreshFailed
-      ? [{ acquisition: "provider" }]
-      : [];
-  if (
-    !params.isCurrent() ||
-    evaluation.availability !== true ||
-    failures.some(
-      (failure) => !failure.provider || normalizeProviderId(failure.provider) === provider,
-    ) ||
-    snapshot.pendingProviders?.some((pending) => normalizeProviderId(pending) === provider)
-  ) {
-    return undefined;
-  }
   const native =
     evaluation.runtimeAuth?.id === runtimeId && evaluation.runtimeAuth.source === "native";
   const credential = evaluation.selectedCredential;
@@ -65,7 +47,27 @@ export function resolveModelCatalogAccessPrograms(params: {
   const outcomes = native
     ? snapshot.nativeProviderOutcomes?.[runtimeId]
     : snapshot.providerOutcomes;
-  const outcome = outcomes?.find(
+  if (!outcomes?.length || evaluation.availability !== true) {
+    return undefined;
+  }
+  // Another provider's failed refresh says nothing about this account. A failure without a
+  // provider scope (or a bare flag) still counts for every provider: stale rows never grant.
+  const failures: NonNullable<ModelCatalogSnapshot["refreshFailures"]> = snapshot.refreshFailures
+    ?.length
+    ? snapshot.refreshFailures
+    : snapshot.refreshFailed
+      ? [{ acquisition: "provider" }]
+      : [];
+  if (
+    !params.isCurrent() ||
+    failures.some(
+      (failure) => !failure.provider || normalizeProviderId(failure.provider) === provider,
+    ) ||
+    snapshot.pendingProviders?.some((pending) => normalizeProviderId(pending) === provider)
+  ) {
+    return undefined;
+  }
+  const outcome = outcomes.find(
     (candidate) =>
       normalizeProviderId(candidate.provider) === normalizeProviderId(entry.provider) &&
       (native ||
