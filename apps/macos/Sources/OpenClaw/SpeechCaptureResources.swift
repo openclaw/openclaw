@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import OpenClawKit
+import OSLog
 import Speech
 import SwabbleKit
 
@@ -19,6 +20,7 @@ final class SpeechCaptureResources {
         let error: Error?
     }
 
+    private static let logger = Logger(subsystem: "ai.openclaw", category: "speech.capture")
     private let mode: Mode
     private var recognizerCache = SpeechRecognizerCache()
     private var engine: AVAudioEngine?
@@ -51,8 +53,10 @@ final class SpeechCaptureResources {
         return recognizer
     }
 
+    /// `inputUID` is the microphone chosen in Settings; nil or an unavailable device uses the system default.
     func start(
         localeID: String,
+        inputUID: String? = nil,
         onAudioLevel: (@Sendable (Double) -> Void)? = nil,
         onUpdate: @escaping @Sendable (Update) -> Void) throws
     {
@@ -66,7 +70,10 @@ final class SpeechCaptureResources {
             SpeechRecognitionRequestPolicy.configureInteractiveTranscription(request)
         }
 
-        guard AudioInputDeviceObserver.hasUsableDefaultInputDevice() else {
+        let selection = AudioInputDeviceObserver.resolveSelection(inputUID)
+        // AVAudioEngine materializes inputNode from the system default before CurrentDevice can bind.
+        // Without a usable default, accessing inputNode can SIGABRT even when another UID is alive.
+        guard selection.resolvedUID != nil, AudioInputDeviceObserver.hasUsableDefaultInputDevice() else {
             self.engine = nil
             throw NSError(domain: self.mode.rawValue, code: self.mode == .dictation ? 2 : 1, userInfo: [
                 NSLocalizedDescriptionKey: "No usable audio input device available",
@@ -75,6 +82,9 @@ final class SpeechCaptureResources {
         let engine = self.engine ?? AVAudioEngine()
         self.engine = engine
         let input = engine.inputNode
+        // Bind before reading the format so the tap matches the selected device.
+        _ = AudioInputDeviceObserver.bindSelectedInputIfNeeded(
+            selection, to: input, logger: Self.logger, context: self.mode.rawValue)
         let format = input.outputFormat(forBus: 0)
         if self.mode == .voiceWake, !(format.channelCount > 0 && format.sampleRate > 0) {
             throw NSError(domain: self.mode.rawValue, code: 1, userInfo: [

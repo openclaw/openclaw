@@ -1,8 +1,10 @@
 import AVFoundation
 import OpenClawKit
+import OSLog
 import SwiftUI
 
 actor MicLevelMonitor {
+    private static let logger = Logger(subsystem: "ai.openclaw", category: "audio.meter")
     private var engine: AVAudioEngine?
     private var update: (@MainActor @Sendable (Double) -> Void)?
     private var deliveryTask: Task<Void, Never>?
@@ -13,7 +15,11 @@ actor MicLevelMonitor {
     private let minimumUpdateInterval: Duration = .milliseconds(125)
     private let minimumLevelDelta = 0.02
 
-    func start(onLevel: @MainActor @Sendable @escaping (Double) -> Void) async throws {
+    /// `inputUID` is the microphone chosen in Settings; nil or an unavailable device meters the system default.
+    func start(
+        inputUID: String? = nil,
+        onLevel: @MainActor @Sendable @escaping (Double) -> Void) async throws
+    {
         guard AppLaunchRuntimePlan.current.allowsActivation ||
             AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         else {
@@ -25,11 +31,15 @@ actor MicLevelMonitor {
         }
         self.lastUpdate = .now
         self.lastPublishedLevel = self.smoothedLevel
-        guard AudioInputDeviceObserver.hasUsableDefaultInputDevice() else {
+        let selection = AudioInputDeviceObserver.resolveSelection(inputUID)
+        // AVAudioEngine materializes inputNode from the system default before CurrentDevice can bind.
+        guard selection.resolvedUID != nil, AudioInputDeviceObserver.hasUsableDefaultInputDevice() else {
             throw Self.inputError("No usable audio input device available")
         }
         let engine = AVAudioEngine()
         let input = engine.inputNode
+        _ = AudioInputDeviceObserver.bindSelectedInputIfNeeded(
+            selection, to: input, logger: Self.logger, context: "mic meter")
         let format = input.outputFormat(forBus: 0)
         guard format.channelCount > 0, format.sampleRate > 0 else {
             throw Self.inputError("No audio input available")
