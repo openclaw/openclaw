@@ -8,6 +8,7 @@ import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js"
 import {
   extractAssistantPhaseText,
   extractFirstTextBlock,
+  isSilentAssistantTranscriptMessage,
   readTerminalSourceReplyDeliveryMirror,
   resolveAssistantMessagePhase,
 } from "../../shared/chat-message-content.js";
@@ -163,7 +164,9 @@ function extractRecentConversationText(
       message.role === "assistant" &&
       (sourceReplyMirror ||
         (message.stopReason === "stop" &&
+          message.endTurn !== false &&
           !message.errorMessage &&
+          !isSilentAssistantTranscriptMessage(message) &&
           resolveAssistantMessagePhase(message) !== "commentary" &&
           message.openclawStreamFallback === undefined &&
           message.openclawAsyncDelivery === undefined &&
