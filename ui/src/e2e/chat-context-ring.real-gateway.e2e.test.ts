@@ -122,7 +122,9 @@ async function controlUsage(page: Page) {
     costScale: 1,
     held: [] as Array<{ key?: string; deliver: () => void }>,
     requests: [] as UsageFrame[],
-    responses: [] as Array<UsageFrame & { ok: boolean; ms: number }>,
+    responses: [] as Array<
+      UsageFrame & { ok: boolean; ms: number; contextWeight?: string; computing?: boolean }
+    >,
   };
   const sent = new Map<string, UsageFrame>();
   const sockets: WebSocketRoute[] = [];
@@ -172,7 +174,21 @@ async function controlUsage(page: Page) {
           } else {
             socket.send(data);
           }
-          state.responses.push({ ...request, ok: frame.ok === true, ms: Date.now() - request.at });
+          const row = (asOptionalRecord(frame.payload)?.sessions as unknown[] | undefined)
+            ?.map((entry) => asOptionalRecord(entry))
+            .find((entry) => entry?.key === request.key);
+          state.responses.push({
+            ...request,
+            ok: frame.ok === true,
+            ms: Date.now() - request.at,
+            contextWeight:
+              row?.contextWeight === undefined
+                ? "omitted"
+                : row.contextWeight === null
+                  ? "null"
+                  : "present",
+            computing: row?.computing === true,
+          });
         };
         if (state.mode === "hold") {
           state.held.push({ key: request.key, deliver });
@@ -663,9 +679,20 @@ suite.define(() => {
           });
           const released = Date.now();
           usage.releaseOne(alpha.key);
-          await popover(page).locator(".chat-context__legend").waitFor({ timeout: 10_000 });
-          const breakdownAfterRelease = Date.now() - released;
           await expect.poll(alphaRequests).toBeGreaterThan(requestsAtRelease);
+          const delivered = usage.state.responses.findLast(
+            (response) => response.key === alpha.key,
+          );
+          const breakdownAfterRelease = await popover(page)
+            .locator(".chat-context__legend")
+            .waitFor({ timeout: delivered?.contextWeight === "present" ? 10_000 : 1_000 })
+            .then(
+              () => Date.now() - released,
+              () => null,
+            );
+          if (delivered?.contextWeight === "present") {
+            expect(breakdownAfterRelease).not.toBeNull();
+          }
           if (sample === 0) {
             await shot(page, "run-drift-released");
           }
@@ -675,6 +702,8 @@ suite.define(() => {
             opened,
             moved,
             breakdownAfterReleaseMs: breakdownAfterRelease,
+            deliveredContextWeight: delivered?.contextWeight,
+            deliveredComputing: delivered?.computing,
             usageRequestsBeforeBreakdown: usage.state.requests.length - before,
             runActive: await chatControls(page).stop.isVisible(),
           });
