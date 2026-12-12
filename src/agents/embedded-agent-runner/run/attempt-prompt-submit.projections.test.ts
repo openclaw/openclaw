@@ -742,10 +742,19 @@ describe("durable model prompt projection at provider dispatch", () => {
     { body: "plain", nested: false, hook: false, restart: false },
     { body: "forwarded inter-session", nested: true, hook: false, restart: false },
     { body: "hook", nested: false, hook: true, restart: false },
+    { body: "prepared body", nested: false, hook: true, restart: false, prepared: true },
+    {
+      body: "prepared canonical",
+      nested: false,
+      hook: true,
+      restart: false,
+      prepared: true,
+      canonicalHook: true,
+    },
     { body: "restart with frozen prompt", nested: false, hook: false, restart: true },
   ])(
     "replays an inter-session turn with its stored provenance envelope: $body body",
-    async ({ nested, hook, restart }) => {
+    async ({ nested, hook, restart, prepared, canonicalHook }) => {
       await withOpenClawTestState({ label: "inter-session-model-prompt" }, async (state) => {
         const target = {
           ...(await prepareTarget(
@@ -791,7 +800,8 @@ describe("durable model prompt projection at provider dispatch", () => {
         await submit(session, {
           attempt: { sessionId, userTurnTranscriptRecorder: recorder },
           transcriptPrompt: annotated,
-          modelPrompt: hook ? `hook before hidden\n\n${body}` : body,
+          modelPrompt: hook ? `hook before hidden\n\n${canonicalHook ? annotated : body}` : body,
+          modelPromptProvenance: prepared ? provenance : undefined,
           runtimeContextMessage: restart
             ? buildRuntimeContextCustomMessage(RESTART_RECOVERY_INTERRUPTION_NOTE, [
                 { kind: "runtime-instruction", text: RESTART_RECOVERY_INTERRUPTION_NOTE },
@@ -819,8 +829,13 @@ describe("durable model prompt projection at provider dispatch", () => {
         expect(firstUser(requests[0]!)).toContain("sourceSession=agent:main:parent");
         expect(firstUser(requests[0]!)).toContain(task);
         expect(firstUser(requests[1]!)).toBe(firstUser(requests[0]!));
-        // A replacement that drops the source envelope is ignored.
-        expect(JSON.stringify(requests)).not.toContain("hidden");
+        if (prepared) {
+          expect(firstUser(requests[0]!)).toContain("hook before hidden");
+          expect(firstUser(requests[0]!).match(/\[Inter-session message\]/g)).toHaveLength(1);
+        } else {
+          // An unprepared replacement that drops the source envelope is ignored.
+          expect(JSON.stringify(requests)).not.toContain("hidden");
+        }
         if (restart) {
           expect(
             JSON.stringify(requests[0]).split(RESTART_RECOVERY_INTERRUPTION_NOTE),
@@ -830,7 +845,13 @@ describe("durable model prompt projection at provider dispatch", () => {
           ).toHaveLength(2);
         }
         // The embedded harness freezes the dispatched envelope, so no fallback can re-capture it.
-        expect(readModelPromptProjection(recorder.getPersistedMessage!())).toBe(annotated);
+        const frozen = readModelPromptProjection(recorder.getPersistedMessage!());
+        if (prepared) {
+          expect(frozen).toContain("hook before hidden");
+          expect(frozen?.startsWith(annotated.slice(0, -task.length))).toBe(true);
+        } else {
+          expect(frozen).toBe(annotated);
+        }
       });
     },
   );
