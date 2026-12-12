@@ -1402,9 +1402,7 @@ async function seedTeamBootPublication(
         ...(api ? {} : { profileId: "startup-fixture" }),
         account: { accountId: 1, login: "startup-fixture", avatarUrl: null },
       },
-      ...(api
-        ? { snapshot: { sourceHeadCommit, sourceIndexTree: workspaceTree, workspaceTree } }
-        : {}),
+      ...(api ? { snapshot: { sourceHeadCommit, workspaceTree } } : {}),
       assertCurrent() {},
     });
     if (api) {
