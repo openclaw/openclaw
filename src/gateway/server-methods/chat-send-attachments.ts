@@ -68,13 +68,10 @@ export async function prepareChatSendAttachments(params: {
     }
 
     if (normalizedAttachments.length > 0) {
-      // Refuse before parsing or persistence; device folders cannot receive staged files.
-      if (
+      const deviceFolder = Boolean(
         (admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry)
-          ?.deviceFolder
-      ) {
-        throw new Error(DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED);
-      }
+          ?.deviceFolder,
+      );
       const prepareAttachmentsStartedAtMs = performance.now();
       await measureDiagnosticsTimelineSpan(
         "gateway.chat_send.prepare_attachments",
@@ -113,6 +110,14 @@ export async function prepareChatSendAttachments(params: {
             ? parsed.message
             : stripImageMediaMarkers(parsed.message, parsed.offloadedRefs);
           offloadedRefs = parsed.offloadedRefs;
+          // Device folders cannot receive staged files; only images the model sees inline pass.
+          if (
+            deviceFolder &&
+            (!parsedSupportsImages ||
+              offloadedRefs.some((ref) => !ref.mimeType.startsWith("image/")))
+          ) {
+            throw new Error(DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED);
+          }
           if (normalizedAttachments.some((a) => a.videoUploadId !== undefined)) {
             const bytes =
               offloadedRefs.reduce((n, ref) => n + ref.sizeBytes, 0) +

@@ -160,6 +160,9 @@ export function requiresNewSessionModelSetup(options: {
 
 // Pasted-text cards submit as message text, so placements without file transfer accept them.
 const uploadsFile = (attachment: ChatAttachment) => !isPastedTextAttachment(attachment);
+// Device folders send images to the model inline; any other file would need staging.
+const stagesIntoDeviceFolder = (attachment: ChatAttachment) =>
+  uploadsFile(attachment) && !attachment.mimeType.startsWith("image/");
 
 // The flow consumes these gates; keep their read contract independent of its class.
 type SubmitGateDraft = {
@@ -338,7 +341,7 @@ export function resolveNewSessionSubmitBlock(
         ),
     };
   }
-  if (place.deviceFolder && draft.attachmentDraft.attachments.some(uploadsFile)) {
+  if (place.deviceFolder && draft.attachmentDraft.attachments.some(stagesIntoDeviceFolder)) {
     return { gate: "folder", reason: t("newSession.deviceFolderAttachmentsUnsupported") };
   }
   if (!agents?.agentsList) {

@@ -52,11 +52,12 @@ async function mediaFixture(kind: WorkerSessionWorkspace["kind"], workspaceOnly 
     },
   );
   const input = turn("media-policy");
-  const prepare = (media: MediaFact[], history: AgentMessage[] = []) =>
+  const prepare = (media: MediaFact[], history: AgentMessage[] = [], modelHasVision = true) =>
     prepareWorkerTurnMedia({
       turn: {
         ...input,
         media,
+        modelHasVision,
         config:
           kind === "device-folder"
             ? input.config
@@ -143,17 +144,39 @@ it.each(["local", "repository"] as const)(
   },
 );
 
-it("refuses device-folder attachments and does not restage a refused one from history", async () => {
+it("sends device-folder images inline and refuses attachments that would need a staged file", async () => {
+  const image = createSolidPngBuffer(2, 2, { r: 0, g: 0, b: 255 });
+  const savedImage = await saveMediaBuffer(image, "image/png", "inbound");
+  const imageFact: MediaFact = {
+    url: `media://inbound/${savedImage.id}`,
+    contentType: "image/png",
+  };
   const saved = await saveMediaBuffer(Buffer.from("Refused note"), "text/plain", "inbound");
   const fact: MediaFact = { path: saved.path, contentType: "text/plain" };
   const { prepare, stageAttachments } = await mediaFixture("device-folder");
-  await expect(prepare([fact])).rejects.toThrow("Attachments are not supported");
-  const refused = {
-    role: "user",
-    content: [{ type: "text", text: "Read the note" }],
-    timestamp: 1,
-    __openclaw: { media: [fact] },
-  } as AgentMessage;
-  await expect(prepare([], [refused])).resolves.toBeDefined();
+
+  const prepared = await prepare([imageFact]);
+  expect(prepared.images).toHaveLength(1);
+  expect(prepared.prompt).toEqual([
+    { type: "text", text: "Inspect this workspace" },
+    expect.objectContaining({ type: "image" }),
+  ]);
+
+  await expect(prepare([fact])).rejects.toThrow("accept only images");
+  await expect(prepare([imageFact, fact])).rejects.toThrow("accept only images");
+  await expect(prepare([imageFact], [], false)).rejects.toThrow("accept only images");
+  const userTurn = (text: string, timestamp: number, media: MediaFact) =>
+    ({
+      role: "user",
+      content: [{ type: "text", text }],
+      timestamp,
+      __openclaw: { media: [media] },
+    }) as AgentMessage;
+  const history = [userTurn("Read the note", 1, fact), userTurn("Look at this", 2, imageFact)];
+  const followUp = await prepare([], history);
+  expect(followUp.history[1]).toHaveProperty("content", [
+    { type: "text", text: "Look at this" },
+    expect.objectContaining({ type: "image" }),
+  ]);
   expect(stageAttachments).not.toHaveBeenCalled();
 });

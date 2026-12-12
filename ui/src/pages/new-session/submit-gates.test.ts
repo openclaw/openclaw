@@ -170,6 +170,42 @@ describe("DraftSubmissionFlow submit gates", () => {
     expect(flow.submitBlock()).toBeUndefined();
   });
 
+  it("admits images into an existing device folder and blocks files that need staging", async () => {
+    const { place, flow, gateway } = deviceFixture(
+      "runner",
+      {
+        id: "openclaw",
+        source: "agent",
+        cloudPlacementExecutionMode: "worker-turn",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      },
+      { deviceFolders: true },
+    );
+    await gateway.refreshCloudProfiles();
+    place.selectDevice("runner");
+    place.selectDeviceFolder("/srv/project");
+    expect(place.deviceFolder).toEqual({ deviceId: "runner", path: "/srv/project" });
+    const attachment = (fileName: string, mimeType: string) => ({
+      id: fileName,
+      fileName,
+      mimeType,
+      dataUrl: `data:${mimeType};base64,aQ==`,
+    });
+
+    flow.attachmentDraft.replace([attachment("shot.png", "image/png")]);
+    expect(flow.submitBlock()).toBeUndefined();
+
+    flow.attachmentDraft.replace([
+      attachment("shot.png", "image/png"),
+      attachment("notes.txt", "text/plain"),
+    ]);
+    expectGate(
+      flow,
+      "folder",
+      "OpenClaw can’t send file attachments to an existing folder on a device. Remove the file attachments or choose another workspace.",
+    );
+  });
+
   it.each(["retry", "choose-workspace"] as const)(
     "retains a saved project after failed discovery until %s resolves the choice",
     async (recovery) => {

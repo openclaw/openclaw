@@ -23,6 +23,7 @@ import { readLocalMediaFile } from "../../media/local-media-access.js";
 import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
 import {
   applyRunHydrationSuppression,
+  isImageMediaFact,
   readPersistedMediaFacts,
   type MediaFact,
 } from "../../media/media-facts.js";
@@ -110,6 +111,16 @@ export async function prepareWorkerTurnMedia(params: {
         ...(localWorkspace ? [localWorkspace] : []),
       ];
   const modelHasVision = turn.modelHasVision === true;
+  // A device folder receives no staged files: current images must reach the model as pixels.
+  if (
+    deviceFolder &&
+    (media.some(
+      (fact) => resolveMediaFactLocalRef(fact) && !(modelHasVision && isImageMediaFact(fact)),
+    ) ||
+      (!modelHasVision && (turn.images?.length ?? 0) > 0))
+  ) {
+    throw new Error(DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED);
+  }
   const mediaOptions = {
     workspaceDir: localWorkspace ?? params.remoteWorkspaceDir,
     model: { input: modelHasVision ? ["text", "image"] : ["text"] },
@@ -192,9 +203,9 @@ export async function prepareWorkerTurnMedia(params: {
       stagedPaths.add(remotePath);
       return remotePath;
     };
-    // A device folder cannot receive staged files. Replayed history keeps its text but is not
-    // staged, so one refused attachment cannot make every later turn fail.
-    for (const input of deviceFolder ? [current] : inputs) {
+    // Replayed history keeps its text and inline images but is never staged into a device folder,
+    // so one refused attachment cannot make every later turn fail.
+    for (const input of deviceFolder ? [] : inputs) {
       for (const fact of input.media) {
         const ref = resolveMediaFactLocalRef(fact);
         if (!ref) {
@@ -244,9 +255,6 @@ export async function prepareWorkerTurnMedia(params: {
         const identity = createHash("sha256").update(data).digest("hex");
         input.files.add(await stageFile(data, identity, "image"));
       }
-    }
-    if (staging && deviceFolder) {
-      throw new Error(DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED);
     }
     if (staging) {
       if (!params.tunnel.stageAttachments) {

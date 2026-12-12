@@ -25,6 +25,10 @@ export async function stageReplyMedia(params: {
     params.assertCurrent?.();
   };
   assertCurrent();
+  // A device folder's worker reads no Gateway paths; its turn sends managed images inline.
+  if (sessionEntry?.deviceFolder) {
+    return { staged: new Map<number, string>() };
+  }
   const stagingWorkspaceDir =
     resolveIngressWorkspaceOverrideForSessionRun({
       spawnedBy: sessionEntry?.spawnedBy,

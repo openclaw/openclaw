@@ -3,11 +3,13 @@ import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import * as sandboxWorkspace from "../../agents/sandbox/context.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
@@ -343,6 +345,51 @@ it("stages managed session follow-ups in their projection and rejects unrelated 
       code: "ENOENT",
     });
   }
+});
+
+it("accepts device-folder images inline and refuses uploads that need a staged file", async ({
+  state,
+}) => {
+  const cfg = attachmentConfig(state);
+  const session = { cfg, entry: { deviceFolder: { deviceId: "device-1", path: "/srv/project" } } };
+  const png = createSolidPngBuffer(2, 2, { r: 0, g: 0, b: 255 });
+  const image = { fileName: "shot.png", mimeType: "image/png", content: png.toString("base64") };
+  const file = attachmentParams("device-folder", "notes.txt", "notes").attachments[0]!;
+  const abortCleanup = vi.fn();
+  const prepare = (id: string, uploads: (typeof image)[], input: ModelCatalogEntry["input"]) =>
+    prepareAttachmentFixture({
+      params: { ...attachmentParams(id, "shot.png", png), attachments: uploads },
+      session,
+      abortCleanup,
+      context: {
+        logGateway: createSubsystemLogger("test/device-folder"),
+        loadGatewayModelCatalog: async () => [
+          { id: "fixture", name: "Fixture", provider: "fixture", input },
+        ],
+      },
+    });
+
+  const accepted = await prepare("device-folder-image", [image, image], ["text", "image"]);
+  expect(accepted.respond).not.toHaveBeenCalled();
+  assert(accepted.result.ok, "device-folder image was refused");
+  expect(accepted.result.value.parsedImages).toHaveLength(2);
+  expect(accepted.result.value.mediaPathOffloads).toEqual([]);
+
+  const refusals: [string, (typeof image)[], ModelCatalogEntry["input"]][] = [
+    ["device-folder-file", [file], ["text", "image"]],
+    ["device-folder-mixed", [image, file], ["text", "image"]],
+    ["device-folder-text-only", [image], ["text"]],
+  ];
+  for (const [id, uploads, input] of refusals) {
+    const refused = await prepare(id, uploads, input);
+    expect(refused.result.ok).toBe(false);
+    expect(refused.respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ message: expect.stringContaining("accept only images") }),
+    );
+  }
+  expect(abortCleanup).toHaveBeenCalledTimes(3);
 });
 
 it.for([
