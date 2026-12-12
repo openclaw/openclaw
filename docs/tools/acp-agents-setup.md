@@ -662,8 +662,8 @@ Set the proxy variables in the Gateway service's environment. If you use
 local launcher that loads them and starts the Claude ACP adapter. Point
 `plugins.entries.acpx.config.agents.claude.command` and optional `args` at that
 launcher. For example, use `node` as the command and the path to a script
-named `claude-agent-acp-proxy.mjs` as the first argument so ACPX recognizes
-the launcher as Claude.
+named `claude-agent-acp-wrapper.mjs` as the first argument so OpenClaw and
+ACPX recognize the launcher as Claude.
 
 ## Permission configuration
 
