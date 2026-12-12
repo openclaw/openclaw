@@ -1,5 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
 import { analyzeConfigSchema } from "../../components/config-form.analyze.ts";
+import type { ConfigDirectoryLookup } from "../../components/config-form.directory-picker.ts";
 import { ConfigNode } from "../../components/config-form.node.tsx";
 import { ConfigTierGroups } from "../../components/config-form.render.tsx";
 import { schemaType, type JsonSchema } from "../../components/config-form.shared.ts";
@@ -187,6 +188,10 @@ export function ChannelConfig(params: { channelId: string; props: ChannelsProps 
   const extraFields = () =>
     EXTRA_CHANNEL_FIELDS.filter((field) => field in value() && !node()?.properties?.[field]);
   const unsupported = createMemo(() => new Set(analysis().unsupportedPaths));
+  const directory = createMemo<ConfigDirectoryLookup | undefined>(() => {
+    const search = params.props.onDirectorySearch;
+    return search ? { search: (kind, query) => search(params.channelId, kind, query) } : undefined;
+  });
   const saving = () =>
     params.props.savingChannel === params.channelId ||
     params.props.mutationBusy?.config ||
@@ -250,6 +255,7 @@ export function ChannelConfig(params: { channelId: string; props: ChannelsProps 
                             source: (path) =>
                               storedSecretSource(params.props.config.configSnapshot, path),
                           },
+                          directory: directory(),
                           onPatch: (path, next) =>
                             params.props.onConfigPatch(params.channelId, path, next),
                         }}

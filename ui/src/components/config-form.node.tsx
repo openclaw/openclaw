@@ -5,6 +5,8 @@ import { configSettingId } from "../lib/config-setting-id.ts";
 import { getLocale, t } from "../lib/reactive/i18n.ts";
 import { resolveStructuredDraftInitialValue } from "./config-form-structured-draft.ts";
 import { ConfigStructuredDraft } from "./config-form-structured-draft.tsx";
+import { directoryPickerKind } from "./config-form.directory-picker.ts";
+import { DirectoryPickerField } from "./config-form.directory-picker.tsx";
 import { configLabelInContext } from "./config-form.label-context.ts";
 import { ConfigArray, ConfigObject } from "./config-form.node.collection.tsx";
 import { NumberInput, SelectInput, TextInput } from "./config-form.node.scalar.tsx";
@@ -308,6 +310,21 @@ function ResolvedNode(props: {
       </Match>
       <Match when={props.node.kind === "number"}>
         <NumberInput params={props.params} />
+      </Match>
+      <Match
+        when={
+          props.node.kind === "text" &&
+          props.params.directory &&
+          directoryPickerKind(props.params.path, props.params.hints)
+        }
+      >
+        {(kind) => (
+          <DirectoryPickerField
+            params={props.params}
+            kind={kind()}
+            directory={props.params.directory!}
+          />
+        )}
       </Match>
       <Match when={props.node.kind === "text"}>
         <TextInput params={{ ...props.params, inputType: props.node.inputType ?? "text" }} />
