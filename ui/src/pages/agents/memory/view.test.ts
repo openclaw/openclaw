@@ -771,7 +771,7 @@ describe("dreaming view", () => {
     expect(container.querySelector(".dreams-diary__panel-title")).toBeNull();
   });
 
-  it("turns diary pages from the date select and the older and newer steps", () => {
+  it("turns mixed legacy and scheduled REM pages without rendering marker paragraphs", () => {
     const container = document.createElement("div");
     const rerender = () => renderDreamingView(props, container);
     const props: DreamingProps = buildProps({
@@ -782,12 +782,13 @@ describe("dreaming view", () => {
         "An earlier dream.",
         "---",
         "*January 2, 2020*",
+        "<!-- openclaw:dreaming:scheduled-rem day=2020-01-02 -->",
         "The newest dream.",
       ].join("\n\n"),
       onViewStateChange: rerender,
     });
     rerender();
-    const prose = () => compactText(container.querySelector(".dreams-diary__prose"));
+    const prose = () => [...container.querySelectorAll(".dreams-diary__para")].map(compactText);
     const dates = () => container.querySelector<HTMLSelectElement>(".dreams-diary__dates")!;
     expect([...dates().options].map((option) => option.textContent)).toEqual([
       new Date(2020, 0, 2).toLocaleString([], {
@@ -805,19 +806,19 @@ describe("dreaming view", () => {
         minute: "2-digit",
       }),
     ]);
-    expect(prose()).toBe("The newest dream.");
+    expect(prose()).toEqual(["The newest dream."]);
     const newer = container.querySelector<HTMLButtonElement>('[aria-label="Newer entry"]')!;
     expect(newer.disabled).toBe(true);
     container.querySelector<HTMLButtonElement>('[aria-label="Older entry"]')?.click();
     expect(viewState.diaryPage).toBe(1);
-    expect(prose()).toBe("An earlier dream.");
+    expect(prose()).toEqual(["An earlier dream."]);
     expect(container.querySelector<HTMLButtonElement>('[aria-label="Older entry"]')?.disabled).toBe(
       true,
     );
     dates().value = "0";
     dates().dispatchEvent(new Event("change", { bubbles: true }));
     expect(viewState.diaryPage).toBe(0);
-    expect(prose()).toBe("The newest dream.");
+    expect(prose()).toEqual(["The newest dream."]);
   });
 
   it("renders diary empty and error states", () => {

@@ -1,3 +1,5 @@
+import path from "node:path";
+import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import {
   extractErrorCode,
   formatErrorMessage,
@@ -5,11 +7,13 @@ import {
   readErrorName,
   SUBAGENT_RUNTIME_REQUEST_SCOPE_ERROR_CODE,
 } from "openclaw/plugin-sdk/error-runtime";
+import { formatMemoryDreamingDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import {
   appendNarrativeEntry,
   clampDreamDiaryContextEntry,
   FALLBACK_NARRATIVE,
+  hasScheduledDiaryEntry,
 } from "./dreaming-dreams-file.js";
 import type { NarrativePhaseData, PreparedDreamNarrative } from "./dreaming-phase-types.js";
 import type { WorkspaceFileMode } from "./workspace-file-mode.js";
@@ -66,7 +70,7 @@ function formatFallbackWriteFailure(err: unknown): string {
   );
 }
 
-export async function appendFallbackNarrativeEntry(params: {
+async function appendFallbackNarrativeEntry(params: {
   workspaceDir: string;
   workspaceFileMode?: WorkspaceFileMode;
   data: NarrativePhaseData;
@@ -74,24 +78,33 @@ export async function appendFallbackNarrativeEntry(params: {
   timezone?: string;
   logger: Logger;
   reason: string;
-}): Promise<void> {
+  scheduledDay?: string;
+  signal?: AbortSignal;
+}): Promise<"completed" | "skipped" | "degraded"> {
   try {
-    await appendNarrativeEntry({
+    const written = await appendNarrativeEntry({
       workspaceDir: params.workspaceDir,
       workspaceFileMode: params.workspaceFileMode,
       // Raw snippets and promotions are pre-processing memory staging fragments.
       // Keep fallback diary text generic so DREAMS.md never leaks staging content.
       narrative: FALLBACK_NARRATIVE,
+      scheduledDay: params.scheduledDay,
+      signal: params.signal,
       nowMs: params.nowMs,
       timezone: params.timezone,
     });
+    if (!written) {
+      return "skipped";
+    }
     params.logger.info(
       `memory-core: narrative generation used fallback for ${params.data.phase} phase because ${params.reason}.`,
     );
+    return "completed";
   } catch (fallbackErr) {
     params.logger.warn(
       `memory-core: narrative fallback failed for ${params.data.phase} phase (${formatFallbackWriteFailure(fallbackErr)})`,
     );
+    return "degraded";
   }
 }
 
@@ -185,27 +198,42 @@ export type DreamNarrativeOutcome = {
 };
 
 async function generateAndAppendDreamNarrative(
-  params: DreamNarrativeRequest,
+  params: DreamNarrativeRequest & { signal?: AbortSignal; scheduledDay?: string; nowMs: number },
 ): Promise<DreamNarrativeOutcome> {
-  const nowMs =
-    typeof params.nowMs === "number" && Number.isFinite(params.nowMs) ? params.nowMs : Date.now();
-  const message = buildNarrativePrompt(params.data);
+  const { nowMs, signal } = params;
+  const fallback = async (reason: string): Promise<DreamNarrativeOutcome> => ({
+    status:
+      (await appendFallbackNarrativeEntry({ ...params, reason })) === "skipped"
+        ? "skipped"
+        : "degraded",
+  });
   try {
+    // The writer checks again under the workspace lock if another sweep publishes during inference.
+    if (
+      params.scheduledDay &&
+      (await hasScheduledDiaryEntry(params.workspaceDir, params.scheduledDay))
+    ) {
+      return { status: "skipped" };
+    }
+    const message = buildNarrativePrompt(params.data);
     const attemptModels = params.model ? [params.model, undefined] : [undefined];
     let narrative = "";
     for (const model of attemptModels) {
       try {
+        signal?.throwIfAborted();
         const result = await params.subagent.complete({
           agentId: params.agentId,
           message,
           extraSystemPrompt: NARRATIVE_SYSTEM_PROMPT,
           ...(model ? { model } : {}),
           timeoutMs: params.timeoutMs,
+          signal,
         });
+        signal?.throwIfAborted();
         narrative = result.text.trim();
         break;
       } catch (error) {
-        if (!model || !isConfiguredModelUnavailableNarrativeError(error)) {
+        if (signal?.aborted || !model || !isConfiguredModelUnavailableNarrativeError(error)) {
           throw error;
         }
         params.logger.warn(
@@ -217,17 +245,14 @@ async function generateAndAppendDreamNarrative(
       params.logger.warn(
         `memory-core: narrative generation produced no text for ${params.data.phase} phase; writing fallback diary entry.`,
       );
-      await appendFallbackNarrativeEntry({
-        ...params,
-        nowMs,
-        reason: "the narrative run produced no text",
-      });
-      return { status: "degraded" };
+      return await fallback("the narrative run produced no text");
     }
     const dreamsPath = await appendNarrativeEntry({
       workspaceDir: params.workspaceDir,
       workspaceFileMode: params.workspaceFileMode,
       narrative,
+      scheduledDay: params.scheduledDay,
+      signal,
       nowMs,
       timezone: params.timezone,
       sourceEntryKeys: params.data.sourceEntryKeys,
@@ -235,7 +260,7 @@ async function generateAndAppendDreamNarrative(
     });
     if (dreamsPath === undefined) {
       params.logger.info(
-        `memory-core: narrative publication skipped for ${params.data.phase} phase because source memory or diary context changed.`,
+        `memory-core: narrative publication skipped for ${params.data.phase} phase (already recorded, cancelled, or stale inputs).`,
       );
       return { status: "skipped" };
     }
@@ -243,32 +268,41 @@ async function generateAndAppendDreamNarrative(
       `memory-core: dream diary entry written for ${params.data.phase} phase [workspace=${params.workspaceDir}].`,
     );
   } catch (error) {
+    if (signal?.aborted) {
+      return { status: "skipped" };
+    }
     const requestScoped = isRequestScopedSubagentRuntimeError(error);
     if (!requestScoped) {
       params.logger.warn(
         `memory-core: narrative generation failed for ${params.data.phase} phase: ${formatErrorMessage(error)}`,
       );
     }
-    await appendFallbackNarrativeEntry({
-      ...params,
-      nowMs,
-      reason: requestScoped
+    return await fallback(
+      requestScoped
         ? "subagent runtime is request-scoped"
         : `the narrative run failed (${formatErrorMessage(error)})`,
-    });
-    return { status: "degraded" };
+    );
   }
   return { status: "completed" };
 }
+
+// Each registered dreaming service has its own background dispatcher and pending completions.
+const pendingSweeps = new WeakMap<
+  NonNullable<DreamNarrativeRequest["runInBackground"]>,
+  Map<string, AbortController>
+>();
 
 /**
  * Cron sweeps return before inference, but their service retains completion and
  * publication until settlement. Heartbeat callers await the same work.
  */
 export async function runDreamNarrative(
-  params: Omit<DreamNarrativeRequest, "agentId"> & { agentId?: string },
+  params: Omit<DreamNarrativeRequest, "agentId" | "subagent"> & {
+    agentId?: string;
+    subagent?: DreamingCompletion;
+  },
 ): Promise<DreamNarrativeOutcome> {
-  const { agentId, runInBackground, ...rest } = params;
+  const { agentId, subagent, runInBackground, ...rest } = params;
   // Nothing to narrate is a no-op on every path; checking ownership first would let an
   // ownerless empty sweep append a diary entry for material that never existed.
   if (rest.data.snippets.length === 0 && !rest.data.promotions?.length) {
@@ -277,20 +311,49 @@ export async function runDreamNarrative(
   // Model and credential selection requires the workspace's owning agent.
   // Write the local diary fallback instead of skipping the entry without a trace, and
   // keep it on the same dispatch so a detached cron sweep never awaits a diary write.
-  const job = agentId
-    ? () => generateAndAppendDreamNarrative({ ...rest, agentId })
-    : async () => {
-        await appendFallbackNarrativeEntry({
-          ...rest,
-          nowMs:
-            typeof rest.nowMs === "number" && Number.isFinite(rest.nowMs) ? rest.nowMs : Date.now(),
-          reason: "the dreaming sweep has no owning agent id",
-        });
-        return { status: "completed" as const };
-      };
+  const nowMs =
+    typeof rest.nowMs === "number" && Number.isFinite(rest.nowMs) ? rest.nowMs : Date.now();
+  const job = async (
+    scheduledDay?: string,
+    retrySignal?: AbortSignal,
+  ): Promise<DreamNarrativeOutcome> => {
+    // Look up the owner after dispatch: normal cron return must not cancel detached work.
+    const owner = getAsyncWorkSignal();
+    const signal =
+      retrySignal && owner ? AbortSignal.any([retrySignal, owner]) : (retrySignal ?? owner);
+    if (signal?.aborted) {
+      return { status: "skipped" };
+    }
+    const request = { ...rest, nowMs, scheduledDay, signal };
+    if (agentId && subagent) {
+      return await generateAndAppendDreamNarrative({ ...request, agentId, subagent });
+    }
+    return {
+      status: await appendFallbackNarrativeEntry({
+        ...request,
+        reason: subagent
+          ? "the dreaming sweep has no owning agent id"
+          : "subagent runtime is unavailable",
+      }),
+    };
+  };
   if (runInBackground) {
-    // Keep completion and publication in the owning instance after the sweep returns.
-    void runInBackground(job).catch((error: unknown) => {
+    void runInBackground(async () => {
+      const scheduledDay = formatMemoryDreamingDay(nowMs, rest.timezone);
+      const pending = pendingSweeps.get(runInBackground) ?? new Map<string, AbortController>();
+      pendingSweeps.set(runInBackground, pending);
+      const key = JSON.stringify([path.resolve(rest.workspaceDir), scheduledDay]);
+      pending.get(key)?.abort();
+      const current = new AbortController();
+      pending.set(key, current);
+      try {
+        return await job(scheduledDay, current.signal);
+      } finally {
+        if (pending.get(key) === current) {
+          pending.delete(key);
+        }
+      }
+    }).catch((error: unknown) => {
       rest.logger.warn(
         `memory-core: detached dreaming narrative failed for ${rest.data.phase} phase: ${formatErrorMessage(error)}`,
       );
