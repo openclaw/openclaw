@@ -356,7 +356,7 @@ function parkGoal(params: TurnSource): void {
   holds.defer(() => signal.removeEventListener("abort", onStop));
 }
 
-function dropParkedGoal(sessionKey: string): void {
+export function dropParkedGoal(sessionKey: string): void {
   parkedGoals.get(sessionKey)?.holds.dispose();
   parkedGoals.delete(sessionKey);
 }
