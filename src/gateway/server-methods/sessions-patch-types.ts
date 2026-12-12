@@ -48,7 +48,7 @@ export type MutationOutcome =
       entry: SessionEntry;
       archiveUndoToken?: string;
     }
-  | { ok: false; error: ErrorShape };
+  | { ok: false; error: ErrorShape; archivedLabelConflict?: { label: string; keys: string[] } };
 
 export type GroupMutationOperation = {
   replacements?: SessionEntryCanonicalReplacement[];
