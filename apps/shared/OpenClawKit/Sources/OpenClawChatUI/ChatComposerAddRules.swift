@@ -62,9 +62,14 @@ extension OpenClawChatViewModel {
     /// start or fails, it returns false and the draft stays as it was; the error shows where the sheet shows it.
     func turnOnComposerSkillAndInsert(_ skill: OpenClawChatComposerSkill) async -> Bool {
         if !self.composerSkillEnabled(skill) {
+            let session = self.currentSessionSnapshot()
+            let revision = self.composerRevision(for: session.key)
             let target = self.currentModelPatchTarget()
             self.toggleComposerSkill(skill)
             await self.waitForPendingSessionSettings(for: target)
+            guard self.isCurrentSession(session), self.composerRevision(for: session.key) == revision else {
+                return false
+            }
         }
         guard self.composerSkillEnabled(skill) else { return false }
         self.insertComposerSkill(skill)
