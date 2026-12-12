@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -60,10 +61,17 @@ async function prepareClawHubSkillRoot(rootDir: string): Promise<string> {
   if (singular.length > 1 || (marker === "skills.md" && singular.length > 0)) {
     throw new Error("ClawHub skill has conflicting root filenames. Publish one SKILL.md file.");
   }
+  if (!marker && singular.length > 0) {
+    throw new Error(
+      `ClawHub skill has unsupported root filename ${JSON.stringify(singular[0])}. Publish SKILL.md.`,
+    );
+  }
   if (marker === "skills.md") {
     await fs.copyFile(path.join(rootDir, marker), canonical, constants.COPYFILE_EXCL);
   } else if (marker && marker !== "SKILL.md") {
-    await fs.rename(path.join(rootDir, marker), canonical);
+    const intermediate = path.join(rootDir, `.openclaw-skill-${randomUUID()}`);
+    await fs.rename(path.join(rootDir, marker), intermediate);
+    await fs.rename(intermediate, canonical);
   }
   return rootDir;
 }
