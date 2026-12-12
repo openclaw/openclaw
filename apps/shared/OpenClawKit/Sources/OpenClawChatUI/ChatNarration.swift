@@ -119,8 +119,8 @@ struct ChatNarration {
                 }
             } else if let callID = segment.followingCallID,
                       let call = messages.firstIndex(where: { message in
-                          (message.workRunID == nil || message.workRunID == segment.runID) &&
-                              message.content.contains { $0.isToolCall && $0.id == callID }
+                          message.content.contains { $0.id == callID && $0.isToolCall } &&
+                              (message.workRunID == nil || message.workRunID == segment.runID)
                       }), call > messages.startIndex
             {
                 // CLI history has no segment ID. Its exact following call identifies this
