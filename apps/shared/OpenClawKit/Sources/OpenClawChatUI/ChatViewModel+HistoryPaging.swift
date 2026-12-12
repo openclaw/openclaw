@@ -99,7 +99,7 @@ extension OpenClawChatViewModel {
             let older = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
             var unique = self.provisionalOlderHistoryIDs.isEmpty ? self.unloadedOlderHistory(older) : []
-            let finishesReplacement = self.isReplacingPagedHistory && payload.hasMore == false
+            let finishesReplacement = self.isReplacingPagedHistory && next == nil && payload.hasMore != true
             if finishesReplacement || !self.provisionalOlderHistoryIDs.isEmpty || !unique.isEmpty,
                self.olderHistoryCanPublish?() == false
             {

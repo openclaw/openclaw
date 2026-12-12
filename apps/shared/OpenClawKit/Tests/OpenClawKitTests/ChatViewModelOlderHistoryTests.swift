@@ -327,19 +327,25 @@ struct ChatViewModelOlderHistoryTests {
         #expect(model.historyOlderCursor == nil)
     }
 
-    @Test(arguments: ["page", "refresh", "delayed", "ordinary"]) @MainActor
+    @Test(arguments: ["page", "refresh", "delayed", "ordinary", "unavailable"]) @MainActor
     func `an old reader prefix expires when a partial replacement reaches the first message`(end: String) async {
         let old = historyRow("old", id: "m1", seq: 1)
         let shared = historyRow("shared", id: "m2", seq: 2)
         let expired = OpenClawChatHistoryPayload(
             sessionKey: "main", sessionId: "sess-main", messages: [], thinkingLevel: nil, windowReset: true)
+        let lastPage = OpenClawChatHistoryPayload(
+            sessionKey: "main",
+            sessionId: "sess-main",
+            messages: [],
+            thinkingLevel: nil,
+            hasMore: end == "unavailable" ? true : nil)
         let (_, reader) = self.fixture(
             newest: [
                 historyPage([old, shared], olderCursor: "expired"),
                 historyPage([shared], olderCursor: "more"),
                 historyPage(end == "delayed" ? [] : [shared]),
             ],
-            older: ["expired": expired, "more": historyPage([])])
+            older: ["expired": expired, "more": end == "delayed" ? historyPage([]) : lastPage])
         defer { reader.detachTransport() }
         #expect(await reader.refreshHistoryAfterRun().applied)
         let held = ChatReaderHistorySnapshot(
@@ -367,7 +373,8 @@ struct ChatViewModelOlderHistoryTests {
             #expect(await !(reader.loadOlderHistory()))
         }
         #expect(reader.historyOlderCursor == nil)
-        #expect(visible() == (end == "ordinary" ? ["old", "shared"] : ["shared"]))
+        let keepOld = end == "ordinary" || end == "unavailable"
+        #expect(visible() == (keepOld ? ["old", "shared"] : ["shared"]))
     }
 
     @Test @MainActor
