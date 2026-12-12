@@ -127,8 +127,9 @@ describe("Browser panel downloads", () => {
       }
       await panel.download.save();
       expect(downloads).toEqual([]);
-      expect(panel.errorText).toContain("Could not download this file");
-      expect(panel.errorText).toContain("open it in your browser");
+      expect(panel.errorText).toBe(
+        `Couldn’t confirm the file was saved. Try again.\n${failure === "HTTP" ? "HTTP 403" : "Failed to fetch"}`,
+      );
       expect(panel.download.available).toBe(true);
       await panel.download.save();
       expect(downloads).toHaveLength(1);
@@ -141,12 +142,16 @@ describe("Browser panel downloads", () => {
     async (change) => {
       const panel = makePanel();
       const body = createDeferred<Blob>();
+      const mediaRequests = () =>
+        fetchFile.mock.calls.filter(
+          ([url]) => url === "/__openclaw__/assistant-media?source=%2Fmanaged%2Fvideo.mp4",
+        );
       fetchFile.mockResolvedValue({ ...response(), blob: () => body.promise });
       const saving = panel.download.save();
-      await vi.waitFor(() => expect(fetchFile).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(mediaRequests()).toHaveLength(1));
       expect(panel.download.pending).toBe(true);
       await panel.download.save();
-      expect(fetchFile).toHaveBeenCalledTimes(1);
+      expect(mediaRequests()).toHaveLength(1);
       if (change === "tab switch") {
         panel.activeTargetId = "other-tab";
       }

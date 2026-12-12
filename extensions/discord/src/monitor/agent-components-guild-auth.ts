@@ -2,15 +2,15 @@ import { resolveCommandAuthorizedFromAuthorizers } from "openclaw/plugin-sdk/com
 import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-name-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveOpenProviderRuntimeGroupPolicy } from "openclaw/plugin-sdk/runtime-group-policy";
-import { resolveDiscordChannelContext } from "./agent-components-context.js";
+import {
+  replyUnavailableComponentInteraction,
+  resolveDiscordChannelContext,
+} from "./agent-components-context.js";
 import { resolveInteractionContextWithDmAuth } from "./agent-components-dm-auth.js";
 import { resolveAgentComponentPolicyContext } from "./agent-components-live-policy.js";
-import { replySilently } from "./agent-components-reply.js";
 import type {
   AgentComponentContext,
   AgentComponentInteraction,
-  ComponentInteractionContext,
-  DiscordChannelContext,
   DiscordUser,
 } from "./agent-components.types.js";
 import {
@@ -24,48 +24,58 @@ import {
 } from "./allow-list.js";
 import { formatDiscordUserTag } from "./format.js";
 
-function resolveComponentRuntimeGroupPolicy(ctx: AgentComponentContext) {
-  return resolveOpenProviderRuntimeGroupPolicy({
-    providerConfigPresent: ctx.cfg.channels?.discord !== undefined,
-    groupPolicy: ctx.discordConfig?.groupPolicy,
-    defaultGroupPolicy: ctx.cfg.channels?.defaults?.groupPolicy,
-  }).groupPolicy;
+function resolveComponentGuildContext(params: {
+  ctx: AgentComponentContext;
+  interaction: AgentComponentInteraction;
+  channelId: string;
+  rawGuildId: string | undefined;
+}) {
+  const guildInfo = resolveDiscordGuildEntry({
+    guild: params.interaction.guild ?? undefined,
+    guildId: params.rawGuildId,
+    guildEntries: params.ctx.guildEntries,
+  });
+  const channelCtx = resolveDiscordChannelContext(params.interaction);
+  const channelConfig = resolveDiscordChannelConfigWithFallback({
+    guildInfo,
+    channelId: params.channelId,
+    channelName: channelCtx.channelName,
+    channelSlug: channelCtx.channelSlug,
+    parentId: channelCtx.parentId,
+    parentName: channelCtx.parentName,
+    parentSlug: channelCtx.parentSlug,
+    scope: channelCtx.isThread ? "thread" : "channel",
+  });
+  const { groupPolicy } = resolveOpenProviderRuntimeGroupPolicy({
+    providerConfigPresent: params.ctx.cfg.channels?.discord !== undefined,
+    groupPolicy: params.ctx.discordConfig?.groupPolicy,
+    defaultGroupPolicy: params.ctx.cfg.channels?.defaults?.groupPolicy,
+  });
+  return {
+    guildInfo,
+    channelCtx,
+    channelConfig,
+    groupPolicy,
+    allowNameMatching: isDangerousNameMatchingEnabled(params.ctx.discordConfig),
+  };
 }
 
 async function ensureGuildComponentMemberAllowed(params: {
   interaction: AgentComponentInteraction;
   guildInfo: ReturnType<typeof resolveDiscordGuildEntry>;
-  channelId: string;
   rawGuildId: string | undefined;
-  channelCtx: DiscordChannelContext;
-  memberRoleIds: string[];
+  channelConfig: ReturnType<typeof resolveDiscordChannelConfigWithFallback>;
   user: DiscordUser;
-  replyOpts: { ephemeral?: boolean };
+  memberAllowed: boolean;
   componentLabel: string;
   unauthorizedReply: string;
-  allowNameMatching: boolean;
   groupPolicy: "open" | "disabled" | "allowlist";
 }) {
-  const { interaction, guildInfo, user, replyOpts, componentLabel, unauthorizedReply } = params;
+  const { interaction, guildInfo, channelConfig, user, componentLabel, unauthorizedReply } = params;
 
   if (!params.rawGuildId) {
     return true;
   }
-
-  const replyUnauthorized = async () => {
-    await replySilently(interaction, { content: unauthorizedReply, ...replyOpts });
-  };
-
-  const channelConfig = resolveDiscordChannelConfigWithFallback({
-    guildInfo,
-    channelId: params.channelId,
-    channelName: params.channelCtx.channelName,
-    channelSlug: params.channelCtx.channelSlug,
-    parentId: params.channelCtx.parentId,
-    parentName: params.channelCtx.parentName,
-    parentSlug: params.channelCtx.parentSlug,
-    scope: params.channelCtx.isThread ? "thread" : "channel",
-  });
 
   if (
     channelConfig?.enabled === false ||
@@ -76,105 +86,17 @@ async function ensureGuildComponentMemberAllowed(params: {
     }).allowed ||
     channelConfig?.allowed === false
   ) {
-    await replyUnauthorized();
+    await replyUnavailableComponentInteraction(interaction, unauthorizedReply);
     return false;
   }
 
-  const { memberAllowed } = resolveDiscordMemberAccessState({
-    channelConfig,
-    guildInfo,
-    memberRoleIds: params.memberRoleIds,
-    sender: {
-      id: user.id,
-      name: user.username,
-      tag: user.discriminator ? `${user.username}#${user.discriminator}` : undefined,
-    },
-    allowNameMatching: params.allowNameMatching,
-  });
-  if (memberAllowed) {
+  if (params.memberAllowed) {
     return true;
   }
 
   logVerbose(`agent ${componentLabel}: blocked user ${user.id} (not in users/roles allowlist)`);
-  await replyUnauthorized();
+  await replyUnavailableComponentInteraction(interaction, unauthorizedReply);
   return false;
-}
-
-async function ensureComponentUserAllowed(params: {
-  allowedUsers: string[];
-  interaction: AgentComponentInteraction;
-  user: DiscordUser;
-  replyOpts: { ephemeral?: boolean };
-  componentLabel: string;
-  unauthorizedReply: string;
-  allowNameMatching: boolean;
-}) {
-  const allowList = normalizeDiscordAllowList(params.allowedUsers, ["discord:", "user:", "pk:"]);
-  if (!allowList) {
-    return true;
-  }
-  const match = resolveDiscordAllowListMatch({
-    allowList,
-    candidate: {
-      id: params.user.id,
-      name: params.user.username,
-      tag: formatDiscordUserTag(params.user),
-    },
-    allowNameMatching: params.allowNameMatching,
-  });
-  if (match.allowed) {
-    return true;
-  }
-
-  logVerbose(
-    `discord component ${params.componentLabel}: blocked user ${params.user.id} (not in allowedUsers)`,
-  );
-  await replySilently(params.interaction, {
-    content: params.unauthorizedReply,
-    ...params.replyOpts,
-  });
-  return false;
-}
-
-export async function ensureAgentComponentInteractionAllowed(params: {
-  ctx: AgentComponentContext;
-  interaction: AgentComponentInteraction;
-  channelId: string;
-  rawGuildId: string | undefined;
-  memberRoleIds: string[];
-  user: DiscordUser;
-  replyOpts: { ephemeral?: boolean };
-  componentLabel: string;
-  unauthorizedReply: string;
-}) {
-  const ctx = await resolveAgentComponentPolicyContext(params);
-  if (!ctx) {
-    return null;
-  }
-  const guildInfo = resolveDiscordGuildEntry({
-    guild: params.interaction.guild ?? undefined,
-    guildId: params.rawGuildId,
-    guildEntries: ctx.guildEntries,
-  });
-  const channelCtx = resolveDiscordChannelContext(params.interaction);
-  const memberAllowed = await ensureGuildComponentMemberAllowed({
-    ...params,
-    guildInfo,
-    channelCtx,
-    allowNameMatching: isDangerousNameMatchingEnabled(ctx.discordConfig),
-    groupPolicy: resolveComponentRuntimeGroupPolicy(ctx),
-  });
-  if (!memberAllowed) {
-    return null;
-  }
-  if (ctx.isPolicyCurrent?.() === false) {
-    await replySilently(params.interaction, {
-      content: "Access policy changed. Try this interaction again.",
-      ...params.replyOpts,
-    });
-    return null;
-  }
-  return { parentId: channelCtx.parentId };
 }
 
 export async function resolveAuthorizedComponentInteraction(params: {
@@ -184,7 +106,6 @@ export async function resolveAuthorizedComponentInteraction(params: {
   componentLabel: string;
   unauthorizedReply: string;
   allowedUsers?: string[];
-  defer?: boolean;
 }) {
   const ctx = await resolveAgentComponentPolicyContext(params);
   if (!ctx) {
@@ -195,118 +116,74 @@ export async function resolveAuthorizedComponentInteraction(params: {
     interaction: params.interaction,
     label: params.label,
     componentLabel: params.componentLabel,
-    defer: params.defer,
   });
   if (!interactionCtx) {
     return null;
   }
 
-  const { channelId, user, replyOpts, rawGuildId } = interactionCtx;
-  const guildInfo = resolveDiscordGuildEntry({
-    guild: params.interaction.guild ?? undefined,
-    guildId: rawGuildId,
-    guildEntries: ctx.guildEntries,
-  });
-  const channelCtx = resolveDiscordChannelContext(params.interaction);
-  const allowNameMatching = isDangerousNameMatchingEnabled(ctx.discordConfig);
-  const channelConfig = resolveDiscordChannelConfigWithFallback({
-    guildInfo,
-    channelId,
-    channelName: channelCtx.channelName,
-    channelSlug: channelCtx.channelSlug,
-    parentId: channelCtx.parentId,
-    parentName: channelCtx.parentName,
-    parentSlug: channelCtx.parentSlug,
-    scope: channelCtx.isThread ? "thread" : "channel",
-  });
-  const memberAllowed = await ensureGuildComponentMemberAllowed({
-    ...params,
-    ...interactionCtx,
-    guildInfo,
-    channelCtx,
-    allowNameMatching,
-    groupPolicy: resolveComponentRuntimeGroupPolicy(ctx),
-  });
-  if (!memberAllowed) {
-    return null;
-  }
-
-  const commandAuthorized = await resolveComponentCommandAuthorized({
-    ctx,
-    interactionCtx,
-    channelConfig,
-    guildInfo,
-    allowNameMatching,
-  });
-
-  if (ctx.isPolicyCurrent?.() === false) {
-    await replySilently(params.interaction, {
-      content: "Access policy changed. Try this interaction again.",
-      ...replyOpts,
-    });
-    return null;
-  }
-  if (
-    params.allowedUsers !== undefined &&
-    !(await ensureComponentUserAllowed({
-      ...params,
-      allowedUsers: params.allowedUsers,
-      user,
-      replyOpts,
-      allowNameMatching,
-    }))
-  ) {
-    return null;
-  }
-  return {
-    ctx,
-    interactionCtx,
-    channelCtx,
-    guildInfo,
-    channelConfig,
-    allowNameMatching,
-    commandAuthorized,
-    user,
-    replyOpts,
-  };
-}
-
-export async function resolveComponentCommandAuthorized(params: {
-  ctx: AgentComponentContext;
-  interactionCtx: ComponentInteractionContext;
-  channelConfig: ReturnType<typeof resolveDiscordChannelConfigWithFallback>;
-  guildInfo: ReturnType<typeof resolveDiscordGuildEntry>;
-  allowNameMatching: boolean;
-}) {
-  const { ctx, interactionCtx, channelConfig, guildInfo } = params;
-  if (interactionCtx.isDirectMessage) {
-    return true;
-  }
-
+  const guildContext = resolveComponentGuildContext({ ...params, ...interactionCtx, ctx });
+  const { channelConfig, guildInfo, allowNameMatching } = guildContext;
   const sender = {
     id: interactionCtx.user.id,
     name: interactionCtx.user.username,
     tag: formatDiscordUserTag(interactionCtx.user),
   };
-  const { ownerAllowList, ownerAllowed: ownerOk } = resolveDiscordOwnerAccess({
-    allowFrom: ctx.allowFrom,
-    sender,
-    allowNameMatching: params.allowNameMatching,
-  });
-
-  const { hasAccessRestrictions, memberAllowed } = resolveDiscordMemberAccessState({
+  const member = resolveDiscordMemberAccessState({
     channelConfig,
     guildInfo,
     memberRoleIds: interactionCtx.memberRoleIds,
     sender,
-    allowNameMatching: params.allowNameMatching,
+    allowNameMatching,
   });
-  return resolveCommandAuthorizedFromAuthorizers({
-    useAccessGroups: true,
-    authorizers: [
-      { configured: ownerAllowList != null, allowed: ownerOk },
-      { configured: hasAccessRestrictions, allowed: memberAllowed },
-    ],
-    modeWhenAccessGroupsOff: "configured",
-  });
+  if (
+    !(await ensureGuildComponentMemberAllowed({
+      ...params,
+      ...interactionCtx,
+      ...guildContext,
+      groupPolicy: guildContext.groupPolicy,
+      memberAllowed: member.memberAllowed,
+    }))
+  ) {
+    return null;
+  }
+  const owner = resolveDiscordOwnerAccess({ allowFrom: ctx.allowFrom, sender, allowNameMatching });
+  const commandAuthorized =
+    interactionCtx.isDirectMessage ||
+    resolveCommandAuthorizedFromAuthorizers({
+      useAccessGroups: true,
+      authorizers: [
+        { configured: owner.ownerAllowList != null, allowed: owner.ownerAllowed },
+        { configured: member.hasAccessRestrictions, allowed: member.memberAllowed },
+      ],
+      modeWhenAccessGroupsOff: "configured",
+    });
+
+  if (ctx.isPolicyCurrent?.() === false) {
+    await replyUnavailableComponentInteraction(
+      params.interaction,
+      "Access policy changed. Try this interaction again.",
+    );
+    return null;
+  }
+  const allowedUsers = normalizeDiscordAllowList(params.allowedUsers, ["discord:", "user:", "pk:"]);
+  if (
+    allowedUsers &&
+    !resolveDiscordAllowListMatch({ allowList: allowedUsers, candidate: sender, allowNameMatching })
+      .allowed
+  ) {
+    logVerbose(
+      `discord component ${params.componentLabel}: blocked user ${sender.id} (not in allowedUsers)`,
+    );
+    await replyUnavailableComponentInteraction(params.interaction, params.unauthorizedReply);
+    return null;
+  }
+  return {
+    ctx,
+    interactionCtx,
+    channelCtx: guildContext.channelCtx,
+    guildInfo: guildContext.guildInfo,
+    channelConfig: guildContext.channelConfig,
+    commandAuthorized,
+    member,
+  };
 }

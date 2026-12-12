@@ -6,8 +6,6 @@ import {
   resolveWindowsOemEncoding,
 } from "./windows-encoding.js";
 
-type WindowsLauncherScriptFormat = "cmd" | "vbs";
-
 const UTF16LE_BOM = Buffer.from([0xff, 0xfe]);
 
 // Round-trip verification decoder choice: these DBCS labels match Windows in
@@ -32,11 +30,11 @@ const LAUNCHER_CODEPAGE_PREAMBLE_RE = /^@chcp \d+ >nul\s*$/;
 /**
  * wscript.exe reads .vbs only as ANSI or UTF-16 LE with BOM, and cmd.exe reads
  * .cmd in the console (OEM) code page; plain UTF-8 garbles non-ASCII profile
- * paths into "file not found" launch failures (#107416, #108774). Do not
+ * paths into "file not found" launch failures. Do not
  * simplify back to utf8.
  */
 export function encodeWindowsLauncherScript(params: {
-  format: WindowsLauncherScriptFormat;
+  format: "cmd" | "vbs";
   content: string;
 }): Buffer {
   if (params.format === "vbs") {

@@ -6,39 +6,30 @@ import type { SessionState } from "../logging/diagnostic-session-state.js";
 
 const BACKOFF_SCHEDULE_MS = [5000, 10000, 30000, 60000];
 
-/**
- * Record a command poll and return suggested retry delay.
- * @returns Suggested delay in milliseconds before next poll
- */
 export function recordCommandPoll(
   state: SessionState,
   commandId: string,
   hasNewOutput: boolean,
-): number {
+): { emptyPolls: number; retryInMs: number } {
   const counts = (state.commandPollCounts ??= new Map());
-  const existing = counts.get(commandId);
-  const now = Date.now();
-  const count = hasNewOutput ? 0 : (existing?.count ?? -1) + 1;
-  counts.set(commandId, { count, lastPollAt: now });
-  return BACKOFF_SCHEDULE_MS[Math.min(count, BACKOFF_SCHEDULE_MS.length - 1)] ?? 60000;
+  const emptyPolls = hasNewOutput ? 0 : (counts.get(commandId)?.count ?? 0) + 1;
+  counts.set(commandId, { count: emptyPolls, lastPollAt: Date.now() });
+  const step = Math.min(Math.max(emptyPolls - 1, 0), BACKOFF_SCHEDULE_MS.length - 1);
+  return { emptyPolls, retryInMs: BACKOFF_SCHEDULE_MS[step] ?? 60000 };
 }
 
 export function resetCommandPollCount(state: SessionState, commandId: string): void {
   state.commandPollCounts?.delete(commandId);
 }
 
-/**
- * Prune stale command poll records (older than 1 hour).
- * Call periodically to prevent memory bloat.
- */
-export function pruneStaleCommandPollsCore(state: SessionState, maxAgeMs = 3600000): void {
+export function pruneStaleCommandPollsCore(state: SessionState): void {
   if (!state.commandPollCounts) {
     return;
   }
 
   const now = Date.now();
   for (const [commandId, data] of state.commandPollCounts.entries()) {
-    if (now - data.lastPollAt > maxAgeMs) {
+    if (now - data.lastPollAt > 3600000) {
       state.commandPollCounts.delete(commandId);
     }
   }

@@ -1,37 +1,39 @@
-import { Command } from "commander";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProgramContext } from "./context.js";
-import { registerMessageCommands } from "./register.message.js";
+import { createMessageCliProgram, messageCliMocks } from "./message/command.test-support.js";
 
-const { runMessageAction } = vi.hoisted(() => ({ runMessageAction: vi.fn(async () => {}) }));
-
-vi.mock("./message/helpers.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("./message/helpers.js")>();
-  return {
-    ...original,
-    createMessageCliHelpers: (channelOptions: string) => ({
-      ...original.createMessageCliHelpers(channelOptions),
-      runMessageAction,
-    }),
-  };
-});
-
-const ctx: ProgramContext = {
-  programVersion: "9.9.9-test",
-  messageChannelOptions: "telegram|discord",
-  agentChannelOptions: "last|telegram|discord",
-};
+const runMessageAction = messageCliMocks.command;
 
 function createProgram() {
-  const program = new Command().exitOverride().configureOutput({ writeErr() {} });
-  registerMessageCommands(program, ctx);
-  return program;
+  return createMessageCliProgram("telegram|discord");
 }
 
 describe("registerMessageCommands", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
+
+  it.each(["message", "message read", "message member info"])(
+    "points %s --help to channel-specific action discovery",
+    async (command) => {
+      const program = createProgram();
+      const args = command.split(" ");
+      const target = args.reduce(
+        (parent, name) => parent.commands.find((child) => child.name() === name)!,
+        program,
+      );
+      const writeOut = vi.fn<(text: string) => void>();
+      target.configureOutput({ writeOut });
+
+      await expect(program.parseAsync([...args, "--help"], { from: "user" })).rejects.toMatchObject(
+        { code: "commander.helpDisplayed", exitCode: 0 },
+      );
+
+      const output = writeOut.mock.calls.flat().join("");
+      expect(output).toContain("Supported actions vary by channel.");
+      expect(output).toContain("openclaw channels capabilities");
+      expect(runMessageAction).not.toHaveBeenCalled();
+    },
+  );
 
   it("forwards the pinned resource id separately from the message id", async () => {
     await createProgram().parseAsync(
@@ -48,14 +50,20 @@ describe("registerMessageCommands", () => {
       ],
       { from: "user" },
     );
-    expect(runMessageAction).toHaveBeenCalledExactlyOnceWith("unpin", {
-      target: "conversation:123",
-      messageId: "message-1",
-      pinnedMessageId: "resource-2",
-      json: true,
-      dryRun: false,
-      verbose: false,
-    });
+    expect(runMessageAction).toHaveBeenCalledExactlyOnceWith(
+      {
+        target: "conversation:123",
+        messageId: "message-1",
+        pinnedMessageId: "resource-2",
+        json: true,
+        dryRun: false,
+        verbose: false,
+        accountId: undefined,
+        action: "unpin",
+      },
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it.each([undefined, "thread", "emoji", "sticker", "role", "channel", "member", "voice", "event"])(

@@ -1,11 +1,11 @@
-import { isDeepStrictEqual } from "node:util";
+import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import {
   beginMcpLoopbackToolCallCapture,
   clearMcpLoopbackToolCallCapture,
   type McpLoopbackToolCallStart,
   waitForMcpLoopbackToolCallCaptureIdle,
 } from "../../gateway/mcp-http.loopback-runtime.js";
-import { shouldUseInternalSourceReplySink } from "../../infra/outbound/internal-source-reply.js";
+import type { CliBackendTurnInterrupt } from "../../plugins/cli-backend.types.js";
 import {
   normalizeAcceptedSessionSpawnResult,
   type AcceptedSessionSpawn,
@@ -15,22 +15,9 @@ import type {
   CliToolResultDelta,
   CliToolUseStartDelta,
 } from "../cli-output-contracts.js";
-import { readEmbeddedMessageDeliveryFact } from "../embedded-agent-message-delivery.js";
-import {
-  isDeliveredMessageToolOnlySourceReplyResult,
-  isDeliveredMessagingToolResult,
-  resolveMessageToolSourceReplyFinal,
-} from "../embedded-agent-message-tool-source-reply.js";
-import {
-  extractMessagingToolSendResult,
-  extractMessagingToolSourceReplyPayload,
-  isDeliveredMessagingToolSendToCurrentSource,
-} from "../embedded-agent-messaging-extraction.js";
-import {
-  isMessagingTool,
-  isMessagingToolDeliveryAction,
-  isMessagingToolSendAction,
-} from "../embedded-agent-messaging.js";
+import { classifyMessagingToolResult } from "../embedded-agent-message-tool-result.js";
+import { extractMessagingToolSourceReplyPayload } from "../embedded-agent-messaging-extraction.js";
+import { isMessagingTool, isMessagingToolDeliveryAction } from "../embedded-agent-messaging.js";
 import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
@@ -39,36 +26,72 @@ import {
   extractToolResultMediaArtifact,
   filterToolResultMediaUrls,
 } from "../embedded-agent-tool-media.js";
-import { readToolResultDetails } from "../tool-result-error.js";
+import type { McpConnectAction } from "../mcp-connect-action.js";
+import { isOptionalTopLevelSettleWake } from "../reply-completion.js";
+import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
+import { captureCliMcpStartup } from "./completion-mcp-startup.js";
 import {
   attachCliMessagingDeliveryEvidence,
   projectCliMessagingDeliveryEvidence,
 } from "./delivery-evidence.js";
 import * as Deadline from "./execute-ask-user-deadline.js";
+import { matchesCliLoopbackCall } from "./execute-ask-user-deadline.js";
 import {
   appendUniqueCliMessagingEvidence,
-  buildMessagingToolSendEvidenceKey,
+  recordCliMessagingTarget,
   CLI_MESSAGING_EVIDENCE_MAX_CALLS,
   extractCliMessagingContent,
   extractCliMessagingTarget,
+  isPreparedCliInternalSourceReply,
+  projectVisibleCliMessagingEvidence,
 } from "./execute-messaging.js";
-import { stripOpenClawMcpToolPrefix } from "./tool-policy.js";
+import {
+  type CliTerminalSourceReply,
+  createCliTurnInterruptRequest,
+  createCliYieldTurnEnd,
+} from "./execute-turn-interrupt.js";
+import { recordCliMcpSkillRead } from "./skills-prompt.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 const CLI_LOOPBACK_CORRELATION_MAX_CALLS = 64;
-const CLI_MCP_DELIVERY_DRAIN_GRACE_MS = 5_000;
-const CLI_MCP_REQUEST_ADMISSION_GRACE_MS = 250;
+export const CLI_MCP_DELIVERY_DRAIN_GRACE_MS = 5_000;
 type ActiveCliTool = Deadline.ActiveCliTool;
 type CliLoopbackCall = Deadline.CliLoopbackCall;
 
 export function createCliToolTracking(context: PreparedCliRunContext) {
+  // A retired attempt's callbacks never acquire the replacement process's capture.
+  const { mcpClientGrantCapture } = context.preparedBackend;
+  let activeInput =
+    context.params.promptOrigin === "host" ? undefined : context.params.userTurnTranscriptRecorder;
   let gatewayCaptureKey: string | undefined;
-  let yielded = false;
+  let bindStartup: ReturnType<typeof captureCliMcpStartup>;
   let yieldAcknowledgment: string | undefined;
+  const turnInterrupt = createCliTurnInterruptRequest();
+  const yieldTurnEnd = createCliYieldTurnEnd(turnInterrupt, {
+    isOptionalSettleWake: () => isOptionalTopLevelSettleWake(context.params),
+  });
+  const shouldSuppressAssistantOutput = yieldTurnEnd.suppressesAssistantOutput;
   let didSendViaMessagingTool = false;
   let didDeliverSourceReplyViaMessageTool = false;
   let sourceReplyDelivered: true | undefined;
+  let terminalSourceReply: CliTerminalSourceReply | undefined;
+  let latestStartedTool: CliLoopbackCall | string | undefined;
+  const observeToolResult = (
+    call: CliLoopbackCall | undefined,
+    cliToolCallId?: string,
+    alreadyObserved = false,
+  ) => {
+    const isLatest =
+      (call !== undefined && latestStartedTool === call) ||
+      (cliToolCallId !== undefined && latestStartedTool === cliToolCallId);
+    // A delayed CLI mirror of an observed loopback result is not new work.
+    if (!isLatest && !alreadyObserved) {
+      terminalSourceReply = undefined;
+      latestStartedTool = undefined;
+    }
+    return isLatest;
+  };
   let inFlightUnclassifiedMcpRequests = 0;
   let inFlightMessagingToolCalls = 0;
   const inFlightPreparedMessagingCalls = new Set<McpLoopbackToolCallStart>();
@@ -83,25 +106,15 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     activeCliTools,
     () => cliLoopbackCorrelationOverflowed,
   );
-  const messagingToolSentTexts: string[] = [];
-  const messagingToolSentTextKeys = new Set<string>();
-  const messagingToolSentMediaUrls: string[] = [];
-  const messagingToolSentMediaUrlKeys = new Set<string>();
-  const messagingToolSentTargets: MessagingToolSend[] = [];
-  const messagingToolSentTargetKeys = new Set<string>();
+  const messagingToolSentTexts = new Set<string>();
+  const messagingToolSentMediaUrls = new Set<string>();
+  const messagingToolSentTargets = new Map<string, MessagingToolSend>();
   const messagingToolSourceReplyPayloads: MessagingToolSourceReplyPayload[] = [];
-  const toolMediaUrls: string[] = [];
-  const toolMediaUrlKeys = new Set<string>();
+  const toolMediaUrls = new Set<string>();
   let toolAudioAsVoice = false;
   let toolTrustedLocalMedia = false;
   const acceptedSessionSpawns: AcceptedSessionSpawn[] = [];
-  const matchesCliLoopbackCall = (
-    toolName: string,
-    toolArgs: Record<string, unknown>,
-    call: McpLoopbackToolCallStart,
-  ) =>
-    stripOpenClawMcpToolPrefix(toolName) === call.toolName &&
-    isDeepStrictEqual(toolArgs, call.args);
+  let latestMcpConnectAction: McpConnectAction | undefined;
   const markCliLoopbackCallsAmbiguous = (
     calls: CliLoopbackCall[],
     activeEntries = Array.from(activeCliTools.entries()).filter(
@@ -120,37 +133,30 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         groups.add(activeTool.ambiguityGroup);
       }
     }
-    const group = groups.values().next().value ?? {
-      calls: new Set<CliLoopbackCall>(),
-      activeToolCallIds: new Set<string>(),
-    };
+    const group = groups.values().next().value ?? new Set<CliLoopbackCall>();
     for (const existing of groups) {
       if (existing === group) {
         continue;
       }
-      for (const call of existing.calls) {
+      for (const call of existing) {
         call.ambiguityGroup = group;
-        group.calls.add(call);
+        group.add(call);
       }
-      for (const toolCallId of existing.activeToolCallIds) {
-        const activeTool = activeCliTools.get(toolCallId);
-        if (activeTool) {
+      for (const activeTool of activeCliTools.values()) {
+        if (activeTool.ambiguityGroup === existing) {
           activeTool.ambiguityGroup = group;
-          group.activeToolCallIds.add(toolCallId);
         }
       }
-      existing.calls.clear();
-      existing.activeToolCallIds.clear();
+      existing.clear();
     }
     for (const call of calls) {
       call.ambiguous = true;
       call.ambiguityGroup = group;
-      group.calls.add(call);
+      group.add(call);
     }
-    for (const [toolCallId, activeTool] of activeEntries) {
+    for (const [, activeTool] of activeEntries) {
       activeTool.loopbackAmbiguous = true;
       activeTool.ambiguityGroup = group;
-      group.activeToolCallIds.add(toolCallId);
     }
     askUserDeadlines.refresh();
   };
@@ -190,7 +196,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     activeTool.loopbackAmbiguous ||= call.ambiguous;
     if (call.ambiguityGroup) {
       activeTool.ambiguityGroup = call.ambiguityGroup;
-      call.ambiguityGroup.activeToolCallIds.add(toolCallId);
     }
     askUserDeadlines.refresh();
   };
@@ -203,92 +208,78 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       cliLoopbackCalls.splice(index, 1);
     }
   };
-  const retireCliLoopbackCorrelation = (
-    toolCallId: string,
-    activeTool: ActiveCliTool | undefined,
-  ) => {
+  const retireCliLoopbackCorrelation = (activeTool: ActiveCliTool | undefined) => {
     removeCliLoopbackCall(activeTool?.loopbackCall);
     const group = activeTool?.ambiguityGroup;
     if (!group) {
       return;
     }
-    group.activeToolCallIds.delete(toolCallId);
-    const hasUnboundCall = Array.from(group.calls).some(
-      (call) => call.boundToolCallId === undefined && cliLoopbackCalls.includes(call),
-    );
-    if (group.activeToolCallIds.size > 0 || hasUnboundCall) {
-      return;
+    for (const active of activeCliTools.values()) {
+      if (active.ambiguityGroup === group) {
+        return;
+      }
+    }
+    for (const call of group) {
+      if (call.boundToolCallId === undefined && cliLoopbackCalls.includes(call)) {
+        return;
+      }
     }
     // An ambiguous group owns unbound captures too. Retire the whole group
     // once its parsed tools finish so stale calls cannot poison later tools.
-    for (const call of group.calls) {
+    for (const call of group) {
       removeCliLoopbackCall(call);
     }
-    group.calls.clear();
+    group.clear();
   };
   const commitMessagingToolResult = (params: {
     toolName: string;
     target?: MessagingToolSend;
-    args?: Record<string, unknown>;
+    args: Record<string, unknown>;
     result?: unknown;
-    isError?: boolean;
+    isError: boolean;
+    isLatestToolResult: boolean;
   }) => {
-    const deliveryFact = readEmbeddedMessageDeliveryFact(
-      readToolResultDetails(params.result)?.messageDelivery,
-    );
-    const delivered = deliveryFact
-      ? deliveryFact.status === "settled" &&
-        (params.isError !== true || deliveryFact.partialDelivery)
-      : isDeliveredMessagingToolResult(params);
-    if (!delivered) {
+    const classified = classifyMessagingToolResult({ ...params, route: context.params });
+    if (!classified) {
       return;
     }
+    const {
+      isMessagingSend,
+      sourceReplyPayload,
+      confirmedTarget,
+      currentSourceReply: deliveredCurrentSourceReply,
+      sourceReplyFinal,
+      progress,
+    } = classified;
     didSendViaMessagingTool = true;
     // Implicit source replies can settle without an argument-derived target.
-    if (deliveryFact?.sourceReplyDelivered === true) {
+    if (classified.sourceReplyDelivered) {
       sourceReplyDelivered = true;
     }
-    const toolArgs = params.args ?? {};
-    const isMessagingSend = isMessagingToolSendAction(params.toolName, toolArgs);
+    const toolArgs = params.args;
     const content = isMessagingSend ? extractCliMessagingContent(toolArgs, params.result) : {};
-    const confirmedTarget =
-      params.target && extractMessagingToolSendResult(params.target, params.result);
-    const deliveredCurrentSourceReply = isDeliveredMessageToolOnlySourceReplyResult({
-      sourceReplyDeliveryMode: context.params.sourceReplyDeliveryMode,
-      toolName: params.toolName,
-      args: params.args,
-      result: params.result,
-      isError: params.isError,
-      allowExplicitSourceRoute: isDeliveredMessagingToolSendToCurrentSource({
-        send: confirmedTarget,
-        config: context.params.config,
-        currentProvider: context.params.messageChannel ?? context.params.messageProvider,
-        currentAccountId: context.params.agentAccountId,
-        currentChannelId: context.params.currentChannelId,
-        currentThreadId: context.params.currentThreadTs,
-        sessionKey: context.params.sessionKey,
-        deliveredPayload: params.result,
-      }),
-      deliveryConfirmed: true,
-    });
-    const sourceReplyFinal = deliveredCurrentSourceReply
-      ? resolveMessageToolSourceReplyFinal(toolArgs)
-      : undefined;
-    if (isMessagingSend) {
-      appendUniqueCliMessagingEvidence(
-        messagingToolSentTexts,
-        messagingToolSentTextKeys,
-        content.text ? [content.text] : [],
-      );
-      appendUniqueCliMessagingEvidence(
-        messagingToolSentMediaUrls,
-        messagingToolSentMediaUrlKeys,
-        content.mediaUrls ?? [],
-      );
+    if (params.isLatestToolResult) {
+      terminalSourceReply =
+        deliveredCurrentSourceReply && sourceReplyFinal === true
+          ? {
+              mirrorKey: sourceReplyPayload?.transcriptOwner
+                ? sourceReplyPayload.idempotencyKey
+                : undefined,
+            }
+          : undefined;
     }
-    if (deliveredCurrentSourceReply) {
-      didDeliverSourceReplyViaMessageTool = true;
-      const payload = extractMessagingToolSourceReplyPayload(params.result);
+    if (isMessagingSend) {
+      if (content.text && !progress) {
+        appendUniqueCliMessagingEvidence(messagingToolSentTexts, [content.text]);
+      }
+      appendUniqueCliMessagingEvidence(messagingToolSentMediaUrls, content.mediaUrls ?? []);
+    }
+    if (deliveredCurrentSourceReply || (sourceReplyPayload && sourceReplyFinal)) {
+      didDeliverSourceReplyViaMessageTool ||= deliveredCurrentSourceReply && !progress;
+      yieldTurnEnd.markDelivered(deliveredCurrentSourceReply);
+      const payload = isMessagingSend
+        ? sourceReplyPayload
+        : extractMessagingToolSourceReplyPayload(params.result);
       if (payload) {
         if (messagingToolSourceReplyPayloads.length >= CLI_MESSAGING_EVIDENCE_MAX_CALLS) {
           messagingToolSourceReplyPayloads.shift();
@@ -301,52 +292,13 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         });
       }
     }
-    if (!confirmedTarget) {
-      return;
+    if (confirmedTarget) {
+      recordCliMessagingTarget(messagingToolSentTargets, {
+        ...confirmedTarget,
+        ...content,
+        ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
+      });
     }
-    const targetWithContent = {
-      ...confirmedTarget,
-      ...content,
-      ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
-    };
-    const evidenceKey = buildMessagingToolSendEvidenceKey(targetWithContent);
-    if (messagingToolSentTargetKeys.has(evidenceKey)) {
-      return;
-    }
-    if (messagingToolSentTargets.length >= CLI_MESSAGING_EVIDENCE_MAX_CALLS) {
-      const removed = messagingToolSentTargets.shift();
-      if (removed) {
-        messagingToolSentTargetKeys.delete(buildMessagingToolSendEvidenceKey(removed));
-      }
-    }
-    messagingToolSentTargets.push(targetWithContent);
-    messagingToolSentTargetKeys.add(evidenceKey);
-  };
-  const isPreparedInternalSourceReply = async (call: McpLoopbackToolCallStart) => {
-    if (
-      context.params.sourceReplyDeliveryMode !== "message_tool_only" ||
-      stripOpenClawMcpToolPrefix(call.toolName) !== "message" ||
-      call.args.action !== "send" ||
-      !context.params.config
-    ) {
-      return false;
-    }
-    return await shouldUseInternalSourceReplySink(
-      {
-        cfg: context.params.config,
-        action: "send",
-        sessionKey: context.params.sessionKey,
-        sourceReplyDeliveryMode: context.params.sourceReplyDeliveryMode,
-        toolContext: {
-          currentChannelProvider: context.params.messageChannel ?? context.params.messageProvider,
-          currentChannelId: context.params.currentChannelId,
-          currentThreadTs: context.params.currentThreadTs,
-          currentMessageId: context.params.currentMessageId,
-          replyToMode: context.params.replyToMode,
-        },
-      },
-      call.args,
-    );
   };
   const beginGatewayCapture = (captureKey: string | undefined, assertCurrent: () => void) => {
     if (!captureKey || gatewayCaptureKey === captureKey) {
@@ -355,7 +307,10 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     if (gatewayCaptureKey) {
       throw new Error("CLI MCP capture key changed during an active attempt");
     }
-    context.preparedBackend.mcpClientGrantCapture?.activate(captureKey, assertCurrent);
+    mcpClientGrantCapture?.activate(captureKey, assertCurrent, () => {
+      const message = activeInput?.getPersistedMessage?.();
+      return message ? [message] : [];
+    });
     gatewayCaptureKey = captureKey;
     const isPotentialDelivery = (toolName: string) =>
       isMessagingTool(stripOpenClawMcpToolPrefix(toolName));
@@ -365,7 +320,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     beginMcpLoopbackToolCallCapture({
       captureKey,
       onYield: (_message, acknowledgment) => {
-        yielded = true;
+        yieldTurnEnd.markYielded();
         yieldAcknowledgment = acknowledgment;
       },
       onRequestStart: () => {
@@ -375,7 +330,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         inFlightUnclassifiedMcpRequests = Math.max(0, inFlightUnclassifiedMcpRequests - 1);
       },
       onToolCallStart: (call) => {
+        terminalSourceReply = undefined;
         const retained = retainCliLoopbackCall(call);
+        latestStartedTool = retained;
         const candidates = matchingActiveCliTools(call);
         // Parallel same-name calls can reach the loopback out of stream order.
         // Bind only a unique name+arguments match; ambiguity is safer than a wrong outcome.
@@ -438,7 +395,13 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         const terminalOutcome: Deadline.CliToolTerminalOutcome =
           call.outcome === "blocked"
             ? { outcome: call.outcome, deniedReason: call.deniedReason }
-            : { outcome: call.outcome };
+            : {
+                outcome: call.outcome,
+                resultContentSource: getInternalToolResultContentSource(call.result),
+              };
+        if (terminalOutcome.resultContentSource) {
+          context.params.onToolResultTaint?.();
+        }
         const correlated = call.correlationId
           ? cliLoopbackCalls.find((candidate) => candidate.boundToolCallId === call.correlationId)
           : undefined;
@@ -447,14 +410,19 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
           : cliLoopbackCalls.filter((candidate) =>
               matchesCliLoopbackCall(call.toolName, call.args, candidate.current),
             );
+        const toolName = stripOpenClawMcpToolPrefix(call.toolName);
         if (candidates.length === 1 && candidates[0]) {
-          candidates[0].outcome = terminalOutcome;
+          const candidate = candidates[0];
+          candidate.outcome = terminalOutcome;
+          Deadline.recordCliLoopbackPresentation(candidate, toolName, call);
         } else if (candidates.length > 1) {
           markCliLoopbackCallsAmbiguous(candidates);
         }
-        const toolName = stripOpenClawMcpToolPrefix(call.toolName);
+        if (call.toolName === "read" && call.outcome === "completed") {
+          recordCliMcpSkillRead(context, call);
+        }
         const acceptedSessionSpawn =
-          toolName === "sessions_spawn" && call.outcome === "completed" && "result" in call
+          toolName === "sessions_spawn" && call.outcome === "completed"
             ? normalizeAcceptedSessionSpawnResult(call.result)
             : null;
         if (
@@ -462,7 +430,12 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
           acceptedSessionSpawns.length < CLI_LOOPBACK_CORRELATION_MAX_CALLS
         ) {
           acceptedSessionSpawns.push(acceptedSessionSpawn);
+          bindStartup?.(acceptedSessionSpawn);
         }
+        const candidate = candidates.length === 1 ? candidates[0] : undefined;
+        const isLatestToolResult = observeToolResult(candidate, candidate?.boundToolCallId);
+        yieldTurnEnd.observe(toolName, call);
+        latestMcpConnectAction = Deadline.readCliCallMcpConnect(call) ?? latestMcpConnectAction;
         if (isMessagingToolDeliveryAction(toolName, call.args)) {
           commitMessagingToolResult({
             toolName,
@@ -470,13 +443,14 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
             args: call.args,
             result: "result" in call ? call.result : undefined,
             isError: call.outcome !== "completed",
+            isLatestToolResult,
           });
-        } else if (call.outcome === "completed" && "result" in call) {
+        } else if (call.outcome === "completed") {
           const artifact = extractToolResultMediaArtifact(call.result);
           const mediaUrls = artifact
             ? filterToolResultMediaUrls(toolName, artifact.mediaUrls, call.result)
             : [];
-          appendUniqueCliMessagingEvidence(toolMediaUrls, toolMediaUrlKeys, mediaUrls);
+          appendUniqueCliMessagingEvidence(toolMediaUrls, mediaUrls);
           if (mediaUrls.length > 0) {
             toolAudioAsVoice ||= artifact?.audioAsVoice === true;
             toolTrustedLocalMedia ||= artifact?.trustedLocalMedia === true;
@@ -486,6 +460,8 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     });
   };
   const handleCliToolUseStart = (event: CliToolUseStartDelta) => {
+    terminalSourceReply = undefined;
+    latestStartedTool = event.toolCallId;
     if (event.kind !== "server_tool_use") {
       const activeTool: ActiveCliTool = {
         toolName: event.name,
@@ -510,10 +486,8 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       const pending = pendingCandidates[0];
       if (hasAssociatedPeer || pendingCandidates.length > 1 || pending?.ambiguous) {
         markCliLoopbackSignatureAmbiguous(admittedCall);
-        if (pending) {
-          bindCliLoopbackCall(pending, event.toolCallId, activeTool);
-        }
-      } else if (pendingCandidates.length === 1 && pending) {
+      }
+      if (pending) {
         bindCliLoopbackCall(pending, event.toolCallId, activeTool);
       }
     }
@@ -543,11 +517,17 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   };
   const handleCliToolResult = (event: CliToolResultDelta) => {
     const activeTool = activeCliTools.get(event.toolCallId);
+    const isLatestToolResult = observeToolResult(
+      activeTool?.loopbackCall,
+      event.toolCallId,
+      activeTool?.loopbackCall?.outcome !== undefined,
+    );
+    yieldTurnEnd.onToolResult(activeTool?.toolName ?? event.name, event.isError);
     if (activeTool?.loopbackCall) {
       askUserDeadlines.clear(activeTool.loopbackCall);
     }
     activeCliTools.delete(event.toolCallId);
-    retireCliLoopbackCorrelation(event.toolCallId, activeTool);
+    retireCliLoopbackCorrelation(activeTool);
     const pending = pendingMessagingCalls.get(event.toolCallId);
     if (pending) {
       pendingMessagingCalls.delete(event.toolCallId);
@@ -555,14 +535,26 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         ...pending,
         result: event.result,
         isError: event.isError,
+        isLatestToolResult,
       });
+    }
+    // A final current-source reply ends the turn, as on the embedded runner; running siblings do not.
+    if (terminalSourceReply && isLatestToolResult) {
+      if (!activeTool?.loopbackAmbiguous && !event.isError) {
+        terminalSourceReply.nativeCheckpoint = event.nativeCheckpoint;
+      }
+      if (activeCliTools.size === 0) {
+        turnInterrupt.request("source_reply", terminalSourceReply);
+      }
     }
     return activeTool?.loopbackAmbiguous ? undefined : activeTool?.loopbackCall?.current.args;
   };
-  const resolveCliLoopbackTerminalOutcome = (toolCallId: string) => {
+  const resolveCliLoopbackTerminalOutcome = (
+    toolCallId: string,
+  ): Deadline.CliToolTerminalOutcome | undefined => {
     const activeTool = activeCliTools.get(toolCallId);
     if (activeTool?.loopbackAmbiguous) {
-      return { outcome: "unknown" } as const;
+      return { outcome: "unknown" };
     }
     return activeTool?.loopbackCall?.outcome;
   };
@@ -574,7 +566,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     try {
       if (!gatewayCaptureKey && pendingMessagingCalls.size > 0) {
         const calls = Array.from(pendingMessagingCalls.values());
-        const internalStates = await Promise.all(calls.map(isPreparedInternalSourceReply));
+        const internalStates = await Promise.all(
+          calls.map((call) => isPreparedCliInternalSourceReply(context, call)),
+        );
         if (internalStates.some((internal) => !internal)) {
           didSendViaMessagingTool = true;
           params.recordRunError(
@@ -591,7 +585,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       }
       const captureBecameIdle = await waitForMcpLoopbackToolCallCaptureIdle(gatewayCaptureKey, {
         timeoutMs: CLI_MCP_DELIVERY_DRAIN_GRACE_MS,
-        admissionGraceMs: CLI_MCP_REQUEST_ADMISSION_GRACE_MS,
       });
       if (captureBecameIdle) {
         return;
@@ -602,7 +595,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         await closeCliLiveSession(context, "mcp-capture-rotation");
       }
       const internalStates = await Promise.all(
-        Array.from(inFlightPreparedMessagingCalls).map(isPreparedInternalSourceReply),
+        Array.from(inFlightPreparedMessagingCalls).map((call) =>
+          isPreparedCliInternalSourceReply(context, call),
+        ),
       );
       const internalCount = internalStates.filter(Boolean).length;
       const hasPotentialVisibleSend = inFlightMessagingToolCalls > internalCount;
@@ -634,7 +629,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         // Fence this exact grant generation before clearing observers; otherwise
         // a late request escapes accounting.
         try {
-          context.preparedBackend.mcpClientGrantCapture?.deactivate(gatewayCaptureKey);
+          mcpClientGrantCapture?.deactivate(gatewayCaptureKey);
         } finally {
           clearMcpLoopbackToolCallCapture(gatewayCaptureKey);
         }
@@ -643,42 +638,78 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   };
 
   const evidence = () => ({
+    ...projectVisibleCliMessagingEvidence(
+      messagingToolSentTargets.values(),
+      messagingToolSentTexts,
+      didDeliverSourceReplyViaMessageTool,
+    ),
     didSendViaMessagingTool,
-    didDeliverSourceReplyViaMessageTool,
     sourceReplyDelivered,
-    messagingToolSentTexts,
-    messagingToolSentMediaUrls,
-    messagingToolSentTargets,
+    messagingToolSentMediaUrls: [...messagingToolSentMediaUrls],
     messagingToolSourceReplyPayloads,
-    toolMediaUrls,
+    toolMediaUrls: [...toolMediaUrls],
     toolAudioAsVoice,
     toolTrustedLocalMedia,
     acceptedSessionSpawns,
   });
   return {
     beginGatewayCapture,
+    onNativeTools(this: void, tools: unknown, sessionId?: string) {
+      mcpClientGrantCapture?.captureNativeTools?.(tools);
+      bindStartup = captureCliMcpStartup(context, tools, sessionId);
+    },
+    registerTurnInterrupt(this: void, interrupt: CliBackendTurnInterrupt | undefined) {
+      turnInterrupt.register(interrupt);
+    },
+    async waitForTurnInterrupt(this: void) {
+      await turnInterrupt.wait();
+    },
+    // The requested interrupt retains its own receipt. An uninterrupted backend
+    // may advance to a new assistant record even if that record has no UUID.
+    onAssistantRecord() {
+      if (terminalSourceReply?.nativeCheckpoint) {
+        terminalSourceReply = { mirrorKey: terminalSourceReply.mirrorKey };
+      }
+    },
+    onInputSubmitted: (
+      recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
+    ) => {
+      activeInput = recorder;
+      yieldTurnEnd.beginInput();
+    },
+    shouldSuppressAssistantOutput,
     getActiveLoopbackAskUserDeadline: askUserDeadlines.get,
-    onActiveLoopbackAskUserDeadlineChange: askUserDeadlines.onChange,
+    setOnActiveLoopbackAskUserDeadlineChange: askUserDeadlines.setOnChange,
     handleCliToolUseStart,
     handleCliToolResult,
     resolveCliLoopbackTerminalOutcome,
+    /** The loopback call behind a CLI tool result, when correlation is unambiguous. */
+    resolveCliLoopbackCall(toolCallId: string): Deadline.CliLoopbackCall | undefined {
+      const activeTool = activeCliTools.get(toolCallId);
+      const call = activeTool?.loopbackCall;
+      return activeTool?.loopbackAmbiguous || call?.ambiguous ? undefined : call;
+    },
     finishDeliveryTracking,
     finalizeCapture,
     withExecutionEvidence(output: CliOutput): CliOutput {
       const current = evidence();
+      current.messagingToolSourceReplyPayloads = current.messagingToolSourceReplyPayloads.slice();
       return {
         ...output,
-        ...(yielded ? { yielded: true as const } : {}),
-        ...(yieldAcknowledgment ? { yieldAcknowledgment } : {}),
-        ...projectCliMessagingDeliveryEvidence(current, true),
-        ...(current.toolMediaUrls.length > 0
-          ? { toolMediaUrls: current.toolMediaUrls.slice() }
+        ...(shouldSuppressAssistantOutput()
+          ? { text: "", rawText: "", rawFinalText: "", textParts: undefined }
           : {}),
+        ...(yieldTurnEnd.yielded() ? { yielded: true as const } : {}),
+        ...(yieldAcknowledgment ? { yieldAcknowledgment } : {}),
+        ...projectCliMessagingDeliveryEvidence(current),
+        ...turnInterrupt.sourceReplyEvidence(terminalSourceReply, output.resumeCheckpointId),
+        ...(current.toolMediaUrls.length > 0 ? { toolMediaUrls: current.toolMediaUrls } : {}),
         ...(current.toolAudioAsVoice ? { toolAudioAsVoice: true } : {}),
         ...(current.toolTrustedLocalMedia ? { toolTrustedLocalMedia: true } : {}),
         ...(current.acceptedSessionSpawns.length > 0
           ? { acceptedSessionSpawns: current.acceptedSessionSpawns.slice() }
           : {}),
+        ...(latestMcpConnectAction ? { latestMcpConnectAction } : {}),
       };
     },
     attachDeliveryEvidence(error: unknown) {

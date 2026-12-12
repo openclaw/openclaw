@@ -1,20 +1,109 @@
-import type { ModelCompatConfig } from "../config/types.models.js";
-import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
+import {
+  getPublishedRuntimeToolInputSchema,
+  normalizeToolParameterSchema,
+  publishRuntimeToolInputSchema,
+} from "@openclaw/ai/internal/tool-schema";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
+import { registerPluginMetadataProcessMemoLifecycleClear } from "../plugins/plugin-metadata-lifecycle.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import {
+  bindAgentToolExecutionSchema,
+  finalizeAgentToolAvailability,
+} from "./agent-tool-availability.js";
+import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import type { HookContext } from "./agent-tools.before-tool-call.types.js";
-import {
-  rewrapToolWithBeforeToolCallHook,
-  wrapToolWithBeforeToolCallHook,
-} from "./agent-tools.before-tool-call.wrapper.js";
+import { rewrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.wrapper.js";
 import { applyToolAvailabilityDescriptions } from "./agent-tools.deferred-followup.js";
-import { normalizeToolParameters } from "./agent-tools.schema.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
-import { isToolWrappedWithBeforeToolCallHook } from "./before-tool-call-metadata.js";
+
+function createSchemaMemo() {
+  return {
+    normalized: new WeakMap<object, Map<string, AnyAgentTool["parameters"]>>(),
+    published: new WeakMap<object, AnyAgentTool["parameters"]>(),
+  };
+}
+
+let processSchemas = createSchemaMemo();
+let snapshotSchemas = new WeakMap<PluginMetadataSnapshot, ReturnType<typeof createSchemaMemo>>();
+registerPluginMetadataProcessMemoLifecycleClear(() => {
+  processSchemas = createSchemaMemo();
+  snapshotSchemas = new WeakMap();
+});
+
+function isObjectSchemaWithNoRequiredParams(schema: unknown): boolean {
+  if (!isRecord(schema)) {
+    return false;
+  }
+  const type = schema.type;
+  const hasObjectType =
+    type === "object" || (Array.isArray(type) && type.some((entry) => entry === "object"));
+  if (!hasObjectType) {
+    return false;
+  }
+  return !schemaHasRequiredParams(schema);
+}
+
+function schemaHasRequiredParams(schema: Record<string, unknown>): boolean {
+  if (Array.isArray(schema.required) && schema.required.length > 0) {
+    return true;
+  }
+  for (const key of ["allOf", "anyOf", "oneOf"]) {
+    const variants = schema[key];
+    if (!Array.isArray(variants)) {
+      continue;
+    }
+    if (variants.some((variant) => isRecord(variant) && schemaHasRequiredParams(variant))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Bind a prepared descriptor to this attempt's argument preparation and metadata. */
+function bindToolParameterSchema(
+  tool: AnyAgentTool,
+  parameters: AnyAgentTool["parameters"],
+): AnyAgentTool {
+  const normalized = { ...tool, parameters };
+  if (isObjectSchemaWithNoRequiredParams(parameters)) {
+    normalized.prepareArguments = (args: unknown) => {
+      const prepared = tool.prepareArguments ? tool.prepareArguments(args) : args;
+      return prepared === null || prepared === undefined ? {} : prepared;
+    };
+  }
+  return copyAgentToolMetadata(tool, normalized);
+}
+
+function publishParameters(
+  memo: ReturnType<typeof createSchemaMemo>,
+  parameters: AnyAgentTool["parameters"],
+  name: string,
+): AnyAgentTool["parameters"] {
+  if (getPublishedRuntimeToolInputSchema(parameters)) {
+    return parameters;
+  }
+  const cached = memo.published.get(parameters);
+  if (cached) {
+    return cached;
+  }
+  const projected = publishRuntimeToolInputSchema(parameters, `${name}.parameters`, name);
+  if (projected.violations.length > 0 || !isRecord(projected.schema)) {
+    return parameters;
+  }
+  memo.published.set(parameters, projected.schema);
+  return projected.schema;
+}
 
 type FinalizeAgentToolsOptions = {
   tools: AnyAgentTool[];
+  config?: OpenClawConfig;
+  preparedModelRuntime?: { metadataSnapshot: PluginMetadataSnapshot };
   modelProvider?: string;
   modelId?: string;
+  modelApi?: string;
   modelCompat?: ModelCompatConfig;
   hookContext: HookContext;
   wrapBeforeToolCallHook?: boolean | ((tool: AnyAgentTool) => boolean);
@@ -26,18 +115,54 @@ type FinalizeAgentToolsOptions = {
 
 export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgentTool[] {
   finalizeAgentToolAvailability(options.tools, { beforeNormalization: true });
-  const normalized = options.tools.map((tool) =>
-    normalizeToolParameters(tool, {
-      modelProvider: options.modelProvider,
-      modelId: options.modelId,
-      modelCompat: options.modelCompat,
-    }),
-  );
+  const pluginMetadataSnapshot = options.preparedModelRuntime?.metadataSnapshot;
+  const memo = pluginMetadataSnapshot
+    ? (snapshotSchemas.get(pluginMetadataSnapshot) ?? createSchemaMemo())
+    : processSchemas;
+  if (pluginMetadataSnapshot) {
+    snapshotSchemas.set(pluginMetadataSnapshot, memo);
+  }
+  // Tool definitions own schema identity. Catalog order, descriptions and run bindings do not.
+  const key = JSON.stringify([
+    options.modelProvider,
+    options.modelId,
+    options.modelApi,
+    options.modelCompat,
+  ]);
+  const normalized = options.tools.map((tool) => {
+    if (!tool.parameters || typeof tool.parameters !== "object") {
+      return bindToolParameterSchema(tool, tool.parameters);
+    }
+    let variants = memo.normalized.get(tool.parameters);
+    if (!variants) {
+      variants = new Map();
+      memo.normalized.set(tool.parameters, variants);
+    }
+    let parameters = variants.get(key);
+    if (parameters === undefined) {
+      parameters = publishParameters(
+        memo,
+        normalizeToolParameterSchema(tool.parameters, {
+          modelProvider: options.modelProvider,
+          modelId: options.modelId,
+          modelCompat: options.modelCompat,
+          toolName: tool.name,
+        }),
+        tool.name,
+      );
+      variants.set(key, parameters);
+    }
+    return bindToolParameterSchema(tool, parameters);
+  });
   options.recordToolPrepStage?.("schema-normalization");
   const hookOptions = {
     emitDiagnostics: options.emitBeforeToolCallDiagnostics,
     ...(options.approvalMode ? { approvalMode: options.approvalMode } : {}),
   };
+  const hookContext =
+    options.hookContext.config || !options.config
+      ? options.hookContext
+      : { ...options.hookContext, config: options.config };
   const withHooks =
     options.wrapBeforeToolCallHook === false
       ? normalized
@@ -45,9 +170,7 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
           typeof options.wrapBeforeToolCallHook === "function" &&
           !options.wrapBeforeToolCallHook(tool)
             ? tool
-            : isToolWrappedWithBeforeToolCallHook(tool)
-              ? rewrapToolWithBeforeToolCallHook(tool, options.hookContext, hookOptions)
-              : wrapToolWithBeforeToolCallHook(tool, options.hookContext, hookOptions),
+            : rewrapToolWithBeforeToolCallHook(tool, hookContext, hookOptions),
         );
   options.recordToolPrepStage?.("tool-hooks");
   const abortSignal = options.abortSignal;
@@ -57,5 +180,22 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
   options.recordToolPrepStage?.("abort-wrappers");
   const finalized = applyToolAvailabilityDescriptions(withAbort);
   options.recordToolPrepStage?.("deferred-followup-descriptions");
-  return finalized;
+  return finalized.map((tool, index) => {
+    // Positions are preserved across normalization, wrapping, and availability, so the
+    // input tool still carries the provider-neutral contract for this position.
+    const canonicalParameters = options.tools[index]?.parameters ?? tool.parameters;
+    const parameters = publishParameters(memo, tool.parameters, tool.name);
+    const outputSchema = tool.outputSchema
+      ? publishParameters(memo, tool.outputSchema, tool.name)
+      : undefined;
+    const projected =
+      parameters === tool.parameters && outputSchema === tool.outputSchema
+        ? tool
+        : copyAgentToolMetadata(tool, { ...tool, parameters, outputSchema });
+    // The advertised schema is a provider projection (for example Gemini stringifies
+    // literal enums); keep the canonical contract for local validation.
+    return parameters === canonicalParameters
+      ? projected
+      : bindAgentToolExecutionSchema(projected, canonicalParameters);
+  });
 }

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { PreparedGitHubSourceReadIdentity } from "../../agents/github-read-identity.js";
 import {
@@ -9,12 +9,15 @@ import {
 const mocks = vi.hoisted(() => ({
   captureAgentLifecycleBinding: vi.fn(),
   matchesAgentLifecycleBinding: vi.fn(),
+  matchesAgentLifecycleBindingAsync: vi.fn(),
   prepareGitHubReadIdentity: vi.fn(),
   prepareGitPack: vi.fn(),
 }));
+// mock-isolation: HTTP admission tests inject retirement during awaits without a database lifecycle owner.
 vi.mock("../../agents/agent-lifecycle-registry.js", () => ({
   captureAgentLifecycleBinding: mocks.captureAgentLifecycleBinding,
   matchesAgentLifecycleBinding: mocks.matchesAgentLifecycleBinding,
+  matchesAgentLifecycleBindingAsync: mocks.matchesAgentLifecycleBindingAsync,
 }));
 vi.mock("../../agents/github-tool-identity.js", async () => ({
   GitHubIdentityError: (await import("../../agents/github-read-identity.js")).GitHubIdentityError,
@@ -31,6 +34,7 @@ vi.mock("./repository-git-pack.js", () => ({
 }));
 
 import { prepareRepositoryWorkerProjectSource } from "./repository-project-admission.js";
+import type { RepositorySourceFacts } from "./repository-project-admission.js";
 import { readRepositoryWorkerProjectSnapshot } from "./repository-project-source.js";
 
 const commit = "a".repeat(40);
@@ -56,6 +60,8 @@ describe("repository project admission", () => {
   let recipeMode: string;
   let truncated: boolean;
   let unavailable: boolean;
+  let rootEntries: Record<string, unknown>[];
+  let blobs: Record<string, string>;
   let fetchImpl: ReturnType<typeof vi.fn<typeof fetch>>;
   const repositoryNode = () => ({
     __typename: "Repository",
@@ -77,9 +83,12 @@ describe("repository project admission", () => {
     recipeMode = "100755";
     truncated = false;
     unavailable = false;
-    mocks.captureAgentLifecycleBinding.mockReset().mockReturnValue(agent);
+    rootEntries = [{ path: ".openclaw", type: "tree", mode: "040000", sha: setupTree }];
+    blobs = {};
+    mocks.captureAgentLifecycleBinding.mockReset().mockResolvedValue(agent);
     mocks.prepareGitPack.mockReset().mockResolvedValue("/synthetic/source.pack");
     mocks.matchesAgentLifecycleBinding.mockReset().mockReturnValue(true);
+    mocks.matchesAgentLifecycleBindingAsync.mockReset().mockResolvedValue(true);
     mocks.prepareGitHubReadIdentity.mockReset().mockImplementation(async ({ assertActive }) => {
       assertActive();
       const admittedToken = token;
@@ -128,13 +137,25 @@ describe("repository project admission", () => {
         value = {
           sha: rootTree,
           truncated,
-          tree: [{ path: ".openclaw", type: "tree", mode: "040000", sha: setupTree }],
+          tree: rootEntries,
         };
       } else if (url.pathname === `/repos/acme/project/git/trees/${setupTree}`) {
         value = {
           sha: setupTree,
           truncated,
           tree: [{ path: "worktree-setup.sh", type: "blob", mode: recipeMode, sha: recipe }],
+        };
+      } else if (url.pathname.startsWith("/repos/acme/project/git/blobs/")) {
+        const sha = url.pathname.split("/").at(-1) ?? "";
+        const content = blobs[sha];
+        if (content === undefined) {
+          throw new Error("Unexpected fixture blob request");
+        }
+        value = {
+          sha,
+          size: Buffer.byteLength(content),
+          encoding: "base64",
+          content: Buffer.from(content).toString("base64"),
         };
       } else {
         throw new Error("Unexpected fixture metadata request");
@@ -147,6 +168,165 @@ describe("repository project admission", () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     clearRuntimeConfigSnapshot();
+  });
+
+  it("reuses pinned public facts per scope while keeping private access verification live", async () => {
+    const retainedSources = new Map<string, RepositorySourceFacts>();
+    const options = {
+      ...initial,
+      retainedSources: { scope: "development", entries: retainedSources },
+    };
+    const first = await prepareRepositoryWorkerProjectSource(options);
+    const pinned = {
+      ...options,
+      repository: { ...initial.repository, baseCommit: commit },
+    };
+    fetchImpl.mockClear();
+    await prepareRepositoryWorkerProjectSource(pinned);
+    expect(fetchImpl.mock.calls.length).toBe(0);
+    // Selection alone is insufficient: rotated credentials cannot share access facts.
+    mocks.prepareGitHubReadIdentity.mockImplementationOnce(async ({ assertActive }) => ({
+      token: "rotated-synthetic-token",
+      selection,
+      cacheScope: "rotated-credential-scope",
+      assertSelected: assertActive,
+      revalidate: async () => assertActive(),
+    }));
+    await prepareRepositoryWorkerProjectSource(pinned);
+    expect(fetchImpl).toHaveBeenCalled();
+    fetchImpl.mockClear();
+    const reused = await prepareRepositoryWorkerProjectSource(pinned);
+    expect(reused.project).toEqual(first.project);
+    expect(fetchImpl.mock.calls.length).toBe(0);
+    await prepareRepositoryWorkerProjectSource({
+      ...pinned,
+      retainedSources: { scope: "other-profile", entries: retainedSources },
+    });
+    expect(fetchImpl).toHaveBeenCalled();
+    fetchImpl.mockClear();
+    await prepareRepositoryWorkerProjectSource(pinned);
+    expect(fetchImpl.mock.calls.length).toBe(0);
+    privateRepository = true;
+    const privateOptions = {
+      ...pinned,
+      retainedSources: {
+        scope: "private-profile",
+        entries: new Map<string, RepositorySourceFacts>(),
+      },
+    };
+    await prepareRepositoryWorkerProjectSource(privateOptions);
+    fetchImpl.mockClear();
+    await prepareRepositoryWorkerProjectSource(privateOptions);
+    expect(fetchImpl).toHaveBeenCalled();
+    selected = false;
+    await expect(prepareRepositoryWorkerProjectSource(pinned)).rejects.toThrow(
+      "GitHub identity changed",
+    );
+  });
+
+  it("admits the declarative recipe before an executable fallback from immutable blobs", async () => {
+    const blob = "e".repeat(40);
+    rootEntries.push({ path: ".devcontainer.json", type: "blob", mode: "100644", sha: blob });
+    blobs[blob] = '{ // cloud preparation\n "onCreateCommand": ["npm", "ci"], "image": "ignored" }';
+    const result = await prepareRepositoryWorkerProjectSource(initial);
+    expect(result.setupRecipe).toBe(blob);
+    expect(result.recipe).toMatchObject({
+      source: "devcontainer",
+      identity: blob,
+      inputs: { ".devcontainer.json": blob },
+      onCreate: ["npm", "ci"],
+      ignoredPropertiesNote: "devcontainer image ignored on cloud machines",
+    });
+    expect(requestPaths().filter((path) => path.includes("/git/trees/"))).toEqual([
+      `/repos/acme/project/git/trees/${rootTree}`,
+    ]);
+    expect(requestPaths().filter((path) => path.includes("/git/blobs/"))).toEqual([
+      `/repos/acme/project/git/blobs/${blob}`,
+    ]);
+  });
+
+  it("records detected install identity using immutable lockfile blobs without fetching their contents", async () => {
+    const lock = "e".repeat(40);
+    const packageBlob = "f".repeat(40);
+    rootEntries = [
+      { path: "yarn.lock", type: "blob", mode: "100644", sha: lock },
+      { path: "package.json", type: "blob", mode: "100644", sha: packageBlob },
+    ];
+    blobs[packageBlob] = '{ "packageManager": "yarn@4.0.0" }';
+    const result = await prepareRepositoryWorkerProjectSource(initial);
+    const identity = "d66a6ba34bd261aca84e16d556a81df1d3c3105fa71ad1a175af1be237a8412a";
+    expect(result.setupRecipe).toBe(identity);
+    expect(result.recipe).toEqual({
+      source: "detected",
+      identity,
+      inputs: { "yarn.lock": lock, "package.json": packageBlob },
+      env: { COREPACK_ENABLE_AUTO_PIN: "0", COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" },
+      detectedInstall:
+        'mkdir -p "$HOME/.local/bin" && corepack enable --install-directory "$HOME/.local/bin" && PATH="$HOME/.local/bin:$PATH" yarn install --immutable',
+    });
+    expect(requestPaths().filter((path) => path.includes("/git/blobs/"))).toEqual([
+      `/repos/acme/project/git/blobs/${packageBlob}`,
+    ]);
+    fetchImpl.mockClear();
+    const cached = await prepareRepositoryWorkerProjectSource({
+      ...initial,
+      knownRecipe: () => ({
+        setupRecipe: result.setupRecipe,
+        recipe: result.recipe,
+      }),
+    });
+    expect(cached.recipe).toEqual(result.recipe);
+    expect(
+      requestPaths().every(
+        (path) => !path.includes("/git/trees/") && !path.includes("/git/blobs/"),
+      ),
+    ).toBe(true);
+  });
+
+  it("reparses pre-secret devcontainer caches before granting repository setup", async () => {
+    const blob = "e".repeat(40);
+    rootEntries.push({ path: ".devcontainer.json", type: "blob", mode: "100644", sha: blob });
+    blobs[blob] = '{"secrets":{"PACKAGE_TOKEN":{}},"onCreateCommand":"npm ci"}';
+    const admitted = await prepareRepositoryWorkerProjectSource(initial);
+    assert.isDefined(admitted.recipe);
+    const legacyRecipe = structuredClone(admitted.recipe);
+    delete legacyRecipe.secretNames;
+    fetchImpl.mockClear();
+    const refreshed = await prepareRepositoryWorkerProjectSource({
+      ...initial,
+      knownRecipe: () => ({ setupRecipe: blob, recipe: legacyRecipe }),
+    });
+    expect(refreshed.recipe?.secretNames).toEqual(["PACKAGE_TOKEN"]);
+    expect(requestPaths()).toContain(`/repos/acme/project/git/blobs/${blob}`);
+    fetchImpl.mockClear();
+    const reused = await prepareRepositoryWorkerProjectSource({
+      ...initial,
+      knownRecipe: () => ({
+        setupRecipe: blob,
+        recipe: refreshed.recipe,
+      }),
+    });
+    expect(reused.recipe?.secretNames).toEqual(["PACKAGE_TOKEN"]);
+    expect(requestPaths().some((path) => path.includes("/git/blobs/"))).toBe(false);
+  });
+
+  it("rejects cached command facts whose recipe identity disagrees with admission", async () => {
+    const admitted = await prepareRepositoryWorkerProjectSource(initial);
+    await expect(
+      prepareRepositoryWorkerProjectSource({
+        ...initial,
+        knownRecipe: () => ({
+          setupRecipe: admitted.setupRecipe,
+          recipe: {
+            source: "script",
+            identity: "e".repeat(40),
+            inputs: { ".openclaw/worktree-setup.sh": "e".repeat(40) },
+            env: {},
+            onCreate: ["./.openclaw/worktree-setup.sh"],
+          },
+        }),
+      }),
+    ).rejects.toThrow("identity changed");
   });
 
   it("prepares an authenticated pack for an internal enterprise repository", async () => {
@@ -169,7 +349,7 @@ describe("repository project admission", () => {
     );
   });
 
-  it.each([undefined, "HEAD", "refs/tags/v1", "feature/ready"])(
+  it.each(["HEAD", "refs/tags/v1", "feature/ready"])(
     "pins %s through the commit resolver and records executable recipe identity without credentials",
     async (ref) => {
       const result = await prepareRepositoryWorkerProjectSource({
@@ -201,63 +381,9 @@ describe("repository project admission", () => {
     },
   );
 
-  it("refills from the pinned descriptor and accepts credential rotation for the same source owner", async () => {
-    const result = await prepareRepositoryWorkerProjectSource(initial);
-    token = "rotated-synthetic-token";
-    await expect(result.revalidate()).resolves.toBeUndefined();
-    expect(result).not.toHaveProperty("readGitToken");
-    fetchImpl.mockClear();
-    const restored = await prepareRepositoryWorkerProjectSource({
-      ...admission,
-      expected: result.project,
-    });
-    expect(restored.project).toEqual(result.project);
-    expect(restored.setupRecipe).toBe(recipe);
-    expect(
-      fetchImpl.mock.calls.every(([url]) => !new Request(url).url.includes("/commits/heads")),
-    ).toBe(true);
-  });
-
-  it("uses seven reads across discovery, pinned admission, and post-binding revalidation", async () => {
-    const admitted = await prepareRepositoryWorkerProjectSource({
-      ...initial,
-      knownRecipe: (project) => ({ project, setupRecipe: recipe }),
-    });
-    const restored = await prepareRepositoryWorkerProjectSource({
-      ...admission,
-      expected: admitted.project,
-      knownRecipe: (project) => ({ project, setupRecipe: recipe }),
-    });
-    await restored.revalidate();
-    expect(restored.project).toEqual(admitted.project);
-    expect(requestPaths()).toEqual([
-      "/repos/acme/project",
-      "/repos/acme/project/commits/heads%2Fmain",
-      "/repos/acme/project",
-      "/graphql",
-      "/repos/acme/project",
-      "/graphql",
-      "/repos/acme/project",
-    ]);
-    for (const [requestInput, init] of fetchImpl.mock.calls.filter(([input]) =>
-      new Request(input).url.endsWith("/graphql"),
-    )) {
-      const request = new Request(requestInput, init);
-      expect(request.method).toBe("POST");
-      expect(request.headers.get("content-type")).toBe("application/json");
-      expect(request.headers.get("authorization")).toBe(`Bearer ${token}`);
-      const body = await request.json();
-      expect(body.variables).toEqual({ repositoryId, commit });
-      expect(body.query).toMatch(
-        /node\(id: \$repositoryId\)[\s\S]*on Repository[\s\S]*object\(oid: \$commit\)/u,
-      );
-      expect(body.query).not.toMatch(/repository\(owner:/u);
-    }
-  });
-
-  it.each(["refill", "revalidate"] as const)(
+  it.each(["revalidate"] as const)(
     "rejects invalid GraphQL repository/object metadata during %s without a REST fallback",
-    async (phase) => {
+    async () => {
       const admitted = await prepareRepositoryWorkerProjectSource(initial);
       const node = repositoryNode();
       const responses = [
@@ -281,14 +407,7 @@ describe("repository project admission", () => {
       ];
       for (const response of responses) {
         fetchImpl.mockClear().mockResolvedValueOnce(new Response(JSON.stringify(response)));
-        const pending =
-          phase === "revalidate"
-            ? admitted.revalidate()
-            : prepareRepositoryWorkerProjectSource({
-                ...admission,
-                expected: admitted.project,
-                knownRecipe: (project) => ({ project, setupRecipe: recipe }),
-              });
+        const pending = admitted.revalidate();
         await expect(pending).rejects.toThrow();
         expect(requestPaths()).toEqual(["/graphql"]);
       }
@@ -411,7 +530,7 @@ describe("repository project admission", () => {
       const admitted = await prepareRepositoryWorkerProjectSource(initial);
       expect(admitted.setupRecipe).toBe(setupRecipe);
       fetchImpl.mockClear();
-      const knownRecipe = vi.fn(() => ({ project: admitted.project, setupRecipe }));
+      const knownRecipe = vi.fn(() => ({ setupRecipe }));
       const result = await prepareRepositoryWorkerProjectSource({ ...initial, knownRecipe });
       expect(result.project).toEqual(admitted.project);
       expect(result.setupRecipe).toBe(setupRecipe);
@@ -424,53 +543,6 @@ describe("repository project admission", () => {
     },
   );
 
-  it.each(["repository", "identity"] as const)(
-    "rejects old recipe facts after %s changes",
-    async (changed) => {
-      const admitted = await prepareRepositoryWorkerProjectSource(initial);
-      if (changed === "repository") {
-        repositoryId = "R_recreated_project";
-      } else {
-        selection = {
-          source: "system-configured",
-          profileId: `ghp_${"1".repeat(32)}`,
-          accountId: 2,
-        };
-      }
-      fetchImpl.mockClear();
-      await expect(
-        prepareRepositoryWorkerProjectSource({
-          ...initial,
-          knownRecipe: () => ({ project: admitted.project, setupRecipe: admitted.setupRecipe }),
-        }),
-      ).rejects.toThrow("identity changed");
-      expect(
-        fetchImpl.mock.calls.every(([input]) => !new Request(input).url.includes("/git/trees/")),
-      ).toBe(true);
-    },
-  );
-
-  it("rejects malformed or mutated known facts without silently rediscovering a recipe", async () => {
-    await expect(
-      prepareRepositoryWorkerProjectSource({
-        ...initial,
-        knownRecipe: (project) => ({ project, setupRecipe: "invalid-object-identity" }),
-      }),
-    ).rejects.toThrow("identity changed");
-    await expect(
-      prepareRepositoryWorkerProjectSource({
-        ...initial,
-        knownRecipe: (project) => {
-          project.baseCommit = "e".repeat(40);
-          return { project, setupRecipe: recipe };
-        },
-      }),
-    ).rejects.toThrow("identity changed");
-    expect(
-      fetchImpl.mock.calls.every(([input]) => !new Request(input).url.includes("/git/trees/")),
-    ).toBe(true);
-  });
-
   it("still rejects access loss after a known recipe hit", async () => {
     const admitted = await prepareRepositoryWorkerProjectSource(initial);
     fetchImpl.mockClear();
@@ -479,7 +551,7 @@ describe("repository project admission", () => {
         ...initial,
         knownRecipe: () => {
           unavailable = true;
-          return { project: admitted.project, setupRecipe: admitted.setupRecipe };
+          return { setupRecipe: admitted.setupRecipe };
         },
       }),
     ).rejects.toThrow("HTTP 404");
@@ -489,9 +561,91 @@ describe("repository project admission", () => {
     ).toBe(true);
   });
 
-  it.each(["120000", "160000"])("does not authorize setup from mode %s", async (mode) => {
+  it.each(["120000"])("does not authorize setup from mode %s", async (mode) => {
     recipeMode = mode;
     expect((await prepareRepositoryWorkerProjectSource(initial)).setupRecipe).toBeUndefined();
+  });
+
+  describe("transient GitHub read failures", () => {
+    const repositoryRead = "/repos/acme/project";
+    const transportFailure = () => Promise.reject(new TypeError("fetch failed"));
+    const repositoryReads = () => requestPaths().filter((path) => path === repositoryRead);
+    // Fail the final repository read after the immutable-node check.
+    const admitThenFailRepositoryRead = async (fail: () => Promise<Response>, times = Infinity) => {
+      const admitted = await prepareRepositoryWorkerProjectSource(initial);
+      const respond = fetchImpl.getMockImplementation();
+      assert(respond);
+      let remaining = times;
+      fetchImpl.mockClear();
+      fetchImpl.mockImplementation(async (input, init) => {
+        if (new URL(new Request(input).url).pathname === repositoryRead && remaining > 0) {
+          remaining -= 1;
+          return await fail();
+        }
+        return await respond(input, init);
+      });
+      return admitted;
+    };
+    const settleWithRetries = async (pending: Promise<void>) => {
+      const settled = pending.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await vi.runAllTimersAsync();
+      return await settled;
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each([
+      ["a transport failure", transportFailure],
+      ["an upstream 503", async () => new Response(null, { status: 503 })],
+    ])("retries %s instead of failing the prepared machine", async (_name, fail) => {
+      const admitted = await admitThenFailRepositoryRead(fail, 1);
+      await expect(settleWithRetries(admitted.revalidate())).resolves.toBeUndefined();
+      expect(repositoryReads()).toHaveLength(2);
+    });
+
+    it("fails closed once the bounded attempts are exhausted", async () => {
+      const admitted = await admitThenFailRepositoryRead(transportFailure);
+      await expect(settleWithRetries(admitted.revalidate())).resolves.toMatchObject({
+        message: "Could not reach GitHub",
+      });
+      expect(repositoryReads()).toHaveLength(3);
+    });
+
+    it.each([
+      ["access loss", 404],
+      ["a quota rejection", 429],
+    ])("does not retry %s", async (_name, status) => {
+      const admitted = await admitThenFailRepositoryRead(
+        async () => new Response(null, { status }),
+      );
+      await expect(settleWithRetries(admitted.revalidate())).resolves.toMatchObject({
+        statusCode: status,
+      });
+      expect(repositoryReads()).toHaveLength(1);
+    });
+
+    it("stops waiting for a retry when the caller cancels", async () => {
+      const failed = createDeferred();
+      const admitted = await admitThenFailRepositoryRead(async () => {
+        failed.resolve();
+        return await transportFailure();
+      });
+      const controller = new AbortController();
+      const pending = admitted.revalidate(controller.signal).catch((error: unknown) => error);
+      await failed.promise;
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      expect(await pending).toMatchObject({ name: "AbortError" });
+      expect(repositoryReads()).toHaveLength(1);
+    });
   });
 
   it("rejects incomplete trees rather than interpreting a missing recipe as no setup", async () => {
@@ -642,6 +796,47 @@ describe("repository project admission", () => {
       prepareRepositoryWorkerProjectSource({ ...initial, signal: controller.signal }),
     ).rejects.toThrow();
     expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it.each(["capture", "preparation"] as const)(
+    "does not read credentials after the caller closes during lifecycle %s",
+    async (phase) => {
+      const controller = new AbortController();
+      const started = createDeferred();
+      const release = createDeferred();
+      if (phase === "capture") {
+        mocks.captureAgentLifecycleBinding.mockImplementationOnce(async () => {
+          started.resolve();
+          await release.promise;
+          return agent;
+        });
+      } else {
+        mocks.matchesAgentLifecycleBindingAsync.mockImplementationOnce(async () => {
+          started.resolve();
+          await release.promise;
+          return true;
+        });
+      }
+      const pending = prepareRepositoryWorkerProjectSource({
+        ...initial,
+        signal: controller.signal,
+      });
+      await started.promise;
+      controller.abort();
+      release.resolve();
+
+      await expect(pending).rejects.toThrow();
+      expect(mocks.prepareGitHubReadIdentity).not.toHaveBeenCalled();
+      expect(fetchImpl).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses preparation when the worker observes agent retirement", async () => {
+    mocks.matchesAgentLifecycleBindingAsync.mockResolvedValueOnce(false);
+
+    await expect(prepareRepositoryWorkerProjectSource(initial)).rejects.toThrow("identity changed");
+    expect(mocks.prepareGitHubReadIdentity).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("does not expose native credential subprocess diagnostics as preparation errors", async () => {

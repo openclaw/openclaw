@@ -9,6 +9,11 @@ sidebarTitle: "Configuration"
 
 ## Configuration
 
+For native Ollama chat, a `baseUrl` explicitly set on a model overrides the
+provider URL for that model. Without a model override, the configured provider
+URL takes precedence over model defaults, including localhost defaults in
+Docker setups.
+
 <Tabs>
   <Tab title="Basic (implicit discovery)">
     ```bash
@@ -23,7 +28,8 @@ sidebarTitle: "Configuration"
 
   <Tab title="Explicit (manual models)">
     Use explicit config for hosted cloud setup, a non-default host/port, forced
-    context windows, or fully manual model lists:
+    context windows, or per-model settings. Hosted `https://ollama.com` uses only
+    the listed models; a self-hosted endpoint also lists its other installed models:
 
     ```json5
     {
@@ -35,8 +41,8 @@ sidebarTitle: "Configuration"
             api: "ollama",
             models: [
               {
-                id: "kimi-k2.5:cloud",
-                name: "kimi-k2.5:cloud",
+                id: "kimi-k2.6:cloud",
+                name: "kimi-k2.6:cloud",
                 reasoning: false,
                 input: ["text", "image"],
                 cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -53,7 +59,8 @@ sidebarTitle: "Configuration"
   </Tab>
 
   <Tab title="Custom base URL">
-    This example uses a nonempty manual model list, so it skips discovery:
+    The listed model keeps these settings; other models installed on that host are
+    still discovered:
 
     ```json5
     {
@@ -63,7 +70,7 @@ sidebarTitle: "Configuration"
             apiKey: "ollama-local",
             baseUrl: "http://ollama-host:11434", // No /v1 - native Ollama API URL
             api: "ollama", // Explicit: guarantees native tool-calling behavior
-            timeoutSeconds: 300, // Optional: longer connect/stream budget for cold local models
+            timeoutSeconds: 600, // First event and chunk gaps: 10 minutes
             models: [
               {
                 id: "qwen3:32b",

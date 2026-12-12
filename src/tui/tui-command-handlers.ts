@@ -6,28 +6,32 @@ import { resolveTextCommand } from "../auto-reply/commands-registry.js";
 import { shouldForwardModelCommandToServer } from "../auto-reply/commands-registry.shared.js";
 import { normalizeGroupActivation } from "../auto-reply/group-activation.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
+import { parseSoftResetCommand } from "../auto-reply/reply/commands-reset-mode.js";
 import {
   isSessionDefaultDirectiveValue,
   listThinkingLevelOptions,
   normalizeUsageDisplay,
   resolveResponseUsageMode,
 } from "../auto-reply/thinking.js";
+import { isAbortError } from "../infra/abort-signal.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { normalizeTerminalChatSendAckStatus } from "../shared/chat-send-ack-status.js";
 import { formatFastModeValue } from "../shared/fast-mode.js";
 import {
   formatTuiLevelCommandUsage,
   helpText,
+  isTuiBtwCommand,
   parseCommand,
   resolveTuiCommandDescriptor,
   type TuiCommandHandlerName,
 } from "./commands.js";
+import { FilterableSelectList } from "./components/filterable-select-list.js";
 import {
-  createFilterableSelectList,
   createSearchableSelectList,
-  createSettingsList,
+  createTuiSettingsList,
   modelSelectItems,
 } from "./components/selectors.js";
+import { filterableSelectListTheme } from "./theme/theme.js";
 import type { TuiBackend } from "./tui-backend.js";
 import { runTuiBrowserSetup } from "./tui-browser-setup.js";
 import type { CommandHandlerContext } from "./tui-command-context.js";
@@ -49,17 +53,9 @@ import {
   tuiSessionActionBlockedMessage,
   type TuiChatSubmitBlock,
   type TuiChatSubmitSnapshot,
+  type TuiEditorSubmit,
 } from "./tui-submit-state.js";
-import type { AgentSummary, GatewayStatusSummary } from "./tui-types.js";
-
-function isBtwCommand(text: string): boolean {
-  return /^\/(?:btw|side)(?::|\s|$)/i.test(text.trim());
-}
-
-function isSlashStopCommand(text: string): boolean {
-  const trimmed = text.trim();
-  return trimmed.startsWith("/") && isAbortRequestText(trimmed);
-}
+import type { GatewayStatusSummary } from "./tui-types.js";
 
 const TERMINAL_CHAT_SEND_FAILURE_MESSAGE = "Chat failed before the run started; try again.";
 
@@ -96,9 +92,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     boundary: null as "new" | "reset" | null,
     epoch: 0,
   };
-  type PickerRequest = { overlay?: OverlayHandle; refreshModels?: (agentId?: string) => void };
+  type PickerRequest = { overlay?: OverlayHandle; refreshModels?: TuiBackend["onModelsChanged"] };
   let pickerRequest: PickerRequest | null = null;
-  client.onModelsChanged = (agentId) => pickerRequest?.refreshModels?.(agentId);
+  client.onModelsChanged = (scope) => pickerRequest?.refreshModels?.(scope);
 
   // Hold one owner through the full identity transition so later input cannot
   // target the session being retired while create/reset awaits the backend.
@@ -127,7 +123,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       message,
       transition: sessionTransition,
       snapshot,
-      allowDuringPending: isBtwCommand(message),
+      allowDuringPending: isTuiBtwCommand(message),
     });
 
   const reportBlockedMessageSubmit = (admission: TuiChatSubmitBlock) => {
@@ -182,11 +178,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
 
   const hasTrackedAbortTarget = () => Boolean(state.activeChatRunId || hasPendingSubmit(state));
 
-  const hasUnsafeSessionRollover = () =>
-    hasTrackedAbortTarget() || state.activityStatus === "finishing context";
-
   const rejectUnsafeSessionRollover = (command: "new" | "reset") => {
-    if (!hasUnsafeSessionRollover()) {
+    if (!hasTrackedAbortTarget() && state.activityStatus !== "finishing context") {
       return false;
     }
     // Reset interrupts admitted Gateway work, so both rollover commands must
@@ -196,18 +189,22 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     return true;
   };
 
-  const captureSessionIncarnation = () => captureTuiSessionIncarnation(state);
+  const reportCurrentSessionError = (isCurrent: () => boolean, failure: string, error: unknown) => {
+    if (isCurrent()) {
+      chatLog.addSystem(`${failure}: ${formatTuiErrorMessage(error)}`);
+    }
+  };
 
   const applySessionSetting = async (
     patch: Omit<Parameters<TuiBackend["patchSession"]>[0], "key" | "agentId">,
     success: string | ((result: SessionsPatchResult) => string),
     failure: string,
-    after?: (result: SessionsPatchResult) => void | Promise<void>,
+    after: () => void | Promise<void> = refreshSessionInfo,
   ) => {
     if (!admitSessionAction()) {
       return;
     }
-    const { selection, isCurrent } = captureSessionIncarnation();
+    const { selection, isCurrent } = captureTuiSessionIncarnation(state);
     try {
       const result = await client.patchSession({
         key: selection.sessionKey,
@@ -219,15 +216,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       }
       chatLog.addSystem(typeof success === "function" ? success(result) : success);
       applySessionInfoFromPatch(result);
-      if (after) {
-        await after(result);
-      } else {
-        await refreshSessionInfo();
-      }
+      await after();
     } catch (err) {
-      if (isCurrent()) {
-        chatLog.addSystem(`${failure}: ${formatTuiErrorMessage(err)}`);
-      }
+      reportCurrentSessionError(isCurrent, failure, err);
     }
   };
 
@@ -235,8 +226,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     selector: { onSelect?: (item: SelectItem) => void; onCancel?: () => void },
     onSelect: (value: string) => Promise<void>,
     request: { overlay?: OverlayHandle },
+    isCurrent = captureTuiSessionIncarnation(state).isCurrent,
   ) => {
-    const { isCurrent } = captureSessionIncarnation();
     selector.onSelect = (item) => {
       if (pickerRequest !== request) {
         return;
@@ -249,9 +240,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
             await onSelect(item.value);
           }
         } catch (err) {
-          if (isCurrent()) {
-            chatLog.addSystem(`selection failed: ${formatTuiErrorMessage(err)}`);
-          }
+          reportCurrentSessionError(isCurrent, "selection failed", err);
         }
         tui.requestRender();
       })();
@@ -263,8 +252,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
 
   const openModelSelector = () => {
     const request = beginPickerRequest();
-    const { selection, isCurrent } = captureSessionIncarnation();
-    let models = client.getKnownModels?.({ agentId: selection.agentId }) ?? [];
+    const { selection, isCurrent } = captureTuiSessionIncarnation(state);
+    let models = client.getKnownModels?.(selection) ?? [];
     const selector = createSearchableSelectList([], 9);
     const update = (next: typeof models, emptyMessage = "No models available") => {
       if (request !== pickerRequest || !isCurrent()) {
@@ -272,16 +261,16 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       }
       models = next;
       const { modelProvider, model } = state.sessionInfo;
-      selector.setItems(
-        modelSelectItems(models),
-        emptyMessage,
-        modelProvider && model ? modelKey(modelProvider, model) : undefined,
-      );
+      const currentRef = modelProvider && model ? modelKey(modelProvider, model) : undefined;
+      selector.setItems(modelSelectItems(models, currentRef), emptyMessage, currentRef);
       tui.requestRender();
     };
-    request.refreshModels = (agentId) => {
-      if (agentId === selection.agentId) {
-        const known = client.getKnownModels?.({ agentId });
+    request.refreshModels = (scope) => {
+      if (
+        scope.agentId === selection.agentId &&
+        (!scope.sessionKey || scope.sessionKey === selection.sessionKey)
+      ) {
+        const known = client.getKnownModels?.(selection);
         update(known ?? [], known ? "No models available" : "Checking models...");
       }
     };
@@ -308,7 +297,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       request,
     );
     void client
-      .listModels({ agentId: selection.agentId })
+      .listModels(selection)
       .then(client.getKnownModels ? undefined : update, (err: unknown) => {
         if (request === pickerRequest && isCurrent()) {
           const message = `model list failed: ${formatTuiErrorMessage(err)}`;
@@ -320,76 +309,56 @@ export function createCommandHandlers(context: CommandHandlerContext) {
 
   const openAgentSelector = async () => {
     const request = beginPickerRequest();
-    const refreshResult = await refreshAgents(() => request === pickerRequest);
-    if (request !== pickerRequest) {
-      return;
-    }
-    if (!refreshResult.ok) {
-      tui.requestRender();
-      return;
-    }
-    const selectableAgents = state.agents.filter((agent) => agent.kind !== "system");
-    if (selectableAgents.length === 0) {
+    const { isCurrent } = captureTuiSessionIncarnation(state);
+    const ownsPicker = () => request === pickerRequest && isCurrent();
+    const selector = createSearchableSelectList([], 9);
+    selector.setItems([], "Loading agents...");
+    openSelector(selector, setAgent, request);
+    if ((await refreshAgents(ownsPicker)) && ownsPicker()) {
+      const selectableAgents = state.agents.filter((agent) => agent.kind !== "system");
+      if (selectableAgents.length > 0) {
+        const items = selectableAgents.map((agent) => ({
+          value: agent.id,
+          label: agent.name ? `${agent.id} (${agent.name})` : agent.id,
+          description: agent.id === state.agentDefaultId ? "default" : "",
+        }));
+        selector.setItems(items);
+        tui.requestRender();
+        return;
+      }
       chatLog.addSystem("no agents found");
-      tui.requestRender();
-      return;
     }
-    const items = selectableAgents.map((agent: AgentSummary) => ({
-      value: agent.id,
-      label: agent.name ? `${agent.id} (${agent.name})` : agent.id,
-      description: agent.id === state.agentDefaultId ? "default" : "",
-    }));
-    openSelector(createSearchableSelectList(items, 9), setAgent, request);
-  };
-
-  const openContextModeSelector = () => {
-    const request = beginPickerRequest();
-    const items = [
-      ["list", "Short context breakdown"] as const,
-      ["detail", "Per-file, per-tool, per-skill, and system prompt size"] as const,
-      ["json", "Machine-readable context report"] as const,
-    ].map(([value, description]) => ({ value, label: value, description }));
-    const selector = createSearchableSelectList(items, 9);
-    openSelector(selector, (value) => sendMessage(`/context ${value}`), request);
+    selector.onCancel?.();
   };
 
   const openSessionSelector = async () => {
     const request = beginPickerRequest();
-    const { selection, isCurrent } = captureSessionIncarnation();
+    const awaitingStartup =
+      state.currentSessionId === null && !state.isConnected && !state.historyLoaded;
+    const { selection, isCurrent } = captureTuiSessionIncarnation(
+      state,
+      awaitingStartup ? (current, opened) => current.currentAgentId === opened.agentId : undefined,
+    );
+    const selector = new FilterableSelectList(9, filterableSelectListTheme);
+    const isCurrentPicker = () => request === pickerRequest && isCurrent();
+    openSelector(selector, setSession, request, isCurrent);
     try {
       const sessions = await loadRecentSessions(client, { agentId: selection.agentId });
-      if (request !== pickerRequest || !isCurrent()) {
+      if (isCurrentPicker()) {
+        selector.setItems(buildSessionChoices(sessions));
+        tui.requestRender();
         return;
       }
-      const selector = createFilterableSelectList(buildSessionChoices(sessions), 9);
-      openSelector(selector, setSession, request);
     } catch (err) {
-      if (request !== pickerRequest || !isCurrent()) {
-        return;
-      }
-      chatLog.addSystem(`sessions list failed: ${formatTuiErrorMessage(err)}`);
-      tui.requestRender();
+      reportCurrentSessionError(isCurrentPicker, "sessions list failed", err);
     }
+    selector.onCancel?.();
   };
 
   const openSettings = () => {
     const request = beginPickerRequest();
-    const items = [
-      {
-        id: "tools",
-        label: "Tool output",
-        currentValue: state.toolsExpanded ? "expanded" : "collapsed",
-        values: ["collapsed", "expanded"],
-      },
-      {
-        id: "thinking",
-        label: "Show thinking",
-        currentValue: state.showThinking ? "on" : "off",
-        values: ["off", "on"],
-      },
-    ];
-    const settings = createSettingsList(
-      items,
+    const settings = createTuiSettingsList(
+      state,
       (id, value) => {
         if (id === "tools") {
           state.toolsExpanded = value === "expanded";
@@ -397,7 +366,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         }
         if (id === "thinking") {
           state.showThinking = value === "on";
-          void loadHistory();
+          void loadHistory("toggle-thinking");
         }
         tui.requestRender();
       },
@@ -407,7 +376,104 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     tui.requestRender();
   };
 
-  type CommandHandler = (args: string, raw: string) => void | Promise<void>;
+  const settingCommand =
+    (
+      command: string,
+      field: "verboseLevel" | "traceLevel" | "reasoningLevel" | "elevatedLevel" | "groupActivation",
+      usage: string,
+      normalize: (args: string) => string | null | undefined = (args) => args,
+      after?: (value: string) => void | Promise<void>,
+    ) =>
+    async (args: string) => {
+      const value = normalize(args);
+      if (!value) {
+        chatLog.addSystem(`usage: ${usage}`);
+        return;
+      }
+      await applySessionSetting(
+        { [field]: value },
+        `${command} set to ${value}`,
+        `${command} failed`,
+        after ? () => after(value) : undefined,
+      );
+    };
+
+  const changeSession = async (command: "new" | "reset") => {
+    if (!admitSessionAction() || rejectUnsafeSessionRollover(command)) {
+      return;
+    }
+    let incarnation = captureTuiSessionIncarnation(state);
+    const { selection, sessionId } = incarnation;
+    const finishSessionTransition = beginSessionTransition(command);
+    let settleDraft: ((createdKey?: string) => void) | undefined;
+    try {
+      if (command === "new") {
+        settleDraft = context.beginNewSessionDraft?.();
+        const result = await client.createSession(
+          {
+            key: `tui-${randomUUID()}`,
+            agentId: selection.agentId,
+            ...(sessionId ? { parentSessionKey: selection.sessionKey, succeedsParent: true } : {}),
+          },
+          selection,
+        );
+        if (!incarnation.isCurrent()) {
+          return;
+        }
+        if (!result.key) {
+          throw new Error("sessions.create returned no session key");
+        }
+        settleDraft?.(result.key);
+        settleDraft = undefined;
+        const adoption = setSession(result.key);
+        incarnation = captureTuiSessionIncarnation(state);
+        await adoption;
+        if (incarnation.isCurrent()) {
+          chatLog.addSystem(`new session: ${result.key}`);
+        }
+      } else {
+        const result = await client.resetSession(
+          selection.sessionKey,
+          "reset",
+          !parseAgentSessionKey(selection.sessionKey) ? { agentId: selection.agentId } : undefined,
+        );
+        if (!incarnation.isCurrent()) {
+          return;
+        }
+        state.sessionInfo.inputTokens = null;
+        state.sessionInfo.outputTokens = null;
+        state.sessionInfo.totalTokens = null;
+        tui.requestRender();
+        if (applySessionMutationResult(result, selection)) {
+          incarnation = captureTuiSessionIncarnation(state);
+          await refreshSessionInfo();
+        } else {
+          await loadHistory();
+        }
+        if (incarnation.isCurrent()) {
+          chatLog.addSystem(`session ${state.currentSessionKey} reset`);
+        }
+      }
+    } catch (err) {
+      if (incarnation.isCurrent()) {
+        const failure = command === "new" ? "new session failed" : "reset failed";
+        chatLog.addSystem(
+          isAbortError(err) ? "new session canceled" : `${failure}: ${formatTuiErrorMessage(err)}`,
+        );
+      }
+    } finally {
+      settleDraft?.();
+      finishSessionTransition();
+    }
+  };
+
+  const selectionCommand =
+    (open: () => Promise<void>, set: (value: string) => Promise<void>) => async (args: string) => {
+      await (args ? set(args) : open());
+    };
+
+  type ForwardCommand = () => Promise<void>;
+  type CommandHandler = (args: string, send: ForwardCommand, raw: string) => void | Promise<void>;
   const commandHandlers = {
     help: () => {
       chatLog.addSystem(
@@ -454,7 +520,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       try {
         const result = await runAuthFlow({ provider });
         await refreshSessionInfo();
-        if (result.exitCode === 0 && !result.signal) {
+        if (result === undefined || (result.exitCode === 0 && !result.signal)) {
           chatLog.addSystem(provider ? `auth flow finished for ${provider}` : "auth flow finished");
           setActivityStatus("idle");
         } else {
@@ -492,29 +558,30 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         chatLog.addSystem(`status failed: ${formatTuiErrorMessage(err)}`);
       }
     },
-    agent: async (args) => {
-      if (!args) {
-        await openAgentSelector();
-      } else {
-        await setAgent(args);
-      }
-    },
+    agent: selectionCommand(openAgentSelector, setAgent),
     agents: openAgentSelector,
-    context: async (args, raw) => {
+    context: async (args, sendCommand) => {
       if (opts.local) {
         addUnsupportedLocalCommand("context");
       } else if (!args) {
-        openContextModeSelector();
+        const request = beginPickerRequest();
+        const items = [
+          ["list", "Short context breakdown"] as const,
+          ["detail", "Per-file, per-tool, per-skill, and system prompt size"] as const,
+          ["json", "Machine-readable context report"] as const,
+        ].map(([value, description]) => ({ value, label: value, description }));
+        const selector = createSearchableSelectList(items, 9);
+        openSelector(selector, (value) => sendMessage(`/context ${value}`), request);
       } else {
-        await sendMessage(raw);
+        await sendCommand();
       }
     },
-    goal: async (_args, raw) => {
+    goal: async (_args, sendCommand, raw) => {
       if (opts.local === true && client.runGoalCommand) {
         if (!admitSessionAction()) {
           return;
         }
-        const { selection, isCurrent } = captureSessionIncarnation();
+        const { selection, isCurrent } = captureTuiSessionIncarnation(state);
         try {
           const result = await client.runGoalCommand({
             ...selection,
@@ -529,22 +596,16 @@ export function createCommandHandlers(context: CommandHandlerContext) {
             await sendMessage(result.continuationPrompt);
           }
         } catch (err) {
-          if (isCurrent()) {
-            chatLog.addSystem(`goal failed: ${formatTuiErrorMessage(err)}`);
-          }
+          reportCurrentSessionError(isCurrent, "goal failed", err);
         }
       } else {
-        await sendMessage(raw);
+        await sendCommand();
       }
     },
-    btw: async (args, raw) => {
-      if (args) {
-        await sendMessage(raw);
-      } else {
-        chatLog.addSystem("Usage: /btw <side question>");
-      }
-    },
-    queue: async (_args, raw) => await sendMessage(raw),
+    btw: (args, sendCommand) =>
+      args ? sendCommand() : chatLog.addSystem("Usage: /btw <side question>"),
+    queue: (_args, sendCommand) => sendCommand(),
+    followup: (_args, sendCommand) => sendCommand(),
     openclaw: (args) => {
       chatLog.addSystem(
         args ? `returning to OpenClaw with request: ${args}` : "returning to OpenClaw",
@@ -554,17 +615,11 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         ...(args ? { systemAgentMessage: args } : {}),
       });
     },
-    session: async (args) => {
-      if (!args) {
-        await openSessionSelector();
-      } else {
-        await setSession(args);
-      }
-    },
+    session: selectionCommand(openSessionSelector, setSession),
     sessions: openSessionSelector,
-    model: async (args, raw) => {
+    model: async (args, sendCommand) => {
       if (shouldForwardModelCommandToServer(args)) {
-        await sendMessage(raw);
+        await sendCommand();
       } else if (!args) {
         openModelSelector();
       } else {
@@ -602,32 +657,21 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           args);
       await applySessionSetting({ thinkingLevel }, `thinking set to ${args}`, "think failed");
     },
-    verbose: async (args) => {
-      if (!args) {
-        chatLog.addSystem(`usage: ${formatTuiLevelCommandUsage("verbose")}`);
-        return;
-      }
-      await applySessionSetting(
-        { verboseLevel: args },
-        `verbose set to ${args}`,
-        "verbose failed",
-        async () => {
-          if (args === "off") {
-            chatLog.clearTools();
-            await refreshSessionInfo();
-          } else {
-            await loadHistory();
-          }
-        },
-      );
-    },
-    trace: async (args) => {
-      if (!args) {
-        chatLog.addSystem("usage: /trace <on|off>");
-        return;
-      }
-      await applySessionSetting({ traceLevel: args }, `trace set to ${args}`, "trace failed");
-    },
+    verbose: settingCommand(
+      "verbose",
+      "verboseLevel",
+      formatTuiLevelCommandUsage("verbose"),
+      undefined,
+      async (value) => {
+        if (value === "off") {
+          chatLog.clearTools();
+          await refreshSessionInfo();
+        } else {
+          await loadHistory();
+        }
+      },
+    ),
+    trace: settingCommand("trace", "traceLevel", "/trace <on|off>"),
     fast: async (args) => {
       if (!args || args === "status") {
         chatLog.addSystem(`fast mode: ${formatFastModeValue(state.sessionInfo.fastMode)}`);
@@ -641,22 +685,15 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       const fastMode = reset ? null : args === "auto" ? args : args === "on";
       await applySessionSetting({ fastMode }, `fast mode set to ${args}`, "fast failed");
     },
-    reasoning: async (args) => {
-      if (!args) {
-        chatLog.addSystem(`usage: ${formatTuiLevelCommandUsage("reasoning")}`);
-        return;
-      }
-      await applySessionSetting(
-        { reasoningLevel: args },
-        `reasoning set to ${args}`,
-        "reasoning failed",
-      );
-    },
-    usage: async (args, raw) => {
+    reasoning: settingCommand(
+      "reasoning",
+      "reasoningLevel",
+      formatTuiLevelCommandUsage("reasoning"),
+    ),
+    usage: async (args, sendCommand) => {
       if (args.toLowerCase() === "cost") {
         if (!opts.local) {
-          await sendMessage(raw);
-          return;
+          return sendCommand();
         }
         if (!client.runUsageCostCommand) {
           addUnsupportedLocalCommand("usage cost");
@@ -665,16 +702,14 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         if (!admitSessionAction()) {
           return;
         }
-        const { selection, isCurrent } = captureSessionIncarnation();
+        const { selection, isCurrent } = captureTuiSessionIncarnation(state);
         try {
           const result = await client.runUsageCostCommand(selection);
           if (isCurrent()) {
             chatLog.addSystem(result.text);
           }
         } catch (err) {
-          if (isCurrent()) {
-            chatLog.addSystem(`usage cost failed: ${formatTuiErrorMessage(err)}`);
-          }
+          reportCurrentSessionError(isCurrent, "usage cost failed", err);
         }
         return;
       }
@@ -704,105 +739,23 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         normalized ?? (current === "off" ? "tokens" : current === "tokens" ? "full" : "off");
       await applySessionSetting({ responseUsage: next }, `usage footer: ${next}`, "usage failed");
     },
-    elevated: async (args) => {
-      if (!["on", "off", "ask", "full"].includes(args)) {
-        chatLog.addSystem("usage: /elevated <on|off|ask|full>");
-        return;
-      }
-      await applySessionSetting(
-        { elevatedLevel: args },
-        `elevated set to ${args}`,
-        "elevated failed",
-      );
-    },
-    activation: async (args) => {
-      if (!args) {
-        chatLog.addSystem("usage: /activation <mention|always>");
-        return;
-      }
-      const activation = normalizeGroupActivation(args);
-      if (!activation) {
-        chatLog.addSystem("usage: /activation <mention|always>");
-        return;
-      }
-      await applySessionSetting(
-        { groupActivation: activation },
-        `activation set to ${activation}`,
-        "activation failed",
-      );
-    },
-    new: async () => {
-      if (!admitSessionAction() || rejectUnsafeSessionRollover("new")) {
-        return;
-      }
-      let creationIncarnation = captureSessionIncarnation();
-      const { selection, sessionId } = creationIncarnation;
-      const finishSessionTransition = beginSessionTransition("new");
-      try {
-        const result = await client.createSession({
-          key: `tui-${randomUUID()}`,
-          agentId: selection.agentId,
-          ...(sessionId ? { parentSessionKey: selection.sessionKey, succeedsParent: true } : {}),
-        });
-        if (!creationIncarnation.isCurrent()) {
-          return;
-        }
-        if (!result.key) {
-          throw new Error("sessions.create returned no session key");
-        }
-        const adoption = setSession(result.key);
-        creationIncarnation = captureSessionIncarnation();
-        await adoption;
-        if (creationIncarnation.isCurrent()) {
-          chatLog.addSystem(`new session: ${result.key}`);
-        }
-      } catch (err) {
-        if (creationIncarnation.isCurrent()) {
-          chatLog.addSystem(`new session failed: ${formatTuiErrorMessage(err)}`);
-        }
-      } finally {
-        finishSessionTransition();
-      }
-    },
-    reset: async () => {
-      if (!admitSessionAction() || rejectUnsafeSessionRollover("reset")) {
-        return;
-      }
-      let resetIncarnation = captureSessionIncarnation();
-      const resetSelection = resetIncarnation.selection;
-      const finishSessionTransition = beginSessionTransition("reset");
-      try {
-        const result = await client.resetSession(
-          resetSelection.sessionKey,
-          "reset",
-          !parseAgentSessionKey(resetSelection.sessionKey)
-            ? { agentId: resetSelection.agentId }
-            : undefined,
-        );
-        if (!resetIncarnation.isCurrent()) {
-          return;
-        }
-        state.sessionInfo.inputTokens = null;
-        state.sessionInfo.outputTokens = null;
-        state.sessionInfo.totalTokens = null;
-        tui.requestRender();
-        if (applySessionMutationResult(result, resetSelection)) {
-          resetIncarnation = captureSessionIncarnation();
-          await refreshSessionInfo();
-        } else {
-          await loadHistory();
-        }
-        if (!resetIncarnation.isCurrent()) {
-          return;
-        }
-        chatLog.addSystem(`session ${state.currentSessionKey} reset`);
-      } catch (err) {
-        if (!resetIncarnation.isCurrent()) {
-          return;
-        }
-        chatLog.addSystem(`reset failed: ${formatTuiErrorMessage(err)}`);
-      } finally {
-        finishSessionTransition();
+    elevated: settingCommand("elevated", "elevatedLevel", "/elevated <on|off|ask|full>", (args) =>
+      ["on", "off", "ask", "full"].includes(args) ? args : undefined,
+    ),
+    activation: settingCommand(
+      "activation",
+      "groupActivation",
+      "/activation <mention|always>",
+      normalizeGroupActivation,
+    ),
+    new: () => changeSession("new"),
+    reset: async (args, sendCommand) => {
+      if (!parseSoftResetCommand(`/reset ${args}`).matched) {
+        await changeSession("reset");
+      } else if (opts.local) {
+        addUnsupportedLocalCommand("reset soft");
+      } else {
+        await sendCommand();
       }
     },
     abort: async () => {
@@ -811,9 +764,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     },
     stop: async () => {
       context.localCli?.cancel();
-      // Queued client runs can terminalize before the followup executes, so
-      // local run ids are not a complete stop target inventory.
-      await abortActive({ preferActive: true });
+      // /stop is the whole-session Stop, as in channels and the Control UI; Esc and
+      // /abort stop only the current turn.
+      await abortActive({ wholeSession: true });
     },
     settings: openSettings,
     question: async () => {
@@ -826,45 +779,41 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     exit: () => requestExit(),
   } satisfies Record<TuiCommandHandlerName, CommandHandler>;
 
-  const handleCommand = async (raw: string, onBlockedChat?: () => void) => {
+  const handleCommand = async (raw: string, input?: TuiEditorSubmit) => {
     const { name, args } = parseCommand(raw);
     if (!name) {
       return;
     }
     const descriptor = resolveTuiCommandDescriptor(name);
-    if (sessionTransition.active && descriptor?.name !== "exit") {
-      chatLog.addSystem(
-        `session change in progress; wait for /${sessionTransition.active} to finish`,
-      );
-      tui.requestRender();
+    const command = sessionTransition.active;
+    const commandName = descriptor?.name ?? "";
+    const chatDraft = args && (commandName === "btw" || commandName === "followup");
+    if (command && !chatDraft && !["exit", "stop", "abort"].includes(commandName)) {
+      reportBlockedMessageSubmit({ status: "blocked", reason: "session-transition", command });
       return;
     }
+    const sendCommand = () => sendMessage(raw, opts.timeoutMs, input);
     if (descriptor?.handler) {
-      await commandHandlers[descriptor.name as TuiCommandHandlerName](args, raw);
+      await commandHandlers[descriptor.name as TuiCommandHandlerName](args, sendCommand, raw);
     } else if (opts.local && resolveTextCommand(raw) !== null) {
       addUnsupportedLocalCommand(name);
     } else {
-      const admission = resolveMessageAdmission(raw);
-      if (admission.status === "blocked") {
-        onBlockedChat?.();
-        reportBlockedMessageSubmit(admission);
-        return;
-      }
-      await sendMessage(raw);
+      await sendCommand();
     }
     tui.requestRender();
   };
 
-  const sendMessage = async (text: string, timeoutMs = opts.timeoutMs) => {
-    const admission = resolveMessageAdmission(text);
+  const sendMessage = async (text: string, timeoutMs = opts.timeoutMs, input?: TuiEditorSubmit) => {
+    const admission = resolveMessageAdmission(text, input?.snapshot);
     if (admission.status === "blocked") {
+      input?.restoreDraft();
       reportBlockedMessageSubmit(admission);
       return;
     }
-    const isBtw = isBtwCommand(text);
+    const isBtw = isTuiBtwCommand(text);
     const forgetRunId = isBtw ? forgetLocalBtwRunId : forgetLocalRunId;
-    if (isSlashStopCommand(text) || (hasTrackedAbortTarget() && isAbortRequestText(text))) {
-      await abortActive({ preferActive: true });
+    if (isAbortRequestText(text)) {
+      await abortActive({ wholeSession: true });
       return;
     }
     // The Gateway owns queue policy. TUI only serializes pending RPC admission;
@@ -874,7 +823,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       selection: sendSelection,
       sessionId: sendSessionId,
       isCurrent: isCurrentSendViewport,
-    } = captureSessionIncarnation();
+    } = captureTuiSessionIncarnation(state);
     const sendScope = readTuiSessionProjectionScope(state);
     try {
       if (!isBtw) {
@@ -926,6 +875,15 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           consumeCompletedRunForPendingSend?.(acceptedRunId);
         }
         return;
+      }
+      if (
+        opts.local &&
+        sendResult.status === "queued" &&
+        resolveTextCommand(text)?.command.key === "followup"
+      ) {
+        chatLog.addSystem(
+          "Your message is queued for a new turn after the current turn finishes. It hasn’t changed the work already in progress.",
+        );
       }
       if (isBtw && terminalAck) {
         forgetLocalBtwRunId?.(runId);
@@ -1000,8 +958,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         if (terminalAckFailure) {
           chatLog.addSystem(`send failed: ${TERMINAL_CHAT_SEND_FAILURE_MESSAGE}`);
           setActivityStatus("error");
-        } else {
-          setActivityStatus("idle");
+        } else if (!state.activeChatRunId && !hasPendingSubmit(state)) {
+          setActivityStatus("idle", "completed");
         }
         tui.requestRender();
         return;
@@ -1009,7 +967,18 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       if (hasPendingSubmit(state)) {
         if (acceptedRunAlreadyCompleted) {
           clearPendingSubmit(state, acceptedRunId);
-          setActivityStatus("idle");
+          if (!state.activeChatRunId && !hasPendingSubmit(state)) {
+            const outcome = state.sessionProjection?.runs[acceptedRunId]?.status;
+            if (outcome === "error" || outcome === "timeout") {
+              setActivityStatus("error");
+            } else if (outcome === "completed" || outcome === "yielded") {
+              setActivityStatus("idle", "completed");
+            } else if (outcome === "aborted") {
+              setActivityStatus("idle", "aborted");
+            } else {
+              setActivityStatus("idle");
+            }
+          }
           flushPendingHistoryRefreshIfIdle?.();
         } else {
           setActivityStatus("waiting");
@@ -1036,9 +1005,13 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         });
         chatLog.dropPendingUser(runId);
       }
-      chatLog.addSystem(`${isBtw ? "btw failed" : "send failed"}: ${formatTuiErrorMessage(err)}`);
+      chatLog.addSystem(
+        isAbortError(err)
+          ? "send canceled"
+          : `${isBtw ? "btw failed" : "send failed"}: ${formatTuiErrorMessage(err)}`,
+      );
       if (!isBtw) {
-        setActivityStatus("error");
+        setActivityStatus(isAbortError(err) ? "aborted" : "error");
       }
       tui.requestRender();
     }
@@ -1053,8 +1026,5 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     openModelSelector,
     openAgentSelector,
     openSessionSelector,
-    openSettings,
-    setAgent,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

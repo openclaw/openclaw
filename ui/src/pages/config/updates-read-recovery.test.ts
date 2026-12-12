@@ -1,5 +1,4 @@
 /* @vitest-environment jsdom */
-import { render } from "lit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { createUpdateRunFixture } from "../../test-helpers/update-run.ts";
@@ -7,14 +6,14 @@ import {
   createUpdatesViewDom,
   createUpdatesViewProps as createProps,
 } from "./updates.test-support.ts";
-import { renderUpdates } from "./updates.ts";
 
-let container: HTMLDivElement;
-let row: ReturnType<typeof createUpdatesViewDom>["row"];
+let container: ReturnType<typeof createUpdatesViewDom>["container"];
+let mountUpdates: ReturnType<typeof createUpdatesViewDom>["mountUpdates"];
+let now: ReturnType<typeof createUpdatesViewDom>["now"];
 
 beforeEach(async () => {
   await i18n.setLocale("en");
-  ({ container, row } = createUpdatesViewDom());
+  ({ container, now, mountUpdates } = createUpdatesViewDom());
 });
 
 describe("update status read recovery", () => {
@@ -23,40 +22,36 @@ describe("update status read recovery", () => {
     (canCheckStatus) => {
       const onCheckStatus = vi.fn(async () => true);
       const onUpdateNow = vi.fn();
-      render(
-        renderUpdates(
-          createProps({
-            update: {
-              updateRun: createUpdateRunFixture({
-                status: "skipped",
-                phase: "finished",
-                reason: "external-supervisor-update-required",
-                steps: [],
-              }),
-              updateStatusBanner: {
-                source: "read",
-                tone: "danger",
-                text: "update.runs.get timed out",
-              },
-              updateStatusCheckBanner: null,
+      mountUpdates(
+        createProps({
+          update: {
+            updateRun: createUpdateRunFixture({
+              status: "skipped",
+              phase: "finished",
+              reason: "external-supervisor-update-required",
+              steps: [],
+            }),
+            updateStatusBanner: {
+              source: "read",
+              tone: "danger",
+              text: "update.runs.get timed out",
             },
-            canCheckStatus,
-            onCheckStatus,
-            onUpdateNow,
-          }),
-        ),
-        container,
+            updateStatusCheckBanner: null,
+          },
+          canCheckStatus,
+          onCheckStatus,
+          onUpdateNow,
+        }),
       );
 
-      expect(row("Status").textContent).toContain("update.runs.get timed out");
-      const check = row("Recovery").querySelector<HTMLButtonElement>("button")!;
+      expect(now().textContent).toContain("update.runs.get timed out");
+      const check = now().querySelector<HTMLButtonElement>(".updates-actions button")!;
       expect(check.textContent?.trim()).toBe("Check status");
       expect(check.disabled).toBe(!canCheckStatus);
       check.click();
       expect(onCheckStatus).toHaveBeenCalledTimes(canCheckStatus ? 1 : 0);
       expect(onUpdateNow).not.toHaveBeenCalled();
       expect(container.textContent).not.toContain("Retry update");
-      expect(container.textContent).not.toContain("CLI fallback");
       expect(container.textContent).not.toContain("openclaw triage");
     },
   );

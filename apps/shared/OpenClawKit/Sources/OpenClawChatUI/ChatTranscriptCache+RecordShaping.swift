@@ -7,23 +7,31 @@ extension OpenClawChatSQLiteTranscriptCache {
     /// Cache format v1 stores one JSON document per session/message row. Large
     /// attachment bodies and ordinary tool arguments are never cache data.
     static func cacheableMessages(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
-        messages.suffix(maxCachedMessagesPerSession).map { message in
-            var cached = message
-            cached.activity = nil
-            cached.details = self.cacheableDetails(message.details)
-            cached.content = message.content.map { item in
-                var cached = item
-                cached.thinkingSignature = nil
-                cached.playback = nil
-                cached.content = nil
-                cached.preview = nil
-                cached.runId = nil
-                cached.arguments = self.cacheablePatchArguments(item)
-                cached.details = self.cacheableDetails(item.details)
-                return cached
+        messages.suffix(maxCachedMessagesPerSession).map(self.cacheableMessage)
+    }
+
+    static func cacheableMessage(_ message: OpenClawChatMessage) -> OpenClawChatMessage {
+        var cached = message.retiringPrivateCommandDisplay
+        cached.activity = nil
+        cached.details = self.cacheableDetails(message.details)
+        cached.content = cached.content.map { item in
+            var cached = item
+            cached.thinkingSignature = nil
+            cached.playback = nil
+            cached.content = nil
+            cached.preview = nil
+            if cached.url?.trimmingCharacters(in: .whitespacesAndNewlines).prefix(5).lowercased() == "data:" {
+                cached.url = nil
             }
+            if cached.openUrl?.trimmingCharacters(in: .whitespacesAndNewlines).prefix(5).lowercased() == "data:" {
+                cached.openUrl = nil
+            }
+            cached.runId = nil
+            cached.arguments = self.cacheableToolArguments(item)
+            cached.details = self.cacheableDetails(item.details)
             return cached
         }
+        return cached
     }
 
     private static func cacheableDetails(_ details: AnyCodable?) -> AnyCodable? {
@@ -33,12 +41,30 @@ extension OpenClawChatSQLiteTranscriptCache {
         return AnyCodable(["diff": AnyCodable(capped)])
     }
 
-    private static func cacheablePatchArguments(_ item: OpenClawChatMessageContent) -> AnyCodable? {
+    private static func cacheableToolArguments(_ item: OpenClawChatMessageContent) -> AnyCodable? {
         guard let type = item.type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              ["toolcall", "tool_call", "tooluse", "tool_use"].contains(type),
-              let name = item.name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              ["toolcall", "tool_call", "tooluse", "tool_use"].contains(type)
+        else { return nil }
+
+        if let name = item.name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           ["dispatch_action", "tool_call"].contains(name),
+           let id = item.arguments?.dictionaryValue?["id"]?.stringValue?
+               .trimmingCharacters(in: .whitespacesAndNewlines),
+               !id.isEmpty
+        {
+            let call = ToolDisplayRegistry.displayCall(name: item.name, args: item.arguments)
+            var arguments = ["id": AnyCodable(id)]
+            arguments["args"] = self.cacheablePatchArguments(name: call.name, args: call.args)
+            return AnyCodable(arguments)
+        }
+        let call = ToolDisplayRegistry.displayCall(name: item.name, args: item.arguments)
+        return self.cacheablePatchArguments(name: call.name, args: call.args)
+    }
+
+    private static func cacheablePatchArguments(name: String?, args: AnyCodable?) -> AnyCodable? {
+        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               ["apply_patch", "applypatch", "patch"].contains(name),
-              let arguments = item.arguments?.dictionaryValue
+              let arguments = args?.dictionaryValue
         else { return nil }
 
         for key in ["input", "patch", "diff"] {

@@ -1,7 +1,7 @@
 import type { SchemaContract } from "../../gateway-protocol/src/schema-contract.js";
 import type { SessionPerson } from "../../gateway-protocol/src/schema/session-participant.js";
 import type { SessionsListParams } from "../../gateway-protocol/src/schema/sessions-list.js";
-import type { WorkboardBoardMetadata } from "./index.js";
+import type { WorkboardBoardMetadata, WorkboardChange } from "./index.js";
 
 const OBSERVER_HEALTH = [
   "on-track",
@@ -52,8 +52,14 @@ export type WorkboardSessionFacts = {
     assessment?: string;
     revision: number;
   };
-  pullRequests: Array<{ number: number; state: "open" | "draft" | "merged" | "closed" }>;
+  pullRequests: Array<{
+    number: number;
+    state: "open" | "draft" | "merged" | "closed";
+    url?: string;
+    title?: string;
+  }>;
   pullRequestsUnavailable?: boolean;
+  pullRequestsRateLimited?: true;
   archived: boolean;
   lastActivityAt: number;
 };
@@ -67,20 +73,33 @@ export type WorkboardSessionPlacement = {
 };
 export type WorkboardSessionsBoardView = Pick<
   SessionsListParams,
-  "involvingMe" | "involvingProfileId" | "includePeople"
+  "agentId" | "involvingMe" | "involvingProfileId" | "includePeople"
 >;
+export type WorkboardSessionsBoardRevision = WorkboardChange & { boardId: string; scope: string };
 export type WorkboardSessionsBoardRead = {
+  revision?: WorkboardSessionsBoardRevision;
   board: WorkboardSessionsBoard;
   columns: WorkboardSessionsColumn[];
   sessions: Array<
     WorkboardSessionFacts & Pick<WorkboardSessionPlacement, "columnId" | "source" | "reason">
   >;
+  nextCursor?: string;
+  total?: number;
   people?: SessionPerson[];
   warning?: string;
 };
+export type WorkboardSessionsBoardMoveResult = WorkboardSessionsBoardRead & {
+  placement?: Pick<
+    WorkboardSessionsBoardRead["sessions"][number],
+    "key" | "sessionId" | "columnId" | "source" | "reason"
+  >;
+};
 
-export function createDefaultWorkboardSessionsBoardSpec(): WorkboardSessionsBoardSpec {
+export function createDefaultWorkboardSessionsBoardSpec(
+  scope?: unknown,
+): WorkboardSessionsBoardSpec {
   return {
+    ...(scope === undefined ? {} : { scope: normalizeScope(scope) }),
     columns: [
       {
         id: "needs-input",
@@ -142,10 +161,11 @@ function record(value: unknown, name: string, keys: readonly string[]): Record<s
 }
 
 function text(value: unknown, name: string, min: number, max = Number.MAX_SAFE_INTEGER): string {
-  if (typeof value !== "string" || value.trim().length < min || value.trim().length > max) {
+  const trimmed = typeof value === "string" ? value.trim() : undefined;
+  if (trimmed === undefined || trimmed.length < min || trimmed.length > max) {
     throw new Error(`${name} must be a string with ${min}..${max} characters.`);
   }
-  return value.trim();
+  return trimmed;
 }
 
 function boolean(value: unknown, name: string): boolean {
@@ -224,8 +244,24 @@ function normalizeColumn(value: unknown) {
   };
 }
 
+/** Hidden keys outlive their sessions, so the list is capped rather than left to grow. */
+const MAX_HIDDEN_SESSIONS = 500;
+
+const SCOPE_KEYS = [
+  "agentIds",
+  "includeSessionKeys",
+  "group",
+  "projectId",
+  "titleContains",
+  "includeArchived",
+  "includeAutomation",
+  "includeHome",
+  "includeSubagents",
+  "maxAgeHours",
+];
+
 function normalizeScope(value: unknown) {
-  const input = record(value, "scope", ["agentIds", "includeArchived", "maxAgeHours"]);
+  const input = record(value, "scope", [...SCOPE_KEYS, "hiddenSessionKeys"]);
   let agentIds: string[] | undefined;
   if (input.agentIds !== undefined) {
     if (!Array.isArray(input.agentIds)) {
@@ -233,7 +269,30 @@ function normalizeScope(value: unknown) {
     }
     agentIds = [...new Set(input.agentIds.map((id: unknown) => text(id, "agent id", 1)))];
   }
+  let hiddenSessionKeys: string[] | undefined;
+  if (input.hiddenSessionKeys !== undefined) {
+    if (!Array.isArray(input.hiddenSessionKeys)) {
+      throw new Error("scope.hiddenSessionKeys must be an array.");
+    }
+    hiddenSessionKeys = [
+      ...new Set(input.hiddenSessionKeys.map((key: unknown) => text(key, "hidden session key", 1))),
+    ];
+    if (hiddenSessionKeys.length > MAX_HIDDEN_SESSIONS) {
+      throw new Error(
+        `scope.hiddenSessionKeys must contain at most ${MAX_HIDDEN_SESSIONS} sessions.`,
+      );
+    }
+  }
   const maxAgeHours = input.maxAgeHours;
+  let includeSessionKeys: string[] | undefined;
+  if (input.includeSessionKeys !== undefined) {
+    if (!Array.isArray(input.includeSessionKeys)) {
+      throw new Error("scope.includeSessionKeys must be an array.");
+    }
+    includeSessionKeys = [
+      ...new Set(input.includeSessionKeys.map((key: unknown) => text(key, "session key", 1, 512))),
+    ];
+  }
   if (
     maxAgeHours !== undefined &&
     (typeof maxAgeHours !== "number" || !Number.isFinite(maxAgeHours) || maxAgeHours <= 0)
@@ -242,8 +301,26 @@ function normalizeScope(value: unknown) {
   }
   return {
     ...(agentIds !== undefined ? { agentIds } : {}),
+    ...(hiddenSessionKeys?.length ? { hiddenSessionKeys } : {}),
+    ...(includeSessionKeys !== undefined ? { includeSessionKeys } : {}),
+    ...(input.group !== undefined ? { group: text(input.group, "scope.group", 0) } : {}),
+    ...(input.projectId !== undefined
+      ? { projectId: text(input.projectId, "scope.projectId", 1) }
+      : {}),
+    ...(input.titleContains !== undefined
+      ? { titleContains: text(input.titleContains, "scope.titleContains", 1) }
+      : {}),
     ...(input.includeArchived !== undefined
       ? { includeArchived: boolean(input.includeArchived, "scope.includeArchived") }
+      : {}),
+    ...(input.includeAutomation !== undefined
+      ? { includeAutomation: boolean(input.includeAutomation, "scope.includeAutomation") }
+      : {}),
+    ...(input.includeHome !== undefined
+      ? { includeHome: boolean(input.includeHome, "scope.includeHome") }
+      : {}),
+    ...(input.includeSubagents !== undefined
+      ? { includeSubagents: boolean(input.includeSubagents, "scope.includeSubagents") }
       : {}),
     ...(maxAgeHours !== undefined ? { maxAgeHours } : {}),
   };
@@ -273,11 +350,36 @@ export function normalizeWorkboardSessionsBoardSpec(value: unknown): WorkboardSe
   };
 }
 
-/** Columns and scope replace their previous values; omitted fields stay unchanged. */
+/** Full scope replacement remains available; board controls change only their own fields. */
 export function patchWorkboardSessionsBoardSpec(
   current: WorkboardSessionsBoardSpec,
   value: unknown,
 ): WorkboardSessionsBoardSpec {
-  const patch = record(value, "sessions board patch", SPEC_KEYS);
-  return normalizeWorkboardSessionsBoardSpec({ ...current, ...patch });
+  const { scopeChanges, ...patch } = record(value, "sessions board patch", [
+    ...SPEC_KEYS,
+    "scopeChanges",
+  ]);
+  if (scopeChanges === undefined) {
+    return normalizeWorkboardSessionsBoardSpec({ ...current, ...patch });
+  }
+  if (patch.scope !== undefined) {
+    throw new Error("A Sessions board patch cannot replace and edit scope together.");
+  }
+  const { hideSessionKey, ...options } = record(scopeChanges, "scopeChanges", [
+    ...SCOPE_KEYS,
+    "hideSessionKey",
+  ]);
+  const scope = { ...current.scope, ...options };
+  if (hideSessionKey !== undefined) {
+    scope.hiddenSessionKeys = [
+      ...(current.scope?.hiddenSessionKeys ?? []),
+      text(hideSessionKey, "hidden session key", 1),
+    ];
+  }
+  // Merge in the existing write transaction, not against the snapshot from when the editor opened.
+  return normalizeWorkboardSessionsBoardSpec({
+    ...current,
+    ...patch,
+    scope: Object.fromEntries(Object.entries(scope).filter(([, entry]) => entry !== null)),
+  });
 }

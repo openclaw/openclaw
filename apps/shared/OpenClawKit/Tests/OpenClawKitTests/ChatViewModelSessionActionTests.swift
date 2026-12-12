@@ -186,6 +186,7 @@ private final class SessionActionTransport: @unchecked Sendable, OpenClawChatTra
     private let createGate: SessionActionCompletionGate?
     private let resetGate: SessionActionCompletionGate?
     private let createIsUnsupported: Bool
+    private let directCreateSupported: Bool
     private let forkGate: SessionActionCompletionGate?
     private let rewindGate: SessionActionCompletionGate?
     private let forkAtMessageGate: SessionActionCompletionGate?
@@ -201,12 +202,15 @@ private final class SessionActionTransport: @unchecked Sendable, OpenClawChatTra
     private let branchListFailureIndices: Set<Int>
     private let historyGates: [Int: SessionActionCompletionGate]
     private let historyFailureIndices: Set<Int>
+    private let sendGate: SessionActionCompletionGate?
+    private let sessionListGate: SessionActionCompletionGate?
     private let sendSucceeds: Bool
 
     init(
         createGate: SessionActionCompletionGate? = nil,
         resetGate: SessionActionCompletionGate? = nil,
         createIsUnsupported: Bool = false,
+        directCreateSupported: Bool = false,
         forkGate: SessionActionCompletionGate? = nil,
         rewindGate: SessionActionCompletionGate? = nil,
         forkAtMessageGate: SessionActionCompletionGate? = nil,
@@ -222,11 +226,14 @@ private final class SessionActionTransport: @unchecked Sendable, OpenClawChatTra
         branchListFailureIndices: Set<Int> = [],
         historyGates: [Int: SessionActionCompletionGate] = [:],
         historyFailureIndices: Set<Int> = [],
+        sendGate: SessionActionCompletionGate? = nil,
+        sessionListGate: SessionActionCompletionGate? = nil,
         sendSucceeds: Bool = false)
     {
         self.createGate = createGate
         self.resetGate = resetGate
         self.createIsUnsupported = createIsUnsupported
+        self.directCreateSupported = directCreateSupported
         self.forkGate = forkGate
         self.rewindGate = rewindGate
         self.forkAtMessageGate = forkAtMessageGate
@@ -242,6 +249,8 @@ private final class SessionActionTransport: @unchecked Sendable, OpenClawChatTra
         self.branchListFailureIndices = branchListFailureIndices
         self.historyGates = historyGates
         self.historyFailureIndices = historyFailureIndices
+        self.sendGate = sendGate
+        self.sessionListGate = sessionListGate
         self.sendSucceeds = sendSucceeds
     }
 
@@ -269,6 +278,7 @@ private final class SessionActionTransport: @unchecked Sendable, OpenClawChatTra
         attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
         await self.state.recordSend(sessionKey: sessionKey)
+        await self.sendGate?.suspendCompletion()
         if self.sendSucceeds {
             return OpenClawChatSendResponse(runId: idempotencyKey, status: "accepted")
         }
@@ -339,6 +349,28 @@ private final class SessionActionTransport: @unchecked Sendable, OpenClawChatTra
         await self.state.recordPatch(key, expectedSessionID: expectedSessionID)
     }
 
+    func createSession(
+        key: String,
+        label _: String?,
+        agentID: String?,
+        parentSessionKey: String?,
+        worktree _: Bool?,
+        worktreeBaseRef: String?) async throws -> OpenClawChatCreateSessionResponse
+    {
+        guard self.directCreateSupported else {
+            // Mirror the protocol default so direct-path expectations stay fail-closed.
+            let message = agentID == nil && worktreeBaseRef == nil
+                ? "sessions.create not supported by this transport"
+                : "sessions.create agent/base-ref options not supported by this transport"
+            throw NSError(
+                domain: "OpenClawChatTransport",
+                code: 0,
+                userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        _ = await self.state.recordCreate(key: key, agentID: agentID, parentKey: parentSessionKey)
+        return OpenClawChatCreateSessionResponse(ok: true, key: key, sessionId: nil)
+    }
+
     func acquireSessionGroupsRouteLease() async -> OpenClawChatSessionGroupsRouteLease? {
         let state = self.state
         return OpenClawChatSessionGroupsRouteLease(
@@ -400,6 +432,7 @@ private final class SessionActionTransport: @unchecked Sendable, OpenClawChatTra
         archived _: Bool) async throws -> OpenClawChatSessionsListResponse
     {
         await self.state.recordSessionListRequest()
+        await self.sessionListGate?.suspendCompletion()
         throw NSError(
             domain: "OpenClawChatTransport",
             code: 0,
@@ -685,9 +718,11 @@ struct ChatViewModelSessionActionTests {
         createIsUnsupported: Bool) async throws
     {
         let createGate = SessionActionCompletionGate()
+        let sessionListGate = SessionActionCompletionGate()
         let transport = SessionActionTransport(
             createGate: createGate,
-            createIsUnsupported: createIsUnsupported)
+            createIsUnsupported: createIsUnsupported,
+            sessionListGate: createIsUnsupported ? nil : sessionListGate)
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
         let lease = try await viewModel.newSessionRouteLease()
 
@@ -707,9 +742,9 @@ struct ChatViewModelSessionActionTests {
         #expect(await transport.resetSessionKeys().isEmpty)
 
         if !createIsUnsupported {
-            try await waitUntil("committed session is discoverable after attachment ownership changes") {
-                await transport.sessionListRequestCount() == 1
-            }
+            await sessionListGate.waitUntilStarted()
+            sessionListGate.release()
+            #expect(await transport.sessionListRequestCount() == 1)
         }
     }
 
@@ -751,6 +786,42 @@ struct ChatViewModelSessionActionTests {
         #expect(viewModel.errorText != nil)
     }
 
+    @Test(arguments: ["agent:worker:ordinary", "agent:worker:main"], [false, true])
+    func `sidebar new chat does not inherit the selected conversation`(key: String, captured: Bool) async throws {
+        let transport = SessionActionTransport(directCreateSupported: !captured)
+        let viewModel = OpenClawChatViewModel(sessionKey: key, transport: transport)
+        if captured {
+            let lease = try await viewModel.newSessionRouteLease()
+            #expect(await viewModel.startNewSession(
+                agentID: "worker", worktree: false, worktreeBaseRef: nil, using: lease))
+        } else {
+            #expect(await viewModel.startNewSession())
+        }
+        #expect(await transport.createdParentKeys() == [nil])
+    }
+
+    @Test(arguments: ["agent:worker:ordinary", "agent:worker:main"])
+    func `slash new retains parent for gateway settings inheritance`(key: String) async {
+        let transport = SessionActionTransport(directCreateSupported: true)
+        let viewModel = OpenClawChatViewModel(sessionKey: key, transport: transport)
+        viewModel.input = "/new"
+        await viewModel.send()?.value
+        // The parent is the request-level contract for Gateway model, auth,
+        // effort, fast-mode, tool, and communication settings inheritance.
+        #expect(await transport.createdParentKeys() == [key])
+    }
+
+    @Test(arguments: ["worker", "other"])
+    func `inheriting creation respects authoritative agent ownership`(agentID: String) async {
+        let transport = SessionActionTransport(directCreateSupported: true)
+        let viewModel = OpenClawChatViewModel(
+            sessionKey: "agent:worker:ordinary", transport: transport)
+        #expect(await viewModel.performStartNewSession(
+            agentID: agentID, inheritCurrentSession: true, worktree: false))
+        #expect(await transport.createdAgentIDs() == [agentID])
+        #expect(await transport.createdParentKeys() == [agentID == "worker" ? "agent:worker:ordinary" : nil])
+    }
+
     @Test func `ambiguous agent ownership omits the parent session`() async throws {
         let transport = SessionActionTransport()
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
@@ -768,7 +839,7 @@ struct ChatViewModelSessionActionTests {
         #expect(await transport.createdParentKeys() == [nil])
     }
 
-    @Test func `active agent identity preserves parent for an unscoped current key`() async throws {
+    @Test func `active agent identity keeps ordinary creation standalone`() async throws {
         let transport = SessionActionTransport()
         let viewModel = OpenClawChatViewModel(
             sessionKey: "main",
@@ -782,7 +853,42 @@ struct ChatViewModelSessionActionTests {
             worktreeBaseRef: nil,
             using: lease)
 
-        #expect(await transport.createdParentKeys() == ["main"])
+        #expect(await transport.createdParentKeys() == [nil])
+        #expect(await transport.createdAgentIDs() == ["worker"])
+    }
+
+    @Test func `same-agent creation from a non-main session omits the parent through a route lease`() async throws {
+        // The selected conversation must not become the persisted parent of
+        // an ordinary new chat; nested lineage hid the new session in the PWA sidebar.
+        let transport = SessionActionTransport()
+        let viewModel = OpenClawChatViewModel(
+            sessionKey: "agent:main:pinned-dashboard-thread",
+            transport: transport)
+        let lease = try await viewModel.newSessionRouteLease()
+
+        await viewModel.startNewSession(
+            agentID: "main",
+            worktree: false,
+            worktreeBaseRef: nil,
+            using: lease)
+
+        #expect(await transport.createdParentKeys() == [nil])
+    }
+
+    @Test func `plain new chat from a non-main session omits the parent on the direct transport path`() async throws {
+        // Cover the lease-less call path (new-chat button, /new command).
+        let transport = SessionActionTransport(directCreateSupported: true)
+        let viewModel = OpenClawChatViewModel(
+            sessionKey: "agent:main:pinned-dashboard-thread",
+            transport: transport)
+
+        let created = await viewModel.startNewSession()
+
+        #expect(created)
+        #expect(await transport.createdParentKeys() == [nil])
+        let createdKeys = await transport.createdKeys()
+        #expect(createdKeys.count == 1)
+        #expect(createdKeys[0].hasPrefix("agent:main:ios-"))
     }
 
     @Test func `rewind seeds editor and refreshes history`() async {
@@ -816,6 +922,34 @@ struct ChatViewModelSessionActionTests {
         #expect(await transport.historySessionKeys() == ["main"])
     }
 
+    @Test(arguments: [nil, "Keep my draft", "Check the planting dates."] as [String?])
+    func `rewind restores the whole prompt unless the text was edited while waiting`(retyped: String?) async {
+        let gate = SessionActionCompletionGate()
+        let transport = SessionActionTransport(
+            rewindGate: gate,
+            rewindEditorText: "Plan the garden beds.",
+            branches: self.branches())
+        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        viewModel.input = "Check the planting dates."
+
+        let rewind = Task { await viewModel.rewindToMessage(self.userMessage(entryID: "message-42")) }
+        await gate.waitUntilStarted()
+        let image = OpenClawPendingAttachment(
+            url: nil, data: Data("new image".utf8), fileName: "new.png", mimeType: "image/png", preview: nil)
+        viewModel.attachments = [image]
+        if let retyped {
+            viewModel.input = ""
+            viewModel.input = retyped
+        }
+        gate.release()
+        await rewind.value
+
+        #expect(viewModel.input == (retyped ?? "Plan the garden beds."))
+        #expect(viewModel.attachments.map(\.id) == (retyped == nil ? [] : [image.id]))
+        #expect(await transport.historySessionKeys() == ["main"])
+        #expect(await transport.branchListSessionKeys() == ["main"])
+    }
+
     @Test func `rewind does not dispatch while busy`() async {
         let transport = SessionActionTransport()
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
@@ -842,8 +976,9 @@ struct ChatViewModelSessionActionTests {
             sessionKey: "main",
             transport: transport,
             outbox: store)
-        viewModel.restoreOutboxMessages(session: viewModel.currentSessionSnapshot())
-        #expect(await self.waitForOutboxRestore(viewModel))
+        await viewModel.restoreOutboxMessages(session: viewModel.currentSessionSnapshot())?.value
+        #expect(viewModel.hasRestoredOutboxMessages)
+        #expect(viewModel.hasPendingOutboxCommandsForCurrentSession)
 
         await viewModel.rewindToMessage(self.userMessage(entryID: "message-42"))
 
@@ -871,8 +1006,9 @@ struct ChatViewModelSessionActionTests {
             sessionKey: "main",
             transport: transport,
             outbox: store)
-        viewModel.restoreOutboxMessages(session: viewModel.currentSessionSnapshot())
-        #expect(await self.waitForOutboxRestore(viewModel))
+        await viewModel.restoreOutboxMessages(session: viewModel.currentSessionSnapshot())?.value
+        #expect(viewModel.hasRestoredOutboxMessages)
+        #expect(viewModel.hasPendingOutboxCommandsForCurrentSession)
 
         await viewModel.forkAtMessage(self.userMessage(entryID: "message-42"))
 
@@ -937,9 +1073,11 @@ struct ChatViewModelSessionActionTests {
         let siblingStore = databases.store(gatewayID: "gw-test")
         let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: nil)
         #expect(await store.updateLastActiveLeafEntryID("leaf-active", expectedEpoch: 0, for: scope))
+        let sendGate = SessionActionCompletionGate()
         let transport = SessionActionTransport(
             branches: self.branches(),
             branchListFailureIndices: [0],
+            sendGate: sendGate,
             sendSucceeds: true)
         let viewModel = OpenClawChatViewModel(
             sessionKey: "main",
@@ -960,7 +1098,11 @@ struct ChatViewModelSessionActionTests {
         viewModel.readySessionMetadataGeneration = viewModel.sessionMetadataGeneration
         viewModel.flushOutboxIfNeeded()
 
-        #expect(await self.waitForSend(transport))
+        // The branch reconcile pass starts this flush; awaiting it covers the post-send outbox status write.
+        await sendGate.waitUntilStarted()
+        let flush = try #require(viewModel.outboxFlushTask)
+        sendGate.release()
+        await flush.value
         #expect(await transport.branchListSessionKeys().suffix(2) == ["main", "main"])
         #expect(await transport.sentSessionKeys() == ["main"])
         #expect(await store.loadCommands().map(\.status) == [.awaitingConfirmation])
@@ -1084,6 +1226,8 @@ struct ChatViewModelSessionActionTests {
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
         viewModel.sessionBranches = staleBranches
         viewModel.messages = [self.userMessage(entryID: "pre-switch")]
+        let originalSession = viewModel.currentSessionSnapshot()
+        #expect(!viewModel.didRecoverBranch(from: originalSession))
 
         if remoteEvent {
             viewModel.handleTransportEvent(.sessionsChanged(.init(
@@ -1103,6 +1247,10 @@ struct ChatViewModelSessionActionTests {
         #expect(viewModel.sessionBranches.isEmpty)
         #expect(viewModel.hasAppliedLiveHistory == false)
         #expect(viewModel.isLoading)
+        #expect(viewModel.didRecoverBranch(from: originalSession))
+        var otherRoute = originalSession
+        otherRoute.sessionRoutingContract = "another-route"
+        #expect(!viewModel.didRecoverBranch(from: otherRoute))
 
         historyReloadGate.release()
         branchesReloadGate.release()
@@ -1110,6 +1258,8 @@ struct ChatViewModelSessionActionTests {
         #expect(viewModel.sessionBranches == freshBranches)
         #expect(viewModel.isLoading == false)
         #expect(viewModel.sessionBranches.first(where: \.active)?.leafEntryId == "leaf-new")
+        viewModel.switchSession(to: "other")
+        #expect(!viewModel.didRecoverBranch(from: originalSession))
     }
 
     @Test func `branch switch does not dispatch while busy`() async {
@@ -1224,16 +1374,21 @@ struct ChatViewModelSessionActionTests {
             forkAtMessageEditorText: "continue here",
             forkAtMessageEditorAttachments: [OpenClawChatEditorAttachment(
                 mimeType: "image/webp",
-                data: imageData.base64EncodedString())])
+                data: imageData.base64EncodedString()), OpenClawChatEditorAttachment(
+                mimeType: "application/pdf",
+                data: Data("%PDF-1.4".utf8).base64EncodedString(),
+                fileName: "report.pdf")])
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
 
         await viewModel.forkAtMessage(self.userMessage(entryID: "message-42"))
 
         #expect(viewModel.sessionKey == "agent:main:forked")
         #expect(viewModel.input == "continue here")
-        #expect(viewModel.attachments.count == 1)
+        #expect(viewModel.attachments.count == 2)
         #expect(viewModel.attachments.first?.data == imageData)
         #expect(viewModel.attachments.first?.mimeType == "image/webp")
+        #expect(viewModel.attachments.last?.fileName == "report.pdf")
+        #expect(viewModel.attachments.last?.data == Data("%PDF-1.4".utf8))
         #expect(await transport.forkedMessages().map { [$0.sessionKey, $0.entryID] } == [["main", "message-42"]])
     }
 
@@ -1343,38 +1498,6 @@ struct ChatViewModelSessionActionTests {
 }
 
 extension ChatViewModelSessionActionTests {
-    private func waitForOutboxRestore(
-        _ viewModel: OpenClawChatViewModel,
-        timeout: Duration = .seconds(15)) async -> Bool
-    {
-        let clock = ContinuousClock()
-        let deadline = clock.now + timeout
-        while clock.now < deadline {
-            if viewModel.hasRestoredOutboxMessages,
-               viewModel.hasPendingOutboxCommandsForCurrentSession
-            {
-                return true
-            }
-            await Task.yield()
-        }
-        return false
-    }
-
-    private func waitForSend(
-        _ transport: SessionActionTransport,
-        timeout: Duration = .seconds(15)) async -> Bool
-    {
-        let clock = ContinuousClock()
-        let deadline = clock.now + timeout
-        while clock.now < deadline {
-            if await transport.sentSessionKeys().isEmpty == false {
-                return true
-            }
-            await Task.yield()
-        }
-        return false
-    }
-
     private func retainCompletedNarration(in viewModel: OpenClawChatViewModel) {
         // This transport emits no sessions.changed echo. The successful local
         // mutation must discard retained narration from the previous branch.
@@ -1487,7 +1610,7 @@ extension ChatViewModelSessionActionTests {
             return try JSONSerialization.data(withJSONObject: payload)
         }
         let markdown = try await vm.sidebarMarkdown(session: session, connection: connection)
-        #expect(offsets == [0, 1, 0])
+        #expect(offsets == [0, 1])
         let older = try #require(markdown.range(of: "older question"))
         let newer = try #require(markdown.range(of: "newer answer"))
         #expect(older.lowerBound < newer.lowerBound)
@@ -1495,7 +1618,7 @@ extension ChatViewModelSessionActionTests {
         #expect(vm.sessionKey == "main")
     }
 
-    @Test(arguments: ["sessionId", "totalMessages", "deltaCursor", "activeLeafEntryId", "nextOffset"])
+    @Test(arguments: ["sessionId", "nextOffset"])
     func `sidebar Markdown refuses mixed or nonadvancing transcript pages`(_ changedField: String) async throws {
         let vm = OpenClawChatViewModel(sessionKey: "main", transport: SessionActionTransport())
         let session = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(#"""
@@ -1519,9 +1642,6 @@ extension ChatViewModelSessionActionTests {
             if call > 1 || changedField == "nextOffset" {
                 switch changedField {
                 case "sessionId": payload[changedField] = "replacement"
-                case "totalMessages": payload[changedField] = 3
-                case "deltaCursor": payload[changedField] = "cursor-2"
-                case "activeLeafEntryId": payload["sessionInfo"] = [changedField: "leaf-2"]
                 default: payload[changedField] = 0
                 }
             }

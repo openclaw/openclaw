@@ -55,6 +55,11 @@ enum AppNavigationActions {
         }
     }
 
+    static func openSelectedWebRoute(_ path: String, search: String? = nil) {
+        let target = self.selectedGatewayTarget ?? MacGatewaySelectionPreferences.shared.target
+        Task { await DashboardManager.shared.show(atPath: path, search: search, target: target) }
+    }
+
     /// Gateway-owned onboarding has no native equivalent.
     static func openDashboardOnboarding() {
         self.openPrimaryWebRoute(
@@ -62,7 +67,13 @@ enum AppNavigationActions {
             search: DashboardRouteMap.custodianOnboardingSearch)
     }
 
-    static func openChat(sessionKey: String? = nil, agentID: String? = nil, draft: String? = nil) {
+    /// Native chat focuses its composer on open; `focusComposer` asks the web chat to match.
+    static func openChat(
+        sessionKey: String? = nil,
+        agentID: String? = nil,
+        draft: String? = nil,
+        focusComposer: Bool = false)
+    {
         AppActivation.shared.activate()
         if AppStateStore.shared.nativeExperienceEnabled {
             WebChatManager.shared.show(sessionKey: sessionKey, agentID: agentID, draft: draft)
@@ -99,22 +110,21 @@ enum AppNavigationActions {
                 // and any server-derived defaults fenced through actual draft dispatch.
                 await DashboardManager.shared.show(
                     atPath: path,
-                    search: WebChatRoute.dashboardSearch(draft: draft),
+                    search: WebChatRoute.dashboardSearch(draft: draft, focusComposer: focusComposer),
                     target: .primary,
                     ifCurrent: isCurrent)
             } catch {
                 guard isCurrent(), !(error is CancellationError) else { return }
                 let alert = NSAlert()
                 alert.messageText = "Could Not Open Chat"
-                alert.informativeText = "Connect to the Gateway, then select this conversation in the Dashboard."
+                alert.informativeText = "Connect to the Gateway, then select this conversation in OpenClaw."
                 AppActivation.shared.presentAlert(alert)
             }
         }
     }
 
     static func openSettings() {
-        let target = self.selectedGatewayTarget ?? MacGatewaySelectionPreferences.shared.target
-        Task { await DashboardManager.shared.show(atPath: DashboardRouteMap.appearanceSettingsPath, target: target) }
+        self.openSelectedWebRoute(DashboardRouteMap.appearanceSettingsPath)
     }
 
     static func openConnection(tab: ConnectionTab = .connection) {

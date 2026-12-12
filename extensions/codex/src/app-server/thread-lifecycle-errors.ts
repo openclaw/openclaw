@@ -2,21 +2,6 @@ import {
   AgentHarnessPreflightError,
   formatErrorMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { codexPrewriteRejectionCause } from "./rpc-error.js";
-
-export const CODEX_APP_SERVER_CONTEXT_RESTART_SELECTION_CHANGED =
-  "CODEX_APP_SERVER_CONTEXT_RESTART_SELECTION_CHANGED";
-
-/** True when a pre-write context restart must replay on the newly selected owner. */
-export function isCodexContextRestartSelectionChangedError(error: unknown): boolean {
-  const cause = codexPrewriteRejectionCause(error);
-  return (
-    cause instanceof Error &&
-    "code" in cause &&
-    cause.code === CODEX_APP_SERVER_CONTEXT_RESTART_SELECTION_CHANGED
-  );
-}
-
 export class CodexThreadStartRequestError extends Error {
   constructor(cause: unknown) {
     super(`thread/start: ${formatErrorMessage(cause)}`, { cause });
@@ -40,11 +25,22 @@ export class CodexThreadBindingConflictError extends Error {
   }
 }
 
+const NATIVE_THREAD_BUSY_CODE = "NATIVE_THREAD_BUSY";
+
+export class CodexThreadBusyError extends AgentHarnessPreflightError {
+  override readonly code = NATIVE_THREAD_BUSY_CODE;
+}
+
 export class CodexAdoptedThreadActiveError extends AgentHarnessPreflightError {
-  constructor(
-    message = "Codex session became active in another runner; wait for it to finish before continuing",
-  ) {
-    super(message);
+  override readonly code?: string;
+
+  constructor(message?: string, options?: { userMessage?: string }) {
+    super(
+      message ??
+        "Codex session became active in another runner; wait for it to finish before continuing",
+      options,
+    );
     this.name = "CodexAdoptedThreadActiveError";
+    this.code = message === undefined ? NATIVE_THREAD_BUSY_CODE : undefined;
   }
 }

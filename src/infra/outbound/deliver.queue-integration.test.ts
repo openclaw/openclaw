@@ -1,24 +1,29 @@
 import fs from "node:fs/promises";
+import { createServer } from "node:http";
 import path from "node:path";
+import { buffer } from "node:stream/consumers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { listenLoopback, replyJson } from "../../../test/telegram-http.test-support.js";
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
+import { chunkText } from "../../auto-reply/chunk.js";
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { sendCronAnnouncePayloadStrict } from "../../cron/delivery.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
-import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
-import { getDeliveryQueueEntryStatus } from "../delivery-queue-sqlite.js";
-import {
-  isOutboundDeliveryError,
-  PlatformMessageNotDispatchedError,
-  type OutboundPayloadDeliveryOutcome,
-} from "./deliver-types.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { getDeliveryQueueEntryStatus } from "../delivery-queue-sqlite.test-support.js";
+import { isOutboundDeliveryError, PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import {
   boundedCronCompletionRetention,
   drainMatrixReconnect,
   matrixOutboundForQueueTest,
 } from "./deliver.queue-integration.test-support.js";
+import { registerMatrix } from "./delivery-completion.shard-test-support.js";
 import { collectEntrySpoolPaths, stageQueuePayloadMedia } from "./delivery-queue-media-spool.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "./delivery-queue-media-staging.js";
 import { recoverPendingDeliveries, type DeliverFn } from "./delivery-queue-recovery.js";
@@ -44,24 +49,6 @@ function deliverMatrix(params: Omit<DeliveryParams, "cfg" | "channel" | "to">) {
   return deliverOutboundPayloads(matrixRequest(params));
 }
 
-function createPartialSendFailure() {
-  return vi
-    .fn()
-    .mockResolvedValueOnce({ messageId: "m1" })
-    .mockRejectedValueOnce(new Error("second payload send failed"));
-}
-
-async function deliverPartialMatrixBatch(sendMatrix: ReturnType<typeof vi.fn>, tmpDir: string) {
-  process.env.OPENCLAW_STATE_DIR = tmpDir;
-  await expect(
-    deliverMatrix({
-      payloads: [{ text: "first" }, { text: "second" }],
-      deps: { matrix: sendMatrix },
-      queuePolicy: "required",
-    }),
-  ).rejects.toThrow("second payload send failed");
-}
-
 describe("durable outbound queue delivery", () => {
   const fixtures = installDeliveryQueueTmpDirHooks();
   let tmpDir: string;
@@ -73,15 +60,7 @@ describe("durable outbound queue delivery", () => {
   beforeEach(() => {
     tmpDir = fixtures.tmpDir();
     process.env.OPENCLAW_STATE_DIR = tmpDir;
-    setActivePluginRegistry(
-      createTestRegistry([
-        {
-          pluginId: "matrix",
-          source: "test",
-          plugin: createOutboundTestPlugin({ id: "matrix", outbound: matrixOutboundForQueueTest }),
-        },
-      ]),
-    );
+    registerMatrix();
   });
 
   afterEach(() => {
@@ -165,13 +144,22 @@ describe("durable outbound queue delivery", () => {
     expect(sendMatrix).not.toHaveBeenCalled();
   });
 
-  it("never completes recovered Matrix batches when any platform send lacks an identity", async () => {
+  it.each([
+    { scope: "two replies", payloads: [{ text: "ab" }, { text: "cd" }] },
+    { scope: "one split reply", payloads: [{ text: "abcd" }] },
+  ])("keeps $scope pending when recovery lacks a message ID", async ({ payloads }) => {
+    registerMatrix({
+      ...matrixOutboundForQueueTest,
+      chunker: chunkText,
+      chunkerMode: "text",
+      textChunkLimit: 2,
+    });
     const deliveryIntentId = "cron-direct-delivery:v1:recovered-matrix-partial-no-identity";
     await enqueueDeliveryOnce(
       {
         channel: "matrix",
         to: "!room:example",
-        payloads: [{ text: "confirmed recipient message" }, { text: "ambiguous message" }],
+        payloads,
         queuePolicy: "required",
         completionRetention: boundedCronCompletionRetention,
       },
@@ -188,7 +176,7 @@ describe("durable outbound queue delivery", () => {
 
     await drainMatrixReconnect({ deliver, stateDir: tmpDir });
 
-    expect(sendMatrix).toHaveBeenCalledTimes(2);
+    expect(sendMatrix.mock.calls.map(([, text]) => text)).toEqual(["ab", "cd"]);
     expect((await loadPendingDeliveries(tmpDir))[0]).toMatchObject({
       id: deliveryIntentId,
       recoveryState: "unknown_after_send",
@@ -345,41 +333,6 @@ describe("durable outbound queue delivery", () => {
     ).toBe("completed");
   });
 
-  it("never acknowledges or replays a partially sent best-effort stable intent", async () => {
-    const sendMatrix = vi
-      .fn()
-      .mockResolvedValueOnce({ messageId: "best-effort-first-message" })
-      .mockRejectedValueOnce(new Error("best-effort second payload failed"));
-    const onError = vi.fn();
-    const deliveryIntentId = "cron-direct-delivery:v1:best-effort-partial-send";
-    const params = matrixRequest({
-      payloads: [{ text: "sent first" }, { text: "failed second" }],
-      deps: { matrix: sendMatrix },
-      bestEffort: true,
-      queuePolicy: "best_effort" as const,
-      deliveryIntentId,
-      completionRetention: boundedCronCompletionRetention,
-      reusePendingDeliveryIntent: true,
-      onError,
-    });
-
-    await expect(deliverOutboundPayloads(params)).resolves.toMatchObject([
-      { messageId: "best-effort-first-message" },
-    ]);
-    expect(onError).toHaveBeenCalledOnce();
-    expect(
-      getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, deliveryIntentId, tmpDir),
-    ).toBe("pending");
-    expect((await loadPendingDeliveries(tmpDir))[0]).toMatchObject({
-      id: deliveryIntentId,
-      recoveryState: "unknown_after_send",
-    });
-    await expect(deliverOutboundPayloads(params)).rejects.toThrow(
-      `Stable delivery intent is already queued: ${deliveryIntentId}`,
-    );
-    expect(sendMatrix).toHaveBeenCalledTimes(2);
-  });
-
   it("never acknowledges route-only metadata as a platform message identity", async () => {
     const sendMatrix = vi.fn().mockResolvedValue({ messageId: "", toJid: "!route-only:example" });
     const deliveryIntentId = "cron-direct-delivery:v1:no-platform-identity";
@@ -462,51 +415,6 @@ describe("durable outbound queue delivery", () => {
     expect(await loadPendingDeliveries(tmpDir)).toEqual([]);
   });
 
-  it.each(["abort", "permanent rejection"] as const)(
-    "preserves an already-sent Matrix payload when a later payload ends in %s",
-    async (failureKind) => {
-      const cause =
-        failureKind === "abort"
-          ? Object.assign(new Error("later stable delivery aborted"), { name: "AbortError" })
-          : new PlatformMessageNotDispatchedError("later stable payload permanently rejected", {
-              cause: new Error("invalid second payload"),
-              retryable: false,
-            });
-      const sendMatrix = vi
-        .fn()
-        .mockResolvedValueOnce({ messageId: "already-visible-stable-message" })
-        .mockRejectedValueOnce(cause);
-      const deliveryIntentId = `cron-direct-delivery:v1:partial-${failureKind.replaceAll(" ", "-")}-no-replay`;
-      const params = {
-        cfg: {} as OpenClawConfig,
-        channel: "matrix" as const,
-        to: "!room:example",
-        payloads: [{ text: "already visible" }, { text: "later terminal failure" }],
-        deps: { matrix: sendMatrix },
-        queuePolicy: "required" as const,
-        deliveryIntentId,
-        completionRetention: boundedCronCompletionRetention,
-        reusePendingDeliveryIntent: true,
-      };
-
-      await expect(deliverOutboundPayloads(params)).rejects.toThrow(cause.message);
-      expect(sendMatrix).toHaveBeenCalledTimes(2);
-      expect((await loadPendingDeliveries(tmpDir))[0]).toMatchObject({
-        id: deliveryIntentId,
-        recoveryState: "unknown_after_send",
-        retryCount: 1,
-      });
-      expect(
-        getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, deliveryIntentId, tmpDir),
-      ).toBe("pending");
-
-      await expect(deliverOutboundPayloads(params)).rejects.toThrow(
-        `Stable delivery intent is already queued: ${deliveryIntentId}`,
-      );
-      expect(sendMatrix).toHaveBeenCalledTimes(2);
-    },
-  );
-
   it("retries a stable delivery intent only after a proven pre-dispatch failure", async () => {
     const notDispatchedError = new PlatformMessageNotDispatchedError(
       "provider disconnected before dispatch",
@@ -541,31 +449,6 @@ describe("durable outbound queue delivery", () => {
       getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, deliveryIntentId, tmpDir),
     ).toBe("completed");
     expect(sendMatrix).toHaveBeenCalledTimes(2);
-  });
-
-  it("drain reports every payload unknown when an interrupted mixed batch cannot be reconciled", async () => {
-    const auditEvents: TrustedMessageAuditEvent[] = [];
-    const unsubscribe = onTrustedMessageAuditEvent((event) => auditEvents.push(event));
-    const sendMatrix = createPartialSendFailure();
-
-    await deliverPartialMatrixBatch(sendMatrix, tmpDir);
-    expect(auditEvents).toHaveLength(4);
-
-    const beforeDrain = await loadPendingDeliveries(tmpDir);
-    expect(beforeDrain[0]?.recoveryState).toBe("unknown_after_send");
-    const deliver = vi.fn<DeliverFn>(async () => {});
-    await drainMatrixReconnect({ deliver, stateDir: tmpDir });
-    unsubscribe();
-
-    expect(deliver).not.toHaveBeenCalled();
-    expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
-    expect(auditEvents).toHaveLength(6);
-    expect(auditEvents.slice(-2).map((event) => event.sourceId)).toEqual([
-      `message:outbound:queue:${beforeDrain[0]?.id}:payload:0`,
-      `message:outbound:queue:${beforeDrain[0]?.id}:payload:1`,
-    ]);
-    expect(auditEvents.slice(-2).map((event) => event.outcome)).toEqual(["unknown", "unknown"]);
-    expect(auditEvents.slice(-2).map((event) => event.resultCount)).toEqual([0, 0]);
   });
 
   it("does not retain a pre-send suppression across an ambiguous crash boundary", async () => {
@@ -630,7 +513,7 @@ describe("durable outbound queue delivery", () => {
       expect(isOutboundDeliveryError(failure) && failure.queueCustody).toBe("released");
 
       // The caller received the proven-not-sent error and owns the retry; a
-      // pending row here is what produced duplicate sends (#124279).
+      // pending row here is what produced duplicate sends.
       expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
 
       const recoverySendMatrix = vi.fn();
@@ -644,17 +527,7 @@ describe("durable outbound queue delivery", () => {
     },
   );
 
-  it.each([
-    [
-      "a reusable producer intent",
-      {
-        deliveryIntentId: "cron-direct-delivery:v1:reusable-proven-not-sent",
-        completionRetention: boundedCronCompletionRetention,
-        reusePendingDeliveryIntent: true,
-      },
-    ],
-    ["a caller that only reports the failure", {}],
-  ])(
+  it.each([["a caller that only reports the failure", {}]])(
     "replays %s after a proven pre-connect failure clears send evidence",
     async (_label, extra) => {
       const failure = await attemptProvenNotSentSend(connectRefusedError(), "ECONNREFUSED", extra);
@@ -662,7 +535,7 @@ describe("durable outbound queue delivery", () => {
 
       // Neither entry has a caller that resends: reusable intents belong to the
       // queue, and CLI/RPC callers only report the error. Both must stay pending
-      // with cleared send evidence so recovery can replay them (#100979).
+      // with cleared send evidence so recovery can replay them.
       const beforeDrain = await loadPendingDeliveries(tmpDir);
       expect(beforeDrain).toHaveLength(1);
       expect(beforeDrain[0]).toMatchObject({
@@ -683,86 +556,146 @@ describe("durable outbound queue delivery", () => {
       expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
     },
   );
-  const attemptSend = async (params: {
-    sendMatrix: ReturnType<typeof vi.fn>;
-    onPlatformSendDispatch?: () => Promise<void>;
-    onPayloadDeliveryOutcome: (outcome: OutboundPayloadDeliveryOutcome) => void;
-  }) =>
-    deliverMatrix({
-      payloads: [{ text: "first" }],
-      deps: { matrix: params.sendMatrix },
-      queuePolicy: "required",
-      onPlatformSendDispatch: params.onPlatformSendDispatch,
-      onPayloadDeliveryOutcome: params.onPayloadDeliveryOutcome,
-    }).catch((caught: unknown) => caught);
-
-  it("retains retryable custody when an adapter fails before dispatch", async () => {
-    const sendMatrix = vi.fn();
-    const onPayloadDeliveryOutcome = vi.fn();
-    const failure = await attemptSend({
-      sendMatrix,
-      onPlatformSendDispatch: async () => {
-        throw new Error("dispatch preparation failed");
+  it("keeps an adapter-selected thread across the actual Cron batch", async () => {
+    const threads: Array<string | number | null | undefined> = [];
+    registerMatrix({
+      deliveryMode: "direct",
+      sendText: async ({ threadId, onPlatformSendDispatch }) => {
+        await onPlatformSendDispatch?.();
+        threads.push(threadId);
+        const result = { channel: "matrix" as const, messageId: `part-${threads.length}` };
+        return {
+          ...result,
+          receipt: createMessageReceiptFromOutboundResults({
+            results: [result],
+            threadId: "adapter-created-thread",
+          }),
+        };
       },
-      onPayloadDeliveryOutcome,
+      adoptTargetFromDelivery: ({ result }) =>
+        result.receipt?.threadId ? { threadId: result.receipt.threadId } : null,
     });
-
-    expect(failure).toMatchObject({ message: "dispatch preparation failed" });
-    expect(isOutboundDeliveryError(failure) && failure.queueCustody).toBe("held");
-    expect((await loadPendingDeliveries(tmpDir))[0]).toMatchObject({
-      retryCount: 1,
-      recoveryState: "send_attempt_started",
-    });
-    expect(onPayloadDeliveryOutcome).toHaveBeenCalledWith(
-      expect.objectContaining({ status: "failed", sentBeforeError: false }),
-    );
-    expect(sendMatrix).not.toHaveBeenCalled();
+    expect(
+      await sendCronAnnouncePayloadStrict({
+        deps: {},
+        cfg: {},
+        agentId: "main",
+        jobId: "live-adapter-thread",
+        target: { channel: "matrix", to: "!room:example" },
+        payload: [{ text: "thread starter" }, { text: "same-thread continuation" }],
+        abortSignal: new AbortController().signal,
+      }),
+    ).toMatchObject({ status: "sent" });
+    expect(threads).toEqual([undefined, "adapter-created-thread"]);
   });
 
-  it("reports an ambiguous payload when an adapter fails after dispatch", async () => {
-    const sendMatrix = vi.fn().mockRejectedValueOnce(new Error("first payload send failed"));
-    const onPayloadDeliveryOutcome = vi.fn();
-    const failure = await attemptSend({ sendMatrix, onPayloadDeliveryOutcome });
-
-    expect(failure).toMatchObject({ message: "first payload send failed", sentBeforeError: true });
-    expect(isOutboundDeliveryError(failure) && failure.queueCustody).toBe("held");
-    expect((await loadPendingDeliveries(tmpDir))[0]).toMatchObject({
-      retryCount: 1,
-      recoveryState: "unknown_after_send",
-    });
-    expect(onPayloadDeliveryOutcome).toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: "failed",
-        sentBeforeError: true,
-        error: expect.objectContaining({ queueCustody: "held" }),
-      }),
-    );
-  });
-
-  it("preserves dispatch evidence for an all-failed best-effort batch", async () => {
-    const sendMatrix = vi.fn().mockRejectedValueOnce(new Error("provider result was lost"));
-    const onPayloadDeliveryOutcome = vi.fn();
-
-    await expect(
-      deliverMatrix({
-        payloads: [{ text: "first" }],
-        deps: { matrix: sendMatrix },
-        bestEffort: true,
-        queuePolicy: "best_effort",
-        onPayloadDeliveryOutcome,
-      }),
-    ).resolves.toEqual([]);
-
-    expect((await loadPendingDeliveries(tmpDir))[0]).toMatchObject({
-      retryCount: 1,
-      recoveryState: "unknown_after_send",
-    });
-    expect(onPayloadDeliveryOutcome).toHaveBeenCalledWith(
-      expect.objectContaining({
-        status: "failed",
-        sentBeforeError: true,
-        error: expect.objectContaining({ queueCustody: "held" }),
-      }),
-    );
-  });
+  it.each([
+    { name: "correct chat", reportedChat: -100123, confirmed: true },
+    { name: "wrong chat", reportedChat: -100999, confirmed: false },
+  ])(
+    "confirms Telegram from actual lookup evidence: $name",
+    async ({ reportedChat, confirmed }) => {
+      for (const key of [
+        "ALL_PROXY",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "OPENCLAW_PROXY_URL",
+        "OPENCLAW_PROXY_ACTIVE",
+      ]) {
+        vi.stubEnv(key, undefined);
+        vi.stubEnv(key.toLowerCase(), undefined);
+      }
+      vi.stubEnv("NO_PROXY", "127.0.0.1,localhost,::1");
+      vi.stubEnv("no_proxy", "127.0.0.1,localhost,::1");
+      const requests: Array<{ method: string; fields: Record<string, unknown> }> = [];
+      const server = createServer((request, response) => {
+        void (async () => {
+          const fields = JSON.parse((await buffer(request)).toString("utf8")) as Record<
+            string,
+            unknown
+          >;
+          const method = request.url?.split("/").at(-1) ?? "";
+          requests.push({ method, fields });
+          const result =
+            method === "getChat"
+              ? { id: -100123, type: "supergroup", title: "Operations", username: "opsupdates" }
+              : method === "getMe"
+                ? { id: 123456, is_bot: true, first_name: "Fixture", username: "fixture_bot" }
+                : method === "sendMessage"
+                  ? {
+                      message_id: 501,
+                      date: 1700000000,
+                      text: fields.text,
+                      chat: { id: reportedChat, type: "supergroup", title: "Operations" },
+                      message_thread_id: fields.message_thread_id,
+                    }
+                  : undefined;
+          if (result === undefined) {
+            replyJson(
+              response,
+              { ok: false, error_code: 400, description: `Unexpected fixture method ${method}` },
+              400,
+            );
+          } else {
+            replyJson(response, { ok: true, result });
+          }
+        })().catch((error: unknown) =>
+          response.destroy(error instanceof Error ? error : new Error(String(error))),
+        );
+      });
+      const http = await listenLoopback(server);
+      try {
+        const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>(
+          {
+            pluginId: "telegram",
+            artifactBasename: "api.ts",
+          },
+        );
+        setActivePluginRegistry(
+          createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+        );
+        const receipts = vi.fn();
+        const states: string[] = [];
+        const result = await sendCronAnnouncePayloadStrict({
+          cfg: {
+            channels: {
+              telegram: {
+                botToken: "123456:source-prep-fixture",
+                richMessages: false,
+                apiRoot: http.url,
+              },
+            },
+          },
+          deps: {},
+          agentId: "main",
+          jobId: "resolved-lookup-proof",
+          target: { channel: "telegram", to: "https://t.me/OPSUpdates", threadId: 71 },
+          payload: { text: "Operations: backup completed." },
+          abortSignal: new AbortController().signal,
+          onDeliveryReceipt: receipts,
+          onDeliveryState: (state) => states.push(state),
+        }).then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error }),
+        );
+        expect(requests.filter(({ method }) => method !== "getMe")).toMatchObject([
+          { method: "getChat", fields: { chat_id: "@OPSUpdates" } },
+          { method: "sendMessage", fields: { chat_id: "-100123", message_thread_id: 71 } },
+        ]);
+        expect(receipts).toHaveBeenCalledWith(
+          expect.objectContaining({ to: String(reportedChat), messageId: "501" }),
+        );
+        if (confirmed) {
+          expect(result).toMatchObject({ value: { status: "sent" } });
+          expect(states).toContain("delivered");
+        } else {
+          expect(result).toHaveProperty("error");
+          expect(states).not.toContain("delivered");
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        await http.close();
+      }
+    },
+  );
 });

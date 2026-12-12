@@ -45,7 +45,7 @@ export function createWebSendApi(params: {
   // When provided, lets outbound resolve `{phone}@s.whatsapp.net` to `{lid}@lid`
   // via Baileys' lid-mapping-{phone-digits}.json files in the auth dir, so
   // proactive sends to LID-addressed contacts reach the recipient instead of
-  // ending up in a sender-only ghost chat (#67378). Defaults to PN-only.
+  // ending up in a sender-only ghost chat. Defaults to PN-only.
   authDir?: string;
 }) {
   const resolveOutboundJid = (recipient: string): string =>
@@ -113,11 +113,11 @@ export function createWebSendApi(params: {
         ? { text, mentionedJids: [] }
         : await resolveMentions(jid, text);
       if (mediaBuffer && mediaType) {
+        const mediaFields = { caption: resolvedPayloadText.text || undefined, mimetype: mediaType };
         if (mediaType.startsWith("image/") && sendOptions?.asDocument !== true) {
           payload = await addWhatsAppImagePreviewFields({
             image: mediaBuffer,
-            caption: resolvedPayloadText.text || undefined,
-            mimetype: mediaType,
+            ...mediaFields,
           });
         } else if (mediaType.startsWith("audio/")) {
           payload = { audio: mediaBuffer, ptt: true, mimetype: mediaType };
@@ -125,8 +125,7 @@ export function createWebSendApi(params: {
           const gifPlayback = sendOptions?.gifPlayback;
           payload = {
             video: mediaBuffer,
-            caption: resolvedPayloadText.text || undefined,
-            mimetype: mediaType,
+            ...mediaFields,
             ...(gifPlayback ? { gifPlayback: true } : {}),
           };
         } else {
@@ -137,8 +136,7 @@ export function createWebSendApi(params: {
           payload = {
             document: mediaBuffer,
             fileName,
-            caption: resolvedPayloadText.text || undefined,
-            mimetype: mediaType,
+            ...mediaFields,
           };
         }
       } else {

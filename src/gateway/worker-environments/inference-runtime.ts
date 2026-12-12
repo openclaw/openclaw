@@ -1,3 +1,8 @@
+import {
+  type PersistentResponsesTurn,
+  readResponsesInputReplayState,
+} from "@openclaw/ai/internal/openai";
+import { PROVIDER_STATE_SCOPE } from "@openclaw/ai/provider-types";
 import { normalizeCodexResponsesBaseUrlForOpenAISdk } from "@openclaw/ai/transports";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { TSchema } from "typebox";
@@ -6,23 +11,22 @@ import type {
   WorkerInferenceEventParams,
   WorkerInferenceStartParams,
 } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
-import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { applyExtraParamsToAgent } from "../../agents/embedded-agent-runner/extra-params.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../../agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
-import { applyRuntimeContextCarrierRetention } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { resolveSessionBoundaryPromptCacheKey } from "../../agents/embedded-agent-runner/run/session-boundary-prompt-cache-key.js";
 import { resolveEmbeddedAgentStream } from "../../agents/embedded-agent-runner/stream-resolution.js";
 import { mapThinkingLevel } from "../../agents/embedded-agent-runner/utils.js";
 import { resolveFastModeForElapsed, resolveFastModeState } from "../../agents/fast-mode.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
-import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
 import { registerProviderStreamForModel } from "../../agents/provider-stream.js";
-import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
-import { normalizeUsage, hasObservedModelUsage, toDiagnosticUsage } from "../../agents/usage.js";
-import { getRuntimeConfig } from "../../config/config.js";
-import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
+import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
+import {
+  hasObservedModelUsage,
+  hasRecordedUsageCost,
+  normalizeUsage,
+  toDiagnosticUsage,
+} from "../../agents/usage.js";
 import { emitAgentEventForRunContext } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
@@ -30,7 +34,6 @@ import { resolveDiagnosticModelContentCapturePolicy } from "../../infra/diagnost
 import {
   createDiagnosticTraceContextFromActiveScope,
   freezeDiagnosticTraceContext,
-  type DiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { getModelLlmRuntime } from "../../llm/model-runtime-binding.js";
 import { createOpenAIServiceTierObservationWrapper } from "../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
@@ -38,14 +41,15 @@ import type {
   AssistantMessage,
   AssistantMessageEvent,
   Context,
-  Model,
   Tool,
   Usage,
 } from "../../llm/types.js";
+import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
-import { estimateUsageCost, resolveModelCostConfig } from "../../utils/usage-format.js";
+import { estimateUsageCost } from "../../utils/usage-format.js";
 import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "../../worker/transcript-message.js";
-import { resolveApprovedWorkerModel } from "./inference-model.js";
+import type { WorkerInferenceExecutor } from "./connection-identity.js";
+import type { PreparedWorkerInference } from "./inference-model.js";
 import {
   ERROR_MESSAGES,
   inferenceError,
@@ -57,22 +61,7 @@ import {
   getWorkerTurnToolSurface,
   readWorkerTurnPromptCacheContext,
 } from "./placement-turn-claim-events.js";
-import { boundedWorkerError, formatWorkerInferenceError } from "./worker-error.js";
-
-type WorkerInferenceStreamEvent = WorkerInferenceEventParams["event"];
-type WorkerInferenceSessionTarget = BoundAgentRunSessionTarget & { sessionEntry: SessionEntry };
-export type WorkerInferenceExecutor = import("./inference.js").WorkerInferenceExecutor;
-export type WorkerInferenceExecutionParams = Parameters<WorkerInferenceExecutor>[0];
-
-type WorkerInferenceUsageParams = {
-  config: OpenClawConfig;
-  target: WorkerInferenceSessionTarget;
-  request: WorkerInferenceStartParams;
-  model: Model;
-  usage: Usage;
-  durationMs: number;
-  trace: DiagnosticTraceContext;
-};
+import { projectWorkerInferenceError } from "./worker-error.js";
 
 function buildContext(context: WorkerInferenceContext): Context | undefined {
   const tools: Tool[] = [];
@@ -83,13 +72,12 @@ function buildContext(context: WorkerInferenceContext): Context | undefined {
     tools.push({
       name: tool.name,
       description: tool.description,
-      parameters: structuredClone(tool.parameters) as TSchema,
+      parameters: tool.parameters as TSchema,
     });
   }
   return {
     ...(context.systemPrompt !== undefined ? { systemPrompt: context.systemPrompt } : {}),
-    // Clone so provider mutation cannot touch the request.
-    messages: structuredClone(context.messages) as Context["messages"],
+    messages: context.messages as Context["messages"],
     ...(tools.length > 0 ? { tools } : {}),
   };
 }
@@ -97,7 +85,7 @@ function buildContext(context: WorkerInferenceContext): Context | undefined {
 function toWorkerStreamEvent(
   event: AssistantMessageEvent,
   modelIdentity: WorkerInferenceModelIdentity,
-): WorkerInferenceStreamEvent | undefined {
+): WorkerInferenceEventParams["event"] | undefined {
   switch (event.type) {
     case "start":
       return {
@@ -138,47 +126,15 @@ function toWorkerStreamEvent(
   return undefined;
 }
 
-function emitWorkerInferenceUsage(params: WorkerInferenceUsageParams): void {
-  if (!isDiagnosticsEnabled(params.config)) {
-    return;
-  }
-  const usage = normalizeUsage(params.usage);
-  if (!hasObservedModelUsage(usage)) {
-    return;
-  }
-  const costUsd =
-    usage.cost?.total ??
-    estimateUsageCost({
-      usage,
-      cost: resolveModelCostConfig({
-        provider: params.model.provider,
-        model: params.model.id,
-        config: params.config,
-      }),
-    });
-  emitTrustedDiagnosticEvent({
-    type: "model.usage",
-    trace: freezeDiagnosticTraceContext(params.trace),
-    sessionKey: params.target.sessionKey,
-    sessionId: params.request.sessionId,
-    channel: "worker",
-    agentId: params.target.agentId,
-    provider: params.model.provider,
-    model: params.model.id,
-    usage: toDiagnosticUsage(usage),
-    context: {
-      limit: params.model.contextTokens ?? params.model.contextWindow,
-      ...(usage.contextUsage?.state === "available"
-        ? { used: usage.contextUsage.promptTokens }
-        : {}),
-    },
-    ...(costUsd !== undefined ? { costUsd } : {}),
-    durationMs: params.durationMs,
-  });
-}
-
-export const executeWorkerInference: WorkerInferenceExecutor = async (params) => {
+export const executePreparedWorkerInference = async (
+  approved: PreparedWorkerInference,
+  persistent:
+    | { reasoning: PersistentResponsesTurn; replay: Map<string, Record<string, unknown>> }
+    | undefined,
+  params: Parameters<WorkerInferenceExecutor>[0],
+): ReturnType<WorkerInferenceExecutor> => {
   const { identity, request, signal } = params;
+  const { config, agentDir } = approved.runtimeSnapshot;
   if (identity.sessionId !== request.sessionId) {
     return inferenceError("session-not-attached");
   }
@@ -188,50 +144,33 @@ export const executeWorkerInference: WorkerInferenceExecutor = async (params) =>
   if (signal.aborted || !params.isCurrent()) {
     return inferenceError("cancelled");
   }
-  const assertCurrent = () => {
-    signal.throwIfAborted();
-    if (!params.isCurrent()) {
-      throw new Error("Worker inference source is no longer current");
-    }
-  };
   const promptCacheContext = readWorkerTurnPromptCacheContext(identity);
   if (!promptCacheContext) {
     return inferenceError("session-not-attached");
   }
-  const config = params.config ?? getRuntimeConfig();
   const runContext = getAgentRunContext(request.runId);
-  const sessionEntry = await readSessionEntryInWorker(params.sessionTarget, assertCurrent);
-  assertCurrent();
-  if (sessionEntry?.sessionId !== request.sessionId) {
-    return inferenceError("session-not-attached");
-  }
-  const target = { ...params.sessionTarget, sessionEntry };
+  const target = { ...params.sessionTarget, sessionEntry: approved.sessionEntry };
   const context = buildContext(request.context);
   if (!context) {
     return inferenceError("invalid-context");
   }
-  if (splitTrailingAuthProfile(`${request.modelRef.provider}/${request.modelRef.model}`).profile) {
+  if (persistent?.replay.size) {
+    context.messages = context.messages.map((message) => {
+      const replay =
+        message.role === "assistant" &&
+        message.responseId &&
+        persistent.replay.get(message.responseId);
+      return replay ? { ...message, openclawResponsesInputReplay: replay } : message;
+    });
+  }
+  if (
+    splitTrailingAuthProfile(`${request.modelRef.provider}/${request.modelRef.model}`).profile ||
+    request.modelRef.provider !== approved.modelRef.provider ||
+    request.modelRef.model !== approved.modelRef.model
+  ) {
     return inferenceError("model-not-approved");
   }
-  await using runtimeLease = await acquireAgentRunPreparedModelRuntime({
-    config,
-    agentId: target.agentId,
-    agentDir: resolveAgentDir(config, target.agentId),
-  });
-  const approved = await resolveApprovedWorkerModel({
-    target,
-    modelRef: request.modelRef,
-    signal,
-    runtimeSnapshot: runtimeLease.snapshot,
-    assertCurrent,
-  });
-  if (!approved) {
-    return inferenceError("model-not-approved");
-  }
-  return await withPluginRuntimeGenerationScope(runtimeLease.snapshot, async () => {
-    if ("error" in approved) {
-      return inferenceError("provider-error", undefined, boundedWorkerError(approved.error, 256));
-    }
+  return await withPluginRuntimeGenerationScope(approved.runtimeSnapshot, async () => {
     const prepared = approved.prepared;
     // Keep logical identity separate from transport endpoint encoding.
     const modelIdentity: WorkerInferenceModelIdentity = {
@@ -253,15 +192,11 @@ export const executeWorkerInference: WorkerInferenceExecutor = async (params) =>
         : logicalModel;
     const providerStream = registerProviderStreamForModel({
       model: providerModel,
-      cfg: approved.config,
-      agentDir: approved.agentDir,
+      cfg: config,
+      agentDir,
       workspaceDir: approved.workspaceDir,
     });
     const authValue = prepared.auth.apiKey;
-    applyRuntimeContextCarrierRetention(
-      context.messages,
-      approved.transcriptPolicy.appendOnlyRuntimeContext,
-    );
     const streamAgent = resolveEmbeddedAgentStream({
       llmRuntime,
       currentStreamFn: llmRuntime.streamSimple,
@@ -277,74 +212,93 @@ export const executeWorkerInference: WorkerInferenceExecutor = async (params) =>
         ? { temperature: request.options.temperature }
         : {}),
       ...(request.options.maxTokens !== undefined ? { maxTokens: request.options.maxTokens } : {}),
-      ...(request.options.reasoning !== undefined ? { reasoning: request.options.reasoning } : {}),
+      ...(!persistent && request.options.reasoning !== undefined
+        ? { reasoning: request.options.reasoning }
+        : {}),
       ...(request.options.thinkingBudgets
         ? { thinkingBudgets: { ...request.options.thinkingBudgets } }
         : {}),
     };
     const fastMode = resolveFastModeState({
-      cfg: approved.config,
+      cfg: config,
       provider: approved.provider,
       model: approved.model,
       agentId: target.agentId,
       sessionEntry: target.sessionEntry,
+      sessionModel: resolveSessionSpeedModelRef(config, target.sessionEntry, target.agentId),
     });
-    const fastModeSetting = promptCacheContext.fastMode ?? fastMode.mode;
+    const fastModeSetting = promptCacheContext.fastMode ?? fastMode.requestMode;
     const fastModeStartedAtMs =
       promptCacheContext.fastModeStartedAtMs ??
       runContext?.lifecycleStartedAt ??
       runContext?.registeredAt ??
       Date.now();
-    applyExtraParamsToAgent(
-      streamAgent,
-      approved.config,
-      approved.provider,
-      approved.model,
-      {
-        ...structuredClone(streamPolicyOptions),
-        fastMode:
-          fastModeSetting === "auto"
-            ? () =>
-                resolveFastModeForElapsed({
-                  mode: "auto",
-                  startedAtMs: fastModeStartedAtMs,
-                  fastAutoOnSeconds:
-                    promptCacheContext.fastModeAutoOnSeconds ?? fastMode.fastAutoOnSeconds,
-                }).enabled
-            : fastModeSetting,
-      },
-      streamPolicyOptions.reasoning,
-      target.agentId,
-      approved.workspaceDir,
-      providerModel,
-      approved.agentDir,
-      undefined,
-      {
-        nativeWebSearchPolicyContext: {
-          sessionKey: target.sessionKey,
-          webSearchEnabled:
-            (await getWorkerTurnToolSurface(identity)?.getSurface(identity))?.tools.some(
-              ({ definition }) => definition.name === "web_search",
-            ) === true,
-        },
-      },
-    );
+    // Hosted search follows the turn's allowance, not whether web_search is listed.
+    const toolSurface = getWorkerTurnToolSurface(identity);
+    await toolSurface?.getSurface(identity);
+    const admittedWebSearch = toolSurface?.isToolCallable("web_search") === true;
     const recordServiceTierObservation = prepared.recordServiceTierObservation;
-    const scopedStream = recordServiceTierObservation
-      ? createOpenAIServiceTierObservationWrapper(
-          streamAgent.streamFn,
-          (model) =>
-            !signal.aborted &&
-            params.isCurrent() &&
-            recordServiceTierObservation({
-              modelId: model.id,
-              runtimeId: "openclaw",
-              api: model.api,
-              baseUrl: model.baseUrl,
-              serviceTiers: ["priority"],
-            }),
-        )
-      : streamAgent.streamFn;
+    if (recordServiceTierObservation) {
+      streamAgent.streamFn = createOpenAIServiceTierObservationWrapper(
+        streamAgent.streamFn,
+        (model, observation) =>
+          !signal.aborted &&
+          params.isCurrent() &&
+          recordServiceTierObservation({
+            modelId: model.id,
+            runtimeId: "openclaw",
+            api: model.api,
+            baseUrl: model.baseUrl,
+            ...observation,
+          }),
+        {
+          runId: request.runId,
+          sessionId: request.sessionId,
+          authScope: agentDir,
+          accountRoute: prepared.auth.profileId
+            ? `profile:${prepared.auth.profileId}`
+            : "direct:openai",
+        },
+        providerModel.compat && "supportedServiceTiers" in providerModel.compat
+          ? providerModel.compat.supportedServiceTiers
+          : undefined,
+      );
+    }
+    // Capability preparation only catches the synchronous policy read.
+    // An async callback lets SessionCapabilityReadRequired escape before the store is loaded.
+    await withPreparedSessionCapabilityRead(() =>
+      applyExtraParamsToAgent(
+        streamAgent,
+        config,
+        approved.provider,
+        approved.model,
+        {
+          ...structuredClone(streamPolicyOptions),
+          fastMode:
+            fastModeSetting === "auto"
+              ? () =>
+                  resolveFastModeForElapsed({
+                    mode: "auto",
+                    startedAtMs: fastModeStartedAtMs,
+                    fastAutoOnSeconds:
+                      promptCacheContext.fastModeAutoOnSeconds ?? fastMode.fastAutoOnSeconds,
+                  }).enabled
+              : fastModeSetting,
+        },
+        streamPolicyOptions.reasoning,
+        target.agentId,
+        approved.workspaceDir,
+        providerModel,
+        agentDir,
+        undefined,
+        {
+          nativeWebSearchPolicyContext: {
+            sessionKey: target.sessionKey,
+            webSearchEnabled: admittedWebSearch,
+          },
+        },
+      ),
+    );
     const model = providerModel;
     if (
       [request.options.maxTokens, ...Object.values(request.options.thinkingBudgets ?? {})].some(
@@ -357,11 +311,18 @@ export const executeWorkerInference: WorkerInferenceExecutor = async (params) =>
       return inferenceError("cancelled");
     }
 
+    const costConfig = isDiagnosticsEnabled(config)
+      ? await resolveModelCostConfig({ provider: model.provider, model: model.id, config })
+      : undefined;
+    if (signal.aborted || !params.isCurrent()) {
+      return inferenceError("cancelled");
+    }
+
     const startedAt = Date.now();
     const trace = createDiagnosticTraceContextFromActiveScope();
     let modelCallSeq = 0;
-    const stream = wrapStreamFnWithDiagnosticModelCallEvents(scopedStream, {
-      config: approved.config,
+    const stream = wrapStreamFnWithDiagnosticModelCallEvents(streamAgent.streamFn, {
+      config,
       runId: request.runId,
       sessionKey: target.sessionKey,
       sessionId: request.sessionId,
@@ -370,18 +331,40 @@ export const executeWorkerInference: WorkerInferenceExecutor = async (params) =>
       api: model.api,
       contextTokenBudget: model.contextTokens ?? model.contextWindow,
       trace,
-      contentCapture: resolveDiagnosticModelContentCapturePolicy(approved.config),
+      contentCapture: resolveDiagnosticModelContentCapturePolicy(config),
       nextCallId: () => `${request.runId}:${request.turnId}:worker-model:${(modelCallSeq += 1)}`,
     });
-    const recordUsage = (usage: Usage) => {
-      emitWorkerInferenceUsage({
-        config: approved.config,
-        target,
-        request,
-        model,
-        usage,
-        durationMs: Math.max(0, Date.now() - startedAt),
-        trace,
+    const recordUsage = (rawUsage: Usage) => {
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      if (!isDiagnosticsEnabled(config)) {
+        return;
+      }
+      const usage = normalizeUsage(rawUsage);
+      if (!hasObservedModelUsage(usage)) {
+        return;
+      }
+      // One call prices exactly in any tier; an all-zero transport cost is only a placeholder.
+      const costUsd = hasRecordedUsageCost(usage.cost)
+        ? usage.cost?.total
+        : estimateUsageCost({ usage, cost: costConfig });
+      emitTrustedDiagnosticEvent({
+        type: "model.usage",
+        trace: freezeDiagnosticTraceContext(trace),
+        sessionKey: target.sessionKey,
+        sessionId: request.sessionId,
+        channel: "worker",
+        agentId: target.agentId,
+        provider: model.provider,
+        model: model.id,
+        usage: toDiagnosticUsage(usage),
+        context: {
+          limit: model.contextTokens ?? model.contextWindow,
+          ...(usage.contextUsage?.state === "available"
+            ? { used: usage.contextUsage.promptTokens }
+            : {}),
+        },
+        ...(costUsd !== undefined ? { costUsd } : {}),
+        durationMs,
       });
     };
     const executionIsCurrent = () => !signal.aborted && params.isCurrent();
@@ -398,14 +381,22 @@ export const executeWorkerInference: WorkerInferenceExecutor = async (params) =>
     try {
       const events = await stream(model, context, {
         ...streamOptions,
+        ...(persistent ? { persistentReasoning: persistent.reasoning } : {}),
         ...(reasoning !== undefined ? { reasoning: mapThinkingLevel(reasoning) } : {}),
         signal: providerSignal,
         sessionId: request.sessionId,
+        ...(promptCacheContext.providerStateScope
+          ? { [PROVIDER_STATE_SCOPE]: promptCacheContext.providerStateScope }
+          : {}),
         ...(authValue ? { apiKey: authValue } : {}),
         promptCacheKey: resolveSessionBoundaryPromptCacheKey({
-          ...promptCacheContext,
           api: model.api,
-          sessionId: request.sessionId,
+          agentId: target.agentId,
+          provider: approved.provider,
+          modelId: approved.model,
+          baseUrl: model.baseUrl,
+          authProfileId: prepared.auth.profileId,
+          promptCacheKey: promptCacheContext.promptCacheKey,
         }),
       });
       for await (const event of events) {
@@ -458,7 +449,7 @@ export const executeWorkerInference: WorkerInferenceExecutor = async (params) =>
             stopReason: event.reason,
           });
           if (terminal.kind === "provider-replay-unavailable") {
-            if (isDiagnosticsEnabled(approved.config)) {
+            if (isDiagnosticsEnabled(config)) {
               const { bytes, limitBytes, reason } = terminal.details;
               emitTrustedDiagnosticEvent({
                 type: "payload.large",
@@ -476,21 +467,31 @@ export const executeWorkerInference: WorkerInferenceExecutor = async (params) =>
               WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE,
             );
           }
+          if (persistent && event.message.responseId) {
+            const replay = readResponsesInputReplayState(event.message);
+            if (replay) {
+              persistent.replay.set(event.message.responseId, replay);
+            }
+          }
           return { type: "done", message: terminal.message };
         }
         if (event.type === "error") {
           recordUsage(event.error.usage);
-          return inferenceError(
-            event.reason === "aborted" ? "cancelled" : "provider-error",
-            event.error.usage,
+          const failure =
             event.reason === "aborted"
               ? undefined
-              : formatWorkerInferenceError({
+              : projectWorkerInferenceError({
                   message: event.error.errorMessage ?? ERROR_MESSAGES["provider-error"],
                   errorCode: event.error.errorCode,
                   errorType: event.error.errorType,
                   errorBody: event.error.errorBody,
-                }),
+                  retryAfterMs: event.error.retryAfterMs,
+                });
+          return inferenceError(
+            event.reason === "aborted" ? "cancelled" : "provider-error",
+            event.error.usage,
+            failure?.message,
+            failure?.retryAfterMs,
           );
         }
         if (signal.aborted || !params.isCurrent()) {
@@ -522,10 +523,12 @@ export const executeWorkerInference: WorkerInferenceExecutor = async (params) =>
       }
       return inferenceError(signal.aborted ? "cancelled" : "provider-error");
     } catch (error) {
+      const failure = signal.aborted ? undefined : projectWorkerInferenceError(error);
       return inferenceError(
         signal.aborted ? "cancelled" : "provider-error",
         undefined,
-        signal.aborted ? undefined : formatWorkerInferenceError(error),
+        failure?.message,
+        failure?.retryAfterMs,
       );
     } finally {
       providerAbort.abort();

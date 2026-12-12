@@ -1,21 +1,18 @@
 import type { messagingApi } from "@line/bot-sdk";
 import {
+  createAcceptedChannelDeliveryResult,
   createChannelPartialDeliveryError,
   isChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
-import {
-  defineChannelMessageAdapter,
-  listMessageReceiptPlatformIds,
-  type ChannelMessageSendResult,
-  type MessageReceiptPartKind,
-} from "openclaw/plugin-sdk/channel-outbound";
+import { createChannelMessageAdapterFromOutbound } from "openclaw/plugin-sdk/channel-outbound";
 import {
   createAttachedChannelResultAdapter,
   createEmptyChannelResult,
 } from "openclaw/plugin-sdk/channel-send-result";
-import type { ChannelPlugin } from "openclaw/plugin-sdk/core";
+import type { ChannelPlugin, OpenClawConfig } from "openclaw/plugin-sdk/core";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveOutboundMediaAccess } from "openclaw/plugin-sdk/outbound-media";
 import { resolveOutboundMediaUrls } from "openclaw/plugin-sdk/reply-payload";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import { buildLineMediaMessage } from "./outbound-media.js";
@@ -32,7 +29,6 @@ import {
   renderLinePresentation,
 } from "./rich-messages.js";
 import { getLineRuntime } from "./runtime.js";
-import { createLineSendReceipt } from "./send-receipt.js";
 import { explainLineRefusal } from "./send-retry.js";
 import type { LineChannelData, LineSendResult, ResolvedLineAccount } from "./types.js";
 
@@ -55,6 +51,9 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
     payload,
     accountId,
     cfg,
+    mediaAccess,
+    mediaLocalRoots,
+    mediaReadFile,
     replyToId,
     onDeliveryResult,
     assertDirectAdapterHandoff,
@@ -83,9 +82,15 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
           return true;
         }
       : undefined;
-    const sendOptions = { verbose: false, cfg, accountId: accountId ?? undefined, authorize };
+    const sendOptions = {
+      cfg,
+      mediaAccess: resolveOutboundMediaAccess({ mediaAccess, mediaLocalRoots, mediaReadFile }),
+      accountId: accountId ?? undefined,
+      authorize,
+      assertDirectAdapterHandoff,
+    };
 
-    let lastResult: LineSendResult | null = null;
+    const acceptedResults: LineSendResult[] = [];
     const recordResult = async (
       resultPromise: Promise<LineSendResult>,
     ): Promise<LineSendResult> => {
@@ -93,11 +98,20 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       try {
         result = await resultPromise;
       } catch (error) {
+        if (acceptedResults.length > 0) {
+          const partial = isChannelPartialDeliveryError(error) ? error : undefined;
+          throw createChannelPartialDeliveryError(partial?.cause ?? error, {
+            ...partial?.deliveryResult,
+            ...createAcceptedChannelDeliveryResult({
+              results: acceptedResults,
+              deliveryResults: partial ? [partial.deliveryResult] : undefined,
+            }),
+          });
+        }
         // Accepted payload parts keep their receipt and must not wait for quota diagnosis.
-        const refusal =
-          lastResult !== null || isChannelPartialDeliveryError(error)
-            ? undefined
-            : await explainLineRefusal({ error, cfg, accountId });
+        const refusal = isChannelPartialDeliveryError(error)
+          ? undefined
+          : await explainLineRefusal({ error, cfg, accountId });
         throw refusal?.retryable !== undefined
           ? new PlatformMessageNotDispatchedError(refusal.reason, {
               cause: error,
@@ -105,16 +119,15 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
             })
           : error;
       }
-      lastResult = result;
+      acceptedResults.push(result);
       try {
         await onDeliveryResult?.(createEmptyChannelResult("line", { ...result }));
       } catch (error) {
         // Observers run after provider acceptance; losing this receipt invites duplicate delivery.
-        throw createChannelPartialDeliveryError(error, {
-          messageIds: listMessageReceiptPlatformIds(result.receipt),
-          receipt: result.receipt,
-          visibleReplySent: true,
-        });
+        throw createChannelPartialDeliveryError(
+          error,
+          createAcceptedChannelDeliveryResult({ results: acceptedResults }),
+        );
       }
       return result;
     };
@@ -131,9 +144,6 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       : quickReplies;
 
     const sendMessageBatch = async (messages: messagingApi.Message[]) => {
-      if (messages.length === 0) {
-        return;
-      }
       for (let i = 0; i < messages.length; i += 5) {
         const batch = messages.slice(i, i + 5);
         await recordResult(sendBatch(to, batch, sendOptions));
@@ -160,22 +170,36 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
 
     const processed = payload.text ? outboundRuntime.processLineMessage(payload.text) : [];
 
-    const chunkLimit =
-      runtime.channel.text.resolveTextChunkLimit?.(cfg, "line", accountId ?? undefined, {
+    const chunkLimit = runtime.channel.text.resolveTextChunkLimit(
+      cfg,
+      "line",
+      accountId ?? undefined,
+      {
         fallbackLimit: 5000,
-      }) ?? 5000;
+      },
+    );
 
+    const tablePushText = new Map<messagingApi.TextMessage, string>();
     const orderedMessages = processed.flatMap<messagingApi.FlexMessage | messagingApi.TextMessage>(
-      (segment) =>
-        segment.type === "flex"
-          ? [segment.message]
-          : runtime.channel.text
-              .chunkMarkdownText(segment.text, chunkLimit)
-              .map((text) => ({ type: "text" as const, text })),
+      (segment) => {
+        if (segment.type === "flex") {
+          return [segment.message];
+        }
+        return outboundRuntime
+          .chunkLineText(segment, chunkLimit, runtime.channel.text.chunkMarkdownText)
+          .map(({ text, pushText }) => {
+            const message: messagingApi.TextMessage = { type: "text", text };
+            if (pushText !== undefined) {
+              tablePushText.set(message, pushText);
+            }
+            return message;
+          });
+      },
     );
     const hasText = orderedMessages.some((message) => message.type === "text");
     const mediaUrls = resolveOutboundMediaUrls(payload);
     const mediaOptions = {
+      ...sendOptions,
       mediaKind: lineData.mediaKind,
       previewImageUrl: lineData.previewImageUrl,
       durationMs: lineData.durationMs,
@@ -189,8 +213,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
           continue;
         }
         await recordResult(
-          outboundRuntime.sendMessageLine(to, "", {
-            ...sendOptions,
+          sendText(to, "", {
             ...mediaOptions,
             mediaUrl: trimmed,
           }),
@@ -243,9 +266,14 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
         } else if (isLast && hasQuickReplies) {
           await sendTextWithQuickReply(message.text, quoteToken);
         } else {
-          await recordResult(
-            sendText(to, message.text, { ...sendOptions, ...quotedOption(quoteToken) }),
-          );
+          const pushText = tablePushText.get(message);
+          if (pushText !== undefined) {
+            await sendMessageBatch([{ ...message, text: pushText, ...quotedOption(quoteToken) }]);
+          } else {
+            await recordResult(
+              sendText(to, message.text, { ...sendOptions, ...quotedOption(quoteToken) }),
+            );
+          }
         }
       }
     } else {
@@ -299,7 +327,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       await sendMediaMessages();
     }
 
-    const completedResult = lastResult as LineSendResult | null;
+    const completedResult = acceptedResults.at(-1);
     if (!completedResult) {
       throw new Error("Message must be non-empty for LINE sends");
     }
@@ -315,24 +343,28 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
         payload: { text: ctx.text },
       }),
     // Core sends a single media reply through here rather than through the payload
-    // owner, so the quote has to be resolved again; sendMessageLine puts it on the
+    // owner, so the quote has to be resolved again; pushMessageLine puts it on the
     // caption, the one part of a media send LINE accepts a quote on.
     sendMedia: async ({
       cfg,
       to,
       text,
       mediaUrl,
+      mediaAccess,
+      mediaLocalRoots,
+      mediaReadFile,
       accountId,
       replyToId,
       assertDirectAdapterHandoff,
     }) =>
       await (
         await loadLineOutboundRuntime()
-      ).sendMessageLine(to, text, {
-        verbose: false,
+      ).pushMessageLine(to, text, {
         mediaUrl,
         cfg,
+        mediaAccess: resolveOutboundMediaAccess({ mediaAccess, mediaLocalRoots, mediaReadFile }),
         accountId: accountId ?? undefined,
+        assertDirectAdapterHandoff,
         authorize: assertDirectAdapterHandoff
           ? () => {
               assertDirectAdapterHandoff();
@@ -344,64 +376,26 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
   }),
 };
 
-function toLineMessageSendResult(
-  result: Awaited<ReturnType<NonNullable<typeof lineOutboundAdapter.sendPayload>>>,
-  kind: MessageReceiptPartKind,
-): ChannelMessageSendResult {
-  const source = result as typeof result & { chatId?: string };
-  const receipt =
-    result.receipt ??
-    (result.messageId
-      ? createLineSendReceipt({
-          messageId: result.messageId,
-          chatId: source.chatId ?? "",
-          kind,
-        })
-      : undefined);
-  if (!receipt) {
-    throw new Error("LINE message adapter send did not return a receipt");
-  }
-  return {
-    messageId: result.messageId || receipt.primaryPlatformMessageId,
-    receipt,
-  };
-}
-
-export const lineMessageAdapter = defineChannelMessageAdapter({
+export const lineMessageAdapter = createChannelMessageAdapterFromOutbound<OpenClawConfig>({
   id: "line",
-  durableFinal: {
-    capabilities: {
-      text: true,
-      media: true,
-      // Core withholds durable final delivery from any payload whose declared
-      // capabilities it cannot find, so a reply that names a target has to say so.
-      replyTo: true,
-      messageSendingHooks: true,
-    },
+  capabilities: {
+    text: true,
+    media: true,
+    replyTo: true,
+    messageSendingHooks: true,
   },
-  send: {
-    // Core owns this context; forward it whole. Picking fields by hand is how the
-    // reply target it resolved stopped reaching the send.
-    text: async ({ onDeliveryResult, ...ctx }) => {
-      const result = await lineOutboundAdapter.sendPayload!({
+  outbound: {
+    // Keep caption/quote ordering and per-part receipts in the payload owner.
+    sendText: (ctx) =>
+      lineOutboundAdapter.sendPayload!({
         ...ctx,
         payload: { text: ctx.text },
-        onDeliveryResult: async (deliveryResult) => {
-          await onDeliveryResult?.(toLineMessageSendResult(deliveryResult, "text"));
-        },
-      });
-      return toLineMessageSendResult(result, "text");
-    },
-    media: async ({ onDeliveryResult, ...ctx }) => {
-      const result = await lineOutboundAdapter.sendPayload!({
+      }),
+    sendMedia: (ctx) =>
+      lineOutboundAdapter.sendPayload!({
         ...ctx,
         payload: { text: ctx.text, mediaUrl: ctx.mediaUrl },
-        onDeliveryResult: async (deliveryResult) => {
-          await onDeliveryResult?.(toLineMessageSendResult(deliveryResult, "media"));
-        },
-      });
-      return toLineMessageSendResult(result, "media");
-    },
+      }),
   },
   receive: {
     defaultAckPolicy: "after_receive_record",

@@ -1,150 +1,42 @@
 # Telegram Plugin Guide
 
-Read this before any change under `extensions/telegram/`. These are intentional
-maintainer decisions and review-binding invariants, not incidental
-implementation details. Also read `extensions/AGENTS.md` for the plugin
-boundary rules.
-
-Verified against Telegram Bot API 10.3, August 24 2026.
-
 ## Reliability Invariants
 
-### Core drain contracts (do not re-implement in Telegram)
-
-Owned by `src/channels/message/ingress-drain.ts` (+ claim-owner, retry-policy).
-Proof: `src/channels/message/ingress-drain.test.ts`,
-`ingress-claim-owner.test.ts`, `ingress-retry-policy.test.ts`.
-
-- Completed rows tombstone via `complete()`, never `delete`.
-- Complete at turn adoption, not settle. Deferred holds the claim; watchdog
-  stays armed through deferral; watchdog timeouts use the shared retry disposition.
-- One retry policy: attempt floor **and** age gate (defaults 8 / 24h).
-- Claim refresh heartbeat while dispatching/deferred (`claimLeaseMs / 3`).
-- Never silently complete on transient failure — release/fail via disposition.
-- Pre-adoption supersede tombstones; post-adoption interruption is core-owned
-  (reply-run registry / queue interrupt).
-
-### Telegram-owned (transport + channel policy)
-
-- Album and forward buffers hold flushes while the same-lane backlog contains a matching member; quiet windows stay sized for Telegram delivery, not local load.
-- Durable-before-ack on both transports. Polling: ingress worker advances its
-  offset only after the parent's committed spool enqueue
-  (`writeTelegramSpooledUpdate`). Webhook: respond 200 only after the spool
-  write; non-200 on write failure is the redelivery contract.
-- `update_id`↔event-id encoding and per-chat/topic lane derivation stay in
-  `telegram-ingress-spool.ts` / sequential-key.
-- Polling and webhook both: enqueue then pump
-  `createTelegramTransportIngressDrain(...).drainOnce()` — no private claim
-  loops.
-- Stall timeout: `OPENCLAW_TELEGRAM_SPOOLED_HANDLER_TIMEOUT_MS` →
-  `adoptionStallTimeoutMs` (default 5 min) via
-  `resolveTelegramAdoptionStallTimeoutMs`.
-- Non-retryable classifier: `telegram-ingress-non-retryable.ts`
-  (missing harness, dispatch-dedupe rollback).
-- Supersede predicate: `telegram-ingress-supersede.ts` — only abort text /
-  authorized-looking explicit commands (and ambient room_event pending) may
-  supersede pre-adoption work. Normal messages never supersede.
-- room_event ambient work shares the sequential lane so a later user turn can
-  supersede it pre-adoption; adopted user turns are never touched (core drain
-  supersede is pre-adoption only).
-- No per-message full-store writes. Hot-path SQLite writes are per-entry.
-  Rewriting a cache on every send or read stalls the event loop, and that
-  stall masquerades as a polling stall (the sent-message-cache regression).
-- Transport error classification. The getUpdates worker retries Bot API 5xx
-  and 429 locally, honoring `parameters.retry_after`; 401/404 stay fatal; 409
-  must propagate to the parent session, which owns webhook-conflict recovery.
-  Bot API errors carry `error_code`, not `.code`; parse non-2xx bodies
-  defensively (a 502 HTML page is not JSON).
-- Send funnel parity. The durable funnel (`send.ts`) and the streaming funnel
-  (`bot/delivery.*`) must degrade identically: rich-entity 400 falls back to
-  plain text, caption parse 400 falls back to a plain caption, quote-not-found
-  400 falls back to a legacy reply. New recoveries go into the shared
-  predicates (`send-error-predicates.ts`, `reply-parameters.ts`), never into
-  one funnel only.
-- Outbound flood waits have one owner: the per-token account limiter in
-  `account-throttler.ts`. A 429 pauses every call for that bot token until
-  `retry_after` (one fixed 1 s pause when it is missing; a shorter concurrent
-  429 never shortens an active pause).
-  Final replies wait and retry within `TELEGRAM_OUTBOUND_FLOOD_BUDGET_MS`;
-  stream previews and typing run as replaceable requests and are skipped, not
-  queued. Send retry runners must not retry 429 themselves.
-- Webhook security ordering. The secret header is validated first
-  (constant-time compare, single-header enforcement, connection close on 401);
-  the request rate limit budgets only failed-auth attempts so Telegram's own
-  delivery is never throttled.
-- Every owned undici transport gets closed on all exit paths: polling session,
-  webhook shutdown and startup failure, probe-cache eviction.
+- Core owns [claim, completion, retry and supersede](../../src/channels/AGENTS.md#durable-ingress). Keep transport and channel policy here.
+- Hold albums and forwards while matching members remain in the lane backlog. Size quiet windows for Telegram delivery.
+- Both transports wake `telegram-ingress-drain-factory.ts` after enqueue. No private claim loops. Advance polling offsets only after parent commit (`writeTelegramSpooledUpdate`). Webhooks return 200 only after spool success, otherwise non-200 for redelivery.
+- `telegram-ingress-spool.ts` and sequential-key own `update_id` mapping and chat/topic lanes. `resolveTelegramAdoptionStallTimeoutMs` maps `OPENCLAW_TELEGRAM_SPOOLED_HANDLER_TIMEOUT_MS` to `adoptionStallTimeoutMs` (default 5 min).
+- `telegram-ingress-non-retryable.ts` classifies missing harness and dispatch-dedupe rollback. `telegram-ingress-supersede.ts` permits authorized abort text, `/new` or `/reset` to supersede pending input before adoption only. Queue other commands. Entities alone never cancel. Keep `room_event` in-lane so later user turns can supersede it before adoption.
+- Write SQLite per entry. Rewriting the entire sent-message cache on send or read stalls the event loop and can look like a polling failure.
+- getUpdates retries 5xx and 429 locally honoring `parameters.retry_after`. Treat 401/404 as fatal. Pass 409 to parent webhook recovery. Read `error_code`, tolerating non-JSON failures.
+- Share 400 recovery across `send.ts` and `bot/delivery.*` via `send-error-predicates.ts` and `reply-parameters.ts`: bad entities → plain text, caption parse → plain caption, missing quote → legacy reply.
+- Check a single secret header first in constant time. Close on 401. Rate-limit only failed authentication.
+- Close owned undici transports on every exit, including startup failure and probe eviction.
 
 ## Streaming
 
-- Do not reintroduce `sendMessageDraft` for answer streaming. Telegram drafts
-  are ephemeral 30-second previews in private chats; final delivery still
-  requires a separate `sendMessage`. OpenClaw uses `sendMessage` plus
-  `editMessageText`, then finalizes in place so the user sees one persistent
-  answer.
-- Streaming owns one visible preview message. Edit it forward. Do not send an
-  extra final bubble unless the final edit genuinely failed.
-- Keep the first-preview debounce. If a provider sends token-sized deltas,
-  coalesce them into cumulative preview text instead of removing the debounce.
-- Respect Telegram limits in the Telegram layer. Text over 4096 chars chains
-  into continuation messages. Polls keep the current Bot API 12-option cap.
+- Debounce the first preview and combine token deltas into cumulative text. Send once with `sendMessage`, edit and finalize with `editMessageText`. Resend only on failed final edit. Never use `sendMessageDraft`.
+- Chain text beyond 4096 characters. Limit polls to 12 options.
 
 ## Telegram API Ownership
 
-- Prefer grammY primitives and Telegram-native helpers when they model the
-  behavior directly. Avoid custom Bot API wrappers for behavior grammY already
-  owns.
-- Throttling is bot-token scoped. All Telegram API clients for the same token
-  share one grammY `apiThrottler()` instance.
-- Do not silently retry failed topic sends without topic metadata. A
-  wrong-surface success is worse than a loud Telegram error.
-- DM topics and forum topics are distinct. `direct_messages_topic_id` and
-  `message_thread_id` are not interchangeable.
+- Prefer grammY and native helpers to wrappers. Share disposable `getOrCreateAccountThrottler` per token with `apiThrottler()` defaults. Only it handles outbound 429s. Pause all calls for `retry_after` (default 1 second). Concurrent pauses only extend.
+- Retry finals within `TELEGRAM_OUTBOUND_FLOOD_BUDGET_MS`. Skip replaceable previews and typing rather than queueing.
+- Gateway hooks retire only unconfigured tokens on change, removal or `stopAccount`. Keep limiters across unchanged reloads and manual stops. CLI hooks release in the mutating process too.
+- Recheck retirement at final DM/group dispatch. Before disconnecting, settle queued group sends and actions awaiting transport, including pacing and auth backoff. Let in-flight calls finish.
+- Preserve topics on retry. Never interchange DM `direct_messages_topic_id` and forum `message_thread_id`.
 
 ## Context And Authorization
 
-- Reply context comes from OpenClaw-observed messages. Bot API updates expose
-  `reply_to_message`, but there is no arbitrary `getMessage(chat, id)`
-  hydration path later.
-- Current local chat context must outrank stale reply ancestry in the prompt.
-  Old replied-to messages should not look like the active conversation.
-- The group history window is always on for groups and bounded by
-  `historyLimit`. Do not reintroduce prompt-history gating modes; that
-  regression blinded ambient rooms.
-- The group history window is rolling. Use self-entry watermark selection for
-  "since your last reply" views; do not reintroduce destructive clears because
-  room events are not persisted to the session and cleared context is
-  unrecoverable.
-- Pairing is DM-only. Group and topic authorization need explicit config
-  allowlists.
-- Telegram allowlists use numeric sender IDs. Usernames are optional, mutable,
-  and not a reliable arbitrary-user lookup key in the Bot API.
-- Group and channel visible replies are policy-controlled. Normal room replies
-  stay private unless `messages.groupChat.visibleReplies: "automatic"` is set
-  or the agent explicitly calls `message.send`.
+- Use observed replies (`reply_to_message`), not later lookup. Prioritize current chat over stale ancestry.
+- Always roll group history within `historyLimit`. Select since last reply by self-entry watermark, never destructive clears.
+- Pair only in DMs. Groups and topics need explicit allowlists. Use numeric sender IDs, not usernames.
+- Group/channel replies stay private unless `messages.groupChat.visibleReplies: "automatic"` or explicit `message.send`.
 
 ## Interactive Surfaces
 
-- Native callbacks stay structured. Approval, native command, plugin, select,
-  and multiselect callbacks must not fall through as raw callback text.
-- Preserve callback values exactly, including delimiters such as `env|prod`.
-- Native slash commands should remain fast-pathable before full workspace and
-  agent-turn setup.
+- Keep all native callbacks structured and values exact, including delimiters (`env|prod`). Handle native slash commands before full workspace and turn setup.
 
 ## Review Standard
 
-- Telegram behavior PRs need real Telegram proof when they touch transport,
-  streaming, topics, callbacks, authorization, or reply context. Prefer the
-  bot-to-bot QA lane or an equivalent live Telegram probe over synthetic-only
-  validation.
-- Reliability PRs (spool, drain, retry, ack, offset paths) need crash-window
-  or restart-replay test proof, not just happy-path tests.
-- Give each contract one primary test owner; another layer needs a distinct
-  Telegram transport or lifecycle risk. Extend a stronger existing case instead
-  of replaying shared retry policy or registering the same helper suite twice.
-- Require independent expected outcomes: do not derive them with the tested
-  helper, or let a mock implement the behavior being asserted. Capability proofs
-  must exercise delivery or acknowledgement rather than repeat declared flags.
-- Make negative controls discriminate their named guard; an unrelated denial
-  must not make them pass. Keep test access private when no production caller
-  needs it.
+- Spool, drain, retry, ack or offset changes need crash-window or restart-replay proof. Follow [test-audit](../../.agents/skills/test-audit/SKILL.md) for ownership, independent outcomes and negative controls.

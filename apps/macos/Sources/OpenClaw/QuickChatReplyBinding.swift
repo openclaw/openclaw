@@ -23,7 +23,7 @@ final class QuickChatReplyBinding {
     /// Prepare the reply consumer before dispatch while keeping it hidden until show(route:).
     /// Subscription starts asynchronously; full snapshots and history bootstrap recover earlier turns.
     func prepare(route: OpenClawChatSessionTarget) {
-        guard self.preparedRoute != route || self.viewModel == nil else { return }
+        guard self.preparedRoute != route else { return }
         self.preparedRoute = route
         self.viewModel = self.viewModelFactory(route)
     }
@@ -35,13 +35,13 @@ final class QuickChatReplyBinding {
         self.disclosureRevision &+= 1
     }
 
-    func rebindIfActive(route: OpenClawChatSessionTarget) {
-        // A target change retires hidden context without expanding the conversation.
-        guard self.isExpanded else {
-            if self.preparedRoute != route { self.clear() }
-            return
+    func rebindIfActive(route: OpenClawChatSessionTarget?) {
+        guard self.preparedRoute != nil, self.preparedRoute != route else { return }
+        if self.isExpanded, let route {
+            self.show(route: route)
+        } else {
+            self.clear()
         }
-        self.show(route: route)
     }
 
     func hide() {

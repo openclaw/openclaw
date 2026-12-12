@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
-import { CommandProcessCleanupError } from "../process/exec-result.js";
+import { CommandProcessCleanupError, readCommandProcessCleanup } from "../process/exec-result.js";
 import {
   resolveCommandProcessSignal,
   retainCommandProcessCleanup,
@@ -19,6 +19,7 @@ const MAX_OUTPUT_BYTES = 1024 * 1024;
 export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
   const signal = resolveCommandProcessSignal(getAsyncWorkSignal());
   signal?.throwIfAborted();
+  const cancellation = new AbortController();
   const workerUrl = resolveRuntimeProcessEntrypointUrl("doctor");
   const output = {
     stdout: { decoder: new StringDecoder("utf8"), pending: "", write: runtime.log },
@@ -34,8 +35,8 @@ export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
     try {
       output[stream].write(text);
     } catch (error) {
-      // A failed output consumer must not interrupt Doctor's admitted migrations.
       outputFailure = { error };
+      cancellation.abort(error);
     }
   };
   const append = (stream: keyof typeof output, text: string) => {
@@ -47,12 +48,13 @@ export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
       state.pending = state.pending.slice(newline + 1);
     }
   };
-  // Noninteractive Doctor can migrate state. Cancellation stops admission, but
-  // accepted work and its cleanup must settle before the caller releases custody.
+  // Hosted diagnosis is read-only. Bound its lifetime, then join process-tree cleanup.
   const worker = trackAsyncWork(() =>
     runOutsideCommandProcessScope(() =>
       runUtf8CommandWithTimeout([process.execPath, ...resolveRuntimeWorkerArgv(workerUrl)], {
         input: "",
+        timeoutMs: 120_000,
+        signal: signal ? AbortSignal.any([signal, cancellation.signal]) : cancellation.signal,
         cwd: process.cwd(),
         baseEnv: process.env,
         ...(/\.[cm]?ts$/.test(fileURLToPath(workerUrl))
@@ -68,7 +70,16 @@ export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
           append(stream, output[stream].decoder.write(accepted));
         },
       }),
-    ),
+    ).then(async (result) => {
+      const pending = readCommandProcessCleanup(result);
+      if (!pending) {
+        return result;
+      }
+      const cleanup = await pending.catch((cause: unknown) => {
+        throw new CommandProcessCleanupError({ cause });
+      });
+      return { ...result, cleanup };
+    }),
   );
   const settlement = worker.then((result) => {
     if (result.cleanup === "uncertain") {
@@ -77,7 +88,7 @@ export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
   });
   void settlement.catch(() => {});
   retainCommandProcessCleanup(settlement);
-  const releaseExitGate = registerSignalExitGate(settlement);
+  const releaseExitGate = registerSignalExitGate(settlement, () => cancellation.abort());
   try {
     const result = await worker;
     for (const stream of ["stdout", "stderr"] as const) {
@@ -88,23 +99,23 @@ export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
         write(stream, output[stream].pending);
       }
     }
-    if (result.cleanup === "uncertain") {
-      throw new CommandProcessCleanupError();
-    }
+    await settlement;
     if (outputFailure) {
       throw outputFailure.error;
     }
     signal?.throwIfAborted();
     if (truncated) {
       runtime.error(
-        "Doctor output was truncated after 1 MiB. Run `openclaw doctor --non-interactive` on this host for the complete report.",
+        "Doctor output was truncated after 1 MiB. Run `openclaw doctor --lint` on this host for the complete report.",
       );
     }
     if (result.outputErrorStream) {
       throw new Error(`Doctor ${result.outputErrorStream} output could not be read.`);
     }
     if (result.termination !== "exit") {
-      throw new Error(`Doctor process stopped unexpectedly (${result.termination}).`);
+      throw new Error(
+        `Doctor diagnosis did not complete (${result.termination}); no repairs were applied.`,
+      );
     }
     if (result.code !== 0) {
       runtime.exit(result.code ?? 1);

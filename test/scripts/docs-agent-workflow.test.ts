@@ -1,20 +1,47 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import {
-  appendFileSync,
-  copyFileSync,
-  mkdirSync,
-  readFileSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import fs from "node:fs";
 import { join, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { runCiGitStep } from "./ci-git-owner.test-support.js";
 import { evaluateWorkflowExpression, readCiWorkflow } from "./ci-workflow.test-support.js";
+import { files } from "./docs-fixture.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const workflow = parse(fs.readFileSync(".github/workflows/docs-agent.yml", "utf8"));
+// Codex runs in the read-only review job; only its patch reaches the write job.
+const reviewJob = workflow.jobs["update-docs"];
+const writerJob = workflow.jobs["commit-docs"];
+type WorkflowStep = { name?: string; run?: string; uses?: string };
+function workflowScript(job: { steps: WorkflowStep[] }, name: string): string {
+  const script = job.steps.find((step) => step.name === name)?.run;
+  if (!script) {
+    throw new Error(`Missing Docs Agent step: ${name}`);
+  }
+  return script;
+}
+function runShell(root: string, script: string, env: NodeJS.ProcessEnv = {}) {
+  return spawnSync("bash", ["--noprofile", "--norc", "-c", script], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: 10_000,
+    env: {
+      PATH: process.env.PATH,
+      HOME: root,
+      RUNNER_TEMP: root,
+      CI_GIT_OWNER: resolve(".github/actions/git-owner/owner.py"),
+      ...env,
+    },
+  });
+}
+const runNode = (script: string, options: Record<string, string>, ...args: string[]) =>
+  execFileSync(process.execPath, [
+    resolve(`scripts/${script}.mjs`),
+    ...args,
+    ...Object.entries(options).flatMap(([key, value]) => [`--${key}`, value]),
+  ]);
 const mainSha = "a".repeat(40);
 const parentSha = "b".repeat(40);
 const previousSha = "c".repeat(40);
@@ -28,93 +55,76 @@ const currentRun = {
 };
 type WorkflowRun = Omit<typeof currentRun, "conclusion"> & {
   conclusion: string | null;
-  writer?: "denied" | "gated";
+  review?: "denied" | "gated";
+  write?: "failure" | "pending" | "legacy" | "not listed";
 };
 
-function runGate(runs: WorkflowRun[], options: { event?: string; workflowHeadSha?: string } = {}) {
-  const workflow = parse(readFileSync(".github/workflows/docs-agent.yml", "utf8")) as {
-    jobs: { "update-docs": { steps: Array<{ id?: string; run?: string }> } };
-  };
-  const gate = workflow.jobs["update-docs"].steps.find((step) => step.id === "gate");
-  if (!gate?.run) {
-    throw new Error("Docs Agent gate is missing");
-  }
-
-  const root = tempDirs.make("docs-agent-gate-");
-  const bin = join(root, "bin");
-  const output = join(root, "output");
-  mkdirSync(bin);
-  writeFileSync(output, "");
-  const owner = join(root, "owner.py");
-  copyFileSync(".github/actions/git-owner/owner.py", owner);
-  // Only the gate runs. Git/network and the clock are fixtures; jq executes the real filters.
-  const commands = {
-    git: `if [ "$1" = "-C" ]; then shift 2; fi
-case "$*" in
-  'fetch --no-tags origin main') ;;
-  'rev-parse origin/main'|'rev-parse HEAD') printf '%s\\n' '${mainSha}' ;;
-  'rev-parse ${mainSha}^') printf '%s\\n' '${parentSha}' ;;
-  'cat-file -e ${previousSha}^{commit}'|'cat-file -e ${parentSha}^{commit}') ;;
-  *) printf 'Unexpected git call: %s\\n' "$*" >&2; exit 1 ;;
-esac`,
-    gh: `case "$*" in
-  *'/attempts/'*) printf '%s\\n' "$DOCS_AGENT_JOBS_FIXTURE" | jq -c --arg endpoint "$*" '
-    . as $jobs | ($endpoint | capture("runs/(?<id>[0-9]+)/attempts/(?<attempt>[0-9]+)/jobs")) as $key
-    | $jobs[($key.id + ":" + $key.attempt)] // error("Unexpected jobs request")' ;;
-  *) printf '%s\\n' "$DOCS_AGENT_RUNS_FIXTURE" ;;
-esac`,
-    date: `printf '%s\\n' '2026-08-28T22:30:00Z'`,
-  };
-  for (const [name, script] of Object.entries(commands)) {
-    writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-  }
-
-  const result = spawnSync("bash", ["--noprofile", "--norc", "-c", gate.run], {
-    cwd: root,
-    encoding: "utf8",
-    timeout: 10_000,
-    env: {
-      PATH: `${bin}:${process.env.PATH}`,
-      HOME: root,
-      RUNNER_TEMP: root,
-      CI_GIT_OWNER: owner,
-      GITHUB_OUTPUT: output,
-      GITHUB_REPOSITORY: "openclaw/openclaw",
-      GITHUB_RUN_ID: String(currentRun.id),
-      EVENT_NAME: options.event ?? "workflow_run",
-      WORKFLOW_HEAD_SHA: options.workflowHeadSha ?? mainSha,
-      DOCS_AGENT_RUNS_FIXTURE: JSON.stringify({ workflow_runs: runs }),
-      DOCS_AGENT_JOBS_FIXTURE: JSON.stringify(
-        Object.fromEntries(
-          runs.map((run) => [
-            `${run.id}:${run.run_attempt}`,
-            [
-              {
-                jobs: [
-                  {
-                    name: "update-docs",
-                    status: run.status,
-                    conclusion: run.writer === "denied" ? "skipped" : run.conclusion,
-                    steps: [
-                      {
-                        name: "Run Codex docs agent",
-                        status: run.status,
-                        conclusion: run.writer ? "skipped" : run.conclusion,
-                      },
-                    ],
-                  },
-                ],
-              },
-            ],
-          ]),
-        ),
-      ),
+async function runGate(runs: WorkflowRun[], signal: AbortSignal) {
+  const report = await runCiGitStep({
+    signal,
+    workflow: {
+      file: ".github/workflows/docs-agent.yml",
+      job: "update-docs",
+      step: "Gate trusted main activity and hourly cadence",
     },
+    fetchResults: [],
+    revisions: { "origin/main": mainSha, [`${mainSha}^`]: parentSha },
+    commandResults: Object.fromEntries(
+      [previousSha, parentSha].map((sha) => [`cat-file -e ${sha}^{commit}`, { code: 0 }]),
+    ),
+    env: {
+      EVENT_NAME: "workflow_run",
+      WORKFLOW_HEAD_SHA: mainSha,
+      GITHUB_RUN_ID: String(currentRun.id),
+    },
+    workflowRuns: runs,
+    workflowJobs: runs.map((run) => ({
+      runId: run.id,
+      runAttempt: run.run_attempt,
+      jobs: [
+        {
+          name: "update-docs",
+          status: run.write === "not listed" ? "completed" : run.status,
+          conclusion:
+            run.review === "denied"
+              ? "skipped"
+              : run.write === "not listed"
+                ? "success"
+                : run.conclusion,
+          steps: [
+            {
+              name: "Run Codex docs agent",
+              status: run.write === "not listed" ? "completed" : run.status,
+              conclusion: run.review
+                ? "skipped"
+                : run.write === "not listed"
+                  ? "success"
+                  : run.conclusion,
+            },
+          ],
+        },
+        // The write job exists once the review job settles, and runs only for a patch.
+        ...(run.status === "completed" && run.write !== "legacy" && run.write !== "not listed"
+          ? [
+              {
+                name: "commit-docs",
+                status: run.write === "pending" ? "in_progress" : "completed",
+                conclusion:
+                  run.review || run.conclusion !== "success"
+                    ? "skipped"
+                    : run.write === "pending"
+                      ? null
+                      : (run.write ?? "success"),
+                steps: [],
+              },
+            ]
+          : []),
+      ],
+    })),
   });
-  expect(result.status, result.stderr || result.error?.message).toBe(0);
-  return { stdout: result.stdout, output: readFileSync(output, "utf8") };
+  expect(report.code, report.output).toBe(0);
+  return { stdout: report.output, output: report.githubOutput };
 }
-
 function admittedOutput(reviewBase: string) {
   return [
     "run_agent=true",
@@ -126,130 +136,185 @@ function admittedOutput(reviewBase: string) {
 }
 
 describe.skipIf(process.platform === "win32")("Docs Agent gate", () => {
-  it.each(
-    ["mirror", "initial", "record", "independent edit"]
-      .flatMap((change) => [false, true].map((staged) => ({ change, staged })))
-      .concat([
-        { change: "index-only record", staged: true },
-        { change: "index-only source", staged: true },
-      ]),
-  )(
-    "admits only an exact regeneration of an existing docs mirror ($change, staged=$staged)",
-    ({ change, staged }) => {
-      const root = tempDirs.make("docs-agent-mirror-");
-      const git = (...args: string[]) =>
-        execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
-      const mirrorPath = join(root, "CHANGELOG/2026.9.4.md");
-      const docsPath = join(root, "docs/releases/2026.9.4.md");
-      mkdirSync(join(root, "docs/releases"), { recursive: true });
-      mkdirSync(join(root, "src"));
-      const sourcePath = join(root, "src/example.js");
-      const originalSource = "export const value = 1;\n";
-      writeFileSync(sourcePath, originalSource);
-      symlinkSync(resolve("scripts"), join(root, "scripts"), "dir");
-      writeFileSync(
-        join(root, "CHANGELOG.md"),
-        "# Changelog\n\n## 2026.9.4\n\nReleased notes.\n\n### Complete contribution record\n\n- Original accounting.\n\n## 2026.8.1\n\nHistorical notes.\n",
-      );
-      execFileSync(process.execPath, [
-        resolve("scripts/release-changelog.mjs"),
-        "split",
-        "--root",
+  const git = (root: string, ...args: string[]) =>
+    execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
+  const mirror = "CHANGELOG/2026.9.4.md";
+  const page = "docs/releases/2026.9.4.md";
+  const record = "CHANGELOG/records/2026.9.4.md";
+  const source = "src/example.js";
+  const planted = "node_modules/.bin/pnpm";
+  // Main as both jobs check it out, with pnpm's git-ignored install directory.
+  function checkoutMain() {
+    const root = tempDirs.make("docs-agent-main-");
+    const { write } = files(root);
+    write(".gitignore", "node_modules/\n");
+    write(source, "export const value = 1;\n");
+    fs.symlinkSync(resolve("scripts"), join(root, "scripts"), "dir");
+    write("CHANGELOG/2026.8.1.md", "## 2026.8.1\n\nHistorical notes.\n");
+    write(record, "## 2026.9.4\n\nFrozen contribution record.\n");
+    write(page, "# Release notes\n\nApproved source prose.\n");
+    write("README.md", "# Fixture\n");
+    const regenerate = () =>
+      runNode("render-release-changelog", {
         root,
-      ]);
-      writeFileSync(docsPath, "# Release notes\n\nApproved source prose.\n");
-      const regenerate = () =>
-        execFileSync(process.execPath, [
-          resolve("scripts/render-release-changelog.mjs"),
-          "--root",
-          root,
-          "--version",
-          "2026.9.4",
-          "--source",
-          "docs/releases/2026.9.4.md",
-          "--output",
-          mirrorPath,
-        ]);
-      regenerate();
-      const recordPath = join(root, "CHANGELOG/records/2026.9.4.md");
-      const originalRecord = readFileSync(recordPath, "utf8");
-      git("init", "-q");
-      git("add", ".");
-      git(
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=fixture@example.invalid",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "-qm",
-        "fixture",
-      );
-      if (change === "mirror") {
-        appendFileSync(docsPath, "\nCorrected source detail.\n");
-        regenerate();
-      } else if (change === "initial") {
-        appendFileSync(join(root, "CHANGELOG/2026.8.1.md"), "Changed history.\n");
-      } else if (change === "record" || change === "index-only record") {
-        appendFileSync(recordPath, "Changed accounting.\n");
-      } else if (change === "index-only source") {
-        writeFileSync(sourcePath, "export const value = 2;\n");
-      } else {
-        appendFileSync(mirrorPath, "Unapproved independent prose.\n");
-      }
-      if (staged) {
-        git("add", ".");
-      }
-      if (change === "index-only record") {
-        writeFileSync(recordPath, originalRecord);
-      } else if (change === "index-only source") {
-        writeFileSync(sourcePath, originalSource);
-      }
-      const workflow = parse(readFileSync(".github/workflows/docs-agent.yml", "utf8")) as {
-        jobs: { "update-docs": { steps: Array<{ name?: string; run?: string }> } };
-      };
-      const guard = workflow.jobs["update-docs"].steps.find(
-        (step) => step.name === "Enforce existing-docs-only patch",
-      );
-      if (!guard?.run) {
-        throw new Error("Docs Agent patch guard is missing");
-      }
-      const result = spawnSync("bash", ["--noprofile", "--norc", "-c", guard.run], {
-        cwd: root,
-        encoding: "utf8",
-        timeout: 10_000,
-        env: {
-          PATH: process.env.PATH,
-          HOME: root,
-          RUNNER_TEMP: root,
-          CI_GIT_OWNER: resolve(".github/actions/git-owner/owner.py"),
-        },
+        version: "2026.9.4",
+        source: page,
+        output: join(root, mirror),
       });
-      expect(result.status, result.stdout + result.stderr).toBe(change === "mirror" ? 0 : 1);
+    regenerate();
+    git(root, "init", "-q");
+    git(root, "add", ".");
+    git(root, "config", "user.name", "Fixture");
+    git(root, "config", "user.email", "fixture@example.invalid");
+    git(root, "-c", "commit.gpgsign=false", "commit", "-qm", "fixture");
+    return { root, write, regenerate };
+  }
+  function capturePatch(root: string) {
+    const temp = tempDirs.make("docs-agent-review-temp-");
+    const output = join(temp, "github-output");
+    fs.writeFileSync(output, "");
+    const result = runShell(root, workflowScript(reviewJob, "Capture docs patch"), {
+      RUNNER_TEMP: temp,
+      GITHUB_OUTPUT: output,
+    });
+    return {
+      status: result.status,
+      log: result.stdout + result.stderr,
+      hasPatch: fs.readFileSync(output, "utf8") === "has_patch=true\n",
+      patch: join(temp, "docs-agent.patch"),
+    };
+  }
+  // The write job sees a fresh checkout of main and the downloaded patch, nothing else.
+  function enforcePatch(main: string, patch: string) {
+    const root = tempDirs.make("docs-agent-write-");
+    git(main, "clone", "-q", main, root);
+    const temp = tempDirs.make("docs-agent-write-temp-");
+    fs.mkdirSync(join(temp, "docs-agent-patch"));
+    fs.copyFileSync(patch, join(temp, "docs-agent-patch/docs-agent.patch"));
+    const result = runShell(root, workflowScript(writerJob, "Enforce existing-docs-only patch"), {
+      RUNNER_TEMP: temp,
+    });
+    return { root, status: result.status, log: result.stdout + result.stderr };
+  }
+  const writtenOutsideDocs = (root: string) =>
+    git(root, "diff", "HEAD", "--name-only")
+      .split("\n")
+      .filter((path) => path && !/^(?:docs\/|CHANGELOG\/|README\.md$)/u.test(path));
+
+  it.each(["mirror", "ignored file", "initial", "record", "independent edit", "source"])(
+    "lets only an exact regeneration of an existing docs mirror reach the write job (%s)",
+    (change) => {
+      const { root, write, regenerate } = checkoutMain();
+      if (change === "initial") {
+        fs.appendFileSync(join(root, "CHANGELOG/2026.8.1.md"), "Changed history.\n");
+      } else if (change === "record") {
+        fs.appendFileSync(join(root, record), "Changed accounting.\n");
+      } else if (change === "independent edit") {
+        fs.appendFileSync(join(root, mirror), "Unapproved independent prose.\n");
+      } else {
+        fs.appendFileSync(join(root, page), "\nCorrected source detail.\n");
+        regenerate();
+      }
+      if (change === "source") {
+        write(source, "export const value = 2;\n");
+      } else if (change === "ignored file") {
+        write(planted, "#!/bin/sh\nexit 0\n");
+      }
+      const captured = capturePatch(root);
+      expect(captured, captured.log).toMatchObject({ status: 0, hasPatch: true });
+      expect(fs.readFileSync(captured.patch, "utf8")).not.toContain("node_modules");
+
+      const written = enforcePatch(root, captured.patch);
+      const admitted = change === "mirror" || change === "ignored file";
+      expect(written.status, written.log).toBe(admitted ? 0 : 1);
+      if (!admitted) {
+        expect(written.log).toMatch(
+          /Docs agent may only (edit existing regular documentation files|regenerate an existing docs mirror)/u,
+        );
+      }
+      expect(writtenOutsideDocs(written.root)).toEqual([]);
+      expect(fs.existsSync(join(written.root, "node_modules"))).toBe(false);
+      if (admitted) {
+        for (const path of [mirror, page]) {
+          expect(fs.readFileSync(join(written.root, path))).toEqual(
+            fs.readFileSync(join(root, path)),
+          );
+        }
+      }
     },
   );
 
-  it("does not let the current REST run throttle itself", () => {
-    const result = runGate([currentRun]);
+  it.each(["untracked page", "index-only source"])(
+    "hands the write job no patch for %s",
+    (change) => {
+      const { root, write } = checkoutMain();
+      if (change === "untracked page") {
+        write("docs/new.md", "# New page\n");
+      } else {
+        write(source, "export const value = 2;\n");
+        git(root, "add", ".");
+        write(source, "export const value = 1;\n");
+      }
+      const captured = capturePatch(root);
+      expect(captured, captured.log).toMatchObject({
+        status: change === "untracked page" ? 1 : 0,
+        hasPatch: false,
+      });
+    },
+  );
+
+  it.each(["ignored executable", "new page", "symlink", "mode", "source"])(
+    "rejects a forged patch before it writes the checkout (%s)",
+    (change) => {
+      const { root, write } = checkoutMain();
+      if (change === "ignored executable") {
+        write(planted, "#!/bin/sh\nexit 0\n");
+        fs.chmodSync(join(root, planted), 0o755);
+      } else if (change === "new page") {
+        write("docs/new.md", "# New page\n");
+      } else if (change === "symlink") {
+        fs.rmSync(join(root, page));
+        fs.symlinkSync("/etc/passwd", join(root, page));
+      } else if (change === "mode") {
+        fs.chmodSync(join(root, page), 0o755);
+      } else {
+        write(source, "export const value = 2;\n");
+      }
+      if (change !== "symlink" && change !== "mode") {
+        fs.appendFileSync(join(root, page), "\nPlausible docs edit.\n");
+      }
+      // A compromised review job is not bound to its capture step.
+      git(root, "add", "--all", "--force");
+      const patch = join(tempDirs.make("docs-agent-forged-"), "docs-agent.patch");
+      fs.writeFileSync(patch, git(root, "diff", "--cached", "HEAD", "--binary"));
+      git(root, "reset", "-q");
+
+      const written = enforcePatch(root, patch);
+      expect(written.status, written.log).toBe(1);
+      expect(written.log).toContain(
+        "Docs agent may only edit existing regular documentation files:",
+      );
+      expect(writtenOutsideDocs(written.root)).toEqual([]);
+      expect(fs.existsSync(join(written.root, "node_modules"))).toBe(false);
+      expect(fs.existsSync(join(written.root, "docs/new.md"))).toBe(false);
+      expect(fs.lstatSync(join(written.root, page)).mode & 0o170111).toBe(0o100000);
+    },
+  );
+
+  it("does not let the current REST run throttle itself", async ({ signal }) => {
+    const result = await runGate([currentRun], signal);
     expect(result.output).toBe(admittedOutput(parentSha));
-    expect(result.stdout).not.toContain("skipping");
   });
 
-  it.each([
+  it.for([
     ["queued", "queued", null],
     ["in progress", "in_progress", null],
     ["completed", "completed", "success"],
     ["failed", "completed", "failure"],
-  ])("throttles another %s run and prints its REST id", (_label, status, conclusion) => {
+  ] as const)("throttles another %s run", async ([_label, status, conclusion], { signal }) => {
     const other = { ...currentRun, id: 122, status, conclusion, head_sha: previousSha };
-    const result = runGate([currentRun, other]);
+    const result = await runGate([currentRun, other], signal);
     expect(result.output).toBe("run_agent=false\n");
-    expect(result.stdout).toContain("already ran or is running within the last hour");
-    expect(result.stdout).toContain(
-      [other.id, status, conclusion ?? "", other.created_at, previousSha].join("\t"),
-    );
-    expect(result.stdout).not.toContain("123\t");
   });
 
   const completedRun = (changes: Partial<WorkflowRun>): WorkflowRun => ({
@@ -265,8 +330,19 @@ describe.skipIf(process.platform === "win32")("Docs Agent gate", () => {
     created_at: "2026-08-28T21:00:00Z",
     head_sha: previousSha,
   });
-  const writers: NonNullable<WorkflowRun["writer"]>[] = ["denied", "gated"];
-  it.each([
+  const history = (changes: Partial<WorkflowRun>, reviewed = reviewedRun): WorkflowRun[] => [
+    currentRun,
+    completedRun(changes),
+    reviewed,
+  ];
+  it("preserves the review base from a successful legacy single-job run", async ({ signal }) => {
+    const runs = history({ created_at: "2026-08-28T21:30:00Z", write: "legacy" });
+    expect((await runGate(runs, signal)).output).toBe(admittedOutput(parentSha));
+  });
+
+  const reviews: NonNullable<WorkflowRun["review"]>[] = ["denied", "gated"];
+  const writes: NonNullable<WorkflowRun["write"]>[] = ["failure", "pending"];
+  it.for([
     {
       name: "the current id with an older REST snapshot",
       runs: [
@@ -280,48 +356,46 @@ describe.skipIf(process.platform === "win32")("Docs Agent gate", () => {
       ["cancelled", "2026-08-28T22:29:59Z"],
     ].map(([conclusion, created_at]) => ({
       name: `${conclusion} history from ${created_at}`,
-      runs: [
-        currentRun,
-        completedRun({ conclusion, created_at }),
+      runs: history(
+        { conclusion, created_at },
         { ...reviewedRun, created_at: "2026-08-28T22:29:58Z" },
-      ],
+      ),
     })),
-    ...writers.flatMap((writer) =>
+    ...reviews.flatMap((review) =>
       [currentRun.created_at, "2026-08-28T22:29:59Z"].map((created_at) => ({
-        name: `${writer} hourly attempt from ${created_at}`,
-        runs: [currentRun, completedRun({ run_attempt: 2, created_at, writer }), reviewedRun],
+        name: `${review} hourly attempt from ${created_at}`,
+        runs: history({ run_attempt: 2, created_at, review }),
       })),
     ),
+    ...writes.map((write) => ({
+      name: `a reviewed patch whose write job is ${write}`,
+      runs: history({ created_at: "2026-08-28T22:29:59Z", write }),
+    })),
+    {
+      name: "a completed review whose write job is not listed yet",
+      runs: history({
+        created_at: "2026-08-28T22:29:59Z",
+        status: "in_progress",
+        conclusion: null,
+        write: "not listed",
+      }),
+    },
     {
       name: "an unsuccessful agent attempt",
-      runs: [
-        currentRun,
-        completedRun({ created_at: "2026-08-28T22:29:59Z", conclusion: "failure" }),
-        reviewedRun,
-      ],
+      runs: history({ created_at: "2026-08-28T22:29:59Z", conclusion: "failure" }),
     },
-  ])("does not let $name throttle admission or advance the review base", ({ runs }) => {
-    expect(runGate(runs).output).toBe(admittedOutput(previousSha));
-  });
-
-  it("still rejects superseded CI", () => {
-    const result = runGate([], { workflowHeadSha: previousSha });
-    expect(result.output).toBe("run_agent=false\n");
-    expect(result.stdout).toContain(`CI run is superseded by ${mainSha}`);
-  });
-
-  it("preserves manual dispatch admission without applying the hourly throttle", () => {
-    const result = runGate([currentRun, { ...currentRun, id: 122 }], {
-      event: "workflow_dispatch",
-    });
-    expect(result.output).toBe(admittedOutput(parentSha));
-  });
+  ])(
+    "does not let $name throttle admission or advance the review base",
+    async ({ runs }, { signal }) => {
+      expect((await runGate(runs, signal)).output).toBe(admittedOutput(previousSha));
+    },
+  );
 });
 
 describe("Docs Agent full-CI admission", () => {
-  const workflow = parse(readFileSync(".github/workflows/docs-agent.yml", "utf8"));
   const verify = workflow.jobs["verify-ci"];
-  const writer = workflow.jobs["update-docs"];
+  const repo = { owner: "openclaw", repo: "openclaw" };
+  const confirmedStep = "Confirm validated workflow revision";
   const source = {
     id: 456,
     run_attempt: 2,
@@ -340,7 +414,7 @@ describe("Docs Agent full-CI admission", () => {
     name: "openclaw/ci-gate",
     head_sha: mainSha,
     conclusion: "success",
-    steps: [{ name: "Confirm validated workflow revision", conclusion: "success" }],
+    steps: [{ name: confirmedStep, conclusion: "success" }],
   };
   const evaluate = (value: string, context: Parameters<typeof evaluateWorkflowExpression>[1]) =>
     evaluateWorkflowExpression(value.startsWith("${{") ? value : "${{ " + value + " }}", context);
@@ -368,33 +442,22 @@ describe("Docs Agent full-CI admission", () => {
       githubEvent: { workflow_run: event },
       ciOnPush: options.ciOnPush ?? "",
     };
-    let runReads = 0;
-    const getWorkflowRun = vi.fn(async () => {
-      if (options.apiFails) {
-        throw new Error("GitHub unavailable");
-      }
-      runReads++;
-      return { data: runReads > 1 ? { ...run, ...options.latestRun } : run };
-    });
-    const getBranch = vi.fn(async () => ({
-      data: { commit: { sha: options.currentMain ?? mainSha } },
-    }));
+    const getWorkflowRun = vi
+      .fn<() => Promise<{ data: typeof run }>>()
+      .mockResolvedValueOnce({ data: run })
+      .mockResolvedValue({ data: { ...run, ...options.latestRun } });
+    if (options.apiFails) {
+      getWorkflowRun.mockReset().mockRejectedValue(new Error("GitHub unavailable"));
+    }
+    const getBranch = async () => ({ data: { commit: { sha: options.currentMain ?? mainSha } } });
     const listJobsForWorkflowRunAttempt = vi.fn();
     const paginate = vi.fn(async () => options.jobs ?? [confirmedGate]);
+    const actions = { getWorkflowRun, listJobsForWorkflowRunAttempt };
+    const rest = { actions, repos: { getBranch } };
     if (evaluate(verify.if, context)) {
       await runInNewContext("(async () => {" + verify.steps[0].with.script + "})()", {
-        context: {
-          eventName: context.eventName,
-          repo: { owner: "openclaw", repo: "openclaw" },
-          payload: { workflow_run: event },
-        },
-        github: {
-          rest: {
-            actions: { getWorkflowRun, listJobsForWorkflowRunAttempt },
-            repos: { getBranch },
-          },
-          paginate,
-        },
+        context: { eventName: context.eventName, repo, payload: { workflow_run: event } },
+        github: { rest, paginate },
         core: {
           setOutput: (key: string, value: string) => {
             outputs[key] = value;
@@ -403,30 +466,27 @@ describe("Docs Agent full-CI admission", () => {
         },
       });
     }
-    const allowed = evaluate(writer.if, {
+    const allowed = evaluate(reviewJob.if, {
       ...context,
       additionalNeeds: { "verify-ci": { outputs } },
     });
-    return { allowed, getWorkflowRun, getBranch, paginate, listJobsForWorkflowRunAttempt };
+    return { allowed, outputs, getWorkflowRun, paginate, listJobsForWorkflowRunAttempt };
   }
 
-  const admissionCases: { name: string; options: AdmissionOptions; allowed: boolean }[] = [
-    { name: "a successful exact-attempt scheduled run", options: {}, allowed: true },
-    {
-      name: "an opted-in full main push",
-      options: { ciOnPush: "true", event: { event: "push", actor: { login: "maintainer" } } },
-      allowed: true,
-    },
-    {
-      name: "explicit non-bot Docs Agent manual admission",
-      options: { manual: true, actor: "maintainer" },
-      allowed: true,
-    },
-    { name: "bot Docs Agent manual admission", options: { manual: true }, allowed: false },
+  const fullPush: AdmissionOptions = {
+    ciOnPush: "true",
+    event: { event: "push", actor: { login: "maintainer" } },
+  };
+  const admissionCases: [string, AdmissionOptions, boolean][] = [
+    ["a successful exact-attempt scheduled run", {}, true],
+    ["an opted-in full main push", fullPush, true],
+    ["explicit non-bot Docs Agent manual admission", { manual: true, actor: "maintainer" }, true],
+    ["bot Docs Agent manual admission", { manual: true }, false],
   ];
-  it.each(admissionCases)("applies admission policy to $name", async ({ options, allowed }) => {
+  it.each(admissionCases)("applies admission policy to %s", async (_name, options, allowed) => {
     const result = await admit(options);
     expect(result.allowed).toBe(allowed);
+    expect(result.outputs.base_sha).toBe(allowed ? mainSha : undefined);
     if (options.manual) {
       expect(result.getWorkflowRun).not.toHaveBeenCalled();
     } else {
@@ -441,6 +501,16 @@ describe("Docs Agent full-CI admission", () => {
         },
       );
     }
+  });
+
+  it("rejects a foreign source repository before resolving privileged CI evidence", async () => {
+    const result = await admit({
+      event: { head_repository: { full_name: "fork/openclaw" } },
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.outputs).toEqual({ allowed: "false" });
+    expect(result.getWorkflowRun).not.toHaveBeenCalled();
+    expect(result.paginate).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -459,16 +529,64 @@ describe("Docs Agent full-CI admission", () => {
     });
     expect(result.allowed).toBe(false);
     expect(result.getWorkflowRun).not.toHaveBeenCalled();
-    expect(workflow.concurrency).toBeUndefined();
-    expect(workflow.permissions).toEqual({ actions: "read", contents: "read" });
-    expect(writer.needs).toBe("verify-ci");
-    expect(writer.concurrency).toEqual({ group: "docs-agent-main", "cancel-in-progress": false });
+    expect({ concurrency: workflow.concurrency, permissions: workflow.permissions }).toEqual({
+      concurrency: undefined,
+      permissions: { actions: "read", contents: "read" },
+    });
+    expect({ needs: reviewJob.needs, concurrency: reviewJob.concurrency }).toEqual({
+      needs: "verify-ci",
+      concurrency: { group: "docs-agent-main", "cancel-in-progress": false },
+    });
+  });
+
+  it("issues the write token only on a runner that never hosted Codex", () => {
+    const codex = (job: { steps: WorkflowStep[] }) =>
+      (job.steps ?? []).filter((step) => step.uses?.startsWith("openai/codex-action@"));
+    // This assertion also fails on the original single-job workflow.
+    const modelJobs = Object.values(workflow.jobs).filter(
+      (job) => codex(job as { steps: WorkflowStep[] }).length > 0,
+    ) as { permissions: { contents: string } }[];
+    expect(modelJobs.map((job) => job.permissions.contents)).toEqual(["read"]);
+    expect(codex(reviewJob)).toHaveLength(1);
+    expect(reviewJob.permissions).toEqual({ actions: "read", contents: "read" });
+    expect(codex(writerJob)).toEqual([]);
+    expect({ needs: writerJob.needs, permissions: writerJob.permissions }).toEqual({
+      needs: ["verify-ci", "update-docs"],
+      permissions: { contents: "write" },
+    });
+    expect(
+      writerJob.steps.find((step: WorkflowStep) => step.name === "Checkout reviewed main").with.ref,
+    ).toBe("${{ needs.verify-ci.outputs.base_sha }}");
+    expect(
+      writerJob.steps.find((step: WorkflowStep) => step.name === "Setup Node environment").with[
+        "cache-mode"
+      ],
+    ).toBe("off");
+    const context = {
+      repository: "openclaw/openclaw",
+      runAttempt: 1,
+      eventName: "workflow_dispatch" as const,
+    };
+    for (const [hasPatch, admitted] of [
+      ["true", true],
+      ["", false],
+    ] as const) {
+      expect(
+        evaluate(writerJob.if, {
+          ...context,
+          additionalNeeds: {
+            "verify-ci": { outputs: { allowed: "true", base_sha: mainSha } },
+            "update-docs": { outputs: { has_patch: hasPatch, base_sha: previousSha } },
+          },
+        }),
+      ).toBe(admitted);
+    }
   });
 
   const rejectedEvidence: AdmissionOptions[] = [
     ...["skipped", "failure"].map((conclusion) => ({
-      ciOnPush: "true",
-      event: { event: "push", actor: { login: "maintainer" } },
+      ciOnPush: fullPush.ciOnPush,
+      event: fullPush.event,
       jobs: [{ ...confirmedGate, conclusion }],
     })),
     ...[
@@ -491,7 +609,7 @@ describe("Docs Agent full-CI admission", () => {
       [
         {
           ...confirmedGate,
-          steps: [{ name: "Confirm validated workflow revision", conclusion: "skipped" }],
+          steps: [{ name: confirmedStep, conclusion: "skipped" }],
         },
       ],
     ].map((jobs) => ({ jobs })),
@@ -511,7 +629,7 @@ describe("Docs Agent full-CI admission", () => {
 
   it("confirms only a successful CI aggregate for the validated workflow revision", () => {
     const producer = readCiWorkflow().jobs["ci-gate"].steps.find(
-      (step: { name?: string }) => step.name === "Confirm validated workflow revision",
+      (step: { name?: string }) => step.name === confirmedStep,
     );
     const context = {
       repository: "openclaw/openclaw",

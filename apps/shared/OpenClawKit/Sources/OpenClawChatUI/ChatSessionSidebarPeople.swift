@@ -1,10 +1,10 @@
-#if os(macOS)
 import Foundation
 import Observation
 import enum OpenClawKit.GatewayPayloadDecoding
 import OpenClawProtocol
 import SwiftUI
 
+#if os(macOS)
 extension EnvironmentValues {
     @Entry public var openClawSidebarPeople: OpenClawChatSidebarPeople?
     @Entry public var openClawSidebarPeopleActions: OpenClawSidebarPeopleActions?
@@ -25,7 +25,9 @@ public struct OpenClawSidebarPeopleActions {
         self.avatar = avatar
     }
 }
+#endif
 
+/// The Gateway's presence roster. The macOS sidebar shows it; a chat reads who has it open.
 /// The native sidebar consumes presence independently of the conversation and roster query owners.
 @MainActor
 @Observable
@@ -133,6 +135,13 @@ public final class OpenClawChatSidebarPeople {
         self.replacePresence(hello.snapshot.presence)
     }
 
+    /// A connection known by its ID alone, as the chat's lease reports it; `resynchronizePresence`
+    /// then reads its roster.
+    func receive(connectionID: String) {
+        self.disconnect()
+        self.connectionID = connectionID
+    }
+
     @discardableResult
     public func receivePresence(_ data: Data) throws -> Bool {
         guard self.connectionID != nil else { return false }
@@ -213,7 +222,7 @@ public final class OpenClawChatSidebarPeople {
     }
 
     private static func firstText(_ values: [String?]) -> String? {
-        values.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.min()
+        values.compactMap(ChatPayloadDecoding.trimmedNonEmptyString).min()
     }
 
     public func refreshCounts(load: () async throws -> [SessionOwnerSessionCount]?) async {
@@ -325,5 +334,3 @@ public final class OpenClawChatSidebarPeople {
             selected, selected.map { identity($0.key, $0.agentId) })
     }
 }
-
-#endif

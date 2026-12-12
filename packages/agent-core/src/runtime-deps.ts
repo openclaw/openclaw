@@ -8,10 +8,15 @@ export interface AgentCoreRuntimeDeps {
   completeSimple: CompleteSimpleFn;
   /** Keep host stream ownership through iteration and decorated terminal work. */
   runStream?: <T>(stream: ReturnType<StreamFn>, consume: () => T) => T;
+  /** Local host failures must propagate without synthesizing a provider response. */
+  isLocalError?: (error: unknown) => boolean;
 }
 
 /** Runtime dependency subset required by streaming agent loops. */
-export type AgentCoreStreamRuntimeDeps = Pick<AgentCoreRuntimeDeps, "streamSimple" | "runStream">;
+export type AgentCoreStreamRuntimeDeps = Pick<
+  AgentCoreRuntimeDeps,
+  "streamSimple" | "runStream" | "isLocalError"
+>;
 /** Runtime dependency subset required by summarization helpers. */
 export type AgentCoreCompletionRuntimeDeps = Pick<
   AgentCoreRuntimeDeps,
@@ -54,13 +59,15 @@ export function runAgentCoreStream<T>(
 export async function consumeAgentCoreStream(
   stream: ReturnType<StreamFn>,
   runtime?: Pick<AgentCoreRuntimeDeps, "runStream">,
+  /** Called on each streamed event, e.g. to refresh a silence timeout. */
+  onEvent?: () => void,
 ) {
   return await runAgentCoreStream(
     stream,
     async () => {
       const response = await stream;
       for await (const _ of response) {
-        // drain
+        onEvent?.();
       }
       return response.result();
     },

@@ -7,6 +7,8 @@ import type { z } from "zod";
 import type { SchemaContract } from "../../../packages/gateway-protocol/src/schema-contract.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SecretRef } from "../../config/types.secrets.js";
+import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
+import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-identity.types.js";
 import type {
   inlineAuthProfileCredentialSchema,
   OAuthCredentialMetadata,
@@ -15,19 +17,31 @@ import type { LegacyOAuthRef } from "./legacy-oauth-ref.js";
 
 type InlineAuthProfileCredential = z.infer<typeof inlineAuthProfileCredentialSchema>;
 
+export type SharedAuthStoreOwnership = { location: "legacy-main" } | { location: "state-db" };
+
+/** Internal prepared ownership, carried through commit publication and compensation. */
+export type AuthProfileStoreOwner = {
+  databasePath: string;
+  databaseIdentity?: DatabasePathIdentity | AgentDatabaseExecutionFileIdentity;
+  sharedDatabasePath: string;
+  location: SharedAuthStoreOwnership["location"];
+};
+
+export type PreparedAuthProfileStoreOwner = AuthProfileStoreOwner & { env: NodeJS.ProcessEnv };
+
 /** Provider identifier recorded on auth profile credentials. */
 export type OAuthProvider = string;
 
 /** Refreshable OAuth credential fields persisted for provider auth profiles. */
-export type OAuthCredentials = OAuthCredentialMetadata & {
-  access: string;
-  refresh: string;
-  expires: number;
-  provider?: OAuthProvider;
-  email?: string;
-};
+export type OAuthCredentials = OAuthCredentialMetadata &
+  Pick<
+    Extract<InlineAuthProfileCredential, { type: "oauth" }>,
+    "access" | "refresh" | "expires" | "dpop" | "refreshExpiresAt"
+  > & {
+    provider?: OAuthProvider;
+    email?: string;
+  };
 
-/** API-key credential with optional secret reference indirection. */
 export type ApiKeyCredential = SchemaContract<
   Omit<Extract<InlineAuthProfileCredential, { type: "api_key" }>, "key">
 > & {
@@ -66,7 +80,6 @@ export type SavedSetupCredential = {
   pluginId?: string;
 };
 
-/** Credential variants supported by auth profiles. */
 export type AuthProfileCredential = (ApiKeyCredential | TokenCredential | OAuthCredential) & {
   /** Replacement credentials stay unavailable until their verified connection is activated. */
   setup?: SavedSetupCredential;
@@ -93,7 +106,6 @@ export type AuthProfileCooldownClassification = "wham_token_expired" | "wham_acc
 
 /** Profile-wide blocked reason reported by provider usage probes. */
 export type AuthProfileBlockedReason = "subscription_limit";
-/** Source that marked a profile as blocked. */
 export type AuthProfileBlockedSource = "codex_rate_limits" | "wham";
 
 /** Per-profile usage statistics for round-robin and cooldown tracking */
@@ -108,11 +120,16 @@ export type ProfileUsageStats = {
   cooldownReason?: AuthProfileFailureReason;
   cooldownClassification?: AuthProfileCooldownClassification;
   cooldownModel?: string;
+  /** Provider-reported deadline and its original scope, independent of local backoff. */
+  rateLimitReset?: { at: number; model?: string };
   disabledUntil?: number;
   disabledReason?: AuthProfileFailureReason;
+  /** Counts only locally timed failures; provider timing alone bounds rate limits. */
   errorCount?: number;
-  failureCounts?: Partial<Record<AuthProfileFailureReason, number>>;
+  failureCounts?: Partial<Record<Exclude<AuthProfileFailureReason, "rate_limit">, number>>;
   lastFailureAt?: number;
+  /** Latest provider rate limit since this profile's last successful request. */
+  lastRateLimitAt?: number;
   /** Most recent quota probe or successful provider use. */
   lastProbeAt?: number;
 };
@@ -152,7 +169,6 @@ export type AuthProfileSecretsStore = {
   profiles: Record<string, AuthProfileCredential>;
 };
 
-/** Persisted runtime-state payload with a schema version. */
 export type AuthProfileStateStore = {
   version: number;
 } & AuthProfileState;
@@ -178,19 +194,16 @@ export type AuthProfileCredentialSource = {
 export type RuntimeAuthProfileStore = AuthProfileStore & {
   /** Physical sources of the selected rows; retained only in session read views. */
   runtimeCredentialSources?: Record<string, AuthProfileCredentialSource>;
-  /** Runtime-only built-in CLI winners; internal provenance, never exposed or persisted. */
-  runtimeExternalCliProfileIds?: string[];
   runtimeLocalProfileIds?: string[];
+  /** Canonical local OAuth rows may be hidden by shared-store reconciliation. */
+  runtimeHasLocalOAuthProfiles?: boolean;
   /** Provider orders stored by this owner; [] means no local override, even with inherited priority. */
   runtimeLocalOrderProviderIds?: string[];
   runtimeInheritsMainState?: boolean;
 };
 
-/** Result returned by config/store auth profile id repair. */
 export type AuthProfileIdRepairResult = {
   config: OpenClawConfig;
   changes: string[];
   migrated: boolean;
-  fromProfileId?: string;
-  toProfileId?: string;
 };

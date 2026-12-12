@@ -3,8 +3,34 @@ summary: "Wait on a pull request head, recover a stuck run, and clear the eviden
 title: "Watch a CI run"
 read_when:
   - You are debugging a failing GitHub Actions check
-  - You need to rerun or recover a pull request run
+  - You need to diagnose failures or recover a pull request run
 ---
+
+## Spotting a possible main break
+
+The hourly **PR CI Sweeper → failure-clusters** summary links failing jobs on different
+main-targeting PRs when the same assertion failed and their heads diverged from
+a common commit on main, rather than from a shared unmerged patch.
+It matches Vitest file, test name, and error message from check annotations, or a
+failed store assertion from the Docker upgrade-survivor proof. A red shard, an
+exit code, or repeated attempts on one PR do not count. Use the links to confirm
+on main: independent branches can still change the same behavior. This report
+never changes a PR gate or reruns CI.
+
+To inspect a past window with read-only GitHub access, pass its UTC bounds:
+
+```bash
+python3 scripts/ci-failure-clusters.py 2026-12-01T00:00:00Z 2026-12-01T04:00:00Z
+```
+
+By default it scans up to 100 failed PR CI runs created in the last four hours.
+The summary counts skipped runs and failures without a usable signature. Transient
+GitHub server errors and rate limits are retried with backoff. If a run still
+cannot be read, the summary links it as unreadable and reports matches from the
+remaining readable runs. An incomplete scan is not an all-clear. If the run
+listing itself is unavailable, the job writes a notice and fails.
+The replay uses the latest retained attempt, not a reconstruction of overwritten
+attempts. A quiet report does not prove main is green.
 
 ## Watching pull request CI
 
@@ -55,6 +81,9 @@ entire older job graph requires both runs to identify the requested PR and head
 uniquely, with matching workflow, event, and check-suite evidence. A shared head
 SHA alone is insufficient because different PR bases can select different jobs.
 Unique jobs, including cancelled jobs, remain visible without that proof.
+The watcher ignores a cancelled check only when GitHub's per-PR required-check
+marker explicitly says it is optional. Required or unknown cancellations and
+all failure conclusions still block. REST lacks that marker and remains conservative.
 The watcher has no PR-bound replacement evidence for `pull_request_target` graphs,
 so their unique jobs remain visible too. Missing or ambiguous PR associations
 prevent whole-graph replacement while the attached run is monitored; same-name,
@@ -72,7 +101,7 @@ verdict and `github_rollup` is GitHub's raw aggregate. Superseded checks can lea
 still waits for the attached CI run to succeed. Terminal `GREEN` exits 0,
 `FAILING` exits 15, and `TIMEOUT` exits 16. Rollup timeouts include the last raw
 aggregate and pending count; `ci-run` timeouts identify that completion mode
-because it does not inspect the rollup.
+because it does not inspect the rollup. By default, a fresh pending check or queued/running workflow keeps the same watcher alive. Use `--timeout` for a fixed deadline or `--once` for one observation.
 
 Ordinary active CI polls fetch the aggregate and global counts without loading
 check nodes or older-run metadata. `github_pending` reports those raw pending
@@ -176,10 +205,35 @@ admission.
 only reconciles that outcome, even if the original body file was removed; it
 never dispatches another request or changes an accepted message.
 
+### Fix failed tests locally
+
+PR CI runs the broad suites to completion and publishes a failure table comparing
+failed jobs with scheduled `main` CI. After a run fails:
+
+1. Run `pnpm test:ci-failed <pr>` to read the failed jobs, their
+   pre-existing/new/unknown classification, failed test files, and one local
+   rerun command.
+2. Fix new failures and investigate unknown ones. Use
+   `pnpm test:ci-failed <pr> --run` until the selected tests pass locally.
+3. Push the repair once. Let the new head's PR CI provide broad proof.
+
+Each invocation revalidates run and job metadata. It also accepts colored job
+logs for parsing when the installed GitHub CLI supports that option.
+
+Do not run the full local suite or use `gh run rerun` to chase green. Pre-existing
+failures follow the
+[failure-table landing rule](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures):
+matching signatures provide attribution; a job-name-only match still requires
+comparing the failed tests with the main run. The table does not waive a gate.
+See [failed CI test selection](/reference/scripts/pr-tooling#rerun-failed-ci-tests)
+for run targets, non-Vitest jobs, and options.
+
 ### Recover an existing PR run first
 
 For an existing terminal PR run with a diagnosed infrastructure failure or
-cancellation, prefer one failed-job retry over a new full-CI dispatch:
+cancellation that requires infrastructure recovery, prefer one failed-job retry
+over a new full-CI dispatch. This is infrastructure recovery after identifying
+the cause, not a retry of failed tests to obtain green:
 
 ```bash
 gh run rerun <original-run-id> --failed --repo openclaw/openclaw
@@ -225,6 +279,11 @@ redacted log, or artifact link. The body provides intent and useful validation;
 reviewers inspect the code, tests, and CI to assess correctness.
 
 When the check fails, update the PR body instead of pushing another code commit.
+
+## Adaptive test observations
+
+See [adaptive CI experiments](/ci/adaptive-testing) to export test observations
+from resource-reporter logs without changing which tests CI runs.
 
 ## Related
 

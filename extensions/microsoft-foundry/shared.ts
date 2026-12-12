@@ -5,17 +5,17 @@ import {
   type SecretInput,
 } from "openclaw/plugin-sdk/provider-auth";
 import {
-  resolveClaudeFable5ModelIdentity,
+  requiresClaudeMandatoryAdaptiveThinking,
   supportsClaudeAdaptiveThinking,
   supportsClaudeNativeXhighEffort,
   type ModelApi,
   type ModelDefinitionConfig,
-  type ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveVendorModelRow } from "openclaw/plugin-sdk/vendor-model-row-runtime";
 
 export const PROVIDER_ID = "microsoft-foundry";
 export const DEFAULT_API = "openai-completions";
@@ -97,11 +97,6 @@ type FoundryModelCapabilities = {
   compat?: FoundryModelCompat;
 };
 
-type FoundryProviderConfigPatch = Omit<ModelProviderConfig, "apiKey" | "headers"> & {
-  apiKey?: SecretInput | undefined;
-  headers?: Record<string, SecretInput> | undefined;
-};
-
 function normalizeModelInput(input?: unknown): Array<"text" | "image"> {
   const normalized = Array.isArray(input)
     ? input.filter((item): item is "text" | "image" => item === "text" || item === "image")
@@ -125,17 +120,24 @@ function isAnthropicFoundryDeployment(modelName?: string | null): boolean {
   return normalized ? normalized.startsWith("claude") : false;
 }
 
+function matchesFoundryOpenAIFamily(
+  normalized: string | undefined,
+  gptPrefix: "gpt-" | "gpt-5",
+): boolean {
+  return (
+    normalized !== undefined &&
+    (normalized.startsWith(gptPrefix) ||
+      normalized.startsWith("o1") ||
+      normalized.startsWith("o3") ||
+      normalized.startsWith("o4"))
+  );
+}
+
 export function usesFoundryResponsesByDefault(value?: string | null): boolean {
   const normalized = normalizeOptionalLowercaseString(value);
-  if (!normalized) {
-    return false;
-  }
   return (
-    normalized.startsWith("gpt-") ||
-    normalized.startsWith("o1") ||
-    normalized.startsWith("o3") ||
-    normalized.startsWith("o4") ||
-    normalized.startsWith("deepseek-v4") ||
+    matchesFoundryOpenAIFamily(normalized, "gpt-") ||
+    normalized?.startsWith("deepseek-v4") === true ||
     normalized === "computer-use-preview"
   );
 }
@@ -161,15 +163,9 @@ function supportsFoundryReasoningContent(value?: string | null): boolean {
 
 function supportsFoundryImageInput(value?: string | null): boolean {
   const normalized = normalizeOptionalLowercaseString(value);
-  if (!normalized) {
-    return false;
-  }
   return (
     isAnthropicFoundryDeployment(normalized) ||
-    normalized.startsWith("gpt-") ||
-    normalized.startsWith("o1") ||
-    normalized.startsWith("o3") ||
-    normalized.startsWith("o4") ||
+    matchesFoundryOpenAIFamily(normalized, "gpt-") ||
     normalized === "computer-use-preview"
   );
 }
@@ -183,11 +179,7 @@ export function requiresFoundryEntraIdClaudeAuth(value?: string | null): boolean
 
 export function requiresFoundryMandatoryAdaptiveClaudeThinking(value?: string | null): boolean {
   const normalized = normalizeOptionalLowercaseString(value);
-  return normalized
-    ? resolveClaudeFable5ModelIdentity({ id: normalized }) !== undefined ||
-        normalized === "claude-mythos-preview" ||
-        normalized.startsWith("claude-mythos-")
-    : false;
+  return normalized ? requiresClaudeMandatoryAdaptiveThinking({ id: normalized }) : false;
 }
 
 function supportsFoundryManualClaudeThinking(value?: string | null): boolean {
@@ -203,12 +195,14 @@ function resolveFoundryOpenAIModelTokenLimits(
   if (!normalized) {
     return undefined;
   }
-  // Foundry publishes provider-native capacities. Keep exact families here so
-  // older GPT and continuously updated chat models retain their separate caps.
   if (/^gpt-5\.(?:4(?:-pro)?|5|6(?:-(?:sol|terra|luna))?)$/u.test(normalized)) {
     return { contextWindow: 1_050_000, maxTokens: 128_000 };
   }
-  if (/^gpt-5\.4-(?:mini|nano)$/u.test(normalized)) {
+  if (
+    /^(?:gpt-5(?:-(?:mini|nano|codex|pro))?|gpt-5\.(?:1(?:-codex(?:-(?:mini|max))?)?|2(?:-codex)?|3-codex|4-(?:mini|nano)))$/u.test(
+      normalized,
+    )
+  ) {
     return { contextWindow: 400_000, maxTokens: 128_000 };
   }
   return undefined;
@@ -248,33 +242,17 @@ function resolveFoundryModelTokenLimits(value?: string | null): {
 }
 
 export function requiresFoundryMaxCompletionTokens(value?: string | null): boolean {
-  const normalized = normalizeOptionalLowercaseString(value);
-  if (!normalized) {
-    return false;
-  }
-  return (
-    normalized.startsWith("gpt-5") ||
-    normalized.startsWith("o1") ||
-    normalized.startsWith("o3") ||
-    normalized.startsWith("o4")
-  );
-}
-
-function supportsFoundryReasoningEffort(value?: string | null): boolean {
-  const normalized = normalizeOptionalLowercaseString(value);
-  if (
-    !normalized ||
-    /^gpt-5-chat(?:-|$)/u.test(normalized) ||
-    /^o1-mini(?:-|$)/u.test(normalized)
-  ) {
-    return false;
-  }
-  return requiresFoundryMaxCompletionTokens(normalized);
+  return matchesFoundryOpenAIFamily(normalizeOptionalLowercaseString(value), "gpt-5");
 }
 
 function resolveFoundryReasoningEfforts(value?: string | null): string[] | undefined {
   const normalized = normalizeOptionalLowercaseString(value);
-  if (!normalized || !supportsFoundryReasoningEffort(normalized)) {
+  if (
+    !normalized ||
+    /^gpt-5-chat(?:-|$)/u.test(normalized) ||
+    /^o1-mini(?:-|$)/u.test(normalized) ||
+    !requiresFoundryMaxCompletionTokens(normalized)
+  ) {
     return undefined;
   }
   if (normalized === "gpt-5.1-codex-max") {
@@ -304,7 +282,7 @@ function buildFoundryThinkingLevelMap(efforts: string[]): Record<string, string 
     medium: supported.has("medium") ? "medium" : null,
     high: supported.has("high") ? "high" : null,
     xhigh: supported.has("xhigh") ? "xhigh" : null,
-    max: null,
+    max: supported.has("max") ? "max" : null,
   };
 }
 
@@ -360,7 +338,7 @@ export function buildFoundryProviderBaseUrl(
   const resolvedApi = resolveFoundryApi(modelId, modelNameHint, configuredApi);
   const base = normalizeFoundryEndpoint(endpoint);
   const path = resolvedApi === ANTHROPIC_MESSAGES_API ? "/anthropic" : "/openai/v1";
-  return base.endsWith(path) ? base : `${base}${path}`;
+  return `${base}${path}`;
 }
 
 export function extractFoundryEndpoint(baseUrl: string | null | undefined): string | undefined {
@@ -375,29 +353,6 @@ export function extractFoundryEndpoint(baseUrl: string | null | undefined): stri
   return normalizeFoundryEndpoint(trimmed) || undefined;
 }
 
-function buildFoundryModelCompat(
-  modelId: string,
-  modelNameHint?: string | null,
-  configuredApi?: ModelApi | null,
-): FoundryModelCompat | undefined {
-  const resolvedApi = resolveFoundryApi(modelId, modelNameHint, configuredApi);
-  if (resolvedApi === ANTHROPIC_MESSAGES_API) {
-    return undefined;
-  }
-  const configuredModelName = resolveConfiguredModelNameHint(modelId, modelNameHint);
-  const needsMaxCompletionTokens = requiresFoundryMaxCompletionTokens(configuredModelName);
-  const supportsReasoningEffort = supportsFoundryReasoningEffort(configuredModelName);
-  const supportedReasoningEfforts = resolveFoundryReasoningEfforts(configuredModelName);
-  return {
-    ...(resolvedApi === DEFAULT_GPT5_API ? { supportsStore: false } : {}),
-    ...(resolvedApi !== DEFAULT_GPT5_API || supportsReasoningEffort
-      ? { supportsReasoningEffort }
-      : {}),
-    ...(supportedReasoningEfforts ? { supportedReasoningEfforts } : {}),
-    maxTokensField: needsMaxCompletionTokens ? "max_completion_tokens" : "max_tokens",
-  };
-}
-
 export function resolveFoundryModelCapabilities(
   modelId: string,
   modelNameHint?: string | null,
@@ -407,7 +362,10 @@ export function resolveFoundryModelCapabilities(
   const modelName = resolveConfiguredModelNameHint(modelId, modelNameHint) ?? modelId;
   const api = resolveFoundryApi(modelId, modelName, configuredApi);
   const normalizedInput = normalizeModelInput(existingInput);
-  const supportedReasoningEfforts = resolveFoundryReasoningEfforts(modelName);
+  const vendorRow = resolveVendorModelRow({ provider: PROVIDER_ID, modelId: modelName });
+  const supportedReasoningEfforts =
+    vendorRow?.compat?.supportedReasoningEfforts ?? resolveFoundryReasoningEfforts(modelName);
+  const supportsReasoningEffort = supportedReasoningEfforts !== undefined;
   const isAnthropic = api === ANTHROPIC_MESSAGES_API || isAnthropicFoundryDeployment(modelName);
   const supportsClaudeThinking =
     isAnthropic &&
@@ -416,13 +374,14 @@ export function resolveFoundryModelCapabilities(
       requiresFoundryMandatoryAdaptiveClaudeThinking(modelName));
   const supportsClaudeXhighThinking =
     isAnthropic && supportsClaudeNativeXhighEffort({ id: modelName });
-  const tokenLimits = resolveFoundryModelTokenLimits(modelName);
+  const fallbackLimits = resolveFoundryModelTokenLimits(modelName);
   return {
     modelName,
     api,
     reasoning:
+      vendorRow?.reasoning === true ||
       supportsClaudeThinking ||
-      supportsFoundryReasoningEffort(modelName) ||
+      supportsReasoningEffort ||
       supportsFoundryReasoningContent(modelName),
     ...(supportsClaudeXhighThinking
       ? { thinkingLevelMap: { xhigh: "xhigh", max: "max" } }
@@ -433,9 +392,22 @@ export function resolveFoundryModelCapabilities(
       normalizedInput.includes("image") || supportsFoundryImageInput(modelName)
         ? ["text", "image"]
         : normalizedInput,
-    contextWindow: tokenLimits.contextWindow,
-    maxTokens: tokenLimits.maxTokens,
-    compat: buildFoundryModelCompat(modelId, modelName, api),
+    contextWindow: vendorRow?.contextWindow ?? fallbackLimits.contextWindow,
+    maxTokens: vendorRow?.maxTokens ?? fallbackLimits.maxTokens,
+    compat:
+      api === ANTHROPIC_MESSAGES_API
+        ? undefined
+        : {
+            ...(api === DEFAULT_GPT5_API ? { supportsStore: false } : {}),
+            ...(api !== DEFAULT_GPT5_API || supportsReasoningEffort
+              ? { supportsReasoningEffort }
+              : {}),
+            ...(supportedReasoningEfforts ? { supportedReasoningEfforts } : {}),
+            maxTokensField:
+              supportsReasoningEffort || requiresFoundryMaxCompletionTokens(modelName)
+                ? "max_completion_tokens"
+                : "max_tokens",
+          },
   };
 }
 
@@ -472,81 +444,6 @@ export function buildFoundryModelConfig(
   };
 }
 
-function buildFoundryProviderConfig(
-  endpoint: string,
-  modelId: string,
-  modelNameHint?: string | null,
-  options?: {
-    api?: FoundryProviderApi;
-    deployments?: FoundryDeploymentConfigInput[];
-  },
-): FoundryProviderConfigPatch {
-  const resolvedApi = resolveFoundryApi(modelId, modelNameHint, options?.api);
-  const deployments = options?.deployments?.length
-    ? options.deployments
-    : [{ name: modelId, modelName: modelNameHint ?? undefined, api: resolvedApi }];
-  return {
-    baseUrl: buildFoundryProviderBaseUrl(endpoint, modelId, modelNameHint, resolvedApi),
-    api: resolvedApi,
-    authHeader: undefined,
-    apiKey: undefined,
-    headers: undefined,
-    models: deployments.map((deployment) => {
-      const capabilities = resolveFoundryModelCapabilities(
-        deployment.name,
-        deployment.modelName,
-        deployment.api ?? resolvedApi,
-      );
-      return buildFoundryModelConfig(endpoint, deployment.name, capabilities);
-    }),
-  };
-}
-
-function buildFoundryCredentialMetadata(params: {
-  authMethod: "api-key" | "entra-id";
-  endpoint: string;
-  modelId: string;
-  modelNameHint?: string | null;
-  api?: FoundryProviderApi;
-  subscriptionId?: string;
-  subscriptionName?: string;
-  tenantId?: string;
-}): Record<string, string> {
-  const resolvedApi = resolveFoundryApi(params.modelId, params.modelNameHint, params.api);
-  const metadata: Record<string, string> = {
-    authMethod: params.authMethod,
-    endpoint: params.endpoint,
-    modelId: params.modelId,
-    api: resolvedApi,
-  };
-  const modelName = resolveConfiguredModelNameHint(params.modelId, params.modelNameHint);
-  if (modelName) {
-    metadata.modelName = modelName;
-  }
-  if (params.subscriptionId) {
-    metadata.subscriptionId = params.subscriptionId;
-  }
-  if (params.subscriptionName) {
-    metadata.subscriptionName = params.subscriptionName;
-  }
-  if (params.tenantId) {
-    metadata.tenantId = params.tenantId;
-  }
-  return metadata;
-}
-
-function buildPluginsAllowPatch(
-  currentAllow: string[] | undefined,
-): { plugins: { allow: string[] } } | Record<string, never> {
-  if (!Array.isArray(currentAllow) || currentAllow.length === 0) {
-    return {};
-  }
-  if (currentAllow.includes(PROVIDER_ID)) {
-    return {};
-  }
-  return { plugins: { allow: [...currentAllow, PROVIDER_ID] } };
-}
-
 export function listConfiguredFoundryProfileIds(config: FoundryConfigShape): string[] {
   return Object.entries(config.auth?.profiles ?? {})
     .filter(([, profile]) => profile.provider === PROVIDER_ID)
@@ -578,6 +475,21 @@ export function buildFoundryAuthResult(params: {
       selectedDeployment?.modelName ?? params.modelNameHint,
     ),
   );
+  const resolvedApi = resolveFoundryApi(params.modelId, params.modelNameHint, params.api);
+  const deployments = params.deployments?.length
+    ? params.deployments
+    : [{ name: params.modelId, modelName: params.modelNameHint ?? undefined, api: resolvedApi }];
+  const modelName = resolveConfiguredModelNameHint(params.modelId, params.modelNameHint);
+  const metadata = {
+    authMethod: params.authMethod,
+    endpoint: params.endpoint,
+    modelId: params.modelId,
+    api: resolvedApi,
+    ...(modelName ? { modelName } : {}),
+    ...(params.subscriptionId ? { subscriptionId: params.subscriptionId } : {}),
+    ...(params.subscriptionName ? { subscriptionName: params.subscriptionName } : {}),
+    ...(params.tenantId ? { tenantId: params.tenantId } : {}),
+  };
   const modelRef = `${PROVIDER_ID}/${params.modelId}`;
   return {
     profiles: [
@@ -586,7 +498,7 @@ export function buildFoundryAuthResult(params: {
         credential: buildApiKeyCredential(
           PROVIDER_ID,
           params.apiKey,
-          buildFoundryCredentialMetadata(params),
+          metadata,
           params.secretInputMode ? { secretInputMode: params.secretInputMode } : undefined,
         ),
       },
@@ -607,18 +519,34 @@ export function buildFoundryAuthResult(params: {
         : {}),
       models: {
         providers: {
-          [PROVIDER_ID]: buildFoundryProviderConfig(
-            params.endpoint,
-            params.modelId,
-            params.modelNameHint,
-            {
-              api: params.api,
-              deployments: params.deployments,
-            },
-          ),
+          [PROVIDER_ID]: {
+            baseUrl: buildFoundryProviderBaseUrl(
+              params.endpoint,
+              params.modelId,
+              params.modelNameHint,
+              resolvedApi,
+            ),
+            api: resolvedApi,
+            authHeader: undefined,
+            apiKey: undefined,
+            headers: undefined,
+            models: deployments.map((deployment) =>
+              buildFoundryModelConfig(
+                params.endpoint,
+                deployment.name,
+                resolveFoundryModelCapabilities(
+                  deployment.name,
+                  deployment.modelName,
+                  deployment.api ?? resolvedApi,
+                ),
+              ),
+            ),
+          },
         },
       },
-      ...buildPluginsAllowPatch(params.currentPluginsAllow),
+      ...(params.currentPluginsAllow?.length && !params.currentPluginsAllow.includes(PROVIDER_ID)
+        ? { plugins: { allow: [...params.currentPluginsAllow, PROVIDER_ID] } }
+        : {}),
     },
     ...(!imageDeployment ? { defaultModel: modelRef } : {}),
     notes: params.notes,

@@ -1,17 +1,35 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  ModelAuthProfileRenameResult,
+  ModelAuthStatusResult,
+} from "../../../../src/gateway/server-methods/models-auth-status.types.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import { EMPTY_MODEL_PROVIDERS_DATA } from "./load.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import "../../lib/toast-host.tsx";
 import {
-  advanceUsageRetries,
+  expectAbsent,
+  expectContent,
+  expectPresent,
+  profile,
+} from "../../test-helpers/model-providers.ts";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import {
   appendPage,
-  createHarness,
+  createPage,
+  mountPage,
   createAuthStatus,
-  focusDocument,
+  createApiKeyProviderData,
+  createHarness,
+  drainPageUpdates,
+  expandProvider,
   requestCount,
-  type ModelProvidersPageTestElement,
-} from "./model-providers-page.test-support.ts";
+  waitForProviders,
+  advanceUsageRetries,
+  focusDocument,
+  publishRouteData,
+} from "./model-providers-page.test-support.tsx";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -20,37 +38,193 @@ afterEach(() => {
 });
 
 describe("ModelProvidersPage usage convergence", () => {
+  it.each(["refused", "accepted with a status warning", "missing its reply"])(
+    "previews only the renamed usage label while a save is held and then %s",
+    async (outcome) => {
+      const { context, request, snapshot } = createHarness("main");
+      snapshot.hello!.features!.methods!.push("codex.accountUsage");
+      const original = request.getMockImplementation()!;
+      const pending = deferred<ModelAuthProfileRenameResult>();
+      const readback = deferred<ModelAuthStatusResult>();
+      const profileId = "openai:studio";
+      const unavailable = "The saved name is not published to live status yet.";
+      let settleReadback = false;
+      const inventory = (displayName: string) =>
+        createAuthStatus([
+          {
+            profiles: [
+              profile(profileId, { displayName, renameSupported: true }),
+              profile("openai:backup", { displayName: "Backup", renameSupported: true }),
+            ],
+            profileOrder: [profileId, "openai:backup"],
+          },
+        ]);
+      request.mockImplementation(async (method) => {
+        if (method === "models.authStatus") {
+          return settleReadback ? readback.promise : inventory("Studio");
+        }
+        if (method === "models.authProfileRename") {
+          return pending.promise;
+        }
+        if (method === "codex.accountUsage") {
+          return {
+            updatedAt: 1,
+            providers: [{ provider: "openai", displayName: "OpenAI", windows: [] }],
+          };
+        }
+        return original(method);
+      });
+      const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+      const page = appendPage(context);
+      await waitForProviders(page);
+      const openai = await expandProvider(page, "openai");
+      const labels = () =>
+        [
+          ...openai.querySelectorAll(
+            ".model-providers__segment-name .model-providers__account-name",
+          ),
+        ].map((label) => label.textContent);
+      const editor = () =>
+        openai.querySelector<HTMLInputElement>('input[aria-label="Account name"]');
+      await waitForSolid(() => expect(labels()).toEqual(["Studio", "Backup"]));
+      openai.querySelector<HTMLButtonElement>(".model-providers__segment-name")!.click();
+      await waitForSolid(() => expectPresent(openai, 'button[aria-label="Rename Studio"]'));
+      openai.querySelector<HTMLButtonElement>('button[aria-label="Rename Studio"]')!.click();
+      await waitForSolid(() => expect(editor()).not.toBeNull());
+      editor()!.value = "  Design  ";
+      editor()!.dispatchEvent(new Event("input", { bubbles: true }));
+      await waitForSolid(() => expect(editor()!.value).toBe("  Design  "));
+      expect(labels()).toEqual(["Studio", "Backup"]);
+      openai
+        .querySelector<HTMLButtonElement>('.model-providers__inline-form button[type="submit"]')!
+        .click();
+      await waitForSolid(() => {
+        expect(requestCount(request, "models.authProfileRename")).toBe(1);
+        expect(labels()).toEqual(["Design", "Backup"]);
+      });
+
+      if (outcome === "refused") {
+        const refusal = "Account name is not editable for this agent";
+        pending.reject(new GatewayRequestError({ code: "INVALID_REQUEST", message: refusal }));
+        await waitForSolid(() => {
+          expect(labels()).toEqual(["Studio", "Backup"]);
+          expect(editor()).toMatchObject({ value: "  Design  ", readOnly: false });
+          expect(toast.textContent).toContain(refusal);
+        });
+      } else if (outcome === "accepted with a status warning") {
+        settleReadback = true;
+        pending.resolve({ profileId, displayName: "Design", warning: unavailable });
+        readback.resolve({
+          ts: 2,
+          providers: [],
+          unavailable: { code: "PREPARED_MODEL_AUTH_UNAVAILABLE", message: unavailable },
+        });
+        await waitForSolid(() => {
+          expect(editor()).toBeNull();
+          expect(labels()).toEqual(["Design", "Backup"]);
+          expect(toast.textContent).toContain(unavailable);
+        });
+      } else {
+        const reads = requestCount(request, "models.authStatus");
+        settleReadback = true;
+        pending.reject(new Error("Rename reply timed out"));
+        await waitForSolid(() => {
+          expect(requestCount(request, "models.authStatus")).toBe(reads + 1);
+          expect(editor()?.readOnly).toBe(true);
+        });
+        readback.resolve(inventory("Design"));
+        await waitForSolid(() => {
+          expect(labels()).toEqual(["Design", "Backup"]);
+          expect(editor()).toMatchObject({ value: "  Design  ", readOnly: false });
+        });
+        expect(requestCount(request, "models.authProfileRename")).toBe(1);
+      }
+    },
+  );
+
+  it("refreshes only expired provider usage on activation and retains the displayed plan", async () => {
+    vi.useFakeTimers();
+    focusDocument();
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    const harness = createHarness("main");
+    const replacement = deferred<unknown>();
+    const request = harness.request.getMockImplementation()!;
+    harness.request.mockImplementation((method, ...args) =>
+      method === "usage.status" ? replacement.promise : request(method, ...args),
+    );
+    const plans = (plan: string) => ({
+      updatedAt: Date.now(),
+      providers: [{ provider: "openai", displayName: "OpenAI", plan, windows: [] }],
+    });
+    const page = createPage(harness.context);
+    mountPage(page);
+    const loadedAt = Date.now();
+    publishRouteData(page, {
+      ...createApiKeyProviderData(),
+      updatedAt: loadedAt,
+      providerUsage: plans("Original"),
+    });
+    const plan = () => page.querySelector(".provider-row__plan")?.textContent;
+    await waitForSolid(() => expect(plan()).toBe("Original"));
+    await waitForProviders(page);
+    expect(requestCount(harness.request, "usage.status")).toBe(0);
+    harness.request.mockClear();
+
+    const activate = () => window.dispatchEvent(new Event("focus"));
+    vi.setSystemTime(loadedAt + 300_000 - 1);
+    activate();
+    expect(harness.request).not.toHaveBeenCalled();
+
+    vi.setSystemTime(loadedAt + 300_000);
+    visibility.mockReturnValue("hidden");
+    activate();
+    expect(harness.request).not.toHaveBeenCalled();
+    visibility.mockReturnValue("visible");
+    activate();
+    activate();
+    expect(harness.request.mock.calls.map(([method]) => method)).toEqual(["usage.status"]);
+    expect(plan()).toBe("Original");
+
+    replacement.resolve(plans("Updated"));
+    await waitForSolid(() => expect(plan()).toBe("Updated"));
+    activate();
+    expect(harness.request.mock.calls.map(([method]) => method)).toEqual(["usage.status"]);
+  });
+
   it("keeps account quotas during config saves and refreshes them from the page", async () => {
     const { context, request, snapshot, runtimeConfig, notifyRuntimeConfig } =
       createHarness("main");
-    snapshot.hello = {
-      type: "hello-ok",
-      protocol: 3,
-      features: { methods: ["config.get", "config.patch", "codex.accountUsage"] },
-      auth: { role: "operator", scopes: ["operator.admin"] },
-    };
+    snapshot.hello!.features!.methods!.push("codex.accountUsage");
     const original = request.getMockImplementation()!;
     let usedPercent = 10;
+    const initial = deferred();
+    const slow = deferred();
     const accountRequests: unknown[] = [];
     request.mockImplementation(async (method, params?: unknown) => {
       if (method === "models.authStatus") {
         return createAuthStatus([
           {
+            profileOrder: ["openai:one", "openai:key", "openai:two"],
             profiles: [
-              { profileId: "openai:one", type: "oauth", status: "ok" },
-              { profileId: "openai:two", type: "token", status: "static" },
-              { profileId: "openai:key", type: "api_key", status: "static" },
+              profile("openai:one"),
+              profile("openai:two", { type: "token", status: "static" }),
+              profile("openai:key", { type: "api_key", status: "static" }),
             ],
           },
-          {
-            provider: "anthropic",
-            displayName: "Anthropic",
-            profiles: [{ profileId: "anthropic:one", type: "oauth", status: "ok" }],
-          },
+          { provider: "anthropic", displayName: "Anthropic", profiles: [profile("anthropic:one")] },
         ]);
       }
       if (method === "codex.accountUsage") {
         accountRequests.push(params);
+        if (accountRequests.length === 1) {
+          throw new Error("Offline");
+        }
+        if (accountRequests.length === 2) {
+          return initial.promise;
+        }
+        if (accountRequests.length === 4) {
+          await slow.promise;
+        }
         return {
           updatedAt: 1,
           providers: [
@@ -61,285 +235,232 @@ describe("ModelProvidersPage usage convergence", () => {
       return original(method);
     });
     const page = appendPage(context);
-    await vi.waitFor(() => expect(page.textContent).toContain("90% left"));
-    expect(accountRequests).toEqual([
+    await waitForProviders(page);
+    const openai = await expandProvider(page, "openai");
+    const anthropic = await expandProvider(page, "anthropic");
+    const segments = () => [...openai.querySelectorAll("[data-account-segment]")];
+    const bars = openai.querySelector(".model-providers__usage-bars")!;
+    const refresh = () =>
+      page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click();
+    await vi.waitFor(() => expectContent(bars, ["Signed-in account: Offline", "Loading…"]));
+    expect([...bars.querySelectorAll('[role="status"]')].map((node) => node.textContent)).toEqual([
+      "Loading…",
+      "Signed-in account: Offline · Refresh to try again.",
+    ]);
+    // Opening the pending account adds credential actions, not a second copy of the grid outcome.
+    bars.querySelectorAll<HTMLButtonElement>(".model-providers__segment-name")[1]!.click();
+    const expanded = () =>
+      openai.querySelector('[data-profile-id="openai:two"] .model-providers__account-limits');
+    await waitForSolid(() => {
+      expect(expanded()).not.toBeNull();
+      expect(expanded()!.textContent).not.toContain("Loading");
+    });
+    initial.reject(new Error("Timed out"));
+    const retryHint = "Access token: Timed out · Refresh to try again.";
+    await vi.waitFor(() => expectContent(bars, [retryHint]));
+    expect(expanded()!.textContent).not.toContain("Timed out");
+    expect(segments()).toHaveLength(0);
+    refresh();
+    const expectLimits = (percent: number) => {
+      const left = expect.stringContaining(`${percent}% left`);
+      expect(segments().map((el) => el.ariaLabel)).toEqual([left, left]);
+    };
+    await vi.waitFor(() => expect(segments().map((el) => el.textContent)).toEqual(["90%", "—"]));
+    slow.resolve();
+    await vi.waitFor(() => expectLimits(90));
+    expect(bars.textContent).not.toContain("Refresh to try again");
+    expect(expanded()).not.toBeNull();
+    expect(expanded()!.textContent).not.toMatch(/Timed out|Loading|90%/u);
+    expect(accountRequests.slice(2)).toEqual([
       { agentId: "main", profileId: "openai:one" },
       { agentId: "main", profileId: "openai:two" },
     ]);
-    expect(
-      page.querySelector('[data-profile-id="anthropic:one"] openclaw-model-account-usage'),
-    ).toBeNull();
-    expect(
-      page.querySelector('[data-profile-id="openai:key"] openclaw-model-account-usage'),
-    ).toBeNull();
+    const ids = segments().map((el) => el.getAttribute("data-account-segment"));
+    expect(ids).toEqual(["openai:one", "openai:two"]);
+    expectAbsent(anthropic, ".model-providers__account-limits");
+    expectAbsent(openai, '[data-profile-id="openai:key"] .model-providers__account-limits');
     runtimeConfig.state.configSaving = true;
     notifyRuntimeConfig();
     await page.updateComplete;
-    expect(page.textContent).toContain("90% left");
+    expectLimits(90);
     runtimeConfig.state.configSaving = false;
     notifyRuntimeConfig();
     usedPercent = 90;
-    page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.click();
-    await vi.waitFor(() => expect(page.textContent).toContain("10% left"));
-  });
-
-  it("waits for the route loader before starting provider requests, including after reconnect", async () => {
-    const harness = createHarness("main");
-    const page = document.createElement(
-      "openclaw-model-providers-page",
-    ) as ModelProvidersPageTestElement;
-    page.context = harness.context;
-    document.body.append(page);
-    await page.updateComplete;
-    expect(harness.request.mock.calls.filter(([method]) => method !== "config.get")).toEqual([]);
-
-    harness.publishPhase("offline");
-    harness.publishPhase("connected");
-    await page.updateComplete;
-    expect(harness.request.mock.calls.filter(([method]) => method !== "config.get")).toEqual([]);
-
-    page.routeData = {
-      gateway: harness.context.gateway,
-      gatewaySnapshot: harness.context.gateway.snapshot,
-      selectionIntentRevision: harness.context.settingsAgentSelection.intentRevision,
-      client: harness.context.gateway.snapshot.client,
-      agentId: "main",
-      data: { ...EMPTY_MODEL_PROVIDERS_DATA, updatedAt: Date.now() },
-    };
-    await vi.waitFor(() => expect(page.data?.costByProvider).toEqual([]));
-    expect(requestCount(harness.request, "models.authStatus")).toBe(0);
-    expect(requestCount(harness.request, "usage.status")).toBe(1);
-    expect(requestCount(harness.request, "sessions.usage")).toBe(1);
-  });
-
-  it("restarts an exhausted retry cycle on same-client reconnect", async () => {
-    vi.useFakeTimers();
-    focusDocument();
-    const harness = createHarness("main");
-    harness.setUsageStatus({ updatedAt: 1, providers: [], refreshing: true });
-    const page = appendPage(harness.context);
-    await page.updateComplete;
-    await advanceUsageRetries();
-
-    const usageCallsBeforeReconnect = harness.request.mock.calls.filter(
-      ([method]) => method === "usage.status",
-    ).length;
-    expect(usageCallsBeforeReconnect).toBe(4);
-
-    harness.publishPhase("offline");
-    await page.updateComplete;
-    harness.publishPhase("connected");
-    await page.updateComplete;
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(harness.request.mock.calls.filter(([method]) => method === "usage.status").length).toBe(
-      5,
-    );
-  });
-
-  it("reports a stalled provider refresh once the retry budget is spent", async () => {
-    vi.useFakeTimers();
-    focusDocument();
-    const harness = createHarness("main");
-    harness.setUsageStatus({ updatedAt: 1, providers: [], refreshing: true });
-    const page = appendPage(harness.context);
-    await page.updateComplete;
-
-    // Nothing is visible while retries are still in flight: a converging load is
-    // not a failure and must not warn.
-    expect(page.textContent ?? "").not.toContain("did not finish loading");
-
-    await vi.advanceTimersByTimeAsync(34_999);
-    await page.updateComplete;
-    expect(requestCount(harness.request, "usage.status")).toBe(3);
-    expect(page.textContent ?? "").not.toContain("did not finish loading");
-
-    await vi.advanceTimersByTimeAsync(1);
-    await page.updateComplete;
-    expect(requestCount(harness.request, "usage.status")).toBe(4);
-
-    // Budget spent and the payload is still incomplete. Rendering the ordinary
-    // cards with no usage and no notice is indistinguishable from a provider
-    // that simply reports none.
-    expect(page.textContent ?? "").toContain("did not finish loading");
-
-    // The notice says "Refresh to retry", so a manual refresh has to hand back a
-    // budget — otherwise the button is a dead end and nothing ever converges.
-    const callsBeforeManual = harness.request.mock.calls.filter(
-      ([method]) => method === "usage.status",
-    ).length;
-    page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.click();
-    await page.updateComplete;
-    await advanceUsageRetries();
-    expect(
-      harness.request.mock.calls.filter(([method]) => method === "usage.status").length,
-    ).toBeGreaterThan(callsBeforeManual + 1);
-  });
-
-  it("keeps the stalled explanation when usage.status starts rejecting", async () => {
-    vi.useFakeTimers();
-    focusDocument();
-    const harness = createHarness("main");
-    harness.setUsageStatus({ updatedAt: 1, providers: [], refreshing: true });
-    const page = appendPage(harness.context);
-    await page.updateComplete;
-    await advanceUsageRetries();
-    await page.updateComplete;
-    expect(page.textContent ?? "").toContain("did not finish loading");
-
-    // The supplemental load turns a rejected usage.status into a failed result.
-    // Treating it as complete would reset the budget and erase the notice,
-    // leaving broken usage looking exactly like absent usage.
-    harness.failUsageStatus();
-    page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.click();
-    await page.updateComplete;
-    await advanceUsageRetries();
-    await page.updateComplete;
-
-    expect(page.textContent ?? "").toContain("did not finish loading");
-  });
-
-  it("retries incomplete usage without restarting pending cost", async () => {
-    vi.useFakeTimers();
-    focusDocument();
-    const harness = createHarness("main");
-    harness.setUsageStatus({ updatedAt: 1, providers: [], refreshing: true });
-    const pendingCost = deferred<unknown>();
-    const originalRequest = harness.request.getMockImplementation()!;
-    let costSignal: AbortSignal | undefined;
-    harness.request.mockImplementation(
-      async (method: string, _params?: unknown, options?: { signal?: AbortSignal }) => {
-        if (method === "sessions.usage") {
-          costSignal = options?.signal;
-          return pendingCost.promise;
-        }
-        return originalRequest(method);
-      },
-    );
-
-    const page = appendPage(harness.context);
-    await page.updateComplete;
-    await vi.advanceTimersByTimeAsync(5_000);
-
-    expect(requestCount(harness.request, "usage.status")).toBeGreaterThan(1);
-    expect(requestCount(harness.request, "sessions.usage")).toBe(1);
-    expect(costSignal?.aborted).toBe(false);
-
-    pendingCost.resolve({ aggregates: { byProvider: [] } });
-    await vi.waitFor(() => expect(page.data?.costByProvider).toEqual([]));
-  });
-
-  it("does not warn about a stall while disconnected", async () => {
-    vi.useFakeTimers();
-    const harness = createHarness("main");
-    const page = appendPage(harness.context);
-    await page.updateComplete;
-
-    // Disconnected route data carries providerUsage: null for the ordinary
-    // "nothing loaded yet" reason. Treating that as unresolved would count down
-    // the budget and warn about a stall that never happened.
-    page.routeData = {
-      gateway: harness.context.gateway,
-      gatewaySnapshot: harness.context.gateway.snapshot,
-      selectionIntentRevision: harness.context.settingsAgentSelection.intentRevision,
-      data: EMPTY_MODEL_PROVIDERS_DATA,
-      client: null,
-      agentId: "main",
-    };
-    page.requestUpdate();
-    await page.updateComplete;
-    await vi.advanceTimersByTimeAsync(60_000);
-    await page.updateComplete;
-
-    expect(page.textContent ?? "").not.toContain("did not finish loading");
-  });
-
-  it("replaces a pending pre-disconnect load before it can publish", async () => {
-    const harness = createHarness("main");
-    harness.setUsageStatus({ updatedAt: 1, providers: [] });
-    const releaseOldLoad = harness.deferNextAuthStatus();
-    const page = appendPage(harness.context);
-    await page.updateComplete;
-
-    harness.publishPhase("offline");
-    await page.updateComplete;
-    harness.setUsageStatus({ updatedAt: 2, providers: [] });
-    harness.publishPhase("connected");
-    await page.updateComplete;
-
+    refresh();
+    await vi.waitFor(() => expectLimits(10));
+    expect(accountRequests).toHaveLength(6);
+    segments()[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
     await vi.waitFor(() =>
-      expect(
-        harness.request.mock.calls.filter(([method]) => method === "usage.status").length,
-      ).toBe(1),
-    );
-    releaseOldLoad();
-    await vi.waitFor(() =>
-      expect(page.data?.providerUsage).toMatchObject({
-        ok: true,
-        value: { updatedAt: 2 },
+      expect(request).toHaveBeenCalledWith("models.authOrderSet", {
+        provider: "openai",
+        agentId: "main",
+        profileIds: ["openai:two", "openai:key", "openai:one"],
       }),
     );
   });
 
-  it("cancels and replaces supplemental work on forced refresh", async () => {
+  it.each(["reconnect", "manual refresh"] as const)(
+    "restarts an exhausted retry cycle on %s",
+    async (trigger) => {
+      vi.useFakeTimers();
+      focusDocument();
+      const harness = createHarness("main");
+      harness.setUsageStatus({ updatedAt: 1, providers: [], refreshing: true });
+      const page = appendPage(harness.context);
+      await page.updateComplete;
+      await advanceUsageRetries();
+      await page.updateComplete;
+      expectContent(page.renderRoot, ["Couldn’t finish loading provider usage"]);
+
+      const usageCallsBeforeRestart = requestCount(harness.request, "usage.status");
+      expect(usageCallsBeforeRestart).toBe(4);
+
+      if (trigger === "manual refresh") {
+        page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.click();
+        await page.updateComplete;
+        await advanceUsageRetries();
+        expect(requestCount(harness.request, "usage.status")).toBeGreaterThan(
+          usageCallsBeforeRestart + 1,
+        );
+        return;
+      }
+
+      harness.publishPhase("offline");
+      await page.updateComplete;
+      harness.publishPhase("connected");
+      await page.updateComplete;
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(requestCount(harness.request, "usage.status")).toBe(5);
+    },
+  );
+
+  it.each(["core reconnect", "usage refresh"] as const)(
+    "retires pending %s data before publishing its replacement",
+    async (mode) => {
+      const h = createHarness("main");
+      const replacement = {
+        provider: "openai",
+        displayName: "OpenAI",
+        windows: [{ label: "replacement", usedPercent: 25 }],
+      };
+      const stale = deferred<unknown>();
+      const original = h.request.getMockImplementation()!;
+      let firstSignal: AbortSignal | undefined;
+      let reads = 0;
+      h.request.mockImplementation(
+        async (method, _params?: unknown, options?: { signal?: AbortSignal }) => {
+          if (method !== "usage.status") {
+            return original(method);
+          }
+          if (++reads === 1 && mode === "usage refresh") {
+            firstSignal = options?.signal;
+            return stale.promise;
+          }
+          return { updatedAt: 2, providers: [replacement] };
+        },
+      );
+      const releaseOldCore = mode === "core reconnect" ? h.deferNextAuthStatus() : () => {};
+      const page = appendPage(h.context);
+      await page.updateComplete;
+      if (mode === "core reconnect") {
+        h.publishPhase("offline");
+        await page.updateComplete;
+        h.publishPhase("connected");
+        await vi.waitFor(() => expect(reads).toBe(1));
+        releaseOldCore();
+      } else {
+        await vi.waitFor(() => expect(reads).toBe(1));
+        const releaseRefresh = h.deferNextAuthStatus();
+        page.view.props.onRefresh();
+        expect(firstSignal?.aborted).toBe(true);
+        stale.resolve({
+          updatedAt: 1,
+          providers: [{ ...replacement, windows: [{ label: "stale", usedPercent: 1 }] }],
+        });
+        await Promise.resolve();
+        expect(page.view.props.cards.every((card) => !card.usage)).toBe(true);
+        releaseRefresh();
+      }
+      const current = () => page.view.props.cards.find((card) => card.id === "openai")?.usage;
+      await vi.waitFor(() => expect(current()).toEqual(replacement));
+      await drainPageUpdates(page);
+      expect(current()).toEqual(replacement);
+      expect(reads).toBe(mode === "core reconnect" ? 1 : 2);
+      expect(requestCount(h.request, "sessions.usage")).toBe(0);
+    },
+  );
+
+  it("gates provider reads on settled route data and retains controls through usage recovery", async () => {
     const harness = createHarness("main");
-    const oldUsage = deferred<unknown>();
-    const oldCost = deferred<unknown>();
-    const originalRequest = harness.request.getMockImplementation()!;
-    let firstUsageSignal: AbortSignal | undefined;
-    let firstCostSignal: AbortSignal | undefined;
-    let usageCall = 0;
-    let costCall = 0;
-    harness.request.mockImplementation(
-      async (method: string, _params?: unknown, options?: { signal?: AbortSignal }) => {
-        if (method === "sessions.usage") {
-          costCall += 1;
-          if (costCall === 1) {
-            firstCostSignal = options?.signal;
-            return oldCost.promise;
-          }
-          return originalRequest(method);
+    const usage = deferred<unknown>();
+    const original = harness.request.getMockImplementation()!;
+    let usageReads = 0;
+    let usageFails = true;
+    harness.request.mockImplementation(async (method, ...args) => {
+      if (method === "usage.status") {
+        if (++usageReads === 1) {
+          return usage.promise;
         }
-        if (method === "usage.status") {
-          usageCall += 1;
-          if (usageCall === 1) {
-            firstUsageSignal = options?.signal;
-            return oldUsage.promise;
-          }
-          return { updatedAt: 2, providers: [] };
+        if (usageFails) {
+          throw new Error("Usage temporarily unavailable");
         }
-        return originalRequest(method);
-      },
-    );
-    const page = appendPage(harness.context);
-    await vi.waitFor(() => expect(requestCount(harness.request, "usage.status")).toBe(1));
-    await vi.waitFor(() => expect(requestCount(harness.request, "sessions.usage")).toBe(1));
-
-    const releaseCoreRefresh = harness.deferNextAuthStatus();
-    const refresh = page.refresh("forced");
-    expect(firstUsageSignal?.aborted).toBe(true);
-    expect(firstCostSignal?.aborted).toBe(true);
-
-    oldUsage.resolve({ updatedAt: 1, providers: [] });
-    oldCost.resolve({
-      aggregates: { byProvider: [{ provider: "stale", totals: { totalCost: 1 } }] },
+        return { updatedAt: 2, providers: [] };
+      }
+      if (method === "models.authStatus") {
+        return createAuthStatus([{ status: "missing", profiles: [] }]);
+      }
+      return original(method, ...args);
     });
-    await Promise.resolve();
-    expect(page.data?.providerUsage).toBeNull();
-    expect(page.data?.costByProvider).toBeNull();
-
-    releaseCoreRefresh();
-    await refresh;
-
-    await vi.waitFor(() => expect(requestCount(harness.request, "usage.status")).toBe(2));
-    await vi.waitFor(() => expect(requestCount(harness.request, "sessions.usage")).toBe(2));
-    await vi.waitFor(() =>
-      expect(page.data?.providerUsage).toMatchObject({ ok: true, value: { updatedAt: 2 } }),
+    const page = createPage(harness.context);
+    mountPage(page);
+    await page.updateComplete;
+    const expectNoProviderReads = () =>
+      expect(harness.request.mock.calls.filter(([method]) => method !== "config.get")).toEqual([]);
+    expectNoProviderReads();
+    harness.publishPhase("offline");
+    harness.publishPhase("connected");
+    await page.updateComplete;
+    expectNoProviderReads();
+    page.loaderPending = true;
+    publishRouteData(page, createApiKeyProviderData());
+    page.routeData = { ...page.routeData!, provider: "openai" };
+    await waitForSolid(() => expectPresent(page, '[data-provider-id="openai"]'));
+    expect(usageReads).toBe(0);
+    expect(requestCount(harness.request, "sessions.usage")).toBe(0);
+    const search = page.querySelector<HTMLInputElement>(".model-providers__search input")!;
+    const row = page.querySelector('[data-provider-id="openai"]')!;
+    const expectRetainedControls = () => {
+      expect(requestCount(harness.request, "sessions.usage")).toBe(0);
+      expect(page.querySelector('[data-provider-id="openai"]')).toBe(row);
+      expect(page.querySelector(".model-providers__search input")).toBe(search);
+      expect(document.activeElement).toBe(search);
+      expect(row.querySelector(".provider-row__plan")?.textContent).toBe("Pro");
+    };
+    search.focus();
+    page.loaderPending = false;
+    await waitForSolid(() => expect(usageReads).toBe(1));
+    expect(requestCount(harness.request, "models.authStatus")).toBe(0);
+    usage.resolve({
+      updatedAt: 1,
+      providers: [{ provider: "openai", displayName: "OpenAI", plan: "Pro", windows: [] }],
+    });
+    await waitForSolid(() =>
+      expect(row.querySelector(".provider-row__plan")?.textContent).toBe("Pro"),
     );
-    await vi.waitFor(() => expect(page.data?.costByProvider).toEqual([]));
-
-    expect(requestCount(harness.request, "usage.status")).toBe(2);
-    expect(requestCount(harness.request, "sessions.usage")).toBe(2);
-    expect(page.data?.providerUsage).toMatchObject({ ok: true, value: { updatedAt: 2 } });
+    expectRetainedControls();
+    page.view.props.onRefresh();
+    await waitForSolid(() =>
+      expectContent(page.renderRoot, ["Couldn’t load provider usage. Refresh to try again."]),
+    );
+    expectRetainedControls();
+    usageFails = false;
+    page.view.props.onRefresh();
+    await waitForSolid(() => {
+      expect(page.view.props.providerUsageFailed).toBe(false);
+      expect(page.view.props.cards.find((card) => card.id === "openai")?.usage).toBeUndefined();
+    });
+    expectAbsent(page, ".provider-row__plan");
+    expect(requestCount(harness.request, "sessions.usage")).toBe(0);
   });
 });

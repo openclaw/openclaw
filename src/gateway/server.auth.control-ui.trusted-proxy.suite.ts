@@ -12,7 +12,6 @@ import {
   openWs,
   readConnectChallengeNonce,
   rpcReq,
-  testState,
   TRUSTED_PROXY_CONTROL_UI_HEADERS,
 } from "./server.auth.test-helpers.js";
 
@@ -32,6 +31,31 @@ export function registerControlUiTrustedProxySuite(): void {
         expect(res.ok).toBe(false);
         expect(res.error?.details).toMatchObject({
           code: ConnectErrorDetailCodes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED,
+          authReason: "trusted_proxy_loopback_source",
+        });
+      } finally {
+        ws.close();
+      }
+    });
+  });
+
+  test("reports the trusted-proxy reason when a required proxy header is missing", async () => {
+    await configureTrustedProxyControlUiAuth({ allowLoopback: true });
+    await withControlUiGatewayServer(async ({ port }) => {
+      const { "x-forwarded-proto": _omitted, ...headers } = TRUSTED_PROXY_CONTROL_UI_HEADERS;
+      const ws = await openWs(port, headers);
+      try {
+        const res = await connectReq(ws, {
+          skipDefaultAuth: true,
+          role: "operator",
+          scopes: ["operator.admin"],
+          device: null,
+          client: CONTROL_UI_CLIENT,
+        });
+        expect(res.ok).toBe(false);
+        expect(res.error?.details).toMatchObject({
+          code: ConnectErrorDetailCodes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED,
+          authReason: "trusted_proxy_missing_header",
         });
       } finally {
         ws.close();
@@ -70,29 +94,7 @@ export function registerControlUiTrustedProxySuite(): void {
   const withTrustedProxyControlUiServer = async (
     run: (port: number) => Promise<void>,
   ): Promise<void> => {
-    const { replaceConfigFile } = await import("../config/config.js");
-    testState.gatewayAuth = undefined;
-    testState.gatewayControlUi = {
-      ...testState.gatewayControlUi,
-      allowedOrigins: ["https://localhost"],
-    };
-    await replaceConfigFile({
-      nextConfig: {
-        gateway: {
-          auth: {
-            mode: "trusted-proxy",
-            trustedProxy: {
-              userHeader: "x-forwarded-user",
-              requiredHeaders: ["x-forwarded-proto"],
-              allowLoopback: true,
-            },
-          },
-          trustedProxies: ["127.0.0.1"],
-          controlUi: { allowedOrigins: ["https://localhost"] },
-        },
-      },
-      afterWrite: { mode: "auto" },
-    });
+    await configureTrustedProxyControlUiAuth({ allowLoopback: true });
     await withControlUiGatewayServer(async ({ port }) => await run(port));
   };
 
@@ -146,7 +148,7 @@ export function registerControlUiTrustedProxySuite(): void {
         expect(payload?.auth?.scopes).toEqual([]);
         expect(payload?.auth?.deviceToken).toBeUndefined();
 
-        const admin = await rpcReq(ws, "set-heartbeats", { enabled: false });
+        const admin = await rpcReq(ws, "exec.approvals.get", {});
         expect(admin.ok).toBe(false);
         expect(admin.error?.message ?? "").toContain("missing scope");
       } finally {
@@ -193,9 +195,57 @@ export function registerControlUiTrustedProxySuite(): void {
             }
           | undefined;
         expect(payload?.auth?.scopes).toEqual(["operator.read"]);
-        expect(payload?.auth?.deviceToken).toBeUndefined();
+        const token = payload?.auth?.deviceToken;
+        if (!token) {
+          throw new Error("expected personal browser credential");
+        }
+        const self = await rpcReq<{ profile: { id: string } }>(ws, "users.self", {});
+        expect(self.ok).toBe(true);
+        const boundedReplay = await openWs(port, TRUSTED_PROXY_CONTROL_UI_HEADERS);
+        try {
+          const accepted = await connectReq(boundedReplay, {
+            skipDefaultAuth: true,
+            scopes: ["operator.read"],
+            deviceToken: token,
+            deviceIdentityPath: seeded.identityPath,
+            client: { ...CONTROL_UI_CLIENT },
+          });
+          expect(accepted.ok, JSON.stringify(accepted.error)).toBe(true);
+          expect(accepted.payload).toMatchObject({
+            auth: { scopes: ["operator.read"], deviceToken: token },
+          });
+          const replaySelf = await rpcReq<{ profile: { id: string } }>(
+            boundedReplay,
+            "users.self",
+            {},
+          );
+          expect(replaySelf.ok).toBe(true);
+          expect(replaySelf.payload?.profile.id).toBe(self.payload?.profile.id);
+          expect((await rpcReq(boundedReplay, "exec.approvals.get", {})).ok).toBe(false);
+        } finally {
+          boundedReplay.close();
+        }
+        const replay = await openWs(port, {
+          ...TRUSTED_PROXY_CONTROL_UI_HEADERS,
+          "x-openclaw-scopes": "operator.admin",
+        });
+        try {
+          const escalation = await connectReq(replay, {
+            skipDefaultAuth: true,
+            scopes: ["operator.admin"],
+            deviceToken: token,
+            deviceIdentityPath: seeded.identityPath,
+            client: { ...CONTROL_UI_CLIENT },
+          });
+          expect(escalation.ok).toBe(false);
+          expect(escalation.error?.details).toMatchObject({
+            code: ConnectErrorDetailCodes.AUTH_SCOPE_MISMATCH,
+          });
+        } finally {
+          replay.close();
+        }
 
-        const admin = await rpcReq(ws, "set-heartbeats", { enabled: false });
+        const admin = await rpcReq(ws, "exec.approvals.get", {});
         expect(admin.ok).toBe(false);
         expect(admin.error?.message ?? "").toContain("missing scope");
 

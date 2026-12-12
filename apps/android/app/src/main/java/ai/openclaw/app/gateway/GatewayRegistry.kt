@@ -126,9 +126,6 @@ class GatewayRegistryStore(
         "Active gateway must exist in the registry"
       }
       _activeStableId.value = normalized
-      if (normalized != null && normalized !in _connectedStableIds.value) {
-        _connectedStableIds.value = _connectedStableIds.value + normalized
-      }
       persist()
     }
 
@@ -158,6 +155,11 @@ class GatewayRegistryStore(
     synchronized(mutationLock) {
       if (!mutationsAllowed) return@synchronized
       val existing = _entries.value.firstOrNull { it.stableId == stableId } ?: return
+      // Background reconnection is earned by a completed connection, not by selection: a target
+      // that only failed setup must not keep reconnecting after the user moves to another gateway.
+      if (stableId !in _connectedStableIds.value) {
+        _connectedStableIds.value = _connectedStableIds.value + stableId
+      }
       upsert(existing.copy(lastConnectedAtMs = atMs))
     }
 
@@ -168,7 +170,7 @@ class GatewayRegistryStore(
       val nextEntries = _entries.value.filterNot { it.stableId == normalized }
       val nextActiveStableId = _activeStableId.value?.takeUnless { it == normalized }
       val nextConnectedStableIds = _connectedStableIds.value.filterNot { it == normalized }
-      if (!persistSynchronously(nextEntries, nextActiveStableId, nextConnectedStableIds)) return@synchronized false
+      if (!prefs.putStringSynchronously(STORAGE_KEY, encodedRegistry(nextEntries, nextActiveStableId, nextConnectedStableIds))) return@synchronized false
 
       // Publish only after the durable commit.
       _entries.value = nextEntries
@@ -189,17 +191,6 @@ class GatewayRegistryStore(
     if (!mutationsAllowed) return
     prefs.putString(STORAGE_KEY, encodedRegistry())
   }
-
-  private fun persistSynchronously(
-    entries: List<GatewayRegistryEntry>,
-    activeStableId: String?,
-    connectedStableIds: List<String>,
-  ): Boolean =
-    mutationsAllowed &&
-      prefs.putStringSynchronously(
-        STORAGE_KEY,
-        encodedRegistry(entries, activeStableId, connectedStableIds),
-      )
 
   private fun encodedRegistry(
     entries: List<GatewayRegistryEntry> = _entries.value,

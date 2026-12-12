@@ -12,6 +12,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 internal fun speechPlaybackAttributes(): AudioAttributes =
   AudioAttributes
@@ -33,28 +35,21 @@ internal class TalkAudioPlayer(
   private val context: Context,
 ) : TalkAudioPlaying {
   private val lock = Any()
-  private var active: ActivePlayback? = null
+  private var active: (() -> Unit)? = null
 
   override suspend fun play(audio: TalkSpeakAudio) {
-    when (val mode = resolvePlaybackMode(audio)) {
-      is TalkPlaybackMode.Pcm -> playPcm(audio.bytes, mode.sampleRate)
+    when (val mode = resolvePlaybackMode(audio.outputFormat, audio.mimeType, audio.fileExtension)) {
+      is TalkPlaybackMode.Pcm -> playPcm(audio.bytes, mode)
       is TalkPlaybackMode.Compressed -> playCompressed(audio.bytes, mode.fileExtension)
     }
   }
 
   override fun stop() {
     synchronized(lock) {
-      active?.cancel()
+      active?.invoke()
       active = null
     }
   }
-
-  internal fun resolvePlaybackMode(audio: TalkSpeakAudio): TalkPlaybackMode =
-    resolvePlaybackMode(
-      outputFormat = audio.outputFormat,
-      mimeType = audio.mimeType,
-      fileExtension = audio.fileExtension,
-    )
 
   companion object {
     internal fun resolvePlaybackMode(
@@ -63,12 +58,7 @@ internal class TalkAudioPlayer(
       fileExtension: String?,
     ): TalkPlaybackMode {
       val normalizedOutputFormat = outputFormat?.trim()?.lowercase()
-      if (normalizedOutputFormat != null) {
-        val pcmSampleRate = parsePcmSampleRate(normalizedOutputFormat)
-        if (pcmSampleRate != null) {
-          return TalkPlaybackMode.Pcm(sampleRate = pcmSampleRate)
-        }
-      }
+      rawPlaybackMode(normalizedOutputFormat)?.let { return it }
       val normalizedMimeType = mimeType?.trim()?.lowercase()
       val extension =
         normalizeExtension(
@@ -80,12 +70,17 @@ internal class TalkAudioPlayer(
       throw IllegalStateException("Unsupported talk audio format")
     }
 
-    private fun parsePcmSampleRate(outputFormat: String): Int? =
+    private fun rawPlaybackMode(outputFormat: String?): TalkPlaybackMode.Pcm? =
       when (outputFormat) {
-        "pcm_16000" -> 16_000
-        "pcm_22050" -> 22_050
-        "pcm_24000" -> 24_000
-        "pcm_44100" -> 44_100
+        "ulaw_8000" -> TalkPlaybackMode.Pcm(8_000, G711Law.MuLaw)
+        "alaw_8000" -> TalkPlaybackMode.Pcm(8_000, G711Law.ALaw)
+        "pcm_8000" -> TalkPlaybackMode.Pcm(8_000)
+        "pcm_16000" -> TalkPlaybackMode.Pcm(16_000)
+        "pcm_22050" -> TalkPlaybackMode.Pcm(22_050)
+        "pcm_24000" -> TalkPlaybackMode.Pcm(24_000)
+        "pcm_32000" -> TalkPlaybackMode.Pcm(32_000)
+        "pcm_44100" -> TalkPlaybackMode.Pcm(44_100)
+        "pcm_48000" -> TalkPlaybackMode.Pcm(48_000)
         else -> null
       }
 
@@ -109,10 +104,12 @@ internal class TalkAudioPlayer(
   }
 
   private suspend fun playPcm(
-    bytes: ByteArray,
-    sampleRate: Int,
+    audio: ByteArray,
+    mode: TalkPlaybackMode.Pcm,
   ) {
     withContext(Dispatchers.IO) {
+      val bytes = mode.law?.decode(audio) ?: audio
+      val sampleRate = mode.sampleRate
       val minBufferSize =
         AudioTrack.getMinBufferSize(
           sampleRate,
@@ -137,15 +134,12 @@ internal class TalkAudioPlayer(
           .setBufferSizeInBytes(maxOf(minBufferSize, bytes.size))
           .build()
       val finished = CompletableDeferred<Unit>()
-      val playback =
-        ActivePlayback(
-          cancel = {
-            finished.completeExceptionally(CancellationException("assistant speech cancelled"))
-            runCatching { track.pause() }
-            runCatching { track.flush() }
-            runCatching { track.stop() }
-          },
-        )
+      val playback: () -> Unit = {
+        finished.completeExceptionally(CancellationException("assistant speech cancelled"))
+        runCatching { track.pause() }
+        runCatching { track.flush() }
+        runCatching { track.stop() }
+      }
       register(playback)
       try {
         val written = track.write(bytes, 0, bytes.size)
@@ -204,13 +198,10 @@ internal class TalkAudioPlayer(
               prepare()
             }
           }
-        val playback =
-          ActivePlayback(
-            cancel = {
-              finished.completeExceptionally(CancellationException("assistant speech cancelled"))
-              runCatching { player.stop() }
-            },
-          )
+        val playback: () -> Unit = {
+          finished.completeExceptionally(CancellationException("assistant speech cancelled"))
+          runCatching { player.stop() }
+        }
         register(playback)
         try {
           withContext(Dispatchers.Main) {
@@ -235,14 +226,14 @@ internal class TalkAudioPlayer(
     }
   }
 
-  private fun register(playback: ActivePlayback) {
+  private fun register(playback: () -> Unit) {
     synchronized(lock) {
-      active?.cancel()
+      active?.invoke()
       active = playback
     }
   }
 
-  private fun clear(playback: ActivePlayback) {
+  private fun clear(playback: () -> Unit) {
     synchronized(lock) {
       if (active === playback) {
         active = null
@@ -252,9 +243,10 @@ internal class TalkAudioPlayer(
 }
 
 internal sealed interface TalkPlaybackMode {
-  /** Raw signed 16-bit mono PCM returned by providers that support low-latency output. */
+  /** Raw mono audio rendered as signed 16-bit PCM on AudioTrack. */
   data class Pcm(
     val sampleRate: Int,
+    val law: G711Law? = null,
   ) : TalkPlaybackMode
 
   /** Compressed audio that Android decodes through MediaPlayer. */
@@ -263,6 +255,31 @@ internal sealed interface TalkPlaybackMode {
   ) : TalkPlaybackMode
 }
 
-private class ActivePlayback(
-  val cancel: () -> Unit,
-)
+internal enum class G711Law {
+  MuLaw,
+  ALaw,
+  ;
+
+  fun decode(encoded: ByteArray): ByteArray {
+    val pcm = ByteBuffer.allocate(encoded.size * Short.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+    for (byte in encoded) {
+      val value = (byte.toInt() and 0xff) xor if (this == MuLaw) 0xff else 0x55
+      val exponent = (value shr 4) and 7
+      val mantissa = value and 15
+      val sample =
+        when (this) {
+          MuLaw -> {
+            val magnitude = (((mantissa shl 3) + 132) shl exponent) - 132
+            if ((value and 0x80) != 0) -magnitude else magnitude
+          }
+
+          ALaw -> {
+            val magnitude = if (exponent == 0) (mantissa shl 4) + 8 else ((mantissa shl 4) + 0x108) shl (exponent - 1)
+            if ((value and 0x80) != 0) magnitude else -magnitude
+          }
+        }
+      pcm.putShort(sample.toShort())
+    }
+    return pcm.array()
+  }
+}

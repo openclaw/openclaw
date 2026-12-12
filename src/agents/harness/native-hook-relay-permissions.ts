@@ -1,5 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/number-coercion";
+import { writeStableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isApprovalNotFoundError } from "../../infra/approval-errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
@@ -20,35 +21,32 @@ import { callGatewayTool } from "../tools/gateway.js";
 import { formatNativeHookRelayApprovalPresentation } from "./native-hook-relay-approval-presentation.js";
 import {
   nativeHookRelayParamsWereRewritten,
-  normalizeNativeHookToolName,
   readCodexToolInput,
 } from "./native-hook-relay-codec.js";
+import type {
+  NativeHookRelayPendingPermissionApproval,
+  NativeHookRelayPreToolUseApproval,
+  NativeHookRelayRegistration,
+} from "./native-hook-relay-contexts.js";
 import { codexNativeHookRelayResponseCodec as codexResponses } from "./native-hook-relay-response-codec.js";
 import {
   MAX_NATIVE_HOOK_RELAY_INVOCATIONS,
   nativeHookRelayState,
 } from "./native-hook-relay-state.js";
 import type {
-  JsonValue,
   NativeHookRelayDeferredApprovalOutcome,
   NativeHookRelayInvocation,
   NativeHookRelayPermissionApprovalRequest,
   NativeHookRelayPermissionApprovalRequester,
   NativeHookRelayPermissionApprovalResult,
-  NativeHookRelayPendingPermissionApproval,
-  NativeHookRelayPreToolUseApproval,
   NativeHookRelayProcessResponse,
-  NativeHookRelayRegistration,
 } from "./native-hook-relay-types.js";
-import { readOptionalNonEmptyString, truncateRelayText } from "./native-hook-relay-utils.js";
+import { readOptionalNonEmptyString } from "./native-hook-relay-utils.js";
 
 type NativeHookRelayDeferredToolApprovalRequester = typeof requestDeferredPluginToolApproval;
 
 const DEFAULT_PERMISSION_TIMEOUT_MS = 120_000;
 const PERMISSION_ALLOW_ALWAYS_TTL_MS = 30 * 60 * 1000;
-const MAX_PERMISSION_FALLBACK_KEYS = 200;
-const MAX_PERMISSION_FALLBACK_KEY_CHARS = 240;
-const MAX_PERMISSION_FINGERPRINT_SORT_KEYS = 200;
 const MAX_PERMISSION_APPROVALS_PER_WINDOW = 12;
 const PERMISSION_APPROVAL_WINDOW_MS = 60_000;
 const MAX_PERMISSION_ALLOW_ALWAYS_ENTRIES = 512;
@@ -195,6 +193,7 @@ async function resolveNativeHookRelayPreToolUseApproval(
 export async function runNativeHookRelayPermissionRequest(params: {
   registration: NativeHookRelayRegistration;
   invocation: NativeHookRelayInvocation;
+  toolName: string;
 }): Promise<NativeHookRelayProcessResponse> {
   const mcpToolName = params.invocation.toolName?.startsWith("mcp__")
     ? params.invocation.toolName
@@ -210,11 +209,11 @@ export async function runNativeHookRelayPermissionRequest(params: {
     sessionId: params.registration.sessionId,
     ...(params.registration.sessionKey ? { sessionKey: params.registration.sessionKey } : {}),
     runId: params.registration.runId,
-    toolName: mcpToolName ?? normalizeNativeHookToolName(params.invocation.toolName),
+    toolName: mcpToolName ?? params.toolName,
     ...(params.invocation.toolUseId ? { toolCallId: params.invocation.toolUseId } : {}),
     ...(params.invocation.cwd ? { cwd: params.invocation.cwd } : {}),
     ...(params.invocation.model ? { model: params.invocation.model } : {}),
-    toolInput: readCodexToolInput(params.invocation.rawPayload),
+    toolInput: readCodexToolInput(params.invocation.rawPayload, params.toolName),
     ...(params.registration.signal ? { signal: params.registration.signal } : {}),
   };
   const mcpServerName = /^mcp__(.+?)__/.exec(request.toolName)?.[1];
@@ -342,7 +341,8 @@ async function waitForNativeHookRelayPermissionApproval(params: {
   } finally {
     // A duplicate callback owns its wait, not the shared approval request.
     // Only the admitted host can retract an accepted Gateway approval. Public
-    // callers keep dedup until decision/expiry so a retry rejoins that prompt.
+    // callers keep dedup until decision/expiry so a retry with the same call id
+    // rejoins that prompt.
     approval.waiters--;
     if (
       approval.cancelWhenUnobserved &&
@@ -363,9 +363,10 @@ function nativeHookRelayPermissionApprovalKey(params: {
   return JSON.stringify([
     params.registration.relayId,
     params.registration.runId,
-    params.request.toolCallId
-      ? ["call", params.request.toolCallId]
-      : ["fallback", permissionRequestFallbackKey(params.request)],
+    // Codex PermissionRequest carries no tool_use_id (its hook input has no
+    // per-call field). Without a call id, equal content is another call, not a
+    // duplicate callback: give it its own slot so one allow-once releases one call.
+    params.request.toolCallId ?? [randomUUID()],
     permissionRequestContentFingerprint(params.request),
     params.binding ? permissionRequestBindingFingerprint(params.binding) : "no-file-binding",
   ]);
@@ -422,34 +423,6 @@ function nativeHookRelayPermissionAllowAlwaysKey(params: {
     .digest("hex");
 }
 
-function permissionRequestFallbackKey(request: NativeHookRelayPermissionApprovalRequest): string {
-  const command = readOptionalNonEmptyString(request.toolInput.command);
-  if (command) {
-    return `${request.toolName}:command:${truncateRelayText(command, 240)}`;
-  }
-  return `${request.toolName}:keys:${permissionRequestToolInputKeyFingerprint(request.toolInput)}`;
-}
-
-export { permissionRequestToolInputKeyFingerprint as permissionRequestToolInputKeyFingerprintForTests };
-
-function permissionRequestToolInputKeyFingerprint(toolInput: Record<string, unknown>): string {
-  let fingerprint = "";
-  const { keys, truncated } = readBoundedOwnKeys(toolInput, MAX_PERMISSION_FALLBACK_KEYS);
-  for (const key of keys) {
-    const separator = fingerprint ? "," : "";
-    const remaining = MAX_PERMISSION_FALLBACK_KEY_CHARS - fingerprint.length - separator.length;
-    if (remaining <= 0) {
-      break;
-    }
-    fingerprint += `${separator}${key.slice(0, remaining)}`;
-  }
-  if (truncated && fingerprint.length < MAX_PERMISSION_FALLBACK_KEY_CHARS) {
-    const marker = `${fingerprint ? "," : ""}...`;
-    fingerprint += marker.slice(0, MAX_PERMISSION_FALLBACK_KEY_CHARS - fingerprint.length);
-  }
-  return fingerprint || "none";
-}
-
 export { permissionRequestContentFingerprint as permissionRequestContentFingerprintForTests };
 
 function permissionRequestContentFingerprint(
@@ -460,87 +433,8 @@ function permissionRequestContentFingerprint(
   hash.update("\0");
   hash.update(request.cwd ?? "");
   hash.update("\0");
-  updateJsonHash(hash, request.toolInput);
+  writeStableStringify(request.toolInput, (chunk) => hash.update(chunk));
   return hash.digest("hex");
-}
-
-function updateJsonHash(hash: ReturnType<typeof createHash>, value: JsonValue): void {
-  if (value === null) {
-    hash.update("null");
-    return;
-  }
-  if (typeof value === "string") {
-    hash.update("string:");
-    hash.update(JSON.stringify(value));
-    return;
-  }
-  if (typeof value === "number") {
-    hash.update(`number:${String(value)}`);
-    return;
-  }
-  if (typeof value === "boolean") {
-    hash.update(`boolean:${String(value)}`);
-    return;
-  }
-  if (Array.isArray(value)) {
-    hash.update("[");
-    for (const item of value) {
-      updateJsonHash(hash, item);
-      hash.update(",");
-    }
-    hash.update("]");
-    return;
-  }
-  hash.update("{");
-  const { keys, truncated } = readBoundedOwnKeys(value, MAX_PERMISSION_FINGERPRINT_SORT_KEYS);
-  for (const key of keys) {
-    hash.update(JSON.stringify(key));
-    hash.update(":");
-    const item = value[key];
-    if (item !== undefined) {
-      updateJsonHash(hash, item);
-    }
-    hash.update(",");
-  }
-  if (truncated) {
-    // Keep ordinary objects order-independent without sorting a broad native
-    // hook payload. The tail remains content-sensitive in traversal order.
-    const sortedKeySet = new Set(keys);
-    hash.update("#object-tail:");
-    for (const key in value) {
-      if (!Object.hasOwn(value, key) || sortedKeySet.has(key)) {
-        continue;
-      }
-      hash.update(JSON.stringify(key));
-      hash.update(":");
-      const item = value[key];
-      if (item !== undefined) {
-        updateJsonHash(hash, item);
-      }
-      hash.update(",");
-    }
-  }
-  hash.update("}");
-}
-
-function readBoundedOwnKeys(
-  value: Record<string, unknown>,
-  maxKeys: number,
-): { keys: string[]; truncated: boolean } {
-  const keys: string[] = [];
-  let truncated = false;
-  for (const key in value) {
-    if (!Object.hasOwn(value, key)) {
-      continue;
-    }
-    if (keys.length >= maxKeys) {
-      truncated = true;
-      break;
-    }
-    keys.push(key);
-  }
-  keys.sort();
-  return { keys, truncated };
 }
 
 function consumeNativeHookRelayPermissionBudget(relayId: string, now = Date.now()): boolean {

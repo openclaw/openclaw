@@ -21,7 +21,7 @@ sidebarTitle: "Setup"
     A custom provider with `api: "ollama"` follows the same rules. For example, an `ollama-remote` provider pointed at a private LAN host can use `apiKey: "ollama-local"`; sub-agents resolve that marker through the Ollama provider hook instead of treating it as a missing credential. `memory.search.provider` can also point at a custom provider id so embeddings use that Ollama endpoint.
   </Accordion>
   <Accordion title="Auth profiles">
-    SQLite auth stores hold the credential for a provider id; put endpoint settings (`baseUrl`, `api`, models, headers, timeouts) in `models.providers.<id>`. Older flat `auth-profiles.json` files such as `{ "ollama-windows": { "apiKey": "ollama-local" } }` are not a runtime format; `openclaw doctor --fix` imports them into SQLite as a canonical `ollama-windows:default` API-key profile with a backup. A `baseUrl` value in that legacy file is noise and should move to provider config.
+    SQLite auth stores hold the credential for a provider id; put endpoint settings (`baseUrl`, `api`, models, headers, timeouts) in `models.providers.<id>`. Older flat `auth-profiles.json` files such as `{ "ollama-windows": { "apiKey": "ollama-local" } }` are not a runtime format; `openclaw doctor --fix` imports them into SQLite as an `ollama-windows:default` API-key profile with a backup. A `baseUrl` value in that legacy file is noise and should move to provider config.
   </Accordion>
   <Accordion title="Memory embedding scope">
     Bearer auth for Ollama memory embeddings is scoped to the host it was declared for:
@@ -43,7 +43,7 @@ sidebarTitle: "Setup"
         openclaw onboard
         ```
 
-        Select **Ollama**, then pick a mode: **Cloud + Local**, **Cloud only**, or **Local only**.
+        Select **Ollama**, then pick a mode: **Cloud + Local** or **Local only**. For hosted models without a local Ollama host, choose **Ollama Cloud** instead.
 
         On a fresh guided setup, OpenClaw first checks the default or configured
         Ollama host. Automatic discovery considers only models already loaded in
@@ -53,13 +53,15 @@ sidebarTitle: "Setup"
         a real completion before OpenClaw saves it; discovery never pulls or
         loads an idle model.
 
-        To use an installed but idle model in desktop Model Setup, choose
+        To use an installed but idle model in desktop Models, choose
         **Choose connection** on the Ollama card, then **Local only**. This
         explicit setup path can prepare an eligible installed model for the live
         check without requiring it to be loaded already.
       </Step>
       <Step title="Select a model">
-        `Cloud only` prompts for `OLLAMA_API_KEY` and suggests hosted cloud defaults. `Cloud + Local` and `Local only` prompt for an Ollama base URL and inspect installed models. If no tools-capable model is found, setup can ask permission to pull a recommended model. An installed `:latest` tag such as `gemma4:latest` is shown once instead of duplicating `gemma4`. `Cloud + Local` also checks whether the host is signed in for cloud access.
+        Both modes accept Ollama addresses like `localhost:11434` (HTTP) or explicit HTTPS, including with `--custom-base-url`. Use **Ollama Cloud** for `ollama.com`. If `/api/tags` fails, retry the address or cancel without saving. After a successful listing, setup shows `gemma4:latest` once and asks before pulling a recommended tool-capable model if none qualifies. `Cloud + Local` also checks the host’s cloud sign-in.
+
+        If the picker downloads a suggested model, setup saves image support when the Ollama host reports vision for that download.
       </Step>
       <Step title="Verify">
         ```bash
@@ -77,13 +79,40 @@ sidebarTitle: "Setup"
       --custom-model-id "qwen3.5:27b"
     ```
 
-    `--custom-base-url` and `--custom-model-id` are optional; omitting them uses the local default host and the `gemma4` suggested model.
+    If Ollama cannot list installed models at `/api/tags`, unattended setup stops
+    without requesting a download or saving the configuration. Check the Ollama
+    address and retry. If the list succeeds but the requested local model is
+    missing, setup can download it.
+
+    `--custom-base-url` and `--custom-model-id` are optional. Omitting the base URL
+    uses the local default host. Without a model ID, setup prefers an installed
+    model with tool support and at least 16K of context, favoring non-reasoning
+    models and then smaller models. If none qualifies, it tries the `gemma4`
+    suggested model. When the daemon confirms it is signed out, automatic selection
+    skips Cloud tags and aliases hosted on Ollama Cloud. If the listing omits
+    capabilities, setup inspects the remaining models. If none can chat, both
+    normal setup and reset stop before downloading a suggested model or changing
+    the config. Sign in or pull a local chat model, then retry.
+
+    You can select a Cloud tag such as `gemma4:cloud` even when the daemon doesn't
+    list it. If the daemon reports that it is signed out, setup fails without saving
+    the requested Cloud model or choosing a substitute. Run `ollama signin` on the
+    configured host and retry. Otherwise, setup asks the daemon for the selected
+    model's capabilities without pulling it. If the daemon doesn't report capabilities,
+    OpenClaw uses its bundled Cloud catalog for image support. Unrecognized tags
+    then default to text only. An installed alias pointing to a self-hosted Ollama
+    server does not require an Ollama Cloud sign-in.
 
     A local model advertised as embedding-only cannot be selected as the chat
     default. Setup reports an error and leaves the existing configuration intact;
     reset preflight also rejects an explicitly selected embedding-only model or
     an inventory advertised as entirely embedding-only. Models that support both
     completion and embeddings remain eligible.
+
+    Existing configured embedding rows are not deleted. Remove them from
+    `models.providers.ollama.models`, or rerun Ollama onboarding to rebuild the
+    list. Re-onboarding replaces that provider's model catalog, so preserve any
+    custom model entries you want to keep before running it.
 
   </Tab>
 
@@ -144,9 +173,12 @@ when you want both.
 
 OpenClaw prompts for the base URL, discovers local models, and checks
 `ollama signin` status. When signed in, it suggests hosted defaults
-(`minimax-m2.7:cloud`, `minimax-m3:cloud`, `kimi-k3:cloud`, `glm-5.1:cloud`,
-`glm-5.2:cloud`). If not signed in, setup stays local-only until you run
-`ollama signin`.
+(`minimax-m2.7:cloud`, `minimax-m3:cloud`, `kimi-k3:cloud`, `glm-5.2:cloud`).
+If the host is signed out, setup skips cloud models even if `ollama list`
+still shows them. They are not saved or selected as the default. To include them,
+run `ollama signin` on the host and repeat setup. If account verification is
+temporarily unavailable, `Cloud + Local` keeps the models listed by the host
+but does not suggest additional cloud models.
 
 For cloud-only access without a local daemon, use `openclaw onboard --auth-choice ollama-cloud` and see [Ollama Cloud](/providers/ollama-cloud) — that path does not need `ollama signin` or a running server:
 
@@ -155,8 +187,6 @@ openclaw onboard --auth-choice ollama-cloud
 openclaw models set ollama-cloud/minimax-m2.7:cloud
 ```
 
-The cloud model list shown during `openclaw onboard` is populated live from
-`https://ollama.com/api/tags`, capped at 500 entries, so the picker reflects
-the current hosted catalog. If `ollama.com` is unreachable or returns no
-models at setup time, OpenClaw falls back to its hardcoded suggested list so
-onboarding still completes.
+The Ollama Cloud model list comes from live `https://ollama.com/api/tags`
+discovery with your key, so the picker reflects the current hosted catalog.
+Without a usable key, OpenClaw shows its bundled Ollama Cloud catalog.

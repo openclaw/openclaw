@@ -8,6 +8,7 @@ import {
   isFencedProviderReadAction,
   isScheduledMessageWriteAction,
 } from "../../channels/plugins/message-action-dispatch.js";
+import { scheduledDiscordReadAccount } from "../../channels/scheduled-discord-read.js";
 import type { InternalChannelThreadingToolContext } from "../../channels/threading-tool-context-internal.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -21,7 +22,8 @@ import {
   selectMessageActionRequesterIdentity,
   type MessageActionAuthorization,
 } from "../message-action-turn-capability.js";
-import { createAgentRuntimeAuthorityGuard } from "./agent-runtime-authority.js";
+import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
+import { captureAgentRuntimeTurnAssertion } from "./agent-runtime-authority.js";
 import type { GatewayClient, GatewayRequestHandlers } from "./types.js";
 
 /** Redeem host-only message authority from a trusted local agent runtime. */
@@ -51,17 +53,22 @@ export function resolveAgentRuntimeMessageActionConfig(
     : undefined;
 }
 
+export type MessageActionCallerAuthority = {
+  authorize: () => boolean;
+};
+
 /** Retain the live caller and scheduled source through this action's requests. */
 export function createMessageActionRuntimeAuthority(
   params: Pick<
     Parameters<GatewayRequestHandlers["message.action"]>[0],
-    "client" | "context" | "respond" | "sessionMutationCommitGuard"
+    "client" | "sessionMutationCommitGuard"
   > & {
-    request: Pick<MessageActionParams, "action" | "accountId" | "params">;
+    request: Pick<MessageActionParams, "action" | "accountId" | "params"> & { channel?: string };
     authorization?: MessageActionAuthorization;
     assertClientUploadAllowed?: () => void;
   },
 ) {
+  const assertTurnCurrent = captureAgentRuntimeTurnAssertion(params.client);
   const assertScheduledSourceCurrent =
     params.authorization?.scheduled?.assertSourceCurrent ??
     params.authorization?.scheduled?.assertCurrent;
@@ -82,29 +89,37 @@ export function createMessageActionRuntimeAuthority(
     assertReadCurrent || assertScheduledWriteCurrent
       ? params.authorization?.scheduled?.policy
       : undefined;
-  const agentRuntimeAuthority = createAgentRuntimeAuthorityGuard(
-    params.client,
-    params.context,
-    params.respond,
-    assertActionCurrent || assertDeliveryCurrent
+  const assertAdmissionCurrent =
+    assertTurnCurrent || assertActionCurrent || assertDeliveryCurrent
       ? () => {
+          assertTurnCurrent?.();
           params.sessionMutationCommitGuard?.();
           assertActionCurrent?.();
           assertDeliveryCurrent?.();
         }
-      : params.sessionMutationCommitGuard,
-  );
+      : params.sessionMutationCommitGuard;
   const assertDirectAdapterHandoff = params.assertClientUploadAllowed
     ? () => {
-        agentRuntimeAuthority.commitGuard?.();
+        assertAdmissionCurrent?.();
         params.assertClientUploadAllowed?.();
       }
-    : agentRuntimeAuthority.commitGuard;
+    : assertAdmissionCurrent;
   const beforeDeliveryAttempt = () =>
     isFencedProviderReadAction(params.request.action)
       ? undefined
       : params.authorization?.deliveryAttempt?.beforeAttempt();
   return {
+    authorize(): boolean {
+      try {
+        assertAdmissionCurrent?.();
+        return true;
+      } catch (error) {
+        if (error instanceof SessionMutationAuthorizationChangedError) {
+          throw error;
+        }
+        return false;
+      }
+    },
     assertReadCurrent,
     assertScheduledWriteCurrent,
     beforeDeliveryAttempt,
@@ -114,8 +129,13 @@ export function createMessageActionRuntimeAuthority(
     routeAccountId:
       normalizeOptionalString(params.request.accountId) ??
       normalizeOptionalString(params.request.params.accountId) ??
+      scheduledDiscordReadAccount(
+        params.authorization?.scheduled,
+        params.request.action,
+        params.request.channel,
+        params.request.params,
+      ) ??
       (scheduledPolicy?.mode === "account" ? scheduledPolicy.ownerAccountId : undefined),
-    agentRuntimeAuthority,
     assertDirectAdapterHandoff,
   };
 }

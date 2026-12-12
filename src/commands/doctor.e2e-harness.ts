@@ -5,6 +5,8 @@ import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { afterEach, beforeEach, vi } from "vitest";
 import type { LegacyStateDetection } from "../infra/state-migrations.types.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { MockFn } from "../test-utils/vitest-mock-fn.js";
 import {
@@ -80,7 +82,7 @@ const {
   serviceUninstall,
   uninstallLegacyGatewayServices,
 } = createDoctorServiceMocks();
-export { callGateway, serviceIsLoaded, serviceRestart };
+export { callGateway };
 
 export const autoMigrateLegacyStateDir = vi.fn().mockResolvedValue({
   migrated: false,
@@ -157,9 +159,16 @@ function createLegacyStateMigrationDetectionResult(params?: {
       hasLegacy: false,
     },
     deviceIdentity: {
-      sourcePath: "/tmp/state/identity/device.json",
-      claimPath: "/tmp/state/identity/device.json.doctor-importing",
-      nativeClaimPath: "/tmp/state/identity/device.json.native-importing",
+      sources: [
+        {
+          identityKey: "primary",
+          sourcePath: "/tmp/state/identity/device.json",
+          claimPath: "/tmp/state/identity/device.json.doctor-importing",
+          nativeClaimPath: "/tmp/state/identity/device.json.native-importing",
+          hasLegacy: false,
+          hasInvalidCanonical: false,
+        },
+      ],
       hasLegacy: false,
       hasInvalidCanonical: false,
     },
@@ -209,25 +218,8 @@ function createLegacyStateMigrationDetectionResult(params?: {
       hasLegacy: false,
     },
     worktrees: { hasLegacy: false, legacyIds: [], pathRewrites: [] },
-    voiceWake: {
-      triggersPath: "/tmp/state/settings/voicewake.json",
-      routingPath: "/tmp/state/settings/voicewake-routing.json",
-      hasLegacy: false,
-    },
-    updateCheck: {
-      sourcePath: "/tmp/state/update-check.json",
-      hasLegacy: false,
-    },
     configHealth: {
       sourcePath: "/tmp/state/logs/config-health.json",
-      hasLegacy: false,
-    },
-    pluginBindingApprovals: {
-      sourcePath: "/tmp/state/plugin-binding-approvals.json",
-      hasLegacy: false,
-    },
-    currentConversationBindings: {
-      sourcePath: "/tmp/state/bindings/current-conversations.json",
       hasLegacy: false,
     },
     tuiLastSessions: {
@@ -236,10 +228,6 @@ function createLegacyStateMigrationDetectionResult(params?: {
     },
     auditLogs: {
       sources: [],
-      hasLegacy: false,
-    },
-    acpReplayLedger: {
-      sourcePath: "/tmp/state/acp/event-ledger.json",
       hasLegacy: false,
     },
     managedOutgoingImages: {
@@ -372,7 +360,8 @@ vi.mock("../gateway/call.js", async () => {
   };
 });
 
-vi.mock("../process/exec.js", () => ({
+vi.mock("../process/exec.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../process/exec.js")>()),
   runExec,
   runCommandWithTimeout,
 }));
@@ -426,12 +415,15 @@ vi.mock("../flows/doctor-tool-schema-runtime.js", () => ({
   collectRuntimeToolSchemaFindings: vi.fn().mockResolvedValue([]),
 }));
 
+// Physical-store inspection has its own suites; these fixtures exercise command/config routing.
+vi.mock("./doctor-database-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./doctor-database-engine.js")>()),
+  noteDatabaseEngines: vi.fn().mockResolvedValue([]),
+}));
+
+// mock-isolation: Doctor fixtures isolate host browser probes; the real browser owner has its production-path permission proof.
 vi.mock("./doctor-browser.js", () => ({
-  maybeRepairOwnedChromeExtensionNativeHosts: vi.fn().mockResolvedValue({
-    changes: [],
-    warnings: [],
-  }),
-  noteChromeMcpBrowserReadiness: vi.fn().mockResolvedValue(undefined),
+  collectBrowserReadinessFindings: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock("./doctor-memory-recall.js", () => ({
@@ -443,15 +435,24 @@ vi.mock("./doctor-memory-search.js", () => ({
   noteMemorySearchHealth,
 }));
 
-vi.mock("../plugins/doctor-contract-registry.js", () => ({
-  withDeferredPluginDoctorMigrations: (_pluginIds: readonly string[], run: () => unknown) => run(),
-  applyPluginDoctorCompatibilityMigrations: (config: unknown) => ({
-    config,
-    changes: [],
-  }),
-  collectDoctorConfigRepairPluginIds: () => [],
-  listPluginDoctorLegacyConfigRules,
-}));
+// mock-isolation: Isolate config repair discovery; recovery inventory remains real.
+vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  return {
+    ...actual,
+    withDeferredPluginDoctorMigrations: (_pluginIds: readonly string[], run: () => unknown) =>
+      run(),
+    collectDoctorConfigRepairPluginIds: () => [],
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "configRepair"
+        ? createPluginDoctorConfigContractsFixture({
+            legacyConfigRules: listPluginDoctorLegacyConfigRules,
+          })
+        : actual.readPluginDoctorContracts(params),
+  };
+});
 
 vi.mock("../channels/plugins/doctor-contract-api.js", () => ({
   loadBundledChannelDoctorContractApi: vi.fn(() => undefined),
@@ -553,7 +554,8 @@ vi.mock("../infra/state-migrations.plugin-doctor.js", () => ({
   autoMigrateLegacyPluginDoctorState,
 }));
 
-vi.mock("../infra/state-migrations.state-dir.js", () => ({
+vi.mock("../infra/state-migrations.state-dir.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/state-migrations.state-dir.js")>()),
   autoMigrateLegacyStateDir,
   resolvePendingLegacyStateDirMigrationPaths: vi.fn().mockReturnValue(null),
   prepareLegacyStateDirMigration: vi.fn(),

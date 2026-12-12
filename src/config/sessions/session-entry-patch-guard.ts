@@ -1,32 +1,41 @@
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
-import { readSessionTranscriptActivePathEntryRelation } from "./session-accessor.sqlite-active-events.js";
+import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
+import { isOnActivePathInProjection } from "./session-accessor.sqlite-transcript-anchor.js";
 import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
-import type { SessionEntryPatchGuard } from "./session-entry-patch.types.js";
+import type {
+  SessionEntryPatchCommitted,
+  SessionEntryPatchGuard,
+} from "./session-entry-patch.types.js";
 
-export function sessionEntryPatchPredicateMatches(
+export function readSessionEntryPatchPredicate(
   database: OpenClawAgentDatabase,
   sessionKey: string,
   predicate: SessionEntryPatchGuard["shouldCommitIf"],
-): boolean {
+  committedTranscript?: SessionEntryPatchCommitted["transcriptPredicate"],
+): { matches: boolean; transcriptPredicate?: SessionEntryPatchCommitted["transcriptPredicate"] } {
   if (!predicate) {
-    return true;
+    return { matches: true };
   }
-  if (
-    readSessionTranscriptWatermarkInDatabase(database, predicate.sessionId).generation !==
-    predicate.generation
-  ) {
-    return false;
+  const watermark =
+    committedTranscript?.sessionId === predicate.sessionId
+      ? committedTranscript.watermark
+      : readSessionTranscriptWatermarkInDatabase(database, predicate.sessionId);
+  if (watermark.generation !== predicate.generation) {
+    return { matches: false };
   }
-  return (
-    !predicate.leafEntryId ||
-    readSessionTranscriptActivePathEntryRelation(
-      {
-        agentId: database.agentId,
-        storePath: database.path,
-        sessionKey,
-        sessionId: predicate.sessionId,
-      },
-      predicate.leafEntryId,
-    ) !== "off-path"
+  const transcriptPredicate = { sessionId: predicate.sessionId, watermark };
+  const leafEntryId = predicate.leafEntryId;
+  if (!leafEntryId) {
+    return { matches: true, transcriptPredicate };
+  }
+  const projection = readCurrentProjectionSnapshot(
+    database,
+    { agentId: database.agentId, path: database.path, sessionKey, sessionId: predicate.sessionId },
+    (snapshot) => isOnActivePathInProjection(snapshot, leafEntryId),
   );
+  // A stale predicate retries through its host reader, which owns projection repair.
+  return {
+    matches: projection.kind === "value" && projection.value,
+    transcriptPredicate,
+  };
 }

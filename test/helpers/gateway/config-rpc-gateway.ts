@@ -3,7 +3,6 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi, type TestContext } from "vitest";
 import { resolveDefaultAgentDir } from "../../../src/agents/agent-scope.js";
-import { prepareHostConfigSnapshot } from "../../../src/config/io.snapshot-preparation.js";
 import * as configFileSource from "../../../src/config/source-file.js";
 import { GatewayClient, GatewayClientRequestError } from "../../../src/gateway/client.js";
 import { invalidateConfigGetResponseCache } from "../../../src/gateway/config-get-response.js";
@@ -45,14 +44,18 @@ export async function rpcReq<T extends Record<string, unknown>>(
   gatewayClient: GatewayClient,
   method: string,
   params?: unknown,
-  timeoutMs = 10_000,
+  requestLimit: number | null | { signal: AbortSignal } = 10_000,
 ): Promise<{
   ok: boolean;
   payload?: T;
   error?: { message?: string; code?: string; details?: unknown };
 }> {
+  const options =
+    requestLimit === null || typeof requestLimit === "number"
+      ? { timeoutMs: requestLimit }
+      : { timeoutMs: null, signal: requestLimit.signal };
   try {
-    return { ok: true, payload: await gatewayClient.request<T>(method, params, { timeoutMs }) };
+    return { ok: true, payload: await gatewayClient.request<T>(method, params, options) };
   } catch (error) {
     if (!(error instanceof GatewayClientRequestError)) {
       throw error;
@@ -134,7 +137,8 @@ async function startConfigRpcGateway(
       }
       // Managed writes and the real read cache remain active without independent notifications.
       return {
-        start: () => {},
+        start: async () => {},
+        whenSettled: async () => {},
         observePaths: async () => {},
         acceptPaths: async () => {},
         stop: async () => {},
@@ -148,7 +152,6 @@ async function startConfigRpcGateway(
   recordPhase?.("server.start");
   server = await startGatewayServer(port, {
     auth: { mode: "token", token: GATEWAY_TOKEN },
-    prepareConfigSnapshot: prepareHostConfigSnapshot,
     controlUiEnabled: false,
     hotReloadRecovery,
   });
@@ -243,7 +246,7 @@ export async function writeJsonFile(filePath: string, value: unknown) {
 }
 
 export async function getConfigHash() {
-  const current = await rpcReq(requireClient(), "config.get", {});
+  const current = await rpcReq(requireClient(), "config.get", {}, null);
   expect(current.ok).toBe(true);
   expect(typeof current.payload?.hash).toBe("string");
   return String(current.payload?.hash);
@@ -263,7 +266,7 @@ export async function sendConfigSet(
   return await rpcReq(requireClient(), "config.set", params, timeoutMs);
 }
 
-export async function getCurrentConfigObject() {
+export async function getCurrentConfigObject(signal?: AbortSignal) {
   const current = await rpcReq<{
     raw?: string | null;
     valid?: boolean;
@@ -271,7 +274,7 @@ export async function getCurrentConfigObject() {
     path?: string;
     config?: Record<string, unknown>;
     sourceConfig?: Record<string, unknown>;
-  }>(requireClient(), "config.get", {});
+  }>(requireClient(), "config.get", {}, signal ? { signal } : null);
   expect(current.ok).toBe(true);
   expect(typeof current.payload?.hash).toBe("string");
   expect(typeof current.payload?.path).toBe("string");
@@ -345,43 +348,49 @@ export function installConfigWriteGatewayHooks(options: ConfigRpcGatewayOptions 
 
 export function installSharedConfigWriteGatewayHooks({
   fixturePaths = [],
+  restoreApplyTimeoutMs,
   ...options
 }: ConfigRpcGatewayOptions & {
   fixturePaths?: string[];
+  restoreApplyTimeoutMs?: number;
 } = {}) {
-  let original: Awaited<ReturnType<typeof getCurrentConfigObject>>;
-  beforeAll(async () => {
-    await startConfigRpcGateway(options);
-    original = await getCurrentConfigObject();
-  });
-  beforeEach(() => {
+  let original: Awaited<ReturnType<typeof getCurrentConfigObject>> | undefined;
+  beforeAll(() => startConfigRpcGateway(options));
+  beforeEach(async ({ signal }) => {
+    original ??= await getCurrentConfigObject(signal);
     pruneStaleControlPlaneBuckets(Number.MAX_SAFE_INTEGER);
     hotReloadRecovery.mockClear();
   });
-  afterEach(() =>
-    runQaGatewayFixture(
+  afterEach(() => {
+    const snapshot = original;
+    return runQaGatewayFixture(
       async () => resetGatewayRestartStateForInProcessRestart(),
       () => vi.restoreAllMocks(),
       async () => {
+        if (!snapshot) {
+          return;
+        }
         // Reset fixture data, then join the real reload owner before the next case.
         // config.set only acknowledges persistence; config.apply also joins application.
-        await restoreConfigFileForTest(original);
+        await restoreConfigFileForTest(snapshot);
         invalidateConfigGetResponseCache();
         const restored = await sendConfigApply(
-          configRawPayload(original.config, await getConfigHash()),
+          configRawPayload(snapshot.config, await getConfigHash()),
+          restoreApplyTimeoutMs,
         );
         expect(restored.ok, restored.error?.message).toBe(true);
       },
       () =>
+        snapshot &&
         Promise.all(
           fixturePaths.map((name) =>
-            fs.rm(path.join(path.dirname(original.path), name), { recursive: true, force: true }),
+            fs.rm(path.join(path.dirname(snapshot.path), name), { recursive: true, force: true }),
           ),
         ),
       () => resetGatewayRestartStateForInProcessRestart(),
       () => expect(hotReloadRecovery).not.toHaveBeenCalled(),
-    ),
-  );
+    );
+  });
   afterAll(() => stopConfigRpcGateway());
 }
 

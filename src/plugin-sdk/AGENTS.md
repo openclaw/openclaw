@@ -1,119 +1,45 @@
 # Plugin SDK Boundary
 
-This directory is the public contract between plugins and core. Changes here
-can affect bundled plugins and third-party plugins.
-
 ## Source Of Truth
 
-- Docs:
-  - `docs/plugins/sdk-overview.md`
-  - `docs/plugins/sdk-entrypoints.md`
-  - `docs/plugins/sdk-runtime.md`
-  - `docs/plugins/sdk-migration.md`
-  - `docs/plugins/architecture.md`
-- Definition files:
-  - `package.json`
-  - `scripts/lib/plugin-sdk-entrypoints.json`
-  - `scripts/lib/plugin-sdk-entries.mts`
-  - `src/plugin-sdk/api-baseline.ts`
-  - `src/plugin-sdk/plugin-entry.ts`
-  - `src/plugin-sdk/core.ts`
-  - `src/plugin-sdk/provider-entry.ts`
+See `docs/plugins/` for SDK entrypoints, runtime, migration and architecture. Entry definitions and generated exports follow [Expanding The Boundary](#expanding-the-boundary).
 
 ## Boundary Rules
 
-- Host loads plugins; plugins should not reach through the SDK into arbitrary
-  host internals.
-- Follow the [plugin value boundary](../../docs/plugins/sdk-runtime.md#plugin-value-boundary):
-  admit plugins at load/registration; all loaded plugins pass values by reference.
-  Plugins must not mutate values after handing them to the host. Keep invocation
-  scope and lifecycle ownership without per-value copying or deep validation.
-- Prefer a small versioned host/kernel seam plus narrow documented SDK
-  entrypoints over broad convenience barrels.
-- Prefer narrow, purpose-built subpaths over broad convenience re-exports.
-- Do not expose implementation convenience from `src/channels/**`,
-  `src/agents/**`, `src/plugins/**`, or other internals unless you are
-  intentionally promoting a supported public contract.
-- Keep public SDK entrypoints cheap at module load. If a helper is only needed
-  on async paths such as send, monitor, probe, directory-live, login, or setup,
-  prefer a narrow `*.runtime` subpath over re-exporting it through a broad SDK
-  barrel that hot channel entrypoints import on startup.
-- Keep SDK facades acyclic. Do not add back-edge re-exports that route a
-  lightweight contract file back through heavier policy or runtime modules.
-- Do not mix static and dynamic imports for the same runtime surface when
-  shaping SDK seams. If a surface must stay lazy, keep the eager side on a
-  light contract file and the deferred side on a dedicated runtime subpath.
-- Prefer `api.runtime` or a focused SDK facade over telling extensions to reach
-  into host internals directly.
-- When core or tests need bundled plugin helpers, prefer the plugin package
-  `api.ts` or `runtime-api.ts` plus generic SDK capabilities. Do not add a
-  provider-named `src/plugin-sdk/<id>.ts` seam just to make core aware of a
-  bundled channel's private helpers.
-- Resolver/facade loader tests are the exception to broad source API coverage:
-  use generated tiny plugin fixtures for `api.js` / `runtime-api.js` fallback
-  behavior. Do not point those tests at real bundled plugin source APIs.
-- For provider work, prefer family-level seams over provider-specific seams.
-  Shared helpers should describe a reusable behavior such as replay policy,
-  tool-schema compat, payload normalization, stream-wrapper composition, or
-  transport decoration. Avoid adding a new SDK export that only wraps one
-  provider's local implementation unless there is already a second consumer.
-- Prefer named helpers over raw options objects when the options encode a
-  stable contract. Example: export a helper for "OpenAI-style Anthropic tool
-  payload compat" instead of making every plugin pass the same mode flags.
-- Keep transport/runtime policy and plugin-facing helpers aligned. If the same
-  behavior is used in plugin registration and in core runtime paths, expose one
-  shared helper instead of letting the two paths drift.
-- SDK subpaths should help callers resolve one capability or runtime need at a
-  time. Do not grow new surfaces that require broad runtime registry access as
-  the default path.
-- If a proposed SDK export mainly exists to let setup/config/control-plane code
-  execute plugin runtime, that is usually a boundary smell. Prefer metadata or
-  descriptor-driven control-plane seams first.
+- Expose one supported capability per documented subpath through a small versioned host interface. No convenience barrels, internal shortcuts or default registry access.
+- Keep facades cheap and acyclic. Import light contracts eagerly and async helpers from dedicated `*.runtime` paths. Never import one runtime both ways or route contracts through policy modules.
+- Share provider families, not vendor wrappers. Export local replay, schema, payload, streaming or transport helpers only with a second consumer.
+
+## Bundled Plugin Imports
+
+- Core and tests use generic capabilities or public surfaces, never private imports or provider shims. Share through `api.ts`, execute through `runtime-api.ts`.
+- Hot paths use narrow static `*-api.ts` artifacts backed by the plugin's own helpers.
+- Use the [test resolver](../../test/helpers/AGENTS.md#bundled-plugin-imports). [Channel fixtures](../channels/plugins/contracts/test-helpers/AGENTS.md) exclude broad barrels.
 
 ## Versioned Required Capabilities
 
-- Always: when a shipped Plugin SDK parameter contract gains required host authority, introduce a versioned type that requires it. Keep the legacy type source-compatible for its documented deprecation window, and migrate every bundled/internal caller in the same change.
-- Always: keep host capabilities generic and closure-bound. Bind every exposed tool, preparer, callback, approval operation, and native-action surface; retained copies must fail after owner or capability closure, including closure during awaited policy work.
-- Never: treat legacy optionality as a capability-free runtime path, reconstruct host authority inside a plugin, or add provider-specific authority to the generic contract.
-- Never: hand-edit generated SDK baselines, declarations, hashes, or budgets. Regenerate them canonically.
-- Ask first: obtain SDK and security owner acceptance before shortening a compatibility window, making a shipped type source-incompatible, or widening a capability’s trust, authority, or persistence boundary.
+- New required host authority on a shipped parameter needs a versioned type. Keep the old type source-compatible through deprecation, never an authority bypass.
+- Bind generic host capabilities to every tool, preparer, callback, approval and native action. Calls may finish after closure, but retained copies must reject new calls. Plugins never reconstruct authority or put vendor authority in generic contracts.
+- Get SDK and security owner approval before shortening compatibility, breaking shipped types or widening trust, authority or persistence.
 
 ## Verification
 
-- If you touch SDK seams that affect lazy loading, hot channel entrypoints, or
-  bundled plugin import topology, run `pnpm build`.
-- If the change can alter bundled channel startup cost, also run the isolated
-  entrypoint profiler for the affected plugin:
-  `OPENCLAW_LOCAL_CHECK=0 node --import tsx scripts/profile-extension-memory.mts --extension <id> --skip-combined --concurrency 1`
+- SDK seams affecting lazy loading, hot channel entrypoints, bundled plugin import topology: `pnpm build`.
+- Changes that can alter bundled channel startup cost: also run isolated affected-plugin entrypoint profiler:
+  `pnpm test:extensions:memory -- --extension <id> --skip-combined --concurrency 1`
 
 ## Expanding The Boundary
 
-- SDK surface is too large. Do not add compat barrels, aliases, or fallback exports for convenience. Replace old entrypoints when cleaner.
-- Public third-party API is the only compat exception: document/version breaks, migrate ALL bundled/internal plugins first, then aggressively deprecate unused exports.
-- When adding or changing a public subpath, keep these aligned:
-  - docs in `docs/plugins/*`
-  - `scripts/lib/plugin-sdk-entrypoints.json`
-  - `scripts/lib/plugin-sdk-entries.mts`
-  - `package.json` exports
-  - API diff and export checks
-- If a bundled channel/helper need crosses package boundaries, first ask
-  whether the need is truly generic. If yes, add a narrow generic subpath. If
-  not, keep it plugin-local through `api.ts` / `runtime-api.ts`.
-- When expanding provider-facing seams, update or add the matching narrow tests
-  that lock the contract: Plugin SDK diff/export checks for public subpaths
-  and the most direct provider/plugin tests for the behavior you are
-  centralizing.
-- Breaking removals or renames are major-version work, not drive-by cleanup.
+- Before deprecation, removal or incompatible behavior/security changes, compare public ClawHub and local consumers with [plugin-sdk-impact](../../.agents/skills/plugin-sdk-impact/SKILL.md).
+- Migrate bundled/internal callers together, without aliases, barrels or fallback exports. Deprecate unused public exports. Breaking removals/renames require a shipped replacement, announced stable deprecation window and explicit maintainer approval. Only owners approve dates.
+- Public subpaths: update `docs/plugins/*`, `scripts/lib/plugin-sdk-entrypoints.json` and `scripts/lib/plugin-sdk-entries.mts`. Run `pnpm plugin-sdk:sync-exports`, `pnpm plugin-sdk:check-exports` and `pnpm plugin-sdk:api:diff` in order.
+- Keep deprecated synchronous SQLite members through 2026-12-31. Remove in the first January 2027 stable release without an SDK major. Align replacements, actionable warnings and migration guide. No early removal.
 
 ## Choose The Capability Surface
 
-For new capability, use the first path that expresses the actual requirement:
+Use the first fit:
 
-1. Extend the existing owner or use an existing command, skill, plugin, or supported integration.
-2. Use an existing plugin contract. Prefer bundle plugins for skills, MCP servers, and configuration; use code plugins when runtime hooks, providers, channels, or tools are needed. Keep vendor behavior with its vendor plugin and feature behavior with its feature owner.
-3. If the contract is missing, define a narrow generic core/SDK capability and move existing bundled implementations and callers onto it together. Repeated independent requests for the same capability trigger this contract review, not another parallel manager or hook.
-4. Add universal core surface only when the need is fundamental and existing extension points cannot express it. Explain the gap and ongoing cost; a new hook needs a concrete consumer.
-
-For example, a new channel action should first use the shared message action
-contract. A setup screen needing plugin metadata should use the manifest or
-lightweight artifact, not load the plugin's execution runtime.
+1. Existing owner, command, skill, plugin or supported integration.
+2. Existing contract. Prefer bundles for skills, MCP and config, code plugins for hooks, providers, channels and tools. Keep vendor and feature behavior with their owners. Setup reads manifests or light artifacts, never runtime.
+3. Narrow generic SDK/core capability. Migrate implementations and callers together. Review repeated needs instead of adding parallel managers or hooks.
+4. Universal core only for fundamental gaps. Explain why extensions fail and what upkeep costs. Hooks need a concrete consumer.

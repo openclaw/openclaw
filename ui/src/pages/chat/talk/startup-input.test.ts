@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { waitForFast } from "../../../test-helpers/wait-for.ts";
+import { audioFixture as microphone } from "./input.test-support.ts";
 import type { RealtimeTalkTransportContext } from "./shared.ts";
 
 const transports = vi.hoisted(
@@ -45,25 +46,13 @@ vi.mock("./gateway-relay.ts", () => ({
 
 import { RealtimeTalkSession } from "./session.ts";
 
-function microphone() {
-  const track = Object.assign(new EventTarget(), { stop: vi.fn() });
-  const stream = {
-    getTracks: () => [track],
-    getAudioTracks: () => [track],
-  } as unknown as MediaStream;
-  return { track, stream };
-}
-
 const sessions: RealtimeTalkSession[] = [];
-function sessionFor(
-  request: ReturnType<typeof vi.fn>,
-  transport: "webrtc" | "provider-websocket" | "gateway-relay" = "webrtc",
-) {
+function sessionFor(request: ReturnType<typeof vi.fn>) {
   const session = new RealtimeTalkSession(
     { request } as never,
     "agent:main:main",
     {},
-    { transport },
+    {},
     { inputDeviceId: "selected-microphone" },
   );
   sessions.push(session);
@@ -107,12 +96,15 @@ describe("Realtime Talk microphone preparation", () => {
       });
       vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
       const request = vi.fn(async (method: string) => {
+        if (method === "talk.config") {
+          return { config: { talk: { realtime: { transport } } } };
+        }
         if (method === "talk.client.create" && transport === "gateway-relay") {
           throw new Error("Use relay session creation");
         }
         return clientSession(transport);
       });
-      const session = sessionFor(request, transport);
+      const session = sessionFor(request);
       const starting = session.start();
       void starting.catch(() => undefined);
       await permissionRequested.promise;
@@ -123,7 +115,7 @@ describe("Realtime Talk microphone preparation", () => {
       await starting;
       expect(request.mock.calls.map(([method]) => method)).toEqual(
         transport === "gateway-relay"
-          ? ["talk.client.create", "talk.session.create"]
+          ? ["talk.client.create", "talk.config", "talk.session.create"]
           : ["talk.client.create"],
       );
       expect(getUserMedia).toHaveBeenCalledOnce();

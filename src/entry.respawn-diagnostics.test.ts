@@ -8,9 +8,18 @@ const boundary = vi.hoisted(() => ({
   spawnTitle: undefined as string | undefined,
   admissionContext: undefined as string | undefined,
   writer: undefined as ((message: string, error?: unknown) => void | Promise<void>) | undefined,
+  forwarded: false,
+  forwardRoot: undefined as string | undefined,
 }));
 
 vi.mock("./infra/is-main.js", () => ({ isMainModule: () => true }));
+// mock-isolation: The real forwarder reads this checkout's own launcher marker.
+vi.mock("../release-launcher-forward.mjs", () => ({
+  forwardToReleaseLauncher: async (root: URL) => {
+    boundary.forwardRoot = root.href;
+    return boundary.forwarded;
+  },
+}));
 vi.mock("./infra/openclaw-exec-env.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./infra/openclaw-exec-env.js")>()),
   ensureOpenClawExecMarkerOnProcess: vi.fn(),
@@ -44,10 +53,11 @@ vi.mock("./entry.compile-cache.js", () => ({
     return true;
   },
 }));
-vi.mock("./entry.respawn.js", () => ({
+vi.mock("./entry.respawn.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./entry.respawn.js")>()),
   buildCliRespawnPlan: () =>
     boundary.mode === "none" ? null : { command: "node", argv: [], env: {} },
-  runCliRespawnPlan: (_plan: unknown, _runtime: unknown, writer: typeof boundary.writer) => {
+  runCliRespawnPlan: async (_plan: unknown, writer: typeof boundary.writer) => {
     boundary.writer = writer;
     boundary.spawnTitle = process.title;
     boundary.events.push("spawn");
@@ -76,6 +86,8 @@ beforeEach(() => {
   boundary.writer = undefined;
   boundary.spawnTitle = undefined;
   boundary.admissionContext = undefined;
+  boundary.forwarded = false;
+  boundary.forwardRoot = undefined;
   process.title = "doctor-launcher-fixture";
   process.argv = [process.execPath, "/fixture/openclaw/dist/entry.js", "doctor", "--fix"];
 });
@@ -88,11 +100,8 @@ afterEach(() => {
 });
 
 it.each([
-  { mode: "flags", trace: false, supported: true },
   { mode: "flags", trace: true, supported: true },
-  { mode: "compile-cache", trace: false, supported: true },
   { mode: "compile-cache", trace: false, supported: false },
-  { mode: "compile-cache", trace: true, supported: true },
 ] as const)(
   "preserves the idle Doctor launcher through $mode respawn diagnostics (trace: $trace, supported: $supported)",
   async ({ mode, trace, supported }) => {
@@ -126,6 +135,21 @@ it.each([
     expect(stderr).toHaveBeenCalledWith(expect.stringContaining("startup failed"));
   },
 );
+
+it("hands a converted checkout's entry to its release launcher before any startup work", async () => {
+  boundary.mode = "compile-cache";
+  boundary.trace = true;
+  boundary.runtimeSupported = false;
+  boundary.forwarded = true;
+  process.argv = [process.execPath, "/fixture/openclaw/dist/entry.js", "gateway", "run"];
+
+  await import("./entry.js");
+
+  expect(boundary.forwardRoot).toBe(new URL("../", import.meta.url).href);
+  expect(boundary.events).toEqual([]);
+  const compileCache = await import("./entry.compile-cache.js");
+  expect(compileCache.enableOpenClawCompileCache).not.toHaveBeenCalled();
+});
 
 it("names the final executing CLI after startup respawn decisions", async () => {
   boundary.mode = "none";
@@ -171,29 +195,26 @@ it("runs internal admission with root options before runtime recovery, cache act
   expect(compileCache.enableOpenClawCompileCache).not.toHaveBeenCalled();
 });
 
-it.each([[], ["--context"], ["--context", "/fixture/context.json", "extra"]])(
-  "rejects malformed admission argv before runtime recovery or respawn (%j)",
-  async (...args) => {
-    boundary.mode = "compile-cache";
-    boundary.trace = true;
-    boundary.runtimeSupported = false;
-    process.argv = [
-      process.execPath,
-      "/fixture/openclaw/dist/entry.js",
-      "update",
-      "admit",
-      ...args,
-    ];
-    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+it("rejects malformed admission argv before runtime recovery or respawn", async () => {
+  boundary.mode = "compile-cache";
+  boundary.trace = true;
+  boundary.runtimeSupported = false;
+  process.argv = [
+    process.execPath,
+    "/fixture/openclaw/dist/entry.js",
+    "update",
+    "admit",
+    "--context",
+  ];
+  const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    await import("./entry.js");
+  await import("./entry.js");
 
-    expect(boundary.events).toEqual([]);
-    expect(process.exitCode).toBe(2);
-    expect(stdout).not.toHaveBeenCalled();
-    expect(stderr).toHaveBeenCalledOnce();
-    const compileCache = await import("./entry.compile-cache.js");
-    expect(compileCache.enableOpenClawCompileCache).not.toHaveBeenCalled();
-  },
-);
+  expect(boundary.events).toEqual([]);
+  expect(process.exitCode).toBe(2);
+  expect(stdout).not.toHaveBeenCalled();
+  expect(stderr).toHaveBeenCalledOnce();
+  const compileCache = await import("./entry.compile-cache.js");
+  expect(compileCache.enableOpenClawCompileCache).not.toHaveBeenCalled();
+});

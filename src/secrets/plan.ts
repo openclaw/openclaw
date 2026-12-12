@@ -11,12 +11,9 @@ import {
 import { isValidSecretProviderAlias, isValidSecretRef } from "./ref-contract.js";
 import { resolvePlanTargetAgainstRegistry, type ResolvedPlanTarget } from "./target-registry.js";
 
-/** Registry target id accepted by a secrets apply plan. */
-type SecretsPlanTargetType = string;
-
 /** One planned SecretRef mutation against config or auth-profile storage. */
 export type SecretsPlanTarget = {
-  type: SecretsPlanTargetType;
+  type: string;
   /**
    * Dot path in the target config surface for operator readability.
    * Examples:
@@ -65,15 +62,9 @@ export type SecretsApplyPlan = {
 };
 
 /** Resolves a user-supplied plan target through the registry after path safety checks. */
-export function resolveValidatedPlanTarget(candidate: {
-  type?: SecretsPlanTargetType;
-  path?: string;
-  pathSegments?: string[];
-  agentId?: string;
-  providerId?: string;
-  accountId?: string;
-  authProfileProvider?: string;
-}): ResolvedPlanTarget | null {
+export function resolveValidatedPlanTarget(
+  candidate: Partial<Omit<SecretsPlanTarget, "ref">>,
+): ResolvedPlanTarget | null {
   if (typeof candidate.type !== "string" || !candidate.type.trim()) {
     return null;
   }
@@ -123,6 +114,19 @@ export function isSecretsApplyPlan(value: unknown): value is SecretsApplyPlan {
   }
   const typed = value as Partial<SecretsApplyPlan>;
   if (typed.version !== 1 || typed.protocolVersion !== 1 || !Array.isArray(typed.targets)) {
+    return false;
+  }
+  const optionNames = ["scrubEnv", "scrubAuthProfilesForProviderTargets", "scrubLegacyAuthJson"];
+  if (optionNames.some((name) => Object.hasOwn(value, name))) {
+    return false;
+  }
+  if (
+    typed.options !== undefined &&
+    (!isObjectRecord(typed.options) ||
+      Object.entries(typed.options).some(
+        ([name, option]) => !optionNames.includes(name) || typeof option !== "boolean",
+      ))
+  ) {
     return false;
   }
   for (const target of typed.targets) {

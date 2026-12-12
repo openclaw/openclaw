@@ -1,11 +1,15 @@
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { AgentHarnessSessionCleanupError } from "../../agents/harness/errors.js";
+import { registerAgentHarness } from "../../agents/harness/registry.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { finalizeInboundContext } from "./inbound-context.js";
 import {
@@ -72,35 +76,27 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => {
 
 const SESSION_KEY = "agent:main:dashboard:test";
 
-function conflictingAttempt(failures: number) {
-  const state = { calls: 0 };
-  const attempt = async () => {
-    state.calls += 1;
-    if (state.calls <= failures) {
-      throw new ReplySessionInitConflictError(SESSION_KEY);
+function conflictingAttempt(
+  failures: number,
+  error: unknown = new ReplySessionInitConflictError(SESSION_KEY),
+) {
+  let calls = 0;
+  return vi.fn(async () => {
+    if (++calls <= failures) {
+      throw error;
     }
     return "ok" as const;
-  };
-  return { attempt, state };
+  });
 }
 
 const instantSleep = async (_ms: number) => {};
 
 describe("runWithSessionInitConflictRetry", () => {
-  it("retries conflict messages rejected as strings", async () => {
-    const attempt = vi
-      .fn<() => Promise<string>>()
-      .mockRejectedValueOnce(`reply session initialization conflicted for ${SESSION_KEY}`)
-      .mockResolvedValue("ok");
-
-    await expect(runWithSessionInitConflictRetry(attempt, { sleep: instantSleep })).resolves.toBe(
-      "ok",
-    );
-    expect(attempt).toHaveBeenCalledTimes(2);
-  });
-
-  it("executes an attempt after every caller-provided retry delay", async () => {
-    const { attempt, state } = conflictingAttempt(3);
+  it.each([
+    new ReplySessionInitConflictError(SESSION_KEY),
+    `reply session initialization conflicted for ${SESSION_KEY}`,
+  ])("executes every retry delay for typed and serialized conflicts: %s", async (error) => {
+    const attempt = conflictingAttempt(3, error);
     const delays: number[] = [];
     await expect(
       runWithSessionInitConflictRetry(attempt, {
@@ -110,7 +106,7 @@ describe("runWithSessionInitConflictRetry", () => {
         },
       }),
     ).resolves.toBe("ok");
-    expect(state.calls).toBe(4);
+    expect(attempt).toHaveBeenCalledTimes(4);
     expect(delays).toEqual([1, 2, 3]);
   });
 
@@ -145,26 +141,72 @@ describe("runWithSessionInitConflictRetry", () => {
 
   it("applies capped exponential backoff between attempts", async () => {
     const delays: number[] = [];
-    const { attempt, state } = conflictingAttempt(Number.POSITIVE_INFINITY);
-    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0);
-    try {
-      await expect(
-        runWithSessionInitConflictRetry(attempt, {
-          sleep: async (ms) => {
-            delays.push(ms);
-          },
-        }),
-      ).rejects.toBeInstanceOf(ReplySessionInitConflictError);
-      expect(state.calls).toBe(5);
-      expect(delays).toEqual([250, 500, 1_000, 2_000]);
-    } finally {
-      randomSpy.mockRestore();
-    }
+    const attempt = conflictingAttempt(Number.POSITIVE_INFINITY);
+    using _ = vi.spyOn(Math, "random").mockReturnValue(0);
+
+    await expect(
+      runWithSessionInitConflictRetry(attempt, {
+        sleep: async (ms) => {
+          delays.push(ms);
+        },
+      }),
+    ).rejects.toBeInstanceOf(ReplySessionInitConflictError);
+    expect(attempt).toHaveBeenCalledTimes(5);
+    expect(delays).toEqual([250, 500, 1_000, 2_000]);
   });
 });
 
 describe("initSessionState conflict retry wiring", () => {
   const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-session-late-conflict-");
+  it("preserves the session generation when registered mandatory cleanup fails, then retries", async () => {
+    const storePath = path.join(sessionDirs.make(), "sessions.json");
+    const registry = createEmptyPluginRegistry();
+    const failure = new AgentHarnessSessionCleanupError("native session still running");
+    let cleanupAvailable = false;
+    await upsertSessionEntryCore(
+      { sessionKey: SESSION_KEY, storePath },
+      {
+        sessionId: "cleanup-blocked-session",
+        lifecycleRevision: "cleanup-original-revision",
+        updatedAt: Date.now() - 86_400_000,
+      },
+    );
+    const readSession = () =>
+      loadSessionEntry({ readConsistency: "latest", sessionKey: SESSION_KEY, storePath });
+    const original = readSession();
+    await withPluginRuntimeRegistryScope(registry, async () => {
+      registerAgentHarness({
+        id: "required-cleanup",
+        label: "Required cleanup",
+        supports: () => ({ supported: false }),
+        runAttempt: async () => {
+          throw new Error("not used");
+        },
+        reset: async () => {
+          if (!cleanupAvailable) {
+            throw failure;
+          }
+        },
+      });
+      const initialize = () =>
+        initSessionState({
+          cfg: { session: { store: storePath, reset: { mode: "idle", idleMinutes: 30 } } },
+          commandAuthorized: true,
+          ctx: { Body: "/new", SessionKey: SESSION_KEY },
+        });
+      await expect(initialize()).rejects.toBe(failure);
+      expect(readSession()).toEqual(original);
+      cleanupAvailable = true;
+      const resumed = await initialize();
+      expect(resumed.isNewSession).toBe(true);
+      expect(readSession()).toMatchObject({
+        sessionId: resumed.sessionId,
+        lifecycleRevision: resumed.sessionEntry.lifecycleRevision,
+      });
+      expect(resumed.sessionEntry.lifecycleRevision).not.toBe(original?.lifecycleRevision);
+    });
+  });
+
   it("retries a late same-session lifecycle conflict without losing either update", async () => {
     const root = sessionDirs.make();
     const storePath = path.join(root, "sessions.json");

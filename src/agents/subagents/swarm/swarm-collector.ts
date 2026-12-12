@@ -7,7 +7,7 @@ import {
 } from "../../tools/structured-output-tool.js";
 import { resolveSubagentChildSessionOwner } from "../registry/subagent-child-session-owner.js";
 import { ensureCompletionState } from "../registry/subagent-delivery-state.js";
-import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
+import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
 import { updateSubagentArchiveAtMs } from "../registry/subagent-registry-helpers.js";
 import type { SwarmCollectorStatus } from "../registry/subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
@@ -16,13 +16,11 @@ function resolveStatus(
   entry: SubagentRunRecord,
   hasStructuredResult: boolean,
 ): SwarmCollectorStatus {
-  if (entry.endedReason === SUBAGENT_ENDED_REASON_KILLED) {
-    return "killed";
+  const ended = subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome);
+  if (ended === "interrupted" || ended === "killed" || ended === "timeout") {
+    return ended;
   }
-  if (entry.execution.outcome?.status === "timeout") {
-    return "timeout";
-  }
-  if (entry.execution.outcome?.status === "ok") {
+  if (ended === "ok") {
     return "done";
   }
   // Tool-only structured turns can surface the runner's synthetic completion
@@ -39,7 +37,6 @@ export function prepareTerminatedCollectorLaunch(
 ): void {
   entry.swarmLaunchPending = false;
   entry.collectorLaunchCleanupPending = true;
-  entry.queuedLaunch = undefined;
   entry.execution = { ...entry.execution, status: "terminal", endedAt };
   entry.completion = {
     required: false,
@@ -57,6 +54,7 @@ export function updateSwarmCollectorCompletion(
   entry: SubagentRunRecord,
   cfg: OpenClawConfig,
   prepared: { entry: SessionEntry | undefined },
+  reason?: NonNullable<SubagentRunRecord["collectorCompletion"]>["reason"],
 ): boolean {
   if (!entry.collect) {
     return false;
@@ -95,6 +93,7 @@ export function updateSwarmCollectorCompletion(
     ...(captured?.structured !== undefined ? { structured: captured.structured } : {}),
     ...(schemaError ? { schemaError } : {}),
     ...(usage ? { usage } : {}),
+    ...(reason ? { reason } : {}),
   };
   return true;
 }

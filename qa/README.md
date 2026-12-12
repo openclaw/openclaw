@@ -12,7 +12,7 @@ Files:
 Key workflow:
 
 - `qa suite` is the executable frontier subset / regression loop.
-- `qa manual` is the scoped personality and style probe after the executable subset is green.
+- `qa manual` is the scoped personality and style check after the executable subset is green.
 - `qa coverage` prints the scenario coverage inventory from scenario YAML.
 
 Operator workflows:
@@ -48,12 +48,18 @@ persisted assistant text can retain generated-attachment Markdown that delivery
 consumes. The private `qa-runtime` facade exposes the production media owner for
 this comparison; transcript collection preserves the stored text.
 
+The two live Gateway restart scenarios record a content-free `restartTrace` in
+`qa-suite-summary.json`: read `.scenarios[].restartTrace` for an unpaired run or
+`.scenarios[].runtimeParity.cells[].restartTrace` for paired runs. It names the first failed step and its one-based YAML action path. The restart count uses distinct boots
+observed by the connected Gateway client; an unavailable count is null, not zero.
+Share the trace, not the surrounding transcript or error details.
+
 ## Confined repository checkpoint commands
 
 `scripts/qa/repository-checkpoint-admission.ts` adapts the product-owned checkpoint
 and publication command planners to the final campaign Git launch boundary. It executes only the
 canonical bare checkpoint initialization, checkpoint Git-directory query, and
-read-only publication config probes. All other commands exit 126 before spawning Git.
+read-only publication config checks. All other commands exit 126 before spawning Git.
 
 The launcher supplies freshly validated `checkpointRoot` (from the repository
 workspace store), `nodeRoot` (from the current placement), `campaignRoot`, `cwd`,
@@ -79,6 +85,15 @@ delegated launch; they are not maintained campaign entry points.
 The maintained test-file runner expands `${repoRoot}` to the selected checkout
 and `${outputDir}` to the scenario's artifact directory. Script scenarios can
 pass these as distinct arguments without embedding a campaign path or SHA.
+
+## Holding a Telegram mock preview
+
+The Telegram policy hot-reload flow arms a marker-scoped mock completion hold
+with its scenario signal. After the real observer sees the preview and the
+Gateway acknowledges the policy change while the turn is active, the flow
+releases the final answer. Cancellation and provider shutdown clear the hold.
+A missing next-turn reply reports whether the proxy saw a Bot API write and what
+HTTP status it recorded. It does not report tokens, chat IDs, or message bodies.
 
 ## Holding a mock provider continuation
 

@@ -2,9 +2,9 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
-import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-runtime";
-import { getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
+import { resolveRequestClientIp } from "openclaw/plugin-sdk/webhook-ingress";
 import {
   rejectWebSocketUpgrade,
   WebSocketServer,
@@ -17,11 +17,13 @@ import {
 import { describeBrowserControlUnavailable } from "../../plugin-enabled.js";
 import { resolveFirstExtensionProfileName, resolveProfile } from "../config.js";
 import { getProfileLifecycle } from "../server-context.lifecycle.js";
+import { trackAuthenticatedRelaySocket } from "./auth-v2-websocket.js";
 import {
   BROWSER_RELAY_EXTENSION_SUBPROTOCOL,
   getBrowserRelayAuthV2Authority,
   invalidateBrowserRelayAuthV2Authority,
   parseExtensionRelayResource,
+  type BrowserRelayAuthV2Authority,
 } from "./auth-v2.js";
 import { handlePreAuthWebSocketUpgrade } from "./preauth-websocket-guard.js";
 import { readExtensionRelayToken } from "./relay-auth.js";
@@ -73,13 +75,13 @@ async function resolveGatewayRelay(resource: string) {
     throw new Error("Gateway relay profile is unavailable");
   }
   const lifecycle = getProfileLifecycle(runtime);
-  const generation = lifecycle.generation;
+  const profileSignal = lifecycle.controller.signal;
   return {
     relay,
     profileName,
     assertCurrent: () => {
       if (
-        lifecycle.generation !== generation ||
+        profileSignal.aborted ||
         lifecycle.transitionReason ||
         lifecycle.terminal ||
         getBrowserControlState() !== state ||
@@ -97,6 +99,7 @@ async function resolveGatewayRelay(resource: string) {
 async function prepareGatewayIngress(
   access: Awaited<ReturnType<typeof resolveGatewayRelay>>,
   ws: WebSocket,
+  authority: BrowserRelayAuthV2Authority,
   assertAuthenticated: () => void,
 ): Promise<() => void> {
   assertAuthenticated();
@@ -105,7 +108,7 @@ async function prepareGatewayIngress(
   const attach =
     relay.ownership === "borrowed"
       ? await relay.client.prepareIngress(ws)
-      : () => attachExtensionWebSocket(relay.bridge, ws);
+      : () => attachExtensionWebSocket(relay.bridge, ws, authority);
   return () => {
     assertAuthenticated();
     access.assertCurrent();
@@ -132,12 +135,9 @@ export async function handleGatewayExtensionUpgrade(
   }
 
   const protocols = requestProtocols(req);
-  // Gateway resolves trusted-proxy attribution before plugin dispatch. The raw
-  // peer is only a fallback for direct harnesses outside that request scope.
-  const source =
-    getPluginRuntimeGatewayRequestScope()?.client?.clientIp ??
-    req.socket?.remoteAddress ??
-    "unknown";
+  // Gateway records trusted-proxy attribution before plugin dispatch; direct harnesses
+  // outside the Gateway fall back to the raw peer.
+  const source = resolveRequestClientIp(req) ?? "unknown";
   const token = readExtensionRelayToken();
   if (!token) {
     invalidateBrowserRelayAuthV2Authority();
@@ -176,6 +176,7 @@ export async function handleGatewayExtensionUpgrade(
               return await prepareGatewayIngress(
                 await resolveGatewayRelay(resource),
                 ws,
+                authority,
                 assertAuthenticated,
               );
             },
@@ -222,16 +223,10 @@ export async function handleGatewayExtensionUpgrade(
     ws.pause();
     // Borrowed ingress never passes through the local bridge's socket binding.
     ws.on("error", (err) => log.warn(`relay socket error: ${String(err)}`));
-    if (
-      !authority.registerAuthenticatedConnection(ws, () =>
-        ws.close(4003, "browser relay key rotated"),
-      )
-    ) {
-      ws.terminate();
+    if (!trackAuthenticatedRelaySocket(authority, ws)) {
       return;
     }
-    ws.once("close", () => authority.releaseConnection(ws));
-    void prepareGatewayIngress(resolved, ws, assertAuthenticated)
+    void prepareGatewayIngress(resolved, ws, authority, assertAuthenticated)
       .then((attach) => {
         if (ws.readyState === 1) {
           attach();

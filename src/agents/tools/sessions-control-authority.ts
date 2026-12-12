@@ -1,6 +1,6 @@
 import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
+import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { resolveOperatorRolePolicyForAssignment } from "../../gateway/operator-role-policy.js";
 import { createSyntheticPluginRuntimeClient } from "../../gateway/server-plugin-runtime-client.js";
 import { authorizePreparedSessionMutation } from "../../gateway/session-sharing-policy.js";
 import { prepareSessionMutationFacts } from "../../gateway/session-sharing-preparation.js";
@@ -18,29 +18,27 @@ export async function prepareSessionControlTarget(params: {
   sessionKey: string;
   expectedSessionId?: string;
   expectedLifecycleRevision?: string | null;
-  operation: "archive" | "restore" | "stop";
+  operation: "archive" | "restore" | "stop" | "snooze";
   authority?: AdmittedRunOperatorAuthority;
-}): Promise<{
-  sessionId: string;
-  lifecycleRevision: string | null;
-  assertCurrent(): void;
-  release(): void;
-}> {
+}) {
   // Identity-only callers compose their own invocation guard. In particular, accepted
   // continuations must acquire fresh authority instead of retaining a completed tool.
   const source = params.authority ? captureSessionControlAuthority(params.authority) : undefined;
   const gateway = getInProcessGatewayToolContext();
   const currentConfig = () =>
     gateway ? (gateway.getCommittedRuntimeConfig ?? gateway.getRuntimeConfig)() : params.cfg;
-  const assertSourceCurrent = () => {
-    if (gateway && getInProcessGatewayToolContext() !== gateway) {
-      throw new ToolAuthorizationError("Session control Gateway instance changed.");
-    }
-    source?.assertCurrent();
-    if (source && !source.allows("operator.write")) {
-      throw new ToolAuthorizationError("Session controls require operator.write.");
-    }
-  };
+  const assertSourceCurrent = composeSessionSourceAssertion(
+    [source?.assertCurrent],
+    (assertSource) => {
+      if (gateway && getInProcessGatewayToolContext() !== gateway) {
+        throw new ToolAuthorizationError("Session control Gateway instance changed.");
+      }
+      assertSource();
+      if (source && !source.allows("operator.write")) {
+        throw new ToolAuthorizationError("Session controls require operator.write.");
+      }
+    },
+  );
   assertSourceCurrent();
   const facts = await prepareSessionMutationFacts({
     cfg: params.cfg,
@@ -69,8 +67,7 @@ export async function prepareSessionControlTarget(params: {
       ? await prepareUserProfileRoleAuthority(source.authority.profileId)
       : undefined;
     const profileIds = new Set(profile ? [profile.profileId, ...profile.aliases] : []);
-    const assertCurrent = () => {
-      assertSourceCurrent();
+    const assertTargetCurrent = () => {
       const cfg = currentConfig();
       const currentFacts = facts.readCurrent(cfg);
       const current = currentFacts.target.entry;
@@ -83,7 +80,7 @@ export async function prepareSessionControlTarget(params: {
       if (!source) {
         return;
       }
-      if (!profile || profile.profileId !== source.authority.profileId || !profile.isCurrent()) {
+      if (!profile || profile.profileId !== source.authority.profileId) {
         throw new ToolAuthorizationError(
           "Session controls require a current authenticated profile.",
         );
@@ -103,19 +100,16 @@ export async function prepareSessionControlTarget(params: {
         },
         currentFacts,
         {
-          policy: resolveOperatorRolePolicyForAssignment(
-            profile.profileId,
-            profile.role,
-            cfg,
-            profile.githubLogin ?? null,
-          ),
+          // The role this turn was admitted with; a role change applies to the next turn.
+          policy: source.authority.readCurrentRoleFacts?.().policy,
           aliases: new Set(profile.aliases),
         },
       );
       if (denied) {
         throw new ToolAuthorizationError("Session control access was revoked or denied.");
       }
-      if (source.allows("operator.admin")) {
+      // Sidebar snooze/wake requires ordinary write access, not archive's creator check.
+      if (params.operation === "snooze" || source.allows("operator.admin")) {
         return;
       }
       const creatorId = sessionCreatorProfileId(current.createdActor);
@@ -131,6 +125,7 @@ export async function prepareSessionControlTarget(params: {
         );
       }
     };
+    const assertCurrent = composeSessionSourceAssertion([assertSourceCurrent, assertTargetCurrent]);
     assertCurrent();
     // Consume committed owner publications even when no action is executing. A later
     // reassignment must not revive a capture that lost its original target authority.
@@ -142,7 +137,7 @@ export async function prepareSessionControlTarget(params: {
         return;
       }
       try {
-        assertCurrent();
+        assertTargetCurrent();
       } catch {
         release();
       }

@@ -1,17 +1,22 @@
 import { join } from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, expect, it, onTestFinished, vi } from "vitest";
+import { delegateCompactionToRuntime } from "../../context-engine/delegate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { createApiKeyCredential } from "../auth-profiles/credential-fixtures.test-support.js";
+import { prepareSharedAuthStoreOwnershipForNative } from "../auth-profiles/path-resolve.native.js";
 import {
-  acquireAgentRunPreparedModelRuntimeMock,
+  clearRuntimeAuthProfileStoreSnapshotCore,
+  setRuntimeAuthProfileStoreSnapshot,
+} from "../auth-profiles/runtime-snapshots.js";
+import type { AuthProfileStore } from "../auth-profiles/types.js";
+import { prepareAgentRuntimeAuth } from "../runtime-plan/prepare-auth.js";
+import { installSessionPlacementAdmissionProvider } from "../session-placement-admission.js";
+import {
   contextEngineCompactMock,
-  enqueueCommandInLaneMock,
-  resolveContextEngineMock,
-  resolveModelAsyncMock,
   getApiKeyForModelMock,
   loadCompactHooksHarness,
   resetCompactHooksHarnessMocks,
+  resolveContextEngineMock,
   resolveModelMock,
   sessionCompactImpl,
 } from "./compact.hooks.harness.js";
@@ -23,11 +28,13 @@ const [
   { ensureAuthProfileStoreWithoutExternalProfiles },
   { AsyncWorkScope },
   { prepareProviderRuntimeAuth },
+  { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot },
 ] = await Promise.all([
   import("../../config/sessions/session-accessor.js"),
   import("../model-auth.js"),
   import("../../shared/async-work-scope.js"),
   import("../../plugins/provider-runtime.js"),
+  import("../../config/runtime-snapshot.js"),
 ]);
 const tempDirs = useSessionStoreTempDirs(afterAll, "openclaw-compaction-auth-");
 
@@ -98,7 +105,7 @@ it.each(["lookup", "hook", "allowed"] as const)(
         model: "gpt-primary",
         trigger: "budget",
         abortSignal: controller.signal,
-        config: { agents: { defaults: { compaction: { model: "openai/gpt-primary" } } } },
+        config: {},
       }),
     );
     expect(getApiKeyForModelMock).toHaveBeenCalled();
@@ -114,6 +121,62 @@ it.each(["lookup", "hook", "allowed"] as const)(
           stage === "allowed" ? 1 : 0,
         );
       }
+    }
+  },
+);
+
+it.each([false, true])(
+  "retains sandbox placement through queued engine preparation (revoked=%s)",
+  async (revoke) => {
+    const baseParams = await prepareCompactionParams();
+    let revoked = false;
+    const dispose = vi.fn();
+    const provider = {
+      async prepareSandbox() {
+        return {
+          sandbox: null,
+          assertCurrent() {
+            if (revoked) {
+              throw new Error("placement revoked during engine preparation");
+            }
+          },
+          [Symbol.dispose]: dispose,
+        };
+      },
+    };
+    const uninstall = installSessionPlacementAdmissionProvider({
+      ...provider,
+      assertCompactionSuccessorAllowed() {},
+      executeLocalTurn: async (_claim, run) => await run(),
+      executeTurn: async (_claim, _params, run) => await run(),
+    });
+    resolveContextEngineMock.mockImplementation(async () => {
+      revoked = revoke;
+      return { info: { ownsCompaction: true }, compact: contextEngineCompactMock };
+    });
+    setRuntimeConfigSnapshot({});
+    try {
+      const operation = runOwnedCompaction(() =>
+        compactEmbeddedAgentSession({
+          ...baseParams,
+          provider: "openai",
+          model: "gpt-primary",
+          trigger: "manual",
+          enqueue: async (task) => await task(),
+        }),
+      );
+      if (revoke) {
+        await expect(operation).rejects.toThrow("placement revoked during engine preparation");
+        expect(contextEngineCompactMock).not.toHaveBeenCalled();
+      } else {
+        await operation;
+        expect(contextEngineCompactMock).toHaveBeenCalledOnce();
+      }
+      expect(resolveContextEngineMock).toHaveBeenCalled();
+      expect(dispose).toHaveBeenCalledOnce();
+    } finally {
+      uninstall();
+      clearRuntimeConfigSnapshot();
     }
   },
 );
@@ -134,16 +197,14 @@ it.each(["direct", "queued"] as const)(
     vi.mocked(ensureAuthProfileStoreWithoutExternalProfiles).mockReturnValue(authStore);
     const params = {
       ...baseParams,
-      provider: "openai",
-      model: "gpt-primary",
+      provider: "summary",
+      model: "compact-model",
       trigger: "budget" as const,
       forcePreflight: true,
-      preflightRequired: true,
       config: {
         agents: {
           defaults: {
-            model: { primary: "openai/gpt-primary", fallbacks: ["openai/gpt-fallback"] },
-            compaction: { model: "summary/compact-model" },
+            model: { primary: "summary/compact-model", fallbacks: ["openai/gpt-fallback"] },
           },
         },
       },
@@ -171,96 +232,89 @@ it.each(["direct", "queued"] as const)(
   },
 );
 
-it("uses the admitted config, storage, and persisted parent budget throughout queued compaction", async () => {
-  const { workspaceDir, sessionTarget } = await prepareCompactionParams();
-  const [lanes, actualLanes] = await Promise.all([
-    import("./lanes.js"),
-    vi.importActual<typeof import("./lanes.js")>("./lanes.js"),
-  ]);
-  const resolveGlobalLane = vi.mocked(lanes.resolveGlobalLane);
-  const previousResolveGlobalLane = resolveGlobalLane.getMockImplementation();
-  resolveGlobalLane.mockImplementation(actualLanes.resolveGlobalLane);
+it.each(["cross-provider", "same-model", "user-pin"])("compacts with %s", async (mode) => {
+  const sameRoute = mode !== "cross-provider";
+  const sessionPin = mode === "user-pin";
+  const backupProvider = sameRoute ? "primary" : "backup";
+  const backupProfileId = sameRoute ? "primary:backup" : "backup:default";
+  const baseParams = await prepareCompactionParams();
+  const agentDir = join(baseParams.workspaceDir, "agent");
+  const authStore: AuthProfileStore = {
+    version: 1,
+    profiles: {
+      "primary:default": createApiKeyCredential("primary", "test-primary-key"),
+      [backupProfileId]: createApiKeyCredential(backupProvider, "test-backup-key"),
+    },
+    order: { primary: ["primary:default"] },
+    usageStats: sessionPin
+      ? {}
+      : {
+          "primary:default": {
+            cooldownUntil: Date.now() + 3_600_000,
+            cooldownReason: "rate_limit",
+          },
+        },
+  };
+  const runtimeAuthPlan = sameRoute
+    ? prepareAgentRuntimeAuth({
+        provider: "primary",
+        modelId: "model",
+        harnessId: "openclaw",
+        sessionAuthProfileId: sessionPin ? "primary:default" : undefined,
+        sessionAuthProfileSource: sessionPin ? "user" : undefined,
+        authProfileStore: { ...authStore, usageStats: {} },
+        env: {},
+      }).plan
+    : undefined;
+  prepareSharedAuthStoreOwnershipForNative();
+  setRuntimeAuthProfileStoreSnapshot(authStore, agentDir);
   onTestFinished(() => {
-    resolveGlobalLane.mockReset();
-    if (previousResolveGlobalLane) {
-      resolveGlobalLane.mockImplementation(previousResolveGlobalLane);
-    }
+    clearRuntimeAuthProfileStoreSnapshotCore(agentDir);
   });
-  const spawningSessionKey = "agent:main:compaction-parent";
-  await upsertSessionEntryCore(sessionTarget, {
-    sessionId: sessionTarget.sessionId,
-    spawnedBy: spawningSessionKey,
-    updatedAt: 1,
+  vi.mocked(ensureAuthProfileStoreWithoutExternalProfiles).mockReturnValue(authStore);
+  resolveContextEngineMock.mockResolvedValue({
+    info: { ownsCompaction: false },
+    compact: vi.fn(delegateCompactionToRuntime),
   });
-  const admittedAgentDir = join(workspaceDir, "admitted-agent");
-  const requestedConfig = {
-    agents: { defaults: { compaction: { model: "openai/requested-model" } } },
-  };
-  const admittedConfig = {
-    agents: { defaults: { compaction: { model: "openai/admitted-model" } } },
-  };
-  const acquire = expectDefined(
-    acquireAgentRunPreparedModelRuntimeMock.getMockImplementation(),
-    "prepared runtime acquisition",
-  );
-  acquireAgentRunPreparedModelRuntimeMock.mockImplementationOnce(async (input) =>
-    acquire({ ...input, config: admittedConfig, agentDir: admittedAgentDir }),
-  );
+  if (sessionPin) {
+    sessionCompactImpl.mockRejectedValueOnce(new Error("404 The model `model` does not exist"));
+  }
 
   const result = await runOwnedCompaction(() =>
     compactEmbeddedAgentSession({
-      ...sessionTarget,
-      sessionTarget,
-      sessionFile: sessionTarget.sessionKey,
-      workspaceDir,
-      allowGatewaySubagentBinding: true,
-      provider: "openai",
-      model: "gpt-5.6-luna",
-      config: requestedConfig,
-      lane: "subagent",
+      ...baseParams,
+      agentDir,
+      provider: "primary",
+      model: "model",
+      authProfileId: sessionPin ? "primary:default" : undefined,
+      authProfileIdSource: sessionPin ? "user" : undefined,
+      runtimeAuthPlan,
+      trigger: "budget",
+      config: {
+        agents: {
+          defaults: {
+            model: {
+              primary: "primary/model",
+              fallbacks: [
+                sessionPin
+                  ? "primary/larger@primary:backup"
+                  : sameRoute
+                    ? "primary/model@primary:backup"
+                    : "backup/model",
+              ],
+            },
+          },
+        },
+      },
     }),
   );
 
-  expect(result).toMatchObject({ ok: true, compacted: true });
-  expect(enqueueCommandInLaneMock).toHaveBeenCalledWith(
-    `subagent:${spawningSessionKey}`,
-    expect.any(Function),
-    expect.any(Object),
-  );
-  const { snapshot, [Symbol.asyncDispose]: release } = await expectDefined(
-    acquireAgentRunPreparedModelRuntimeMock.mock.results[0]?.value,
-    "admitted runtime lease",
-  );
-  const derive = expectDefined(
-    acquireAgentRunPreparedModelRuntimeMock.mock.calls[0]?.[1]?.deriveRuntimePluginSelections,
-    "admitted compaction selection recipe",
-  );
-  expect(
-    derive({ config: admittedConfig, metadataSnapshot: snapshot.metadataSnapshot }),
-  ).toMatchObject([{ provider: "openai", modelId: "admitted-model", agentId: "main" }]);
-  expect(resolveContextEngineMock).toHaveBeenCalledWith(admittedConfig, {
-    agentDir: admittedAgentDir,
-    workspaceDir,
-  });
-  expect(resolveModelAsyncMock).toHaveBeenCalledWith(
-    "openai",
-    "admitted-model",
-    admittedAgentDir,
-    admittedConfig,
-    expect.objectContaining({ preparedModelRuntime: snapshot, skipAgentDiscovery: true }),
-  );
-  expect(contextEngineCompactMock).toHaveBeenCalledWith(
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, compacted: true });
+  expect(sessionCompactImpl).toHaveBeenCalledTimes(sessionPin ? 2 : 1);
+  expect(getApiKeyForModelMock).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      runtimeContext: expect.objectContaining({
-        config: admittedConfig,
-        agentDir: admittedAgentDir,
-        workspaceDir,
-        provider: "openai",
-        model: "admitted-model",
-        sessionTarget,
-      }),
+      profileId: sessionPin ? "primary:default" : backupProfileId,
+      model: expect.objectContaining({ id: sessionPin ? "larger" : "model" }),
     }),
   );
-  expect(release).toHaveBeenCalledOnce();
-  expect(requestedConfig.agents.defaults.compaction.model).toBe("openai/requested-model");
 });

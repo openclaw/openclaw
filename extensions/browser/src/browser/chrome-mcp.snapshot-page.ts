@@ -5,6 +5,7 @@ import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   evaluateChromeMcpScript,
   takeChromeMcpScreenshotOnTarget,
+  takeChromeMcpSnapshotOnTarget,
   type ChromeMcpScreenshotOptions,
 } from "./chrome-mcp-actions.js";
 import {
@@ -13,11 +14,8 @@ import {
   type ChromeMcpTargetOperation,
 } from "./chrome-mcp-contracts.js";
 import { extractJsonMessage } from "./chrome-mcp-result.js";
-import {
-  callTool,
-  resolveChromeMcpSnapshotRef,
-  withChromeMcpTarget,
-} from "./chrome-mcp-routing.js";
+import { resolveChromeMcpSnapshotRef, withChromeMcpTarget } from "./chrome-mcp-routing.js";
+import { buildChromeMcpRouteSnapshot } from "./chrome-mcp.snapshot-result.js";
 import type { SnapshotUrlEntry } from "./snapshot-urls.js";
 
 const CHROME_MCP_OVERLAY_ATTR = "data-openclaw-mcp-overlay";
@@ -57,18 +55,21 @@ export async function collectChromeMcpSnapshotUrls(
     : [];
 }
 
-/** Keep labels, capture, and document cleanup in one target operation. */
-export async function withChromeMcpLabels<T>(
-  params: ChromeMcpTargetOperation & { refs: string[]; clipToRef?: boolean },
-  capture: (
-    labels: { labels: number; skipped: number },
-    screenshot: (options: ChromeMcpScreenshotOptions) => Promise<Buffer>,
-  ) => Promise<T>,
-): Promise<T> {
+export async function takeChromeMcpLabeledScreenshot(
+  params: ChromeMcpTargetOperation &
+    ChromeMcpScreenshotOptions & { refs?: string[]; clipToRef?: boolean },
+): Promise<{ buffer: Buffer; labels: number; skipped: number; truncated?: true }> {
   return await withChromeMcpTarget(params, async (target) => {
+    const built = params.refs
+      ? undefined
+      : buildChromeMcpRouteSnapshot({ root: await takeChromeMcpSnapshotOnTarget(params, target) });
+    if (built) {
+      await target.assertDocumentAllowed?.(target.capturedDocument?.uid);
+    }
+    const refs = params.refs ?? Object.keys(built?.refs ?? {});
     const documents = new Map<string, { refs: string[]; uids: string[] }>();
-    for (const ref of params.refs) {
-      const binding = resolveChromeMcpSnapshotRef(target.lease.session, params.targetId, ref);
+    for (const ref of refs) {
+      const binding = resolveChromeMcpSnapshotRef(target.session, params.targetId, ref);
       if (!binding.documentUid) {
         throw new Error(
           "Snapshot ref has no owning document. Take a new snapshot before labeling.",
@@ -87,14 +88,11 @@ export async function withChromeMcpLabels<T>(
     const evaluate = async (documentUid: string, fn: string, uids: string[] = []) => {
       try {
         return extractJsonMessage(
-          await callTool(
-            params.profileName,
-            target.profileOptions,
+          await target.callTool(
             "evaluate_script",
             { pageId: target.pageId, function: fn, args: [documentUid, ...uids] },
             // Once dispatched, label mutations must settle before their document is cleaned.
             { timeoutMs: params.timeoutMs },
-            target.lease,
           ),
         );
       } catch (error) {
@@ -102,7 +100,7 @@ export async function withChromeMcpLabels<T>(
       }
     };
     let labels = 0;
-    let captured: T;
+    let buffer: Buffer;
     let cleanup: PromiseSettledResult<unknown>[];
     try {
       for (const [documentUid, group] of documents) {
@@ -156,29 +154,23 @@ export async function withChromeMcpLabels<T>(
         labels += count;
       }
       params.signal?.throwIfAborted();
-      captured = await capture(
-        { labels, skipped: params.refs.length - labels },
-        async (options) => {
-          params.signal?.throwIfAborted();
-          const buffer = await takeChromeMcpScreenshotOnTarget(
-            { ...params, ...options, signal: undefined },
-            target,
-          );
-          params.signal?.throwIfAborted();
-          return buffer;
-        },
-      );
+      buffer = await takeChromeMcpScreenshotOnTarget({ ...params, signal: undefined }, target);
+      params.signal?.throwIfAborted();
     } finally {
       cleanup = await Promise.allSettled(
-        touchedDocuments.map((documentUid) =>
-          evaluate(
+        touchedDocuments.map(async (documentUid) => {
+          const url = await evaluate(
             documentUid,
             `(documentRoot) => {
           const doc = documentRoot.nodeType === 9 ? documentRoot : documentRoot.ownerDocument;
           doc.querySelectorAll('[${CHROME_MCP_OVERLAY_ATTR}="${token}"]').forEach((node) => node.remove());
+          return doc === document ? location.href : null;
         }`,
-          ),
-        ),
+          );
+          if (target.capturedDocument?.uid === documentUid) {
+            target.capturedDocument.url = url;
+          }
+        }),
       );
     }
     for (const result of cleanup) {
@@ -190,6 +182,6 @@ export async function withChromeMcpLabels<T>(
         throw toErrorObject(result.reason, "Chrome MCP label cleanup failed");
       }
     }
-    return captured;
+    return { buffer, labels, skipped: refs.length - labels, truncated: built?.truncated };
   });
 }

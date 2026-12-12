@@ -1,18 +1,20 @@
 // Runtime registry loader assembles process-root plugin runtimes from config metadata.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentEntries } from "../../agents/agent-scope-config.js";
+import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withActivatedPluginIds } from "../activation-context.js";
 import {
   resolveChannelPluginIds,
-  resolveConfiguredChannelPluginIds,
+  resolveConfiguredChannelPluginIdsAsync,
 } from "../channel-plugin-ids.js";
 import { normalizePluginsConfig } from "../config-state.js";
-import { resolveEffectivePluginIds } from "../effective-plugin-ids.js";
+import { resolveEffectivePluginIdsAsync } from "../effective-plugin-ids.js";
 import { collectConfiguredMemoryEmbeddingProviderIds } from "../gateway-startup-plugin-ids.js";
 import { createInstalledPluginIndexScopeLookup } from "../installed-plugin-index-scope-lookup.js";
 import { loadAndActivateRootPluginRegistry } from "../loader.js";
 import { hasNonEmptyPluginIdScope } from "../plugin-scope.js";
+import { clearActivePluginRegistry } from "../runtime.js";
 import { buildPluginRuntimeLoadOptions } from "./load-context.js";
 import { resolvePluginRuntimeLoadContext } from "./load-context.resolve.js";
 
@@ -79,41 +81,6 @@ function resolveSandboxBackendPluginIds(
   return [...pluginIds].toSorted();
 }
 
-function resolveScopePluginIds(params: {
-  scope: PluginRegistryScope;
-  context: ReturnType<typeof resolvePluginRuntimeLoadContext>;
-  persistedSandboxBackendIds?: readonly string[];
-}): string[] {
-  if (params.scope === "configured-channels") {
-    return resolveConfiguredChannelPluginIds({
-      config: params.context.config,
-      activationSourceConfig: params.context.activationSourceConfig,
-      workspaceDir: params.context.workspaceDir,
-      env: params.context.env,
-    });
-  }
-  if (params.scope === "channels") {
-    return resolveChannelPluginIds({
-      config: params.context.config,
-      workspaceDir: params.context.workspaceDir,
-      env: params.context.env,
-    });
-  }
-  if (params.scope === "memory") {
-    // Memory CLI commands must use the same backend and embedding adapters as
-    // Gateway, without activating unrelated explicitly enabled plugins.
-    return resolveMemoryPluginIds(params.context);
-  }
-  if (params.scope === "sandbox-backends") {
-    return resolveSandboxBackendPluginIds(params.context, params.persistedSandboxBackendIds);
-  }
-  return resolveEffectivePluginIds({
-    config: params.context.rawConfig,
-    workspaceDir: params.context.workspaceDir,
-    env: params.context.env,
-  });
-}
-
 export async function ensurePluginRegistryLoaded(options?: {
   scope?: PluginRegistryScope;
   config?: OpenClawConfig;
@@ -121,14 +88,44 @@ export async function ensurePluginRegistryLoaded(options?: {
   env?: NodeJS.ProcessEnv;
   workspaceDir?: string;
   persistedSandboxBackendIds?: readonly string[];
-}): Promise<void> {
+}): Promise<() => Promise<void>> {
   const scope = options?.scope ?? "all";
-  const context = resolvePluginRuntimeLoadContext(options);
-  const pluginIds = resolveScopePluginIds({
-    scope,
-    context,
-    persistedSandboxBackendIds: options?.persistedSandboxBackendIds,
+  const context = resolvePluginRuntimeLoadContext({
+    ...options,
+    config: options?.config ?? (await captureRuntimeConfigAsyncReader()()),
   });
+  let pluginIds: string[];
+  switch (scope) {
+    case "configured-channels":
+      pluginIds = await resolveConfiguredChannelPluginIdsAsync({
+        config: context.config,
+        activationSourceConfig: context.activationSourceConfig,
+        workspaceDir: context.workspaceDir,
+        env: context.env,
+      });
+      break;
+    case "channels":
+      pluginIds = resolveChannelPluginIds({
+        config: context.config,
+        workspaceDir: context.workspaceDir,
+        env: context.env,
+      });
+      break;
+    case "memory":
+      // Memory CLI commands must use the same backend and embedding adapters as
+      // Gateway, without activating unrelated explicitly enabled plugins.
+      pluginIds = resolveMemoryPluginIds(context);
+      break;
+    case "sandbox-backends":
+      pluginIds = resolveSandboxBackendPluginIds(context, options?.persistedSandboxBackendIds);
+      break;
+    default:
+      pluginIds = await resolveEffectivePluginIdsAsync({
+        config: context.rawConfig,
+        workspaceDir: context.workspaceDir,
+        env: context.env,
+      });
+  }
   const activateConfigured = scope === "configured-channels" && pluginIds.length > 0;
   const config = activateConfigured
     ? (withActivatedPluginIds({ config: context.config, pluginIds }) ?? context.config)
@@ -139,7 +136,7 @@ export async function ensurePluginRegistryLoaded(options?: {
         pluginIds,
       }) ?? context.activationSourceConfig)
     : context.activationSourceConfig;
-  await loadAndActivateRootPluginRegistry(
+  const registry = await loadAndActivateRootPluginRegistry(
     buildPluginRuntimeLoadOptions(
       { ...context, config, activationSourceConfig },
       {
@@ -154,4 +151,5 @@ export async function ensurePluginRegistryLoaded(options?: {
       },
     ),
   );
+  return () => clearActivePluginRegistry(registry);
 }

@@ -58,6 +58,14 @@ interface DeviceAuthTokenStore {
   )
 }
 
+private const val DEVICE_TOKEN_KEY_PREFIX = "gateway.deviceToken."
+
+/** Whether any role token for [gatewayId] is stored, under any device identity. */
+internal fun SecurePrefs.hasGatewayDeviceTokens(gatewayId: String): Boolean {
+  val prefix = "$DEVICE_TOKEN_KEY_PREFIX${gatewayId.trim()}."
+  return secureKeys().any { it.startsWith(prefix) && it.removePrefix(prefix).split('.').size == 2 }
+}
+
 /** SecurePrefs-backed implementation of Android gateway device-token storage. */
 class DeviceAuthStore(
   private val prefs: SecurePrefs,
@@ -72,8 +80,7 @@ class DeviceAuthStore(
     deviceId: String,
     role: String,
   ): DeviceAuthEntry? {
-    val key = tokenKey(gatewayId, deviceId, role)
-    val token = prefs.getString(key)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val token = prefs.getString(tokenKey(gatewayId, deviceId, role))?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val normalizedRole = normalizeRole(role)
     val metadata =
       prefs
@@ -101,7 +108,12 @@ class DeviceAuthStore(
       if (replacesStoredToken != null && loadEntry(gatewayId, deviceId, role)?.token != replacesStoredToken.trim()) {
         return@synchronized false
       }
-      val normalizedScopes = normalizeScopes(scopes)
+      val normalizedScopes =
+        scopes
+          .map(String::trim)
+          .filter(String::isNotEmpty)
+          .distinct()
+          .sorted()
       val key = tokenKey(gatewayId, deviceId, role)
       prefs.commitSecureStrings(
         mapOf(
@@ -135,7 +147,7 @@ class DeviceAuthStore(
     gatewayId: String,
     deviceId: String,
     role: String,
-  ): String = "gateway.deviceToken.${keySuffix(gatewayId, deviceId, role)}"
+  ): String = "$DEVICE_TOKEN_KEY_PREFIX${keySuffix(gatewayId, deviceId, role)}"
 
   private fun metadataKey(
     gatewayId: String,
@@ -154,12 +166,4 @@ class DeviceAuthStore(
 
   /** Normalizes role names so node/operator token slots are stable across callers. */
   private fun normalizeRole(role: String): String = role.trim().lowercase()
-
-  /** Stores scopes in deterministic order for display and restart comparisons. */
-  private fun normalizeScopes(scopes: List<String>): List<String> =
-    scopes
-      .map { it.trim() }
-      .filter { it.isNotEmpty() }
-      .distinct()
-      .sorted()
 }

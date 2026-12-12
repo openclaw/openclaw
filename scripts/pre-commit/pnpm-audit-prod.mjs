@@ -108,6 +108,20 @@ export function collectProdResolvedPackagesFromLockfile(lockfileText) {
   const versionsByPackage = new Map();
   const seenSnapshots = new Set();
   const queue = [...lockfile.importers];
+  // These build inputs ship as code in the core and AI bundles.
+  for (const [importer, name] of [
+    [".", "entities"],
+    [".", "tar"],
+    ["packages/ai", "@mistralai/mistralai"],
+  ]) {
+    const bundled = lockfile.importerRoots
+      .get(importer)
+      ?.get("devDependencies")
+      ?.find(({ dependencyName }) => dependencyName === name);
+    if (bundled) {
+      queue.push(bundled);
+    }
+  }
 
   while (queue.length > 0) {
     const next = queue.pop();
@@ -583,7 +597,7 @@ export async function runPnpmAuditProd({
         reason: `No matching ${normalizedMinSeverity} or higher advisories returned by npm bulk for production dependencies.`,
       };
       stdout.write(
-        `${result.reason} Upstream repository advisories were not checked; this is not comprehensive vulnerability clearance.\n`,
+        `${result.reason} Upstream repository advisories were not checked; this is not a full vulnerability assessment.\n`,
       );
       return 0;
     }

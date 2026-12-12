@@ -192,5 +192,22 @@
         "confidence": "none"
       }
     }
+  ],
+  "modelCatalog": {
+    "providers": {
+      "onnx": {
+        "authScope": "plugin",
+        "models": []
+      }
+    }
+  },
+  "providers": [
+    "onnx"
+  ],
+  "providerNames": {
+    "onnx": "ONNX"
+  },
+  "nonSecretAuthMarkers": [
+    "onnx-local"
   ]
 }

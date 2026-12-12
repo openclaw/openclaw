@@ -2,10 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { coercePersistedAuthProfileStore } from "../../../agents/auth-profiles/persisted.js";
 import {
-  inspectPersistedAuthProfileStateRaw,
-  inspectPersistedAuthProfileStoreRaw,
-  inspectPersistedSharedAuthProfileStateRaw,
-  inspectPersistedSharedAuthProfileStoreRaw,
+  readPersistedAuthProfileRows,
   resolveAuthProfileDatabaseFilePaths,
 } from "../../../agents/auth-profiles/sqlite.js";
 import {
@@ -21,20 +18,17 @@ import {
 } from "../../doctor-auth-legacy-paths.js";
 
 function inspectAuthPath(pathname: string): "present" | "missing" | "unreadable" {
-  try {
-    fs.statSync(pathname);
-    return "present";
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      return "unreadable";
-    }
-  }
-  try {
-    fs.lstatSync(pathname);
-    return "unreadable";
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      return "unreadable";
+  for (const [inspect, outcome] of [
+    [fs.statSync, "present"],
+    [fs.lstatSync, "unreadable"],
+  ] as const) {
+    try {
+      inspect(pathname);
+      return outcome;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        return "unreadable";
+      }
     }
   }
 
@@ -87,10 +81,7 @@ export function inspectAuthDatabaseFiles(agentDir: string): "present" | "missing
   }
   const availability = inspectAuthPath(databasePath);
   const sidecarAvailability = sidecarPaths.map((pathname) => inspectAuthPath(pathname));
-  if (
-    availability === "unreadable" ||
-    sidecarAvailability.some((status) => status === "unreadable")
-  ) {
+  if (availability === "unreadable" || sidecarAvailability.includes("unreadable")) {
     return "unreadable";
   }
   if (availability === "present") {
@@ -105,12 +96,7 @@ export function loadCompletePersistedStore(
 ):
   | { status: "ok"; store: AuthProfileStore | null; hasAuthTables: boolean }
   | { status: "invalid" } {
-  const inspection = agentDir
-    ? inspectPersistedAuthProfileStoreRaw(agentDir)
-    : inspectPersistedSharedAuthProfileStoreRaw(env);
-  const stateInspection = agentDir
-    ? inspectPersistedAuthProfileStateRaw(agentDir)
-    : inspectPersistedSharedAuthProfileStateRaw(env);
+  const { store: inspection, state: stateInspection } = readPersistedAuthProfileRows(agentDir, env);
   if (inspection.status === "unreadable" || stateInspection.status === "unreadable") {
     return { status: "invalid" };
   }

@@ -1,10 +1,13 @@
 // npm owns effective prefix resolution; callers consume its layout and launcher facts.
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { resolveExecutablePath } from "./executable-path.js";
 import { pathExists } from "./fs-safe.js";
 import { applyPathPrepend } from "./path-prepend.js";
+import { resolveRuntimeDependencyEntrypointUrlFromDirectory } from "./runtime-process-dependency-url.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
+import { globalPackageManagerProbeOptions } from "./update-global-env.js";
 
 /** npm prefix layout paths needed to install, stage, and expose global bins. */
 export type NpmGlobalPrefixLayout = {
@@ -36,29 +39,21 @@ export function resolveNpmGlobalPrefixLayoutFromGlobalRoot(
     return null;
   }
   const parentDir = path.dirname(normalized);
-  if (path.basename(parentDir) === "lib") {
-    const prefix = path.dirname(parentDir);
-    return {
-      prefix,
-      globalRoot: normalized,
-      binDir: path.join(prefix, "bin"),
-    };
+  const hasLibParent = path.basename(parentDir) === "lib";
+  const windows = process.platform === "win32";
+  if (!hasLibParent && !windows && !options.allowDirectNodeModulesRoot) {
+    return null;
   }
-  if (process.platform === "win32") {
-    return {
-      prefix: parentDir,
-      globalRoot: normalized,
-      binDir: parentDir,
-    };
-  }
-  if (options.allowDirectNodeModulesRoot) {
-    return {
-      prefix: parentDir,
-      globalRoot: normalized,
-      binDir: path.join(normalized, ".bin"),
-    };
-  }
-  return null;
+  const prefix = hasLibParent ? path.dirname(parentDir) : parentDir;
+  return {
+    prefix,
+    globalRoot: normalized,
+    binDir: hasLibParent
+      ? path.join(prefix, "bin")
+      : windows
+        ? prefix
+        : path.join(normalized, ".bin"),
+  };
 }
 
 /**
@@ -89,18 +84,16 @@ export async function probeNpmGlobalPrefix(
     : null;
   // npm owns npmrc precedence and expansion. Use the Node running this launcher,
   // even when PATH's npm belongs to a different Node installation.
-  const argv =
+  const cliUrl =
     cli && path.basename(cli) === "npm-cli.js" && (await pathExists(cli))
-      ? [process.execPath, cli, "prefix", "-g"]
-      : [command, "prefix", "-g"];
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined) {
-      env[key] = value;
-    }
-  }
-  applyPathPrepend(env, [path.dirname(process.execPath)]);
-  const result = await runCommand(argv, { timeoutMs, env }).catch(() => null);
+      ? resolveRuntimeDependencyEntrypointUrlFromDirectory("npm", path.dirname(cli))
+      : undefined;
+  const argv = cliUrl
+    ? [process.execPath, fileURLToPath(cliUrl), "prefix", "-g"]
+    : [command, "prefix", "-g"];
+  const options = globalPackageManagerProbeOptions(timeoutMs);
+  applyPathPrepend(options.env, [path.dirname(process.execPath)]);
+  const result = await runCommand(argv, options).catch(() => null);
   const prefix = result?.code === 0 ? readPackageManagerProbeValue(result.stdout) : "";
   diagnostics.push(`${argv.join(" ")}: ${prefix || "unavailable"}`);
   return prefix && path.isAbsolute(prefix) ? resolveNpmGlobalPrefixLayoutFromPrefix(prefix) : null;

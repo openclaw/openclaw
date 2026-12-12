@@ -5,7 +5,6 @@ import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import {
   listExplicitlyDisabledChannelIdsForConfig,
   listPotentialConfiguredChannelIds,
-  listPotentialConfiguredChannelPresenceSignals,
   type AmbientEnvTriggerPolicy,
 } from "../channels/config-presence.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -15,7 +14,7 @@ import {
   resolveMemoryDreamingPluginConfig,
   resolveMemoryDreamingPluginId,
 } from "../memory-host-sdk/dreaming.js";
-import { readBundledDiscoveryMode } from "./bundled-discovery-state.js";
+import { readBundledDiscoveryModeMemoized } from "./bundled-discovery-state.js";
 import { listExplicitConfiguredChannelIdsForConfig } from "./channel-presence-policy.js";
 import { collectPluginConfigContractMatches } from "./config-contracts.js";
 import {
@@ -47,7 +46,7 @@ export function readStartupBundledDiscoveryMode(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
 ): "compat" | "allowlist" | undefined {
-  const stateMode = readBundledDiscoveryMode({ env });
+  const stateMode = readBundledDiscoveryModeMemoized(env);
   if (stateMode) {
     return stateMode;
   }
@@ -64,50 +63,19 @@ export function readStartupBundledDiscoveryMode(
 function listPotentialEnabledChannelIds(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-  options: {
-    ambientEnvTriggers?: AmbientEnvTriggerPolicy;
-    includePersistedAuthState?: boolean;
-  } = {},
+  ambientEnvTriggers?: AmbientEnvTriggerPolicy,
 ): string[] {
   const disabled = new Set(listExplicitlyDisabledChannelIdsForConfig(config));
   const enabledSignals = [
     ...listPotentialConfiguredChannelIds(config, env, {
       includePersistedAuthState: false,
-      ambientEnvTriggers: options.ambientEnvTriggers,
+      ambientEnvTriggers,
     }),
     ...listExplicitConfiguredChannelIdsForConfig(config),
   ]
     .map((id) => normalizeOptionalLowercaseString(id) ?? "")
     .filter((id) => id && !disabled.has(id));
-  if (options.includePersistedAuthState !== true) {
-    return sortUniquePluginIds(enabledSignals);
-  }
-  const persistedSignals = listPotentialConfiguredChannelPresenceSignals(config, env, {
-    includePersistedAuthState: true,
-    ambientEnvTriggers: options.ambientEnvTriggers,
-  })
-    .filter((signal) => signal.source === "persisted-auth")
-    .map((signal) => normalizeOptionalLowercaseString(signal.channelId) ?? "")
-    .filter(Boolean);
-  // Only persisted-auth evidence bypasses disabled activation during migration.
-  return sortUniquePluginIds([...enabledSignals, ...persistedSignals]);
-}
-
-function resolveGatewayStartupDreamingEngineId(config: OpenClawConfig): string | undefined {
-  const dreamingConfig = resolveMemoryDreamingConfig({
-    pluginConfig: resolveMemoryDreamingPluginConfig(config),
-    cfg: config,
-  });
-  return dreamingConfig.enabled && resolveGatewayStartupDreamingSelectedPluginId(config)
-    ? DEFAULT_MEMORY_DREAMING_PLUGIN_ID
-    : undefined;
-}
-
-function resolveGatewayStartupDreamingSelectedPluginId(config: OpenClawConfig): string | undefined {
-  const selectedPluginId = normalizeOptionalLowercaseString(resolveMemoryDreamingPluginId(config));
-  return selectedPluginId && selectedPluginId !== DEFAULT_MEMORY_DREAMING_PLUGIN_ID
-    ? selectedPluginId
-    : undefined;
+  return sortUniquePluginIds(enabledSignals);
 }
 
 export function blocksPluginStartup(params: {
@@ -136,9 +104,19 @@ export function resolveAuthorizedGatewayStartupDreamingPluginIds(params: {
   index: { plugins: readonly InstalledPluginIndexRecord[] };
   platform?: NodeJS.Platform;
 }): Set<string> {
-  const engineId = resolveGatewayStartupDreamingEngineId(params.config);
-  const dreamingSelectedPluginId = resolveGatewayStartupDreamingSelectedPluginId(params.config);
-  if (!engineId || !params.pluginsConfig.enabled || !params.activationSourcePlugins.enabled) {
+  const dreamingConfig = resolveMemoryDreamingConfig({
+    pluginConfig: resolveMemoryDreamingPluginConfig(params.config),
+    cfg: params.config,
+  });
+  const dreamingSelectedPluginId = resolveMemoryDreamingPluginId(params.config);
+  const engineId = DEFAULT_MEMORY_DREAMING_PLUGIN_ID;
+  if (
+    !dreamingConfig.enabled ||
+    !dreamingSelectedPluginId ||
+    dreamingSelectedPluginId === engineId ||
+    !params.pluginsConfig.enabled ||
+    !params.activationSourcePlugins.enabled
+  ) {
     return new Set();
   }
   if (
@@ -198,27 +176,13 @@ export function resolveMemorySlotStartupPluginId(params: {
   return normalizePluginId(configuredSlot);
 }
 
-export function resolveContextEngineSlotStartupPluginId(params: {
-  activationSourceConfig: OpenClawConfig;
-  activationSourcePlugins: NormalizedPluginsConfig;
-  normalizePluginId: (pluginId: string) => string;
-}): string | undefined {
-  const { activationSourceConfig, activationSourcePlugins, normalizePluginId } = params;
-  const configuredSlot = activationSourceConfig.plugins?.slots?.contextEngine?.trim();
-  if (!configuredSlot) {
-    return undefined;
-  }
-  return resolveSelectedContextEnginePluginIdFromConfig(
-    activationSourcePlugins,
-    normalizePluginId(configuredSlot),
-  );
-}
-
 export function shouldConsiderForGatewayStartup(params: {
   plugin: InstalledPluginIndexRecord;
   manifest: PluginManifestRecord | undefined;
   startupDreamingPluginIds: ReadonlySet<string>;
   memorySlotStartupPluginId?: string;
+  /** Policy ids of opted-in memory backends that start beside the slot owner. */
+  memoryBackendStartupPolicyIds?: ReadonlySet<string>;
   contextEngineSlotStartupPluginId?: string;
 }): boolean {
   return (
@@ -226,7 +190,10 @@ export function shouldConsiderForGatewayStartup(params: {
     params.contextEngineSlotStartupPluginId === params.plugin.pluginId ||
     (params.plugin.startup.memory &&
       (params.startupDreamingPluginIds.has(params.plugin.pluginId) ||
-        params.memorySlotStartupPluginId === params.plugin.pluginId))
+        params.memorySlotStartupPluginId === params.plugin.pluginId ||
+        params.memoryBackendStartupPolicyIds?.has(
+          normalizePluginPolicyId(params.plugin.pluginId),
+        ) === true))
   );
 }
 
@@ -296,20 +263,25 @@ export function addConfiguredSlotPluginIds(
     activationSourceConfig: OpenClawConfig;
     activationSourcePlugins: NormalizedPluginsConfig;
     lookup: InstalledPluginIndexScopeLookup;
+    index: InstalledPluginIndex;
   },
 ): void {
-  for (const resolveSlot of [
-    resolveMemorySlotStartupPluginId,
-    resolveContextEngineSlotStartupPluginId,
-  ]) {
-    const pluginId = resolveSlot({
-      activationSourceConfig: params.activationSourceConfig,
-      activationSourcePlugins: params.activationSourcePlugins,
-      normalizePluginId: params.lookup.normalizePluginId,
-    });
-    if (pluginId) {
-      target.add(pluginId);
-    }
+  const memorySlot = resolveMemorySlotStartupPluginId({
+    activationSourceConfig: params.activationSourceConfig,
+    activationSourcePlugins: params.activationSourcePlugins,
+    normalizePluginId: params.lookup.normalizePluginId,
+  });
+  if (memorySlot) {
+    target.add(memorySlot);
+  }
+  const contextEngineSlot = resolveSelectedContextEnginePluginIdFromConfig(
+    params.activationSourcePlugins,
+    params.activationSourcePlugins.slots.contextEngine,
+    params.index.plugins,
+    params.lookup.normalizePluginId,
+  );
+  if (contextEngineSlot) {
+    target.add(contextEngineSlot);
   }
 }
 
@@ -317,14 +289,10 @@ export function collectConfiguredStartupChannelIds(params: {
   configs: readonly OpenClawConfig[];
   env: NodeJS.ProcessEnv;
   ambientEnvTriggers?: AmbientEnvTriggerPolicy;
-  includePersistedAuthState?: boolean;
 }): string[] {
   return sortUniquePluginIds(
     params.configs.flatMap((config) =>
-      listPotentialEnabledChannelIds(config, params.env, {
-        ambientEnvTriggers: params.ambientEnvTriggers,
-        includePersistedAuthState: params.includePersistedAuthState,
-      }),
+      listPotentialEnabledChannelIds(config, params.env, params.ambientEnvTriggers),
     ),
   );
 }
@@ -370,6 +338,10 @@ export function collectValidationConfiguredRefs(config: OpenClawConfig) {
   }
   const shorthandModelRefs: string[] = [];
   for (const ref of collectConfiguredModelRefs(config)) {
+    // Startup resolves Decision providers through their capability contract instead.
+    if (ref.capability === "decision") {
+      continue;
+    }
     const slashIndex = ref.value.indexOf("/");
     if (slashIndex > 0) {
       pushProviderId(ref.value.slice(0, slashIndex));

@@ -4,13 +4,11 @@ import type {
   OpenClawConfig,
   TelegramAccountConfig,
 } from "openclaw/plugin-sdk/config-contracts";
+import type { PluginCommandDispatch } from "openclaw/plugin-sdk/plugin-command-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
-import type { TelegramBotDeps } from "./bot-deps.js";
 import type {
   BuildTelegramMessageContextParams,
-  TelegramMediaRef,
-  TelegramMessageContextOptions,
-  TelegramPromptContextEntry,
+  TelegramChannelIngressResolver,
 } from "./bot-message-context.types.js";
 import type {
   TelegramMessageProcessingResult,
@@ -20,7 +18,6 @@ import type { TelegramUpdateKeyContext } from "./bot-updates.js";
 import type { TelegramBotOptions } from "./bot.types.js";
 import type { TelegramContext } from "./bot/types.js";
 import type { TelegramTransport } from "./fetch.js";
-import type { TelegramReplyChainEntry } from "./message-cache-codec.js";
 import type { TelegramThreadSpec } from "./thread-spec.js";
 
 export type TelegramPendingInboundTarget = {
@@ -46,24 +43,34 @@ type TelegramMessageProcessorTurnContext = {
   ) => Promise<TelegramMessageProcessingResult> | TelegramMessageProcessingResult;
 };
 
-type ProcessTelegramMessageOptions = {
+type ProcessTelegramMessageOptions = Pick<
+  BuildTelegramMessageContextParams,
+  | "allMedia"
+  | "storeAllowFrom"
+  | "options"
+  | "replyMedia"
+  | "replyChain"
+  | "promptContext"
+  | "resolveSenderMedia"
+  | "resolveBufferedReplyMedia"
+> & {
   ctx: TelegramContext;
-  allMedia: TelegramMediaRef[];
-  storeAllowFrom: string[];
   turnContext: TelegramMessageProcessorTurnContext;
-  options?: TelegramMessageContextOptions;
-  replyMedia?: TelegramMediaRef[];
-  replyChain?: TelegramReplyChainEntry[];
-  promptContext?: TelegramPromptContextEntry[];
 };
 
 type ProcessTelegramMessage = (
   options: ProcessTelegramMessageOptions,
 ) => Promise<TelegramMessageProcessingResult>;
 
-export type TelegramResolvedGroupConfig = ReturnType<
-  BuildTelegramMessageContextParams["resolveTelegramGroupConfig"]
->;
+/** Runs a native plugin command that continued as a native command turn in the message pipeline. */
+export type TelegramPluginCommandContinuation = (params: {
+  ctx: TelegramContext;
+  threadSpec: TelegramThreadSpec;
+  storeAllowFrom: string[];
+  /** The command sender, admitted by the command gate and bound to the continued turn. */
+  channelIngress: TelegramChannelIngressResolver;
+  pluginCommandDispatch: PluginCommandDispatch;
+}) => Promise<void>;
 
 export type TelegramNativeCommandCallbackDispatcher = (params: {
   botUser: Context["me"];
@@ -73,7 +80,6 @@ export type TelegramNativeCommandCallbackDispatcher = (params: {
 
 type TelegramHandlerLogger = {
   info: (fields: Record<string, unknown>, message: string) => void;
-  warn: (fields: Record<string, unknown>, message: string) => void;
 };
 
 export type RegisterTelegramHandlerParams = {
@@ -87,7 +93,6 @@ export type RegisterTelegramHandlerParams = {
   telegramTransport?: TelegramTransport;
   runtime: RuntimeEnv;
   telegramCfg: TelegramAccountConfig;
-  telegramDeps: TelegramBotDeps;
   resolveGroupPolicy: (chatId: string | number, cfg: OpenClawConfig) => ChannelGroupPolicy;
   resolveGroupActivation: BuildTelegramMessageContextParams["resolveGroupActivation"];
   resolveGroupRequireMention: BuildTelegramMessageContextParams["resolveGroupRequireMention"];

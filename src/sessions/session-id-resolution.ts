@@ -1,8 +1,9 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import type { SessionEntry } from "../config/sessions.js";
+import type { SessionEntry } from "../config/sessions/types.js";
+import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
 import { toAgentRequestSessionKey } from "../routing/session-key.js";
 
-type SessionIdMatch = [string, SessionEntry];
+type SessionIdMatch = [string, Pick<SessionEntry, "updatedAt">];
 type SessionIdMatchSelection =
   | { kind: "none" }
   | { kind: "ambiguous"; sessionKeys: string[] }
@@ -21,13 +22,9 @@ export function resolveSessionIdMatchSelection(
   if (matches.length === 0) {
     return { kind: "none" };
   }
-  const aliases = new Map<string, SessionIdMatch[]>();
-  for (const match of matches) {
-    const key = normalizeLowercaseStringOrEmpty(toAgentRequestSessionKey(match[0]) ?? match[0]);
-    const group = aliases.get(key) ?? [];
-    group.push(match);
-    aliases.set(key, group);
-  }
+  const aliases = groupRecords(matches, (match) =>
+    normalizeLowercaseStringOrEmpty(toAgentRequestSessionKey(match[0]) ?? match[0]),
+  );
   const normalizedId = normalizeLowercaseStringOrEmpty(sessionId);
   const canonical: SessionIdMatch[] = [];
   const structural: SessionIdMatch[] = [];

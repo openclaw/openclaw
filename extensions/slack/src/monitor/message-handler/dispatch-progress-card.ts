@@ -26,7 +26,7 @@ const MAX_VISIBLE_WORK_LINKS = 5;
 type VisibleWorkSessions = Parameters<NonNullable<GetReplyOptions["onVisibleWorkSessions"]>>[0];
 
 export function createSlackDraftProgressCardRuntime(params: {
-  setup: Pick<SlackDispatchSetup, "account" | "cfg" | "ctx" | "prepared" | "slackClient">;
+  setup: Pick<SlackDispatchSetup, "cfg" | "prepared" | "slackClient">;
   draftStream: ReturnType<typeof createSlackDraftStream> | undefined;
   enabled: boolean;
   detailed: boolean;
@@ -36,7 +36,8 @@ export function createSlackDraftProgressCardRuntime(params: {
   getSnapshot: () => ChannelProgressDraftCompositorSnapshot;
   getThreadTs: () => string | undefined;
 }) {
-  const { account, cfg, ctx, prepared, slackClient } = params.setup;
+  const { cfg, prepared, slackClient } = params.setup;
+  const { account, ctx } = prepared;
   let finalStatus: Exclude<DraftProgressCardState, "working"> | undefined;
   const visibleWorkSessions = new Map<string, VisibleWorkSessions[number]>();
 
@@ -115,7 +116,9 @@ export function createSlackDraftProgressCardRuntime(params: {
     status: Exclude<DraftProgressCardState, "working">,
     options: { snapshot?: ChannelProgressDraftCompositorSnapshot; postIfMissing?: boolean } = {},
   ): Promise<boolean> => {
-    if (!params.draftStream || !params.enabled) {
+    // A native turn has no draft card; it posts one only as the terminal
+    // line for a native card Slack left in its running state.
+    if (!params.draftStream || (!params.enabled && !options.postIfMissing)) {
       return false;
     }
     await params.draftStream.dropDetachedMessages();

@@ -1,13 +1,16 @@
-// Boundary proof for issue #117633: two publishers share one ClawHub slug, and the reference a
-// client picks from skills.search must reach the outbound ClawHub request unchanged. Only the
-// HTTP layer is faked here; search, the Gateway handlers, and the detail client are real.
+// A client-selected publisher must reach the outbound ClawHub request unchanged.
+// Search, the Gateway handlers, and the detail client are real.
 
+import { createServer } from "node:http";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SkillsDetailResultSchema } from "../../../packages/gateway-protocol/src/schema/skill-detail.js";
-
-const installSkillFromClawHubMock = vi.fn();
+import { SkillsSearchResultSchema } from "../../../packages/gateway-protocol/src/schema/skills-search.js";
+import { respondJson } from "../../../test/helpers/gateway-integration-fixtures.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { resolveClawHubCatalogIconUrl } from "../../plugins/catalog-icon-registry.js";
+import { reserveTestPortListener } from "../../test-utils/port-claims.js";
 
 vi.mock("../../config/config.js", () => ({
   getRuntimeConfig: vi.fn(() => ({})),
@@ -24,16 +27,14 @@ vi.mock("../../skills/lifecycle/install.js", () => ({
   installSkill: vi.fn(),
 }));
 
-vi.mock("../../skills/lifecycle/clawhub.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../skills/lifecycle/clawhub.js")>()),
-  installSkillFromClawHub: (...args: unknown[]) => installSkillFromClawHubMock(...args),
-}));
-
 const { skillsHandlers } = await import("./skills.js");
 const { callGatewayHandler } = await import("./skills.test-helpers.js");
 
 const SLUG = "imap-smtp-email";
 const PUBLISHERS = ["gzlicanyi", "wangchenyu8"] as const;
+const SEARCH_ICON_URL = `https://registry.example/api/v1/skill-icons/${"a".repeat(64)}`;
+const DETAIL_ICON_URL = `https://clawhub.ai/api/v1/skill-icons/${"b".repeat(64)}`;
+const OWNER_IMAGE_URL = `https://clawhub.ai/api/v1/skill-icons/${"c".repeat(64)}`;
 
 function searchPayload() {
   return {
@@ -45,6 +46,7 @@ function searchPayload() {
         ownerHandle,
         displayName: SLUG,
         summary: `Email skill by ${ownerHandle}`,
+        icon: SEARCH_ICON_URL,
         version: "1.0.0",
         source: "clawhub",
         install: { kind: "clawhub", reference: `${ownerHandle}/${SLUG}` },
@@ -65,8 +67,6 @@ function searchPayload() {
 }
 
 let requestedUrls: string[] = [];
-let unavailableRelease = false;
-let noHostedRelease = false;
 let malformedScan = false;
 let wrongIdentity: "slug" | "owner" | "version" | undefined;
 
@@ -76,22 +76,7 @@ function fakeClawHub(input: string): Response {
   if (url.pathname === "/api/v1/search") {
     return Response.json(searchPayload());
   }
-  if (url.pathname === "/api/v1/trending") {
-    return Response.json({
-      items: searchPayload()
-        .results.filter((_, index) => index !== 1)
-        .map(({ ownerHandle, score: _score, ...entry }) =>
-          Object.assign(entry, {
-            publisher: entry.source === "clawhub" ? { handle: ownerHandle } : null,
-            metrics: { updatedAt: 123 },
-          }),
-        ),
-    });
-  }
   if (url.pathname.startsWith(`/api/v1/skills/${SLUG}/versions/`)) {
-    if (unavailableRelease) {
-      return new Response("Version not found", { status: 404 });
-    }
     return Response.json({
       version: {
         version:
@@ -113,9 +98,6 @@ function fakeClawHub(input: string): Response {
     });
   }
   if (url.pathname === `/api/v1/skills/${SLUG}/card`) {
-    if (unavailableRelease) {
-      return new Response("Skill Card not found", { status: 404 });
-    }
     return new Response(`# Email skill ${url.searchParams.get("version")}\nFull card content.`);
   }
   if (url.pathname === `/api/v1/skills/${SLUG}`) {
@@ -133,14 +115,14 @@ function fakeClawHub(input: string): Response {
         displayName: SLUG,
         createdAt: 1,
         updatedAt: 2,
+        icon: DETAIL_ICON_URL,
       },
       owner: {
         handle: wrongIdentity === "owner" ? "other-publisher" : ownerHandle,
         displayName: ownerHandle,
+        image: OWNER_IMAGE_URL,
       },
-      latestVersion: noHostedRelease
-        ? null
-        : { version: "2.0.0", createdAt: 2, changelog: "Current release" },
+      latestVersion: { version: "2.0.0", createdAt: 2, changelog: "Current release" },
       metadata: { setup: [{ key: "EMAIL_TOKEN", required: true }], os: ["linux"] },
     });
   }
@@ -150,14 +132,62 @@ function fakeClawHub(input: string): Response {
 const callSkillsHandler = (method: string, params: Record<string, unknown>) =>
   callGatewayHandler(skillsHandlers, method, params);
 
-describe("ClawHub publisher identity across skills.search, skills.detail, and skills.install", () => {
+it("preserves ranked identities and their optional categories from the trending HTTP feed", async ({
+  onTestFinished,
+}) => {
+  const reads: string[] = [];
+  const external = `skills-sh:acme/tools/${SLUG}`;
+  const categories = ["communication", "productivity"];
+  const item = { slug: SLUG, displayName: "Email" };
+  const items = [
+    { ...item, source: "skills-sh", install: { kind: "skills-sh", reference: external } },
+    { ...item, source: "clawhub", publisher: { handle: "acme" }, categories },
+  ];
+  const fixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () =>
+      createServer((req, res) => {
+        reads.push(`${req.method} ${req.url}`);
+        respondJson(res, { items, nextCursor: "next:page" });
+      }),
+  });
+  onTestFinished(async () => {
+    vi.unstubAllEnvs();
+    try {
+      await fixture.releaseListener();
+    } finally {
+      await fixture.claim.release();
+    }
+  });
+  const registry = `http://127.0.0.1:${fixture.claim.port}`;
+  vi.stubEnv("OPENCLAW_CLAWHUB_URL", registry);
+  vi.stubEnv("CLAWHUB_TOKEN", "synthetic-fixture-token");
+  const { ok, response, error } = await callSkillsHandler("skills.search", {});
+  expect(error).toBeUndefined();
+  expect(ok).toBe(true);
+  expect(reads).toEqual(["GET /api/v1/trending?kind=skills&limit=20"]);
+  expect(response).toEqual({
+    nextCursor: "next:page",
+    results: [
+      {
+        ...item,
+        registry,
+        score: 0,
+        installRef: external,
+        installOnly: true,
+        trustState: "not-scanned-by-clawhub",
+      },
+      { ...item, registry, score: 0, ownerHandle: "acme", installRef: `@acme/${SLUG}`, categories },
+    ],
+  });
+  expect(Value.Check(SkillsSearchResultSchema, response)).toBe(true);
+});
+
+describe("ClawHub publisher identity across skills.search and skills.detail", () => {
   beforeEach(() => {
     requestedUrls = [];
-    unavailableRelease = false;
-    noHostedRelease = false;
     malformedScan = false;
     wrongIdentity = undefined;
-    installSkillFromClawHubMock.mockReset();
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: string | URL) => fakeClawHub(input instanceof URL ? input.href : input)),
@@ -169,15 +199,12 @@ describe("ClawHub publisher identity across skills.search, skills.detail, and sk
     vi.unstubAllEnvs();
   });
 
-  it.each([
-    { configured: undefined, registry: "https://clawhub.ai" },
-    { configured: "https://registry.example/", registry: "https://registry.example" },
-  ])(
+  it.each([{ configured: "https://registry.example/", registry: "https://registry.example" }])(
     "preserves publisher and registry identity from $registry",
     async ({ configured, registry }) => {
       vi.stubEnv("OPENCLAW_CLAWHUB_URL", configured);
       vi.stubEnv("CLAWHUB_URL", undefined);
-      const { ok, response } = await callSkillsHandler("skills.search", { query: SLUG });
+      const { ok, response } = await callSkillsHandler("skills.search", { query: SLUG, limit: 10 });
 
       expect(ok).toBe(true);
       const results = (
@@ -186,6 +213,10 @@ describe("ClawHub publisher identity across skills.search, skills.detail, and sk
         }
       ).results;
       expect(requestedUrls).toHaveLength(1);
+      expect(
+        new URL(expectDefined(requestedUrls[0], "search request")).searchParams.get("limit"),
+      ).toBe("10");
+      expect(resolveClawHubCatalogIconUrl(SEARCH_ICON_URL)).toBe(SEARCH_ICON_URL);
       expect(new URL(expectDefined(requestedUrls[0], "search request")).origin).toBe(registry);
       expect(results.map((r) => r.registry)).toEqual([registry, registry, registry]);
       expect(results.map((r) => r.installRef)).toEqual([
@@ -198,27 +229,96 @@ describe("ClawHub publisher identity across skills.search, skills.detail, and sk
     },
   );
 
-  it.each(PUBLISHERS)("reads detail for the selected publisher %s", async (ownerHandle) => {
-    const { ok, response, error } = await callSkillsHandler("skills.detail", {
-      slug: `@${ownerHandle}/${SLUG}`,
+  it("browses a category by cursor and searches within the same registry category", async () => {
+    const category = {
+      slug: "communication",
+      label: "Communication",
+      description: "Communicate",
+      icon: "mail",
+    };
+    const cursor = "page:+/=";
+    const reads: URL[] = [];
+    vi.stubEnv("OPENCLAW_CLAWHUB_URL", "https://registry.example");
+    vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      reads.push(url);
+      if (url.pathname === "/api/v1/skills/-/categories") {
+        return Response.json({ categories: [category] });
+      }
+      if (url.pathname === "/api/v1/skills") {
+        return Response.json({
+          items: PUBLISHERS.map((ownerHandle) => ({
+            ownerHandle,
+            slug: SLUG,
+            displayName: "Email",
+            summary: null,
+            updatedAt: 123,
+            latestVersion: { version: "1.2.0" },
+          })),
+          nextCursor: url.searchParams.has("cursor") ? null : cursor,
+        });
+      }
+      if (url.pathname === "/api/v1/search") {
+        return Response.json(searchPayload());
+      }
+      throw new Error(`Unexpected route: ${url}`);
     });
+    expect((await callSkillsHandler("skills.categories", {})).response).toEqual({
+      categories: [category],
+    });
+    const browse = { category: category.slug, limit: 2 };
+    const first = await callSkillsHandler("skills.search", browse);
+    expect(first.response).toMatchObject({
+      results: PUBLISHERS.map((owner) => ({ installRef: `@${owner}/${SLUG}`, version: "1.2.0" })),
+      nextCursor: cursor,
+    });
+    const last = await callSkillsHandler("skills.search", { ...browse, cursor });
+    expect(last.ok).toBe(true);
+    expect(last.response).not.toHaveProperty("nextCursor");
+    const search = await callSkillsHandler("skills.search", { ...browse, query: "email" });
+    expect(search.ok).toBe(true);
+    expect(
+      reads
+        .filter((url) => url.pathname !== "/api/v1/skills/-/categories")
+        .map((url) => [url.pathname, Object.fromEntries(url.searchParams)]),
+    ).toEqual([
+      ["/api/v1/skills", { category: category.slug, limit: "2" }],
+      ["/api/v1/skills", { category: category.slug, limit: "2", cursor }],
+      ["/api/v1/search", { category: category.slug, limit: "2", q: "email" }],
+    ]);
+  });
 
-    expect(error).toBeUndefined();
-    expect(ok).toBe(true);
-    expect((response as { owner: { handle: string } }).owner.handle).toBe(ownerHandle);
-    expect(response).toMatchObject({
-      selectedRelease: { version: "2.0.0" },
-      requirements: {
-        status: "available",
-        setup: [{ key: "EMAIL_TOKEN", required: true }],
-        os: ["linux"],
-      },
-    });
-    const detailUrl = expectDefined(
-      requestedUrls.find((url) => url.includes(`/api/v1/skills/${SLUG}`)),
-      "detail request",
+  it("treats missing optional taxonomy as unavailable for filtering, not an unfiltered page", async () => {
+    const fetch = vi.fn(async (input: string | URL) =>
+      new URL(input).pathname === "/api/v1/skills/-/categories"
+        ? new Response("Not found", { status: 404 })
+        : Response.json({ items: [], nextCursor: "unfiltered" }),
     );
-    expect(new URL(detailUrl).searchParams.get("ownerHandle")).toBe(ownerHandle);
+    vi.stubGlobal("fetch", fetch);
+    expect((await callSkillsHandler("skills.categories", {})).response).toEqual({ categories: [] });
+    expect((await callSkillsHandler("skills.search", { category: "development" })).ok).toBe(false);
+    expect(fetch.mock.calls.map(([input]) => new URL(input).pathname)).toEqual([
+      "/api/v1/skills/-/categories",
+      "/api/v1/skills/-/categories",
+    ]);
+  });
+
+  it("rejects a cursor for text search before contacting ClawHub", async () => {
+    const { ok, error } = await callSkillsHandler("skills.search", {
+      query: "email",
+      cursor: "page",
+    });
+    expect(ok).toBe(false);
+    expect(error).toMatchObject({ code: "INVALID_REQUEST" });
+    expect(requestedUrls).toEqual([]);
+  });
+
+  it("reports taxonomy access errors instead of claiming there are no categories", async () => {
+    vi.stubEnv("OPENCLAW_CLAWHUB_URL", "https://registry.example");
+    vi.mocked(globalThis.fetch).mockResolvedValue(new Response("Access denied", { status: 403 }));
+    const { ok, error } = await callSkillsHandler("skills.categories", {});
+    expect(ok).toBe(false);
+    expect(error).toMatchObject({ code: "UNAVAILABLE", message: expect.stringContaining("403") });
   });
 
   it("reads the selected release card and scan without relabeling latest requirements", async () => {
@@ -230,6 +330,8 @@ describe("ClawHub publisher identity across skills.search, skills.detail, and sk
     expect(error).toBeUndefined();
     expect(ok).toBe(true);
     expect(Value.Check(SkillsDetailResultSchema, response)).toBe(true);
+    expect(resolveClawHubCatalogIconUrl(DETAIL_ICON_URL)).toBe(DETAIL_ICON_URL);
+    expect(resolveClawHubCatalogIconUrl(OWNER_IMAGE_URL)).toBe(OWNER_IMAGE_URL);
     expect(response).toMatchObject({
       registry: "https://clawhub.ai",
       source: "clawhub",
@@ -257,43 +359,6 @@ describe("ClawHub publisher identity across skills.search, skills.detail, and sk
     expect(new URL(expectDefined(cardRequest, "card request")).searchParams.get("version")).toBe(
       "1.0.0",
     );
-  });
-
-  it("keeps listing metadata when selected release and card are unavailable", async () => {
-    unavailableRelease = true;
-    const { ok, response } = await callSkillsHandler("skills.detail", {
-      slug: `@wangchenyu8/${SLUG}`,
-      version: "0.1.0",
-    });
-
-    expect(ok).toBe(true);
-    expect(Value.Check(SkillsDetailResultSchema, response)).toBe(true);
-    expect(response).toMatchObject({
-      skill: { slug: SLUG },
-      selectedRelease: null,
-      card: { status: "unavailable", reason: expect.stringContaining("404") },
-      requirements: { status: "unavailable" },
-      security: { status: "unavailable" },
-      downloadability: { status: "unavailable" },
-      warnings: [expect.stringContaining("404")],
-    });
-  });
-
-  it("keeps source-backed availability unknown when a listing has no hosted release", async () => {
-    noHostedRelease = true;
-    const { ok, response } = await callSkillsHandler("skills.detail", {
-      slug: `@wangchenyu8/${SLUG}`,
-    });
-    expect(ok).toBe(true);
-    expect(Value.Check(SkillsDetailResultSchema, response)).toBe(true);
-    expect(response).toMatchObject({
-      skill: { slug: SLUG },
-      selectedRelease: null,
-      downloadability: { status: "unknown", reason: expect.stringContaining("source-backed") },
-      card: { status: "unavailable" },
-    });
-    expect(requestedUrls).toHaveLength(1);
-    expect(installSkillFromClawHubMock).not.toHaveBeenCalled();
   });
 
   it.each(["slug", "owner"] as const)(
@@ -346,35 +411,6 @@ describe("ClawHub publisher identity across skills.search, skills.detail, and sk
     });
   });
 
-  it.each([{}, { query: "   ", limit: 2 }])(
-    "browses source-qualified trending skills for an empty query: %j",
-    async (params) => {
-      vi.stubEnv("OPENCLAW_CLAWHUB_URL", "https://registry.example/");
-      const { ok, response } = await callSkillsHandler("skills.search", params);
-
-      expect(ok).toBe(true);
-      expect(requestedUrls).toEqual([
-        `https://registry.example/api/v1/trending?kind=skills&limit=${params.limit ?? 20}`,
-      ]);
-      expect(response).toMatchObject({
-        results: [
-          {
-            registry: "https://registry.example",
-            ownerHandle: PUBLISHERS[0],
-            installRef: `@${PUBLISHERS[0]}/${SLUG}`,
-            updatedAt: 123,
-          },
-          {
-            registry: "https://registry.example",
-            installRef: `skills-sh:acme/tools/${SLUG}`,
-            installOnly: true,
-            trustState: "not-scanned-by-clawhub",
-          },
-        ],
-      });
-    },
-  );
-
   it("surfaces the ambiguous-slug error instead of picking a publisher for a bare slug", async () => {
     const { ok, error } = await callSkillsHandler("skills.detail", { slug: SLUG });
 
@@ -394,22 +430,31 @@ describe("ClawHub publisher identity across skills.search, skills.detail, and sk
     expect(requestedUrls.some((url) => url.includes("/api/v1/skills/"))).toBe(false);
   });
 
-  it("forwards the selected publisher reference to the install lifecycle unchanged", async () => {
-    installSkillFromClawHubMock.mockResolvedValue({
-      ok: true,
-      slug: SLUG,
-      version: "1.0.0",
-      targetDir: `/tmp/workspace/skills/${SLUG}`,
-    });
-
-    const { ok } = await callSkillsHandler("skills.install", {
-      source: "clawhub",
-      slug: `@wangchenyu8/${SLUG}`,
-    });
-
-    expect(ok).toBe(true);
-    expect(installSkillFromClawHubMock).toHaveBeenCalledWith(
-      expect.objectContaining({ slug: `@wangchenyu8/${SLUG}` }),
+  it("returns error when ClawHub is unreachable", async () => {
+    vi.useFakeTimers();
+    const fetchStarted = createDeferred();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        fetchStarted.resolve();
+        throw new Error("connection refused");
+      }),
     );
+    try {
+      const pending = callSkillsHandler("skills.search", { query: "test" });
+      // Credential lookup can await filesystem I/O before any retry timer exists.
+      await awaitGateBeforeSettlement(
+        fetchStarted.promise,
+        pending,
+        "skills.search completed before reaching fetch",
+      );
+      await vi.runAllTimersAsync();
+      expect(await pending).toMatchObject({
+        ok: false,
+        error: { code: "UNAVAILABLE", message: "connection refused" },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

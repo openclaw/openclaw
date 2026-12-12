@@ -10,6 +10,10 @@ import type { ReplyDeliveryContext, ReplyPayload } from "../../auto-reply/reply-
 import type { MsgContext } from "../../auto-reply/templating.js";
 import type { MarkdownTableMode, ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type {
+  ConversationRef,
+  SessionBindingInspection,
+} from "../../infra/outbound/session-binding.types.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import type { ChatType } from "../chat-type.js";
@@ -28,18 +32,12 @@ import type { ChannelMessageActionName } from "./message-action-names.js";
 import type { ChannelMessageCapability } from "./message-capabilities.js";
 
 export type { ChannelId } from "./channel-id.types.js";
+export type { ChannelMeta } from "./channel-meta.types.js";
 export type { ChannelLegacyStateMigrationPlan } from "./legacy-state-migration.types.js";
 export type { ChannelSetupInput } from "./setup-input.js";
 
-type ChannelExposure = {
-  configured?: boolean;
-  setup?: boolean;
-  docs?: boolean;
-};
-
 export type ChannelOutboundTargetMode = "explicit" | "implicit" | "heartbeat";
 
-/** Agent tool registered by a channel plugin. */
 export type ChannelAgentTool = AgentTool;
 
 /** Lazy agent-tool factory used when tool availability depends on config. */
@@ -78,15 +76,13 @@ export type ChannelMessageToolSchemaContribution = {
   /**
    * Actions whose validation depends on this schema fragment. Cross-channel
    * discovery can hide only these actions when the fragment is current-channel
-   * scoped. Omit to keep the legacy conservative behavior.
+   * scoped. A non-empty list also omits the fragment when none of these actions
+   * is advertised in the final tool schema. Omit to keep the legacy
+   * conservative behavior.
    */
   actions?: readonly ChannelMessageActionName[] | null;
   visibility?: "current-channel" | "all-configured";
 };
-
-type ChannelMessageToolMediaSourceParams =
-  | readonly string[]
-  | Partial<Record<ChannelMessageActionName, readonly string[]>>;
 
 export type ChannelMessageToolDiscovery = {
   actions?: readonly ChannelMessageActionName[] | null;
@@ -98,7 +94,10 @@ export type ChannelMessageToolDiscovery = {
    * hints without hardcoding plugin-specific param names. Prefer scoping keys
    * by action so unrelated actions do not inherit another action's media args.
    */
-  mediaSourceParams?: ChannelMessageToolMediaSourceParams | null;
+  mediaSourceParams?:
+    | readonly string[]
+    | Partial<Record<ChannelMessageActionName, readonly string[]>>
+    | null;
 };
 
 export type ChannelStatusIssue = SchemaContract<
@@ -118,29 +117,6 @@ export type ChannelAccountState =
 export type ChannelHeartbeatDeps = {
   webAuthExists?: () => Promise<boolean>;
   hasActiveWebListener?: (accountId?: string) => boolean;
-};
-
-/** User-facing metadata used in docs, pickers, and setup surfaces. */
-export type ChannelMeta = {
-  id: ChannelId;
-  label: string;
-  selectionLabel: string;
-  docsPath: string;
-  docsLabel?: string;
-  blurb: string;
-  order?: number;
-  aliases?: readonly string[];
-  selectionDocsPrefix?: string;
-  selectionDocsOmitLabel?: boolean;
-  selectionExtras?: readonly string[];
-  detailLabel?: string;
-  systemImage?: string;
-  markdownCapable?: boolean;
-  exposure?: ChannelExposure;
-  quickstartAllowFrom?: boolean;
-  forceAccountBinding?: boolean;
-  preferSessionLookupForAnnounceTarget?: boolean;
-  preferOver?: readonly string[];
 };
 
 /** Snapshot row returned by channel status and lifecycle surfaces. */
@@ -163,6 +139,8 @@ export type ChannelAccountSnapshot = SchemaContract<
     | null;
   lastMessageAt?: number | null;
   lastEventAt?: number | null;
+  /** WhatsApp: the last direct message the agent finished handling. */
+  lastDirectDispatchAt?: number | null;
   stateReason?: string;
   /**
    * Legacy channel-authored health label; channel plugins should publish `lifecycle` instead.
@@ -226,6 +204,14 @@ export type ChannelGroupContext = {
   senderE164?: string | null;
 };
 
+/** Authenticated direct-conversation facts evaluated against an admitted config snapshot. */
+export type ChannelDirectToolPolicyContext = Omit<
+  ChannelGroupContext,
+  "groupId" | "groupChannel" | "groupSpace"
+> & {
+  conversationId: string;
+};
+
 export type ChannelTtsVoiceDeliveryCapabilities = {
   synthesisTarget: "audio-file" | "voice-note";
   transcodesAudio?: boolean;
@@ -241,7 +227,6 @@ export type ChannelTtsVoiceDeliveryCapabilities = {
   preferAudioFileFormat?: "caf";
 };
 
-/** Static capability flags advertised by a channel plugin. */
 export type ChannelCapabilities = {
   chatTypes: Array<ChatType | "thread">;
   polls?: boolean;
@@ -278,7 +263,17 @@ export type ChannelSecurityContext<ResolvedAccount = unknown> = {
   account: ResolvedAccount;
 };
 
+/** Display-only native references; never recipients, routing, or sender authority. */
+export type ChannelDisplayMention = {
+  start: number;
+  end: number;
+  senderId: string;
+  fallbackLabel?: string;
+};
+
 export type ChannelMentionAdapter = {
+  /** Return ordered, non-overlapping native ranges using canonical sender IDs. */
+  readDisplayMentions?: (text: string) => readonly ChannelDisplayMention[];
   stripRegexes?: (params: {
     ctx: MsgContext;
     cfg: OpenClawConfig | undefined;
@@ -302,27 +297,6 @@ export type ChannelStreamingAdapter = {
 // Keep core transport-agnostic. Plugins can carry richer component types on
 // their side and cast at the boundary.
 export type ChannelStructuredComponents = unknown[];
-
-type ChannelCrossContextPresentationFactory = (params: {
-  originLabel: string;
-  message: string;
-  cfg: OpenClawConfig;
-  accountId?: string | null;
-}) => MessagePresentation;
-
-type ChannelReplyTransport = {
-  replyToId?: string | null;
-  /** Mark a channel-inferred target so outbound delivery can consume first-mode replies. */
-  replyToIdSource?: "implicit";
-  threadId?: string | number | null;
-};
-
-type ChannelFocusedBindingContext = {
-  conversationId: string;
-  parentConversationId?: string;
-  placement: "current" | "child";
-  labelNoun: string;
-};
 
 export type ChannelOutboundSessionRoute = {
   sessionKey: string;
@@ -349,6 +323,8 @@ export type ChannelThreadingAdapter = {
    * target lookup.
    */
   threadAddressing?: "address" | "message";
+  /** True only if omitting this thread id sends to the exact same transport destination. */
+  isThreadAddressedByTarget?: (params: { to: string; threadId: string | number }) => boolean;
   matchesToolContextTarget?: (params: {
     target: string;
     toolContext: ChannelThreadingToolContext;
@@ -384,6 +360,7 @@ export type ChannelThreadingAdapter = {
     toolContext?: ChannelThreadingToolContext;
     replyToId?: string | null;
   }) => string | undefined;
+  /** Effective conversation for an outbound target with attached thread metadata. */
   resolveCurrentChannelId?: (params: {
     to: string;
     threadId?: string | number | null;
@@ -391,6 +368,9 @@ export type ChannelThreadingAdapter = {
   resolveReplyTransport?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
+    /** Original destination and session when routing a reply back to its source. */
+    to?: string;
+    sessionKey?: string;
     /** Originating inbound message in this routed channel; not an explicit reply target. */
     currentMessageId?: string;
     threadId?: string | number | null;
@@ -400,12 +380,22 @@ export type ChannelThreadingAdapter = {
     /** Existing payload intent to reply to the current conversation, not an arbitrary target. */
     replyToCurrent?: boolean;
     replyDelivery?: ReplyDeliveryContext;
-  }) => ChannelReplyTransport | null;
+  }) => {
+    replyToId?: string | null;
+    /** Mark a channel-inferred target so outbound delivery can consume first-mode replies. */
+    replyToIdSource?: "implicit";
+    threadId?: string | number | null;
+  } | null;
   resolveFocusedBinding?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
     context: ChannelThreadingContext;
-  }) => ChannelFocusedBindingContext | null;
+  }) => {
+    conversationId: string;
+    parentConversationId?: string;
+    placement: "current" | "child";
+    labelNoun: string;
+  } | null;
 };
 
 export type ChannelThreadingContext = {
@@ -447,15 +437,54 @@ export type ChannelThreadingToolContext = {
   skipCrossContextDecoration?: boolean;
 };
 
+/** Outbound target that opens a direct message with one channel user. */
+export type ChannelDirectTarget = {
+  kind: "direct";
+  /** Channel-native `to` accepted by this channel's outbound send. */
+  to: string;
+  threadId?: string | number;
+};
+
+/** Result of mapping a channel user id to a direct-message target. */
+type ChannelDirectTargetResolution =
+  | ChannelDirectTarget
+  | {
+      /** The id names a user this channel knows it cannot message directly. */
+      kind: "unreachable";
+      reason: string;
+    };
+
 /** Channel-owned messaging helpers for target parsing, routing, and payload shaping. */
 export type ChannelMessagingAdapter = {
+  /**
+   * Map a channel user id, in the form inbound messages report as the sender,
+   * to the outbound target for a direct message with that user. Config-only:
+   * resolving a target does not prove a send will succeed, since some channels
+   * deliver only to a DM that already exists. Return `undefined` when the id
+   * is not a user this channel can address.
+   */
+  resolveDirectTarget?: (params: {
+    cfg: OpenClawConfig;
+    accountId?: string | null;
+    senderId: string;
+  }) => ChannelDirectTargetResolution | undefined;
+  /**
+   * Explain a refused send to a `resolveDirectTarget` result when the user must act before
+   * this channel can message them, such as a Telegram user who never started the bot. The
+   * reason is shown to that user. Return `undefined` for any other failure.
+   */
+  describeDirectSendFailure?: (params: {
+    cfg: OpenClawConfig;
+    accountId?: string | null;
+    error: unknown;
+  }) => string | undefined;
   /**
    * Provider prefixes accepted in explicit targets, including aliases not used
    * as channel-selection aliases. Core uses these to reject cross-channel
    * targets before plugin-specific normalization.
    */
   targetPrefixes?: readonly string[];
-  /** Re-resolve the current owner when channel behavior exceeds generic bindings. */
+  /** @deprecated Use prepareConversationRouteOwnersAsync for worker-backed route ownership. */
   resolveConversationRouteOwner?: (params: {
     cfg: OpenClawConfig;
     accountId: string;
@@ -481,11 +510,36 @@ export type ChannelMessagingAdapter = {
     | { kind: "unavailable" }
     | null
     | undefined;
+  /** Prepare binding facts in workers; returned resolvers run under the current effect grant. */
+  prepareConversationRouteOwnersAsync?: (
+    params: readonly Parameters<
+      NonNullable<ChannelMessagingAdapter["resolveConversationRouteOwner"]>
+    >[0][],
+    inspectBindings: (
+      refs: readonly ConversationRef[],
+    ) => Promise<() => readonly SessionBindingInspection[]>,
+  ) => Promise<readonly NonNullable<ChannelMessagingAdapter["resolveConversationRouteOwner"]>[]>;
+  /** Capture explicit conversation ownership for a run and the sessions it spawns. */
+  captureBoundConversationPermissions?: (params: {
+    cfg: OpenClawConfig;
+    accountId: string;
+    agentId: string;
+    hasActivePluginClaimOwner: (pluginId: string) => boolean;
+  }) => Promise<Record<string, boolean>>;
+  /** Pin the native outbound destination in the action params and return its keys, most specific first. */
+  prepareOutboundConversationPermissionKeys?: (params: {
+    to: string;
+    params: Record<string, unknown>;
+    toolContext?: ChannelThreadingToolContext;
+  }) => readonly string[];
   /** DM targets rebuilt from session keys require an explicit `user:` kind prefix. */
   directTargetStyle?: "user-prefixed";
   /** Equality rule for ids carried by prefixed outbound targets. */
   targetIdComparison?: "case-sensitive" | "lowercase";
-  /** Bare numeric conversation/topic shorthand is valid for this channel. */
+  /**
+   * Bare numeric `<chat>:<topic>` shorthand is valid for this channel.
+   * @deprecated Implement `resolveSessionConversation`; core honors this only when that hook is absent.
+   */
   numericTopicShorthand?: true;
   normalizeTarget?: (raw: string) => string | undefined;
   defaultMarkdownTableMode?: MarkdownTableMode;
@@ -574,7 +628,12 @@ export type ChannelMessagingAdapter = {
    * is part of the destination identity, not a transient reply thread.
    */
   preserveHeartbeatThreadIdForGroupRoute?: boolean;
-  buildCrossContextPresentation?: ChannelCrossContextPresentationFactory;
+  buildCrossContextPresentation?: (params: {
+    originLabel: string;
+    message: string;
+    cfg: OpenClawConfig;
+    accountId?: string | null;
+  }) => MessagePresentation;
   transformReplyPayload?: (params: {
     payload: ReplyPayload;
     cfg: OpenClawConfig;
@@ -605,6 +664,7 @@ export type ChannelMessagingAdapter = {
   };
   formatTargetDisplay?: (params: {
     target: string;
+    threadId?: string | number;
     display?: string;
     kind?: ChannelDirectoryEntryKind;
   }) => string;
@@ -633,10 +693,16 @@ export type ChannelMessagingAdapter = {
     };
     replyToId?: string | null;
     threadId?: string | number | null;
+    /** Revalidates transport authority before new route-discovery network requests. */
+    assertDirectAdapterHandoff?: () => void;
   }) => ChannelOutboundSessionRoute | Promise<ChannelOutboundSessionRoute | null> | null;
 };
 
 export type ChannelAgentPromptAdapter = {
+  /** Native controls that can present and resolve structured user questions. */
+  questionInputMode?: "buttons";
+  /** The channel supplies its own inline-button guidance through messageToolHints. */
+  customInlineButtonHint?: boolean;
   messageToolHints?: (params: { cfg: OpenClawConfig; accountId?: string | null }) => string[];
   messageToolCapabilities?: (
     params: Parameters<NonNullable<ChannelAgentPromptAdapter["messageToolHints"]>>[0],
@@ -716,6 +782,11 @@ export type ChannelMessageActionContext = {
   onPlatformSendDispatch?: () => Promise<void>;
   /** Revalidate the same owner synchronously after waits and immediately before platform I/O. */
   assertDirectAdapterHandoff?: () => void;
+  /**
+   * Host-owned cancellation for the originating invocation. Plugins may drop
+   * work that was never issued; platform I/O already dispatched settles normally.
+   */
+  abortSignal?: AbortSignal;
   /** Ephemeral-authority sends must not enter replayable recovery. */
   skipQueue?: boolean;
 };
@@ -729,16 +800,6 @@ export type ChannelToolSend = {
   threadSuppressed?: boolean;
 };
 
-type ChannelMessagePreparedSendPayloadContext = {
-  ctx: ChannelMessageActionContext;
-  to: string;
-  payload: ReplyPayload;
-  replyToId?: string | null;
-  /** Preserve caller intent when plugins translate reply ids into durable payloads. */
-  replyToIdSource?: "explicit" | "implicit";
-  threadId?: string | number | null;
-};
-
 /** Channel-owned action surface for the shared `message` tool. */
 export type ChannelMessageActionAdapter = {
   /**
@@ -750,6 +811,10 @@ export type ChannelMessageActionAdapter = {
   describeMessageTool: (
     params: ChannelMessageActionDiscoveryContext,
   ) => ChannelMessageToolDiscovery | null | undefined;
+  /** Runtime discovery that may read worker-owned account state. Preferred by the host. */
+  describeMessageToolAsync?: (
+    params: ChannelMessageActionDiscoveryContext,
+  ) => Promise<ChannelMessageToolDiscovery | null | undefined>;
   /** Delegate conversation-read admission to the provider for registrations the host permits. */
   providerOwnedReadGates?: true | readonly ChannelMessageActionName[];
   /**
@@ -767,7 +832,11 @@ export type ChannelMessageActionAdapter = {
    */
   writeAuthorityActions?: readonly ChannelMessageActionName[];
   supportsAction?: (params: { action: ChannelMessageActionName }) => boolean;
-  resolveExecutionMode?: (params: { action: ChannelMessageActionName }) => "local" | "gateway";
+  resolveExecutionMode?: (params: {
+    action: ChannelMessageActionName;
+    /** Current action arguments; send arguments are normalized before final dispatch. */
+    args?: Readonly<Record<string, unknown>>;
+  }) => "local" | "gateway";
   resolveCliActionRequest?: (params: {
     action: ChannelMessageActionName;
     args: Record<string, unknown>;
@@ -825,9 +894,15 @@ export type ChannelMessageActionAdapter = {
    * should persist, retry, recover, and ack. Return null to keep the legacy
    * plugin-owned action path for sends that cannot be represented durably.
    */
-  prepareSendPayload?: (
-    params: ChannelMessagePreparedSendPayloadContext,
-  ) => ReplyPayload | null | undefined | Promise<ReplyPayload | null | undefined>;
+  prepareSendPayload?: (params: {
+    ctx: ChannelMessageActionContext;
+    to: string;
+    payload: ReplyPayload;
+    replyToId?: string | null;
+    /** Preserve caller intent when plugins translate reply ids into durable payloads. */
+    replyToIdSource?: "explicit" | "implicit";
+    threadId?: string | number | null;
+  }) => ReplyPayload | null | undefined | Promise<ReplyPayload | null | undefined>;
   /**
    * Prefer this for channel-specific poll semantics or extra poll parameters.
    * Core only parses the shared poll model when falling back to `outbound.sendPoll`.
@@ -854,6 +929,7 @@ export type ChannelPollContext = Pick<
   | "silent"
   | "isAnonymous"
   | "gatewayClientScopes"
+  | "signal"
   | "onPlatformSendDispatch"
   | "assertDirectAdapterHandoff"
 > & {
@@ -869,7 +945,6 @@ export type BaseProbeResult<TError = string | null> = {
   error?: TError;
 };
 
-/** Minimal base for token resolution results. */
 export type BaseTokenResolution = {
   token: string;
   source: string;

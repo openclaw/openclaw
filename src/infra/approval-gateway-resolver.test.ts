@@ -34,6 +34,7 @@ vi.mock("../gateway/operator-approvals-client.js", () => ({
 function withApprovalAccountContext<T>(run: () => T): T {
   return withGatewayNativeApprovalRuntime(
     {
+      getRuntimeConfig: () => ({}),
       request: async <TResult>(method: string, params: Record<string, unknown>) =>
         (await hoisted.clientRequest(method, params)) as TResult,
       requestRoute: vi.fn(),
@@ -95,6 +96,7 @@ describe("resolveApprovalOverGateway", () => {
           channel: "telegram",
           accountId: "ops",
           senderId: "owner",
+          conversationId: "group-1",
         }),
       ),
     ).resolves.toEqual({ applied: true, approval: recordedApproval });
@@ -102,7 +104,12 @@ describe("resolveApprovalOverGateway", () => {
       id: "approval-1",
       kind: "exec",
       decision: "deny",
-      reviewer: { channel: "telegram", accountId: "ops", senderId: "owner" },
+      reviewer: {
+        channel: "telegram",
+        accountId: "ops",
+        senderId: "owner",
+        conversationId: "group-1",
+      },
     });
   });
 
@@ -187,6 +194,7 @@ describe("resolveApprovalOverGateway", () => {
     const request = vi.fn(async () => ({ applied: true, approval: recordedApproval }));
     const result = await withGatewayNativeApprovalRuntime(
       {
+        getRuntimeConfig: () => ({}),
         request: request as GatewayNativeApprovalRuntime["request"],
         requestRoute: vi.fn(),
         routeCoordinator: {} as never,
@@ -238,6 +246,7 @@ describe("resolveApprovalOverGateway", () => {
     const injectedRequest = vi.fn(async () => ({ applied: true, approval: recordedApproval }));
     const scopedRequest = vi.fn();
     const runtime = {
+      getRuntimeConfig: () => ({}),
       request: async <T>(): Promise<T> => {
         scopedRequest();
         throw new Error("unexpected scoped approval request");

@@ -1,19 +1,34 @@
 import { describe, expect, it, vi } from "vitest";
-import { setupCronRegressionFixtures } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import {
+  createCronRegressionState,
+  createDueIsolatedJob,
+  setupCronRegressionFixtures,
+} from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { markCronJobActive } from "../active-jobs.js";
 import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../agent-id.js";
+import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
+import { cronScriptFailureMetadata } from "../script-failure.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
+import type { CronJob, CronRunOutcome } from "../types.js";
 import {
   createAlertJob,
   createAlertState,
   finalizeAlertOutcome,
   type SendCronFailureAlert,
 } from "./failure-alerts.test-support.js";
-import { stop as stopCronService } from "./ops-lifecycle.js";
+import { applyJobResultAndDrainNotifications } from "./notification.test-helpers.js";
+import { start as startCronService, stop as stopCronService } from "./ops-lifecycle.js";
+import { finishCronRun } from "./run-history.js";
+import { restoreFinalizedStartupRun } from "./startup-run-repair.js";
+import type { DeferredCronNotifications } from "./state.js";
+import { authorCronRunCompletion } from "./timer-job-runner.js";
+import { finalizeCompletedCronRunOutcomes } from "./timer-outcome-finalization.js";
+import { applyTriggerNoFireResult } from "./timer-outcomes.js";
 
 const fixtures = setupCronRegressionFixtures({ prefix: "cron-failure-alert-outcome-" });
 
@@ -83,20 +98,19 @@ describe("cron failure alert outcome write-back", () => {
       });
       if (initialOwner) {
         expect(settlement).toMatchObject({ status: "fulfilled" });
-        expect(state.deps.enqueueSystemEvent).toHaveBeenCalledExactlyOnceWith(
+        expect(state.deps.enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
           expect.any(String),
-          expect.objectContaining({ agentId: "alpha" }),
-        );
-        expect(state.deps.requestHeartbeat).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ agentId: "alpha" }),
         );
       } else {
         expect(settlement).toMatchObject({
           status: "rejected",
-          reason: new Error(CRON_AGENT_SELECTION_REQUIRED_MESSAGE),
+          reason: expect.objectContaining({
+            code: "AGENT_SELECTION_REQUIRED",
+            message: CRON_AGENT_SELECTION_REQUIRED_MESSAGE,
+          }),
         });
-        expect(state.deps.enqueueSystemEvent).not.toHaveBeenCalled();
-        expect(state.deps.requestHeartbeat).not.toHaveBeenCalled();
+        expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
       }
     },
   );
@@ -156,22 +170,90 @@ describe("cron failure alert outcome write-back", () => {
           lastFailureNotificationDelivered: true,
           lastFailureNotificationDeliveryStatus: "delivered",
         });
-        expect(state.deps.enqueueSystemEvent).not.toHaveBeenCalled();
+        expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
       } else {
         expect(send).not.toHaveBeenCalled();
-        expect(state.deps.enqueueSystemEvent).toHaveBeenCalledExactlyOnceWith(
-          expect.stringContaining('Automation "alert-owned-without-default" failed 1 times'),
+        expect(state.deps.enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining('Automation "alert-owned-without-default" failed'),
           expect.objectContaining({
             agentId: "session-owner",
             sessionKey: "agent:session-owner:main",
           }),
         );
-        expect(state.deps.requestHeartbeat).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({
-            agentId: "session-owner",
-            sessionKey: "agent:session-owner:main",
-          }),
+      }
+    },
+  );
+
+  it.each([
+    ["execution", "not-delivered"],
+    ["execution", "delivered"],
+    ["execution", "unknown"],
+    ["delivery", "not-delivered"],
+    ["delivery", "delivered"],
+    ["delivery", "unknown"],
+  ] as const)(
+    "retries only confirmed non-delivery after %s failure and %s alert",
+    async (failure, initialStatus) => {
+      const store = fixtures.makeStorePath();
+      let now = dueAt;
+      let deliveryStatus = initialStatus;
+      const job = createAlertJob({ id: crypto.randomUUID(), dueAt });
+      job.agentId = "main";
+      job.owner = { agentId: "main", sessionKey: "agent:main:owner" };
+      job.delivery = {
+        mode: failure === "delivery" ? "webhook" : "none",
+        to: "https://primary.example.test",
+        failureDestination: { mode: "webhook", to: "https://alerts.example.test" },
+      };
+      const send = vi.fn<SendCronFailureAlert>(async (params) => {
+        await params.onDeliverySettled({
+          status: deliveryStatus,
+          delivered: deliveryStatus === "unknown" ? undefined : deliveryStatus === "delivered",
+        });
+      });
+      const state = createAlertState({
+        storePath: store.storePath,
+        nowMs: () => now,
+        sendCronFailureAlert: send,
+      });
+      state.deps.runCronFailureRepair = vi.fn();
+      await saveCronStore(store.storePath, { version: 1, jobs: [job] });
+      for (let run = 0; run < 4; run++) {
+        if (run === 2 && initialStatus === "not-delivered") {
+          deliveryStatus = "delivered";
+        }
+        const current = (await loadCronStore(store.storePath)).jobs[0]!;
+        await finalizeCompletedCronRunOutcomes(state, [
+          {
+            jobId: job.id,
+            job: current,
+            activeJobMarker: markCronJobActive(job.id),
+            ...authorCronRunCompletion(
+              current,
+              failure === "execution"
+                ? { status: "error", error: "same execution failure" }
+                : {
+                    status: "ok",
+                    delivered: false,
+                    deliveryAttempted: true,
+                    deliveryError: "same delivery rejection",
+                  },
+            ),
+            startedAt: now,
+            endedAt: now + 10,
+          },
+        ]);
+        await Promise.all(send.mock.results.map((result) => result.value));
+        const attempts = initialStatus === "not-delivered" ? Math.min(run + 1, 3) : 1;
+        expect(send).toHaveBeenCalledTimes(attempts);
+        expect(state.deps.enqueueSessionEvent).toHaveBeenCalledTimes(
+          initialStatus === "not-delivered" ? 1 : 0,
         );
+        expect(state.deps.runCronFailureRepair).not.toHaveBeenCalled();
+        expect((await loadCronStore(store.storePath)).jobs[0]?.state.lastFailureAlertAtMs).toBe(
+          dueAt,
+        );
+        now += 1_000;
       }
     },
   );
@@ -294,7 +376,7 @@ describe("cron failure alert outcome write-back", () => {
               }
             : { lastFailureNotificationDeliveryStatus: "unknown" },
         );
-        expect(state.deps.enqueueSystemEvent).not.toHaveBeenCalled();
+        expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
       }
     },
   );
@@ -337,9 +419,172 @@ describe("cron failure alert outcome write-back", () => {
       expect(durable?.lastFailureNotificationDeliveryStatus).toBe("unknown");
       expect(durable?.lastFailureNotificationDelivered).toBeUndefined();
       expect(durable?.lastFailureNotificationDeliveryError).toBeUndefined();
-      expect(state.deps.enqueueSystemEvent).toHaveBeenCalledOnce();
+      expect(state.deps.enqueueSessionEvent).toHaveBeenCalledOnce();
     } finally {
       database.exec("DROP TRIGGER IF EXISTS reject_outcome_write;");
     }
+  });
+});
+
+function createFixture() {
+  const store = fixtures.makeStorePath();
+  const clock = { now: Date.parse("2026-08-01T15:00:00Z") };
+  const job = createDueIsolatedJob({
+    id: "recovery-monitor",
+    nowMs: clock.now,
+    nextRunAtMs: clock.now,
+  });
+  job.schedule = { kind: "every", everyMs: 60_000, anchorMs: clock.now };
+  job.delivery = { mode: "none" };
+  job.failureAlert = { after: 1, cooldownMs: 60_000 };
+  const sendCronFailureAlert = vi.fn(async () => undefined);
+  const state = createCronRegressionState({
+    storePath: store.storePath,
+    nowMs: () => clock.now,
+    sendCronFailureAlert,
+    runIsolatedAgentJob: vi.fn(),
+  });
+  return { store, clock, job, state, sendCronFailureAlert };
+}
+
+async function finalize(
+  context: ReturnType<typeof createFixture>,
+  job: CronJob,
+  result: CronRunOutcome,
+) {
+  await finalizeCompletedCronRunOutcomes(context.state, [
+    {
+      jobId: job.id,
+      job: structuredClone(job),
+      activeJobMarker: markCronJobActive(job.id),
+      ...authorCronRunCompletion(job, result),
+      startedAt: context.clock.now,
+      endedAt: context.clock.now + 10,
+    },
+  ]);
+}
+
+describe("cron failure incident startup recovery", () => {
+  it("reopens a recurring failure after recovering a released split-commit success", async () => {
+    const context = createFixture();
+    const { store, clock, state, sendCronFailureAlert } = context;
+    await saveCronStore(store.storePath, { version: 1, jobs: [context.job] });
+    await finalize(context, context.job, { status: "error", error: "monitor failed" });
+    expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+    const pendingJob = (await loadCronStore(store.storePath)).jobs[0]!;
+    clock.now += 1_000;
+    pendingJob.state.runningAtMs = clock.now;
+    await saveCronStore(store.storePath, { version: 1, jobs: [pendingJob] });
+    // Released schedulers could persist terminal history before the separate job update.
+    await finishCronRun(state, {
+      job: pendingJob,
+      event: {
+        jobId: pendingJob.id,
+        action: "finished",
+        status: "ok",
+        completionStatus: "succeeded",
+        runAtMs: clock.now,
+        durationMs: 10,
+        deliveryStatus: "not-requested",
+        nextRunAtMs: context.job.createdAtMs + 60_000,
+      },
+    });
+    const recorded = readCronRunHistoryPageForTests({
+      storeKey: cronStoreKey(store.storePath),
+      jobId: pendingJob.id,
+      status: "ok",
+    }).entries;
+    expect(recorded).toMatchObject([{ status: "ok", runAtMs: clock.now }]);
+    const before = (await loadCronStore(store.storePath)).jobs[0]!;
+    expect(before.state.failureAlertIncident?.signature).toBeDefined();
+    expect(before.state.runningAtMs).toBe(clock.now);
+    expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+    try {
+      await startCronService(state);
+      const recovered = (await loadCronStore(store.storePath)).jobs[0]!;
+      expect(recovered.state.runningAtMs).toBeUndefined();
+      expect(recovered.state.failureAlertIncident).toBeUndefined();
+      expect(recovered.state.lastFailureAlertAtMs).toBeUndefined();
+      expect(recovered.state.lastRunStatus).toBe("ok");
+      expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+
+      clock.now += 1_000;
+      await finalize(context, recovered, { status: "error", error: "monitor failed" });
+      expect(sendCronFailureAlert).toHaveBeenCalledTimes(2);
+    } finally {
+      stopCronService(state);
+      await state.schedulerDrain;
+    }
+  });
+
+  it.each(["trigger", "payload"] as const)(
+    "reconciles a quiet startup check after a %s failure without historical notifications",
+    async (source) => {
+      const { state, job, clock, sendCronFailureAlert } = createFixture();
+      await applyJobResultAndDrainNotifications(state, job, {
+        status: "error",
+        error: "plugin refresh failed",
+        ...cronScriptFailureMetadata(source, "plugin_reload_failed"),
+        startedAt: clock.now,
+        endedAt: clock.now,
+      });
+      const notifications: DeferredCronNotifications = [];
+      restoreFinalizedStartupRun({
+        state,
+        job,
+        runningAtMs: clock.now + 1_000,
+        entry: {
+          action: "finished",
+          jobId: job.id,
+          status: "ok",
+          ts: clock.now + 1_001,
+          runAtMs: clock.now + 1_000,
+        },
+        triggerEval: { fired: false, stateChanged: false },
+        deferredNotifications: notifications,
+      });
+      expect(notifications).toEqual([]);
+      expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+      expect(job.state.failureAlertIncident?.scope).toBe(source === "trigger" ? undefined : "run");
+    },
+  );
+
+  it("keeps a replayed failure without script detail unresolved through a quiet trigger check", async () => {
+    const { state, job, clock, sendCronFailureAlert } = createFixture();
+    await applyJobResultAndDrainNotifications(state, job, {
+      status: "error",
+      error: "plugin refresh failed",
+      ...cronScriptFailureMetadata("trigger", "plugin_reload_failed"),
+      startedAt: clock.now,
+      endedAt: clock.now,
+    });
+    const notifications: DeferredCronNotifications = [];
+    restoreFinalizedStartupRun({
+      state,
+      job,
+      runningAtMs: clock.now + 1_000,
+      entry: {
+        action: "finished",
+        jobId: job.id,
+        status: "error",
+        error: "script failed",
+        ts: clock.now + 1_001,
+        runAtMs: clock.now + 1_000,
+      },
+      deferredNotifications: notifications,
+    });
+    applyTriggerNoFireResult(
+      state,
+      job,
+      {
+        startedAt: clock.now + 2_000,
+        endedAt: clock.now + 2_001,
+        triggerEval: { fired: false, stateChanged: false },
+      },
+      { deferredNotifications: notifications },
+    );
+    expect(notifications).toEqual([]);
+    expect(job.state.failureAlertIncident?.scope).toBe("run");
+    expect(sendCronFailureAlert).toHaveBeenCalledOnce();
   });
 });

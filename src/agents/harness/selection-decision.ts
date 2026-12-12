@@ -9,7 +9,11 @@ import { MissingAgentHarnessError } from "./errors.js";
 import type { AgentHarnessPolicy } from "./policy.js";
 import { listRegisteredAgentHarnesses, resolveAgentHarnessOwnerPluginId } from "./registry.js";
 import { buildAgentHarnessSupportContext, resolveAutoAgentHarnessSelection } from "./support.js";
-import type { AgentHarness, AgentHarnessSupport, AgentHarnessSupportContext } from "./types.js";
+import type {
+  AgentHarness,
+  AgentHarnessImplementation,
+  AgentHarnessSupportContext,
+} from "./types.js";
 
 const log = createSubsystemLogger("agents/harness");
 
@@ -56,14 +60,12 @@ export type AgentHarnessSelectionDecision = {
     | "plugin_declared_fallback_openclaw"
     // Provider-owned CLI runtime aliases have no agent harness plugin counterpart.
     | "cli_runtime_passthrough_openclaw"
-    // Auto mode chose a registered plugin harness that supports the provider/model.
     | "auto_plugin"
-    // Auto mode found no supporting plugin harness, so OpenClaw handled the run.
     | "auto_openclaw";
   candidates: AgentHarnessSelectionCandidate[];
 } & (
   | { builtIn: true; harness?: never; ownerPluginId?: never }
-  | { builtIn: false; harness: AgentHarness; ownerPluginId: string }
+  | { builtIn: false; harness: AgentHarnessImplementation; ownerPluginId: string }
 );
 
 /** Reads delivery policy from the same validated decision used for execution. */
@@ -90,6 +92,17 @@ export function resolveAgentHarnessSelectionDecision(
       }),
   });
   const policy = availability.policy;
+  const finishSelection = (
+    selectedReason: AgentHarnessSelectionDecision["selectedReason"],
+    harness?: AgentHarnessImplementation,
+    selectedPolicy = policy,
+  ) =>
+    buildAgentHarnessSelectionDecision({
+      harness,
+      policy: selectedPolicy,
+      selectedReason,
+      candidates: listHarnessCandidates(pluginHarnesses),
+    });
   // OpenClaw's built-in harness is intentionally not part of the plugin candidate list. Explicit plugin
   // runtimes fail closed unless the selected plugin declares OpenClaw as a lossless fallback.
   const runtime = policy.runtime;
@@ -102,11 +115,7 @@ export function resolveAgentHarnessSelectionDecision(
           : availability.kind === "declared-fallback"
             ? "plugin_declared_fallback_openclaw"
             : "forced_openclaw";
-    return buildAgentHarnessSelectionDecision({
-      policy,
-      selectedReason,
-      candidates: listHarnessCandidates(pluginHarnesses),
-    });
+    return finishSelection(selectedReason);
   }
   if (runtime !== "auto") {
     const forced = pluginHarnesses.find((entry) => entry.id === runtime);
@@ -118,46 +127,31 @@ export function resolveAgentHarnessSelectionDecision(
             `agent harness selected requested=${runtime} selected=${forced.id} reason=private_qa_forced_runtime`,
           );
         }
-        return buildAgentHarnessSelectionDecision({
-          harness: forced,
-          policy,
-          selectedReason: "forced_plugin",
-          candidates: listHarnessCandidates(pluginHarnesses),
-        });
+        return finishSelection("forced_plugin", forced);
       }
-      if (isCliRuntimeAliasForProvider({ runtime, provider: params.provider })) {
-        return buildAgentHarnessSelectionDecision({
-          policy: {
-            ...policy,
-            runtime: "openclaw",
-          },
-          selectedReason: "cli_runtime_passthrough_openclaw",
-          candidates: listHarnessCandidates(pluginHarnesses),
-        });
+      if (!isCliRuntimeAliasForProvider({ runtime, provider: params.provider })) {
+        const providerModel = params.modelId
+          ? `${params.provider}/${params.modelId}`
+          : params.provider;
+        throw new Error(
+          `Requested agent harness "${runtime}" does not support ${providerModel}${
+            support.reason ? ` (${support.reason})` : ""
+          }.`,
+        );
       }
-      throw new Error(
-        `Requested agent harness "${runtime}" does not support ${formatProviderModel(params)}${
-          support.reason ? ` (${support.reason})` : ""
-        }.`,
-      );
-    }
-    if (
-      isCliRuntimeAliasForProvider({
+    } else if (
+      !isCliRuntimeAliasForProvider({
         runtime,
         provider: params.provider,
         cfg: params.config,
       })
     ) {
-      return buildAgentHarnessSelectionDecision({
-        policy: {
-          ...policy,
-          runtime: "openclaw",
-        },
-        selectedReason: "cli_runtime_passthrough_openclaw",
-        candidates: listHarnessCandidates(pluginHarnesses),
-      });
+      throw new MissingAgentHarnessError(runtime);
     }
-    throw new MissingAgentHarnessError(runtime);
+    return finishSelection("cli_runtime_passthrough_openclaw", undefined, {
+      ...policy,
+      runtime: "openclaw",
+    });
   }
 
   const { candidates, selected } = resolveAutoAgentHarnessSelection(
@@ -177,11 +171,20 @@ export function resolveAgentHarnessSelectionDecision(
     harness: selected,
     policy,
     selectedReason: selected ? "auto_plugin" : "auto_openclaw",
-    candidates: candidates.map(toSelectionCandidate),
+    candidates: candidates.map(({ harness, support }) => ({
+      id: harness.id,
+      label: harness.label,
+      pluginId: harness.pluginId,
+      supported: support.supported,
+      priority: support.supported ? support.priority : undefined,
+      reason: support.reason,
+    })),
   });
 }
 
-function listHarnessCandidates(harnesses: AgentHarness[]): AgentHarnessSelectionCandidate[] {
+function listHarnessCandidates(
+  harnesses: readonly Pick<AgentHarness, "id" | "label" | "pluginId">[],
+): AgentHarnessSelectionCandidate[] {
   return harnesses.map((harness) => ({
     id: harness.id,
     label: harness.label,
@@ -189,22 +192,8 @@ function listHarnessCandidates(harnesses: AgentHarness[]): AgentHarnessSelection
   }));
 }
 
-function toSelectionCandidate(entry: {
-  harness: AgentHarness;
-  support: AgentHarnessSupport;
-}): AgentHarnessSelectionCandidate {
-  return {
-    id: entry.harness.id,
-    label: entry.harness.label,
-    pluginId: entry.harness.pluginId,
-    supported: entry.support.supported,
-    priority: entry.support.supported ? entry.support.priority : undefined,
-    reason: entry.support.reason,
-  };
-}
-
 export function buildAgentHarnessSelectionDecision(params: {
-  harness?: AgentHarness;
+  harness?: AgentHarnessImplementation;
   policy: AgentHarnessPolicy;
   selectedReason: AgentHarnessSelectionDecision["selectedReason"];
   candidates: AgentHarnessSelectionCandidate[];
@@ -223,8 +212,4 @@ export function buildAgentHarnessSelectionDecision(params: {
         ownerPluginId: resolveAgentHarnessOwnerPluginId(params.harness),
       }
     : { ...common, builtIn: true };
-}
-
-function formatProviderModel(params: { provider: string; modelId?: string }): string {
-  return params.modelId ? `${params.provider}/${params.modelId}` : params.provider;
 }

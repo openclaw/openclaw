@@ -1,25 +1,4 @@
-export type CapabilityTransport = "local" | "gateway";
-
-type CapabilityMetadata = {
-  id: string;
-  description: string;
-  transports: Array<CapabilityTransport>;
-  flags: string[];
-  resultShape: string;
-};
-
-export type CapabilityEnvelope = {
-  ok: boolean;
-  capability: string;
-  transport: CapabilityTransport;
-  provider?: string;
-  model?: string;
-  attempts: Array<Record<string, unknown>>;
-  inputs?: Array<Record<string, unknown>>;
-  outputs: Array<Record<string, unknown>>;
-  ignoredOverrides?: Array<Record<string, unknown>>;
-  error?: string;
-};
+import type { CapabilityTransport } from "./result-types.js";
 
 const IMAGE_GENERATION_FLAGS = [
   "--prompt",
@@ -39,13 +18,21 @@ const IMAGE_GENERATION_FLAGS = [
   "--json",
 ];
 
-export const CAPABILITY_METADATA: CapabilityMetadata[] = [
+export const CAPABILITY_METADATA: {
+  id: string;
+  description: string;
+  transports: Array<CapabilityTransport>;
+  flags: string[];
+  resultShape: string;
+}[] = [
   {
     id: "model.run",
     description: "Run a one-shot inference turn through the selected model provider.",
     transports: ["local", "gateway"],
     flags: [
       "--prompt",
+      "--prompt-file",
+      "--prompt-stdin",
       "--file",
       "--model",
       "--thinking",
@@ -255,6 +242,13 @@ export const CAPABILITY_METADATA: CapabilityMetadata[] = [
     resultShape: "provider ids and defaults",
   },
   {
+    id: "music.providers",
+    description: "List music generation providers.",
+    transports: ["local"],
+    flags: ["--agent", "--json"],
+    resultShape: "provider ids and defaults",
+  },
+  {
     id: "web.search",
     description: "Run provider-backed web search.",
     transports: ["local"],
@@ -263,10 +257,10 @@ export const CAPABILITY_METADATA: CapabilityMetadata[] = [
   },
   {
     id: "web.fetch",
-    description: "Fetch URL content through configured web fetch providers.",
+    description: "Fetch URL content directly or through a selected web fetch provider.",
     transports: ["local"],
     flags: ["--url", "--provider", "--format", "--json"],
-    resultShape: "fetch provider result",
+    resultShape: "page content with fetch metadata",
   },
   {
     id: "web.providers",

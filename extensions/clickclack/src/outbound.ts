@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { resolveChannelMediaMaxBytes } from "openclaw/plugin-sdk/account-helpers";
 import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import {
@@ -8,14 +7,19 @@ import {
   type MessageReceipt,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import {
   loadOutboundMediaFromUrl,
   type OutboundMediaLoadOptions,
 } from "openclaw/plugin-sdk/outbound-media";
 import { normalizeTrimmedStringList } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
-import { resolveClickClackAccount } from "./accounts.js";
-import { createClickClackClient, type ClickClackClient } from "./http-client.js";
+import { resolveClickClackAccountAsync } from "./accounts.js";
+import {
+  ClickClackHttpError,
+  createClickClackClient,
+  type ClickClackClient,
+} from "./http-client.js";
 import { resolveChannelId, resolveWorkspaceId } from "./resolve.js";
 import { parseClickClackTarget } from "./target.js";
 import type { ClickClackMessage, ClickClackMessageProvenance, CoreConfig } from "./types.js";
@@ -48,23 +52,41 @@ async function createTargetMessage(params: {
       nonce: params.nonce,
     });
   }
-  if (parsed.kind === "dm") {
-    const dm = await params.client.createDirectConversation(params.workspaceId, [parsed.id]);
-    params.assertDirectAdapterHandoff?.();
-    await params.onPlatformSendDispatch?.();
-    return await params.client.createDirectMessage(dm.id, params.text, {
-      quotedMessageId: replyToId || undefined,
-      nonce: params.nonce,
-    });
-  }
-  const channelId = await resolveChannelId(params.client, params.workspaceId, parsed.id);
-  params.assertDirectAdapterHandoff?.();
-  await params.onPlatformSendDispatch?.();
-  return await params.client.createChannelMessage(channelId, params.text, {
+  const scope =
+    parsed.kind === "dm"
+      ? {
+          direct_conversation_id: (
+            await params.client.createDirectConversation(params.workspaceId, [parsed.id])
+          ).id,
+        }
+      : { channel_id: await resolveChannelId(params.client, params.workspaceId, parsed.id) };
+  const options = {
     provenance: params.provenance,
     quotedMessageId: replyToId || undefined,
     nonce: params.nonce,
-  });
+  };
+  params.assertDirectAdapterHandoff?.();
+  await params.onPlatformSendDispatch?.();
+  try {
+    return scope.direct_conversation_id
+      ? await params.client.createDirectMessage(scope.direct_conversation_id, params.text, options)
+      : await params.client.createChannelMessage(scope.channel_id ?? "", params.text, options);
+  } catch (error) {
+    if (!replyToId || !(error instanceof ClickClackHttpError) || error.status !== 400) {
+      throw error;
+    }
+    params.assertDirectAdapterHandoff?.();
+    const quoted = await params.client.message(replyToId).catch(() => undefined);
+    if (
+      !quoted?.parent_message_id ||
+      quoted.channel_id !== scope.channel_id ||
+      quoted.direct_conversation_id !== scope.direct_conversation_id
+    ) {
+      throw error;
+    }
+    params.assertDirectAdapterHandoff?.();
+    return await params.client.createThreadReply(quoted.thread_root_id, params.text, options);
+  }
 }
 
 function durableDeliveryDigest(params: {
@@ -77,15 +99,10 @@ function durableDeliveryDigest(params: {
   if (!Number.isSafeInteger(params.deliveryPartIndex) || (params.deliveryPartIndex ?? -1) < 0) {
     throw new Error("ClickClack durable delivery requires a stable delivery part index");
   }
-  return createHash("sha256")
-    .update(`${params.deliveryQueueId}\n${params.deliveryPartIndex}`)
-    .digest("hex");
+  return sha256Hex(`${params.deliveryQueueId}\n${params.deliveryPartIndex}`);
 }
 
-function mediaDeliveryNonces(params: { deliveryQueueId?: string; deliveryPartIndex?: number }): {
-  message?: string;
-  upload?: string;
-} {
+function mediaDeliveryNonces(params: Parameters<typeof durableDeliveryDigest>[0]) {
   const digest = durableDeliveryDigest(params);
   if (!digest) {
     return {};
@@ -96,10 +113,9 @@ function mediaDeliveryNonces(params: { deliveryQueueId?: string; deliveryPartInd
   };
 }
 
-function textDeliveryNonce(params: {
-  deliveryQueueId?: string;
-  deliveryPartIndex?: number;
-}): string | undefined {
+function textDeliveryNonce(
+  params: Parameters<typeof durableDeliveryDigest>[0],
+): string | undefined {
   const digest = durableDeliveryDigest(params);
   return digest ? `openclaw-text:${digest}` : undefined;
 }
@@ -134,33 +150,25 @@ async function attachUploadRetrySafe(params: {
   }
 }
 
-function createOutboundContext(params: {
+async function createOutboundContext(params: {
   cfg: CoreConfig;
   accountId?: string | null;
   correlationId?: string;
   assertDirectAdapterHandoff?: () => void;
 }) {
-  const account = resolveClickClackAccount({ cfg: params.cfg, accountId: params.accountId });
-  const assertDirectAdapterHandoff = params.assertDirectAdapterHandoff;
-  const fetcher = fetch;
+  const account = await resolveClickClackAccountAsync({
+    cfg: params.cfg,
+    accountId: params.accountId,
+  });
   const client = createClickClackClient({
     baseUrl: account.apiEndpoint,
     token: account.token,
     correlationId: params.correlationId,
-    fetch: assertDirectAdapterHandoff
-      ? (input, init) => {
-          assertDirectAdapterHandoff();
-          return fetcher(input, init);
-        }
-      : undefined,
+    beforeRequest: params.assertDirectAdapterHandoff,
   });
   return { account, client };
 }
 
-/**
- * Sends visible text to a normalized ClickClack target and returns the created
- * message id, or undefined when sanitization removes all content.
- */
 export async function sendClickClackText(params: {
   cfg: CoreConfig;
   accountId?: string | null;
@@ -179,14 +187,14 @@ export async function sendClickClackText(params: {
   /** Records recipient-visible dispatch immediately before message creation. */
   onPlatformSendDispatch?: () => Promise<void>;
   assertDirectAdapterHandoff?: () => void;
-}): Promise<string | undefined> {
+}): Promise<{ messageId: string } | { outcome: "not_sent" }> {
   // Custom inbound replies bypass shared outbound normalization, so this private
   // sender owns ClickClack assistant-text sanitization for every delivery path.
   const text = sanitizeAssistantVisibleText(params.text);
   if (!text) {
-    return undefined;
+    return { outcome: "not_sent" };
   }
-  const { account, client } = createOutboundContext(params);
+  const { account, client } = await createOutboundContext(params);
   const workspaceId = await resolveWorkspaceId(client, account.workspace);
   const message = await createTargetMessage({
     client,
@@ -200,34 +208,22 @@ export async function sendClickClackText(params: {
     onPlatformSendDispatch: params.onPlatformSendDispatch,
     assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
   });
-  return message.id;
+  return { messageId: message.id };
 }
 
-export async function sendClickClackMedia(params: {
-  cfg: CoreConfig;
-  accountId?: string | null;
-  to: string;
-  text: string;
-  mediaUrl: string;
-  mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
-  mediaLocalRoots?: readonly string[];
-  mediaReadFile?: (filePath: string) => Promise<Buffer>;
-  threadId?: string | number | null;
-  replyToId?: string | number | null;
-  /** Opaque durable intent id used only to derive ClickClack's message nonce. */
-  deliveryQueueId?: string;
-  /** Stable platform-send index within the durable intent. */
-  deliveryPartIndex?: number;
-  /** Records recipient-visible dispatch immediately before message creation. */
-  onPlatformSendDispatch?: () => Promise<void>;
-  assertDirectAdapterHandoff?: () => void;
-  onDeliveryResult?: (result: {
-    messageId: string;
-    receipt: MessageReceipt;
-  }) => Promise<void> | void;
-}): Promise<string> {
+export async function sendClickClackMedia(
+  params: Omit<Parameters<typeof sendClickClackText>[0], "correlationId" | "provenance"> &
+    Pick<OutboundMediaLoadOptions, "mediaAccess" | "mediaReadFile"> & {
+      mediaUrl: string;
+      mediaLocalRoots?: readonly string[];
+      onDeliveryResult?: (result: {
+        messageId: string;
+        receipt: MessageReceipt;
+      }) => Promise<void> | void;
+    },
+): Promise<string> {
   const nonces = mediaDeliveryNonces(params);
-  const { account, client } = createOutboundContext(params);
+  const { account, client } = await createOutboundContext(params);
   const maxBytes = Math.min(
     resolveChannelMediaMaxBytes({
       cfg: params.cfg,
@@ -282,7 +278,10 @@ export async function sendClickClackMedia(params: {
   });
   const receipt = createMessageReceiptFromOutboundResults({
     results: [{ channel: "clickclack", messageId: message.id }],
-    threadId: params.threadId == null ? undefined : String(params.threadId),
+    threadId:
+      params.threadId == null
+        ? message.parent_message_id && message.thread_root_id
+        : String(params.threadId),
     replyToId: params.replyToId == null ? undefined : String(params.replyToId),
     kind: "text",
   });
@@ -326,7 +325,7 @@ export async function reconcileClickClackUnknownSend(
       ? plannedMediaUrls
       : [payload?.mediaUrl, ...(payload?.mediaUrls ?? [])],
   );
-  const { account, client } = createOutboundContext({
+  const { account, client } = await createOutboundContext({
     cfg: ctx.cfg as CoreConfig,
     accountId: ctx.accountId,
   });

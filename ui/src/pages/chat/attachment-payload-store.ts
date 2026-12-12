@@ -91,13 +91,10 @@ function blobFromDataUrl(dataUrl: string): Blob | null {
   const metadata = match[1] ?? "";
   const payload = match[2] ?? "";
   try {
-    if (metadata.toLowerCase().includes(";base64")) {
-      const bytes = base64ToBytes(payload.replace(/\s+/gu, ""));
-      return new Blob([bytes], { type: metadata.split(";", 1)[0] });
-    }
-    return new Blob([decodeURIComponent(payload.replace(/\+/gu, "%20"))], {
-      type: metadata.split(";", 1)[0],
-    });
+    const content = metadata.toLowerCase().includes(";base64")
+      ? base64ToBytes(payload.replace(/\s+/gu, ""))
+      : decodeURIComponent(payload.replace(/\+/gu, "%20"));
+    return new Blob([content], { type: metadata.split(";", 1)[0] });
   } catch {
     return null;
   }
@@ -163,20 +160,17 @@ export function generateAttachmentId(): string {
   return `att-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
-// Same admission contract as the Swift/Android restore paths: only well-formed,
-// size-bounded inline images come back; a corrupt transcript entry is skipped,
-// never fatal. 5 MiB decoded matches the gateway media cap (MEDIA_MAX_BYTES).
-const RESTORED_IMAGE_MIME = /^image\/[\w.+-]+$/u;
+const RESTORED_ATTACHMENT_MIME = /^[\w.+-]+\/[\w.+-]+(?:;[^,\r\n]*)?$/u;
 const RESTORED_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
 const RESTORED_ATTACHMENT_MAX_BASE64_CHARS = Math.ceil(RESTORED_ATTACHMENT_MAX_BYTES / 3) * 4;
 
 export function replaceChatAttachmentsFromEditor(
   current: readonly ChatAttachment[],
-  restored: readonly { mimeType: string; data: string }[] = [],
+  restored: readonly { mimeType: string; data: string; fileName?: string }[] = [],
 ): ChatAttachment[] {
   releaseChatAttachmentPayloads(current);
-  return restored.flatMap(({ mimeType, data }) =>
-    RESTORED_IMAGE_MIME.test(mimeType) &&
+  return restored.flatMap(({ mimeType, data, fileName }) =>
+    RESTORED_ATTACHMENT_MIME.test(mimeType) &&
     data.length <= RESTORED_ATTACHMENT_MAX_BASE64_CHARS &&
     isValidBase64(data) &&
     estimateBase64DecodedBytes(data) <= RESTORED_ATTACHMENT_MAX_BYTES
@@ -184,6 +178,7 @@ export function replaceChatAttachmentsFromEditor(
           {
             id: generateAttachmentId(),
             mimeType,
+            ...(fileName ? { fileName } : {}),
             dataUrl: `data:${mimeType};base64,${data}`,
           },
         ]

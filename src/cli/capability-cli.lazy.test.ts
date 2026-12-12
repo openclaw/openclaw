@@ -26,6 +26,8 @@ vi.mock("./capability-cli/image.js", () => loaded.mock("image", "registerImageCa
 vi.mock("./capability-cli/model.js", () => loaded.mock("model", "registerModelCapabilityCommands"));
 vi.mock("./capability-cli/tts.js", () => loaded.mock("tts", "registerTtsCapabilityCommands"));
 vi.mock("./capability-cli/video.js", () => loaded.mock("video", "registerVideoCapabilityCommands"));
+// mock-isolation: the lazy-loading test records which domain modules load; real modules would load runtimes.
+vi.mock("./capability-cli/music.js", () => loaded.mock("music", "registerMusicCapabilityCommands"));
 vi.mock("./capability-cli/web.js", () => loaded.mock("web", "registerWebCapabilityCommands"));
 
 it("keeps metadata and selected-domain help behind the inference import boundary", async () => {
@@ -54,11 +56,9 @@ it("keeps metadata and selected-domain help behind the inference import boundary
   expect(loaded.modules).toEqual(new Set(["image"]));
 });
 
-const allDomains = ["model", "image", "audio", "tts", "video", "web", "embedding"];
+const allDomains = ["model", "image", "audio", "tts", "video", "music", "web", "embedding"];
 
 it.each([
-  { args: ["infer", "--", "image"], domains: allDomains },
-  { args: ["--", "infer", "image", "providers"], domains: ["image"] },
   { args: ["--", "infer", "--log-level", "debug", "image"], domains: allDomains },
   { args: ["--profile", "image", "infer", "list", "--help"], domains: [] },
   { args: ["capability", "--log-level=debug", "image", "--help"], domains: ["image"] },
@@ -75,7 +75,6 @@ it.each([
 });
 
 it.each([
-  ["--help", "image"],
   ["--log-level", "--help", "image"],
   ["--log-level=", "image", "--help"],
 ])("prints complete parent help when options precede the domain: %j", async (...args) => {

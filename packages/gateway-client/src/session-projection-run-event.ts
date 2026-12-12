@@ -12,6 +12,7 @@ import {
 export type SessionProjectionGatewayRunEvent = {
   state?: unknown;
   yielded?: unknown;
+  suppressErrorNotice?: unknown;
   seq?: unknown;
   deltaText?: unknown;
   replace?: unknown;
@@ -28,6 +29,7 @@ export function reduceSessionProjectionRunEvent(
   projection: SessionProjectionState,
   event: SessionProjectionGatewayRunEvent,
   scope: SessionProjectionScope = {},
+  eventSeq?: number,
 ): SessionProjectionRunTransition | null {
   const runId = readNonemptyString(event.runId);
   if (
@@ -52,7 +54,7 @@ export function reduceSessionProjectionRunEvent(
   };
   const action: SessionProjectionEvent =
     event.state === "delta"
-      ? { type: "runDelta", ...base }
+      ? { type: "runDelta", ...base, eventSeq }
       : {
           type: "runTerminal",
           ...base,
@@ -68,6 +70,7 @@ export function reduceSessionProjectionRunEvent(
                   : stopReason === "error"
                     ? "error"
                     : "completed",
+          ...(event.suppressErrorNotice === true ? { suppressErrorNotice: true } : {}),
           ...(stopReason === null ? {} : { stopReason }),
           ...(errorKind === null ? {} : { errorKind }),
           ...(typeof event.errorMessage === "string" ? { errorMessage: event.errorMessage } : {}),

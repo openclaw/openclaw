@@ -1,10 +1,19 @@
 import BackgroundTasks
 import Foundation
+import OpenClawChatUI
 import OpenClawKit
 import os
 import SwiftUI
+import TipKit
 import UIKit
 @preconcurrency import UserNotifications
+
+/// Keep native menu actions neutral without changing link or button tints elsewhere.
+private struct PrimaryInkMenuStyle: MenuStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Menu(configuration).tint(.primary)
+    }
+}
 
 enum WatchPromptAction: Sendable {
     case delivery(OpenClawWatchChatDeliveryCommand)
@@ -85,12 +94,14 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
         return bundleId
     }
 
+    private var retryGatewayBootstrapOnUnlock = !UIApplication.shared.isProtectedDataAvailable
     private var backgroundWakeAttempt: BackgroundWakeRefreshAttempt?
+    private var shareAuthUpdateLink: UIUpdateLink?
+    private var didScheduleShareAuthCleanup = false
     private var pendingAPNsDeviceToken: Data?
     private var pendingExecApprovalPrompts: [ApprovalNotificationPrompt] = []
     private var pendingExecApprovalRequestedPushes: [ApprovalNotificationPrompt] = []
     private var pendingExecApprovalResolvedPushes: [ApprovalNotificationPrompt] = []
-    private var pendingOpenURLs: [URL] = []
 
     weak var appModel: NodeAppModel? {
         didSet {
@@ -109,9 +120,6 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
             }
             self.deliverPending(&self.pendingExecApprovalResolvedPushes) { push in
                 await model.handleExecApprovalResolvedRemotePush(push)
-            }
-            self.deliverPending(&self.pendingOpenURLs) { url in
-                await model.handleDeepLink(url: url)
             }
         }
     }
@@ -135,10 +143,6 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
     }
 
     #if DEBUG
-    func _test_resolvedAppModel() -> NodeAppModel? {
-        self.resolvedAppModel()
-    }
-
     func _test_wakeRefreshTaskIdentifier() -> String {
         Self.wakeRefreshTaskIdentifier
     }
@@ -162,20 +166,10 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
         return true
     }
 
-    func application(
-        _: UIApplication,
-        open url: URL,
-        options _: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool
-    {
-        guard DeepLinkParser.parse(url) != nil else { return false }
-        guard let model = resolvedAppModel() else {
-            self.pendingOpenURLs.append(url)
-            return true
-        }
-        Task { @MainActor in
-            await model.handleDeepLink(url: url)
-        }
-        return true
+    func applicationProtectedDataDidBecomeAvailable(_: UIApplication) {
+        guard self.retryGatewayBootstrapOnUnlock else { return }
+        self.retryGatewayBootstrapOnUnlock = false
+        GatewaySettingsStore.bootstrapPersistence()
     }
 
     private func registerForRemoteNotificationsIfEnrollmentReady(_ application: UIApplication) async {
@@ -212,7 +206,6 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void)
     {
-        self.logger.info("APNs remote notification received keys=\(userInfo.keys.count, privacy: .public)")
         Task { @MainActor in
             if let push = ApprovalNotificationBridge.parseResolvedPush(userInfo: userInfo) {
                 if let appModel = self.resolvedAppModel() {
@@ -233,7 +226,6 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
                 return
             }
             let result = await appModel.handleSilentPushWake(userInfo)
-            self.logger.info("APNs wake handled=\(result.handled, privacy: .public)")
             if !result.handled {
                 self.scheduleBackgroundWakeRefresh(afterSeconds: 90, reason: "silent_push_not_applied")
             }
@@ -242,10 +234,31 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
     }
 
     func scenePhaseChanged(_ phase: ScenePhase) {
-        GatewayDiagnostics.log("app delegate: scene phase changed=\(String(describing: phase))")
         if phase == .background {
+            self.shareAuthUpdateLink?.isEnabled = false
+            self.shareAuthUpdateLink = nil
             self.scheduleBackgroundWakeRefresh(afterSeconds: 120, reason: "scene_background")
+        } else if phase == .active {
+            self.scheduleShareAuthCleanupAfterFrame()
         }
+    }
+
+    private func scheduleShareAuthCleanupAfterFrame() {
+        guard !self.didScheduleShareAuthCleanup, self.shareAuthUpdateLink == nil,
+              let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                  .first(where: { $0.activationState == .foregroundActive })
+        else { return }
+        let link = UIUpdateLink(windowScene: scene)
+        self.shareAuthUpdateLink = link
+        link.addAction(to: .afterCATransactionCommit) { [weak self] link, _ in
+            link.isEnabled = false
+            guard let self, self.shareAuthUpdateLink === link else { return }
+            self.shareAuthUpdateLink = nil
+            self.didScheduleShareAuthCleanup = true
+            Task(priority: .utility) { await GatewayConnectionController.discardLegacyShareDeviceAuth() }
+        }
+        link.requiresContinuousUpdates = true
+        link.isEnabled = true
     }
 
     private func registerBackgroundWakeRefreshTask() {
@@ -283,26 +296,35 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
     }
 
     private func handleBackgroundWakeRefresh(task: BGAppRefreshTask) {
-        self.scheduleBackgroundWakeRefresh(afterSeconds: 15 * 60, reason: "reschedule")
+        let attempt = self.handleBackgroundWakeRefresh(
+            reschedule: { self.scheduleBackgroundWakeRefresh(afterSeconds: 15 * 60, reason: "reschedule") },
+            completion: { task.setTaskCompleted(success: $0) })
+        task.expirationHandler = { attempt.expire() }
+    }
+
+    @discardableResult
+    func handleBackgroundWakeRefresh(
+        reschedule: () -> Void,
+        completion: @escaping (Bool) -> Void) -> BackgroundWakeRefreshAttempt
+    {
+        if self.resolvedAppModel()?.shouldRescheduleBackgroundWakeRefresh != false {
+            reschedule()
+        }
         self.backgroundWakeAttempt?.expire()
 
         let wakeTask = Task { @MainActor [weak self] in
             guard let self, let appModel = self.resolvedAppModel() else { return false }
             return await appModel.handleBackgroundRefreshWake(trigger: "bg_app_refresh")
         }
-        let attempt = BackgroundWakeRefreshAttempt(wakeTask: wakeTask) { success in
-            task.setTaskCompleted(success: success)
-        }
+        let attempt = BackgroundWakeRefreshAttempt(wakeTask: wakeTask, completion: completion)
         self.backgroundWakeAttempt = attempt
-        task.expirationHandler = {
-            attempt.expire()
-        }
         Task {
             let applied = await wakeTask.value
             attempt.complete(success: applied)
             self.backgroundWakeLogger.info(
                 "Background wake refresh finished applied=\(applied, privacy: .public)")
         }
+        return attempt
     }
 
     private static func isWatchPromptNotification(_ userInfo: [AnyHashable: Any]) -> Bool {
@@ -469,20 +491,12 @@ enum WatchPromptNotificationBridge {
     {
         guard sendResult.queuedForDelivery || !sendResult.deliveredImmediately else { return }
 
-        let title = params.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = params.body.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty || !body.isEmpty else { return }
         guard await self.isNotificationAuthorizationAllowed(notificationCenter: notificationCenter),
               !Task.isCancelled
         else { return }
 
-        let normalizedActions = (params.actions ?? []).compactMap { action -> OpenClawWatchAction? in
-            let id = action.id.trimmingCharacters(in: .whitespacesAndNewlines)
-            let label = action.label.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !id.isEmpty, !label.isEmpty else { return nil }
-            return OpenClawWatchAction(id: id, label: label, style: action.style)
-        }
-        let displayedActions = Array(normalizedActions.prefix(4))
+        // The node invoke boundary normalizes display fields and caps actions before delivery.
+        let displayedActions = params.actions ?? []
 
         var categoryIdentifier = ""
         if !displayedActions.isEmpty {
@@ -523,21 +537,14 @@ enum WatchPromptNotificationBridge {
         }
 
         let content = UNMutableNotificationContent()
-        content.title = title.isEmpty ? "OpenClaw" : title
-        content.body = body
+        content.title = params.title.isEmpty ? "OpenClaw" : params.title
+        content.body = params.body
         content.sound = .default
         content.userInfo = userInfo
         if !categoryIdentifier.isEmpty {
             content.categoryIdentifier = categoryIdentifier
         }
-        switch params.priority ?? .active {
-        case .passive:
-            content.interruptionLevel = .passive
-        case .timeSensitive:
-            content.interruptionLevel = .timeSensitive
-        case .active:
-            content.interruptionLevel = .active
-        }
+        content.interruptionLevel = (params.priority ?? .active).interruptionLevel
 
         let request = UNNotificationRequest(
             identifier: "watch.prompt.\(invokeID)",
@@ -627,7 +634,7 @@ struct OpenClawApp: App {
     @State private var appearanceModel: AppAppearanceModel
     @State private var appModel: NodeAppModel
     @State private var gatewayController: GatewayConnectionController
-    @State private var voiceLiveActivityCoordinator: VoiceLiveActivityCoordinator
+    @State private var liveActivityCoordinator: LiveActivityCoordinator
     @UIApplicationDelegateAdaptor(OpenClawAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
 
@@ -636,8 +643,18 @@ struct OpenClawApp: App {
         GatewaySettingsStore.bootstrapPersistence()
         (UserDefaults(suiteName: OpenClawAppGroup.identifier) ?? .standard)
             .removeObject(forKey: "share.defaultInstruction")
+        // Settings used to persist pasted setup codes (which carry Gateway credentials) here.
+        UserDefaults.standard.removeObject(forKey: "gateway.setupCode")
+        // Retired unattended deep-link key; no build reads it.
+        UserDefaults.standard.removeObject(forKey: "deeplink.agent.key")
+        OpenClawPullRequestPillFilter.migrateLegacySwitch()
         OpenClawType.installUIKitAppearance()
-        let appModel = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        // Tips stay hidden until the store is configured; closing one is remembered across launches.
+        try? Tips.configure()
+        let appModel = NodeAppModel(
+            voiceNoteRecorder: Self.voiceNoteRecorder,
+            audioAdmissionInitiallyAllowed: false,
+            restoringSavedGatewayRoute: true)
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--openclaw-reset-onboarding") {
             // Reruns must exercise onboarding instead of saved pairing state.
@@ -650,7 +667,24 @@ struct OpenClawApp: App {
             UserDefaults.standard.set(true, forKey: "gateway.onboardingComplete")
             UserDefaults.standard.set(true, forKey: "gateway.hasConnectedOnce")
             UserDefaults.standard.set(true, forKey: "onboarding.quickSetupDismissed")
+            // A run that turned task progress off must not hide it from the next fixture.
+            UserDefaults.standard.removeObject(forKey: OpenClawChatTaskProgress.showKey)
+            UserDefaults.standard.removeObject(forKey: OpenClawPullRequestOpenTarget.defaultsKey)
+            UserDefaults.standard.removeObject(forKey: OpenClawPullRequestPillFilter.defaultsKey)
+            UserDefaults.standard.removeObject(forKey: OpenClawPullRequestPillFilter.legacySwitchKey)
             appModel.enterScreenshotFixtureMode()
+            if let state = Self.talkFixtureState {
+                appModel.talkMode.enterChatFixture(state)
+                if ProcessInfo.processInfo.arguments.contains("--openclaw-talk-fixture-live") {
+                    appModel.setTalkEnabled(true)
+                } else if let seconds = Self.talkFixtureStartDelay {
+                    // Talk turned on from outside the composer (Shortcuts, another client) over a draft.
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(seconds))
+                        appModel.setTalkEnabled(true)
+                    }
+                }
+            }
             if Self.screenshotNotificationGuidanceEnabled {
                 appModel._debug_presentNotificationPermissionGuidancePromptForScreenshot()
             }
@@ -659,7 +693,7 @@ struct OpenClawApp: App {
         OpenClawAppModelRegistry.appModel = appModel
         _appearanceModel = State(initialValue: AppAppearanceModel())
         _appModel = State(initialValue: appModel)
-        _voiceLiveActivityCoordinator = State(initialValue: VoiceLiveActivityCoordinator())
+        _liveActivityCoordinator = State(initialValue: LiveActivityCoordinator())
         _gatewayController = State(
             initialValue: GatewayConnectionController(
                 appModel: appModel,
@@ -670,7 +704,12 @@ struct OpenClawApp: App {
     var body: some Scene {
         WindowGroup {
             RootTabs()
-                .tint(OpenClawBrand.accent)
+                .openClawToasts(self.appModel.toasts)
+                #if DEBUG
+                .task { await Self.sendDebugSpokenTurnIfRequested(self.appModel) }
+                #endif
+                .menuStyle(PrimaryInkMenuStyle())
+                .tint(OpenClawBrand.defaultTint)
                 .font(OpenClawType.body)
                 .environment(self.appearanceModel)
                 .preferredColorScheme(self.appearanceModel.preference.colorScheme)
@@ -678,8 +717,8 @@ struct OpenClawApp: App {
                 .environment(self.appModel.voiceWake)
                 .environment(self.gatewayController)
                 .task {
-                    if !Self.screenshotModeEnabled {
-                        self.voiceLiveActivityCoordinator.start(appModel: self.appModel)
+                    if !Self.screenshotModeEnabled, !Self.drivesLiveActivityFixture {
+                        self.liveActivityCoordinator.start(appModel: self.appModel)
                     }
                     self.appModel.setScenePhase(self.scenePhase)
                     self.appDelegate.appModel = self.appModel
@@ -687,8 +726,18 @@ struct OpenClawApp: App {
                     self.applyWindowTint()
                     self.gatewayController.setScenePhase(self.scenePhase)
                     #if DEBUG
-                    if Self.liveActivityVoicePreviewEnabled {
-                        LiveActivityManager.shared.startVoicePreview()
+                    if let fixture = Self.liveActivityFixture {
+                        await LiveActivityFixture.play(fixture)
+                    }
+                    if let command = Self.voiceWakeFixtureCommand {
+                        // UI tests: hear `command` every few seconds, as if spoken, with no microphone
+                        // and no send. Only the toast reacts to it.
+                        while !Task.isCancelled {
+                            try? await Task.sleep(for: .seconds(4))
+                            self.appModel.voiceWake.lastTriggeredCommand = nil
+                            try? await Task.sleep(for: .milliseconds(100))
+                            self.appModel.voiceWake.lastTriggeredCommand = command
+                        }
                     }
                     #endif
                 }
@@ -698,8 +747,11 @@ struct OpenClawApp: App {
                         OpenClawType.refreshUIKitAppearance(in: Self.connectedWindows())
                     })
                 .onOpenURL { url in
-                    // SwiftUI owns normal scene delivery; the delegate also queues URLs
-                    // that arrive before the scene has installed its model.
+                    // A tap on the Live Activity opens the session it shows.
+                    if let sessionKey = OpenClawActivityLink.sessionKey(from: url) {
+                        self.appModel.openChat(sessionKey: sessionKey)
+                        return
+                    }
                     Task { await self.appModel.handleDeepLink(url: url) }
                 }
                 .onChange(of: self.scenePhase) { _, newValue in
@@ -719,6 +771,43 @@ struct OpenClawApp: App {
         #endif
     }
 
+    private static var voiceNoteRecorder: OpenClawVoiceNoteRecorder {
+        #if DEBUG
+        if self.screenshotModeEnabled, ProcessInfo.processInfo.arguments.contains("--openclaw-voice-note-fixture") {
+            return OpenClawVoiceNoteRecorder(capture: VoiceNoteFixtureCapture())
+        }
+        #endif
+        return OpenClawVoiceNoteRecorder()
+    }
+
+    #if DEBUG
+    private static var talkFixtureState: TalkModeManager.ChatFixtureState? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--openclaw-talk-fixture"), index + 1 < arguments.count
+        else { return nil }
+        return TalkModeManager.ChatFixtureState(rawValue: arguments[index + 1])
+    }
+
+    private static var talkFixtureStartDelay: Double? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--openclaw-talk-fixture-start-after"), index + 1 < arguments.count
+        else { return nil }
+        return Double(arguments[index + 1])
+    }
+    #endif
+
+    #if DEBUG
+    @MainActor
+    private static func sendDebugSpokenTurnIfRequested(_ appModel: NodeAppModel) async {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--openclaw-talk-say"), index + 1 < arguments.count else { return }
+        for _ in 0..<60 where !appModel.talkMode.isGatewayConnected {
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        await appModel.talkMode._debug_sendSpokenTurn(arguments[index + 1])
+    }
+    #endif
+
     private static var screenshotNotificationGuidanceEnabled: Bool {
         #if DEBUG
         ProcessInfo.processInfo.arguments.contains("--openclaw-screenshot-notification-guidance")
@@ -727,18 +816,41 @@ struct OpenClawApp: App {
         #endif
     }
 
-    private static var liveActivityVoicePreviewEnabled: Bool {
+    private static var voiceWakeFixtureCommand: String? {
         #if DEBUG
-        ProcessInfo.processInfo.arguments.contains("--openclaw-live-activity-voice-preview")
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--openclaw-voice-wake-fixture"),
+              arguments.indices.contains(index + 1)
+        else { return nil }
+        return arguments[index + 1]
+        #else
+        nil
+        #endif
+    }
+
+    private static var drivesLiveActivityFixture: Bool {
+        #if DEBUG
+        self.liveActivityFixture != nil
         #else
         false
         #endif
     }
 
+    #if DEBUG
+    /// Simulator proof: `--openclaw-live-activity-fixture <tour|state>` drives the real activity
+    /// through its states with recorded inputs, without a Gateway.
+    private static var liveActivityFixture: String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "--openclaw-live-activity-fixture"), index + 1 < arguments.count
+        else { return nil }
+        return arguments[index + 1]
+    }
+    #endif
+
     @MainActor
     private func applyWindowTint() {
         for window in Self.connectedWindows() {
-            window.tintColor = OpenClawBrand.uiAccent
+            window.tintColor = OpenClawBrand.uiDefaultTint
         }
     }
 

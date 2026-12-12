@@ -1,4 +1,5 @@
-// Runs tsgo through local resource policy and sparse-checkout guards.
+// Runs the type checker (tsrs; tsgo where tsrs ships no binary) through local resource
+// policy and sparse-checkout guards.
 import type { ChildProcess, StdioOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -14,6 +15,7 @@ import {
   applyLocalTsgoPolicy,
   resolveLocalCheckEnv,
   resolveRepoToolBinPath,
+  resolveTypeCheckTool,
 } from "./lib/local-check-runtime.mts";
 import { runManagedCommand } from "./lib/managed-child-process.mts";
 import { readPositiveEnvInt } from "./lib/numeric-options.mjs";
@@ -22,6 +24,7 @@ import {
   getSparseTsgoGuardError,
   shouldSkipSparseTsgoGuardError,
 } from "./lib/tsgo-sparse-guard.mts";
+import { prepareProtocolValidators } from "./prepare-protocol-validators.mjs";
 
 // Declared locally, as sibling scripts do, rather than imported from packages/:
 // a static import there resolves before the sparse-checkout guard can report a
@@ -67,7 +70,12 @@ export function prepareTsgoCommand(
   }
 
   // Subdirectories share checkout ownership, but another checkout's install never does.
-  const tsgoPath = resolveRepoToolBinPath("tsgo", { cwd: findRepoRoot(cwd) ?? cwd });
+  const compilerPath = resolveRepoToolBinPath(
+    resolveTypeCheckTool(process.platform, process.arch, env, finalArgs),
+    {
+      cwd: findRepoRoot(cwd) ?? cwd,
+    },
+  );
   let timeoutMs: number | undefined;
   try {
     timeoutMs = resolveTsgoTimeoutMs(env);
@@ -78,7 +86,7 @@ export function prepareTsgoCommand(
   }
   return {
     args: finalArgs,
-    bin: tsgoPath,
+    bin: compilerPath,
     cwd,
     env,
     shell: process.platform === "win32",
@@ -92,7 +100,9 @@ export async function runPreparedTsgoCommand(
   evidence: { evidenceId?: string; onEvidence?: () => void } = {},
 ): Promise<number> {
   try {
-    await ensureKyselyTypes(findRepoRoot(command.cwd) ?? command.cwd);
+    const root = findRepoRoot(command.cwd) ?? command.cwd;
+    prepareProtocolValidators("available", root);
+    await ensureKyselyTypes(root);
     const tsBuildInfoFile = readFlagValue(command.args, "--tsBuildInfoFile");
     if (tsBuildInfoFile) {
       fs.mkdirSync(path.dirname(path.resolve(command.cwd, tsBuildInfoFile)), { recursive: true });
@@ -178,7 +188,8 @@ export async function runPreparedTsgoCommand(
     console.error(
       `[tsgo] no completion after ${command.timeoutMs}ms; killed the tsgo process tree. Raise OPENCLAW_TSGO_TIMEOUT_MS for intentionally longer builds, or unset it to disable the watchdog.`,
     );
-    return 1;
+    // CI collectors stop admitting work for watchdog exit 124.
+    return 124;
   }
 }
 

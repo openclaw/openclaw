@@ -1,9 +1,9 @@
-import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import { flattenCodexDynamicToolFunctions, type CodexDynamicToolSpec } from "./protocol.js";
 
 export type CodexTrajectoryRecorder = NonNullable<
-  EmbeddedRunAttemptParams["hostCapabilities"]["trajectory"]
+  CodexRunAttemptParams["hostCapabilities"]["trajectory"]
 >;
 
 export function createCodexTrajectoryRecorder(
@@ -29,16 +29,13 @@ export function createCodexTrajectoryRecorder(
 export function recordCodexTrajectoryContext(
   recorder: CodexTrajectoryRecorder | null,
   params: {
-    attempt: EmbeddedRunAttemptParams;
+    attempt: CodexRunAttemptParams;
     developerInstructions?: string;
     prompt?: string;
     tools?: CodexDynamicToolSpec[];
   },
 ): void {
-  if (!recorder) {
-    return;
-  }
-  recorder.recordEvent("context.compiled", {
+  recorder?.recordEvent("context.compiled", {
     systemPrompt: params.developerInstructions,
     prompt: params.prompt ?? params.attempt.prompt,
     imagesCount: params.attempt.images?.length ?? 0,
@@ -83,16 +80,7 @@ function toTrajectoryToolDefinitions(
   return flattenCodexDynamicToolFunctions(tools)
     .flatMap((tool) => {
       const name = tool.name?.trim();
-      if (!name) {
-        return [];
-      }
-      return [
-        {
-          name,
-          description: tool.description,
-          parameters: tool.inputSchema,
-        },
-      ];
+      return name ? [{ name, description: tool.description, parameters: tool.inputSchema }] : [];
     })
     .toSorted((left, right) => left.name.localeCompare(right.name));
 }

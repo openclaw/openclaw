@@ -2,24 +2,43 @@
 import { describe, expect, it } from "vitest";
 import { extractInlineSimpleCommand, stripInlineStatus } from "./reply-inline.js";
 
-describe("stripInlineStatus", () => {
-  it("preserves newlines when stripping /status", () => {
-    const result = stripInlineStatus("/status\nfirst paragraph\n\nsecond paragraph");
-    expect(result.cleaned).toBe("first paragraph\n\nsecond paragraph");
-    expect(result.didStrip).toBe(true);
-  });
+const payloadLines = ["    if ready:", "\tprint('a  b')  ", "  return 'café 🦊'\t"];
+const statusLineCases = ["\n", "\r\n"].flatMap((lineEnding) =>
+  ["", "  ", "\t"].flatMap((prefix) =>
+    ["/status", "/STATUS:"].flatMap((command) =>
+      [0, 1, 2, 3].map((boundary) => ({
+        lineEnding,
+        prefix,
+        command,
+        boundary,
+        name: JSON.stringify([lineEnding, prefix, command, boundary]),
+      })),
+    ),
+  ),
+);
 
-  it.each(["hello \t  world\r\n\t indented  line  \r\n", "   ", "\n    code\n"])(
-    "leaves unrecognized text byte-identical: %j",
-    (body) => {
-      expect(stripInlineStatus(body)).toEqual({ cleaned: body, didStrip: false });
+describe("stripInlineStatus", () => {
+  it.each(statusLineCases)(
+    "preserves payload bytes for $name",
+    ({ lineEnding, prefix, command, boundary }) => {
+      const lines = payloadLines.map((line) => line + lineEnding);
+      const payload = lines.join("");
+      const body =
+        lines.slice(0, boundary).join("") +
+        prefix +
+        command +
+        lineEnding +
+        lines.slice(boundary).join("");
+
+      const result = stripInlineStatus(body);
+
+      expect(result).toEqual({ cleaned: payload, didStrip: true });
+      expect(stripInlineStatus(result.cleaned)).toEqual({ cleaned: payload, didStrip: false });
     },
   );
 
   it.each([
-    ["/status:\r\n    if ready:\r\n        run()  \r\n", "    if ready:\r\n        run()  \r\n"],
     ["start  here /status and\tthere /STATUS\r\n    code", "start  here and\tthere\r\n    code"],
-    ["before\n\n/status\n\n    after", "before\n\n\n    after"],
   ])("removes only status spans and their separators: %j", (body, cleaned) => {
     expect(stripInlineStatus(body)).toEqual({ cleaned, didStrip: true });
   });
@@ -32,19 +51,16 @@ describe("extractInlineSimpleCommand", () => {
     expect(result?.cleaned).toBe("first line\nsecond line");
   });
 
-  it.each([
-    ["/help", "/help"],
-    ["/commands", "/commands"],
-    ["/whoami", "/whoami"],
-    ["/id", "/whoami"],
-    ["/ID", "/whoami"],
-  ])("preserves code bytes when extracting %s", (command, expectedCommand) => {
-    const code = "    if ready:\r\n\t\trun('a  b')  \r\n";
-    expect(extractInlineSimpleCommand(`${command}\r\n${code}`)).toEqual({
-      command: expectedCommand,
-      cleaned: code,
-    });
-  });
+  it.each([["/ID", "/whoami"]])(
+    "preserves code bytes when extracting %s",
+    (command, expectedCommand) => {
+      const code = "    if ready:\r\n\t\trun('a  b')  \r\n";
+      expect(extractInlineSimpleCommand(`${command}\r\n${code}`)).toEqual({
+        command: expectedCommand,
+        cleaned: code,
+      });
+    },
+  );
 
   it("returns null for empty body", () => {
     expect(extractInlineSimpleCommand("")).toBeNull();

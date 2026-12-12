@@ -4,7 +4,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import pLimit from "p-limit";
 import { z } from "zod";
 import { searchClawHubSkills } from "../infra/clawhub-skills.js";
-import type { InstalledAppsResult } from "../infra/installed-apps.js";
+import type { InstalledApp, InstalledAppsResult } from "../infra/installed-apps.js";
 import {
   getOfficialExternalPluginCatalogManifest,
   listOfficialExternalChannelCatalogEntries,
@@ -15,6 +15,8 @@ import {
   type OfficialExternalPluginCatalogEntry,
 } from "../plugins/official-external-plugin-catalog.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { dedupeByKey } from "../shared/dedupe-by-key.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import type { OnboardingRecommendationMatch } from "../state/onboarding-recommendations.js";
 import { completeSetupInference } from "./setup-inference.js";
 
@@ -32,24 +34,9 @@ const CANDIDATE_SOURCE_ORDER: Record<SetupAppCandidateSource, number> = {
   "clawhub-skill": 3,
 };
 
-type SetupAppInventoryItem = {
-  label: string;
-  bundleId?: string;
-};
-
-type SetupAppCandidateSource =
-  | "official-plugin"
-  | "official-channel"
-  | "official-provider"
-  | "clawhub-skill";
-
-type SetupAppCandidate = {
-  id: string;
-  displayName: string;
-  summary: string;
-  source: SetupAppCandidateSource;
-  downloads?: number;
-};
+type SetupAppInventoryItem = Pick<InstalledApp, "label" | "bundleId">;
+type SetupAppCandidate = Omit<OnboardingRecommendationMatch["candidate"], "downloads">;
+type SetupAppCandidateSource = SetupAppCandidate["source"];
 
 type SetupAppCandidateGroup = {
   app: SetupAppInventoryItem;
@@ -63,17 +50,7 @@ export type SetupAppScanPhase =
   | { kind: "candidates"; appCount: number; sampleLabels: string[] }
   | { kind: "matching"; appCount: number };
 
-export type SetupAppRecommendationsResult =
-  | {
-      status: "ok";
-      apps: SetupAppInventoryItem[];
-      groups: SetupAppCandidateGroup[];
-      matches: SetupAppRecommendationMatch[];
-    }
-  | {
-      status: "skipped";
-      reason: "unsupported" | "no-apps" | "no-candidates" | "model-failed" | "no-matches";
-    };
+export type SetupAppRecommendationsResult = Awaited<ReturnType<typeof getSetupAppRecommendations>>;
 
 // Tolerant on purpose: models add extra keys and overlong reasons; a strict
 // schema here would turn one sloppy field into a feature-wide "model-failed".
@@ -144,15 +121,23 @@ function entrySearchText(entry: OfficialExternalPluginCatalogEntry): string {
     .toLocaleLowerCase("en-US");
 }
 
-function entryMatchesApp(entry: OfficialExternalPluginCatalogEntry, appLabel: string): boolean {
-  const appTokens = inventoryTokens(appLabel);
+function entryMatch(
+  entry: OfficialExternalPluginCatalogEntry,
+  appTokens: string[],
+): "whole" | "partial" | undefined {
   const searchText = entrySearchText(entry);
   const entryTokens = inventoryTokens(searchText);
-  return appTokens.some(
-    (appToken) =>
-      searchText.includes(appToken) ||
-      entryTokens.some((entryToken) => appToken.includes(entryToken)),
-  );
+  if (appTokens.some((token) => entryTokens.includes(token))) {
+    return "whole";
+  }
+  if (
+    appTokens.some(
+      (token) => searchText.includes(token) || entryTokens.some((name) => token.includes(name)),
+    )
+  ) {
+    return "partial";
+  }
+  return undefined;
 }
 
 function officialCandidate(
@@ -180,15 +165,9 @@ function compareCandidates(left: SetupAppCandidate, right: SetupAppCandidate): n
 }
 
 function dedupeCandidates(candidates: SetupAppCandidate[]): SetupAppCandidate[] {
-  const seen = new Set<string>();
-  return candidates.toSorted(compareCandidates).filter((candidate) => {
-    const key = candidate.id.toLocaleLowerCase("en-US");
-    if (seen.has(key)) {
-      return false;
-    }
-    seen.add(key);
-    return true;
-  });
+  return dedupeByKey(candidates.toSorted(compareCandidates), (candidate) =>
+    candidate.id.toLocaleLowerCase("en-US"),
+  );
 }
 
 async function gatherSetupAppCandidates(
@@ -219,19 +198,31 @@ async function gatherSetupAppCandidates(
         : ("official-plugin" as const),
   }));
   const searchLimit = pLimit(CLAWHUB_SEARCH_CONCURRENCY);
-  const searchDeadline = Date.now() + CLAWHUB_SEARCH_TOTAL_BUDGET_MS;
+  const searchDeadline = monotonicNow() + CLAWHUB_SEARCH_TOTAL_BUDGET_MS;
 
   return await Promise.all(
     apps.map(async (app): Promise<SetupAppCandidateGroup> => {
-      const official = officialEntries.flatMap(({ entry, source }) => {
-        if (!entryMatchesApp(entry, app.label)) {
-          return [];
+      const tokens = inventoryTokens(app.label);
+      const whole: SetupAppCandidate[] = [];
+      const partial: SetupAppCandidate[] = [];
+      for (const { entry, source } of officialEntries) {
+        const match = entryMatch(entry, tokens);
+        const candidate = match && officialCandidate(entry, source);
+        if (candidate) {
+          (match === "whole" ? whole : partial).push(candidate);
         }
-        const candidate = officialCandidate(entry, source);
-        return candidate ? [candidate] : [];
-      });
+      }
+      // Only a whole app name establishes identity. An incidental shared word
+      // must not hide a renamed app from the matcher.
+      const appName = app.label.toLocaleLowerCase("en-US");
+      const hasExactName = whole.some(
+        ({ id, displayName }) =>
+          id.toLocaleLowerCase("en-US") === appName ||
+          displayName.toLocaleLowerCase("en-US") === appName,
+      );
+      const official = hasExactName ? whole : [...whole, ...partial];
       const skills = await searchLimit(async () => {
-        if (Date.now() >= searchDeadline) {
+        if (monotonicNow() >= searchDeadline) {
           return [];
         }
         try {
@@ -284,18 +275,14 @@ export async function getSetupAppRecommendations(params: {
   inventorySource: () => Promise<InstalledAppsResult | SetupAppInventoryItem[]>;
   runtime: RuntimeEnv;
   onPhase?: (phase: SetupAppScanPhase) => void;
-}): Promise<SetupAppRecommendationsResult> {
+}) {
   const inventory = await params.inventorySource();
   if (!Array.isArray(inventory) && inventory.status === "unsupported") {
-    return { status: "skipped", reason: "unsupported" };
+    return { status: "skipped" as const, reason: "unsupported" as const };
   }
-  const apps = normalizeInventory(
-    Array.isArray(inventory)
-      ? inventory
-      : inventory.apps.map((app) => ({ label: app.label, bundleId: app.bundleId })),
-  );
+  const apps = normalizeInventory(Array.isArray(inventory) ? inventory : inventory.apps);
   if (apps.length === 0) {
-    return { status: "skipped", reason: "no-apps" };
+    return { status: "skipped" as const, reason: "no-apps" as const };
   }
   params.onPhase?.({
     kind: "candidates",
@@ -304,7 +291,7 @@ export async function getSetupAppRecommendations(params: {
   });
   const groups = await gatherSetupAppCandidates(apps);
   if (groups.every((group) => group.candidates.length === 0)) {
-    return { status: "skipped", reason: "no-candidates" };
+    return { status: "skipped" as const, reason: "no-candidates" as const };
   }
   let completion: Awaited<ReturnType<typeof completeSetupInference>>;
   try {
@@ -314,14 +301,14 @@ export async function getSetupAppRecommendations(params: {
       runtime: params.runtime,
     });
   } catch {
-    return { status: "skipped", reason: "model-failed" };
+    return { status: "skipped" as const, reason: "model-failed" as const };
   }
   if (!completion.ok) {
-    return { status: "skipped", reason: "model-failed" };
+    return { status: "skipped" as const, reason: "model-failed" as const };
   }
   const parsed = MatcherOutputSchema.safeParse(parseMatcherJson(completion.text));
   if (!parsed.success) {
-    return { status: "skipped", reason: "model-failed" };
+    return { status: "skipped" as const, reason: "model-failed" as const };
   }
   // Case-insensitive lookups: models normalize label/id casing in their output.
   const matches = parsed.data.matches.flatMap((match): SetupAppRecommendationMatch[] => {
@@ -336,10 +323,10 @@ export async function getSetupAppRecommendations(params: {
     return candidate ? [{ ...match, appLabel: group?.app.label ?? match.appLabel, candidate }] : [];
   });
   if (matches.length === 0) {
-    return { status: "skipped", reason: "no-matches" };
+    return { status: "skipped" as const, reason: "no-matches" as const };
   }
   return {
-    status: "ok",
+    status: "ok" as const,
     apps,
     groups,
     matches: matches.toSorted(

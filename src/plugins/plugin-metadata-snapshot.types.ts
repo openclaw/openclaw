@@ -52,6 +52,9 @@ export type PluginMetadataSnapshotOwnerMaps = {
   providerAuthAliases?: ReadonlyMap<string, readonly PluginProviderAuthAliasCandidate[]>;
   providerEndpoints?: readonly PluginManifestProviderEndpoint[];
   providerRequests?: ReadonlyMap<string, PluginManifestProviderRequestProvider>;
+  providersManagingOwnAvailability?: ReadonlySet<string>;
+  /** Manifest display name per provider id a plugin declares; the first declaring plugin wins. */
+  providerNames?: ReadonlyMap<string, string>;
 };
 
 type PluginMetadataSnapshotMetrics = {

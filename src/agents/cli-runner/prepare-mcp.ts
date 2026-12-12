@@ -1,14 +1,67 @@
 import type { McpLoopbackRequestContext } from "../../gateway/mcp-grant-store.js";
+import { ensureMcpLoopbackServer } from "../../gateway/mcp-http.js";
+import { getActiveMcpLoopbackRuntime } from "../../gateway/mcp-http.loopback-runtime.js";
 import type { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
+import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
+import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
+import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
+import type { SandboxContext } from "../sandbox/types.js";
+import { isCoreCodingSurfaceToolName, listCoreToolFactoryDescriptors } from "../tool-catalog.js";
+import { toolPolicyNames } from "../tool-operation-identity.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { finalizeCliMcpGrant } from "./mcp-grant-context.js";
+import { projectNativeMcpRunContext } from "./native-mcp-context.js";
 import { admitCliRunParams } from "./run-admission.js";
 import type { RunCliAgentParams } from "./types.js";
 
 type ResolveMcpTools = typeof resolveMcpLoopbackScopedTools;
 type McpScope = Parameters<ResolveMcpTools>[0];
+
+/** Project native MCP from the same requester and runtime cap as mediated tools. */
+export async function resolveCliNativeMcpPolicy(
+  run: RunCliAgentParams,
+  options: {
+    config: McpScope["cfg"];
+    policySessionKey: string | undefined;
+    policyAgentId: string;
+    modelProvider: string;
+    modelId: string;
+    workspaceDir: string;
+    cwd: string;
+    runtimeToolsAllowPolicy?: string[];
+  },
+) {
+  const requesterSessionKey = run.sessionKey ?? options.policySessionKey;
+  const sandboxStatus = await resolveSandboxRuntimeStatusAsync({
+    cfg: options.config,
+    sessionKey: options.policySessionKey,
+    agentId: options.policyAgentId,
+    preparedSessionEntry:
+      options.policySessionKey === run.sessionKey ? run.sessionEntry : undefined,
+  });
+  return prepareConversationCapabilityProfile({
+    ...projectNativeMcpRunContext(run),
+    config: options.config,
+    sessionKey: options.policySessionKey,
+    sandboxSessionKey: requesterSessionKey,
+    preparedSessionEntry:
+      run.sessionEntry && requesterSessionKey
+        ? { sessionKey: requesterSessionKey, entry: run.sessionEntry }
+        : undefined,
+    runSessionKey:
+      run.sessionKey && run.sessionKey !== options.policySessionKey ? run.sessionKey : undefined,
+    agentId: options.policyAgentId,
+    modelProvider: options.modelProvider,
+    modelId: options.modelId,
+    workspaceDir: options.workspaceDir,
+    cwd: options.cwd,
+    sandboxToolPolicy: sandboxStatus.sandboxed ? sandboxStatus.toolPolicy : undefined,
+    runtimeToolAllowlist: options.runtimeToolsAllowPolicy,
+    inheritRuntimeToolAllowlist: true,
+  });
+}
 
 /** Project the CLI tool surface before prompt construction, retaining its exact run admission. */
 export async function prepareCliMcpToolProjection(
@@ -17,57 +70,116 @@ export async function prepareCliMcpToolProjection(
     agentId: string;
     context: McpScope["context"];
     runtimeToolsAllowPolicy?: string[];
-    rootedToolsAllow?: string[];
     defaultMediatedToolNames?: readonly string[];
+    resources: DisposableStack;
+    preparedSandbox?: SandboxContext;
+    policySessionKey: string | undefined;
+    policyAgentId: string;
     scope: Pick<
       McpScope,
       | "cfg"
-      | "rootedExecution"
       | "skillLibraryAuthoring"
+      | "bundledTools"
       | "authProfileStore"
       | "authProfileStoreAgentDir"
     >;
+    /** The memory audience a loopback grant on a session carries. */
+    forGrant: (sessionKey: string) => Promise<Pick<McpScope, "memoryAudience">>;
     resolvePolicyTools: ResolveMcpTools;
     resolveScopedTools: ResolveMcpTools;
   },
 ) {
   const requestedToolsAllow =
-    options.runtimeToolsAllowPolicy ??
-    (options.scope.rootedExecution
-      ? options.rootedToolsAllow
-      : params.cliToolAvailability?.openClaw);
+    options.runtimeToolsAllowPolicy ?? params.cliToolAvailability?.openClaw;
   const context =
     requestedToolsAllow !== undefined
       ? { ...options.context, toolsAllow: [...requestedToolsAllow] }
       : options.context;
   const resolveTools =
-    options.runtimeToolsAllowPolicy !== undefined ||
-    (options.scope.rootedExecution && options.rootedToolsAllow === undefined)
+    options.runtimeToolsAllowPolicy !== undefined
       ? options.resolvePolicyTools
       : options.resolveScopedTools;
   const admittedParams = await admitCliRunParams(params, options.agentId);
+  const filesystemTools = listCoreToolFactoryDescriptors().filter(
+    ({ name }) =>
+      isCoreCodingSurfaceToolName(name) ||
+      ["view_image", "pdf", "image_generate", "video_generate", "music_generate"].includes(name),
+  );
+  const needsSandbox =
+    options.defaultMediatedToolNames?.some(isCoreCodingSurfaceToolName) ||
+    requestedToolsAllow === undefined ||
+    applyEmbeddedAttemptToolsAllow(filesystemTools, [...requestedToolsAllow]).length > 0;
+  const sandboxStatus = needsSandbox
+    ? await resolveSandboxRuntimeStatusAsync({
+        cfg: options.scope.cfg,
+        sessionKey: admittedParams.sessionKey,
+        agentId: options.agentId,
+        classificationSessionKey: options.policySessionKey,
+        classificationAgentId: options.policyAgentId,
+        preparedSessionEntry:
+          options.policySessionKey === admittedParams.sessionKey &&
+          options.policyAgentId === options.agentId
+            ? admittedParams.sessionEntry
+            : undefined,
+      })
+    : undefined;
+  const preparedSandbox =
+    options.preparedSandbox ??
+    (sandboxStatus?.sandboxed
+      ? (options.resources.use(
+          await (
+            await import("../workspace-sandbox.js")
+          ).preparePluginHarnessWorkspace({
+            config: options.scope.cfg,
+            agentId: options.agentId,
+            sessionId: admittedParams.sessionId,
+            sessionKey: admittedParams.sessionKey,
+            sandboxSessionKey: options.policySessionKey,
+            sandboxAgentId: options.policyAgentId,
+            execOverrides: admittedParams.execOverrides,
+            permissionMode: admittedParams.sessionEntry?.permissionMode,
+            skillsSnapshot: admittedParams.skillsSnapshot,
+            workspaceDir: options.context.workspaceDir ?? admittedParams.workspaceDir,
+            abortSignal: admittedParams.abortSignal,
+            admittedRunContext: admittedParams.admittedRunContext,
+          }),
+        ).workspace.sandbox ?? undefined)
+      : undefined);
+  if (sandboxStatus?.sandboxed && !preparedSandbox?.enabled) {
+    throw new Error(
+      "The session sandbox could not be prepared. Choose a compatible runtime or repair the sandbox.",
+    );
+  }
+  admittedParams.assertCurrent?.();
+  // The projected names become the grant's allowlist, so audience-gated tools are
+  // built with the audience the grant will carry; the grant mints with this same value.
+  const grantAudience = await options.forGrant(context.sessionKey);
   const { tools } = await resolveTools({
     ...options.scope,
+    ...(grantAudience.memoryAudience ? { memoryAudience: grantAudience.memoryAudience } : {}),
+    ...(admittedParams.messageActionTurnCapability
+      ? { messageActionTurnCapability: admittedParams.messageActionTurnCapability }
+      : {}),
     defaultMediatedToolNames: options.defaultMediatedToolNames,
+    preparedSandbox,
     signal: admittedParams.abortSignal,
     context,
     admittedRunContext: admittedParams.admittedRunContext,
   });
-  return { params: admittedParams, tools };
+  return { params: admittedParams, tools, grantAudience, preparedSandbox };
 }
 
-/** Resolve default coding ownership without changing exact, standalone, or node runs. */
+/** Resolve native-tool and configured-MCP ownership for this CLI run. */
 export function resolveCliMcpToolOwnership(
   run: RunCliAgentParams,
   options: {
     backend: ResolvedCliBackend;
     enabled: boolean;
     nodePlacement: boolean;
-    rooted: boolean;
     skipPreparation: boolean;
   },
 ) {
-  const hostOwnedTools =
+  const nodeExec =
     options.enabled &&
     resolveExecConfigState({
       cfg: run.config,
@@ -75,8 +187,10 @@ export function resolveCliMcpToolOwnership(
       execOverrides: run.execOverrides,
       agentId: run.agentId,
       sessionKey: run.sessionKey,
-    }).host !== "node" &&
-    !options.rooted &&
+    }).host === "node";
+  const hostOwnedTools =
+    options.enabled &&
+    !nodeExec &&
     run.cliToolAvailability === undefined &&
     options.backend.nativeToolMode === "selectable" &&
     options.backend.toolAvailabilityEnforcement === "execution-args" &&
@@ -85,6 +199,8 @@ export function resolveCliMcpToolOwnership(
       : undefined;
   return {
     hostOwnedTools,
+    nodeExec,
+    bridgeConfiguredMcp: nodeExec && options.backend.id === "claude-cli",
     nodeWorkshopEnabled:
       options.nodePlacement &&
       !options.skipPreparation &&
@@ -109,7 +225,7 @@ export function prepareCliMcpGrant(
   const toolsAllow =
     run.cliToolAvailability?.openClaw ??
     (exclusiveTools || options.hostOwnedTools !== undefined
-      ? options.tools.map((tool) => tool.name)
+      ? options.tools.flatMap(toolPolicyNames)
       : undefined);
   const projectNativeToolAuthority =
     options.nativeAuthorityAllowed && run.disableTools !== true
@@ -125,4 +241,23 @@ export function prepareCliMcpGrant(
       run,
     ),
   };
+}
+
+/** Start the gateway bridge and require its published runtime before constructing CLI grants. */
+export async function startCliMcpLoopbackRuntime() {
+  try {
+    await ensureMcpLoopbackServer();
+  } catch (error) {
+    throw new Error(
+      `Bundled MCP is enabled, but the OpenClaw MCP loopback server failed to start: ${String(error)}`,
+      { cause: error },
+    );
+  }
+  const runtime = getActiveMcpLoopbackRuntime();
+  if (!runtime) {
+    throw new Error(
+      "Bundled MCP is enabled, but the OpenClaw MCP loopback server did not publish a runtime after startup.",
+    );
+  }
+  return runtime;
 }

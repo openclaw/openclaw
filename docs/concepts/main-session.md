@@ -13,7 +13,7 @@ lands in **one rolling conversation**: the main session. Ask something on your
 phone, follow up from your laptop, and the agent has the same context in both
 places. There is one brain, and this is where it thinks.
 
-Under the hood the main session is an ordinary session with the canonical key
+Under the hood the main session is an ordinary session with the standard key
 `agent:<agentId>:main` (for example `agent:main:main`). The suffix is fixed;
 custom `session.mainKey` values are ignored. What makes it special
 is that the default DM scope collapses all direct messages into it, and that
@@ -28,18 +28,21 @@ menu); Home is where you talk to it. Sessions that fork off the main
 conversation appear under **Threads**, group chats under **Groups**, and
 coding/CLI sessions under **Coding**.
 
+**New Session** opens an independent chat, not a child of Home. Home can still
+receive the one-time creation notice below; it does not automatically watch the
+new chat for later activity.
+
 ### Talk to Home while working
 
 Select **Talk to your Home agent** in the sidebar footer (or press
 `Cmd/Ctrl+Shift+H`) to open Home beside your current page. The assistant
 sidebar can dock on the right or bottom.
 It follows the agent selected in the sidebar's agent switcher, so there is one
-place to change agents. **Ask OpenClaw** remains a separate system-care
-conversation in the same sidebar.
+place to change agents. For system setup and repair, open **Settings → Ask OpenClaw**.
 
 The dock uses your real Home conversation, including its history, tools,
-approvals, and message queue. **Open Home full page** opens that conversation
-in the main area and temporarily hides its dock to avoid duplicate composers.
+approvals, and message queue. Select the session name in the sidebar header to open that
+conversation in the main area and temporarily hides its dock to avoid duplicate composers.
 
 Expand **Working on** to inspect the small reference snapshot accompanying your
 next message: the current page and, when available, the work session, workspace,
@@ -60,8 +63,10 @@ world converges:
   creation does not trigger an extra wake-up. Set `session.notifyOnCreate: false`
   to opt out. Home itself, drafts, incognito sessions, hidden internal sessions,
   and scheduled cron runs are excluded. Resetting or reopening an existing
-  session does not send another creation notice. These notices use the bounded,
-  in-memory system-event queue and do not subscribe Home to future activity.
+  session does not send another creation notice. Pending creations share one
+  bounded, in-memory summary, leaving queue capacity for reminders and other
+  events. The summary keeps recent session metadata and omits older entries
+  when full; it does not subscribe Home to future activity.
 - **Group activity.** Under `session.groupScope: "per-group"` (the default),
   group and room sessions stay isolated while the main session automatically watches them.
   Activity queues up as compact notices — coalesced per conversation, never
@@ -101,9 +106,9 @@ making the model carry its entire history at once:
   bounded while preserving the rolling session. Daily and idle resets are
   opt-in (see [Session management](/concepts/session)). On `/new` and `/reset`,
   the tail of the ending conversation is saved to daily memory notes, and the
-  next session re-primes recent notes. Reset assigns a new live session id but
-  keeps the previous SQLite transcript searchable under the same main-session
-  key.
+  next session re-primes recent notes. A manual reset clears the active context
+  and ends public sharing. It retains the transcript identity and keeps earlier
+  SQLite history searchable under the same main-session key.
 - When the conversation approaches the context window, compaction summarizes
   and continues in place — the transcript history stays in the session store.
 - Session lists show the current live conversation, not every historical

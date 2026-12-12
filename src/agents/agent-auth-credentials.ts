@@ -10,15 +10,17 @@ import type {
 } from "./agent-auth-credential-modes.js";
 import { isOAuthRefreshFence } from "./auth-profiles/oauth-refresh-marker.js";
 import { resolveAuthProfileOrder } from "./auth-profiles/order.js";
-import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
+import type {
+  AuthProfileCredential,
+  AuthProfileStore,
+  OAuthCredential,
+} from "./auth-profiles/types.js";
 import type { ApiKeyCredential, AuthStorageData } from "./sessions/auth-storage.js";
 
-type AgentOAuthCredential = {
-  type: "oauth";
-  access: string;
-  refresh: string;
-  expires: number;
-};
+type AgentOAuthCredential = Pick<
+  OAuthCredential,
+  "type" | "access" | "refresh" | "expires" | "dpop" | "refreshExpiresAt"
+>;
 
 /** Credential value shape consumed by agent runtimes after auth-profile normalization. */
 type AgentCredential = ApiKeyCredential | AgentOAuthCredential;
@@ -52,6 +54,7 @@ export function resolveUsableAgentCredentialModes(
           ? Object.freeze({
               source: "native",
               mode: native.mode === "api-key" ? "api_key" : native.mode,
+              ...(native.display ? { display: native.display } : {}),
             })
           : "api_key";
       }
@@ -74,41 +77,26 @@ export function resolveUsableAgentCredentialModes(
   return Object.freeze(modes);
 }
 
-function secretRefPlaceholder(
-  options: ResolveAgentCredentialMapOptions | undefined,
-): AgentCredential | null {
-  if (options?.includeSecretRefPlaceholders === true) {
-    return { type: "api_key", key: AGENT_SECRET_REF_CONFIGURED_MARKER };
-  }
-  return null;
-}
-
 function convertAuthProfileCredentialToAgent(
   cred: AuthProfileCredential,
   options?: ResolveAgentCredentialMapOptions,
 ): AgentCredential | null {
-  if (cred.type === "api_key") {
-    const key = normalizeOptionalString(cred.key) ?? "";
-    if (!key) {
-      // A configured secret ref proves the credential exists, but this converter
-      // must not resolve or leak the actual secret value.
-      return parseSecretRef(cred.keyRef) !== null ? secretRefPlaceholder(options) : null;
-    }
-    return { type: "api_key", key };
-  }
-
-  if (cred.type === "token") {
-    if (cred.expires !== undefined) {
+  if (cred.type === "api_key" || cred.type === "token") {
+    if (cred.type === "token" && cred.expires !== undefined) {
       const expires = asDateTimestampMs(cred.expires);
       if (expires === undefined || Date.now() >= expires) {
         return null;
       }
     }
-    const token = normalizeOptionalString(cred.token) ?? "";
-    if (!token) {
-      return parseSecretRef(cred.tokenRef) !== null ? secretRefPlaceholder(options) : null;
+    const key = normalizeOptionalString(cred.type === "api_key" ? cred.key : cred.token);
+    if (!key) {
+      // A configured ref proves existence, never authority to resolve its secret here.
+      const ref = cred.type === "api_key" ? cred.keyRef : cred.tokenRef;
+      return parseSecretRef(ref) !== null && options?.includeSecretRefPlaceholders === true
+        ? { type: "api_key", key: AGENT_SECRET_REF_CONFIGURED_MARKER }
+        : null;
     }
-    return { type: "api_key", key: token };
+    return { type: "api_key", key };
   }
 
   if (cred.type === "oauth") {
@@ -126,6 +114,8 @@ function convertAuthProfileCredentialToAgent(
       access,
       refresh,
       expires,
+      ...(cred.dpop ? { dpop: cred.dpop } : {}),
+      ...(cred.refreshExpiresAt !== undefined ? { refreshExpiresAt: cred.refreshExpiresAt } : {}),
     };
   }
 

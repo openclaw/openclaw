@@ -1,8 +1,9 @@
+import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AgentsListResult } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import { listSelectableAgents } from "../../lib/agents/display.ts";
-import type { WorkboardCard, WorkboardUiState } from "../../lib/workboard/index.ts";
+import type { WorkboardCard, WorkboardUiState } from "../../lib/workboard/types.ts";
 
 export type WorkboardAgentsList = Pick<AgentsListResult, "defaultId" | "agents">;
 type WorkboardAgentRow = AgentsListResult["agents"][number];
@@ -12,6 +13,13 @@ type WorkboardAgentFilterOption = {
   label: string;
   description?: string;
 };
+
+export function workboardAgentsList(
+  agents: Pick<ControlUiHost["agents"], "defaultId" | "rows">,
+): WorkboardAgentsList | null {
+  const defaultId = agents.defaultId;
+  return defaultId === null ? null : { defaultId, agents: [...agents.rows] };
+}
 
 export function agentDisplayName(agent: WorkboardAgentRow | undefined, fallback: string): string {
   return agent?.name ?? agent?.identity?.name ?? agent?.id ?? fallback;
@@ -123,9 +131,10 @@ export function buildAgentFilterOptions(
   return options;
 }
 
-function buildAssignableAgentOptions(
+export function buildAssignableAgentPickerOptions(
   agentsList: WorkboardAgentsList | null,
   currentAgentId: string,
+  defaultAgentId = agentsList?.defaultId ?? "",
 ) {
   const selectableList = agentsList
     ? { ...agentsList, agents: listSelectableAgents(agentsList.agents) }
@@ -153,23 +162,15 @@ function buildAssignableAgentOptions(
     })),
     ...(hasCurrent
       ? []
-      : [{ id: currentId, label: t("workboard.agentCurrentUnconfigured", { agent: currentId }) }]),
-  ];
-}
-
-export function normalizeActiveAgentFilter(
-  options: readonly WorkboardAgentFilterOption[],
-  filter: WorkboardUiState["agentFilter"],
-): WorkboardUiState["agentFilter"] {
-  return options.some((option) => option.id === filter) ? filter : "all";
-}
-
-export function buildAssignableAgentPickerOptions(
-  agentsList: WorkboardAgentsList | null,
-  currentAgentId: string,
-  defaultAgentId = agentsList?.defaultId ?? "",
-) {
-  return buildAssignableAgentOptions(agentsList, currentAgentId).map((option) => {
+      : [
+          {
+            id: currentId,
+            label: agentsList
+              ? t("workboard.agentCurrentUnconfigured", { agent: currentId })
+              : currentId,
+          },
+        ]),
+  ].map((option) => {
     const effectiveId = option.id || defaultAgentId;
     const agent = agentsList?.agents.find((entry) => entry.id === effectiveId);
     return {
@@ -180,4 +181,11 @@ export function buildAssignableAgentPickerOptions(
       icon: effectiveId ? undefined : ("bot" as const),
     };
   });
+}
+
+export function normalizeActiveAgentFilter(
+  options: readonly WorkboardAgentFilterOption[],
+  filter: WorkboardUiState["agentFilter"],
+): WorkboardUiState["agentFilter"] {
+  return options.some((option) => option.id === filter) ? filter : "all";
 }

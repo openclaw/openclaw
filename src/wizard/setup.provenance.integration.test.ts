@@ -6,9 +6,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { resetConfigRuntimeState } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
-import type { WizardSelectParams } from "./prompts.js";
+import { WizardCancelledError, type WizardPrompter, type WizardSelectParams } from "./prompts.js";
 
 vi.mock("../plugins/manifest-registry.js", () => ({
   loadPluginManifestRegistryCore: () => ({ plugins: [], diagnostics: [] }),
@@ -17,11 +19,18 @@ vi.mock("../plugins/plugin-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/plugin-registry.js")>()),
   loadPluginManifestRegistryForPluginRegistry: () => ({ plugins: [], diagnostics: [] }),
 }));
-vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>()),
-  listPluginDoctorLegacyConfigRules: () => [],
-  applyPluginDoctorCompatibilityMigrations: () => ({ next: null, changes: [] }),
-}));
+vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  return {
+    ...actual,
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "configRepair"
+        ? createPluginDoctorConfigContractsFixture()
+        : actual.readPluginDoctorContracts(params),
+  };
+});
 vi.mock("./setup.shared.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./setup.shared.js")>();
   return {
@@ -81,7 +90,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it("preserves consent and authored values after rebasing the agent roster", async () => {
+it.each([true, false])("preserves rebased provenance with consent %s", async (acceptRisk) => {
   await withTempHome(async (home) => {
     const stateDir = path.join(home, ".openclaw");
     const configPath = path.join(stateDir, "openclaw.json");
@@ -94,11 +103,15 @@ it("preserves consent and authored values after rebasing the agent roster", asyn
       agents: { defaults: { workspace }, entries: { main: {} } },
       gateway: { mode: "local", port: 18789 },
       messages: { responsePrefix: "${CLASSIC_RESPONSE_PREFIX}" },
+      memory: { search: { enabled: false, query: { maxResults: 7 } } },
       plugins: { enabled: false },
     };
     await fs.writeFile(configPath, JSON.stringify(config));
     resetConfigRuntimeState();
-    const confirm = vi.fn(async () => true);
+    const confirm = vi
+      .fn<WizardPrompter["confirm"]>()
+      .mockResolvedValueOnce(acceptRisk)
+      .mockResolvedValueOnce(false);
     const prompter = createWizardPrompter({
       confirm,
       select: async <T>(params: WizardSelectParams<T>): Promise<T> => {
@@ -109,7 +122,7 @@ it("preserves consent and authored values after rebasing the agent roster", asyn
         return choice.value;
       },
     });
-    await runSetupWizard(
+    const setup = runSetupWizard(
       {
         flow: "quickstart",
         mode: "local",
@@ -128,6 +141,15 @@ it("preserves consent and authored values after rebasing the agent roster", asyn
       runtime,
       prompter,
     );
+    if (!acceptRisk) {
+      await expect(setup).rejects.toBeInstanceOf(WizardCancelledError);
+      expect(confirm.mock.calls).toEqual([
+        [expect.objectContaining({ initialValue: true, layout: "vertical" })],
+      ]);
+      expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toEqual(config);
+      return;
+    }
+    await setup;
 
     const saved = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
     expect.soft(saved.wizard?.securityAcknowledgedAt).toEqual(expect.any(String));
@@ -136,8 +158,12 @@ it("preserves consent and authored values after rebasing the agent roster", asyn
     expect.soft(saved.agents?.defaults?.workspace).toBe(workspace);
     expect.soft(saved.agents?.entries).toHaveProperty("main");
     expect.soft(saved.messages?.responsePrefix).toBe("${CLASSIC_RESPONSE_PREFIX}");
+    expect.soft(saved.memory).toEqual(config.memory);
     expect.soft(saved.agents?.defaults).not.toHaveProperty("maxConcurrent");
     expect.soft(saved.agents?.defaults).not.toHaveProperty("compaction");
-    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm.mock.calls).toEqual([
+      [expect.objectContaining({ initialValue: true, layout: "vertical" })],
+      [expect.objectContaining({ initialValue: false })],
+    ]);
   });
 });

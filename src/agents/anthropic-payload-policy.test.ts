@@ -66,82 +66,7 @@ function expectShortEphemeralTextPayload(payload: TestPayload) {
 }
 
 describe("anthropic payload policy", () => {
-  it.each([
-    {
-      name: "uses 70 percent of the context window by default",
-      contextWindow: 200_000,
-      extraParams: { anthropicServerCompaction: true },
-      expectedThreshold: 140_000,
-    },
-    {
-      name: "uses an explicit threshold",
-      contextWindow: 200_000,
-      extraParams: {
-        anthropicServerCompaction: true,
-        anthropicCompactThreshold: 120_000,
-      },
-      expectedThreshold: 120_000,
-    },
-    {
-      name: "clamps an explicit threshold to the API minimum",
-      contextWindow: 200_000,
-      extraParams: {
-        anthropicServerCompaction: true,
-        anthropicCompactThreshold: 42_000,
-      },
-      expectedThreshold: 50_000,
-    },
-    {
-      name: "uses the API minimum for a small context window",
-      contextWindow: 32_000,
-      extraParams: { anthropicServerCompaction: true },
-      expectedThreshold: 50_000,
-    },
-  ])("$name", ({ contextWindow, extraParams, expectedThreshold }) => {
-    const policy = resolveAnthropicPayloadPolicy({
-      provider: "anthropic",
-      api: "anthropic-messages",
-      baseUrl: "https://api.anthropic.com/v1",
-      contextWindow,
-      enableServerCompaction: true,
-      extraParams,
-    });
-    const payload = simpleTextPayload();
-
-    applyAnthropicPayloadPolicyToParams(payload, policy, new Set());
-
-    expect(payload.context_management).toEqual({
-      edits: [
-        {
-          type: "compact_20260112",
-          trigger: { type: "input_tokens", value: expectedThreshold },
-        },
-      ],
-    });
-  });
-
-  it("keeps compaction opt-in and preserves authored context management", () => {
-    const disabledPolicy = resolveAnthropicPayloadPolicy({
-      contextWindow: 200_000,
-      enableServerCompaction: true,
-      extraParams: {},
-    });
-    const disabledPayload = simpleTextPayload();
-    applyAnthropicPayloadPolicyToParams(disabledPayload, disabledPolicy, new Set());
-    expect(disabledPayload).not.toHaveProperty("context_management");
-
-    const configuredPolicy = resolveAnthropicPayloadPolicy({
-      contextWindow: 200_000,
-      enableServerCompaction: true,
-      extraParams: { anthropicServerCompaction: true },
-    });
-    const existing = { edits: [{ type: "clear_tool_uses_20250919" }] };
-    const configuredPayload = { ...simpleTextPayload(), context_management: existing };
-    applyAnthropicPayloadPolicyToParams(configuredPayload, configuredPolicy, new Set());
-    expect(configuredPayload.context_management).toBe(existing);
-  });
-
-  it("applies native Anthropic service tier and cache markers without widening cache scope", () => {
+  it("applies native Anthropic service tier and checkpoints the user-message tail", () => {
     const policy = cachePolicy({ cacheRetention: "long", serviceTier: "standard_only" });
     const payload: TestPayload = {
       system: [
@@ -177,7 +102,7 @@ describe("anthropic payload policy", () => {
     expect(payload.messages[1]).toEqual({
       role: "user",
       content: [
-        { type: "text", text: "Hello", cache_control: { type: "ephemeral", ttl: "1h" } },
+        { type: "text", text: "Hello" },
         {
           type: "tool_result",
           tool_use_id: "tool_1",
@@ -188,23 +113,36 @@ describe("anthropic payload policy", () => {
     });
   });
 
-  it("falls back to the latest tool result when no user text or image exists", () => {
+  it.each([
+    {
+      name: "keeps the previous tool-result checkpoint when the latest result advances",
+      systemTexts: ["Follow policy."],
+      earlier: { type: "tool_result", tool_use_id: "tool_1", content: "first" },
+      assistant: "Continue.",
+      latest: { tool_use_id: "tool_2", content: "second" },
+      toolMarker: false,
+      earlierCache: true,
+    },
+    {
+      name: "uses the latest tool result when only one message cache marker remains",
+      systemTexts: ["Claude Code identity.", "Follow policy."],
+      earlier: { type: "text", text: "Investigate the cache writes." },
+      assistant: "I'll inspect the logs.",
+      latest: { tool_use_id: "tool_1", content: "log chunk" },
+      toolMarker: true,
+      earlierCache: false,
+    },
+  ])("$name", (row) => {
     const policy = cachePolicy();
     const payload: TestPayload = {
-      system: [{ type: "text", text: "Follow policy." }],
+      system: row.systemTexts.map((text) => textBlock(text)),
+      ...(row.toolMarker
+        ? { tools: [{ name: "Read", cache_control: { type: "ephemeral" } }] }
+        : {}),
       messages: [
-        {
-          role: "user",
-          content: [{ type: "tool_result", tool_use_id: "tool_1", content: "first" }],
-        },
-        {
-          role: "assistant",
-          content: [{ type: "text", text: "Continue." }],
-        },
-        {
-          role: "user",
-          content: [{ type: "tool_result", tool_use_id: "tool_2", content: "second" }],
-        },
+        { role: "user", content: [{ ...row.earlier }] },
+        { role: "assistant", content: [textBlock(row.assistant)] },
+        { role: "user", content: [{ type: "tool_result", ...row.latest }] },
       ],
     };
 
@@ -212,58 +150,19 @@ describe("anthropic payload policy", () => {
 
     expect(payload.messages[0]).toEqual({
       role: "user",
-      content: [{ type: "tool_result", tool_use_id: "tool_1", content: "first" }],
+      content: [
+        {
+          ...row.earlier,
+          ...(row.earlierCache ? { cache_control: { type: "ephemeral" } } : {}),
+        },
+      ],
     });
     expect(payload.messages[2]).toEqual({
       role: "user",
       content: [
         {
           type: "tool_result",
-          tool_use_id: "tool_2",
-          content: "second",
-          cache_control: { type: "ephemeral" },
-        },
-      ],
-    });
-  });
-
-  it("uses the latest tool result when only one message cache marker remains", () => {
-    const policy = cachePolicy();
-    const payload: TestPayload = {
-      system: [
-        { type: "text", text: "Claude Code identity." },
-        { type: "text", text: "Follow policy." },
-      ],
-      tools: [{ name: "Read", cache_control: { type: "ephemeral" } }],
-      messages: [
-        {
-          role: "user",
-          content: [{ type: "text", text: "Investigate the cache writes." }],
-        },
-        {
-          role: "assistant",
-          content: [{ type: "text", text: "I'll inspect the logs." }],
-        },
-        {
-          role: "user",
-          content: [{ type: "tool_result", tool_use_id: "tool_1", content: "log chunk" }],
-        },
-      ],
-    };
-
-    applyAnthropicPayloadPolicyToParams(payload, policy, new Set());
-
-    expect(payload.messages[0]).toEqual({
-      role: "user",
-      content: [{ type: "text", text: "Investigate the cache writes." }],
-    });
-    expect(payload.messages[2]).toEqual({
-      role: "user",
-      content: [
-        {
-          type: "tool_result",
-          tool_use_id: "tool_1",
-          content: "log chunk",
+          ...row.latest,
           cache_control: { type: "ephemeral" },
         },
       ],

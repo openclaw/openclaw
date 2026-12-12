@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { compareAscii } from "./lib/canonical-json.mjs";
 import { collectExtensionPackageJsonCandidates } from "./lib/plugin-publication-candidates.ts";
 import {
@@ -9,6 +9,11 @@ import {
   type PluginPackageJson,
 } from "./lib/plugin-publication-collector.ts";
 import { pnpmLockfileDocuments } from "./lib/pnpm-lockfile-documents.mjs";
+import {
+  resolveSource,
+  resolveCommit,
+  type ReleaseInventorySource,
+} from "./lib/release-plan-source.mts";
 import { parseReleaseVersion } from "./lib/release-version.mjs";
 import {
   canonicalReleasePlanJson,
@@ -21,29 +26,19 @@ import {
   type ReleasePlanLock,
   type ReleasePlanPurpose,
 } from "./release-plan-contract.mjs";
-import {
-  resolveReleaseToolingIdentity,
-  verifyReleaseToolingIdentity,
-} from "./release-tooling-identity.mjs";
+import { qualificationAdmissionSupportingEvidence } from "./release-qualification-admission.mjs";
 import {
   releaseValidationIntentForPurpose,
   resolveReleaseValidationIntent,
   type ReleaseValidationIntent,
 } from "./release-validation-intent.mjs";
 
-type ReleasePlanIntent = "publish" | "diagnostic" | "postpublish-confidence" | "main-qualification";
+type ReleasePlanIntent = "publish" | "postpublish-confidence" | "main-qualification";
 type MainQualificationValidationIntent = Extract<
   ReleaseValidationIntent,
   "main-daily" | "main-weekly"
 >;
 
-type ReleaseInventorySource = {
-  repoRoot?: string;
-  candidateSha: string;
-  toolingSha: string;
-  toolingFullRef: string;
-  runGh?: (args: string[]) => string;
-};
 type ReleasePlanSource = ReleaseInventorySource & {
   candidateRef: string;
   intent: ReleasePlanIntent;
@@ -59,11 +54,18 @@ type CorePackagePolicy = {
 type ReleasePlanRuntime = {
   parseYamlDocuments: (sources: [string, string, string]) => [unknown, unknown, unknown];
   runGh: (args: string[]) => string;
+  downloadArchive?: (args: string[]) => Uint8Array;
 };
 
 type ReleasePlanProducerRequest =
   | { operation: "produce" | "produce-lock"; params: ReleasePlanSource }
-  | { operation: "produce-inventory"; params: ReleaseInventorySource }
+  | {
+      operation:
+        | "produce-inventory"
+        | "verify-inventory-identity"
+        | "inventory-supporting-evidence";
+      params: ReleaseInventorySource;
+    }
   | { operation: "verify-lock"; lockJson: string; params: ReleasePlanSource };
 
 const REPOSITORY = "openclaw/openclaw";
@@ -79,31 +81,6 @@ function git(repoRoot: string, args: string[]): string {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   }).trim();
-}
-
-function resolveCommit(repoRoot: string, revision: string, label: string): string {
-  let resolved: string;
-  try {
-    resolved = git(repoRoot, ["rev-parse", "--verify", `${revision}^{commit}`]);
-  } catch {
-    throw new Error(`${label} does not resolve to a commit: ${revision}`);
-  }
-  if (!/^[a-f0-9]{40}$/u.test(resolved)) {
-    throw new Error(`${label} did not resolve to an exact lowercase commit SHA`);
-  }
-  return resolved;
-}
-function requireExactSha(value: string, label: string): string {
-  if (!/^[a-f0-9]{40}$/u.test(value)) {
-    throw new Error(`${label} must be an exact lowercase 40-character commit SHA`);
-  }
-  return value;
-}
-function requireQualifiedRef(value: string, label: string): string {
-  if (!/^refs\/(?:heads|tags)\/[A-Za-z0-9._/-]+$/u.test(value)) {
-    throw new Error(`${label} must be a qualified branch or tag ref`);
-  }
-  return value;
 }
 
 function readGitBytes(repoRoot: string, commit: string, path: string): Buffer {
@@ -296,9 +273,7 @@ export function deriveReleasePlanPolicy(
     throw new Error("validation intent is only valid for main-qualification");
   }
   const purpose: ReleasePlanPurpose | undefined =
-    intent === "main-qualification" ||
-    intent === "diagnostic" ||
-    intent === "postpublish-confidence"
+    intent === "main-qualification" || intent === "postpublish-confidence"
       ? intent
       : intent === "publish"
         ? parsed.channel === "stable"
@@ -308,7 +283,7 @@ export function deriveReleasePlanPolicy(
   if (!purpose) {
     throw new Error("unsupported release plan intent");
   }
-  const tag = intent === "main-qualification" || intent === "diagnostic" ? null : `v${version}`;
+  const tag = intent === "main-qualification" ? null : `v${version}`;
   return {
     ...resolveReleaseValidationIntent(releaseValidationIntentForPurpose(purpose, validationIntent)),
     purpose,
@@ -586,39 +561,6 @@ function readCandidateInventory(
   });
 }
 
-function resolveSource(params: ReleaseInventorySource, inventoryOnly = false) {
-  const repoRoot = resolve(params.repoRoot ?? ".");
-  const candidateSha = requireExactSha(params.candidateSha, "candidate SHA");
-  const toolingSha = requireExactSha(params.toolingSha, "tooling SHA");
-  const toolingFullRef = requireQualifiedRef(params.toolingFullRef, "tooling full ref");
-  if (resolveCommit(repoRoot, candidateSha, "candidate SHA") !== candidateSha) {
-    throw new Error("candidate SHA does not resolve to itself");
-  }
-  const toolingRef = toolingFullRef.replace(/^refs\/(?:heads|tags)\//u, "");
-  if (inventoryOnly) {
-    resolveReleaseToolingIdentity({
-      workflowContract: "2",
-      requestedIdentityJson: JSON.stringify({
-        ref: toolingRef,
-        fullRef: toolingFullRef,
-        sha: toolingSha,
-      }),
-      workflowFullRef: toolingFullRef,
-      workflowRef: toolingRef,
-      workflowSha: toolingSha,
-    });
-  }
-  const verifiedTooling = verifyReleaseToolingIdentity({
-    allowPrevalidatedRef: inventoryOnly,
-    repository: REPOSITORY,
-    workflowFullRef: toolingFullRef,
-    workflowRef: toolingRef,
-    workflowSha: toolingSha,
-    ...(params.runGh ? { runGh: params.runGh } : {}),
-  });
-  return { candidateSha, repoRoot, toolingFullRef, toolingSha, verifiedTooling };
-}
-
 function collectVerifiedInventory(
   source: ReturnType<typeof resolveSource>,
   runtime: ReleasePlanRuntime,
@@ -686,11 +628,7 @@ function produceVerifiedReleaseInventory(
 function produceReleasePlan(params: ReleasePlanSource, runtime: ReleasePlanRuntime): ReleasePlan {
   const source = resolveSource(params);
   const { candidateSha, repoRoot, toolingFullRef, toolingSha, verifiedTooling } = source;
-  if (
-    params.intent !== "diagnostic" &&
-    params.intent !== "main-qualification" &&
-    verifiedTooling.route !== "protected-tag"
-  ) {
+  if (params.intent !== "main-qualification" && verifiedTooling.route !== "protected-tag") {
     throw new Error(`${params.intent} tooling must use a release-publish tag bound to its SHA`);
   }
   const candidate = collectVerifiedInventory(source, runtime);
@@ -698,9 +636,7 @@ function produceReleasePlan(params: ReleasePlanSource, runtime: ReleasePlanRunti
   // ReleasePlan binds the candidate bytes. A branch used only to make the FRV
   // workflow reachable is dispatch state and must not become plan authority.
   const expectedCandidateRef =
-    params.intent === "diagnostic" || params.intent === "main-qualification"
-      ? candidateSha
-      : `refs/tags/v${candidate.version}`;
+    params.intent === "main-qualification" ? candidateSha : `refs/tags/v${candidate.version}`;
   if (params.candidateRef !== expectedCandidateRef) {
     throw new Error(`${params.intent} candidate ref must be ${expectedCandidateRef}`);
   }
@@ -750,19 +686,48 @@ function verifyReleasePlanLock(
 export function runReleasePlanProducerOperation(
   request: ReleasePlanProducerRequest,
   runtime: ReleasePlanRuntime,
-): ReleasePlan | ReleasePlanLock | string | ReturnType<typeof produceVerifiedReleaseInventory> {
-  if (request.operation === "produce-inventory") {
-    return produceVerifiedReleaseInventory({ ...request.params, runGh: runtime.runGh }, runtime);
+):
+  | ReleasePlan
+  | ReleasePlanLock
+  | string
+  | ReturnType<typeof produceVerifiedReleaseInventory>
+  | ReturnType<typeof qualificationAdmissionSupportingEvidence> {
+  if (request.operation === "inventory-supporting-evidence") {
+    return qualificationAdmissionSupportingEvidence({
+      descriptor: request.params.qualificationAdmission,
+      repository: REPOSITORY,
+      candidateSha: request.params.candidateSha,
+      qualificationSha: request.params.toolingSha,
+      workflowRef: request.params.toolingFullRef.replace(/^refs\/(?:heads|tags)\//u, ""),
+      inputs: request.params.qualificationInputs,
+      runGh: runtime.runGh,
+      downloadArchive: runtime.downloadArchive,
+    });
   }
-  const params = { ...request.params, runGh: runtime.runGh };
-  if (request.operation === "produce") {
-    return produceReleasePlan(params, runtime);
+  if (request.operation === "verify-inventory-identity") {
+    return resolveSource(
+      { ...request.params, runGh: runtime.runGh, downloadArchive: runtime.downloadArchive },
+      true,
+    ).verifiedTooling.sha;
+  }
+  if (request.operation === "produce-inventory") {
+    return produceVerifiedReleaseInventory(
+      { ...request.params, runGh: runtime.runGh, downloadArchive: runtime.downloadArchive },
+      runtime,
+    );
+  }
+  if (request.operation === "produce" || request.operation === "produce-lock") {
+    const plan = produceReleasePlan({ ...request.params, runGh: runtime.runGh }, runtime);
+    return request.operation === "produce"
+      ? plan
+      : canonicalReleasePlanLockJson(createReleasePlanLock(plan));
   }
   if (request.operation === "verify-lock") {
-    return verifyReleasePlanLock(request.lockJson, params, runtime);
-  }
-  if (request.operation === "produce-lock") {
-    return canonicalReleasePlanLockJson(createReleasePlanLock(produceReleasePlan(params, runtime)));
+    return verifyReleasePlanLock(
+      request.lockJson,
+      { ...request.params, runGh: runtime.runGh },
+      runtime,
+    );
   }
   throw new Error("unsupported release plan producer operation");
 }

@@ -1,6 +1,7 @@
 package ai.openclaw.app.voice
 
-import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.RpcResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -43,9 +44,10 @@ internal interface TalkSpeechSynthesizing {
 
 /** Gateway RPC client for talk.speak with local-TTS fallback classification. */
 internal class TalkSpeakClient(
-  private val requestDetailed: suspend (String, String, Long) -> GatewaySession.RpcResult,
-  private val json: Json = Json { ignoreUnknownKeys = true },
+  private val requestDetailed: suspend (String, String, Long) -> RpcResult,
 ) : TalkSpeechSynthesizing {
+  private val json = Json { ignoreUnknownKeys = true }
+
   override suspend fun synthesize(
     text: String,
     directive: TalkDirective?,
@@ -60,7 +62,8 @@ internal class TalkSpeakClient(
               json.encodeToJsonElement(directive ?: TalkDirective()).jsonObject.forEach { (name, value) -> put(name, value) }
             },
           ),
-          45_000,
+          // Let the Gateway time out synthesis. Stop and disconnect still end this wait.
+          0,
         )
       } catch (err: CancellationException) {
         throw err
@@ -101,7 +104,7 @@ internal class TalkSpeakClient(
     )
   }
 
-  private fun isFallbackEligible(error: GatewaySession.ErrorShape?): Boolean {
+  private fun isFallbackEligible(error: ErrorShape?): Boolean {
     val reason = error?.details?.reason
     if (reason == null) return true
     // Only provider/config absence should fall back to Android TTS; payload and

@@ -1,86 +1,21 @@
 # Extensions Boundary
 
-This directory contains bundled plugins. Treat it as the same boundary that
-third-party plugins see.
-
 ## Public Contracts
 
-- Docs:
-  - `docs/plugins/building-plugins.md`
-  - `docs/plugins/architecture.md`
-  - `docs/plugins/sdk-overview.md`
-  - `docs/plugins/sdk-entrypoints.md`
-  - `docs/plugins/sdk-runtime.md`
-  - `docs/plugins/sdk-channel-plugins.md`
-  - `docs/plugins/sdk-provider-plugins.md`
-  - `docs/plugins/manifest.md`
-- Definition files:
-  - `src/plugin-sdk/plugin-entry.ts`
-  - `src/plugin-sdk/core.ts`
-  - `src/plugin-sdk/provider-entry.ts`
-  - `src/plugin-sdk/channel-contract.ts`
-  - `scripts/lib/plugin-sdk-entrypoints.json`
-  - `package.json`
+Use the [SDK guide](../src/plugin-sdk/AGENTS.md), `src/plugin-sdk/channel-contract.ts` and the building, channel, provider and manifest guides in `docs/plugins/`. Bundled and external plugins share one boundary.
 
 ## Boundary Rules
 
-- Extension production code should import from `openclaw/plugin-sdk/*` and its
-  own local barrels such as `./api.ts` and `./runtime-api.ts`.
-- Do not import core internals from `src/**`, `src/channels/**`,
-  `src/plugin-sdk-internal/**`, or another extension's `src/**`.
-- Do not use relative imports that escape the current extension package root.
-- Keep plugin metadata accurate in `openclaw.plugin.json` and the package
-  `openclaw` block so discovery and setup work without executing plugin code.
-- Plugin runtime dependencies belong to the owning plugin package. If a plugin
-  dependency has a runtime peer, declare/provide it in that plugin's
-  `package.json`; do not move it to root unless root/package dist owns the
-  import. Runtime never installs deps; install/update/doctor are repair points.
-- Keep plugin dependency assertions in generic contracts
-  (`package-manifest.contract.test.ts`,
-  `extension-runtime-dependencies.contract.test.ts`) rather than plugin e2e
-  tests when they express package ownership.
-- Treat files like `src/**`, `onboard.ts`, and other local helpers as private
-  unless you intentionally promote them through `api.ts` and, if needed, a
-  matching `src/plugin-sdk/<id>.ts` facade.
-- If core or core tests need a bundled plugin helper, export it from `api.ts`
-  first instead of letting them deep-import extension internals.
-- For provider plugins, keep auth, onboarding, catalog selection, and
-  vendor-only product behavior local to the plugin. Do not move those into
-  core just because two providers look similar.
-- Before adding a new provider-local `wrapStreamFn`, `buildReplayPolicy`,
-  `normalizeToolSchemas`, `inspectToolSchemas`, or compat patch helper, check
-  whether the same behavior already exists through `openclaw/plugin-sdk/*`.
-  Reuse shared family helpers first.
-- If two bundled providers share the same replay policy shape, tool-schema
-  compat rewrite, payload patch, or stream-wrapper chain, stop copying the
-  logic. Extract one shared helper and migrate both call sites in the same
-  change.
-- Prefer named provider-family helpers over repeating raw option bags. If a
-  provider needs OpenAI-style Anthropic tool payload compat, Gemini schema
-  cleanup, or an XAI compat patch, use a named shared helper instead of
-  inlining the policy knobs again.
-- Keep control-plane metadata separate from runtime logic. Discovery, config
-  validation, setup hints, onboarding hints, and activation planning should be
-  expressible from manifest/descriptors whenever possible.
-- If setup truly requires runtime execution, make that explicit in the plugin's
-  declared setup/runtime surface instead of letting metadata flows import
-  runtime code accidentally.
-- Plugin work that can outlive its originating caller or turn must use an active
-  service-owned capability. Never retain or extend caller-bound Gateway handles;
-  revalidate the service generation at the effect boundary.
-- Do not rely on eager global registry seeding or import-time side effects to
-  make a plugin “available”. Plugin availability should come from manifest
-  ownership plus targeted activation.
-- When core needs plugin-owned static data on a hot path, expose a lightweight
-  top-level artifact such as `gateway-auth-api.ts`, `message-tool-api.ts`, or a
-  similarly narrow `*-api.ts`. Reuse the same local helper from the artifact and
-  the full plugin so fast paths do not drift from runtime behavior.
+- Import OpenClaw only via `openclaw/plugin-sdk/*` or local barrels. Keep `src/**`, `onboard.ts` and helpers private. Share through `api.ts` per [SDK import rules](../src/plugin-sdk/AGENTS.md#bundled-plugin-imports). Check `pnpm lint:extensions:no-src-outside-plugin-sdk` and `pnpm lint:extensions:no-relative-outside-package`.
+- Discover and set up from `openclaw.plugin.json` and package `openclaw` metadata. Activate only targeted plugins. No global seeding or import side effects.
+- Declare and provide runtime dependencies and peers in the importing plugin, not root unless root or its distribution imports them. Repair at install/update/Doctor, never runtime. Test ownership in `package-manifest.contract.test.ts` and `extension-runtime-dependencies.contract.test.ts`, not plugin E2E.
+- Plugins own vendor behavior, auth, onboarding and catalog selection. Core owns shared sign-in and native consent. Support Models and `/login <provider>` through the running Gateway without terminal steps or restart. Save connections only, never catalog rows in config or `models.json`.
+- Native CLIs own login, tokens and menus. Read status and menus without token copies or static tables.
+- Distinguish unavailable models, funding, expired auth and quota. Give the next step. Model refusals never trigger sign-in or key cooldown.
+- Use named SDK family helpers for stream wrapping, replay, schemas and payloads, not inline options. On second use extract and migrate both callers together. One helper sets attribution headers on discovery and every transport.
+- Work outliving its caller needs a service capability active at deferred start. Never retain or extend caller-bound Gateway handles.
 
 ## Expanding The Boundary
 
-- If an extension needs a new seam, add or replace a typed Plugin SDK subpath
-  instead of reaching into core.
-- ALL bundled plugins must move to modern SDK seams in the same change. Do not
-  keep extension-local compat paths for internal callers.
-- When intentionally expanding the contract, update the docs, exported subpath
-  list, package exports, and API/contract checks in the same change.
+- Add or replace a typed SDK subpath per [SDK expansion](../src/plugin-sdk/AGENTS.md#expanding-the-boundary), never import core.
+- First-party plugins ship with the host. Support only that version, without probes, fallbacks or adapters. Third parties follow SDK deprecation policy.

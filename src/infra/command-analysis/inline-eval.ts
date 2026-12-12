@@ -1,5 +1,3 @@
-// Interpreter inline-eval detection recognizes flags and positional program
-// forms that execute command text without reading a script file.
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
 
@@ -16,7 +14,6 @@ type PrefixFlagSpec = {
 };
 
 type AbbreviatedFlagSpec = {
-  label: string;
   full: string;
   min: string;
 };
@@ -24,13 +21,16 @@ type AbbreviatedFlagSpec = {
 type InterpreterFlagSpec = {
   names: readonly string[];
   exactFlags: ReadonlySet<string>;
-  rawExactFlags?: ReadonlyMap<string, string>;
-  rawPrefixFlags?: readonly PrefixFlagSpec[];
+  rawExactFlags?: ReadonlySet<string>;
   abbreviatedFlags?: readonly AbbreviatedFlagSpec[];
   joinedExactFlags?: ReadonlySet<string>;
   joinedFlagDenyExact?: ReadonlySet<string>;
   joinedFlagDenyPrefixes?: readonly string[];
   prefixFlags?: readonly PrefixFlagSpec[];
+  valueFlags?: readonly {
+    flag: string;
+    matches: (value: string) => boolean;
+  }[];
   shortClusterFlags?: readonly ShortClusterFlagSpec[];
   scanPastDoubleDash?: boolean;
 };
@@ -38,9 +38,9 @@ type InterpreterFlagSpec = {
 type ShortClusterFlagSpec = {
   label: string;
   flag: string;
-  prefixChars: ReadonlySet<string>;
+  prefixChars: string;
   allowNumericRecordSeparator?: boolean;
-  numericValuePrefixChars?: ReadonlySet<string>;
+  numericValuePrefixChars?: string;
 };
 
 type PositionalInterpreterSpec = {
@@ -61,23 +61,7 @@ const FLAG_INTERPRETER_INLINE_EVAL_SPECS: readonly InterpreterFlagSpec[] = [
       {
         label: "-c",
         flag: "c",
-        prefixChars: new Set([
-          "B",
-          "E",
-          "I",
-          "O",
-          "P",
-          "R",
-          "S",
-          "b",
-          "d",
-          "i",
-          "q",
-          "s",
-          "u",
-          "v",
-          "x",
-        ]),
+        prefixChars: "BEIOPRSbdiqsuvx",
       },
     ],
   },
@@ -90,8 +74,7 @@ const FLAG_INTERPRETER_INLINE_EVAL_SPECS: readonly InterpreterFlagSpec[] = [
     exactFlags: new Set(["-e", "--source"]),
     // gawk before 4.0 accepted "--s" for "--source"; modern releases reject it
     // as ambiguous with "--sandbox", so the older executable case sets the floor.
-    abbreviatedFlags: [{ label: "--source", full: "--source", min: "--s" }],
-    prefixFlags: [{ label: "--source", prefix: "--source=" }],
+    abbreviatedFlags: [{ full: "--source", min: "--s" }],
   },
   {
     names: ["ruby"],
@@ -100,9 +83,9 @@ const FLAG_INTERPRETER_INLINE_EVAL_SPECS: readonly InterpreterFlagSpec[] = [
       {
         label: "-e",
         flag: "e",
-        prefixChars: new Set(["S", "U", "W", "a", "c", "d", "l", "n", "p", "s", "v", "w"]),
+        prefixChars: "SUWacdlnpsvw",
         allowNumericRecordSeparator: true,
-        numericValuePrefixChars: new Set(["W"]),
+        numericValuePrefixChars: "W",
       },
     ],
   },
@@ -112,43 +95,21 @@ const FLAG_INTERPRETER_INLINE_EVAL_SPECS: readonly InterpreterFlagSpec[] = [
     shortClusterFlags: ["e", "E"].map((flag) => ({
       label: "-e",
       flag,
-      prefixChars: new Set([
-        "S",
-        "T",
-        "W",
-        "X",
-        "U",
-        "V",
-        "a",
-        "c",
-        "d",
-        "f",
-        "l",
-        "n",
-        "p",
-        "s",
-        "t",
-        "u",
-        "w",
-      ]),
+      prefixChars: "STWXUVacdflnpstuw",
       allowNumericRecordSeparator: true,
-      numericValuePrefixChars: new Set(["l"]),
+      numericValuePrefixChars: "l",
     })),
   },
   {
     names: ["php"],
     exactFlags: new Set(["-r"]),
-    rawExactFlags: new Map([
-      ["-B", "-B"],
-      ["-E", "-E"],
-      ["-R", "-R"],
-    ]),
+    rawExactFlags: new Set(["-B", "-E", "-R"]),
   },
   { names: ["r", "rscript"], exactFlags: new Set(["-e"]) },
   {
     names: ["julia"],
     exactFlags: new Set(["-e", "--eval", "--print"]),
-    rawExactFlags: new Map([["-E", "-E"]]),
+    rawExactFlags: new Set(["-E"]),
   },
   {
     names: ["elixir", "iex"],
@@ -165,7 +126,7 @@ const FLAG_INTERPRETER_INLINE_EVAL_SPECS: readonly InterpreterFlagSpec[] = [
       {
         label: "-e",
         flag: "e",
-        prefixChars: new Set(["n", "p"]),
+        prefixChars: "np",
       },
     ],
   },
@@ -197,7 +158,7 @@ const FLAG_INTERPRETER_INLINE_EVAL_SPECS: readonly InterpreterFlagSpec[] = [
       {
         label: "-e",
         flag: "e",
-        prefixChars: new Set(["n", "p"]),
+        prefixChars: "np",
       },
     ],
   },
@@ -221,17 +182,15 @@ const FLAG_INTERPRETER_INLINE_EVAL_SPECS: readonly InterpreterFlagSpec[] = [
       "--early-init-eval-command",
     ]),
     abbreviatedFlags: [
-      { label: "-eval-command", full: "-eval-command", min: "-ev" },
-      { label: "--eval-command", full: "--eval-command", min: "--ev" },
-      { label: "-init-eval-command", full: "-init-eval-command", min: "-init-e" },
-      { label: "--init-eval-command", full: "--init-eval-command", min: "--init-e" },
+      { full: "-eval-command", min: "-ev" },
+      { full: "--eval-command", min: "--ev" },
+      { full: "-init-eval-command", min: "-init-e" },
+      { full: "--init-eval-command", min: "--init-e" },
       {
-        label: "-early-init-eval-command",
         full: "-early-init-eval-command",
         min: "-early-init-e",
       },
       {
-        label: "--early-init-eval-command",
         full: "--early-init-eval-command",
         min: "--early-init-e",
       },
@@ -254,25 +213,26 @@ const FLAG_INTERPRETER_INLINE_EVAL_SPECS: readonly InterpreterFlagSpec[] = [
     scanPastDoubleDash: true,
   },
   {
+    names: ["git"],
+    exactFlags: new Set(["--upload-pack", "--receive-pack", "--exec"]),
+    valueFlags: [
+      { flag: "-c", matches: (value) => isGitCommandConfig(value, false) },
+      { flag: "--config-env", matches: (value) => isGitCommandConfig(value, true) },
+    ],
+  },
+  {
     names: ["make", "gmake"],
     exactFlags: new Set(["-f", "--file", "--makefile", "--eval"]),
-    rawExactFlags: new Map([["-E", "-E"]]),
-    rawPrefixFlags: [{ label: "-E", prefix: "-E" }],
+    rawExactFlags: new Set(["-E"]),
     // GNU make keeps "--e" ambiguous with "--environment-overrides";
     // "--ev" is the shortest unique spelling of "--eval".
-    abbreviatedFlags: [{ label: "--eval", full: "--eval", min: "--ev" }],
-    prefixFlags: [
-      { label: "-f", prefix: "-f" },
-      { label: "--file", prefix: "--file=" },
-      { label: "--makefile", prefix: "--makefile=" },
-      { label: "--eval", prefix: "--eval=" },
-    ],
+    abbreviatedFlags: [{ full: "--eval", min: "--ev" }],
+    prefixFlags: [{ label: "-f", prefix: "-f" }],
   },
   {
     names: ["sed", "gsed"],
     exactFlags: new Set(),
-    rawExactFlags: new Map([["-e", "-e"]]),
-    rawPrefixFlags: [{ label: "-e", prefix: "-e" }],
+    rawExactFlags: new Set(["-e"]),
   },
 ];
 
@@ -351,6 +311,38 @@ function createInlineEvalHit(
   };
 }
 
+function isGitCommandConfig(value: string, fromEnv: boolean): boolean {
+  const separator = value.indexOf("=");
+  if (separator < 0) {
+    return false;
+  }
+  const key = normalizeLowercaseStringOrEmpty(value.slice(0, separator));
+  return (
+    /^core\.(?:pager|sshcommand|editor|fsmonitor|hookspath)$/.test(key) ||
+    (key.startsWith("alias.") && key.length > 6 && (fromEnv || value[separator + 1] === "!"))
+  );
+}
+
+function matchValueFlag(
+  spec: InterpreterFlagSpec,
+  token: string,
+  nextToken: string | undefined,
+): string | null {
+  for (const { flag, matches } of spec.valueFlags ?? []) {
+    const prefix = flag.startsWith("--") ? `${flag}=` : flag;
+    const value =
+      token === flag
+        ? nextToken
+        : token.startsWith(prefix)
+          ? token.slice(prefix.length)
+          : undefined;
+    if (value !== undefined && matches(value)) {
+      return flag;
+    }
+  }
+  return null;
+}
+
 function matchAbbreviatedFlag(spec: InterpreterFlagSpec, lower: string): string | null {
   const optionName = lower.split("=", 1)[0] ?? lower;
   for (const flag of spec.abbreviatedFlags ?? []) {
@@ -359,7 +351,7 @@ function matchAbbreviatedFlag(spec: InterpreterFlagSpec, lower: string): string 
       flag.full.startsWith(optionName) &&
       flag.min.startsWith(optionName.slice(0, flag.min.length))
     ) {
-      return flag.label;
+      return flag.full;
     }
   }
   return null;
@@ -384,18 +376,17 @@ function matchJoinedExactFlag(
       }
     }
   }
-  for (const flag of spec.joinedExactFlags ?? spec.exactFlags) {
-    if (/^-[A-Za-z]$/.test(flag) && token.startsWith(flag) && token.length > flag.length) {
-      return normalizeLowercaseStringOrEmpty(flag);
-    }
-  }
-  return null;
+  return matchJoinedShortFlag(spec.joinedExactFlags ?? spec.exactFlags, token);
 }
 
-function matchJoinedRawExactFlag(spec: InterpreterFlagSpec, token: string): string | null {
-  for (const [flag, label] of spec.rawExactFlags ?? []) {
+function matchJoinedShortFlag(
+  flags: Iterable<string>,
+  token: string,
+  preserveCase = false,
+): string | null {
+  for (const flag of flags) {
     if (/^-[A-Za-z]$/.test(flag) && token.startsWith(flag) && token.length > flag.length) {
-      return label;
+      return preserveCase ? flag : normalizeLowercaseStringOrEmpty(flag);
     }
   }
   return null;
@@ -421,21 +412,16 @@ function matchShortClusterFlag(spec: InterpreterFlagSpec, token: string): string
 function isShortClusterPrefixAllowed(clusterFlag: ShortClusterFlagSpec, prefix: string): boolean {
   for (let index = 0; index < prefix.length; index += 1) {
     const char = prefix[index] ?? "";
-    if (clusterFlag.prefixChars.has(char)) {
-      if (clusterFlag.numericValuePrefixChars?.has(char) === true) {
-        while (/^[0-9]$/.test(prefix[index + 1] ?? "")) {
-          index += 1;
-        }
+    if (clusterFlag.prefixChars.includes(char)) {
+      if (clusterFlag.numericValuePrefixChars?.includes(char) !== true) {
+        continue;
       }
-      continue;
+    } else if (!(clusterFlag.allowNumericRecordSeparator === true && char === "0")) {
+      return false;
     }
-    if (clusterFlag.allowNumericRecordSeparator === true && char === "0") {
-      while (/^[0-9]$/.test(prefix[index + 1] ?? "")) {
-        index += 1;
-      }
-      continue;
+    while (/^[0-9]$/.test(prefix[index + 1] ?? "")) {
+      index += 1;
     }
-    return false;
   }
   return true;
 }
@@ -466,17 +452,15 @@ export function detectInterpreterInlineEvalArgv(
         }
         break;
       }
-      const rawFlag =
-        spec.rawExactFlags?.get(token) ||
-        matchJoinedRawExactFlag(spec, token) ||
-        spec.rawPrefixFlags?.find(
-          ({ prefix }) => token.startsWith(prefix) && token.length > prefix.length,
-        )?.label;
+      const rawFlag = spec.rawExactFlags?.has(token)
+        ? token
+        : matchJoinedShortFlag(spec.rawExactFlags ?? [], token, true);
       if (rawFlag) {
         return createInlineEvalHit(executable, argv, rawFlag);
       }
       const lower = normalizeLowercaseStringOrEmpty(token);
       const flag =
+        matchValueFlag(spec, token, argv[idx + 1]) ||
         matchAbbreviatedFlag(spec, lower) ||
         (spec.exactFlags.has(lower) ? lower : null) ||
         matchJoinedExactFlag(spec, token, lower) ||

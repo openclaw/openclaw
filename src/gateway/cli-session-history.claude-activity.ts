@@ -5,8 +5,8 @@ import {
   decodeClaudeCliProjectEntry,
   parseClaudeCliHistoryEntry,
   resolveClaudeCliPromptTextCandidates,
-  type ClaudeCliProjectEntry,
 } from "./cli-session-history.claude.js";
+import type { ClaudeCliProjectEntry } from "./cli-session-history.claude.types.js";
 
 export type ClaudeCliHistoryLineClassification = {
   humanTurn: boolean;
@@ -45,7 +45,7 @@ function classifyClaudeCliHistoryEntry(params: {
     new Map(),
     { reseedMode: "preserve" },
   );
-  if (parsed?.role !== "user") {
+  if (parsed?.role !== "user" || parsed.display === false) {
     return { humanTurn: false };
   }
   const occurredAt = parseDateStringTimestampMs(entry.timestamp);

@@ -8,7 +8,7 @@ if (codexAppServerTestPattern.test(expect.getState().testPath?.replaceAll("\\", 
   await import("../src/test-utils/prepare-compiled-subprocesses.js");
 }
 
-const testEnv = installSharedTestSetup({ loadProfileEnv: false });
+const testEnv = await installSharedTestSetup({ loadProfileEnv: false });
 let restoreUpstreamLinks: (() => void) | undefined;
 
 beforeEach(async (context) => {
@@ -63,11 +63,11 @@ beforeEach(async (context) => {
     ),
   ]);
   const upsert = vi
-    .spyOn(owner, "upsertSessionUpstreamLink")
-    .mockImplementation(facade.upsertSessionUpstreamLink);
+    .spyOn(owner, "upsertSessionUpstreamLinkWithCurrentSource")
+    .mockImplementation((input, options) => facade.upsertSessionUpstreamLinkAsync(input, options));
   const remove = vi
-    .spyOn(owner, "deleteSessionUpstreamLink")
-    .mockImplementation(facade.deleteSessionUpstreamLink);
+    .spyOn(owner, "deleteSessionUpstreamLinkAsync")
+    .mockImplementation(facade.deleteSessionUpstreamLinkAsync);
   restoreUpstreamLinks = () => {
     upsert.mockRestore();
     remove.mockRestore();

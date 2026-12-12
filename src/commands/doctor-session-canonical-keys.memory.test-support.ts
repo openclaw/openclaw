@@ -1,8 +1,6 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { repairCanonicalSessionKeys } from "./doctor-session-canonical-keys.js";
-
-export const canonicalMemoryTestSupportModuleUrl = import.meta.url;
+import { repairCanonicalSessionKeys } from "./doctor-session-canonical-keys.test-support.js";
 
 async function main(): Promise<void> {
   const [stateDir, storeTemplate, mode] = process.argv.slice(2);
