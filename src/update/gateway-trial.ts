@@ -279,6 +279,14 @@ export async function announceReady(buildId: string | null): Promise<void> {
       }
     });
     const confirmed = await promise;
+    if (confirmed?.phase === "committed" && confirmed.outcome?.status === "succeeded") {
+      try {
+        const { recordCommittedTrialConvergence } = await import("../state/state-upgrade.js");
+        await recordCommittedTrialConvergence();
+      } catch (error) {
+        log.warn(`Could not record committed startup convergence: ${String(error)}`);
+      }
+    }
     await settleRunFromTrial(confirmed ?? (await readTrial()));
   } finally {
     process.off("message", onMessage);

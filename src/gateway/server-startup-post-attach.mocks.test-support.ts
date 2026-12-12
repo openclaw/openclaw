@@ -132,6 +132,7 @@ vi.mock("../acp/control-plane/manager.lifecycle.js", () => ({
 // mock-isolation: Control ACP backend readiness without accessing registered live runtimes.
 vi.mock("../acp/runtime/registry.js", () => ({
   getAcpRuntimeBackend: postAttachMocks.getAcpRuntimeBackend,
+  resolveAcpRuntimeBackendOwner: () => undefined,
 }));
 
 // mock-isolation: Capture startup logging without selecting a native SQLite library or reading worker state.
