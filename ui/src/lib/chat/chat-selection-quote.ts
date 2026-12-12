@@ -21,15 +21,10 @@ export function formatChatSelectionQuote(annotation: ChatSelectionAnnotation): s
       }
       const indent = /^(?: {4}| {0,3}\t)/.exec(line);
       if (indent) {
-        if (paragraph) {
-          paragraph = false;
-          literal = true;
-          return `>\n>     ${line}`;
-        }
-        if (literal) {
-          return `>     ${line}`;
-        }
-        return `>     ${line.slice(indent[0].length)}`;
+        const separator = paragraph ? ">\n" : "";
+        literal ||= paragraph;
+        paragraph = false;
+        return `${separator}>     ${literal ? line : line.slice(indent[0].length)}`;
       }
       literal = false;
       paragraph = true;
