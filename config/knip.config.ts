@@ -46,6 +46,7 @@ const repositoryScriptEntries = [
   "scripts/perf/worker-bundle-delta-measure.mjs!",
   "scripts/perf/isolated-completion-registry-measure.ts!",
   "scripts/perf/audit-retention-fixture.mjs!",
+  "scripts/ios-theme-palettes.mjs!",
   "scripts/perf/file-log-main-thread-measure.mjs!",
   "scripts/perf/session-history-page-reads-measure.ts!",
   "scripts/perf/session-archive-retention-measure.ts!",

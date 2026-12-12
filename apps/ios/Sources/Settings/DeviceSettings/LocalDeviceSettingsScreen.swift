@@ -106,6 +106,20 @@ struct LocalDeviceSettingsScreen: View {
     private func appearanceSection(_ snapshot: DeviceSettingsSnapshot) -> some View {
         Section {
             Picker(selection: Binding(
+                get: { self.appearanceModel.family },
+                set: {
+                    self.appearanceModel.selectFamily($0)
+                    Task { await self.appModel.syncAppearancePreferences() }
+                })) {
+                    ForEach(AppThemeFamily.allCases) { family in
+                        Text(verbatim: family.displayName).font(OpenClawType.body).tag(family)
+                    }
+                } label: {
+                    Text("Theme").font(SettingsType.label)
+                }
+                .settingsMenuPicker()
+                    .accessibilityIdentifier("LocalDeviceSettings.Theme")
+            Picker(selection: Binding(
                 get: { snapshot.app?.appearance?.rawValue ?? "system" },
                 set: { self.perform(.set(.appearance, .string($0))) }))
             {
@@ -117,6 +131,51 @@ struct LocalDeviceSettingsScreen: View {
             }
             .settingsMenuPicker()
             .accessibilityIdentifier("LocalDeviceSettings.Appearance")
+            Picker(selection: Binding(
+                get: { self.appearanceModel.accentPreference ?? "" },
+                set: {
+                    self.appearanceModel.selectAccent($0.isEmpty ? nil : $0)
+                    Task { await self.appModel.syncAppearancePreferences() }
+                })) {
+                    Text("Default").font(SettingsType.label).tag("")
+                    Text("Theme").font(SettingsType.label).tag("theme")
+                    ForEach(
+                        [
+                            "#ffc233",
+                            "#ff5c5c",
+                            "#ff7f6b",
+                            "#f2b84b",
+                            "#5ccfa5",
+                            "#3cb8b0",
+                            "#5a9bef",
+                            "#9b7aef",
+                            "#e96cb7",
+                        ],
+                        id: \.self)
+                    { hex in
+                        Label {
+                            Text(verbatim: hex).font(SettingsType.label)
+                        } icon: {
+                            // Menu pickers bridge symbols to UIKit; bake in the swatch color
+                            // so template rendering cannot replace every option with one tint.
+                            Image(uiImage: (UIImage(systemName: "circle.fill") ?? UIImage())
+                                .withTintColor(
+                                    UIColor(ColorHexSupport.color(fromHex: hex) ?? OpenClawBrand.accent),
+                                    renderingMode: .alwaysOriginal))
+                                .renderingMode(.original)
+                        }.tag(hex)
+                    }
+                } label: {
+                    Text("Accent color").font(SettingsType.label)
+                }
+                .settingsMenuPicker()
+                    .accessibilityIdentifier("LocalDeviceSettings.Accent")
+        } footer: {
+            SettingsFootnote(
+                """
+                Appearance syncs with your Gateway profile when writable. Offline changes stay on this device \
+                until that profile reconnects.
+                """)
         }
     }
 

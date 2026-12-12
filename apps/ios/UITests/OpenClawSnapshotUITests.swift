@@ -1202,7 +1202,18 @@ extension OpenClawSnapshotUITests {
         XCTAssertFalse(app.secureTextFields.firstMatch.exists)
         self.attachScreenshot(named: "native-settings-light")
 
+        let deviceSettings = app.buttons["SettingsHub.DeviceSettings"]
+        XCTAssertTrue(deviceSettings.waitForExistence(timeout: 5))
+        deviceSettings.tap()
+        XCTAssertTrue(app.buttons["LocalDeviceSettings.Theme"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["LocalDeviceSettings.Accent"].exists)
+        app.navigationBars.containing(.staticText, identifier: "Settings.Title.deviceSettings")
+            .firstMatch.buttons["BackButton"].tap()
+
         let keepAwake = app.switches["SettingsHub.KeepAwake"]
+        for _ in 0..<8 where !keepAwake.isHittable {
+            app.swipeUp()
+        }
         let original = try XCTUnwrap(keepAwake.value as? String)
         keepAwake.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         self.waitForValue(original == "1" ? "0" : "1", of: keepAwake, timeout: 5)

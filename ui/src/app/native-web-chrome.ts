@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { BuiltinThemeId } from "../../../packages/gateway-protocol/src/theme-ids.ts";
 
 export const NATIVE_HISTORY_STATE_EVENT = "openclaw:native-history-state";
 
@@ -83,4 +84,25 @@ export function readNativeHistoryState(): NativeHistoryState {
   return state && typeof state.canGoBack === "boolean" && typeof state.canGoForward === "boolean"
     ? state
     : { canGoBack: false, canGoForward: false };
+}
+
+export type NativeAppearance = {
+  theme: BuiltinThemeId;
+  themeMode: "light" | "dark";
+  variables: Record<string, string>;
+};
+
+declare global {
+  interface Window {
+    // Optional document-start projection supplied by the iOS palette owner.
+    __OPENCLAW_NATIVE_APPEARANCE__?: NativeAppearance;
+  }
+}
+
+/** Native supplies its resolved built-in palette; saved web preferences stay untouched. */
+export function nativeAppearance(): NativeAppearance | null {
+  if (typeof window === "undefined" || nativeEmbedHost()?.platform !== "ios") {
+    return null;
+  }
+  return window["__OPENCLAW_NATIVE_APPEARANCE__"] ?? null;
 }

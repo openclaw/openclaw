@@ -1,4 +1,3 @@
-import Observation
 import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
@@ -33,46 +32,21 @@ enum AppAppearancePreference: String, CaseIterable, Identifiable {
     }
 }
 
-@MainActor
-@Observable
-final class AppAppearanceModel {
-    private(set) var preference: AppAppearancePreference
-
-    init(userDefaults: UserDefaults = .standard) {
-        let storedPreference = userDefaults.string(forKey: AppAppearancePreference.storageKey)
-            .flatMap(AppAppearancePreference.init(rawValue:))
-        self.preference = AppAppearancePreference.launchArgumentPreference ?? storedPreference ?? .system
-        if AppAppearancePreference.launchArgumentPreference != nil {
-            userDefaults.set(self.preference.rawValue, forKey: AppAppearancePreference.storageKey)
-        }
-    }
-
-    func select(_ preference: AppAppearancePreference, userDefaults: UserDefaults = .standard) {
-        guard self.preference != preference else { return }
-        userDefaults.set(preference.rawValue, forKey: AppAppearancePreference.storageKey)
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            self.preference = preference
-        }
-    }
-}
-
 enum OpenClawBrand {
     // Carapace semantic palette: these tokens are shared by voice surfaces that
     // need the web system's quieter ink/paper hierarchy in native SwiftUI.
     static let carapaceElevated = Color(red: 32 / 255.0, green: 32 / 255.0, blue: 36 / 255.0)
     static let carapaceCoral = Color(red: 245 / 255.0, green: 101 / 255.0, blue: 74 / 255.0)
     static let carapaceSea = Color(red: 79 / 255.0, green: 200 / 255.0, blue: 174 / 255.0)
-    static let uiAccent = OpenClawIOSBrand.accent
-    static let uiAccentFill = uiAccent
+    static let uiAccent = OpenClawNativePalette.color(.accent, fallback: OpenClawIOSBrand.accent)
+    static let uiAccentFill = OpenClawNativePalette.color(.primary, fallback: OpenClawIOSBrand.accent)
     // periphery:ignore - Keep the legacy UIKit hot-accent fill name for source compatibility.
     static let uiAccentHot = uiAccentFill
     // periphery:ignore - Keep the legacy UIKit hot-accent foreground name for source compatibility.
     static let uiAccentHotForeground = uiAccent
-    static let uiVoid = OpenClawIOSBrand.canvas
-    static let uiObsidian = OpenClawIOSBrand.raisedSurface
-    static let uiTextSecondary = OpenClawIOSBrand.secondaryText
+    static let uiVoid = OpenClawNativePalette.color(.canvas, fallback: OpenClawIOSBrand.canvas)
+    static let uiObsidian = OpenClawNativePalette.color(.raised, fallback: OpenClawIOSBrand.raisedSurface)
+    static let uiTextSecondary = OpenClawNativePalette.color(.muted, fallback: OpenClawIOSBrand.secondaryText)
     static let uiOK = adaptiveUIColor(light: (22, 101, 52), dark: (95, 191, 127))
     static let uiWarn = adaptiveUIColor(light: (146, 64, 14), dark: (245, 158, 11))
     static let uiDanger = OpenClawIOSBrand.danger
@@ -100,7 +74,7 @@ enum OpenClawBrand {
     static let selection = Color(uiColor: adaptiveUIColor(light: (227, 226, 225), dark: (50, 50, 49)))
     static let border = Color(uiColor: OpenClawIOSBrand.border)
     static let textStrong = Color(uiColor: OpenClawIOSBrand.strongText)
-    static let text = Color(uiColor: OpenClawIOSBrand.text)
+    static let text = Color(uiColor: OpenClawNativePalette.color(.text, fallback: OpenClawIOSBrand.text))
     static let textSecondary = Color(uiColor: Self.uiTextSecondary)
     static let textTertiary = Color(uiColor: OpenClawIOSBrand.tertiaryText)
     // periphery:ignore - Keep the legacy SwiftUI name for the canvas color for source compatibility.

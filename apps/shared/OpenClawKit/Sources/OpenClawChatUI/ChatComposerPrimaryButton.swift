@@ -47,7 +47,7 @@ extension OpenClawChatComposer {
 
     var stopButtonFill: Color {
         #if os(iOS)
-        OpenClawChatTheme.accent
+        Color(uiColor: OpenClawIOSBrand.accent)
         #else
         OpenClawChatTheme.danger
         #endif
@@ -55,7 +55,7 @@ extension OpenClawChatComposer {
 
     var sendButtonFill: Color {
         #if os(iOS)
-        OpenClawChatTheme.accent
+        Color(uiColor: OpenClawNativePalette.color(.primary, fallback: OpenClawIOSBrand.accent))
         #else
         self.userAccent ?? OpenClawChatTheme.userBubble
         #endif
@@ -72,7 +72,8 @@ extension OpenClawChatComposer {
 
     var sendButtonForeground: Color {
         #if os(iOS)
-        return self.canSendMessage || self.composerChrome == .full ? .white : .white.opacity(0.7)
+        let ink = Color(uiColor: OpenClawNativePalette.color(.primaryText, fallback: .white))
+        return self.canSendMessage || self.composerChrome == .full ? ink : ink.opacity(0.7)
         #else
         let disabledInk: Color = self.composerChrome == .full ? .white : .secondary.opacity(0.55)
         return self.canSendMessage ? OpenClawChatTheme.userText(on: self.userAccent) : disabledInk
