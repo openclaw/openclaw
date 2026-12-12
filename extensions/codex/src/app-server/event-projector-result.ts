@@ -151,11 +151,11 @@ export abstract class CodexTurnProjection {
     const rawAssistantTexts = toolTelemetry.finalSourceReplyDelivered
       ? []
       : this.assistantProjection.collectAssistantTexts();
-    const hasDeliverableAssistantOnCompletedTurn =
+    const hasTerminalAssistantOnCompletedTurn =
       this.completedTurn?.status === "completed" &&
       rawAssistantTexts.some(
         (text) =>
-          prepareAgentRunTerminalReply({ rawText: text }).terminalReply.disposition === "visible",
+          prepareAgentRunTerminalReply({ rawText: text }).terminalReply.disposition !== "empty",
       );
     const synthesized = this.toolTranscriptProjection.synthesizeMissingToolResults({
       synthesize:
@@ -165,7 +165,7 @@ export abstract class CodexTurnProjection {
       retainedCommands,
       terminalDisposition: this.aborted
         ? "tool_error"
-        : hasDeliverableAssistantOnCompletedTurn
+        : hasTerminalAssistantOnCompletedTurn
           ? "diagnostic_only"
           : "prompt_error",
     });
