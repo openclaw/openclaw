@@ -1,5 +1,6 @@
 import Testing
 import UIKit
+@testable import OpenClaw
 @testable import OpenClawChatUI
 
 /// A send with the keyboard down holds the new turn (`.turn`). Its row's marker registers after
@@ -33,6 +34,72 @@ struct ChatReadingPositionSendTests {
             if index.item == self.count - 1 { cell.contentView.addSubview(self.marker) }
             return cell
         }
+    }
+
+    @Test func reidentification() throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+        defer { model.detachTransport() }
+        let history = ChatAssistantListCell.History()
+        let input = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: "Route?")], timestamp: 1, transcriptRunID: "run")
+        let answerID = UUID()
+        func project(_ phase: String) throws -> ChatAssistantListCell {
+            let reply = OpenClawChatMessage(
+                id: answerID,
+                role: "assistant",
+                content: [.init(type: "text", text: "Follow the river.")],
+                timestamp: 2,
+                transcriptRunID: "run",
+                phase: phase)
+            let cells = history.project(
+                rows: [.message(input), .message(reply)], model: model, liveRunID: nil, hasLive: false, search: false)
+            return try #require(cells.last)
+        }
+
+        let before = try project("commentary")
+        let layout = UICollectionViewFlowLayout()
+        layout.itemSize = CGSize(width: 393, height: 100)
+        layout.minimumLineSpacing = 0
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let frame = CGRect(x: 0, y: 0, width: 393, height: 100)
+        let collection = UICollectionView(frame: frame, collectionViewLayout: layout)
+        collection.contentInsetAdjustmentBehavior = .never
+        collection.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")
+        let position = ChatReadingPosition()
+        position.setMode(nil)
+        position.listHistory = history
+        let marker = ChatReadingPosition.Marker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        marker.owner = position
+        let source = Source(count: 2, marker: marker)
+        collection.dataSource = source
+        let host = UIViewController()
+        window.rootViewController = host
+        host.view.addSubview(collection)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+        collection.layoutIfNeeded()
+        collection.contentOffset.y = 100
+        collection.layoutIfNeeded()
+        try #require(marker.window != nil)
+        position.register(marker, key: ChatReadingRowKey(before))
+        position.olderPageWillPrepend()
+        collection.layoutIfNeeded()
+
+        let after = try project("final_answer")
+        #expect(before.id == after.id)
+        #expect(ChatReadingRowKey(before) != ChatReadingRowKey(after))
+        position.register(marker, key: ChatReadingRowKey(after))
+        layout.itemSize.height = 124
+        collection.layoutIfNeeded()
+        #expect(collection.contentSize.height == 248)
+        #expect(abs(collection.contentOffset.y - 124) <= 0.5, "Only growth above the answer moves the reader.")
     }
 
     @Test func `a reused list stays at the end after layout adjusts only its offset`() {
