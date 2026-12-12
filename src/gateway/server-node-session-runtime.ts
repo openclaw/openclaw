@@ -20,7 +20,6 @@ import {
   type NodeEventPayloadPreparation,
   type SerializedEventPayload,
 } from "./node-registry.js";
-import { resolveBroadcastSessionScope } from "./server-broadcast-scopes.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 import type {
   SessionEventSubscriberRegistry,
@@ -145,6 +144,11 @@ export function createGatewayNodeSessionRuntime(params: {
         sessionKeys: new Map(),
       };
       nodeSubscriptionIndex.set(normalizedNodeId, nodeEntry);
+    }
+    const existing = nodeEntry.sessionKeys.get(normalizedSessionKey);
+    if (existing?.canReceive("chat", { sessionKey: normalizedSessionKey })) {
+      // Repeated subscriptions retain queued deliveries and their original reader.
+      return;
     }
     const subscription = { pairingGeneration: normalizedPairingGeneration, canReceive };
     nodeEntry.sessionKeys.set(normalizedSessionKey, subscription);
@@ -393,40 +397,24 @@ export function createGatewayNodeSessionRuntime(params: {
   };
 
   const sendToAllSubscribed = async (event: string, payload: unknown) => {
-    const contentScope =
-      event === "chat" || event === "agent"
-        ? resolveBroadcastSessionScope(payload, undefined, undefined)
-        : undefined;
-    if (contentScope && contentScope.sessionKeys.length === 0) {
+    if (event !== "health" && event !== "tick") {
       return;
     }
     const payloadJSON = toPayloadJSON(payload);
     if (payloadJSON === undefined) {
       return;
     }
-    await settleFanout(nodeSubscriptionIndex, ([nodeId, subscription]) => {
-      const recipient = contentScope
-        ? {
+    await settleFanout(
+      nodeSubscriptionIndex,
+      ([nodeId, subscription]) =>
+        () =>
+          nodeSendEvent({
+            nodeId,
             pairingGeneration: subscription.pairingGeneration,
-            subscriptions: new Map(subscription.sessionKeys),
-          }
-        : undefined;
-      return () =>
-        nodeSendEvent({
-          nodeId,
-          pairingGeneration: subscription.pairingGeneration,
-          event,
-          payloadJSON,
-          ...(recipient
-            ? {
-                preparePayload: () =>
-                  currentSubscription(nodeId, recipient, event, payload, contentScope)
-                    ? { payloadJSON }
-                    : undefined,
-              }
-            : {}),
-        });
-    });
+            event,
+            payloadJSON,
+          }),
+    );
   };
   const { nodeRegistry, nodeWorkerSupervisorTransport, closeHostStats } = createNodeRegistryRuntime(
     () =>

@@ -217,7 +217,18 @@ test("does not publish queued session content after its captured reader loses ac
   expect(node.frames.map((frame) => JSON.parse(frame).payload)).toEqual([{ allowed: true }]);
 });
 
-test("authorizes node chat fanout against the event's session and captured reader", async () => {
+async function withNodeSessionReader(
+  run: (context: {
+    connections: ReturnType<typeof createGatewayConnectionState>;
+    runtime: ReturnType<typeof createRuntime>;
+    node: ReturnType<typeof registerNode>;
+    reader: GatewayWsClient;
+    addReader: (connId: string) => GatewayWsClient;
+    readable: string;
+    hidden: string;
+    pausePairing: () => { entered: Promise<void>; resume: () => void };
+  }) => Promise<void>,
+) {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     const cfg = {};
     setRuntimeConfigSnapshot(cfg);
@@ -244,43 +255,126 @@ test("authorizes node chat fanout against the event's session and captured reade
     });
     const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
     const detach = connections.attachSessionRowProjection(projection);
-    const reader = makeBroadcastClient("reader", "operator", ["operator.read"]).client;
-    reader.connect.device = { id: "node-a" } as GatewayWsClient["connect"]["device"];
-    reader.authenticatedUserProfile = dispatchProfile("reader");
-    reader.preparedSessionProfile = {
-      profileId: "reader",
-      aliases: new Set(["reader"]),
-      role: null,
+    const addReader = (connId: string) => {
+      const client = makeBroadcastClient(connId, "operator", ["operator.read"]).client;
+      client.connect.device = { id: "node-a" } as GatewayWsClient["connect"]["device"];
+      client.authenticatedUserProfile = dispatchProfile("reader");
+      client.preparedSessionProfile = {
+        profileId: "reader",
+        aliases: new Set(["reader"]),
+        role: null,
+      };
+      connections.clients.add(client);
+      return client;
     };
-    connections.clients.add(reader);
-    const runtime = createRuntime({ captureNodeSessionRead: connections.captureNodeSessionRead });
+    const reader = addReader("reader");
+    let pairingPause:
+      | {
+          entered: ReturnType<typeof createDeferred<void>>;
+          resume: ReturnType<typeof createDeferred<void>>;
+        }
+      | undefined;
+    const runtime = createRuntime({
+      captureNodeSessionRead: connections.captureNodeSessionRead,
+      resolveCurrentPairingState: async () => {
+        const pause = pairingPause;
+        if (pause) {
+          pause.entered.resolve();
+          await pause.resume.promise;
+        }
+        return { identity: "identity-a", generation: "generation-a" };
+      },
+    });
     const node = registerNode(runtime, "node", "generation-a");
     try {
       await projection.ensureMaterialized();
-      expect(runtime.nodeSubscribe("node-a", readable, "node")).toBe(true);
-      expect(runtime.nodeSubscribe("node-a", hidden, "node")).toBe(false);
-      runtime.nodeSendToAllSubscribed("chat", { sessionKey: hidden, secret: "hidden" });
-      runtime.nodeSendToAllSubscribed("agent", { secret: "keyless" });
-      runtime.nodeSendToAllSubscribed("chat", { sessionKey: readable, allowed: "fanout" });
-      await runtime.nodeSendToSession(readable, "chat", { allowed: "routed" });
-      expect(node.frames.map((frame) => JSON.parse(frame).payload)).toEqual([
-        { sessionKey: readable, allowed: "fanout" },
-        { allowed: "routed" },
-      ]);
-      connections.clients.delete(reader);
-      runtime.nodeSendToAllSubscribed("agent", { sessionKey: readable, secret: "revoked" });
-      runtime.nodeSendToAllSubscribed("tick", { unrelated: true });
-      await vi.waitFor(() =>
-        expect(node.frames.map((frame) => JSON.parse(frame).payload)).toContainEqual({
-          unrelated: true,
-        }),
-      );
-      expect(node.frames.map((frame) => JSON.parse(frame).payload)).toHaveLength(3);
+      await run({
+        connections,
+        runtime,
+        node,
+        reader,
+        addReader,
+        readable,
+        hidden,
+        pausePairing: () => {
+          const pause = { entered: createDeferred(), resume: createDeferred() };
+          pairingPause = pause;
+          return {
+            entered: pause.entered.promise,
+            resume: () => {
+              pairingPause = undefined;
+              pause.resume.resolve();
+            },
+          };
+        },
+      });
     } finally {
+      pairingPause?.resume.resolve();
       detach();
       projection.dispose();
       await connections.mentionInbox.dispose();
     }
+  });
+}
+
+test("preserves queued replies and their original reader across repeat subscriptions", async () => {
+  await withNodeSessionReader(
+    async ({ connections, runtime, node, reader, addReader, readable, pausePairing }) => {
+      expect(runtime.nodeSubscribe("node-a", readable, "node")).toBe(true);
+      const first = pausePairing();
+      const final = runtime.nodeSendToSession(readable, "chat", { state: "final" });
+      await first.entered;
+      const error = runtime.nodeSendToSession(readable, "chat", { state: "error" });
+      expect(runtime.nodeSubscribe("node-a", readable, "node")).toBe(true);
+      first.resume();
+      await Promise.all([final, error]);
+      expect(node.frames.map((frame) => JSON.parse(frame).payload)).toEqual([
+        { state: "final" },
+        { state: "error" },
+      ]);
+
+      const second = pausePairing();
+      const revoked = runtime.nodeSendToSession(readable, "chat", { secret: "old-reader" });
+      await second.entered;
+      connections.clients.delete(reader);
+      addReader("replacement-reader");
+      expect(runtime.nodeSubscribe("node-a", readable, "node")).toBe(true);
+      second.resume();
+      await revoked;
+      await runtime.nodeSendToSession(readable, "chat", { allowed: "replacement" });
+      expect(node.frames.map((frame) => JSON.parse(frame).payload)).toEqual([
+        { state: "final" },
+        { state: "error" },
+        { allowed: "replacement" },
+      ]);
+    },
+  );
+});
+
+test("keeps session content on keyed delivery and broad fanout on maintenance events", async () => {
+  await withNodeSessionReader(async ({ connections, runtime, node, reader, readable, hidden }) => {
+    expect(runtime.nodeSubscribe("node-a", readable, "node")).toBe(true);
+    expect(runtime.nodeSubscribe("node-a", hidden, "node")).toBe(false);
+    runtime.nodeSendToAllSubscribed("chat", { sessionKey: hidden, secret: "hidden" });
+    runtime.nodeSendToAllSubscribed("agent", { secret: "keyless" });
+    runtime.nodeSendToAllSubscribed("chat", { sessionKey: readable, allowed: "fanout" });
+    await runtime.nodeSendToSession(readable, "chat", { allowed: "routed" });
+    expect(node.frames.map((frame) => JSON.parse(frame).payload)).toEqual([{ allowed: "routed" }]);
+    connections.clients.delete(reader);
+    runtime.nodeSendToAllSubscribed("agent", { sessionKey: readable, secret: "revoked" });
+    await runtime.nodeSendToSession(readable, "chat", { secret: "revoked-keyed" });
+    runtime.nodeSendToAllSubscribed("health", { healthy: true });
+    runtime.nodeSendToAllSubscribed("tick", { unrelated: true });
+    await vi.waitFor(() =>
+      expect(node.frames.map((frame) => JSON.parse(frame).payload)).toContainEqual({
+        unrelated: true,
+      }),
+    );
+    expect(node.frames.map((frame) => JSON.parse(frame).payload)).toEqual([
+      { allowed: "routed" },
+      { healthy: true },
+      { unrelated: true },
+    ]);
   });
 });
 
