@@ -96,7 +96,7 @@ describe("skills-clawhub", () => {
 
   registerRemoteClawHubTests(() => workspaceDir);
 
-  it.each(["SKILL.md", "skill.md", "skills.md", "SKILL.MD"])(
+  it.each(["SKILL.md", "skill.md", "skills.md", "SKILL.MD", "Skill.md"])(
     "installs the exact canonical filename from %s",
     async (marker) => {
       const source = path.join(workspaceDir, "extracted-skill");
@@ -140,18 +140,6 @@ describe("skills-clawhub", () => {
       expect(await fs.readFile(path.join(source, marker), "utf8")).toBe("# Selected\n");
     },
   );
-
-  it("refuses an unsupported case alias before installation", async () => {
-    const source = path.join(workspaceDir, "extracted-skill");
-    const intermediate = path.join(source, "renaming");
-    await fs.rename(path.join(source, "SKILL.md"), intermediate);
-    await fs.rename(intermediate, path.join(source, "Skill.md"));
-    expect(await install("agentreceipt")).toMatchObject({
-      ok: false,
-      error: expect.stringContaining("unsupported root filename"),
-    });
-    expect(mocks.install).not.toHaveBeenCalled();
-  });
 
   it.each(["directory receipt", "ClawHub receipt", "rollback failure"] as const)(
     "preserves incomplete recovery from %s",

@@ -159,11 +159,12 @@ Gateway.
 
 Git and local directory installs expect `SKILL.md` at the source root. The
 ClawHub install path also accepts legacy root names `skills.md`, `skill.md`, and
-`SKILL.MD`. It renames singular case variants to `SKILL.md` and preserves
-`skills.md` alongside a canonical copy. Conflicting case variants are refused
-before replacing an installed skill.
-Run `openclaw skills update @owner/<slug>` for an already-installed legacy skill;
-add `--global` if it was installed globally.
+`SKILL.MD`. It renames a lone singular case variant such as `Skill.md` to
+`SKILL.md` and preserves `skills.md` alongside a canonical copy. Conflicting case
+variants are refused before replacing an installed skill.
+Run `openclaw skills update <slug>` for an already-installed legacy skill. You can
+use `@owner/<slug>` when that owner matches the recorded install; add `--global`
+if it was installed globally.
 
 For Git and local directory installs, the install slug comes from `SKILL.md`
 frontmatter `name` when it is valid, then
