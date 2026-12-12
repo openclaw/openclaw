@@ -9,6 +9,7 @@ import { normalizePackageTagInput } from "../infra/package-tag.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
+import { isFullGitObjectId } from "../infra/update-dev-target.js";
 import {
   canResolveRegistryVersionForPackageTarget,
   resolveGlobalInstallSpec,
@@ -46,6 +47,16 @@ export type UpdateTarget =
       schemaVersions?: OpenClawSchemaVersions;
       archivePath?: string;
     };
+
+export function localGitCommit(opts: {
+  restart: boolean;
+  channel?: UpdateChannel | null;
+  sha?: string;
+}) {
+  return !opts.restart && !opts.channel && opts.sha && isFullGitObjectId(opts.sha)
+    ? opts.sha
+    : undefined;
+}
 
 export function resolveGitReleaseTag({
   tag,

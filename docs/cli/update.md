@@ -1121,8 +1121,10 @@ and the launcher rolls back if it cannot become ready. Existing package files
 are not replaced under the running Gateway.
 
 A Git checkout can prepare an exact commit without a tracking branch. Run
-`openclaw update --sha <commit> --no-restart` and leave the channel unchanged. If the commit is older than the serving release
-or its downgrade risk is unknown, confirm interactively or pass `--yes`.
+`openclaw update --sha <commit> --no-restart` and leave the channel unchanged.
+Add `--dry-run` to compare the local commit's package version with the serving
+release. If the version is older or the downgrade risk is unknown, confirm
+interactively or pass `--yes`.
 
 During the first conversion, existing package entry points forward to the
 launcher and an owned user service's definition is staged with its existing

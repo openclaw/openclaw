@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { git, gitIdentity } from "../../agents/worktrees/git-fixture.test-support.js";
 import * as packageMetadata from "../../infra/update-check-package-target.js";
 import * as updateCheck from "../../infra/update-check.js";
 import { prepareUpdateFailureReport } from "../../infra/update-failure-report-prepare.js";
@@ -386,3 +387,22 @@ it.each([
     expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject(expected);
   },
 );
+
+it("previews a local SHA downgrade against the serving release on an untracked branch", async () => {
+  await git(fixture.root, "init", "-q", "-b", "operator");
+  await git(fixture.root, "add", "package.json");
+  await git(fixture.root, ...gitIdentity, "commit", "-qm", "older release");
+  const sha = await git(fixture.root, "rev-parse", "HEAD");
+  vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
+  vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
+    root: fixture.root,
+    version: "2026.10.1",
+  });
+  await updateCommand({ dryRun: true, json: true, restart: false, sha });
+  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+    currentVersion: "2026.10.1",
+    targetVersion: "2026.9.3",
+    downgradeRisk: true,
+  });
+});
