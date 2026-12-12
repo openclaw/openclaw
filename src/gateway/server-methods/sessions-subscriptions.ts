@@ -3,23 +3,110 @@ import {
   errorShape,
   validateSessionsMessagesSubscribeParams,
   validateSessionsMessagesUnsubscribeParams,
+  validateSessionsNewChatShownParams,
   validateSessionsSubscribeParams,
+  validateSessionsViewerPresenceFocusedParams,
   validateSessionsViewerPresenceSetParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { hasLocalAiProvider } from "../../agents/llama-cpp-router.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { preloadShownChatModel } from "../chat-open-preload.js";
 import { canSubscribeOperatorApprovals } from "../exec-approval-delivery.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { APPROVALS_SCOPE } from "../operator-scopes.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { sessionObserverScopeKey } from "../session-observer-model.js";
 import { resolveRequestedSessionStoreTarget } from "../session-store-key.js";
 import { resolveSessionSubscriptionKey } from "../session-subscription-keys.js";
+import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
 import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { retainSessionScopedRead } from "./session-scoped-read.js";
 import { sessionsListHandler } from "./sessions-read.js";
 import { requireSessionKey } from "./sessions-shared.js";
-import type { GatewayRequestHandlers, PreparedSessionApprovalReplay, RespondFn } from "./types.js";
+import type {
+  GatewayClient,
+  GatewayRequestHandlerOptions,
+  GatewayRequestHandlers,
+  PreparedSessionApprovalReplay,
+  RespondFn,
+} from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
+
+type ShownChatTarget = {
+  agentId: string;
+  sessionKey?: string;
+  model?: string;
+  agentRuntime?: string;
+  shownKey?: string;
+};
+
+let shownChatRequests = 0;
+let newestQueuingRequest = 0;
+const hiddenNewChatPages = new WeakSet<GatewayClient>();
+
+async function preloadShownChats(
+  {
+    client,
+    context,
+    hasCurrentClientAuthority,
+    signal,
+  }: Pick<
+    GatewayRequestHandlerOptions,
+    "client" | "context" | "hasCurrentClientAuthority" | "signal"
+  >,
+  chats: readonly ShownChatTarget[],
+): Promise<void> {
+  const cfg = context.getRuntimeConfig();
+  const providers = Object.values(cfg.models?.providers ?? {});
+  if (
+    chats.length === 0 ||
+    (!providers.some((provider) => provider?.localService) && !hasLocalAiProvider(cfg))
+  ) {
+    return;
+  }
+  const request = ++shownChatRequests;
+  let operator: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
+  try {
+    operator = await prepareGatewayOperatorRunAuthority({
+      client,
+      context,
+      hasCurrentClientAuthority,
+      invocationAuthority: { assertCurrent: () => signal?.throwIfAborted(), signal },
+    });
+  } catch {
+    return;
+  }
+  try {
+    if (request < newestQueuingRequest) {
+      return;
+    }
+    const connId = client?.connId?.trim();
+    const isNewChatShown =
+      client && connId
+        ? () => !hiddenNewChatPages.has(client) && context.isConnectionActive?.(connId) !== false
+        : undefined;
+    for (const { shownKey, ...chat } of chats) {
+      const isShown = shownKey
+        ? () => Boolean(connId && context.sessionViewerPresence?.isViewedBy(connId, shownKey))
+        : isNewChatShown;
+      if (isShown && !isShown()) {
+        continue;
+      }
+      newestQueuingRequest = request;
+      void preloadShownChatModel({
+        ...chat,
+        isShown,
+        getConfig: () => context.getRuntimeConfig(),
+        operator: operator?.authority,
+        signal: context.requestEntryLifetime?.signal,
+        callerSignal: signal,
+      });
+    }
+  } finally {
+    operator?.release();
+  }
+}
 
 export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
   "sessions.subscribe": async (options) => {
@@ -54,7 +141,8 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
   "sessions.viewers.set": defineValidatedGatewayHandler(
     "sessions.viewers.set",
     validateSessionsViewerPresenceSetParams,
-    ({ params, client, context, respond }) => {
+    async (options) => {
+      const { params, client, context, respond } = options;
       const connId = client?.connId?.trim();
       const declarations = context.sessionViewerPresence;
       if (!connId || !declarations) {
@@ -63,6 +151,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
       }
       const cfg = context.getRuntimeConfig();
       const canonicalKeys: string[] = [];
+      const chats = new Map<string, ShownChatTarget>();
       for (const rawKey of params.sessionKeys) {
         const trimmed = rawKey.trim();
         if (!trimmed) {
@@ -78,12 +167,86 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
           respond(false, undefined, requested.error);
           return;
         }
-        canonicalKeys.push(
-          sessionObserverScopeKey(requested.value.sessionKey, requested.value.agentId),
-        );
+        const { agentId, sessionKey } = requested.value;
+        const canonicalKey = sessionObserverScopeKey(sessionKey, agentId);
+        canonicalKeys.push(canonicalKey);
+        chats.set(canonicalKey, { agentId, sessionKey, shownKey: canonicalKey });
       }
-      const sessionKeys = declarations.replace(connId, canonicalKeys);
+      let shownKeys: readonly string[] = [];
+      const sessionKeys = declarations.replace(connId, canonicalKeys, (keys) => {
+        shownKeys = keys;
+      });
       respond(true, { sessionKeys }, undefined);
+      await preloadShownChats(
+        options,
+        shownKeys.flatMap((key) => chats.get(key) ?? []),
+      );
+    },
+  ),
+  "sessions.viewers.focused": defineValidatedGatewayHandler(
+    "sessions.viewers.focused",
+    validateSessionsViewerPresenceFocusedParams,
+    async (options) => {
+      const { params, client, context, respond } = options;
+      const connId = client?.connId?.trim();
+      const declarations = context.sessionViewerPresence;
+      if (!connId || !declarations) {
+        respondError(respond, ErrorCodes.UNAVAILABLE, "session viewer presence unavailable");
+        return;
+      }
+      const cfg = context.getRuntimeConfig();
+      const chats = new Map<string, ShownChatTarget>();
+      for (const rawKey of params.sessionKeys) {
+        const trimmed = rawKey.trim();
+        if (!trimmed) {
+          respondError(
+            respond,
+            ErrorCodes.INVALID_REQUEST,
+            "invalid sessions.viewers.focused params",
+          );
+          return;
+        }
+        const requested = resolveRequestedSessionStoreTarget(
+          cfg,
+          trimmed,
+          parseAgentSessionKey(trimmed) ? undefined : params.agentId,
+        );
+        if (requested.ok) {
+          const { agentId, sessionKey } = requested.value;
+          const canonicalKey = sessionObserverScopeKey(sessionKey, agentId);
+          if (declarations.isViewedBy(connId, canonicalKey)) {
+            chats.set(canonicalKey, { agentId, sessionKey, shownKey: canonicalKey });
+          }
+        }
+      }
+      respond(true, {}, undefined);
+      await preloadShownChats(options, [...chats.values()]);
+    },
+  ),
+  "sessions.newChat.shown": defineValidatedGatewayHandler(
+    "sessions.newChat.shown",
+    validateSessionsNewChatShownParams,
+    async (options) => {
+      const { params, client, context, respond } = options;
+      if (params.shown === false) {
+        if (client) {
+          hiddenNewChatPages.add(client);
+        }
+        respond(true, {}, undefined);
+        return;
+      }
+      if (client) {
+        hiddenNewChatPages.delete(client);
+      }
+      const cfg = context.getRuntimeConfig();
+      const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond, client);
+      if (!agentId) {
+        return;
+      }
+      respond(true, {}, undefined);
+      await preloadShownChats(options, [
+        { agentId, model: params.model, agentRuntime: params.agentRuntime },
+      ]);
     },
   ),
   "sessions.messages.subscribe": defineValidatedGatewayHandler(

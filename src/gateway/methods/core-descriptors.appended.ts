@@ -48,4 +48,6 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
   ["talk.dictation.recovery", "talk", "operator.talk", "2026.12"],
   ["sessions.trajectoryArchive.status", "sessions-trajectory-archive", "operator.admin", "2026.12"],
   ["sessions.trajectoryArchive.ack", "sessions-trajectory-archive", "operator.admin", "2026.12"],
+  ["sessions.newChat.shown", "sessions-subscriptions", "operator.read", "2026.12"],
+  ["sessions.viewers.focused", "sessions-subscriptions", "operator.read", "2026.12"],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

@@ -1474,6 +1474,25 @@ const enSettings = {
       fastModeDefaultHelp:
         "Default: use the model’s speed policy. Unlike Auto, this does not turn fast mode on.",
     },
+    localModels: {
+      title: "Local models",
+      pluggedIn: "Plugged in",
+      onBattery: "On battery",
+      control: "{setting} ({power})",
+      preload: "Preload when a chat opens",
+      preloadHelp: "Loads a chat’s local model when you open the chat, before your first message.",
+      unloadAfter: "Unload after",
+      unloadAfterHelp:
+        "Unload the model when this much time has passed since the model was last used.",
+      never: "Never",
+      note: "Applies to local models that OpenClaw manages on this computer.",
+      providerAfter: "{provider} unloads after {time}",
+      providerNever: "{provider} never unloads",
+      providerOverride:
+        "{providers}, set on the provider (localService.idleStopMs). It ignores the times above.",
+      providerOverrides:
+        "{providers}, set on each provider (localService.idleStopMs). They ignore the times above.",
+    },
     installedAgents: {
       title: "Installed agents",
       description:
@@ -1513,6 +1532,7 @@ const enSettings = {
     },
     notes: {
       defaultModel: "Update defaults from the OpenClaw app",
+      localModels: "Update local model settings from the OpenClaw app",
     },
   },
   updates: {

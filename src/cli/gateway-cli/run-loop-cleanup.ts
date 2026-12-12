@@ -114,7 +114,7 @@ export function createGatewayRunCleanup(
     // Retained callbacks remain callable after an update replaces on-disk chunks.
     if (!isForegroundUpdateClosed()) {
       await settleResource("restart.close.provider-local-services", () =>
-        runtime.stopActiveManagedProviderLocalServices(),
+        runtime.stopActiveManagedProviderLocalServices({ unloadLocalAiModels: true }),
       ).catch((error: unknown) => {
         cleanupFailed = true;
         logger.warn(`managed local service shutdown failed: ${formatErrorMessage(error)}`);

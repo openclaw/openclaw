@@ -405,6 +405,12 @@ export async function executeNodeHostCommand(
           expiresAtMs,
           preResolvedDecision,
           signal: params.signal,
+          run: {
+            runId: params.runId,
+            sessionKey: params.sessionKey,
+            sessionId: params.sessionId,
+            toolCallId: params.toolCallId,
+          },
           ...approvalDecisionPolicy,
         });
         params.signal?.throwIfAborted();

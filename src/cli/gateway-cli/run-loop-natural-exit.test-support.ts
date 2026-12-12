@@ -443,7 +443,10 @@ export function registerNaturalExitTests(waitForLoopTurn: () => Promise<void>) {
             captureSignal("SIGTERM")();
             await vi.advanceTimersByTimeAsync(4_999);
             expect(close).toHaveBeenCalledOnce();
-            expect(f.stopManagedProviderLocalServices).toHaveBeenCalledOnce();
+            // A Gateway that stops also unloads the Windows app's Local AI models it holds.
+            expect(f.stopManagedProviderLocalServices).toHaveBeenCalledExactlyOnceWith({
+              unloadLocalAiModels: true,
+            });
             expect(runtime.exit).not.toHaveBeenCalled();
             await vi.advanceTimersByTimeAsync(1);
             await expect(exited).resolves.toBe(0);
