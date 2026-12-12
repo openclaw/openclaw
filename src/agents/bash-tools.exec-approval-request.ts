@@ -123,7 +123,11 @@ async function registerExecApprovalRequest(
   if (decision.present) {
     return { id, expiresAtMs, finalDecision: decision.value };
   }
-  return { id, expiresAtMs };
+  const hasAlternateDeliveryRoute =
+    registrationResult?.status === "accepted" &&
+    (registrationResult.deliveryRoute === "approval-client" ||
+      registrationResult.deliveryRoute === "forwarder");
+  return { id, expiresAtMs, ...(hasAlternateDeliveryRoute ? { hasAlternateDeliveryRoute } : {}) };
 }
 
 /** Uses a pre-resolved decision or waits for the registered approval id. */

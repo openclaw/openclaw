@@ -5,6 +5,7 @@ export type ExecApprovalRegistration = {
   id: string;
   expiresAtMs: number;
   finalDecision?: string | null;
+  hasAlternateDeliveryRoute?: true;
 };
 
 export type ExecApprovalExecution = {
