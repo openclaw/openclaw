@@ -757,9 +757,14 @@ suite.define(() => {
             scenario: "run-drift-held",
             held: usage.state.held.map((entry) => [entry.id, entry.key ?? null]),
           });
+          // Both mounted consumers share one outstanding read across the token change.
+          expect(heldForAlpha()).toHaveLength(1);
           const released = Date.now();
           const releasedId = usage.releaseOne(alpha.key);
-          await expect.poll(alphaRequests).toBeGreaterThan(requestsAtRelease);
+          // Its release starts exactly one coalesced follow-up for the moved count.
+          await expect.poll(alphaRequests).toBe(requestsAtRelease + 1);
+          await page.waitForTimeout(1_000);
+          expect(alphaRequests()).toBe(requestsAtRelease + 1);
           const delivered = usage.state.responses.findLast(
             (response) => response.key === alpha.key,
           );
