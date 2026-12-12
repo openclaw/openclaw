@@ -86,6 +86,11 @@ Search query.
 Results to return (1-100, subject to Exa search-type limits).
 </ParamField>
 
+<ParamField path="category" type="'company' | 'people'">
+Search company pages or people profiles. Omit `freshness`, `date_after`, and
+`date_before` when you set a category.
+</ParamField>
+
 <ParamField path="type" type="'auto' | 'neural' | 'fast' | 'deep' | 'deep-reasoning' | 'instant'">
 Search mode.
 </ParamField>
@@ -105,6 +110,15 @@ Results before this date (`YYYY-MM-DD`).
 <ParamField path="contents" type="object">
 Content extraction options (see below).
 </ParamField>
+
+### People search
+
+```javascript
+await web_search({
+  query: "VP Engineering at Series B fintech startups in London",
+  category: "people",
+});
+```
 
 ### Content extraction
 
