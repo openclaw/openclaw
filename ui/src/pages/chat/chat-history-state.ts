@@ -236,7 +236,7 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
   const requests = chatHistoryRequests(state);
   const wasLoading = isChatHistoryLoading(requests.historyLoad);
   requests.historyLoad = load;
-  if (load.phase === "failed" && !getAcceptedChatHistorySession(state)) {
+  if (load.phase === "failed" && !ownsChatInputHistory(state)) {
     state.resetChatInputHistoryNavigation?.();
   } else if (load.phase === "committed") {
     requests.acceptedHistory = load;
@@ -298,6 +298,13 @@ function getAcceptedPaneHistory(state: ChatState, requireCurrentEpoch = true) {
     matchesChatHistoryTarget(state, accepted.sessionKey, accepted.requestAgentId)
     ? accepted
     : undefined;
+}
+
+export function ownsChatInputHistory(state: ChatState): boolean {
+  return Boolean(
+    state.currentSessionId &&
+    getAcceptedPaneHistory(state, false)?.sessionId === state.currentSessionId,
+  );
 }
 
 /** Same-session refreshes retain the accepted transcript's identity until replacement commits. */
