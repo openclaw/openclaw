@@ -1,4 +1,5 @@
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
+import { loadPluginManifestRegistryForPluginRegistry } from "../../../plugins/plugin-registry.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createBundleLspToolRuntime } from "../../agent-bundle-lsp-runtime.js";
@@ -196,6 +197,13 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   const bundleMcpRuntime = bundleMcpAcquisition
     ? await materializeBundleMcpToolsForRun({
         ...bundleMcpAcquisition,
+        manifestRegistry:
+          bundleManifestRegistry ??
+          loadPluginManifestRegistryForPluginRegistry({
+            workspaceDir: params.setup.effectiveWorkspace,
+            config: params.attempt.config,
+            includeDisabled: true,
+          }),
         assertRequesterCurrent: webchatRequester?.assertCurrent,
         agentId: params.setup.sessionAgentId,
         operatorConnect: params.attempt.config

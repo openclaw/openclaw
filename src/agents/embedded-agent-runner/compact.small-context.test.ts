@@ -19,6 +19,7 @@ import {
   resolveModelMock,
 } from "./compact.hooks.harness.js";
 import { createCompactHooksResolvedModel } from "./compact.hooks.metadata.test-support.js";
+import { describeSessionToolDefinition } from "./session-tool-definition.js";
 
 const sessionKey = "agent:main:small-window";
 const fixture = useCompactHooksSessionFixture(sessionKey);
@@ -37,14 +38,16 @@ beforeEach(async () => {
   prepared = await fixture.prepareSession();
 });
 
-it("compacts with the model window beside the sent tools, not the deferred registry", async () => {
+it.each(["current", "legacy"] as const)("compacts with %s sent tools", async (pin) => {
   const { guardSessionManager } = await import("../session-tool-result-guard-wrapper.js");
   const { createAgentSession } = await import("../sessions/sdk.js");
   const { resolveEmbeddedAgentStream } = await import("./stream-resolution.js");
   const model = { ...testModel, contextWindow: 32_768, maxTokens: 1_024 };
   const manager = SessionManager.inMemory(prepared.workspaceDir);
   const sent = { name: "tool_search", description: "Search deferred tools.", parameters: {} };
-  await manager.appendCustomEntryAsync("openclaw.system-prompt", { tools: [sent] });
+  await manager.appendCustomEntryAsync("openclaw.system-prompt", {
+    tools: [pin === "legacy" ? sent : describeSessionToolDefinition(sent)],
+  });
   // About 40k tokens of deferred definitions: registered, but never sent to the provider.
   const deferred = { ...sent, description: "d".repeat(3_000), label: "", execute: vi.fn() };
   const registry = Array.from({ length: 40 }, (_, index) => ({ ...deferred, name: `d${index}` }));

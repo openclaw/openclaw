@@ -15,6 +15,7 @@ import {
   readSessionPinnedToolNames,
   retainEmbeddedSessionPromptState,
 } from "./embedded-agent-runner/session-prompt-state.js";
+import { describeSessionToolDefinition } from "./embedded-agent-runner/session-tool-definition.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
@@ -235,17 +236,22 @@ it("lets a fork send the source's tool list unchanged", () => {
   // The source series starts on a guest turn; the fork builds an owner turn's tools.
   const pinned = send(chat.state, { ...group, sessionId: "group-fork", senderId: "guest" });
   const fork = send(chat.state, { ...group, ...owner, sessionId: "group-fork" }).built;
-  const pin = { prefix: "system", tools: pinned };
+  const pin = { prefix: "system", tools: pinned.map(describeSessionToolDefinition) };
   expect(definitions(listSessionForkTools(pin, fork))).toEqual(definitions(pinned));
 });
 
-it("lets a fork that runs before the first post-upgrade turn add message once", () => {
-  // Accepted edge case: the fork reads the old pin (no toolPolicy check) and appends the
-  // `message` definition it built; the source re-pins on its own next turn.
+it("lets a fork add a granted message tool the source did not list", () => {
   using chat = retainEmbeddedSessionPromptState(sessionId);
   const built = send(chat.state, turns.user!).built;
-  const oldPin = { prefix: "system", tools: built.filter((tool) => tool.name !== "message") };
-  const names = listSessionForkTools(oldPin, built).map((tool) => tool.name);
+  const oldPin = {
+    prefix: "system",
+    tools: built.filter((tool) => tool.name !== "message").map(describeSessionToolDefinition),
+  };
+  const listed = listSessionForkTools(oldPin, built);
+  const names = listed.map((tool) => tool.name);
+  expect(listed.find((tool) => tool.name === "message")?.execute).toBe(
+    built.find((tool) => tool.name === "message")?.execute,
+  );
   expect(names).toEqual([...oldPin.tools.map((tool) => tool.name), "message"]);
 });
 

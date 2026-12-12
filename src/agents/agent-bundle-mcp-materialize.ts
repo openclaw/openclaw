@@ -10,6 +10,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
+import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import {
   getPluginToolMeta,
   MCP_LISTED_INPUT_SCHEMA,
@@ -116,6 +117,7 @@ function optionalStringRecordArg(input: unknown, key: string): Record<string, st
  */
 export function buildBundleMcpToolsFromCatalog(params: {
   catalog: McpToolCatalog;
+  manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
   reservedToolNames?: Iterable<string>;
   createExecute?: (tool: McpCatalogTool) => AnyAgentTool["execute"];
   createResourceListExecute?: (serverName: string) => AnyAgentTool["execute"];
@@ -125,6 +127,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
   includeSessionDenied?: boolean;
   includeAppOnlyInventory?: boolean;
 }): AnyAgentTool[] {
+  const manifests = new Map(params.manifestRegistry?.plugins.map((plugin) => [plugin.id, plugin]));
   const serverInstructions = new Map<string, string>();
   for (const server of Object.values(params.catalog.servers)) {
     if (server.instructions) {
@@ -190,6 +193,15 @@ export function buildBundleMcpToolsFromCatalog(params: {
       );
     }
     reservedNames.add(normalizeLowercaseStringOrEmpty(safeToolName));
+    const manifest = server?.pluginId ? manifests.get(server.pluginId) : undefined;
+    const alwaysLoadedRank =
+      !tool.oauthConnectBootstrap &&
+      !appOnly &&
+      !sessionDeniedOnly &&
+      !tool.excludedFromOpenClawCatalog &&
+      manifest?.toolMetadata?.[originalName]?.loading === "always"
+        ? (manifest.contracts?.tools?.indexOf(originalName) ?? 0)
+        : undefined;
     const agentTool: AnyAgentTool = {
       name: safeToolName,
       label: tool.title ?? tool.toolName,
@@ -214,6 +226,9 @@ export function buildBundleMcpToolsFromCatalog(params: {
     setPluginToolMeta(agentTool, {
       pluginId: "bundle-mcp",
       optional: false,
+      ...(alwaysLoadedRank !== undefined
+        ? { alwaysLoadedRank, alwaysLoadedPluginId: manifest?.id }
+        : {}),
       mcp: {
         [MCP_LISTED_INPUT_SCHEMA]:
           getPublishedRuntimeToolInputSchema(tool.inputSchema) &&
@@ -345,6 +360,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
 
 export async function materializeBundleMcpToolsForRun(params: {
   runtime: SessionMcpRuntime;
+  manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
   /** One run's authenticated requester, independent of the cached runtime's lifetime. */
   assertRequesterCurrent?: () => void;
   agentId?: string;
@@ -501,6 +517,7 @@ export async function materializeBundleMcpToolsForRun(params: {
     };
     const tools = buildBundleMcpToolsFromCatalog({
       catalog: connectSurface.catalog,
+      manifestRegistry: params.manifestRegistry,
       reservedToolNames,
       createExecute: (tool) => (toolCallId: string, input: unknown, signal?: AbortSignal) =>
         runWithSessionMcpRequestSignal(signal, async () => {

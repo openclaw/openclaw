@@ -30,11 +30,17 @@ import { promptDelta } from "./session-prompt-delta.js";
 import { resolvePromptHistoryId } from "./session-prompt-history-id.js";
 import { SYSTEM_PROMPT_UPDATE_HEADER } from "./session-prompt-update.js";
 import {
+  readRecordedToolSurfaceCheckpoint,
   readToolSurfaceCheckpoint,
   type ToolDefinition,
   type ToolSurface,
 } from "./session-tool-checkpoint.js";
-import { describeSessionToolDefinition, sameToolParameters } from "./session-tool-definition.js";
+import {
+  describeSessionToolDefinition,
+  indexSessionTools,
+  sameToolParameters,
+  sessionToolMcpIdentity,
+} from "./session-tool-definition.js";
 
 export type ToolResultPromptProjectionState = CacheTtlProjectionInput & {
   /** Null means an uncertain append requires a checkpoint, including for empty state. */
@@ -277,18 +283,28 @@ function resolveSessionToolSurface(params: ToolSurfaceInput) {
   return { known, historyId };
 }
 
-/** Tool names the series' current pin sends, or undefined before the series' first request. */
 export function readSessionPinnedToolNames(
-  params: Omit<ToolSurfaceInput, "tools"> & { requesterMcpListingKey?: string },
+  params: Omit<ToolSurfaceInput, "tools"> & {
+    requesterMcpListingKey?: string;
+    tools?: AnyAgentTool[];
+  },
 ): ReadonlySet<string> | undefined {
   const known = resolveSessionToolSurface({ ...params, tools: [] }).known;
   if (
-    params.requesterMcpListingKey !== undefined &&
-    params.requesterMcpListingKey !== known?.requesterMcpListingKey
+    !known?.tools ||
+    (params.requesterMcpListingKey !== undefined &&
+      params.requesterMcpListingKey !== known.requesterMcpListingKey)
   ) {
     return undefined;
   }
-  return known?.tools && new Set(known.tools.map((tool) => tool.name));
+  const current = params.tools && indexSessionTools(params.tools);
+  return new Set(
+    known.tools.flatMap((tool) => {
+      const name =
+        current && tool.mcpIdentity != null ? current.get(tool.mcpIdentity)?.name : tool.name;
+      return name ? [name] : [];
+    }),
+  );
 }
 
 /** Discovery refreshes execution, not an established series' publication definition. */
@@ -325,7 +341,7 @@ export function prepareSessionPublicationToolListing(
       publicationListing: listing,
     };
   }
-  const { scope: _scope, ...pin } = listing;
+  const { scope: _scope, mcpIdentity: _mcpIdentity, ...pin } = listing;
   if (
     pin.description === current.description &&
     pin.label === current.label &&
@@ -421,23 +437,27 @@ export function prepareSessionToolSurface(
       tools: pinned,
     };
   }
-  const built = new Map(params.tools.map((tool) => [tool.name, tool]));
+  const built = indexSessionTools(params.tools);
   return pinned.map((pin) => {
-    const tool = built.get(pin.name);
-    return tool ? copyAgentToolMetadata(tool, { ...tool, ...pin }) : refusePinnedTool(pin);
+    const tool = built.get(pin.mcpIdentity ?? pin.name);
+    const { mcpIdentity, ...definition } = pin;
+    return tool && mcpIdentity === sessionToolMcpIdentity(tool)
+      ? copyAgentToolMetadata(tool, { ...tool, ...definition })
+      : refusePinnedTool(pin);
   });
 }
 
 function refusePinnedTool(tool: ToolDefinition): AnyAgentTool {
+  const { mcpIdentity: _mcpIdentity, ...definition } = tool;
   return gateAgentToolExecution(
-    { ...tool, label: tool.name, execute: async () => ({ content: [], details: {} }) },
+    { ...definition, label: tool.name, execute: async () => ({ content: [], details: {} }) },
     `${tool.name} is not available in this turn. Do not retry ${tool.name}.`,
   );
 }
 
 /** Tools last sent to the provider (undefined before a pin), for compaction estimates. */
 export function readSessionSentTools(entries: SessionEntry[]): AnyAgentTool[] | undefined {
-  return readToolSurfaceCheckpoint(entries)?.tools.map(refusePinnedTool);
+  return readRecordedToolSurfaceCheckpoint(entries)?.tools.map(refusePinnedTool);
 }
 
 /** Unsent preparation belongs to its attempt. */

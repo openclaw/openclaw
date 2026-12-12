@@ -244,6 +244,24 @@ Those tools keep their full schemas in the model request in both Tool Search
 modes and in [Code Mode](/tools/code-mode), and remain searchable. Plugin tools
 without it are deferred as before.
 
+This also applies to tools from a plugin's `mcpServers`. Use the raw,
+case-sensitive MCP tool name in `toolMetadata`, not its generated server-prefixed
+name. For example, an MCP tool named
+`search` exposed as `notion__search` uses:
+
+```json
+{
+  "toolMetadata": { "search": { "loading": "always" } }
+}
+```
+
+An MCP-only tool needs no `contracts.tools` declaration. That field declares
+native JavaScript tool ownership; `toolMetadata` alone supplies the MCP loading hint.
+The declaration applies to matching tools on that plugin's own MCP servers.
+An operator-configured server that replaces the plugin's server does not
+inherit it. Server instructions use the existing per-server guidance in the
+system prompt, without repeating them in each tool description.
+
 All marked tools share one budget of 13,000 bytes of tool definitions (name,
 description, and parameters as compact JSON). Each plugin that marks tools gets
 an equal share of it, and a share a plugin does not use goes to the others, so
@@ -251,8 +269,17 @@ one plugin with large tools cannot take the whole budget. Inside its share, a
 plugin's marked tools load in the order its manifest lists them in
 `contracts.tools`. A tool that does not fit stays deferred and searchable, and a
 smaller tool later in the order can still fit. The Gateway log names the tools
-left deferred. Core tools,
-MCP tools, and client tools do not count against the budget.
+left deferred. A plugin's registered tools and MCP tools use the same share.
+Core tools, client tools, and MCP tools without a plugin loading declaration do
+not count against this budget. The existing direct-loading behavior for small
+MCP catalogs is unchanged. Marked tools already loaded directly count first,
+leaving the remaining budget for additional promotions. A session chooses its
+promotions when its tool list is pinned; later MCP refreshes keep those definitions
+stable while binding calls to the same raw MCP operation in the current policy-approved tools.
+The saved tool pin includes that operation identity, not just its generated name.
+After upgrading from a version without this identity, an existing conversation
+refreshes its model-facing tool list automatically on its next turn, once per
+pin. No action is required, and its conversation history is retained.
 
 When `tools.toolSearch` sets `include` or `exclude`, those selectors decide
 placement and plugin requests are ignored. The Codex and Claude CLI harnesses
