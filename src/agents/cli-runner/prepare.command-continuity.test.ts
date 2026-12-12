@@ -226,6 +226,51 @@ describe("direct CLI command continuity", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps private completion replies internal in routeless CLI turns (private=%s)",
+    async (privateCompletion) => {
+      setCliRunnerPrepareTestDeps({
+        getActiveMcpLoopbackRuntime: () => ({ port: 31783, ownerToken: "loopback-owner-token" }),
+        ensureMcpLoopbackServer: createTestMcpLoopbackServer,
+        createMcpLoopbackServerConfig: createTestMcpLoopbackServerConfig,
+        mintMcpLoopbackClientGrant: createTestMcpLoopbackClientGrant,
+        bindMcpLoopbackClientGrantAdmission: () => true,
+        revokeMcpLoopbackClientGrant: () => true,
+        revokeMintedMcpLoopbackClientGrant: () => true,
+        resolveMcpLoopbackScopedTools: () => ({
+          agentId: "main",
+          tools: [createCliMcpTool("message", "Message", "Send a message")],
+        }),
+      });
+      cliBackendsTesting.setDepsForTest({
+        resolvePluginSetupCliBackend: () => undefined,
+        resolveRuntimeCliBackends: () => [buildDefaultTestCliBackend({ bundleMcp: true })],
+      });
+      const context = await cli.prepare({
+        config: {},
+        sessionKey: "agent:main:dashboard:parent",
+        prompt: "child follow-up finished",
+        messageChannel: "webchat",
+        sourceReplyDeliveryMode: "automatic",
+        ...(privateCompletion ? { privateCompletion: true as const } : {}),
+      });
+      try {
+        const automaticDelivery = "OpenClaw delivers your final response automatically";
+        const requiredTarget = "target required this turn";
+        if (privateCompletion) {
+          expect(context.params.prompt).not.toContain(automaticDelivery);
+          expect(context.params.prompt).not.toContain(requiredTarget);
+          expect(context.params.prompt).not.toContain("This turn has no current conversation.");
+        } else {
+          expect(context.params.prompt).toContain(automaticDelivery);
+          expect(context.params.prompt).toContain(requiredTarget);
+        }
+      } finally {
+        await context.preparedBackend.cleanup?.();
+      }
+    },
+  );
+
   it("reuses automatic CLI bindings across new inbound messages", async () => {
     const stableMode = "automatic";
     const staticPrompt = "group:telegram:group:automatic";
