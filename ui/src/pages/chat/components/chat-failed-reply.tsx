@@ -20,6 +20,8 @@ export {
   readRunFailureNewSessionAction,
 } from "../chat-pane-run-recovery.ts";
 
+const isSingleFailure = (repeatCount: number | undefined) => (repeatCount ?? 1) === 1;
+
 export function ChatFailedReply(props: ChatNoticeProps) {
   const failure = () => props.item.runError!;
   const retired = () => props.recovery?.isFailureRetired?.(failure().runId);
@@ -110,14 +112,15 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     const reason = failure().cause?.failoverReason;
     return reason === "rate_limit" || reason === "billing";
   };
-  const retryable = () => (props.item.repeatCount ?? 1) === 1;
   const textOnly = () => {
     const presentation = resolvePresentation(true);
     return (
       !presentation?.description &&
       !providerModelRecovery() &&
       resetAt() === undefined &&
-      !requestedRecoveries(presentation).some((id) => id !== "retry" || retryable())
+      !requestedRecoveries(presentation).some(
+        (id) => id !== "retry" || isSingleFailure(props.item.repeatCount),
+      )
     );
   };
   const feedback = () => {
@@ -149,7 +152,10 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     const resetRetry = deadline !== undefined && Boolean(recovery.onRetryRun);
     const requested: readonly RunFailureRecovery[] = requestedRecoveries(resolvedPresentation());
     const handler = {
-      retry: !canRecoverWithModel && recovery.onRetryRun && retryable() ? retry : undefined,
+      retry:
+        !canRecoverWithModel && recovery.onRetryRun && isSingleFailure(props.item.repeatCount)
+          ? retry
+          : undefined,
       choose_model:
         (canRecoverWithModel || requested.includes("choose_model")) &&
         recovery.onChooseRunFailureModel
