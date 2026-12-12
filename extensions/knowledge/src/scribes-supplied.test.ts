@@ -691,7 +691,10 @@ it.each([false, true])(
     const w = fixture({
       jobs: [{ ...fieldNotesJob, payload }],
       plugins: [{ id: "field.notes", name: "Field Notes", origin: "global", enabled: true }],
-      skills: [{ ...usable, name: "notes", pluginId: "field.notes", filePath: "/notes/SKILL.md" }],
+      skills: Array.from({ length: 9 }, (_, i) => {
+        const name = i === 8 ? "notes" : `new-${i}`;
+        return { ...usable, name, pluginId: "field.notes", filePath: `/${name}/SKILL.md` };
+      }),
       effective: [
         { id: "notes__later", source: "mcp", pluginId: "field.notes", mcpReadOnly: true },
       ],

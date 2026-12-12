@@ -54,7 +54,6 @@ function draftScribe({
   pluginId,
   clawhub,
 }: Source): ScribeDefinition {
-  const selectedSkills = skills.slice(0, limits.skills);
   const selectedTools = tools.slice(0, limits.tools);
   return {
     id,
@@ -68,7 +67,7 @@ function draftScribe({
       agentId,
       pluginId,
       clawhub,
-      skills: selectedSkills,
+      skills,
       tools: selectedTools,
     },
     supplied: {
@@ -79,7 +78,7 @@ function draftScribe({
       schedule: DRAFTED_SCHEDULE,
       settings: [],
       tools: [
-        ...(selectedSkills.length ? ["skills_read"] : []),
+        ...(skills.length ? ["skills_read"] : []),
         ...DRAFTED_TOOLS,
         ...selectedTools.map((tool) => tool.id),
       ],

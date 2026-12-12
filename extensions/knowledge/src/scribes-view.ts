@@ -351,10 +351,13 @@ async function setUpDraft(
   note: HTMLElement,
 ) {
   const { scribe } = snapshot;
-  const { drafted } = scribe;
-  if (!drafted || drafted.agentId !== ui.viewedAgent()) {
+  if (!scribe.drafted || scribe.drafted.agentId !== ui.viewedAgent()) {
     return;
   }
+  const drafted = {
+    ...scribe.drafted,
+    skills: scribe.drafted.skills.slice(0, SCRIBE_ASSESSMENT_LIMITS.skills),
+  };
   const host = ui.s.context.host;
   const label = control.textContent;
   note.querySelector(".scribe-assessment")?.remove();
