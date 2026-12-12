@@ -14,12 +14,14 @@ import {
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { joinProcessCompletionAndOutput, onDecodedOutput } from "../../decoded-output.js";
 import { signalProcessTree } from "../../kill-tree.js";
+import { raiseChildOomScore } from "../../linux-oom-score-spawn.js";
 import { prepareOomScoreAdjustedSpawn } from "../../linux-oom-score.js";
 import { pipeProcessOutput } from "../../pipe-output.js";
 import { scheduleAdoptedChildZombieReapAfterExit } from "../../scoped-child-reaper.js";
+import { BrokerChild } from "../../spawn-broker/child.js";
 import { SpawnBrokerError } from "../../spawn-broker/protocol.js";
 import { prepareSecretInputStdio, type SpawnStdioEntry } from "../../spawn-secret-input.js";
-import { spawnAndWait } from "../../spawn-utils.js";
+import { spawnAndWait, spawnProcess } from "../../spawn-utils.js";
 import {
   buildWindowsCmdExeCommandLine,
   isWindowsBatchCommand,
@@ -228,10 +230,12 @@ export async function createChildAdapter(
     stdio.push("ipc");
   }
 
+  const onArgvSubmitted = params.input ? undefined : params.onInputSubmitted;
+  const nativeTarget = onArgvSubmitted && preparedSpawn.wrapped;
   const options: SpawnOptions = {
     cwd: params.cwd,
     env: preparedSpawn.env,
-    argv0: preparedSpawn.argv0,
+    argv0: nativeTarget ? argv0 : preparedSpawn.argv0,
     stdio,
     detached: useDetached,
     windowsHide: true,
@@ -246,6 +250,14 @@ export async function createChildAdapter(
     }
   };
   let windowsJob: ManagedWindowsJob | undefined;
+  let brokerChild: BrokerChild | undefined;
+  const launchFailed = (error: unknown): never => {
+    const owner = windowsJob ?? brokerChild;
+    if (owner && !owner.notStarted) {
+      onArgvSubmitted?.();
+    }
+    throw error;
+  };
   let windowsCleanup: Promise<WindowsJobExtinction> | undefined;
   const launchGate = createDeferredCore();
   let windowsFallback: WindowsJobExtinction = { status: "uncertain", reason: "job-unavailable" };
@@ -298,13 +310,27 @@ export async function createChildAdapter(
               return owned.child;
             },
           }
-        : {}),
+        : onArgvSubmitted
+          ? {
+              spawnImpl: (...args) => {
+                const child = spawnProcess(...args);
+                if (child instanceof BrokerChild) {
+                  brokerChild = child;
+                } else if (nativeTarget) {
+                  raiseChildOomScore(child.pid);
+                }
+                return child;
+              },
+            }
+          : {}),
       assertCurrent: () => {
         assertCurrent();
         params.beforeSpawn?.();
       },
       initiateSpawn: params.initiateSpawn,
-      argv: [preparedSpawn.command, ...preparedSpawn.args],
+      argv: nativeTarget
+        ? [invocation.command, ...invocation.args]
+        : [preparedSpawn.command, ...preparedSpawn.args],
       executionIntent: params.executionIntent,
       executionScopeKey: params.executionScopeKey,
       options,
@@ -319,7 +345,7 @@ export async function createChildAdapter(
     }
   } catch (error) {
     if (!(error instanceof WindowsJobSetupError)) {
-      throw error;
+      return launchFailed(error);
     }
     // No command has been admitted. Retire the launcher before the ordinary spawn.
     await windowsJob?.certify();
@@ -659,7 +685,7 @@ export async function createChildAdapter(
       return windowsJob?.commandPid ?? child.pid;
     },
     stdin,
-    oomScoreWrapperSelected: preparedSpawn.wrapped,
+    oomScoreWrapperSelected: preparedSpawn.wrapped && !nativeTarget,
     supportsRawOutput: true,
     onStdout: stdoutRelay.subscribe,
     ...(stdoutRelay.consume ? { consumeStdout: stdoutRelay.consume } : {}),
@@ -714,11 +740,9 @@ export async function createChildAdapter(
   const ready = (async () => {
     try {
       if (windowsJob) {
-        await windowsJob.ready;
+        await windowsJob.ready.catch(launchFailed);
       }
-      if (!params.input) {
-        params.onInputSubmitted?.();
-      }
+      onArgvSubmitted?.();
       // Construction may outlive admission; publish cleanup before any private input.
       assertCurrent();
       if (params.ownedWorker !== undefined && (!child.connected || !child.channel)) {

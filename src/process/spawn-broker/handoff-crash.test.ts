@@ -9,7 +9,9 @@ import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/pro
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
+import { createChildAdapter } from "../supervisor/adapters/child.js";
 import { signalFixturePid } from "./broker-fixture.test-support.js";
+import { runWithSpawnBroker } from "./context.js";
 import { createSpawnBrokerHost } from "./host.js";
 import { supportsSpawnBrokerCommandTransport } from "./pipe.js";
 
@@ -33,21 +35,37 @@ it.skipIf(skipBrokerTests)(
       await (closeOutcome ?? host.close());
     });
     await wait(host.ready());
-    const child = host.spawn(
-      "/bin/sh",
-      [
-        "-c",
-        'printf "%s" "$$" > "$1"; "$2" --input-type=module -e "$3"; exec sleep 30',
-        "fixture",
-        marker,
-        process.execPath,
-        `${fixtureReceiptClientSource(receipts.endpoint)}
+    const spawn = host.spawn;
+    const started = Promise.withResolvers<ReturnType<typeof spawn>>();
+    using intercepted = vi.spyOn(host, "spawn").mockImplementationOnce((command, args, options) => {
+      const child = spawn(command, args, {
+        ...options,
+        stdio: Array.from({ length: 32 }, () => "pipe" as const),
+      });
+      started.resolve(child);
+      return child;
+    });
+    const onInputSubmitted = vi.fn();
+    const startup = runWithSpawnBroker(host, () =>
+      createChildAdapter({
+        argv: [
+          "/bin/sh",
+          "-c",
+          'printf "%s" "$$" > "$1"; "$2" --input-type=module -e "$3"; exec sleep 30',
+          "fixture",
+          marker,
+          process.execPath,
+          `${fixtureReceiptClientSource(receipts.endpoint)}
 sendReceipt(${JSON.stringify(marker)}, "ready");
 fixtureReceiptSocket.ref();
 fixtureReceiptSocket.end();`,
-      ],
-      { stdio: Array.from({ length: 32 }, () => "pipe" as const), detached: true },
-    );
+        ],
+        input: "",
+        onInputSubmitted,
+      }),
+    ).catch((error: unknown) => error);
+    const child = await wait(started.promise);
+    intercepted.mockRestore();
     const readiness = child.ready().catch((error: unknown) => error);
     const pipeReady = Promise.withResolvers<void>();
     const attachPipe = child.attachPipe.bind(child);
@@ -113,6 +131,8 @@ fixtureReceiptSocket.end();`,
     await wait(child.waitForClose());
     expect(child.stdin?.destroyed).toBe(true);
     expect(isPidDefinitelyDead(pid!)).toBe(true);
+    await expect(wait(startup)).resolves.toMatchObject({ code: "ERR_SPAWN_BROKER_UNAVAILABLE" });
+    expect(onInputSubmitted).toHaveBeenCalledOnce();
   },
   15_000,
 );
