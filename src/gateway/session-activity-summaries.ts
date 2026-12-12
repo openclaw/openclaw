@@ -339,7 +339,7 @@ export function createSessionActivitySummaries(deps: {
         state.dirty = true;
         return;
       }
-      const { previous, snapshot, watermark, covered, page, omitted, notes } = source;
+      const { previous, snapshot, watermark, omitted, notes } = source;
       if (
         previous &&
         previous.formatRevision === ACTIVITY_SUMMARY_FORMAT_REVISION &&
@@ -452,7 +452,7 @@ export function createSessionActivitySummaries(deps: {
         generation: snapshot.snapshot.generation ?? null,
         maxSeq: watermark.maxSeq,
         leafEntryId: snapshot.activeLeafEntryId ?? null,
-        coveredMessages: covered + page.scannedMessages,
+        coveredMessages: snapshot.totalMessages,
         totalMessages: snapshot.totalMessages,
         omittedContent: omitted,
       };

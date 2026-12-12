@@ -396,11 +396,11 @@ describe("Activity recap lifecycle with the canonical session store", () => {
   it("shares one recap of the last five messages across viewers and restart", async () => {
     await messages(70);
     await transcript(
-      Array.from({ length: 9 }, (_, offset) => ({
+      Array.from({ length: 129 }, (_, offset) => ({
         eventId: `message-${70 + offset}`,
         parentId: `message-${69 + offset}`,
         message:
-          offset === 8
+          offset === 128
             ? {
                 role: "assistant",
                 content: [
@@ -424,7 +424,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     await transcript([
       {
         eventId: "hidden",
-        parentId: "message-78",
+        parentId: "message-198",
         message: { role: "user", display: false, content: "Hidden reminder" },
       },
       {
@@ -469,7 +469,7 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       omittedContent: false,
     });
     expect(read()).toMatchObject({
-      activitySummary: { coveredMessages: 81, totalMessages: 81, version: 1 },
+      activitySummary: { coveredMessages: 201, totalMessages: 201, version: 1 },
       updatedAt: originalActivity,
     });
     await service.dispose();

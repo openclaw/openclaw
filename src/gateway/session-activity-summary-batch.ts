@@ -1,3 +1,5 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   SessionActivitySummaryBatchInput,
   SessionActivitySummaryBatchResult,
@@ -6,9 +8,17 @@ import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
   ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION,
 } from "../config/sessions/activity-summary.js";
+import { extractTextFromChatContent } from "../shared/chat-content.js";
+import {
+  extractAssistantPhaseText,
+  extractAssistantTextForPhase,
+  isSilentAssistantTranscriptMessage,
+} from "../shared/chat-message-content.js";
 
 type Batch = NonNullable<SessionActivitySummaryBatchResult>;
 
+const RECAP_MESSAGE_LIMIT = 5;
+export const ACTIVITY_SUMMARY_ROLES = ["user", "assistant"] as const;
 export const ACTIVITY_SUMMARY_MAX_BYTES = 128 * 1024;
 
 export function selectActivitySummaryBatch(params: {
@@ -16,11 +26,8 @@ export function selectActivitySummaryBatch(params: {
   snapshot: Batch["snapshot"];
   watermark: Batch["watermark"];
   isOnActivePath: (entryId: string) => boolean;
-  readPage: (
-    start: number,
-    count: number,
-    includeEarlier?: boolean,
-  ) => Batch["page"] & { hasOversizedMessages?: boolean };
+  hasOversizedMessages: () => boolean;
+  messages: () => Iterable<{ position: number; event: unknown }>;
 }): Batch {
   const { snapshot, watermark } = params;
   let previous = params.previous;
@@ -33,32 +40,58 @@ export function selectActivitySummaryBatch(params: {
     previous = undefined;
   }
   const { totalMessages } = snapshot;
-  if (
-    previous?.coveredMessages === totalMessages &&
-    (previous.formatRevision ?? 1) >= ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION
-  ) {
-    const omitted =
-      previous.omittedContent &&
-      (previous.formatRevision === ACTIVITY_SUMMARY_FORMAT_REVISION ||
-        params.readPage(totalMessages, 0, true).hasOversizedMessages === true);
-    return {
-      previous,
-      snapshot,
-      watermark,
-      covered: totalMessages,
-      page: { events: [], scannedMessages: 0 },
-      omitted,
-    };
+  const notes: string[] = [];
+  const refreshText = (previous?.formatRevision ?? 1) < ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION;
+  const keepOmission = () =>
+    previous?.omittedContent === true &&
+    (previous.formatRevision === ACTIVITY_SUMMARY_FORMAT_REVISION || params.hasOversizedMessages());
+  if (previous?.coveredMessages === totalMessages && !refreshText) {
+    return { previous, snapshot, watermark, notes, omitted: keepOmission() };
   }
-  const count = Math.min(64, totalMessages);
-  const covered = totalMessages - count;
-  const page = params.readPage(covered, count);
+
+  let omitted = false;
+  for (const { position, event } of params.messages()) {
+    if (notes.length === 0 && previous && !refreshText && position < previous.coveredMessages) {
+      break;
+    }
+    if (event === undefined) {
+      omitted = true;
+      continue;
+    }
+    const message = isRecord(event) ? event.message : undefined;
+    if (
+      !isRecord(message) ||
+      message.display === false ||
+      (message.role !== "user" && message.role !== "assistant")
+    ) {
+      continue;
+    }
+    if (message.role === "assistant" && isSilentAssistantTranscriptMessage(message)) {
+      continue;
+    }
+    const text =
+      message.role === "assistant"
+        ? (extractAssistantPhaseText(message) ??
+          extractAssistantTextForPhase(message, { phase: "commentary" }))
+        : extractTextFromChatContent(message.content);
+    const cleaned = (text ?? "").replace(/\s+/gu, " ").trim();
+    if (!cleaned) {
+      continue;
+    }
+    const excerpt =
+      cleaned.length <= 800
+        ? cleaned
+        : `${sliceUtf16Safe(cleaned, 0, 395)} … ${sliceUtf16Safe(cleaned, -400)}`;
+    notes.push(`${message.role}: ${excerpt}`);
+    if (notes.length === RECAP_MESSAGE_LIMIT) {
+      break;
+    }
+  }
   return {
     previous,
     snapshot,
     watermark,
-    covered,
-    page,
-    omitted: page.hasOversizedMessages === true,
+    notes: notes.toReversed(),
+    omitted: omitted || (notes.length === 0 && !refreshText && keepOmission()),
   };
 }

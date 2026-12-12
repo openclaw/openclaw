@@ -20,11 +20,7 @@ export type SessionActivitySummaryBatchResult =
         snapshot: { generation?: string };
       };
       watermark: { generation: string | null; maxSeq: number | null };
-      covered: number;
-      page: {
-        events: { event: unknown; seq: number }[];
-        scannedMessages: number;
-      };
+      notes: string[];
       omitted: boolean;
     }
   | undefined;

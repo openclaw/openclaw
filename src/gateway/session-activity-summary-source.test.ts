@@ -1,4 +1,3 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import {
@@ -13,7 +12,6 @@ import {
   retainSessionActorTranscriptReplica,
 } from "../config/sessions/session-actor-replica.js";
 import { seedSessionActorTranscriptContext } from "../config/sessions/session-actor-transcript-replica.js";
-import { summaryFacts } from "../config/sessions/session-actor-transcript.test-support.js";
 import { withActor } from "../config/sessions/session-actor-worker.test-support.js";
 import type { PreparedSessionTranscriptHydration } from "../config/sessions/session-history-read.types.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
@@ -53,8 +51,9 @@ it("reuses complete actor context with the worker's byte bounds, anchors and rol
       makeEvent(4, "assistant", "é".repeat(40 * 1024)),
       exactCapEvent,
       makeEvent(6, "assistant", `${exactCapEvent.message.content}x`),
+      ...Array.from({ length: 5 }, (_, index) => makeEvent(index + 7, "user", `Question ${index}`)),
       ...Array.from({ length: 64 }, (_, index) =>
-        makeEvent(index + 7, "user", `Question ${index}`),
+        makeEvent(index + 12, "toolResult", "tool output"),
       ),
     ];
     runSqliteImmediateTransactionSync(f.database.db, () => {
@@ -129,25 +128,26 @@ it("reuses complete actor context with the worker's byte bounds, anchors and rol
         omittedContent: true,
       });
       const readReplica = (prior?: SessionActivitySummary) =>
-        summaryFacts(readActivitySummaryBatchFromReplica({ scope: f.scope, previous: prior }));
+        readActivitySummaryBatchFromReplica({ scope: f.scope, previous: prior });
+      const notes = [0, 1, 2, 3, 4].map((n) => `user: Question ${n}`);
       for (const [prior, expected] of [
-        [undefined, { covered: 7, scannedMessages: 64, omitted: false }],
-        [previous(1), { covered: 7, events: events.slice(7), omitted: false }],
-        [previous(events.length), { covered: events.length, scannedMessages: 0, omitted: true }],
+        [undefined, { notes, omitted: false }],
+        [previous(1), { notes, omitted: false }],
+        [previous(events.length), { notes: [], omitted: true }],
         [
           { ...previous(events.length), formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION },
-          { covered: events.length, events: [], omitted: true },
+          { notes: [], omitted: true },
         ],
         ...[
           { ...previous(1), generation: "obsolete" },
           { ...previous(1), leafEntryId: "off-path" },
           previous(events.length + 1),
-        ].map((invalid) => [invalid, { previous: undefined, covered: 7 }] as const),
+        ].map((invalid) => [invalid, { previous: undefined, notes }] as const),
       ] as const) {
         const input = { scope: f.scope, previous: prior };
         const resident = readReplica(prior);
         expect(resident).toMatchObject(expected);
-        expect(resident).toEqual(summaryFacts(readActivitySummaryBatch(input)));
+        expect(resident).toEqual(readActivitySummaryBatch(input));
       }
 
       const reads = trackSqliteStatementExecutions(
@@ -161,12 +161,11 @@ it("reuses complete actor context with the worker's byte bounds, anchors and rol
           previous: previous(1),
           assertCurrent() {},
         });
-        expect(source?.notes).toEqual([59, 60, 61, 62, 63].map((n) => `user: Question ${n}`));
+        expect(source?.notes).toEqual(notes);
         expect(reads.counts.read).toBe(0);
-        const event = source?.page.events[0]?.event;
-        assert(isRecord(event) && isRecord(event.message), "Expected a selected user message");
-        event.message.content = "caller mutation";
-        expect(readReplica(previous(1)).events).toEqual(events.slice(7));
+        assert(source);
+        source.notes[0] = "caller mutation";
+        expect(readReplica(previous(1))?.notes).toEqual(notes);
       } finally {
         reads.restore();
       }

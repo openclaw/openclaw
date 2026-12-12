@@ -332,9 +332,7 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     const transcript = scope(target);
     const initial = readActivitySummaryBatch({ scope: transcript })!;
     expect(initial.snapshot.totalMessages).toBe(1);
-    expect(initial.page.events).toMatchObject([
-      { event: { message: { role: "user", content: "Request 1" } } },
-    ]);
+    expect(initial.notes).toEqual(["user: Request 1"]);
     const previous = {
       version: 1 as const,
       formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION,
@@ -351,13 +349,8 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     await appendWork(target);
 
     const appended = readActivitySummaryBatch({ scope: transcript, previous })!;
-    expect(appended.covered).toBe(0);
     expect(appended.snapshot.totalMessages).toBe(2);
-    expect(appended.page.scannedMessages).toBe(2);
-    expect(appended.page.events).toMatchObject([
-      { event: { message: { role: "user", content: "Request 1" } } },
-      { event: { message: { role: "assistant", content: "Verified additional work." } } },
-    ]);
+    expect(appended.notes).toEqual(["user: Request 1", "assistant: Verified additional work."]);
     expect(appended.watermark.generation).toBe(initial.watermark.generation);
     expect(appended.watermark.maxSeq).toBeGreaterThan(initial.watermark.maxSeq!);
     expect(appended.omitted).toBe(false);

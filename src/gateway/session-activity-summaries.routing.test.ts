@@ -129,8 +129,6 @@ it("shares utility routing across the terminal recap queue and its authority che
       previous: p.previous,
       snapshot: { totalMessages: 1, snapshot: {} },
       watermark: { generation: null, maxSeq: 1 },
-      covered: 1,
-      page: { events: [], scannedMessages: 0 },
       notes: [],
       omitted: false,
     };

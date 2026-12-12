@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, type TestContext, vi } from "vitest";
 import { validateToolArguments } from "../../packages/llm-core/src/validation.js";
 import { execSchema } from "../../src/agents/bash-tools.schemas.js";
 import { createCodeModeTools } from "../../src/agents/code-mode.js";
+import { ACTIVITY_RECAP_SYSTEM_PROMPT } from "../../src/gateway/session-activity-summary-prompt.js";
 import { writeJsonAtomic } from "../../src/infra/json-files.js";
 import { redactSensitiveText } from "../../src/logging/redact.js";
 import { captureFullEnv } from "../../src/test-utils/env.js";
@@ -991,10 +992,7 @@ describe("mock OpenAI response markers", () => {
       const recap = await post(baseUrl, {
         stream: true,
         input: [
-          textMessage(
-            "Write an Activity recap for someone scanning their tasks: what was done here, and where it stands now.",
-            "system",
-          ),
+          textMessage(ACTIVITY_RECAP_SYSTEM_PROMPT, "system"),
           textMessage(JSON.stringify({ messages: ["user: agent plugin bundle qa check"] })),
         ],
       });

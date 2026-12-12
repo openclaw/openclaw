@@ -26,6 +26,7 @@ import {
   readGatewayCpuProfile,
   readGatewayHeapProfile,
 } from "../../scripts/lib/gateway-bench-profile.ts";
+import { ACTIVITY_RECAP_SYSTEM_PROMPT } from "../../src/gateway/session-activity-summary-prompt.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { withTempDir } from "../../src/test-utils/temp-dir.js";
 import { createDeferred } from "../helpers/promise.js";
@@ -817,7 +818,7 @@ describe("gateway concurrency benchmark script", () => {
 
   it("classifies clipped utility requests before quoted turn markers and retains unbound continuations", () => {
     const recap = summarizeMockInferenceRequest({
-      instructions: "Write an Activity recap for someone scanning their tasks: what was done here",
+      instructions: ACTIVITY_RECAP_SYSTEM_PROMPT,
       input: [{ role: "user", content: "benchmark stream 1." }],
     });
     expect(recap).toMatchObject({ purpose: "activity-recap" });

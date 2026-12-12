@@ -53,7 +53,7 @@ export function summarizeMockInferenceRequest(body: unknown): MockInferenceFacts
   // These are the owning Activity recap and session-observer prompt fingerprints.
   // Check them before markers: utility inputs can quote a benchmark user's text.
   let purpose: MockInferenceFacts["purpose"] = system.some((text) =>
-    text.startsWith("Write an Activity recap for someone scanning their tasks:"),
+    text.startsWith("Write a factual Activity recap in "),
   )
     ? "activity-recap"
     : system.some((text) =>
