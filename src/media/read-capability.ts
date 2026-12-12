@@ -82,6 +82,7 @@ type AgentScopedOutboundMediaAccessParams = {
   workspaceDir?: string;
   sessionWorkspaceDir?: string;
   workspaceOnly?: boolean;
+  readOnlyRoots?: readonly string[];
   allowHostWorkspace?: boolean;
   mediaAccess?: OutboundMediaAccess;
   localRoots?: readonly string[];
@@ -170,7 +171,7 @@ function resolveAgentScopedMediaAccess(
     ? captureAgentWorkspaceOutboundMedia(resolvedWorkspaceDir)
     : undefined;
   const managedLocalRoots = getManagedMediaLocalRoots(params.mediaSources);
-  const configuredHostLocalRoots =
+  const baseHostRoots =
     params.localRoots ??
     (registeredMedia && params.workspaceOnly !== false
       ? getAgentScopedMediaLocalRoots(params.cfg, params.agentId, params.sessionWorkspaceDir)
@@ -181,6 +182,9 @@ function resolveAgentScopedMediaAccess(
           sessionWorkspaceDir: params.sessionWorkspaceDir,
           workspaceOnly: params.workspaceOnly,
         }));
+  const configuredHostLocalRoots = params.readOnlyRoots?.length
+    ? [...baseHostRoots, ...params.readOnlyRoots]
+    : baseHostRoots;
   const registeredRoots =
     registeredMedia && resolvedWorkspaceDir
       ? [path.resolve(resolvedWorkspaceDir), ...registeredMedia.localRoots]
