@@ -168,17 +168,18 @@ export async function disposeMcpClient(
     }
   };
   try {
-    const graceful = (async () => {
-      if (session.transportType === "streamable-http") {
-        // Remote DELETE is best effort; local close still owns replacement safety.
-        try {
-          await session.transport.terminateSession?.();
-        } catch {
-          logWarn(
-            "bundle-mcp: remote session termination was not confirmed; continuing local cleanup",
-          );
-        }
+    if (session.transportType === "streamable-http" && session.transport.terminateSession) {
+      const terminated = await settlesWithin(
+        Promise.resolve().then(() => session.transport.terminateSession?.()),
+        timeoutMs,
+      ).catch(() => false);
+      if (!terminated) {
+        logWarn(
+          "bundle-mcp: remote session termination was not confirmed; continuing local cleanup",
+        );
       }
+    }
+    const graceful = (async () => {
       await ignoreCloseFailure(() => session.transport.close());
       await ignoreCloseFailure(() => session.client.close());
     })();
