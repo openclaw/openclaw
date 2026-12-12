@@ -165,97 +165,73 @@ describe("exec approvals config", () => {
       }
     }
   });
-  it.each([false, true])("migrates default agent entries with main present=%s", (hasMain) => {
-    const file: ExecApprovalsFile = {
-      version: 1,
-      agents: {
-        ...(hasMain
-          ? { main: { ask: "always" as const, allowlist: [{ pattern: "/bin/main" }] } }
-          : {}),
-        default: {
-          ...(hasMain ? { ask: "off" as const } : {}),
-          allowlist: [{ pattern: "/bin/legacy" }],
-        },
-      },
-    };
-    const resolved = resolveExecApprovalsFromFile({ file, agentId: "main" });
-    const patterns = hasMain ? ["/bin/main", "/bin/legacy"] : ["/bin/legacy"];
-    expect(resolved.agent.ask).toBe(hasMain ? "always" : "off");
-    expect(resolved.allowlist.map((entry) => entry.pattern)).toEqual(patterns);
-    expect(resolved.file.agents?.main?.allowlist?.map((entry) => entry.pattern)).toEqual(patterns);
-    expect(resolved.file.agents?.default).toBeUndefined();
-  });
-
-  it.each([false, true])(
-    "honors migrated legacy default policy fields for main with main allowlist present=%s",
-    (hasMain) => {
-      const file: ExecApprovalsFile = {
-        version: 1,
-        agents: {
-          ...(hasMain ? { main: { allowlist: [{ pattern: "/bin/main" }] } } : {}),
-          default: { security: "deny", ask: "always", askFallback: "deny" },
-        },
-      };
-      const resolved = resolveExecApprovalsFromFile({ file, agentId: "main" });
-      expect(resolved.agent).toMatchObject({
-        security: "deny",
-        ask: "always",
-        askFallback: "deny",
-      });
-      expect(resolved.agentSources).toEqual({
-        security: "agents.main.security",
-        ask: "agents.main.ask",
-        askFallback: "agents.main.askFallback",
-      });
-    },
-  );
-
-  it("keeps wildcard policy when agentId is omitted and legacy default is present", () => {
-    const resolved = resolveExecApprovalsFromFile({
-      file: {
-        version: 1,
-        agents: {
-          "*": { security: "deny", ask: "always", askFallback: "deny" },
-          default: { security: "allowlist", ask: "on-miss", askFallback: "allowlist" },
-        },
-      },
-    });
-    expect(resolved.agent).toMatchObject({ security: "deny", ask: "always", askFallback: "deny" });
-    expect(resolved.agentSources).toEqual({
-      security: "agents.*.security",
-      ask: "agents.*.ask",
-      askFallback: "agents.*.askFallback",
-    });
-  });
-
-  it("blocks wildcard fallback for main when legacy default has invalid policy fields", () => {
-    const file = {
-      version: 1,
-      defaults: { security: "deny", ask: "on-miss", askFallback: "deny" },
-      agents: {
-        "*": { security: "full", ask: "off", askFallback: "full" },
-        default: { security: "bogus", ask: "Always", askFallback: "nope" },
-      },
-    } as unknown as ExecApprovalsFile;
-    const resolved = resolveExecApprovalsFromFile({ file, agentId: "main" });
-    expect(resolved.agent).toMatchObject({ security: "deny", ask: "on-miss", askFallback: "deny" });
-    expect(resolved.agentSources).toEqual({
-      security: "defaults.security",
-      ask: "defaults.ask",
-      askFallback: "defaults.askFallback",
-    });
-  });
-
-  it("retains MCP grants when merging legacy default and canonical main policy", () => {
+  it.each([false, true])("Doctor migrates agents.default with main present=%s", (hasMain) => {
     const grant = {
       server: "project.docs",
       tool: "write_note",
       source: "allow-always",
       addedAt: 123,
     };
-    const parsed = parseLegacy({ main: { mcpTools: [grant] }, default: { ask: "off" } });
-    expect(parsed.agents?.main).toMatchObject({ mcpTools: [grant], ask: "off" });
+    const mainGrant = { ...grant, tool: "read_note" };
+    const parsed = parseLegacy({
+      ...(hasMain && {
+        main: { ask: "always", allowlist: ["/bin/main"], mcpTools: [mainGrant] },
+      }),
+      default: {
+        security: "deny",
+        ask: "off",
+        askFallback: "deny",
+        autoAllowSkills: true,
+        allowlist: ["/bin/legacy"],
+        mcpTools: [grant],
+      },
+    });
+    expect(parsed.agents?.main).toMatchObject({
+      security: "deny",
+      ask: hasMain ? "always" : "off",
+      askFallback: "deny",
+      autoAllowSkills: true,
+      mcpTools: hasMain ? [mainGrant, grant] : [grant],
+    });
+    expect(parsed.agents?.main?.allowlist?.map((entry) => entry.pattern)).toEqual(
+      hasMain ? ["/bin/main", "/bin/legacy"] : ["/bin/legacy"],
+    );
     expect(parsed.agents?.default).toBeUndefined();
+  });
+
+  it.each(["main", undefined, ""])("uses wildcard and defaults for agent ID %j", (agentId) => {
+    const resolved = resolveExecApprovalsFromFile({
+      agentId,
+      file: {
+        version: 1,
+        defaults: { askFallback: "deny" },
+        agents: {
+          "*": { security: "deny", ask: "always", allowlist: [{ pattern: "/bin/wildcard" }] },
+          "": { security: "full", allowlist: [{ pattern: "/bin/empty" }] },
+          default: {
+            security: "allowlist",
+            ask: "on-miss",
+            askFallback: "allowlist",
+            autoAllowSkills: true,
+            allowlist: [{ pattern: "/bin/legacy" }],
+          },
+        },
+      },
+    });
+    expect(resolved.agent).toEqual({
+      security: "deny",
+      ask: "always",
+      askFallback: "deny",
+      autoAllowSkills: false,
+    });
+    expect(resolved.agentSources).toEqual({
+      security: "agents.*.security",
+      ask: "agents.*.ask",
+      askFallback: "defaults.askFallback",
+    });
+    expect(resolved.allowlist.map((entry) => entry.pattern)).toEqual(["/bin/wildcard"]);
+    expect(resolved.file.agents).not.toHaveProperty("main");
+    expect(resolved.file.agents?.default?.allowlist?.[0]?.pattern).toBe("/bin/legacy");
   });
 
   it("keeps legacy string allowlist entries while normalizing them", () => {

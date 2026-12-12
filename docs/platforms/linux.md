@@ -123,7 +123,9 @@ this requirement.
 `.deb` installs stay owned by the system package manager; installing the download
 does not add an APT repository. AppImages use the signed in-app updater.
 After replacing an existing app with a different runtime build, choose
-**Use bundled runtime…** in the tray to activate it for the local Gateway.
+**Use bundled runtime…** in the tray or in **Gateways → Manage Gateways…** to
+activate it for the local Gateway. GNOME shows the tray only with an
+AppIndicator extension.
 Updating the app alone does not replace an existing Gateway service. A successful
 activation retains the previous runtime for recovery and keeps any runtime
 still used by a running process.
@@ -205,7 +207,7 @@ be absent. A service that appears during setup blocks that installation. The app
 runtime marker is informational and never authorizes automatic service changes.
 
 For any existing Gateway that uses another runtime, choose **Use bundled
-runtime…** in the tray menu. This includes Node, an older bundled Bun after an
+runtime…** in the tray menu or in **Manage Gateways**. This includes Node, an older bundled Bun after an
 app update, and an operator-selected runtime. The confirmation shows the current
 runtime. The CLI install checks that the service definition and runtime pin still
 match what you confirmed before switching to the app's bundled runtime. If either
@@ -531,8 +533,10 @@ If Quick Chat says the conversation changed, open the original conversation in
 OpenClaw to stop its reply.
 
 If the connection drops mid-reply, Quick Chat shows **Interrupted** and keeps the
-partial text. When Quick Chat reconnects to the same Gateway, it checks the saved
-conversation for the complete reply. A saved or newly delivered answer replaces
+partial text. When Quick Chat reconnects to the same Gateway, it checks the completed
+run result and the saved conversation for the complete reply. Side answers are
+recovered while the Gateway still retains their result, without saving the side
+exchange in conversation history. A recovered or newly delivered answer replaces
 the partial text without resending your message or changing your next draft. If
 Quick Chat cannot confirm the complete reply, the interruption notice stays visible.
 If the reply is still streaming, a complete snapshot clears the interruption and
@@ -550,7 +554,9 @@ reports that the reply failed, Quick Chat shows the error and keeps your next dr
 The CLI remains the simplest option for a headless server or VPS. Use a manual
 SSH tunnel when connecting without the Linux desktop companion:
 
-1. Install Node 26 (recommended), or another supported release: Node 24.22.1+ or Node 26.12.1+.
+1. Install [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a
+   WAL-reset-safe linked SQLite library. Node 26 is recommended. For security,
+   Node 24.22.1+ on 24.x or Node 26.12.1+ is strongly recommended.
 2. On npm 12 or npm 11.16+, run `npm i -g openclaw@latest --allow-scripts=openclaw`. On npm 11.15 and earlier, omit `--allow-scripts=openclaw`.
 3. `openclaw onboard --install-daemon`
 4. From your laptop: `ssh -N -L 18789:127.0.0.1:18789 <user>@<host>`

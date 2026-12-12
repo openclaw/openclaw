@@ -299,9 +299,11 @@ function SessionsControls(
           <button
             type="button"
             class="btn btn--ghost sessions-select"
+            aria-label={t("sessionsView.select")}
             onClick={() => props.onSelect()}
           >
-            {t("sessionsView.select")}
+            <Icon name="listChecks" class="sessions-select__icon" />
+            <span class="sessions-select__label">{t("sessionsView.select")}</span>
           </button>
         }
       >
@@ -325,7 +327,7 @@ function SessionsControls(
           />
         )}
       </Show>
-      <Show when={props.commandPending}>
+      <Show when={props.commandPending && !props.preparingArchivedDelete}>
         <span class="sessions-controls__status" role="status">
           <SettingsStatus kind="muted" label={t("common.working")} />
         </span>
@@ -363,6 +365,7 @@ function SelectionControls(
       <button
         type="button"
         class="btn btn--ghost sessions-selection__archive"
+        aria-label={t("sessionsView.archive")}
         disabled={count() === 0 || props.loading || Boolean(props.archiveDisabledReason)}
         title={props.archiveDisabledReason ?? undefined}
         onClick={() => {
@@ -374,11 +377,12 @@ function SelectionControls(
         }}
       >
         <Icon name="archive" />
-        {t("sessionsView.archive")}
+        <span class="sessions-selection__label">{t("sessionsView.archive")}</span>
       </button>
       <button
         type="button"
         class="btn btn--ghost danger sessions-selection__delete"
+        aria-label={t("sessionsView.deleteSelectedEllipsis")}
         disabled={count() === 0 || props.loading || Boolean(props.deleteSelectedDisabledReason)}
         title={props.deleteSelectedDisabledReason ?? undefined}
         onClick={() => {
@@ -386,7 +390,7 @@ function SelectionControls(
         }}
       >
         <Icon name="trash" />
-        {t("sessionsView.deleteSelectedEllipsis")}
+        <span class="sessions-selection__label">{t("sessionsView.deleteSelectedEllipsis")}</span>
       </button>
       <IconButton
         class="sessions-selection__exit"
