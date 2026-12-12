@@ -36,7 +36,7 @@ export function parseJsonl(raw: string): JsonlAst {
       lines.push({ kind: "blank", line: lineNo, raw: lineText });
       return;
     }
-    const r = parseJsonc(lineText);
+    const r = parseJsonc(lineText, { requireCompleteValue: true });
     if (r.root === null) {
       lines.push({ kind: "malformed", line: lineNo, raw: lineText });
       return;

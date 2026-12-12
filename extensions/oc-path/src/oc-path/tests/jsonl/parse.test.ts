@@ -22,6 +22,12 @@ describe("parseJsonl", () => {
     expect(ast.lines[2]?.kind).toBe("value");
   });
 
+  it.each(['{"a":1} {"a":2}', "1 garbage"])("preserves the entire malformed row %s", (row) => {
+    const { lines } = parseJsonl(`{"a":0,} // ok\n${row}\n`);
+    expect(lines[0]?.kind).toBe("value");
+    expect(lines[1]).toEqual({ kind: "malformed", line: 2, raw: row });
+  });
+
   it("preserves blank lines as blank entries", () => {
     const raw = '{"a":1}\n\n{"b":2}\n';
     const ast = parseJsonl(raw);
