@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ScheduledToolTargets } from "../../cron/execution-context-registry.js";
 import type { SandboxFsBridge } from "../sandbox/fs-bridge.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
+import type { PreparedSessionPermissionPolicy, ToolFsPolicy } from "../tool-fs-policy.js";
 
 export type MessageToolOptions = {
   /** Runtime presentation only; never records a delegated permission denial. */
@@ -57,4 +58,7 @@ export type MessageToolOptions = {
   modelProvider?: string;
   modelId?: string;
   requesterThinkingLevel?: ThinkLevel;
+  /** Captured session filesystem authority; omission retains configured policy. */
+  fsPolicy?: ToolFsPolicy;
+  sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
 };

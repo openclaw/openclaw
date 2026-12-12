@@ -12,6 +12,7 @@ export async function resolveOutboundAttachmentFromUrl(
     readFile?: (filePath: string) => Promise<Buffer>;
     /** Additional native-read confinement selected by the source owner. */
     sourceRoot?: string;
+    optimizeImages?: boolean;
     /** Host-selected publication intent; does not grant file-read or delivery authority. */
     htmlPublication?: "explicit";
   },
@@ -20,6 +21,7 @@ export async function resolveOutboundAttachmentFromUrl(
   const media = await loadWebMedia(mediaUrl, {
     ...buildOutboundMediaLoadOptions({
       maxBytes,
+      optimizeImages: options?.optimizeImages,
       mediaAccess: options?.mediaAccess,
       mediaLocalRoots: options?.localRoots,
       mediaReadFile: options?.readFile,

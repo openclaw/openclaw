@@ -40,6 +40,7 @@ import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execu
 import * as embeddedMessageDelivery from "../embedded-agent-message-delivery.js";
 import { isMessageToolConversationCreateActionName } from "../embedded-agent-messaging.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
+import { resolveSessionPermissionCoreToolPolicy } from "../session-permission-exec-mode.js";
 import { writePrivateTempFile } from "../sessions/tools/private-temp-file.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { captureAgentWorkspaceReadiness } from "../workspace-readiness.js";
@@ -123,6 +124,13 @@ function* createMessageToolSteps(
   AnyAgentTool,
   Awaited<ReturnType<typeof resolveMessageToolDiscoveryAsync>>
 > {
+  const sessionPermissionPolicy = options?.sessionPermissionPolicy;
+  const fsPolicy =
+    options?.fsPolicy ??
+    (sessionPermissionPolicy && {
+      workspaceOnly: resolveSessionPermissionCoreToolPolicy(sessionPermissionPolicy).workspaceOnly,
+      root: sessionPermissionPolicy.root,
+    });
   const workspaceReadiness = captureAgentWorkspaceReadiness(
     options?.runSessionKey ?? options?.agentSessionKey,
   );
@@ -603,6 +611,7 @@ function* createMessageToolSteps(
                   senderIsOwner: options?.senderIsOwner,
                   conversationReadOrigin: options?.conversationReadOrigin,
                   workspaceDir: options?.workspaceDir,
+                  fsPolicy,
                   workspaceReadiness,
                   broadcastAccountPlan,
                   gateway,

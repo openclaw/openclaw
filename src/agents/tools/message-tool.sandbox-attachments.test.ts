@@ -12,6 +12,7 @@ import {
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
+import { createOpenClawTools } from "../openclaw-tools.js";
 import { createSandboxFsBridge } from "../sandbox/fs-bridge.js";
 import { createRemoteShellSandboxFsBridge } from "../sandbox/remote-fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "../sandbox/remote-fs-bridge.test-helpers.js";
@@ -253,3 +254,94 @@ it.each([
     }
   });
 });
+
+it.each([
+  {
+    name: "prepared full session over workspace-only config",
+    factory: true,
+    configured: true,
+    workspaceOnly: false,
+    allowed: true,
+  },
+  {
+    name: "full session over workspace-only config",
+    factory: false,
+    configured: true,
+    workspaceOnly: false,
+    allowed: true,
+  },
+  {
+    name: "workspace session over unrestricted config",
+    factory: false,
+    configured: false,
+    workspaceOnly: true,
+    allowed: false,
+  },
+  {
+    name: "unprepared factory config fallback",
+    factory: false,
+    configured: true,
+    workspaceOnly: undefined,
+    allowed: false,
+  },
+])(
+  "uses granted filesystem rights for $name",
+  async ({ configured, workspaceOnly, allowed, factory }) => {
+    await withTempDir("message-tool-session-media-", async (tempDir) => {
+      const root = await fs.realpath(tempDir);
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      const workspace = path.join(root, "canonical");
+      const sessionRoot = path.join(root, "session");
+      const outside = path.join(root, "outside");
+      await Promise.all([workspace, sessionRoot, outside].map((dir) => fs.mkdir(dir)));
+      const contents = "session attachment";
+      for (const dir of [workspace, sessionRoot, outside]) {
+        await fs.writeFile(path.join(dir, "report.txt"), contents);
+      }
+      const delivered: Record<string, unknown>[] = [];
+      registerAttachmentActions(delivered);
+      const options = {
+        config: {
+          ...cfg,
+          agents: { entries: { main: { workspace } } },
+          tools: { fs: { workspaceOnly: configured } },
+        },
+        agentId: "main",
+        workspaceDir: workspace,
+        conversationReadOrigin: "direct-operator" as const,
+        ...(workspaceOnly === undefined ? {} : { fsPolicy: { workspaceOnly, root: sessionRoot } }),
+      };
+      const tool = factory
+        ? createOpenClawTools({
+            ...options,
+            fsPolicy: undefined,
+            agentDir: path.join(root, "agent"),
+            sessionPermissionPolicy: { mode: "full", root: sessionRoot },
+          }).find((candidate) => candidate.name === "message")
+        : createMessageTool(options);
+      if (!tool) {
+        throw new Error("Message tool was not registered");
+      }
+      const send = (dir: string) =>
+        tool.execute("session-media", {
+          action: "sendAttachment",
+          channel,
+          target: "recipient",
+          media: path.join(dir, "report.txt"),
+        });
+      if (allowed) {
+        await send(outside);
+        expect(Buffer.from(String(delivered[0]?.buffer), "base64").toString()).toBe(contents);
+      } else {
+        await expect(send(outside)).rejects.toThrow(/not under an allowed directory/i);
+        expect(delivered).toHaveLength(0);
+      }
+      if (workspaceOnly === true) {
+        await send(sessionRoot);
+        expect(Buffer.from(String(delivered[0]?.buffer), "base64").toString()).toBe(contents);
+        await expect(send(workspace)).rejects.toThrow(/not under an allowed directory/i);
+        expect(delivered).toHaveLength(1);
+      }
+    });
+  },
+);

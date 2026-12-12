@@ -2,6 +2,7 @@ import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/r
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
+import type { ToolFsPolicy } from "../../agents/tool-fs-policy.js";
 import type { AgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
 import type { ResponsePrefixContext } from "../../auto-reply/reply/response-prefix-template.js";
@@ -85,6 +86,7 @@ export type MessageActionInput = Pick<
   senderIsOwner?: boolean;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   workspaceDir?: string;
+  fsPolicy?: ToolFsPolicy;
   /** @internal Captured creation readiness; never persisted or sent to channel adapters. */
   workspaceReadiness?: AgentWorkspaceReadiness;
   /** @internal Host-owned route plan computed before broadcast SecretRef resolution. */
@@ -136,7 +138,13 @@ export type MessageActionInput = Pick<
 };
 
 export function messageActionRequesterMediaContext(input: MessageActionInput) {
+  const sessionWorkspaceDir =
+    input.sandboxRoot ??
+    (input.fsPolicy?.workspaceOnly ? (input.fsPolicy.root ?? input.workspaceDir) : undefined);
   return {
+    workspaceDir: sessionWorkspaceDir ?? input.workspaceDir,
+    sessionWorkspaceDir,
+    workspaceOnly: input.fsPolicy?.workspaceOnly,
     workspaceMediaAccess: input.workspaceMediaAccess,
     sessionKey: input.sessionKey,
     requesterSenderId: input.requesterSenderId,

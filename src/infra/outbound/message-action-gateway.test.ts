@@ -1,11 +1,22 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createNoisyPngBuffer,
+  createSolidPngBuffer,
+} from "../../../test/helpers/image-fixtures.js";
 import { jsonResult } from "../../agents/tools/common.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { buildOutboundMediaLoadOptions } from "../../media/load-options.js";
+import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
+import { loadWebMediaRaw } from "../../media/web-media.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { withTempDir } from "../../test-utils/temp-dir.js";
 import {
   createGatewayActionPlugin,
   messageActionRunnerMocks as mocks,
+  resetMessageActionMediaMocks,
   resetMessageActionRunnerMocks,
   runMessageAction,
   setMessageActionTestPlugin as setTestPlugin,
@@ -40,6 +51,118 @@ describe("runMessageAction gateway dispatch", () => {
     vi.clearAllMocks();
     vi.unstubAllEnvs();
   });
+
+  it.each([
+    { workspaceOnly: false, forceDocument: false, relative: false, photo: false },
+    { workspaceOnly: true, forceDocument: false, relative: false, photo: false },
+    { workspaceOnly: false, forceDocument: true, relative: false, photo: false },
+    { workspaceOnly: true, forceDocument: false, relative: true, photo: false },
+    { workspaceOnly: false, forceDocument: false, relative: false, photo: true },
+    { workspaceOnly: false, forceDocument: true, relative: false, photo: true },
+  ])(
+    "prepares Gateway attachments: workspaceOnly=$workspaceOnly document=$forceDocument relative=$relative photo=$photo",
+    async ({ workspaceOnly, forceDocument, relative, photo }) => {
+      await resetMessageActionMediaMocks();
+      await withTempDir("gateway-session-media-", async (tempDir) => {
+        const root = await fs.realpath(tempDir);
+        vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+        const workspace = path.join(root, "workspace");
+        const project = path.join(root, "project");
+        await Promise.all([workspace, project].map((dir) => fs.mkdir(dir)));
+        const name = forceDocument || photo ? "scientific-figure.png" : "report.txt";
+        const source = path.join(project, relative ? "output" : "", name);
+        const contents = photo
+          ? createNoisyPngBuffer(256, 256)
+          : forceDocument
+            ? createSolidPngBuffer(3000, 3, { r: 12, g: 34, b: 56 })
+            : Buffer.from("project report bytes");
+        await fs.mkdir(path.dirname(source), { recursive: true });
+        await fs.writeFile(source, contents);
+        if (relative) {
+          await fs.mkdir(path.join(workspace, "output"));
+          await fs.writeFile(path.join(workspace, "output", name), "wrong canonical report");
+        }
+        const cfg: OpenClawConfig = {
+          ...createEnabledMessageActionConfig("gatewaychat"),
+          agents: { entries: { main: { workspace } } },
+          tools: { fs: { workspaceOnly: true } },
+        };
+        if (photo) {
+          cfg.channels = {
+            ...cfg.channels,
+            gatewaychat: { enabled: true, mediaMaxMb: 100000 / (1024 * 1024) },
+          };
+          expect(contents.byteLength).toBeGreaterThan(100000);
+        }
+        setTestPlugin(
+          createGatewayActionPlugin({
+            pluginId: "gatewaychat",
+            label: "Gateway Chat",
+            blurb: "Gateway attachment transport test",
+            actions: ["send"],
+            messaging: { targetResolver: { looksLikeId: () => true } },
+            handleAction: vi.fn(),
+          }),
+          "gatewaychat",
+        );
+        const received: Buffer[] = [];
+        mocks.callGatewayLeastPrivilege.mockImplementation(async (request: unknown) => {
+          const envelope = readRecordField(request, "params", "Gateway envelope");
+          const params = readRecordField(envelope, "params", "Gateway send params");
+          expect(params.media).not.toBe(source);
+          if (typeof params.media !== "string") {
+            throw new Error("Gateway attachment path missing");
+          }
+          // The receiving Gateway has its own configured roots, no caller-side
+          // reader or full-session override. Only already-authorized bytes cross.
+          const loaded = await loadWebMediaRaw(
+            params.media,
+            buildOutboundMediaLoadOptions({
+              mediaAccess: resolveAgentScopedOutboundMediaAccess({ cfg, agentId: "main" }),
+            }),
+          );
+          received.push(loaded.buffer);
+          if (forceDocument) {
+            expect(params).toMatchObject({ forceDocument: true, filename: name });
+            expect(loaded.contentType).toBe("image/png");
+          }
+          return { ok: true, messageId: "gateway-project-report" };
+        });
+        const send = runGatewayAction(
+          "send",
+          {
+            target: "recipient",
+            media: relative ? path.join("output", name) : source,
+            ...(forceDocument ? { forceDocument: true, filename: name } : {}),
+          },
+          {
+            cfg,
+            agentId: "main",
+            workspaceDir: workspace,
+            fsPolicy: { workspaceOnly, root: relative ? project : workspace },
+            conversationReadOrigin: "direct-operator",
+            gateway: { resolveAgentRuntimeIdentityToken: async () => "test-token" },
+          },
+        );
+        if ((workspaceOnly && !relative) || (photo && forceDocument)) {
+          await expect(send).rejects.toThrow(
+            photo ? /exceeds|too large/i : /not under an allowed directory/i,
+          );
+          expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+          expect(received).toEqual([]);
+        } else {
+          await send;
+          if (photo) {
+            expect(received).toHaveLength(1);
+            expect(received[0]!.byteLength).toBeLessThanOrEqual(100000);
+          } else {
+            expect(received).toEqual([contents]);
+          }
+          expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
+        }
+      });
+    },
+  );
 
   it.each(["react", "send", "poll"] as const)(
     "routes gateway-executed %s through RPC instead of local dispatch",

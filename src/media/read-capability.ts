@@ -180,7 +180,7 @@ function resolveAgentScopedMediaAccess(
   const managedLocalRoots = getManagedMediaLocalRoots(params.mediaSources);
   const configuredHostLocalRoots =
     params.localRoots ??
-    (registeredMedia
+    (registeredMedia && params.workspaceOnly !== false
       ? getAgentScopedMediaLocalRoots(params.cfg, params.agentId, params.sessionWorkspaceDir)
       : getAgentScopedMediaLocalRootsForSources({
           cfg: params.cfg,

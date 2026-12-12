@@ -1,4 +1,3 @@
-import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
@@ -29,7 +28,10 @@ import {
 import type { AssistantDeliveryTtsFacts } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
-import { resolveLocalMediaPath } from "../../media/local-media-path.js";
+import {
+  classifyMediaReferenceSource,
+  normalizeMediaReferenceSource,
+} from "../../media/media-reference.js";
 import { resolveOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
@@ -44,7 +46,6 @@ import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import { parseInlineDirectives } from "../../utils/directive-tags.js";
 import { formatErrorMessage } from "../errors.js";
-import { isPathInside } from "../path-guards.js";
 import { throwIfAborted } from "./abort.js";
 import {
   messageActionRequesterMediaContext,
@@ -571,23 +572,28 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   if (usesGatewayAction && !dryRun) {
     let stagedPayload = sendPayload.payload;
     const mediaUrls = sendPayload.mediaUrls;
-    const workspaceRoots = input.workspaceMediaAccess?.localRoots ?? [];
-    if (mediaUrls?.length && (workspaceRoots.length > 0 || input.requesterOrigin)) {
+    if (
+      mediaUrls?.length &&
+      (input.fsPolicy || input.workspaceMediaAccess?.localRoots?.length || input.requesterOrigin)
+    ) {
       const maxBytes = resolveOutboundMediaMaxBytes({ cfg, channel, accountId });
       const stagedMediaUrls = await Promise.all(
         mediaUrls.map(async (mediaUrl) => {
-          const localPath = resolveLocalMediaPath(mediaUrl);
-          // The Gateway sees only the session key, so a turn's room policy is applied here.
-          const staged =
-            localPath &&
-            (workspaceRoots.some((root) =>
-              isPathInside(path.resolve(root), path.resolve(localPath)),
-            ) ||
-              (input.requesterOrigin && !resolveManagedMediaRoot(localPath)));
-          if (!staged) {
+          const reference = classifyMediaReferenceSource(normalizeMediaReferenceSource(mediaUrl));
+          if (
+            reference.hasUnsupportedScheme ||
+            reference.isHttpUrl ||
+            reference.isDataUrl ||
+            reference.isMediaStoreUrl ||
+            resolveManagedMediaRoot(mediaUrl)
+          ) {
             return mediaUrl;
           }
-          return (await resolveOutboundAttachmentFromUrl(mediaUrl, maxBytes, { mediaAccess })).path;
+          const staged = await resolveOutboundAttachmentFromUrl(mediaUrl, maxBytes, {
+            mediaAccess,
+            optimizeImages: !sendPayload.forceDocument,
+          });
+          return staged.path;
         }),
       );
       if (!stagedMediaUrls.every((mediaUrl, index) => mediaUrl === mediaUrls[index])) {

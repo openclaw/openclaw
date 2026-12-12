@@ -12,7 +12,10 @@ import { createReplyMediaPathNormalizer } from "../auto-reply/reply/reply-media-
 import type { OpenClawConfig } from "../config/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { buildOutboundMediaLoadOptions } from "./load-options.js";
-import { resolveAgentScopedOutboundMediaAccess as resolveMediaAccess } from "./read-capability.js";
+import {
+  resolveAgentScopedHostOutboundMediaAccess,
+  resolveAgentScopedOutboundMediaAccess as resolveMediaAccess,
+} from "./read-capability.js";
 import { saveMediaBuffer } from "./store.js";
 import { loadWebMediaRaw } from "./web-media.js";
 
@@ -88,6 +91,82 @@ afterEach(() => {
 });
 
 describe("registered workspace outbound media", () => {
+  it.each([
+    {
+      name: "no explicit session grant",
+      configured: false,
+      workspaceOnly: undefined,
+      denied: false,
+      allowed: false,
+    },
+    {
+      name: "session full access",
+      configured: true,
+      workspaceOnly: false,
+      denied: false,
+      allowed: true,
+    },
+    {
+      name: "session workspace-only",
+      configured: false,
+      workspaceOnly: true,
+      denied: false,
+      allowed: false,
+    },
+    {
+      name: "configured workspace-only",
+      configured: true,
+      workspaceOnly: undefined,
+      denied: false,
+      allowed: false,
+    },
+    {
+      name: "denied sender",
+      configured: false,
+      workspaceOnly: false,
+      denied: true,
+      allowed: false,
+    },
+  ])(
+    "honors $name for host attachments beside a registered workspace",
+    async ({ configured, workspaceOnly, denied, allowed }) => {
+      const generated = path.join(path.dirname(f.workspace), "generated", "report.txt");
+      await fs.mkdir(path.dirname(generated));
+      await fs.writeFile(generated, "local generated output");
+      f.bind();
+      const access = resolveAgentScopedHostOutboundMediaAccess({
+        cfg: {
+          ...f.cfg,
+          tools: {
+            fs: { workspaceOnly: configured },
+            ...(denied ? { toolsBySender: { "id:blocked": { deny: ["read"] } } } : {}),
+          },
+        },
+        agentId: "writer",
+        mediaSources: [generated],
+        workspaceOnly,
+        messageProvider: "requestchat",
+        requesterSenderId: "blocked",
+      });
+      if (allowed) {
+        expect((await f.load(generated, access)).buffer.toString()).toBe("local generated output");
+        const opened = await access.openFile!(generated, { maxBytes: 1024 });
+        expect(opened).toBeDefined();
+        try {
+          expect(await opened!.handle.readFile("utf8")).toBe("local generated output");
+        } finally {
+          await opened?.handle.close();
+        }
+      } else {
+        await expect(f.load(generated, access)).rejects.toMatchObject({ code: "path-not-allowed" });
+        await expect(access.openFile!(generated, { maxBytes: 1024 })).rejects.toMatchObject({
+          code: "path-not-allowed",
+        });
+      }
+      expect(f.reader).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     { name: "global read deny", global: true, policy: { deny: ["read"] }, allowed: false },
     { name: "global wildcard deny", global: true, policy: { deny: ["*"] }, allowed: false },
