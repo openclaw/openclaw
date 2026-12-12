@@ -1,3 +1,4 @@
+import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { expect, it, vi } from "vitest";
 import { createDraftStreamStub, toolStart } from "./dispatch.compact-progress.test-support.js";
 import {
@@ -189,6 +190,76 @@ it.each([true, false])(
     await reply?.onQueuedFollowupSettled?.("completed", delivered);
     const messages = expectStreamMessages(1);
     expect(planTitlesOf(messages[0] ?? []).at(-1)).toBe(delivered ? "Completed" : "No final reply");
+  },
+);
+
+it.each([
+  { finalPayload: undefined, title: "No final reply" },
+  { finalPayload: { text: "Result" }, title: "Completed" },
+  { finalPayload: { text: "Unable to finish", isError: true }, title: "Failed" },
+])(
+  "keeps a foreground notice separate from the final outcome: $title",
+  async ({ finalPayload, title }) => {
+    vi.useFakeTimers();
+    trackStreamSessions();
+    const notice = setReplyPayloadMetadata({ text: "Context compacted" }, { hostNotice: true });
+    await dispatchNativeProgressScenario({
+      progress: QUIET_PROGRESS,
+      events: [sleepStart, settle],
+      replies: [{ kind: "final", payload: notice }],
+      finalPayload,
+    });
+    const titles = planTitlesOf(expectStreamMessages(1)[0] ?? []);
+    expect(titles.at(-1)).toBe(title);
+    expect(deliverRepliesMock.mock.calls[0]?.[0].replies).toMatchObject([{ text: notice.text }]);
+    if (finalPayload && !("isError" in finalPayload)) {
+      expect(carriesText(expectStreamMessages().flat(), "\nResult")).toBe(true);
+    }
+  },
+);
+
+it.each([
+  { pending: true, failure: "expired", title: "Waiting for results" },
+  { pending: false, failure: "expired", title: "No final reply" },
+  { pending: true, failure: "ambiguous", title: undefined },
+  { pending: true, failure: "stopped", title: undefined },
+])(
+  "handles $failure at native closeout (pending: $pending)",
+  async ({ pending, failure, title }) => {
+    vi.useFakeTimers();
+    const sessions = trackStreamSessions();
+    stopSlackStreamMock.mockImplementationOnce(async () => {
+      if (failure === "ambiguous") {
+        throw new Error("connection lost");
+      }
+      if (failure === "stopped") {
+        Object.assign(sessions[0]!.session, { stoppedBySlack: true });
+      }
+      return { rejected: "message_not_in_streaming_state" };
+    });
+    await dispatchNativeProgressScenario({
+      progress: QUIET_PROGRESS,
+      events: [
+        sleepStart,
+        settle,
+        {
+          kind: "checkpoint",
+          run: async () => {
+            if (pending) {
+              harness.capturedReplyOptions?.onReplyPending?.();
+            }
+          },
+        },
+      ],
+    });
+    expect(stopSlackStreamMock).toHaveBeenCalledTimes(1);
+    expect(deliverRepliesMock).toHaveBeenCalledTimes(title ? 1 : 0);
+    if (title) {
+      expect(deliverRepliesMock.mock.calls[0]?.[0]).toMatchObject({
+        replies: [{ text: title }],
+        replyThreadTs: THREAD_TS,
+      });
+    }
   },
 );
 

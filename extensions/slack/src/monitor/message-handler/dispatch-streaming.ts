@@ -293,16 +293,15 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     const session = state.streamSession;
     let landed = false;
     if (session && !session.stopped) {
+      const title = chunks?.find((chunk) => chunk.type === "plan_update");
+      const unanswered =
+        !continuing && title && isSlackUnansweredTitle(title.title) ? title : undefined;
       try {
         try {
           landed = !(await stopStream(session, chunks)).rejected;
-          state.observedReplyDelivery ||= session.delivered;
         } catch (error) {
           if (error instanceof SlackStreamMessageTooLongError && chunks?.length) {
             markSlackStreamFallbackDelivered(session);
-            const title = chunks.find((chunk) => chunk.type === "plan_update");
-            const unanswered =
-              !continuing && title && isSlackUnansweredTitle(title.title) ? title : undefined;
             if (unanswered && chunks.length > 1) {
               try {
                 landed = !(await stopStream(session, [unanswered])).rejected;
@@ -313,21 +312,22 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
                 markSlackStreamFallbackDelivered(session);
               }
             }
-            if (!landed && !session.stoppedBySlack) {
+            if (!landed && !session.stopped && !session.stoppedBySlack) {
               await stopStream(session);
-              if (unanswered && !session.stoppedBySlack) {
-                await deliverPreparedReply(
-                  prepareSlackReply({ text: unanswered.title }, markdownOptions),
-                  session.threadTs,
-                );
-              }
             }
-            state.observedReplyDelivery ||= session.delivered;
           } else if (error instanceof SlackStreamNotDeliveredError) {
             await deliverPendingStreamFallback(session, error);
+            return { landed: false, chunksRejected: Boolean(chunks?.length) };
           } else {
             throw error;
           }
+        }
+        state.observedReplyDelivery ||= session.delivered;
+        if (!landed && unanswered && !session.stoppedBySlack) {
+          await deliverPreparedReply(
+            prepareSlackReply({ text: unanswered.title }, markdownOptions),
+            session.threadTs,
+          );
         }
       } catch (error) {
         state.streamFailed = true;
