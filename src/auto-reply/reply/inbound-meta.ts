@@ -15,7 +15,11 @@ import { formatAgentEnvelopeTimestamp } from "../envelope.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
 import { getRequesterProfile } from "../requester-profile.js";
 import type { TemplateContext } from "../templating.js";
-import { formatContextJsonBlock, selectInboundHistoryContext } from "./channel-prompt-context.js";
+import {
+  formatContextJson,
+  formatContextJsonBlock,
+  selectInboundHistoryContext,
+} from "./channel-prompt-context.js";
 import { resolvePromptHistoryLimit } from "./history-limit.js";
 import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import { markInboundContextLabel } from "./inbound-context-marker.js";
@@ -587,8 +591,8 @@ export function buildInboundUserContext(
           }) ?? [],
         ),
       ];
-      const formatLine = (body: string) =>
-        formatChatWindowMessage(
+      const formatLine = (body: string) => {
+        const line = formatChatWindowMessage(
           {
             message_id: entry.messageId,
             sender: entry.sender,
@@ -598,6 +602,17 @@ export function buildInboundUserContext(
           },
           envelope,
         );
+        if (!line || !entry.structuredContext?.length) {
+          return line;
+        }
+        const context = entry.structuredContext.map(({ label, source, type, payload }) => ({
+          label,
+          source,
+          type,
+          payload,
+        }));
+        return line + " " + formatContextJson(context);
+      };
       const line = formatLine(entry.body);
       if (
         line &&
