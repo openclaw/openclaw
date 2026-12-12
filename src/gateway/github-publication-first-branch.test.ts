@@ -100,23 +100,53 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
         ? commandResult(`refs/heads/${branch}\n`)
         : { ...commandResult("", 1), stderr: Buffer.from("gh: Not Found (HTTP 404)") };
     }
+    // Binding the PR inspects the repository and the PR as GitHub returns them.
+    const repository = { id: 1, full_name: "openclaw/openclaw", private: false };
+    if (
+      argv.includes("GET") &&
+      argv.includes("repos/openclaw/openclaw") &&
+      !argv.includes("--jq")
+    ) {
+      return commandResult(
+        JSON.stringify({
+          ...repository,
+          archived: false,
+          owner: { type: "Organization" },
+          permissions: { push: true },
+        }),
+      );
+    }
+    const branchPath = "repos/openclaw/openclaw/branches/";
+    const branchArg = argv.find((arg) => arg.startsWith(branchPath));
+    if (branchArg) {
+      const name = decodeURIComponent(branchArg.slice(branchPath.length));
+      const sha = (await workspace.git("ls-remote", remote, name)).split(/\s/u)[0]!;
+      return commandResult(JSON.stringify({ name, commit: { sha }, protected: false }));
+    }
     const pullPath = "repos/openclaw/openclaw/pulls/";
     const number = Number(argv.find((arg) => arg.startsWith(pullPath))?.slice(pullPath.length));
     if (argv.includes("GET") && pulls[number - 1]) {
       const headRef = pulls[number - 1]!.head.split(":")[1]!;
       const headSha = (await workspace.git("ls-remote", remote, headRef)).split(/\s/u)[0]!;
+      const pr = publicationPullRequestResponse({
+        url: pulls[number - 1]!.url,
+        userId: 42,
+        state: "open",
+        body: bodies[number - 1]!,
+        headSha,
+        headRef,
+        baseRef: "main",
+      });
       return commandResult(
-        JSON.stringify(
-          publicationPullRequestResponse({
-            url: pulls[number - 1]!.url,
-            userId: 42,
-            state: "open",
-            body: bodies[number - 1]!,
-            headSha,
-            headRef,
-            baseRef: "main",
-          }),
-        ),
+        JSON.stringify({
+          ...pr,
+          user: { id: 42, login: "fixture-bot" },
+          draft: false,
+          merged: false,
+          maintainer_can_modify: false,
+          head: { ...pr.head, repo: repository },
+          base: { ...pr.base, sha: headSha, repo: repository },
+        }),
       );
     }
     const lookup = argv.find((arg) => arg.includes("pulls?head="));
@@ -204,7 +234,6 @@ describe("first publication of a generated fallback branch", () => {
     expect(() => held.readCurrent()).not.toThrow();
     expect(await f.remoteRefs()).toEqual([`refs/heads/${READABLE}`]);
     expect(await f.recorded()).toEqual(UNCHANGED);
-    expect(await f.shown()).toBe("published");
     expect(f.titles).toEqual([`Publish ${READABLE}`]);
     // A reload reads the persisted binding: the chat PR panel keeps the PR, not a branch offer
     // for the fallback checkout.
@@ -213,6 +242,7 @@ describe("first publication of a generated fallback branch", () => {
       head: { branch: READABLE },
       origin: "session-publication",
     });
+    expect(await f.shown()).toBe("published");
 
     const firstHead = (await f.git("ls-remote", f.remote, READABLE)).split(/\s/u)[0];
     await patchSessionEntryCore(
