@@ -53,11 +53,13 @@ export async function resolveLocalPairingFallback(
     if (!isLoopbackHost(url.hostname)) {
       return null;
     }
-    // Credential preflight never attempted a connection. Only a confirmed free
-    // port can stand in for the pre-dispatch transport failure here.
     if (missingCredentials) {
       const port = Number(url.port || (url.protocol === "wss:" ? 443 : 80));
       if ((await probePortUsage(port, undefined, signal)) !== "free") {
+        return null;
+      }
+      const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
+      if (await readActiveGatewayLockIdentity({ requireInspection: true, signal })) {
         return null;
       }
     }

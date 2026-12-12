@@ -310,9 +310,13 @@ it("resolves PostgreSQL before a device-list fallback can open local state", asy
   });
 });
 
-it.each(["list", "approve"] as const)(
-  "%s without credentials falls back only after the local listener stops",
-  async (command) => {
+it.each([
+  ["list", "the configured listener"],
+  ["approve", "the configured listener"],
+  ["list", "a Gateway owner on another port"],
+] as const)(
+  "%s without credentials refuses local fallback while %s is active",
+  async (command, activeGateway) => {
     const deviceId = "offline-device";
     const { request } = await requestDevicePairing({
       deviceId,
@@ -328,11 +332,21 @@ it.each(["list", "approve"] as const)(
     ]) {
       vi.stubEnv(name, undefined);
     }
+    const ownerOnAnotherPort = activeGateway === "a Gateway owner on another port";
     const port = await reserveTestPortListener({
-      offsets: [0],
+      offsets: ownerOnAnotherPort ? [0, 1] : [0],
       createListener: () => createServer((socket) => socket.destroy()),
     });
-    transport.readConfig.mockReturnValue({ gateway: { mode: "local", port: port.claim.port } });
+    const configuredPort = ownerOnAnotherPort ? port.claim.port + 1 : port.claim.port;
+    transport.readConfig.mockReturnValue({ gateway: { mode: "local", port: configuredPort } });
+    if (ownerOnAnotherPort) {
+      transport.activeOwner.mockResolvedValue({
+        pid: process.pid + 1,
+        port: port.claim.port,
+        ownerId: "external-gateway",
+        createdAt: "2026-10-09T00:00:00.000Z",
+      });
+    }
     const args = command === "list" ? ["list", "--json"] : ["approve", request.requestId, "--json"];
     try {
       try {
@@ -344,6 +358,7 @@ it.each(["list", "approve"] as const)(
       } finally {
         await port.releaseListener();
       }
+      transport.activeOwner.mockResolvedValue(undefined);
       await run(...args);
       if (command === "list") {
         expect(transport.runtime.writeJson).toHaveBeenCalledWith(
