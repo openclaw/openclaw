@@ -371,7 +371,18 @@ export function setToolSearchPinnedMcpAliases(
     return false;
   }
   metadata.pinnedMcpAliases = aliases;
-  return current.entries.some((entry) => aliases?.has(entry.name) && !entry.requiresExactId);
+  if (!aliases) {
+    return false;
+  }
+  return (
+    current.entries.some((entry) => aliases.has(entry.name) && !entry.requiresExactId) ||
+    metadata.directTools?.some(
+      (tool) =>
+        aliases.has(tool.name) &&
+        shouldCatalogTool(tool) &&
+        classifyAgentToolSource(tool).source === "mcp",
+    ) === true
+  );
 }
 
 function finalizeCatalogAvailability(
@@ -728,10 +739,14 @@ export function applyToolCatalogCompaction(
   const directTools: AnyAgentTool[] = [];
   const catalog: ToolSearchCatalogEntry[] = [];
   const selected = createToolSearchSelectionMatcher(params.selection);
-  const catalogsTool = (tool: AnyAgentTool) =>
-    shouldCatalogTool(tool) &&
-    (params.shouldCatalogTool?.(tool) ?? true) &&
-    selected({ ...classifyAgentToolSource(tool), name: tool.name });
+  const aliases = catalogRef.current && catalogMetadata.get(catalogRef.current)?.pinnedMcpAliases;
+  const catalogsTool = (tool: AnyAgentTool) => {
+    if (!shouldCatalogTool(tool) || params.shouldCatalogTool?.(tool) === false) {
+      return false;
+    }
+    const { source } = classifyAgentToolSource(tool);
+    return (source === "mcp" && aliases?.has(tool.name)) || selected({ source, name: tool.name });
+  };
   const isDirectVisible = createFamilyVisibility({
     tools,
     catalogsTool,

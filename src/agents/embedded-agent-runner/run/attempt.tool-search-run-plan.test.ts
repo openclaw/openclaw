@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import {
+  captureAgent,
+  createTurnSequenceStream,
+  makeCall,
+} from "../../../../packages/agent-core/src/agent-loop.test-support.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
@@ -31,6 +36,7 @@ import {
 } from "../session-prompt-state.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
+import { wrapStreamFnTrimToolCallNames } from "./attempt-tool-call-stream-normalization.js";
 import { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -225,7 +231,7 @@ async function plan(
   }
 }
 
-it("preserves a saved operation across direct and catalog name collisions", async () => {
+it.each(["default", "selectors", "suffix"])("keeps saved MCP calls stable: %s", async (mode) => {
   const manager = SessionManager.inMemory();
   const calls: string[] = [];
   const buildMcp = (...rawNames: string[]) =>
@@ -241,8 +247,22 @@ it("preserves a saved operation across direct and catalog name collisions", asyn
           return jsonResult(toolName);
         },
     });
-  const initial = buildMcp("weather.probe")[0]!;
-  const alias = initial.name;
+  const both = buildMcp("weather-probe", "weather.probe");
+  const initial = mode === "suffix" ? both : buildMcp("weather.probe");
+  const alias = mode === "suffix" ? "weather__weather-probe-2" : "weather__weather-probe";
+  const options = {
+    allow: null,
+    clientTools: [],
+    toolSearch:
+      mode === "selectors"
+        ? {
+            enabled: true,
+            mode: "tools" as const,
+            include: [{ source: "mcp" as const }],
+            exclude: [{ source: "mcp" as const, name: alias }],
+          }
+        : undefined,
+  };
   let entries: SessionEntry[] = [];
   const pinInput = () => ({
     entries,
@@ -250,30 +270,40 @@ it("preserves a saved operation across direct and catalog name collisions", asyn
     toolPolicy: "same-policy",
     state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
   });
-  const assertCalls = async (listed: AnyAgentTool[], originalAvailable: boolean) => {
+  const assertCalls = async (listed: AnyAgentTool[], live: Set<string>, available: boolean) => {
     calls.length = 0;
-    const direct = listed.find((item) => item.name === alias)!;
-    const dispatch = listed.find((item) => item.name === "dispatch_action")!;
-    if (originalAvailable) {
-      await direct.execute("direct", {});
-    } else {
-      const refused = await direct.execute("direct", {});
-      expect(refused.details).toMatchObject({ gated: true });
-      expect(JSON.stringify(refused.content)).toContain("not available");
+    const dispatch = (id: string) => ({
+      ...makeCall("dispatch_action", id),
+      arguments: { id, args: {} },
+    });
+    const { agent } = captureAgent(listed, {
+      streamFn: wrapStreamFnTrimToolCallNames(
+        createTurnSequenceStream([
+          [makeCall(alias, "direct")],
+          ...(mode === "suffix" ? [] : [[dispatch(alias)], [dispatch("mcp:weather:" + alias)]]),
+          [{ type: "text", text: "done" }],
+        ]),
+        live,
+        { unknownToolThreshold: 10 },
+      ),
+    });
+    await agent.prompt("Check the weather");
+    const results = agent.state.messages.filter((message) => message.role === "toolResult");
+    if (!available) {
+      expect(results[0]).toMatchObject({ toolName: alias, details: { gated: true } });
+      expect(JSON.stringify(results[0]?.content)).toContain("not available");
     }
-    await expect(dispatch.execute("bare", { id: alias, args: {} })).rejects.toThrow(
-      "Ambiguous tool name",
-    );
-    await dispatch.execute("exact", { id: "mcp:weather:" + alias, args: {} });
-    expect(calls).toEqual(
-      originalAvailable ? ["weather.probe", "weather-probe"] : ["weather-probe"],
-    );
+    if (mode === "suffix") {
+      expect(calls).toEqual([]);
+      return;
+    }
+    expect(calls).toEqual(available ? ["weather.probe", "weather-probe"] : ["weather-probe"]);
+    expect(JSON.stringify(results[1]?.content)).toContain("Ambiguous tool name");
+    expect(results[2]).toMatchObject({ toolName: "dispatch_action", isError: false });
   };
-  const both = buildMcp("weather-probe", "weather.probe");
   await plan({
-    allow: null,
-    clientTools: [],
-    uncompactedTools: [initial],
+    ...options,
+    uncompactedTools: initial,
     exerciseLiveCatalog: async (catalog, tools) => {
       const pin = pinInput();
       await catalog.installToolListingPin(
@@ -287,18 +317,22 @@ it("preserves a saved operation across direct and catalog name collisions", asyn
         await manager.appendCustomEntryAsync(type, data);
       });
       entries = manager.getBranch();
-      tools.splice(0, tools.length, ...both);
-      catalog.refreshTools(() => {});
-      await assertCalls(list(), true);
+      if (mode === "default") {
+        tools.splice(0, tools.length, ...both);
+        catalog.refreshTools(() => {});
+        await assertCalls(list(), catalog.toolSearchRunPlan.liveAllowedToolNames, true);
+      }
     },
   });
   for (const [tools, originalAvailable] of [
     [both, true],
     [buildMcp("weather-probe"), false],
   ] as const) {
+    if (mode === "suffix" && originalAvailable) {
+      continue;
+    }
     await plan({
-      allow: null,
-      clientTools: [],
+      ...options,
       uncompactedTools: tools,
       exerciseLiveCatalog: async (catalog) => {
         const pin = pinInput();
@@ -308,6 +342,7 @@ it("preserves a saved operation across direct and catalog name collisions", asyn
         );
         await assertCalls(
           prepareSessionToolSurface({ ...pin, tools: catalog.effectiveTools }),
+          catalog.toolSearchRunPlan.liveAllowedToolNames,
           originalAvailable,
         );
       },

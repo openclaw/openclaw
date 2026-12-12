@@ -84,11 +84,13 @@ export function wrapStreamFnTrimToolCallNames(
           }
           usedIds ??= new Set<string>();
           const rawId = typeof block.id === "string" ? block.id : undefined;
-          const normalized = resolveToolCallName(
-            typeof block.name === "string" ? block.name : "",
-            allowedToolNames,
-            rawId,
-          );
+          const requested = typeof block.name === "string" ? block.name.trim() : "";
+          const normalized =
+            requested &&
+            (allowedToolNames?.has(requested) ||
+              context.tools?.some((tool) => tool.name === requested))
+              ? requested
+              : resolveToolCallName(requested, allowedToolNames, rawId);
           if (normalized && normalized !== block.name) {
             block.name = normalized;
           }

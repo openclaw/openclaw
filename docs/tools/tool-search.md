@@ -308,7 +308,9 @@ Tool Search. Later turns of the series keep exactly the MCP tools the session's
 tool listing already sends, so the provider tool list stays byte-stable; a tool
 a server adds mid-series joins the directory below instead. A saved direct name
 calls its original operation or reports that it is unavailable. If a different
-operation lands on that name, use its exact catalog ID to dispatch it.
+operation lands on that name, use its exact catalog ID to dispatch it. The
+replacement stays in Tool Search even if a selector would normally keep that
+name direct.
 
 A name another tool already uses starts deferred, as do tools of a server that advertises
 instructions, which `tool_describe` returns. Configured `include`/`exclude`
