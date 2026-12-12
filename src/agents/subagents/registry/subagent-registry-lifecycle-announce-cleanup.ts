@@ -42,7 +42,10 @@ import {
   hasPriorRequesterDeliveryMirror,
   recordAnnounceDeliveryResult,
 } from "./subagent-registry-lifecycle-delivery.js";
-import { finalizeSubagentCleanup } from "./subagent-registry-lifecycle-finalize-cleanup.js";
+import {
+  finalizeSubagentCleanup,
+  hasUnresolvedContinuationElection,
+} from "./subagent-registry-lifecycle-finalize-cleanup.js";
 import { buildSafeLifecycleErrorMeta } from "./subagent-registry-lifecycle-log.js";
 import { commitSubagentLifecycleMutation } from "./subagent-registry-lifecycle-persistence.js";
 import { scheduleRequesterSettleWake } from "./subagent-registry-lifecycle-wake.js";
@@ -209,7 +212,7 @@ export const startSubagentAnnounceCleanupFlow = (
       skipAnnounce: true,
       ...options,
     });
-  if (!checkDescendants && alreadyDelivered()) {
+  if (!checkDescendants && alreadyDelivered() && !hasUnresolvedContinuationElection(entry)) {
     runCleanup(() => finalizeDelivered());
     return true;
   }
@@ -269,7 +272,7 @@ export const startSubagentAnnounceCleanupFlow = (
         }
         return;
       }
-      if (checkDescendants && alreadyDelivered()) {
+      if (checkDescendants && alreadyDelivered() && !hasUnresolvedContinuationElection(entry)) {
         await finalizeDelivered();
         return;
       }
@@ -536,7 +539,9 @@ export const startSubagentAnnounceCleanupFlow = (
   };
   runCleanup(async (releasePreparation) => {
     assertCurrent();
-    let announceOutcome: SubagentAnnounceFlowOutcome = "undelivered";
+    let announceOutcome: SubagentAnnounceFlowOutcome = hasUnresolvedContinuationElection(entry)
+      ? "election_unresolved"
+      : "undelivered";
     const deadline = new AbortController();
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     let controllerInput: Awaited<ReturnType<typeof reserveSubagentCompletionControllerSource>>;

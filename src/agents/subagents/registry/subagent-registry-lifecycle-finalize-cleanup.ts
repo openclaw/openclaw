@@ -71,6 +71,20 @@ export function resumeSubagentAfterDrain(
   }
 }
 
+const UNRESOLVED_CONTINUATION_ELECTION_MARKER = "continuation_bracket_election_unresolved";
+
+export function hasUnresolvedContinuationElection(
+  entry: Pick<SubagentRunRecord, "delivery">,
+): boolean {
+  return entry.delivery?.lastError === UNRESOLVED_CONTINUATION_ELECTION_MARKER;
+}
+
+function clearUnresolvedContinuationElection(draft: SubagentRunRecord): void {
+  if (draft.delivery?.lastError === UNRESOLVED_CONTINUATION_ELECTION_MARKER) {
+    draft.delivery.lastError = undefined;
+  }
+}
+
 export const finalizeSubagentCleanup = async (
   context: SubagentLifecycleAnnounceCleanupContext,
   observedEntry: SubagentRunRecord,
@@ -152,6 +166,7 @@ export const finalizeSubagentCleanup = async (
   if (action === "not_required") {
     const finalizeDelivery = (draft: SubagentRunRecord) => {
       clearSubagentPendingDelivery(draft);
+      clearUnresolvedContinuationElection(draft);
       if (skipRequesterDelivery) {
         const delivery = ensureDeliveryState(draft);
         if (delivery.status !== "delivered") {
@@ -168,6 +183,7 @@ export const finalizeSubagentCleanup = async (
   if (action === "delivered" || action === "requester_waiting") {
     const finalizeDelivery = (draft: SubagentRunRecord) => {
       const delivery = ensureDeliveryState(draft);
+      clearUnresolvedContinuationElection(draft);
       const shouldCreditDelivery =
         resolveAnnounceCleanupOutcome(action, {
           delivered: delivery.status === "delivered",
@@ -222,6 +238,7 @@ export const finalizeSubagentCleanup = async (
     // decides delivered versus blocked and re-enters cleanup afterward.
     await commit(
       (draft) => {
+        clearUnresolvedContinuationElection(draft);
         draft.cleanupHandled = false;
       },
       () => params.resumedRuns.delete(runtimeKey),
@@ -231,10 +248,13 @@ export const finalizeSubagentCleanup = async (
 
   if (action === "retry_election") {
     // A bracket election whose custody commit failed must be retried by the
-    // registry rather than settled into requester history.
+    // registry rather than settled into requester history, even if a later
+    // retry fails during preparation before coordination runs.
     await commit(
       (draft) => {
-        ensureDeliveryState(draft).lastAttemptAt = Date.now();
+        const delivery = ensureDeliveryState(draft);
+        delivery.lastAttemptAt = Date.now();
+        delivery.lastError = UNRESOLVED_CONTINUATION_ELECTION_MARKER;
         draft.cleanupHandled = false;
       },
       () => params.resumedRuns.delete(runtimeKey),
@@ -279,6 +299,7 @@ export const finalizeSubagentCleanup = async (
   }
   await commit(
     (draft) => {
+      clearUnresolvedContinuationElection(draft);
       ensureDeliveryState(draft).lastAttemptAt = Date.now();
       draft.wakeOnDescendantSettle = true;
       draft.cleanupHandled = false;
