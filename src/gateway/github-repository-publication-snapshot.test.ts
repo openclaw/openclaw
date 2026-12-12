@@ -161,6 +161,18 @@ it("captures same-size unstaged edits with matching cached timestamps in a linke
   expect(f.git("write-tree")).toBe(stagedTree);
 });
 
+it("refuses a conflicted cherry-pick instead of publishing its conflict markers", async () => {
+  const f = await fixture();
+  f.git("checkout", "--quiet", "-b", "side");
+  await f.write("counter.txt", "side\n");
+  f.git("commit", "--quiet", "-am", "side");
+  f.git("checkout", "--quiet", "-");
+  await f.write("counter.txt", "main\n");
+  f.git("commit", "--quiet", "-am", "main");
+  expect(() => f.git("cherry-pick", "side")).toThrow();
+  await expect(local(f)).rejects.toThrow("unresolved Git conflicts");
+});
+
 it.each(["split", "linked-config"] as const)(
   "preserves staged path inventory and index bytes while staging workspace changes (%s index)",
   async (format) => {

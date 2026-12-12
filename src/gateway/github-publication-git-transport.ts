@@ -507,6 +507,12 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
     // A newer copy timestamp hides racy-clean edits. Round down so lost precision only adds reads.
     const indexTimestamp = Number(indexStat.mtimeNs / 1_000_000_000n);
     await step(() => fs.utimes(env.GIT_INDEX_FILE, indexTimestamp, indexTimestamp));
+    // Staging would resolve conflicts to the working files, markers included.
+    if (await git(["ls-files", "--unmerged"], env)) {
+      throw new Error(
+        "Workspace has unresolved Git conflicts. Resolve and stage them, then retry publication.",
+      );
+    }
     // Ordinary staging preserves unchanged blobs; renormalization would rewrite unrelated CRLF files.
     try {
       params.markPhase?.("operation.snapshotStage");
