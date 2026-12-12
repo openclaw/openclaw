@@ -34,7 +34,6 @@ import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { resolveScheduledRequester } from "../../cron/execution-context.js";
-import { createTestCronOperatorSource } from "../../cron/execution-context.test-support.js";
 import type { CronScheduledToolCallerOrigin } from "../../cron/scheduled-tool-policy.js";
 import type { CronService } from "../../cron/service.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
