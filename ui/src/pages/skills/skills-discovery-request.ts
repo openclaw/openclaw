@@ -6,6 +6,7 @@ import {
   createPageRequestDelay,
   type PageReadResult,
 } from "../../lib/page-request.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { searchClawHub } from "../../lib/skills/clawhub-search.ts";
 import type { SkillsState } from "../../lib/skills/index.ts";
 
@@ -28,9 +29,9 @@ export function createSkillsDiscoveryRequest(data: SkillsState) {
       if (debounce) {
         const delay = createPageRequestDelay(300);
         submit = delay.cancel;
-        signal.addEventListener("abort", delay.cancel, { once: true });
+        const stopAbort = listen(signal, "abort", delay.cancel, { once: true });
         await delay.ready;
-        signal.removeEventListener("abort", delay.cancel);
+        stopAbort();
         signal.throwIfAborted();
         submit = undefined;
       }
