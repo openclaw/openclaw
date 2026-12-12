@@ -689,6 +689,7 @@ export async function buildGatewayInstallPlan(params: {
     platform,
     extraPathDirs: await resolveDaemonServicePathDirs({
       runtimePath,
+      wrapperPath,
       argv: params.serviceCli && [
         params.serviceCli.executable,
         ...(params.serviceCli.entrypoint ? [params.serviceCli.entrypoint] : []),

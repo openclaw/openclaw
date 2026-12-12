@@ -277,8 +277,12 @@ struct BundledRuntimeTests {
         try FileManager.default.copyItem(at: seeded.bun, to: seeded.serviceBun)
         try FileManager.default.createDirectory(
             at: resident.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: resident)
+        let selectedEntry = resident.deletingLastPathComponent().appendingPathComponent("openclaw/openclaw.mjs")
+        try FileManager.default.createDirectory(
+            at: selectedEntry.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "printf '%s\\n' selected \"$OPENCLAW_SQLITE_LIBRARY\" \"$@\"\n".write(
-            to: resident, atomically: true, encoding: .utf8)
+            to: selectedEntry, atomically: true, encoding: .utf8)
         let selected = await ShellExecutor.runDetailed(
             command: [cli.path, "argument with spaces"],
             cwd: nil,

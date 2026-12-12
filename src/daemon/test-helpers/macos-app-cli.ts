@@ -26,15 +26,22 @@ export function createMacosAppCliFixture(state: string, profile = "default") {
   const bin = path.join(state, "bin");
   fs.mkdirSync(bin);
   const releaseLauncher = path.join(state, "git-install/openclaw-launcher.mjs");
+  const selected = path.join(state, "git-install/openclaw/openclaw.mjs");
+  const legacy = path.join(state, "git-install/lib/node_modules/openclaw/openclaw.mjs");
   const shim = [
     "#!/bin/sh",
     "# OpenClaw.app managed CLI (bundled runtime)",
     `export OPENCLAW_PROFILE="\${OPENCLAW_PROFILE:-${profile}}"`,
-    `if [ "\${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "\${OPENCLAW_SERVICE_KIND:-}" = gateway ] && [ "\${OPENCLAW_RELEASE_LAUNCHER_FORWARDED:-}" = 1 ] && [ -x ${quote(path.join(state, "runtime/service/bun"))} ] && [ -f ${quote(releaseLauncher)} ]; then`,
+    `if [ "\${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "\${OPENCLAW_SERVICE_KIND:-gateway}" = gateway ] && [ "\${OPENCLAW_RELEASE_LAUNCHER_FORWARDED:-}" = 1 ] && [ -x ${quote(path.join(state, "runtime/service/bun"))} ] && [ -f ${quote(releaseLauncher)} ]; then`,
     '  if [ -z "${OPENCLAW_SQLITE_LIBRARY:-}" ]; then',
     `    export OPENCLAW_SQLITE_LIBRARY=${quote(path.join(current, "lib/libsqlite3.dylib"))}`,
     "  fi",
-    `  exec ${quote(path.join(state, "runtime/service/bun"))} ${quote(releaseLauncher)} "$@"`,
+    `  if [ -f ${quote(selected)} ]; then`,
+    `    exec ${quote(path.join(state, "runtime/service/bun"))} ${quote(selected)} "$@"`,
+    "  fi",
+    `  if [ -f ${quote(legacy)} ]; then`,
+    `    exec ${quote(path.join(state, "runtime/service/bun"))} ${quote(legacy)} "$@"`,
+    "  fi",
     "fi",
     `export OPENCLAW_SQLITE_LIBRARY=${quote(path.join(current, "lib/libsqlite3.dylib"))}`,
     `exec ${quote(path.join(current, "bin/bun"))} ${quote(path.join(current, "lib/node_modules/openclaw/openclaw.mjs"))} "$@"`,

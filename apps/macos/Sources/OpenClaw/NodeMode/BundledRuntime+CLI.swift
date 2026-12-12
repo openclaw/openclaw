@@ -149,14 +149,22 @@ extension BundledRuntime {
         let cli = current.packageRoot.appendingPathComponent("openclaw.mjs")
         let launcher = profile.stateDirectoryURL(homeDirectory: homeDirectory)
             .appendingPathComponent("git-install/openclaw-launcher.mjs")
+        let selected = launcher.deletingLastPathComponent().appendingPathComponent("openclaw/openclaw.mjs")
+        let legacy = launcher.deletingLastPathComponent()
+            .appendingPathComponent("lib/node_modules/openclaw/openclaw.mjs")
         return """
         #!/bin/sh
         \(Self.shimSignature)
-        \(profileLine)if [ "${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "${OPENCLAW_SERVICE_KIND:-}" = gateway ] && [ "${OPENCLAW_RELEASE_LAUNCHER_FORWARDED:-}" = 1 ] && [ -x \(Self.shellQuote(current.serviceBun.path)) ] && [ -f \(Self.shellQuote(launcher.path)) ]; then
+        \(profileLine)if [ "${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "${OPENCLAW_SERVICE_KIND:-gateway}" = gateway ] && [ "${OPENCLAW_RELEASE_LAUNCHER_FORWARDED:-}" = 1 ] && [ -x \(Self.shellQuote(current.serviceBun.path)) ] && [ -f \(Self.shellQuote(launcher.path)) ]; then
           if [ -z "${OPENCLAW_SQLITE_LIBRARY:-}" ]; then
             export OPENCLAW_SQLITE_LIBRARY=\(Self.shellQuote(current.sqliteLibrary.path))
           fi
-          exec \(Self.shellQuote(current.serviceBun.path)) \(Self.shellQuote(launcher.path)) "$@"
+          if [ -f \(Self.shellQuote(selected.path)) ]; then
+            exec \(Self.shellQuote(current.serviceBun.path)) \(Self.shellQuote(selected.path)) "$@"
+          fi
+          if [ -f \(Self.shellQuote(legacy.path)) ]; then
+            exec \(Self.shellQuote(current.serviceBun.path)) \(Self.shellQuote(legacy.path)) "$@"
+          fi
         fi
         export OPENCLAW_SQLITE_LIBRARY=\(Self.shellQuote(current.sqliteLibrary.path))
         exec \(Self.shellQuote(current.bun.path)) \(Self.shellQuote(cli.path)) "$@"

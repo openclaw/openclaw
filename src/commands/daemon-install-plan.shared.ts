@@ -177,6 +177,7 @@ function safeRealpathSync(inputPath: string): string | undefined {
 
 export async function resolveDaemonServicePathDirs(params: {
   runtimePath?: string;
+  wrapperPath?: string;
   argv?: string[];
   env?: Record<string, string | undefined>;
   platform?: NodeJS.Platform;
@@ -189,7 +190,9 @@ export async function resolveDaemonServicePathDirs(params: {
   const argv1 = argv[1]?.trim();
   const argvRealpath = argv1 && path.isAbsolute(argv1) ? safeRealpathSync(argv1) : undefined;
   const activeRoot = argvRealpath ? resolveOpenClawPackageRootSync({ argv1: argvRealpath }) : null;
-  const appBinDir = await resolveMacosAppCliBinDir({ root: activeRoot, env, platform });
+  const appBinDir = params.wrapperPath?.trim()
+    ? undefined
+    : await resolveMacosAppCliBinDir({ root: activeRoot, env, platform });
   const dirs = new Set<string>();
   // An npx, dlx, or temp folder goes stale once its runner evicts it.
   const addDurable = (dir: string) => {

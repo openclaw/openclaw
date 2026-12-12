@@ -58,17 +58,26 @@ export async function resolveMacosAppCliBinDir(params: {
       const selectedRoot = fs.realpathSync.native(
         servingGitReleaseSlot(path.join(state, "git-install")),
       );
+      const selected = path.join(state, "git-install/openclaw/openclaw.mjs");
+      const legacy = path.join(state, "git-install/lib/node_modules/openclaw/openclaw.mjs");
       const branch = [
-        `if [ "\${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "\${OPENCLAW_SERVICE_KIND:-}" = gateway ] && [ "\${OPENCLAW_RELEASE_LAUNCHER_FORWARDED:-}" = 1 ] && [ -x ${shellEscapeBackslash(path.join(state, "runtime/service/bun"))} ] && [ -f ${shellEscapeBackslash(releaseLauncher)} ]; then`,
+        `if [ "\${OPENCLAW_SERVICE_MARKER:-}" = openclaw ] && [ "\${OPENCLAW_SERVICE_KIND:-gateway}" = gateway ] && [ "\${OPENCLAW_RELEASE_LAUNCHER_FORWARDED:-}" = 1 ] && [ -x ${shellEscapeBackslash(path.join(state, "runtime/service/bun"))} ] && [ -f ${shellEscapeBackslash(releaseLauncher)} ]; then`,
         '  if [ -z "${OPENCLAW_SQLITE_LIBRARY:-}" ]; then',
         `    export OPENCLAW_SQLITE_LIBRARY=${shellEscapeBackslash(path.join(current, "lib/libsqlite3.dylib"))}`,
         "  fi",
-        `  exec ${shellEscapeBackslash(path.join(state, "runtime/service/bun"))} ${shellEscapeBackslash(releaseLauncher)} "$@"`,
+        `  if [ -f ${shellEscapeBackslash(selected)} ]; then`,
+        `    exec ${shellEscapeBackslash(path.join(state, "runtime/service/bun"))} ${shellEscapeBackslash(selected)} "$@"`,
+        "  fi",
+        `  if [ -f ${shellEscapeBackslash(legacy)} ]; then`,
+        `    exec ${shellEscapeBackslash(path.join(state, "runtime/service/bun"))} ${shellEscapeBackslash(legacy)} "$@"`,
+        "  fi",
         "fi",
       ].join("\n");
       if (
         !(await isManagedReleaseLauncher(releaseLauncher, params.env)) ||
         (await readInstallOwner(selectedRoot))?.owner !== "macos-app" ||
+        fs.realpathSync.native(fs.existsSync(selected) ? selected : legacy) !==
+          fs.realpathSync.native(path.join(selectedRoot, "openclaw.mjs")) ||
         !isExecutableFile(path.join(state, "runtime/service/bun")) ||
         !text.includes(`\n${branch}\n`)
       ) {
