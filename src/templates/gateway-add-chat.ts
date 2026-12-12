@@ -114,8 +114,6 @@ export async function selectChatTemplateAgentId(
   if (retained) {
     return preferredId;
   }
-  // An agent can leave the roster without losing its chat. Deferred creation
-  // needs a new session; never adopt or replace history to make the ID fit.
   let candidate = selectNextTemplateAgentId(preferredId, listAgentIds(config));
   while (await readTemplateMainSession(config, candidate, input.assertCurrent)) {
     input.assertCurrent();
