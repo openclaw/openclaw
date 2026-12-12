@@ -218,6 +218,7 @@ it("rewinds cached history and restores only valid composer attachments", async 
       { mimeType: "application/pdf", data: "JVBERi0xLjQK", fileName: "report.pdf" },
       { mimeType: "not a mime", data: "aW1hZ2U=" },
       { mimeType: "image/png", data: "not base64!!" },
+      { mimeType: "image/png", data: "QQ=Q" },
       { mimeType: "image/png", data: "A" },
     ],
   };
