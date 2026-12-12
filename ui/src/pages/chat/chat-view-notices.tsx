@@ -9,6 +9,7 @@ import { ErrorDetails } from "../../components/config-error.tsx";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { formatUiErrorDetails } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { createToastDismissHandlers } from "../../lib/toast-dismiss-handlers.ts";
 import { ToastErrorFallback } from "../../lib/toast-host.tsx";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { renderGuestWelcomeStatus } from "./components/chat-guest-welcome.tsx";
@@ -69,13 +70,18 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
 
 export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
   function renderNoticeLoadError(error: () => unknown, stale: () => boolean, retry: () => void) {
-    const dismiss = () => (props.error ? props.onDismissError : undefined);
+    const dismissal = {
+      get onDismiss() {
+        return props.error ? props.onDismissError : undefined;
+      },
+    };
+    const dismissHandlers = createToastDismissHandlers(dismissal);
     const details = createMemo(() => formatUiErrorDetails(error()));
     return (
       <ToastErrorFallback
         message={stale() ? t("lazyView.staleSubtitle") : t("lazyView.errorTitle")}
-        onDismiss={dismiss()}
-        onGestureDismiss={dismiss()}
+        onDismiss={dismissal.onDismiss}
+        dismissHandlers={dismissHandlers}
         dismissLabel={t("chat.actions.dismissError")}
         action={
           <button class="app-toast__action" type="button" onClick={retry}>

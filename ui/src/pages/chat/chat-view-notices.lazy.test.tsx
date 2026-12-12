@@ -3,6 +3,7 @@
 import { createMemo, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { notifyBrowserAuthRestored } from "../../app/browser-http.ts";
+import { stubDocumentNavigation } from "../../app/stale-chunk-reload.test-support.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -28,6 +29,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanupSolid();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 function mountNotices(initial: ChatViewNoticesProps) {
@@ -80,6 +83,25 @@ it("keeps request failures out of loading diagnostics while preserving redaction
   notifyBrowserAuthRestored();
   await waitForSolid(() => expect(view.getByText("Recovered notice")).not.toBeNull());
   expect(view.queryByRole("alert")).toBeNull();
+});
+
+it("does not reload when the connection returns after dismissal", async () => {
+  content.read.mockRejectedValue(new TypeError("Failed to fetch dynamically imported module"));
+  const view = mountNotices({ error: "Request failed", onDismissError: () => view.publish({}) });
+  const reload = await waitForSolid(() => view.getByRole("button", { name: "Reload" }));
+  const dismiss = view.getByRole("button", { name: "Dismiss error" });
+  const replace = stubDocumentNavigation();
+  const response = Promise.withResolvers<Response>();
+  const probe = vi.fn(() => response.promise);
+  vi.stubGlobal("fetch", probe);
+  reload.click();
+  expect(probe).toHaveBeenCalledOnce();
+  dismiss.click();
+  flush();
+  expect(reload.isConnected).toBe(false);
+  response.resolve(new Response());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(replace).not.toHaveBeenCalled();
 });
 
 it("retains the recovery card across changed requests and dismisses same-copy successors with live callbacks", async () => {

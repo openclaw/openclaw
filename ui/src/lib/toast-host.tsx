@@ -2,7 +2,7 @@ import { Errored, lazy, Loading, Show, type Element } from "solid-js";
 import { formatUiExternalText } from "./format-error.ts";
 import { t } from "./reactive/i18n.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "./solid-bridge.ts";
-import { createToastDismissHandlers } from "./toast-dismiss-handlers.ts";
+import type { createToastDismissHandlers } from "./toast-dismiss-handlers.ts";
 import { toastOwnerFor, type ToastProperties, type ToastMethods } from "./toast.ts";
 
 const ToastView = lazy(() => import("./toast-view.tsx"), { export: "ToastView" });
@@ -12,22 +12,17 @@ export function ToastErrorFallback(props: {
   action: Element;
   children?: Element;
   onDismiss?: () => void;
-  onGestureDismiss?: () => void;
+  dismissHandlers?: ReturnType<typeof createToastDismissHandlers>;
   dismissLabel?: string;
 }) {
-  const dismissHandlers = createToastDismissHandlers({
-    get onDismiss() {
-      return props.onGestureDismiss;
-    },
-  });
   return (
     <div
       class="app-toast app-toast--error app-toast--action"
       data-depth="0"
       data-active="true"
       role="alert"
-      tabindex={props.onGestureDismiss ? -1 : undefined}
-      {...dismissHandlers}
+      tabindex={props.dismissHandlers && props.onDismiss ? -1 : undefined}
+      {...props.dismissHandlers}
     >
       <div class="app-toast__content">
         <div class="app-toast__body">

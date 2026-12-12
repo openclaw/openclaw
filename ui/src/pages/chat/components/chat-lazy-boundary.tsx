@@ -18,8 +18,9 @@ export function ChatLazyBoundary(props: {
     <Errored
       fallback={(error, reset) => {
         const stale = () => isStaleChunkImportError(error());
-        const retry = () => (stale() ? void retryStaleChunkReloadWhenReachable() : reset());
         let active = true;
+        const retry = () =>
+          stale() ? void retryStaleChunkReloadWhenReachable({ canReload: () => active }) : reset();
         const stopAuthRestored = subscribeBrowserAuthRestored(() => {
           if (active && stale()) {
             reset();
