@@ -3,6 +3,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { hasErrnoCode } from "../infra/errno.js";
 import { resolveLoadedCommitHash } from "../infra/git-commit.js";
+import { gitReleaseSlot, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import {
   capturePackageReleaseSlot,
@@ -19,6 +20,7 @@ import {
   resolveUpdateInstallationIdentity,
   updateInstallationMismatch,
 } from "./installation-identity.js";
+import { legacyPendingTrialSchema } from "./legacy-trial-record.js";
 import type { Trial } from "./store.js";
 
 export class ServingReleaseError extends Error {
@@ -35,7 +37,11 @@ export type ServingRelease = {
   version: string;
   sha: string | null;
   schemas: OpenClawSchemaVersions | undefined;
-  selection?: { slot: string; capture: Extract<PackageReleaseSlotCapture, { kind: "link" }> };
+  selection?: {
+    slot: string;
+    capture: Extract<PackageReleaseSlotCapture, { kind: "link" }>;
+    legacy: boolean;
+  };
 };
 
 async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undefined> {
@@ -70,7 +76,7 @@ export async function captureServingRelease(params: {
           })
       : undefined;
   const rollbackRoot = trial?.phase === "rolled-back" ? trialRoot : undefined;
-  const slot = path.join(params.prefix, "openclaw");
+  const slot = servingGitReleaseSlot(params.prefix);
   const selected = readPackageReleaseSlotSync(slot);
   // A first-conversion rollback can select its original source outside releases/.
   if (!selected && !rollbackRoot) {
@@ -104,7 +110,12 @@ export async function captureServingRelease(params: {
   if (mismatch) {
     throw new ServingReleaseError("installation-mismatch", mismatch);
   }
-  if (trial && trialRoot !== capture.release.path) {
+  const legacy = slot !== gitReleaseSlot(params.prefix);
+  if (
+    trial &&
+    trialRoot !== capture.release.path &&
+    !(legacy && legacyPendingTrialSchema.safeParse(trial).data?.previous === capture.target)
+  ) {
     throw new ServingReleaseError(
       "release-selection-mismatch",
       "The selected release disagrees with the completed trial. Repair the release selection before updating.",
@@ -115,7 +126,7 @@ export async function captureServingRelease(params: {
     version: capture.release.version,
     sha: await readBuiltRuntimeCommit(capture.release.path),
     schemas: await readSchemas(capture.release.path),
-    selection: { slot, capture },
+    selection: { slot, capture, legacy },
   };
 }
 

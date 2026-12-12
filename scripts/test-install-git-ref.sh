@@ -224,7 +224,7 @@ if [[ "$scenario" == full ]]; then
   PREFIX="$work/prefix"
   mkdir -p "$PREFIX/tools/node/bin"
   ln -s "$node_bin" "$PREFIX/tools/node/bin/node"
-  printf 'dist/\npackage.json\nrelease-launcher-forward.mjs\n' >> "$repo/.git/info/exclude"
+  printf 'dist/\npackage.json\nrelease-launcher-forward.mjs\ncli-root-options.mjs\n' >> "$repo/.git/info/exclude"
   git -C "$repo" worktree add -q --detach "$work/linked" "$expected"
   printf 'console.log("previous-release");\n' > "$work/launcher.mjs"
   ensure_node() { :; }
@@ -242,6 +242,7 @@ if [[ "$scenario" == full ]]; then
   for repo in "$repo" "$work/linked"; do
     printf '{"type":"module"}\n' > "$repo/package.json"
     cp "$(dirname "$0")/../release-launcher-forward.mjs" "$repo/release-launcher-forward.mjs"
+    cp "$(dirname "$0")/../cli-root-options.mjs" "$repo/cli-root-options.mjs"
     marker="$repo/.openclaw-launcher"
     [[ ! -d "$repo/.git" ]] || marker="$repo/.git/openclaw-launcher"
     printf '%s\n' "$work/launcher.mjs" > "$marker"

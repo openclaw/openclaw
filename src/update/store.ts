@@ -144,8 +144,9 @@ export function readTrial(prefix = resolvePrefix()): Promise<Trial | null> {
   return readJson<Trial>(path.join(prefix, "releases", ".trial"));
 }
 
-export function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void> {
-  return atomicJson(path.join(prefix, "releases", ".trial"), trial);
+export function writeTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
+  const file = path.join(prefix, "releases", ".trial");
+  return trial ? atomicJson(file, trial) : fs.rm(file, { force: true });
 }
 
 export async function createTrialPending(

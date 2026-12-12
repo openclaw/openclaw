@@ -183,8 +183,7 @@ if (!gatewayRun) {
   const canonical = (file) => {
     try { return fs.realpathSync.native(file); } catch { return path.resolve(file); }
   };
-  function readOwnTrial() {
-    const trial = readTrial();
+  function readOwnTrial(trial = readTrial()) {
     if (!trial?.config || !selection) return trial;
     if (canonical(selection.config) === canonical(trial.config)) return trial;
     return canonical(selection.stateDir) === canonical(path.dirname(prefix)) ? trial : null;
@@ -196,7 +195,16 @@ if (!gatewayRun) {
     selection ??= await import(${JSON.stringify(LAUNCHER_CONFIG_URL)})
       .then(({ run }) => run() ?? false)
       .catch(() => false);
-    const owned = readOwnTrial();
+    const stored = readTrial();
+    let owned = readOwnTrial(stored);
+    if (!stored || owned?.phase === "pending") {
+      try {
+        followLegacySlot();
+      } catch (error) {
+        console.warn("openclaw: starting the current release. Check the old installation link and its directory permissions before restarting: " + error.message);
+        owned = null;
+      }
+    }
     const switching = owned?.phase === "pending";
     const trial = startRule(owned);
     // The previous child stopped serving when it exited; this start switched to the candidate.
@@ -336,7 +344,7 @@ const publishedLauncherDigests = Object.values({
   "2026.12.9": "20a167a5e1308dccbc32fc53f832f784059a7a4ff9f37572d2f351f529a82530",
 });
 
-function resolveLauncherPath(prefix: string): string {
+export function resolveLauncherPath(prefix: string): string {
   return path.resolve(prefix, "openclaw-launcher.mjs");
 }
 
