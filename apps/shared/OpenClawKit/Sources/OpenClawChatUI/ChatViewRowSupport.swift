@@ -98,6 +98,18 @@ struct ChatRowPassInputs {
     var peers: [UUID: ChatPeerPlacement] = [:]
     /// "↩ name" lines by the row that shows them.
     var replyLines: [UUID: ChatReplyLine] = [:]
+    var actionSources: [OpenClawChatMessage]
+
+    var forHistoricalText: Self {
+        var inputs = self
+        inputs.actionSources = []
+        return inputs
+    }
+
+    func actionMessage(for message: OpenClawChatMessage) -> OpenClawChatMessage {
+        guard message.presentationBlockIndex != nil else { return message }
+        return self.actionSources.first { $0.id == message.id } ?? message
+    }
 
     static func liveToolCallsByRun(_ calls: [OpenClawChatPendingToolCall]) -> [String: [OpenClawChatPendingToolCall]] {
         var byRun: [String: [OpenClawChatPendingToolCall]] = [:]
