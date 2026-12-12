@@ -619,6 +619,45 @@ describe.skipIf(!connection)("PostgreSQL memory search worker", () => {
     expect(result.path.rows.map((row) => row.path)).toEqual(testCase.paths);
   });
 
+  it("keeps a non-exact path match out of the relaxed body branch", async () => {
+    using fixture = admitted(() => createFixture(root, "non-exact-path-branch", connection!));
+    admitted(() => {
+      fixture.publish("path-only", "unrelated body", [], {
+        path: "notes alpha record.md",
+      });
+    });
+    const query = keywordQuery("missing terms");
+    query.path.query = "alpha";
+
+    const result = await fixture.keyword(query);
+
+    expect(result.body).toEqual({ rows: [] });
+    expect(result.path.rows).toMatchObject([
+      {
+        path: "notes alpha record.md",
+        exactPathSpecificity: 0,
+        hasBodyMatch: false,
+      },
+    ]);
+  });
+
+  it.each([
+    { name: "strict", query: "alpha beta", usedFallback: undefined },
+    { name: "relaxed", query: "alpha absent", usedFallback: true },
+  ])("keeps a $name body branch when path retrieval is disabled", async (testCase) => {
+    using fixture = admitted(() => createFixture(root, `body-only-${testCase.name}`, connection!));
+    admitted(() => fixture.publish("body-only", "alpha beta", []));
+    const query = keywordQuery(testCase.query);
+    query.path.limit = 0;
+    query.path.exactPathLimit = 0;
+
+    const result = await fixture.keyword(query);
+
+    expect(result.body.rows.map((row) => row.path)).toEqual(["memory/body-only.md"]);
+    expect(result.body.usedFallback).toBe(testCase.usedFallback);
+    expect(result.path.rows).toEqual([]);
+  });
+
   it("retains each keyword branch's ranking and limit before combining paths", async () => {
     using fixture = admitted(() => createFixture(root, "branch-limits", connection!));
     admitted(() => {

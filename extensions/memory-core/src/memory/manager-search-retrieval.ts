@@ -32,7 +32,7 @@ import {
   prepareActiveProjectKeys,
   projectScoreMultiplier,
 } from "./project-ranking.js";
-import { applyTemporalDecayToHybridResults } from "./temporal-decay.js";
+import { applyTemporalDecayToHybridResults, type TemporalQueryIntent } from "./temporal-decay.js";
 
 const SNIPPET_MAX_CHARS = 700;
 const EXACT_PATH_CANDIDATE_LIMIT = 200;
@@ -49,8 +49,16 @@ export type KeywordSearchHit = MemoryRetrievalResult & {
   hasBodyMatch: boolean;
 };
 
+export type KeywordSearchCandidates = {
+  results: KeywordSearchHit[];
+  ordinarySaturated: boolean;
+  ordinarySourceCounts: ReadonlyMap<MemorySource, number>;
+  usedFallback: boolean;
+};
+
 type KeywordSearchOptions = {
   boostFallbackRanking?: boolean;
+  allowFallback?: boolean;
   signal?: AbortSignal;
   fuseRecallMetadata?: boolean;
   excludedSessionPaths?: readonly string[];
@@ -179,11 +187,13 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
   protected async finalizeKeywordOnlyResults(params: {
     results: KeywordSearchHit[];
     temporalDecay: { enabled: boolean; halfLifeDays: number };
+    temporalQueryIntent?: TemporalQueryIntent;
     maxResults: number;
     minScore: number;
     activeProjectKeys?: readonly string[];
   }): Promise<MemoryRetrievalResult[]> {
-    const appliesTemporalDecay = params.temporalDecay.enabled;
+    const appliesTemporalDecay =
+      params.temporalDecay.enabled && params.temporalQueryIntent !== "historical";
     const decayInputs = appliesTemporalDecay
       ? params.results.map((entry) => {
           if (entry.exactPathSpecificity === 0) {
@@ -205,6 +215,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     const decayed = await applyTemporalDecayToHybridResults({
       results: eligible,
       temporalDecay: params.temporalDecay,
+      temporalQueryIntent: params.temporalQueryIntent,
       workspaceDir: this.workspaceDir,
       extraPaths: this.settings.extraPaths,
       sessionSourceMtimes: this.loadSourceMtimes("sessions", params.results),
@@ -297,6 +308,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
           options?.excludedSessionPaths,
         ),
         boostFallbackRanking: options?.boostFallbackRanking,
+        fallback: options?.allowFallback === false ? "disabled" : undefined,
       },
       path: {
         pathFtsTable: PATH_FTS_TABLE,
@@ -361,9 +373,14 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     options: KeywordSearchOptions | undefined,
     sourceFilterList: MemorySource[],
     initialResult?: MemoryKeywordWorkerResult,
-  ): Promise<KeywordSearchHit[]> {
+  ): Promise<KeywordSearchCandidates> {
     if (!this.fts.enabled || !this.fts.available) {
-      return [];
+      return {
+        results: [],
+        ordinarySaturated: false,
+        ordinarySourceCounts: new Map(),
+        usedFallback: false,
+      };
     }
     const result =
       initialResult ??
@@ -374,10 +391,45 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
       ));
     options?.signal?.throwIfAborted();
     const results = this.resolveKeywordSearchResult(result, query, limit);
+    const nonExactPathRows = result.path.rows.filter((entry) => entry.exactPathSpecificity === 0);
+    const ordinaryById = new Map(
+      [...result.body.rows, ...nonExactPathRows].map((entry) => [entry.id, entry]),
+    );
+    const ordinarySourceCounts = new Map<MemorySource, number>();
+    // Count representation after the shared cutoff. Exact path-only hits use
+    // independent headroom and candidates cut here must not suppress a probe.
+    for (const entry of results) {
+      if (!entry.hasBodyMatch && entry.exactPathSpecificity > 0) {
+        continue;
+      }
+      ordinarySourceCounts.set(entry.source, (ordinarySourceCounts.get(entry.source) ?? 0) + 1);
+    }
     // Fused reads already observed metadata in the admitted generation.
-    return options?.fuseRecallMetadata
-      ? results
-      : this.attachRecallMetadata(results, options?.signal);
+    return {
+      results: options?.fuseRecallMetadata
+        ? results
+        : await this.attachRecallMetadata(results, options?.signal),
+      // Either branch can hide more matches at its own limit. Distinct hits
+      // from both branches can also overflow their shared ordinary cutoff.
+      ordinarySaturated:
+        result.body.rows.length >= limit ||
+        nonExactPathRows.length >= limit ||
+        ordinaryById.size > limit,
+      ordinarySourceCounts,
+      usedFallback: result.body.usedFallback === true,
+    };
+  }
+
+  protected mergeKeywordCandidateLanes(
+    query: string,
+    resultSets: KeywordSearchHit[][],
+  ): KeywordSearchHit[] {
+    const ranked = this.mergeKeywordSearchHits(resultSets, query).toSorted(
+      compareKeywordSearchHits,
+    );
+    return this.selectBoundedExactKeywordHits(ranked).concat(
+      ranked.filter((entry) => entry.exactPathSpecificity === 0),
+    );
   }
 
   private mergeKeywordSearchHits(
@@ -431,9 +483,22 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     nonExactLimit: number,
   ): KeywordSearchHit[] {
     const ranked = results.toSorted(compareKeywordSearchHits);
-    const exactBody = ranked
-      .filter((entry) => entry.exactPathSpecificity > 0 && entry.hasBodyMatch)
+    const exact = this.selectBoundedExactKeywordHits(ranked, nonExactLimit);
+    const nonExact = ranked
+      .filter((entry) => entry.exactPathSpecificity === 0)
       .slice(0, nonExactLimit);
+    return exact.concat(nonExact);
+  }
+
+  private selectBoundedExactKeywordHits(
+    ranked: KeywordSearchHit[],
+    exactBodyLimit?: number,
+  ): KeywordSearchHit[] {
+    const allExactBody = ranked.filter(
+      (entry) => entry.exactPathSpecificity > 0 && entry.hasBodyMatch,
+    );
+    const exactBody =
+      exactBodyLimit === undefined ? allExactBody : allExactBody.slice(0, exactBodyLimit);
     const exactPathOnly = ranked.filter(
       (entry) => entry.exactPathSpecificity > 0 && !entry.hasBodyMatch,
     );
@@ -448,10 +513,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     const exact = boundedExact.filter((entry) =>
       selectedPathKeys.has(`${entry.source}:${entry.path}`),
     );
-    const nonExact = ranked
-      .filter((entry) => entry.exactPathSpecificity === 0)
-      .slice(0, nonExactLimit);
-    return exact.concat(nonExact);
+    return exact;
   }
 
   protected toMemorySearchResults(results: KeywordSearchHit[]): MemoryRetrievalResult[] {

@@ -8,6 +8,7 @@ import {
   type MemoryReadResult,
   type MemorySearchManager,
   type MemorySearchResult,
+  type MemorySource,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { WorkerTaskError } from "openclaw/plugin-sdk/process-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
@@ -24,6 +25,7 @@ import type { MemoryIndexIdentityState } from "./manager-reindex-state.js";
 import type { MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
 import {
   MemorySearchRetrieval,
+  type KeywordSearchCandidates,
   type KeywordSearchHit,
   type MemoryRetrievalResult,
 } from "./manager-search-retrieval.js";
@@ -31,11 +33,48 @@ import type { MemoryKeywordWorkerResult } from "./manager-search-types.js";
 import { prepareExactPathMatcher } from "./manager-search.js";
 import type { MemorySourceFileStateRow } from "./manager-source-state.js";
 import { applyRetrievalRanking, prepareActiveProjectKeys } from "./project-ranking.js";
-import { applyTemporalDecayToHybridResults } from "./temporal-decay.js";
+import { applyTemporalDecayToHybridResults, resolveTemporalQueryIntent } from "./temporal-decay.js";
 
 const SEARCH_CANDIDATE_UNIVERSE = 200;
+const PROTECTED_SOURCE_LANE_CANDIDATES = 40;
 const log = createSubsystemLogger("memory");
 type MemoryIndexSearchOptions = NonNullable<Parameters<MemorySearchManager["search"]>[1]>;
+
+function uniqueCandidatesById<T extends { id: string }>(candidates: readonly T[]): T[] {
+  const seen = new Set<string>();
+  return candidates.filter((candidate) => {
+    if (seen.has(candidate.id)) {
+      return false;
+    }
+    seen.add(candidate.id);
+    return true;
+  });
+}
+
+function resolveProtectedLaneSources(params: {
+  saturated: boolean;
+  sourceCounts: ReadonlyMap<MemorySource, number>;
+  sources: readonly MemorySource[];
+}): MemorySource[] {
+  if (params.sources.length < 2 || !params.saturated) {
+    return [];
+  }
+  return params.sources.filter(
+    (source) => (params.sourceCounts.get(source) ?? 0) < PROTECTED_SOURCE_LANE_CANDIDATES,
+  );
+}
+
+function countCandidateSources(
+  candidates: ReadonlyArray<{ source: string }>,
+): ReadonlyMap<MemorySource, number> {
+  const counts = new Map<MemorySource, number>();
+  for (const candidate of candidates) {
+    if (candidate.source === "memory" || candidate.source === "sessions") {
+      counts.set(candidate.source, (counts.get(candidate.source) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
 
 function shouldPropagateSearchSyncError(error: unknown): boolean {
   return (
@@ -116,6 +155,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
     // the configured corpus. Both preparation and later probes share this filter.
     const sourceFilterList = searchSources ?? this.settings.searchSources;
     const hybrid = this.settings.query.hybrid;
+    const temporalQueryIntent = resolveTemporalQueryIntent(normalizedQuery);
     const candidates = Math.min(
       200,
       Math.max(1, Math.floor(maxResults * hybrid.candidateMultiplier)),
@@ -410,6 +450,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         this.finalizeKeywordOnlyResults({
           results,
           temporalDecay: hybrid.temporalDecay,
+          temporalQueryIntent,
           maxResults,
           minScore,
           activeProjectKeys: opts?.activeProjectKeys,
@@ -426,22 +467,75 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       const loadKeywordResults = async () => {
         const initialResult = preparedKeyword;
         preparedKeyword = undefined;
+        let publishedLexicalPartial = false;
+        const searchesKeyword =
+          (keywordOnly || hybrid.enabled) && this.fts.enabled && this.fts.available;
+        const runKeyword = (
+          limit: number,
+          sources: MemorySource[],
+          prepared?: MemoryKeywordWorkerResult,
+          allowFallback = true,
+        ) =>
+          this.searchKeyword(
+            normalizedQuery,
+            limit,
+            { ...keywordOptions, allowFallback },
+            sources,
+            prepared,
+          ).catch((error: unknown): KeywordSearchCandidates => ({
+            results: this.handleRetrievalError("FTS keyword", error, opts?.signal),
+            ordinarySaturated: false,
+            ordinarySourceCounts: new Map(),
+            usedFallback: false,
+          }));
+        const globalSearch = searchesKeyword
+          ? await runKeyword(candidates, sourceFilterList, initialResult)
+          : {
+              results: [],
+              ordinarySaturated: false,
+              ordinarySourceCounts: new Map(),
+              usedFallback: false,
+            };
+        const global = globalSearch.results;
+        const protectedSources = resolveProtectedLaneSources({
+          saturated: globalSearch.ordinarySaturated,
+          sourceCounts: globalSearch.ordinarySourceCounts,
+          sources: sourceFilterList,
+        });
+        if (!keywordOnly && opts?.onPartialResults && protectedSources.length > 0) {
+          const globalMemoryResults = global.filter((entry) => entry.source === "memory");
+          if (globalMemoryResults.length > 0) {
+            const partial = await finalizeKeywords(globalMemoryResults);
+            if (partial.length > 0) {
+              opts.onPartialResults(partial);
+              publishedLexicalPartial = true;
+            }
+          }
+        }
+        const lanes = await Promise.all(
+          protectedSources.map((source) =>
+            runKeyword(
+              PROTECTED_SOURCE_LANE_CANDIDATES,
+              [source],
+              undefined,
+              globalSearch.usedFallback,
+            ),
+          ),
+        );
         const results =
-          (keywordOnly || hybrid.enabled) && this.fts.enabled && this.fts.available
-            ? await this.searchKeyword(
-                normalizedQuery,
-                candidates,
-                keywordOptions,
-                sourceFilterList,
-                initialResult,
-              ).catch((error: unknown) =>
-                this.handleRetrievalError("FTS keyword", error, opts?.signal),
-              )
-            : [];
-        if (!keywordOnly && opts?.onPartialResults) {
+          lanes.length > 0
+            ? this.mergeKeywordCandidateLanes(normalizedQuery, [
+                global,
+                ...lanes.map((lane) => lane.results),
+              ])
+            : global;
+        if (!keywordOnly && opts?.onPartialResults && !publishedLexicalPartial) {
           const memoryResults = results.filter((entry) => entry.source === "memory");
           if (memoryResults.length > 0) {
-            opts.onPartialResults(await finalizeKeywords(memoryResults));
+            const partial = await finalizeKeywords(memoryResults);
+            if (partial.length > 0) {
+              opts.onPartialResults(partial);
+            }
           }
         }
         return results;
@@ -536,21 +630,59 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           `memory search: query embedding from ${semanticProvider.id} is all zeros; vector recall skipped; check the embedding service and retry`,
         );
       }
-      const vector = hasVector
-        ? await this.searchVector(
-            queryVec,
+      const runVector = (limit: number, sources: MemorySource[], keywordCandidateIds: string[]) =>
+        this.searchVector(
+          queryVec,
+          limit,
+          sources,
+          vectorProviderIdentity,
+          indexState,
+          keywordCandidateIds,
+          keywordOptions.excludedSessionPaths,
+          opts?.signal,
+        ).catch((error: unknown) => ({
+          results: this.handleRetrievalError("vector", error, opts?.signal),
+          candidates: [],
+        }));
+      const globalVector = hasVector
+        ? await runVector(
             candidates,
             sourceFilterList,
-            vectorProviderIdentity,
-            indexState,
             keywordResults.map((entry) => entry.id),
-            keywordOptions.excludedSessionPaths,
-            opts?.signal,
-          ).catch((error: unknown) => ({
-            results: this.handleRetrievalError("vector", error, opts?.signal),
-            candidates: [],
-          }))
+          )
         : { results: [], candidates: [] };
+      const protectedVectorSources = resolveProtectedLaneSources({
+        saturated: globalVector.candidates.length >= candidates,
+        sourceCounts: countCandidateSources(globalVector.candidates),
+        sources: sourceFilterList,
+      });
+      const vectorLanes = await Promise.all(
+        protectedVectorSources.map((source) =>
+          runVector(
+            PROTECTED_SOURCE_LANE_CANDIDATES,
+            [source],
+            keywordResults.filter((entry) => entry.source === source).map((entry) => entry.id),
+          ),
+        ),
+      );
+      const vectorCandidates =
+        vectorLanes.length > 0
+          ? uniqueCandidatesById([
+              ...globalVector.candidates,
+              ...vectorLanes.flatMap((lane) => lane.candidates),
+            ])
+          : globalVector.candidates;
+      const admittedVectorIds = new Set([
+        ...vectorCandidates.map((entry) => entry.id),
+        ...keywordResults.map((entry) => entry.id),
+      ]);
+      const vector = {
+        candidates: vectorCandidates,
+        results: uniqueCandidatesById([
+          ...globalVector.results,
+          ...vectorLanes.flatMap((lane) => lane.results),
+        ]).filter((entry) => admittedVectorIds.has(entry.id)),
+      };
       const vectorResults = vector.results;
 
       if (!hybrid.enabled || !this.fts.enabled || !this.fts.available) {
@@ -561,6 +693,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         const decayed = await applyTemporalDecayToHybridResults({
           results: eligible,
           temporalDecay: hybrid.temporalDecay,
+          temporalQueryIntent,
           workspaceDir: this.workspaceDir,
           extraPaths: this.settings.extraPaths,
           sessionSourceMtimes: this.loadSourceMtimes("sessions", vectorResults),
@@ -592,6 +725,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           classifyMemoryMultimodalPath(path, this.settings.multimodal) !== null,
         mmr: hybrid.mmr,
         temporalDecay: hybrid.temporalDecay,
+        temporalQueryIntent,
         activeProjectKeys: opts?.activeProjectKeys,
         workspaceDir: this.workspaceDir,
         extraPaths: this.settings.extraPaths,

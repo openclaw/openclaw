@@ -47,6 +47,13 @@ type KeywordRow = MemorySearchRow & { rank: number };
 type PathRow = KeywordRow & { specificity: ExactPathSpecificity };
 type KeywordBranchRow = PathRow & { branch: number };
 
+const KEYWORD_BRANCH = {
+  body: 0,
+  exactPath: 1,
+  path: 2,
+  fallbackBody: 3,
+} as const;
+
 function sessionExclusion(paths: readonly string[], alias?: string): RawBuilder<boolean> {
   const source = sql.ref(alias ? `${alias}.source` : "source");
   const path = sql.ref(alias ? `${alias}.path` : "path");
@@ -186,7 +193,9 @@ function bodyStatement(
       sql<string>`left(c.text, ${query.snippetMaxChars})`.as("text"),
       calibrateTextRank(sql<number>`r.rank`, query.ftsTokenizer).as("rank"),
       sql<ExactPathSpecificity>`0`.as("specificity"),
-      sql<number>`0`.as("branch"),
+      sql<number>`${sql.lit(matchAny ? KEYWORD_BRANCH.fallbackBody : KEYWORD_BRANCH.body)}`.as(
+        "branch",
+      ),
     ])
     .orderBy("r.rank", "desc")
     .orderBy("c.id");
@@ -378,7 +387,9 @@ function pathStatements(database: EngineConnection, query: MemoryKeywordWorkerQu
         "c.text",
         "p.rank",
         "p.specificity",
-        sql<number>`${sql.lit(exact ? 1 : 2)}`.as("branch"),
+        sql<number>`${sql.lit(exact ? KEYWORD_BRANCH.exactPath : KEYWORD_BRANCH.path)}`.as(
+          "branch",
+        ),
       ])
       .orderBy(exact ? "p.specificity" : "p.rank", "desc")
       .orderBy("p.path")
@@ -429,7 +440,8 @@ function searchIndependentBranches(database: EngineConnection, query: MemoryKeyw
     statements.map((statement) => sql`(${statement})`),
     sql` UNION ALL `,
   )})`;
-  const fallback = bodyStatement(database, query.body, true);
+  const fallback =
+    query.body.fallback === "disabled" ? undefined : bodyStatement(database, query.body, true);
   // Relax the body query only if every primary branch is empty in this snapshot.
   const matches = fallback
     ? sql<KeywordBranchRow>`(WITH primary_matches AS MATERIALIZED ${union}
@@ -443,21 +455,33 @@ function searchIndependentBranches(database: EngineConnection, query: MemoryKeyw
           .selectFrom(matches.as("matches"))
           .selectAll()
           .orderBy("branch")
-          .orderBy(sql`CASE WHEN branch = 1 THEN specificity ELSE rank END`, "desc")
-          .orderBy(sql`CASE WHEN branch = 0 THEN id ELSE path END`)
+          .orderBy(
+            sql`CASE WHEN branch = ${KEYWORD_BRANCH.exactPath} THEN specificity ELSE rank END`,
+            "desc",
+          )
+          .orderBy(
+            sql`CASE WHEN branch IN (${KEYWORD_BRANCH.body}, ${KEYWORD_BRANCH.fallbackBody}) THEN id ELSE path END`,
+          )
           .orderBy("source"),
       ).rows
     : [];
   return {
     body: {
       rows: projectBodyRows(
-        rows.filter((row) => row.branch === 0),
+        rows.filter(
+          (row) => row.branch === KEYWORD_BRANCH.body || row.branch === KEYWORD_BRANCH.fallbackBody,
+        ),
         query.body,
       ),
+      ...(rows.some((row) => row.branch === KEYWORD_BRANCH.fallbackBody)
+        ? { usedFallback: true }
+        : {}),
     },
     path: {
       rows: projectPathRows(
-        rows.filter((row) => row.branch !== 0),
+        rows.filter(
+          (row) => row.branch === KEYWORD_BRANCH.exactPath || row.branch === KEYWORD_BRANCH.path,
+        ),
         query.path,
       ),
     },
@@ -476,7 +500,7 @@ export async function searchPostgresMemoryKeyword(
     }
   };
   let result: {
-    body: { rows: BodyKeywordSearchResult[]; error?: string };
+    body: { rows: BodyKeywordSearchResult[]; error?: string; usedFallback?: boolean };
     path: { rows: PathKeywordSearchResult[]; error?: string };
   };
   try {
@@ -491,7 +515,9 @@ export async function searchPostgresMemoryKeyword(
   let { body } = result;
   const { path } = result;
   if (!body.rows.length && !path.rows.length && !body.error && !path.error) {
-    body = run(() => searchBody(database, query.body, true));
+    if (query.body.fallback !== "disabled") {
+      body = { ...run(() => searchBody(database, query.body, true)), usedFallback: true };
+    }
   }
   return { body, path };
 }

@@ -11,9 +11,60 @@ import {
 type NormalizedExtraMemoryPath = ReturnType<typeof normalizeExtraMemoryPathEntries>[number];
 
 export type TemporalDecayConfig = ResolvedMemorySearchConfig["query"]["hybrid"]["temporalDecay"];
+export type TemporalQueryIntent = "current" | "historical" | "unspecified";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const TEMPORAL_QUERY_CLASSIFICATION_MAX_CHARS = 4096;
 const DATED_MEMORY_PATH_RE = /(?:^|\/)memory\/(?:[^/]+\/)*(\d{4})-(\d{2})-(\d{2})(?:-[^/]+)?\.md$/;
+const HISTORICAL_QUERY_RE =
+  /\b(?:histor(?:ic|ical|ically)|what happened|what (?:was|were)|how (?:was|were)|why (?:did|was|were)|did we|when (?:did|was|were)|on what date|archaeolog\w*|was (?:installed|repaired|migrated|retargeted)|last (?:day|week|month|year)|yesterday)\b/iu;
+const HISTORICAL_EVENT_QUERY_RE =
+  /\bwho (?:owned|was|were)\b.*\bduring (?:the )?(?:incident|outage|regression|cutover|migration|repair|retarget)\b/iu;
+const CURRENT_QUERY_RE =
+  /\b(?:current|currently|latest|now|today|intended|present|source of truth|operational map|still run|rather than the old)\b/iu;
+const STRONG_HISTORICAL_QUERY_RE =
+  /\b(?:what happened|how (?:was|were)|why (?:did|was|were)|when (?:did|was|were)|on what date|archaeolog\w*)\b/iu;
+const HISTORICAL_COMPARISON_QUERY_RE =
+  /\b(?:history|historical)\b.*\b(?:before|prior to)\b.*\b(?:current|present)\b/iu;
+const EXPLICIT_DATE_QUERY_RE = /\b(?:19|20)\d{2}-\d{2}(?:-\d{2})?\b/u;
+const CONTEXTUAL_YEAR_QUERY_RE =
+  /\b(?:in|during|from|since|before|after|on|for)\s+(?:the\s+)?(?:19|20)\d{2}\b/iu;
+const PROCEDURAL_QUERY_RE =
+  /\b(?:how (?:do|can|should|would) (?:i|we)|how to|what should (?:i|we)|which [^?.!]*\b(?:should|must|need to)|(?:should|must|need to) (?:i|we)|steps? (?:for|to)|procedure for)\b/iu;
+const RETROSPECTIVE_QUERY_RE =
+  /\b(?:what happened|what (?:did|was|were)|how (?:was|were)|why (?:did|was|were)|did we|when (?:did|was|were)|who (?:owned|was|were)|on what date|archaeolog\w*|was (?:installed|repaired|migrated|retargeted)|last (?:day|week|month|year)|yesterday)\b/iu;
+
+/**
+ * Resolve only explicit temporal language. Ambiguous queries retain the
+ * configured recency policy instead of guessing from tense or topic.
+ */
+export function resolveTemporalQueryIntent(query: string): TemporalQueryIntent {
+  // Search dispatch is synchronous until worker admission. Bound heuristic
+  // regex work so an oversized tool query cannot block the Gateway loop.
+  const classifiedQuery = query.slice(0, TEMPORAL_QUERY_CLASSIFICATION_MAX_CHARS);
+  const hasHistoricalCue =
+    HISTORICAL_QUERY_RE.test(classifiedQuery) ||
+    HISTORICAL_EVENT_QUERY_RE.test(classifiedQuery) ||
+    EXPLICIT_DATE_QUERY_RE.test(classifiedQuery) ||
+    CONTEXTUAL_YEAR_QUERY_RE.test(classifiedQuery);
+  const historical =
+    hasHistoricalCue &&
+    (!PROCEDURAL_QUERY_RE.test(classifiedQuery) || RETROSPECTIVE_QUERY_RE.test(classifiedQuery));
+  const current = CURRENT_QUERY_RE.test(classifiedQuery);
+  if (historical && current) {
+    return STRONG_HISTORICAL_QUERY_RE.test(classifiedQuery) ||
+      HISTORICAL_COMPARISON_QUERY_RE.test(classifiedQuery)
+      ? "historical"
+      : "current";
+  }
+  if (historical) {
+    return "historical";
+  }
+  if (current) {
+    return "current";
+  }
+  return "unspecified";
+}
 
 function applyTemporalDecayToScore(params: {
   score: number;
@@ -121,6 +172,7 @@ export async function applyTemporalDecayToHybridResults<
 >(params: {
   results: T[];
   temporalDecay: TemporalDecayConfig;
+  temporalQueryIntent?: TemporalQueryIntent;
   workspaceDir?: string;
   extraPaths?: MemoryExtraPath[];
   sessionSourceMtimes?: ReadonlyMap<string, number | undefined>;
@@ -128,7 +180,7 @@ export async function applyTemporalDecayToHybridResults<
   nowMs?: number;
 }): Promise<T[]> {
   const config = params.temporalDecay;
-  if (!config.enabled) {
+  if (!config.enabled || params.temporalQueryIntent === "historical") {
     return [...params.results];
   }
 
