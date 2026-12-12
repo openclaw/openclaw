@@ -146,13 +146,13 @@ export function readSelectedSessionEntryRows(
         .select((eb) =>
           eb
             .case()
-            .when((when) =>
-              when.and([
-                when("row_transcript_window.row_transcript_json", "is not", null),
-                when(
+            .when(
+              eb.and([
+                eb("row_transcript_window.row_transcript_json", "is not", null),
+                eb(
                   "row_transcript_window.row_transcript_updated_at",
                   "=",
-                  when.ref("row_transcript_window.transcript_updated_at"),
+                  eb.ref("row_transcript_window.transcript_updated_at"),
                 ),
               ]),
             )
