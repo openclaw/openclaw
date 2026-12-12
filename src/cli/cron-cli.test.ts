@@ -841,6 +841,8 @@ it.each([
   [["cron", "show", "   "], "Missing job id"],
   [["cron", "run", "job-1", "--wait", "--poll-interval", "0ms"], "invalid --poll-interval"],
   [[...EVENT_ADD, "--stagger", "1m", "--exact"], "Choose either --stagger or --exact"],
+  [[...CREATE, "--at", "2031-01-05T09:00", "--tz", "", "--message", "hi"], "Invalid --tz"],
+  [[...EDIT, "--at", "2031-01-05T09:00", "--tz", "   "], "Invalid --tz"],
   [
     [...CREATE, "--every", "10m", "--stagger", "30s", "--system-event", "tick"],
     "--stagger/--exact are only valid for cron schedules",

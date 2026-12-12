@@ -8,6 +8,7 @@ import { isValidCronExpression } from "../../cron/expression.js";
 import type { CronSchedule } from "../../cron/types.js";
 import { CronCliError } from "./cron-cli-error.js";
 import {
+  INVALID_CRON_TIMEZONE_MESSAGE,
   parseAt,
   parseCronStaggerMs,
   parseCronStreamCommandArgv,
@@ -192,6 +193,10 @@ function normalizeScheduleOptions(options: ScheduleOptionInput) {
   if (onExitCwd && !onExitCommand) {
     throw new CronCliError("--on-exit-cwd requires --on-exit.");
   }
+  const tz = normalizeOptionalString(options.tz);
+  if (typeof options.tz === "string" && !tz) {
+    throw new CronCliError(INVALID_CRON_TIMEZONE_MESSAGE);
+  }
   const staggerRaw = normalizeOptionalString(options.stagger) ?? "";
   if (typeof options.stagger === "string" && !staggerRaw) {
     throw new CronCliError("Invalid --stagger; use e.g. 30s, 1m, 5m");
@@ -236,7 +241,7 @@ function normalizeScheduleOptions(options: ScheduleOptionInput) {
       options.streamMaxBatchBytes,
       "--stream-max-batch-bytes",
     ),
-    tz: normalizeOptionalString(options.tz),
+    tz,
     requestedStaggerMs: parseCronStaggerMs({ staggerRaw, useExact }),
   };
 }
