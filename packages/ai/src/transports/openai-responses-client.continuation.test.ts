@@ -795,6 +795,12 @@ describe("native OpenAI Responses SSE continuation", () => {
     "completed",
     "no deadline",
     "other turn",
+    "yield and failed wakes",
+    "wrong yield result",
+    "unmarked yield",
+    "unknown custom",
+    "partial error",
+    "new input after yield",
   ])("replays only the same compacted Persistent deadline: %s", async (scenario) => {
     const requestModel = { ...astra, id: "gpt-6.3-astra" };
     const deadline = {
@@ -838,50 +844,95 @@ describe("native OpenAI Responses SSE continuation", () => {
     const first = assistant("one", scenario === "already retained");
     const last = assistant("two");
     const timestamp = "2026-12-07T14:01:00Z";
-    const history = (id: string) =>
-      readCompactedToolHistory(
-        [
-          {
-            type: "message",
-            id: "a",
-            parentId: null,
-            timestamp,
-            message: {
-              ...original,
-              model: scenario === "other model" ? "other" : original.model,
-              stopReason: scenario === "completed" ? "stop" : "toolUse",
-            },
-          },
-          ...(scenario === "other turn"
-            ? [
-                {
-                  type: "message" as const,
-                  id: "b",
-                  parentId: "a",
-                  timestamp,
-                  message: userMessage("unrelated"),
-                },
-              ]
-            : []),
-          {
-            type: "message",
-            id: "c",
-            parentId: scenario === "other turn" ? "b" : "a",
-            timestamp,
-            message: first,
-          },
-          {
-            type: "compaction",
-            id: "d",
-            parentId: "c",
-            timestamp,
-            firstKeptEntryId: "c",
-            summary: "summary",
-            tokensBefore: 100,
-          },
-        ],
-        id,
-      );
+    const branch: Parameters<typeof readCompactedToolHistory>[0][number][] = [];
+    const add = (message: Extract<(typeof branch)[number], { type: "message" }>["message"]) => {
+      branch.push({
+        type: "message",
+        id: String(branch.length),
+        parentId: branch.at(-1)?.id ?? null,
+        timestamp,
+        message,
+      });
+    };
+    const marker = (customType: string) =>
+      branch.push({
+        type: "custom_message",
+        id: String(branch.length),
+        parentId: branch.at(-1)?.id ?? null,
+        timestamp,
+        customType,
+        display: false,
+        content: "notice",
+      });
+    add({
+      ...original,
+      model: scenario === "other model" ? "other" : original.model,
+      stopReason: scenario === "completed" ? "stop" : "toolUse",
+    });
+    if (scenario === "other turn") {
+      add(userMessage("unrelated"));
+    }
+    if (
+      [
+        "yield and failed wakes",
+        "wrong yield result",
+        "unmarked yield",
+        "unknown custom",
+        "partial error",
+        "new input after yield",
+      ].includes(scenario)
+    ) {
+      add({
+        ...assistant("pause"),
+        content: [{ type: "toolCall", id: "call_pause", name: "sessions_yield", arguments: {} }],
+      });
+      add({
+        role: "toolResult",
+        toolCallId: scenario === "wrong yield result" ? "other" : "call_pause",
+        toolName: "sessions_yield",
+        isError: false,
+        content: [],
+        timestamp: 2,
+      });
+      if (scenario !== "unmarked yield") {
+        marker("openclaw.sessions_yield");
+      }
+      add(userMessage("wake"));
+      marker("openclaw.runtime-context");
+      const error = {
+        ...last,
+        stopReason: "error" as const,
+        content: scenario === "partial error" ? last.content : [],
+        responseId: undefined,
+        openclawResponsesInputReplay: undefined,
+      };
+      add(error);
+      marker("run-failed-before-reply");
+      add(userMessage("continue"));
+      if (scenario === "new input after yield") {
+        add(userMessage("other task"));
+      }
+      add(assistant("resumed"));
+      add({
+        role: "custom",
+        customType: scenario === "unknown custom" ? "unrelated" : "openclaw.nested-tool.v1",
+        display: false,
+        content: "activity",
+        timestamp: 3,
+      });
+    }
+    const firstKeptEntryId = String(branch.length);
+    add(first);
+    branch.push({
+      type: "compaction",
+      id: "checkpoint",
+      parentId: firstKeptEntryId,
+      timestamp,
+      firstKeptEntryId,
+      summary: "summary",
+      tokensBefore: 100,
+    });
+    const history = (id: string) => readCompactedToolHistory(branch, id);
     const messages: Context["messages"] = [userMessage("summary")];
     for (const message of [first, last]) {
       messages.push(message, {
@@ -915,7 +966,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       },
       requestModel,
     );
-    if (scenario !== "archived" && scenario !== "already retained") {
+    if (!["archived", "already retained", "yield and failed wakes"].includes(scenario)) {
       expect(answer.errorCode).toBe("persistent_response_chain_lost");
       expect(sseState.requests).toHaveLength(0);
       return;

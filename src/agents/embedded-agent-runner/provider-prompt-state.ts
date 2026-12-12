@@ -16,12 +16,17 @@ import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import type { Message } from "../../llm/types.js";
+import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../../sessions/nested-tool-activity.js";
 import type {
   PreparedProviderRequest,
   SessionForkContextSnapshot,
 } from "../../sessions/session-fork-context.types.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
+import {
+  OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
+  SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
+} from "../internal-runtime-context.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { log } from "./logger.js";
 import {
@@ -124,6 +129,48 @@ export function readSettledTurnRequest(attempt: {
     : undefined;
 }
 
+function readYieldBeforeWake(previous: () => SessionEntry | undefined) {
+  let marker = previous();
+  while (marker?.type === "custom_message" && marker.customType === "run-failed-before-reply") {
+    const failed = previous();
+    const input = previous();
+    if (
+      failed?.type !== "message" ||
+      failed.message.role !== "assistant" ||
+      failed.message.stopReason !== "error" ||
+      failed.message.responseId ||
+      failed.message.content.length ||
+      input?.type !== "message" ||
+      input.message.role !== "user"
+    ) {
+      return undefined;
+    }
+    marker = previous();
+  }
+  if (marker?.type !== "custom_message" || marker.customType !== "openclaw.sessions_yield") {
+    return undefined;
+  }
+  const result = previous();
+  const request = previous();
+  if (
+    result?.type !== "message" ||
+    result.message.role !== "toolResult" ||
+    result.message.toolName !== "sessions_yield" ||
+    result.message.isError ||
+    request?.type !== "message" ||
+    request.message.role !== "assistant" ||
+    request.message.stopReason !== "toolUse"
+  ) {
+    return undefined;
+  }
+  const calls = request.message.content.filter((item) => item.type === "toolCall");
+  return calls.length === 1 &&
+    calls[0]?.name === "sessions_yield" &&
+    calls[0].id === result.message.toolCallId
+    ? request.message
+    : undefined;
+}
+
 export function readCompactedToolHistory(branch: readonly SessionEntry[], responseId: string) {
   const boundary = branch.findLast(
     (entry) => entry.type === "compaction" || entry.type === "reset",
@@ -142,18 +189,37 @@ export function readCompactedToolHistory(branch: readonly SessionEntry[], respon
     return undefined;
   }
   const history = [];
-  for (let i = start - 1; i >= 0; i--) {
-    const entry = branch[i];
-    if (!entry) {
-      break;
+  let cursor = start;
+  const previous = () => {
+    while (cursor > 0) {
+      const entry = branch[--cursor];
+      if (
+        entry?.type === "custom" ||
+        entry?.type === "label" ||
+        entry?.type === "session_info" ||
+        (entry?.type === "message" &&
+          entry.message.role === "custom" &&
+          entry.message.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE) ||
+        (entry?.type === "custom_message" &&
+          (entry.customType === OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE ||
+            entry.customType === SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE))
+      ) {
+        continue;
+      }
+      return entry;
     }
-    if (entry.type === "custom" || entry.type === "label" || entry.type === "session_info") {
+    return undefined;
+  };
+  for (let entry = previous(); entry?.type === "message"; entry = previous()) {
+    if (entry.message.role === "toolResult") {
       continue;
     }
-    if (entry.type !== "message") {
-      break;
-    }
-    if (entry.message.role === "toolResult") {
+    if (entry.message.role === "user") {
+      const paused = readYieldBeforeWake(previous);
+      if (!paused) {
+        break;
+      }
+      history.push(paused);
       continue;
     }
     if (entry.message.role !== "assistant" || entry.message.stopReason !== "toolUse") {
