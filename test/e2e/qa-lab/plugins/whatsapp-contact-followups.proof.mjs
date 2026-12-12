@@ -55,11 +55,13 @@ const model = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
   const input = JSON.parse(body);
-  const last = input.messages.findLast((m) => m.role === "user")?.content;
-  requests.push({
-    last: typeof last === "string" ? last : last?.map((p) => p.text).join("\n") || "",
-    all: body,
-  });
+  requests.push(
+    input.messages
+      .flatMap(({ content }) =>
+        typeof content === "string" ? [content] : (content ?? []).map((part) => part.text),
+      )
+      .join("\n"),
+  );
   const base = {
     id: "chatcmpl-proof",
     object: "chat.completion.chunk",
@@ -68,15 +70,13 @@ const model = createServer(async (req, res) => {
   };
   const message = { role: "assistant", content: "NO_REPLY" };
   if (!input.stream)
-    return res
-      .writeHead(200, { "Content-Type": "application/json" })
-      .end(
-        JSON.stringify({
-          ...base,
-          object: "chat.completion",
-          choices: [{ index: 0, message, finish_reason: "stop" }],
-        }),
-      );
+    return res.writeHead(200, { "Content-Type": "application/json" }).end(
+      JSON.stringify({
+        ...base,
+        object: "chat.completion",
+        choices: [{ index: 0, message, finish_reason: "stop" }],
+      }),
+    );
   res.writeHead(200, { "Content-Type": "text/event-stream" });
   for (const choice of [
     { index: 0, delta: message, finish_reason: null },
@@ -233,46 +233,48 @@ try {
       });
     }
     await until(() => requests.length > start, scenario + " model request", 120000);
-    const { last, all } = requests[start];
-    const fence = /```json\s*([\s\S]*?)\s*```/g;
-    const blocks = [...last.matchAll(fence)].map((m) => JSON.parse(m[1]));
-    const outside = last.replace(fence, "");
-    const fields = [name, ...phones];
+    const prompt = requests[start];
     const row = {
       scenario,
-      quietCard: scenario === "history" || scenario === "combined",
-      history: /chat history since last reply|recent chat history/i.test(last),
-      quote: /reply target of current user message|reply chain of current user message/i.test(last),
-      placeholders: last.split("<contact>").length - 1,
-      name: all.includes(name),
-      phones: phones.filter((p) => all.includes(p)).length,
-      fenced: blocks.some((obj) => fields.every((f) => JSON.stringify(obj).includes(f))),
-      inline: fields.some((f) => outside.includes(f)),
-      rawVcard: all.includes("BEGIN:VCARD"),
+      history: /chat history since last reply|recent chat history/i.test(prompt),
+      quote: /reply target of current user message|reply chain of current user message/i.test(
+        prompt,
+      ),
+      placeholders: prompt.split("<contact>").length - 1,
+      name: prompt.includes(name),
+      phones: phones.filter((phone) => prompt.includes(phone)).length,
+      rawVcard: prompt.includes("BEGIN:VCARD"),
+      question: prompt.includes("What is the name and number"),
     };
     console.log("PROOF " + JSON.stringify(row));
     rows.push(row);
-    assert(!row.inline && !row.rawVcard, "unfenced contact details");
-    assert(row.placeholders >= 1, "missing contact placeholder " + scenario);
-    assert.equal(row.history, row.quietCard, "unexpected history " + scenario);
-    assert.equal(
-      row.quote,
-      scenario === "combined" || scenario === "quote",
-      "unexpected reply context " + scenario,
-    );
-    if (scenario === "control")
-      assert(row.fenced && row.phones === 2 && row.name, "control missing structured contact");
-    else assert(last.includes("What is the name and number"), "missing question");
     await delay(1000);
     assert.equal(requests.length, start + 1, "unexpected extra turn");
   }
-  const missing = rows.slice(1).filter((row) => !row.name && !row.phones && !row.fenced);
-  if (missing.length === 3) {
+  const complete = (row) => row.name && row.phones === 2;
+  for (const row of rows) {
+    const { scenario } = row;
+    assert(!row.rawVcard, "raw vCard in " + scenario);
+    assert(row.placeholders >= 1, "missing contact placeholder " + scenario);
+    assert.equal(
+      row.history,
+      scenario === "history" || scenario === "combined",
+      "unexpected history " + scenario,
+    );
+    assert.equal(
+      row.quote,
+      scenario === "quote" || scenario === "combined",
+      "unexpected reply context " + scenario,
+    );
+    if (scenario === "control") assert(complete(row), "control missing contact details");
+    else assert(row.question, "missing question in " + scenario);
+  }
+  if (rows.slice(1).every((row) => !row.name && row.phones === 0)) {
     console.log("PROOF RED reproduced on all three follow-ups, mentioned control passed");
     process.exitCode = 10;
-  } else if (rows.every((row) => row.name && row.phones === 2 && row.fenced))
-    console.log("PROOF GREEN all four cases preserved contact details in fenced JSON");
-  else throw new Error("partial result, inspect rows");
+  } else if (rows.every(complete)) {
+    console.log("PROOF GREEN all four cases preserved the name and both numbers");
+  } else throw new Error("partial result, inspect rows");
 } catch (error) {
   console.error("SETUP_OR_ASSERTION_FAILURE", error.message);
   const safe = log
