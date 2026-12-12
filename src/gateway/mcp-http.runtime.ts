@@ -21,6 +21,7 @@ import {
   applyEmbeddedToolEntryCap,
 } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
+import { isMemoryScribeSelection } from "../agents/knowledge-scribe-scope.js";
 import { loadNodeExecAvailability } from "../agents/node-exec-availability.js";
 import type { OpenClawSharedToolsOptions } from "../agents/openclaw-tools.types.js";
 import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
@@ -351,10 +352,15 @@ async function constructMcpLoopbackTools(
     }
     mediatedNativeTools.add(name);
   }
+  const includeNodeExecTool = context.nodeExecAllowed === true && mediatedNativeTools.size === 0;
+  const scribe = context.toolBindings?.knowledge_scribe;
+  const memoryImport = scribe === "memory" || isMemoryScribeSelection(scribe);
+  if (memoryImport && toolsAllow === undefined) {
+    mediatedNativeTools.add("read");
+  }
   for (const toolName of mediatedNativeTools) {
     excludeToolNames.delete(toolName);
   }
-  const includeNodeExecTool = context.nodeExecAllowed === true && mediatedNativeTools.size === 0;
   if (includeNodeExecTool) {
     excludeToolNames.delete("exec");
   }
@@ -392,6 +398,7 @@ async function constructMcpLoopbackTools(
     excludeToolNames,
     mediatedToolNames: mediatedNativeTools,
     preparedSandbox: params.preparedSandbox,
+    memoryImportRead: memoryImport && mediatedNativeTools.has("read"),
     includeNodeExecTool,
     nodeExecAvailable: params.nodeExecAvailability?.isAvailable,
     pairedNodeComputerUse: params.pairedComputerUseAvailability?.prepared,
