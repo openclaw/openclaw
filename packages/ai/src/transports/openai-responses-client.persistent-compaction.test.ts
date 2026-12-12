@@ -1,14 +1,22 @@
 import type { Context, Model } from "@openclaw/llm-core";
 import { Type } from "typebox";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { wrapStreamFnWithProviderPromptState } from "../../../../src/agents/embedded-agent-runner/provider-prompt-state.js";
+import {
+  type ProviderPromptState,
+  wrapStreamFnWithProviderPromptState,
+} from "../../../../src/agents/embedded-agent-runner/provider-prompt-state.js";
 import type { SessionEntry } from "../../../../src/agents/sessions/session-manager-types.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
-import { sdkUncitedCompletion } from "./openai-responses-continuation.test-support.js";
+import { sdkEvents, sdkUncitedCompletion } from "./openai-responses-continuation.test-support.js";
 import type { SdkResponse } from "./openai-responses-sdk.test-support.js";
-import { userMessage } from "./openai-stream-cases.test-support.js";
+import {
+  completedResponse,
+  outputItem,
+  userMessage,
+  wireCall,
+} from "./openai-stream-cases.test-support.js";
 import { buildProviderReplayContext } from "./provider-replay-context.js";
 
 const sseState = vi.hoisted(() => ({
@@ -28,7 +36,7 @@ const requestModel = makeProviderModel("openai-responses", "openai", "gpt-6.3-as
 }) satisfies Model<"openai-responses">;
 const tools = [{ name: "lookup", description: "lookup", parameters: Type.Object({}) }];
 
-describe("Persistent Responses deadline replay after transcript compaction", () => {
+describe("Persistent Responses replay after transcript compaction", () => {
   beforeEach(() => {
     cleanupSessionResources();
     sseState.outcomes.length = 0;
@@ -269,5 +277,134 @@ describe("Persistent Responses deadline replay after transcript compaction", () 
       { type: "function_call", call_id: "call_one" },
     ]);
     expect(JSON.stringify(input)).not.toContain("call_original");
+  });
+
+  it.each([
+    "committed",
+    "unstored",
+    "unmarked",
+    "other response",
+    "changed call",
+    "other result",
+    "duplicate",
+    "reordered",
+    "wrong name",
+    "missing",
+    "different account",
+    "other model",
+  ])("binds a compacted Persistent tool result to its original response: %s", async (scenario) => {
+    const model = { ...requestModel, reasoning: true };
+    const state: ProviderPromptState = {};
+    const stream = wrapStreamFnWithProviderPromptState({
+      streamFn: createOpenAIResponsesTransportStreamFn(),
+      state,
+      persistent: true,
+      effectiveContextTokenBudget: 272000,
+    });
+    const send = async (messages: Context["messages"], apiKey = "synthetic") =>
+      (
+        await stream(
+          model,
+          { messages, tools },
+          {
+            apiKey,
+            sessionId: "session-1",
+            onPayload: (payload) =>
+              payload && typeof payload === "object"
+                ? { ...payload, store: scenario !== "unstored" }
+                : payload,
+          },
+        )
+      ).result();
+    const reasoning = {
+      type: "reasoning",
+      id: "rs_cut",
+      summary: [],
+      encrypted_content: "opaque",
+    };
+    const batch = [
+      { ...wireCall("cut", "lookup"), status: "completed" },
+      { ...wireCall("second", "lookup"), status: "completed" },
+    ];
+    sseState.outcomes.push(
+      sdkEvents(
+        outputItem("added", reasoning),
+        outputItem("done", reasoning),
+        ...batch.flatMap((tool, i) => [
+          outputItem("added", { ...tool, arguments: "" }, i + 1),
+          outputItem("done", tool, i + 1),
+        ]),
+        completedResponse("resp_cut", [reasoning, ...batch], { store: scenario !== "unstored" }),
+      ),
+      sdkUncitedCompletion("resp_end", "done"),
+    );
+    const result = await send([userMessage("original task")]);
+    expect(result.stopReason, result.errorMessage).toBe("toolUse");
+    const calls = result.content.filter((item) => item.type === "toolCall");
+    expect(calls).toHaveLength(2);
+    if (!calls[0] || !calls[1]) {
+      throw new Error("Incomplete tool batch");
+    }
+    const firstCall = calls[0];
+    if (scenario !== "unmarked") {
+      state.persistentReasoning?.recordCompaction([result]);
+    }
+    const results = calls.map((call, i) => ({
+      role: "toolResult" as const,
+      toolName: scenario === "wrong name" ? "different" : call.name,
+      toolCallId:
+        scenario === "other result"
+          ? "call_other"
+          : scenario === "duplicate"
+            ? firstCall.id
+            : call.id,
+      content: [{ type: "text" as const, text: `executed ${i}` }],
+      isError: false,
+      timestamp: 2,
+    }));
+    const messages: Context["messages"] = [
+      userMessage("checkpoint"),
+      {
+        ...result,
+        model: scenario === "other model" ? "other" : result.model,
+        responseId: scenario === "other response" ? "resp_other" : result.responseId,
+        content:
+          scenario === "changed call"
+            ? [{ ...calls[0], arguments: { changed: true } }, calls[1]]
+            : calls,
+      },
+      ...(scenario === "reordered"
+        ? results.toReversed()
+        : scenario === "missing"
+          ? results.slice(1)
+          : results),
+    ];
+    const answer = await send(messages, scenario === "different account" ? "different" : undefined);
+    if (scenario !== "committed" && scenario !== "unstored") {
+      expect(answer.errorMessage).toContain("Persistent lost the response chain");
+      expect(sseState.requests).toHaveLength(1);
+      return;
+    }
+    expect(answer.stopReason, answer.errorMessage).toBe("stop");
+    expect(sseState.requests).toHaveLength(2);
+    if (scenario === "unstored") {
+      expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
+      expect(sseState.requests[1]?.input).toMatchObject([
+        { role: "user" },
+        reasoning,
+        ...batch,
+        { type: "function_call_output", call_id: "call_cut" },
+        { type: "function_call_output", call_id: "call_second" },
+      ]);
+      return;
+    }
+    expect(sseState.requests[1]).toMatchObject({
+      previous_response_id: "resp_cut",
+      reasoning: { experimental: { persistent: { deadline: "24h" } } },
+      input: [
+        { type: "function_call_output", call_id: "call_cut", output: "executed 0" },
+        { type: "function_call_output", call_id: "call_second", output: "executed 1" },
+      ],
+    });
   });
 });

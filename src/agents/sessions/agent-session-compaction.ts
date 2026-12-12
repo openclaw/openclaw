@@ -76,6 +76,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     tokensAfter: number,
     tokensBefore: number,
     details?: unknown,
+    previousAssistant?: AssistantMessage,
   ) => void;
   private assertContextReplacementActive?: () => void;
 
@@ -128,7 +129,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
   }
 
   [agentSessionSetContextReplacementHook](
-    callback: ((tokensAfter: number, tokensBefore: number, details?: unknown) => void) | undefined,
+    callback: AgentSessionCompaction["onContextReplaced"],
     assertActive?: () => void,
   ): void {
     this.onContextReplaced = callback;
@@ -470,11 +471,15 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         : append());
       const sessionContext = this.sessionManager.buildSessionContext();
       // Publish the committed replacement and accounting together after its receipt.
+      const previousAssistant = !isManual
+        ? this.agent.state.messages.findLast((message) => message.role === "assistant")
+        : undefined;
       this.agent.state.messages = sanitizeCompactionReplayMessages(sessionContext.messages);
       onContextReplaced?.(
         tokensAfter,
         completedCompaction.tokensBefore,
         completedCompaction.details,
+        previousAssistant,
       );
       return { entryId, tokensAfter };
     });

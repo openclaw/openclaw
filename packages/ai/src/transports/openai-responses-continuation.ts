@@ -101,7 +101,7 @@ function canonicalizeToolCallId(callId: unknown, itemId: unknown): unknown {
 
 type ResponsesContinuationToolCall = { callId: string; itemId?: string };
 
-function responseToolCalls(items: readonly unknown[]): ResponsesContinuationToolCall[] {
+export function responseToolCalls(items: readonly unknown[]): ResponsesContinuationToolCall[] {
   return items.flatMap((item) => {
     if (!isRecord(item) || item.type !== "function_call" || typeof item.call_id !== "string") {
       return [];
@@ -110,7 +110,7 @@ function responseToolCalls(items: readonly unknown[]): ResponsesContinuationTool
   });
 }
 
-function toolCallReplayShapes(call: ResponsesContinuationToolCall): string[] {
+export function toolCallReplayShapes(call: ResponsesContinuationToolCall): string[] {
   // Membership checks and same-owner map writes already tolerate duplicate spellings.
   return [
     call.callId,

@@ -1,7 +1,10 @@
+import type { Message } from "@openclaw/llm-core";
 import {
   recordResponsesContinuationState,
   resolveResponsesContinuationRequest,
+  responseToolCalls,
   responsesContinuationConnectionIdentity,
+  toolCallReplayShapes,
   type HttpContinuationIdentity,
   type ResponsesContinuationRequest,
   type ResponsesContinuationState,
@@ -9,7 +12,69 @@ import {
 
 type ContinuationResponse = Parameters<typeof recordResponsesContinuationState>[2];
 
+function compactedToolBaseline(
+  state: ResponsesContinuationState,
+  request: ResponsesContinuationRequest,
+  messages: readonly Message[],
+): ResponsesContinuationState | undefined {
+  const index = messages.findLastIndex((message) => message.role === "assistant");
+  const response = messages[index];
+  if (
+    response?.role !== "assistant" ||
+    response.stopReason !== "toolUse" ||
+    response.responseId !== state.lastResponseId ||
+    response.model !== request.model
+  ) {
+    return undefined;
+  }
+  const rawCalls = response.content.filter((item) => item.type === "toolCall");
+  const rawResults = messages.slice(index + 1).filter((message) => message.role === "toolResult");
+  if (
+    !rawCalls.length ||
+    rawCalls.length !== rawResults.length ||
+    rawCalls.some(
+      (call, i) => call.id !== rawResults[i]?.toolCallId || call.name !== rawResults[i]?.toolName,
+    )
+  ) {
+    return undefined;
+  }
+  const input = request.input;
+  if (!input || state.pendingToolCalls?.length) {
+    return undefined;
+  }
+  const lastResponseItems = state.lastResponseItems.filter((item) => item.type !== "reasoning");
+  const calls = responseToolCalls(lastResponseItems);
+  const lastCall = input.findLastIndex((item) => item.type === "function_call");
+  const start = lastCall + 1 - lastResponseItems.length;
+  if (!calls.length || start < 0) {
+    return undefined;
+  }
+  const results = input.slice(lastCall + 1).filter((item) => item.type === "function_call_output");
+  if (
+    results.length !== calls.length ||
+    calls.some((call, i) => !toolCallReplayShapes(call).includes(results[i]?.call_id ?? ""))
+  ) {
+    return undefined;
+  }
+  return {
+    ...state,
+    lastRequest: { ...state.lastRequest, input: input.slice(0, start) },
+    lastResponseItems,
+  };
+}
+
 export class PersistentResponsesTurn {
+  #compacted = false;
+
+  recordCompaction(messages: readonly Message[]) {
+    const response = messages.findLast((message) => message.role === "assistant");
+    this.#compacted = Boolean(
+      this.#previous &&
+      response?.stopReason === "toolUse" &&
+      response.responseId === this.#previous.lastResponseId,
+    );
+  }
+
   #identity?: string;
   #previous?: ResponsesContinuationState;
   #replay?: readonly unknown[];
@@ -18,12 +83,18 @@ export class PersistentResponsesTurn {
     params: HttpContinuationIdentity & {
       request: ResponsesContinuationRequest;
       resumingTool: boolean;
+      messages: readonly Message[];
     },
   ) {
     const identity = responsesContinuationConnectionIdentity(params);
-    const previous = this.#previous;
+    const compacted = this.#compacted;
+    this.#compacted = false;
+    const previous =
+      compacted && this.#previous
+        ? compactedToolBaseline(this.#previous, params.request, params.messages)
+        : this.#previous;
     const { request, continuationStatus } = resolveResponsesContinuationRequest(
-      previous && params.resumingTool
+      previous && (params.resumingTool || compacted)
         ? {
             ...previous,
             lastRequest: { ...previous.lastRequest, service_tier: params.request.service_tier },

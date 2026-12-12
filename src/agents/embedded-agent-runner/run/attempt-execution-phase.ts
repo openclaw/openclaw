@@ -15,6 +15,7 @@ import { agentSessionSetContextReplacementHook } from "../../sessions/agent-sess
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { log } from "../logger.js";
 import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
+import { getProviderPromptState } from "../provider-prompt-state.js";
 import type { EmbeddedAgentQueueHandle } from "../runs.js";
 import { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
 import { abortable as abortableWithSignal } from "./abortable.js";
@@ -50,11 +51,19 @@ export async function runEmbeddedAttemptExecutionPhase(
     input.runAbortController.signal.throwIfAborted();
     throw new Error("embedded attempt requires an active admitted run");
   }
-  activeSession[agentSessionSetContextReplacementHook]((tokensAfter) => {
-    declarePromptHistoryRewrite({ ...attempt, reason: "compaction" });
-    toolBase.skillInstructionDeliveryCache.clear();
-    attempt.onContextAccountingEvent?.({ kind: "compaction", tokensAfter });
-  }, assertActive);
+  activeSession[agentSessionSetContextReplacementHook](
+    (tokensAfter, _tokensBefore, _details, previousAssistant) => {
+      declarePromptHistoryRewrite({ ...attempt, reason: "compaction" });
+      if (previousAssistant && attempt.thinkLevel === "persistent") {
+        getProviderPromptState(attempt.runId).persistentReasoning?.recordCompaction([
+          previousAssistant,
+        ]);
+      }
+      toolBase.skillInstructionDeliveryCache.clear();
+      attempt.onContextAccountingEvent?.({ kind: "compaction", tokensAfter });
+    },
+    assertActive,
+  );
   let repairedRejectedProviderReplay = false;
   const diagnosticOwner = createDiagnosticEmbeddedRunOwner({
     sessionId: attempt.sessionId,
