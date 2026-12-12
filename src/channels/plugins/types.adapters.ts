@@ -695,6 +695,9 @@ type ChannelSecurityDmRouteContext<ResolvedAccount> = ChannelSecurityContext<Res
 };
 
 export type ChannelSecurityAdapter<ResolvedAccount = unknown> = {
+  resolveOpenGroupAccess?: (
+    ctx: ChannelSecurityContext<ResolvedAccount>,
+  ) => { detail: string; remediation: string } | null;
   /** Resolve configured direct-conversation permissions once per new execution admission. */
   resolveDirectToolPolicy?: (
     ctx: ChannelDirectToolPolicyContext,

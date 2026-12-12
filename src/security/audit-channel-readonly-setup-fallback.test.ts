@@ -4,21 +4,24 @@ import type { OpenClawConfig } from "../config/config.js";
 import { stubAuditChannelPlugin } from "./audit-channel-test-helpers.js";
 
 type CollectParams = Parameters<
-  typeof import("./audit-channel.js").collectChannelSecurityFindingsCore
+  typeof import("./audit-channel.js").collectChannelSecurityAuditCore
 >[0];
 
 const {
-  collectChannelSecurityFindingsMock,
+  collectChannelSecurityAuditMock,
   listReadOnlyChannelPluginsForConfigMock,
   hasConfiguredChannelsForReadOnlyScopeMock,
 } = vi.hoisted(() => ({
-  collectChannelSecurityFindingsMock: vi.fn(async (_params: CollectParams) => [
-    {
-      checkId: "channels.telegram.setup_fallback_audited",
-      severity: "warn",
-      title: "Telegram setup fallback audited",
-    },
-  ]),
+  collectChannelSecurityAuditMock: vi.fn(async (_params: CollectParams) => ({
+    findings: [
+      {
+        checkId: "channels.telegram.setup_fallback_audited",
+        severity: "warn",
+        title: "Telegram setup fallback audited",
+      },
+    ],
+    openInboundPolicies: [],
+  })),
   listReadOnlyChannelPluginsForConfigMock: vi.fn(),
   hasConfiguredChannelsForReadOnlyScopeMock: vi.fn(),
 }));
@@ -43,7 +46,7 @@ vi.mock("../plugins/channel-plugin-ids.js", () => ({
 
 // mock-isolation: Capture delegated setup-fallback plugins without invoking real channel security collectors.
 vi.mock("./audit-channel.collect.runtime.js", () => ({
-  collectChannelSecurityFindings: collectChannelSecurityFindingsMock,
+  collectChannelSecurityAudit: collectChannelSecurityAuditMock,
 }));
 
 const collectNoFindings = vi.hoisted(() => vi.fn(() => []));
@@ -100,7 +103,7 @@ describe("security audit channel read-only setup fallback", () => {
       includePersistedAuthState: true,
       includeSetupFallbackPlugins: true,
     });
-    const collectParams = collectChannelSecurityFindingsMock.mock.calls[0]?.[0];
+    const collectParams = collectChannelSecurityAuditMock.mock.calls[0]?.[0];
     expect(collectParams?.cfg).toBe(cfg);
     expect(collectParams?.sourceConfig).toBe(cfg);
     expect(collectParams?.plugins).toStrictEqual([plugin]);

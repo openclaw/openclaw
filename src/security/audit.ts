@@ -1004,6 +1004,53 @@ async function createAuditExecutionContext(
   };
 }
 
+async function collectConfiguredChannelAudit(context: AuditExecutionContext) {
+  const { cfg, env, stateDir } = context;
+  let shouldAuditChannelSecurity: boolean;
+  if (context.plugins !== undefined) {
+    shouldAuditChannelSecurity = true;
+  } else {
+    const { hasConfiguredChannelsForReadOnlyScopeAsync, resolveConfiguredChannelPluginIdsAsync } =
+      await import("../plugins/channel-plugin-ids.js");
+    shouldAuditChannelSecurity =
+      (await hasConfiguredChannelsForReadOnlyScopeAsync({
+        config: cfg,
+        activationSourceConfig: context.sourceConfig,
+        workspaceDir: context.workspaceDir,
+        env,
+      })) ||
+      (
+        await resolveConfiguredChannelPluginIdsAsync({
+          config: cfg,
+          activationSourceConfig: context.sourceConfig,
+          workspaceDir: context.workspaceDir,
+          env,
+        })
+      ).length > 0;
+  }
+  if (shouldAuditChannelSecurity) {
+    const channelPlugins =
+      context.plugins ??
+      (await (
+        await import("../channels/plugins/read-only.js")
+      ).listReadOnlyChannelPluginsForConfigAsync(cfg, {
+        activationSourceConfig: context.sourceConfig,
+        workspaceDir: context.workspaceDir,
+        env,
+        stateDir,
+        includePersistedAuthState: true,
+        includeSetupFallbackPlugins: true,
+      }));
+    const { collectChannelSecurityAudit } = await import("./audit-channel.collect.runtime.js");
+    return await collectChannelSecurityAudit({
+      cfg,
+      sourceConfig: context.sourceConfig,
+      plugins: channelPlugins,
+    });
+  }
+  return undefined;
+}
+
 export async function runSecurityAuditCore(
   opts: SecurityAuditOptions,
 ): Promise<SecurityAuditReport> {
@@ -1022,7 +1069,11 @@ export async function runSecurityAuditCore(
         })
         .plugins.flatMap((plugin) => (plugin.packageChannel ? [plugin.packageChannel] : []))
     : [];
-  const openInboundPolicies = listConfiguredOpenInboundPolicyPaths(cfg, channelMetadata);
+  const channelAudit = await collectConfiguredChannelAudit(context);
+  const openInboundPolicies = [
+    ...listConfiguredOpenInboundPolicyPaths(cfg, channelMetadata),
+    ...(channelAudit?.openInboundPolicies ?? []),
+  ];
 
   findings.push(...collectNodeRuntimeSecurityFindings());
 
@@ -1040,7 +1091,12 @@ export async function runSecurityAuditCore(
   );
   findings.push(...(await collectPluginSecurityAuditFindings(context)));
   findings.push(...collectElevatedFindings(cfg));
-  findings.push(...collectExecRuntimeFindings(cfg, openInboundPolicies));
+  findings.push(
+    ...collectExecRuntimeFindings(
+      cfg,
+      openInboundPolicies.map((policy) => policy.path),
+    ),
+  );
   findings.push(...(await collectAgentSkillMcpBoundaryFindings({ cfg, stateDir })));
   const hooksGatewayAuthCfg = shouldMaterializeHooksGatewayAuthRefs(cfg)
     ? await materializeAuditGatewayAuthRefs({
@@ -1101,50 +1157,7 @@ export async function runSecurityAuditCore(
     );
   }
 
-  let shouldAuditChannelSecurity: boolean;
-  if (context.plugins !== undefined) {
-    shouldAuditChannelSecurity = true;
-  } else {
-    const { hasConfiguredChannelsForReadOnlyScopeAsync, resolveConfiguredChannelPluginIdsAsync } =
-      await import("../plugins/channel-plugin-ids.js");
-    shouldAuditChannelSecurity =
-      (await hasConfiguredChannelsForReadOnlyScopeAsync({
-        config: cfg,
-        activationSourceConfig: context.sourceConfig,
-        workspaceDir: context.workspaceDir,
-        env,
-      })) ||
-      (
-        await resolveConfiguredChannelPluginIdsAsync({
-          config: cfg,
-          activationSourceConfig: context.sourceConfig,
-          workspaceDir: context.workspaceDir,
-          env,
-        })
-      ).length > 0;
-  }
-  if (shouldAuditChannelSecurity) {
-    const channelPlugins =
-      context.plugins ??
-      (await (
-        await import("../channels/plugins/read-only.js")
-      ).listReadOnlyChannelPluginsForConfigAsync(cfg, {
-        activationSourceConfig: context.sourceConfig,
-        workspaceDir: context.workspaceDir,
-        env,
-        stateDir,
-        includePersistedAuthState: true,
-        includeSetupFallbackPlugins: true,
-      }));
-    const { collectChannelSecurityFindings } = await import("./audit-channel.collect.runtime.js");
-    findings.push(
-      ...(await collectChannelSecurityFindings({
-        cfg,
-        sourceConfig: context.sourceConfig,
-        plugins: channelPlugins,
-      })),
-    );
-  }
+  findings.push(...(channelAudit?.findings ?? []));
 
   const deepProbeResult = context.deep
     ? await (
