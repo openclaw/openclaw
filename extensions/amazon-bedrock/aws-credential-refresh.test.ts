@@ -1165,6 +1165,7 @@ it("keeps shared embedding credential recovery alive for another concurrent call
       expect(signed).toHaveLength(1);
       expect(signed[0]?.url).toContain("/invoke");
       expect(signed[0]?.amzDate).toMatch(/^\d{8}T\d{6}Z$/);
+      expect(tokenRequests).toBe(4);
     });
   });
 });
