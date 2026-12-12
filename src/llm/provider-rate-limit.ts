@@ -383,12 +383,24 @@ function waitAtGate(gate: Gate, options: WaitOptions): Promise<void> {
   });
 }
 
-/** Operator recovery: drop every learned provider floor and release queued sends now. */
-export function clearProviderRateLimitGates(): void {
-  const cleared = new Set(gates.values());
-  gates.clear();
-  for (const gate of cleared) {
+/**
+ * Operator recovery for the given credentials only: drop their learned floors and release their
+ * queued sends. A gate that another credential also shares keeps its deadline and pacing.
+ */
+export function clearProviderRateLimitGates(credentials: Iterable<string>): void {
+  const owned = new Set(Array.from(credentials, (value) => rateLimitKey("", undefined, value)));
+  for (const gate of new Set(gates.values())) {
+    const held = [...gate.keys].flatMap((key) => {
+      const at = key.indexOf(":credential:");
+      return at < 0 ? [] : [key.slice(at)];
+    });
+    if (!held.length || !held.every((key) => owned.has(key))) {
+      continue;
+    }
     clearTimeout(gate.timer);
+    for (const key of gate.keys) {
+      gates.delete(key);
+    }
     gate.queue.splice(0).forEach((waiter) => finish(waiter));
   }
 }
