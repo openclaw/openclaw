@@ -861,7 +861,7 @@ export async function readGitTagSnapshot(params: {
       !ref ||
       !ref.startsWith("refs/tags/") ||
       ref.length === "refs/tags/".length ||
-      [...ref].some(
+      Array.from(ref).some(
         (character) => character.charCodeAt(0) <= 0x20 || character.charCodeAt(0) === 0x7f,
       ) ||
       extra !== undefined ||

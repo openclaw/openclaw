@@ -261,6 +261,58 @@ it("reports exhausted Git discovery without retrying from status reads and clear
   expect(install).toHaveBeenCalledTimes(2);
 });
 
+it.each([
+  { state: "cold", enabled: true },
+  { state: "cached", enabled: false },
+  { state: "campaign", enabled: true },
+] as const)(
+  "retains unavailable configless Git observation ($state)",
+  async ({ state, enabled }) => {
+    const failed = createDevGitStatus({ branch: null, upstream: null, fetchOk: null });
+    const observed: UpdateCheckResult = {
+      ...failed,
+      error: { status: "failed", message: "Git discovery timed out", timeoutMs: 120_000 },
+      git: { ...failed.git, error: "Git discovery timed out" },
+    };
+    install.mockResolvedValueOnce(discovered(observed));
+    await lifecycle.initialize();
+    if (state === "cached") {
+      stalePackageSchedule("beta");
+    } else if (state === "campaign") {
+      announcePackageCampaign();
+    }
+    const cached = getUpdateSchedule();
+    const campaign = campaignOwner.getState();
+    const config = makeConfig(null, enabled);
+    for (let read = 0; read < 2; read++) {
+      const result = await status(config);
+      expect(result).not.toHaveProperty("effectiveChannel");
+      expect(result.schedule).toMatchObject({
+        channel: state === "cold" ? "unknown" : state === "cached" ? "beta" : "stable",
+        autoEnabled: enabled,
+        install: { kind: "git", git: { status: "unavailable", reason: "git-unavailable" } },
+      });
+      expect(result.schedule.target).toEqual(cached?.target);
+      expect(result.schedule.campaign).toEqual(campaign);
+      expect(getUpdateSchedule()).toBe(cached);
+      expect(campaignOwner.getState()).toBe(campaign);
+    }
+    const { getUpdateEffectiveChannel } = await import("../../infra/update-startup.js");
+    await expect(getUpdateEffectiveChannel(observed)).rejects.toMatchObject({
+      reason: "git-target-lookup-failed",
+    });
+    expect(install).toHaveBeenCalledOnce();
+    expect((await status(makeConfig("beta", enabled))).effectiveChannel).toBe("beta");
+    expect(install).toHaveBeenCalledOnce();
+    if (state === "cold") {
+      install.mockResolvedValueOnce(installAt("package", "/openclaw", { packageManager: "npm" }));
+      await status(makeConfig("dev"), { refreshCheckout: true });
+      expect((await status(config)).effectiveChannel).toBe("stable");
+      expect(install).toHaveBeenCalledTimes(2);
+    }
+  },
+);
+
 it.each(["replace", "remove"])("uses current channel after history lookup (%s)", async (change) => {
   let config = makeConfig();
   cache({

@@ -70,8 +70,12 @@ type UpdateCheckState = {
   autoLastAttemptAt?: string;
 };
 
-export async function getUpdateEffectiveChannel(): Promise<UpdateChannel> {
-  const { status } = await currentUpdateCheckLifecycle().initialize();
+// Status reuses captured failures without retrying discovery; callers without
+// a snapshot retain the lifecycle owner's initialization and retry behavior.
+export async function getUpdateEffectiveChannel(
+  capturedStatus?: UpdateCheckResult,
+): Promise<UpdateChannel> {
+  const status = capturedStatus ?? (await currentUpdateCheckLifecycle().initialize()).status;
   return resolveEffectiveUpdateChannel({
     currentVersion: VERSION,
     installKind: status.installKind,
