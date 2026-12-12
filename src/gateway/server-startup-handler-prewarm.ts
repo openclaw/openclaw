@@ -50,6 +50,29 @@ function gatewayPrewarmItems(getConfig: () => OpenClawConfig): GatewayHandlerPre
     { name: "agent-events", load: () => import("./server-chat.js") },
     { name: "session-key", load: () => import("./server-session-key.js") },
     {
+      name: "reply-runtime",
+      load: async (isCancelled) => {
+        const { loadGetReplyFromConfigRuntime } =
+          await import("../auto-reply/reply/dispatch-from-config.runtime-loaders.js");
+        if (isCancelled()) {
+          return;
+        }
+        const { prewarmConfigDrivenReplyRuntime } = await loadGetReplyFromConfigRuntime();
+        if (!isCancelled()) {
+          await prewarmConfigDrivenReplyRuntime();
+        }
+      },
+    },
+    {
+      name: "coding-tools",
+      load: async (isCancelled) => {
+        const { prewarmCodingToolAssembly } = await import("../agents/agent-tools.preparation.js");
+        if (!isCancelled()) {
+          await prewarmCodingToolAssembly();
+        }
+      },
+    },
+    {
       name: "context-window-cache",
       notBeforeMs: 5_000,
       load: async (isCancelled) => {

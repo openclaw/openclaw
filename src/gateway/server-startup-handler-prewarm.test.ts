@@ -31,6 +31,20 @@ const mocks = vi.hoisted(() => ({
     mocks.events.push("plugins");
     return { plugins: [] };
   }),
+  prewarmConfigDrivenReplyRuntime: vi.fn(async () => {}),
+  loadGetReplyFromConfigRuntime: vi.fn(async () => ({
+    prewarmConfigDrivenReplyRuntime: mocks.prewarmConfigDrivenReplyRuntime,
+  })),
+  replyLoaderImport: undefined as
+    | { started: { resolve: () => void }; release: { promise: Promise<void> } }
+    | undefined,
+  replyLoaderModule: async () => {
+    mocks.replyLoaderImport?.started.resolve();
+    await mocks.replyLoaderImport?.release.promise;
+    return { loadGetReplyFromConfigRuntime: mocks.loadGetReplyFromConfigRuntime };
+  },
+  prewarmCodingToolAssembly: vi.fn(async () => {}),
+  runGitReadOperation: vi.fn(async () => undefined),
 }));
 
 // mock-isolation: Exercise scheduling and cancellation without allocating repository containers.
@@ -67,6 +81,18 @@ vi.mock("./server-methods/core-handlers.js", async () => {
     }),
   };
 });
+// mock-isolation: Hold and count reply pipeline loads without loading the agent runtimes.
+vi.mock("../auto-reply/reply/dispatch-from-config.runtime-loaders.js", () =>
+  mocks.replyLoaderModule(),
+);
+// mock-isolation: Count tool assembly warmups without compiling the tool graph.
+vi.mock("../agents/agent-tools.preparation.js", () => ({
+  prewarmCodingToolAssembly: mocks.prewarmCodingToolAssembly,
+}));
+// mock-isolation: Detect workspace Git reads without starting a worker or running Git.
+vi.mock("../infra/git-read-cache.js", () => ({
+  runGitReadOperation: mocks.runGitReadOperation,
+}));
 vi.mock("../agents/context.js", () => ({
   prewarmContextWindowCacheAfterReady: mocks.prewarmContextWindowCacheAfterReady,
 }));
@@ -140,6 +166,61 @@ it("prewarms handlers and Memory Core without executing requests", async () => {
   expect(mocks.prewarmMemorySearchWorker).toHaveBeenCalledExactlyOnceWith(cfg);
 });
 
+it("prepares the reply pipeline and coding tools without reading an agent workspace", async () => {
+  const cfg: OpenClawConfig = {
+    agents: {
+      entries: {
+        ops: { workspace: "/srv/agents/ops" },
+        research: { workspace: "/srv/agents/research" },
+      },
+    },
+  };
+
+  schedule({ getConfig: () => cfg });
+  await drainPrewarm();
+
+  expect(mocks.loadGetReplyFromConfigRuntime).toHaveBeenCalledOnce();
+  expect(mocks.prewarmConfigDrivenReplyRuntime).toHaveBeenCalledOnce();
+  expect(mocks.prewarmCodingToolAssembly).toHaveBeenCalledOnce();
+  expect(mocks.runGitReadOperation).not.toHaveBeenCalled();
+  expect(mocks.executeRequest).not.toHaveBeenCalled();
+});
+
+it("does not load the reply resolver when stopped during the reply loader import", async () => {
+  const started = createDeferred();
+  const release = createDeferred();
+  mocks.replyLoaderImport = { started, release };
+  // mock-isolation: Reevaluate the held reply loader module for this import.
+  vi.doMock("../auto-reply/reply/dispatch-from-config.runtime-loaders.js", () =>
+    mocks.replyLoaderModule(),
+  );
+  try {
+    const sidecar = schedule();
+    let importStarted = false;
+    void started.promise.then(() => {
+      importStarted = true;
+    });
+    await vi.waitFor(
+      async () => {
+        await vi.advanceTimersToNextTimerAsync();
+        expect(importStarted).toBe(true);
+      },
+      { timeout: 10_000 },
+    );
+
+    const stopping = sidecar.stop();
+    release.resolve();
+    await stopping;
+    await drainPrewarm();
+  } finally {
+    mocks.replyLoaderImport = undefined;
+    release.resolve();
+  }
+
+  expect(mocks.loadGetReplyFromConfigRuntime).not.toHaveBeenCalled();
+  expect(mocks.prewarmConfigDrivenReplyRuntime).not.toHaveBeenCalled();
+});
+
 it("leaves browser handlers cold when Control UI is explicitly disabled", async () => {
   const cfg: OpenClawConfig = { gateway: { controlUi: { enabled: false } } };
   schedule({ getConfig: () => cfg });
@@ -148,6 +229,8 @@ it("leaves browser handlers cold when Control UI is explicitly disabled", async 
   expect(mocks.events).not.toContain("handlers");
   expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();
   expect(mocks.listManagedPlugins).not.toHaveBeenCalled();
+  expect(mocks.prewarmConfigDrivenReplyRuntime).toHaveBeenCalledOnce();
+  expect(mocks.prewarmCodingToolAssembly).toHaveBeenCalledOnce();
   expect(mocks.prewarmContextWindowCacheAfterReady).toHaveBeenCalledExactlyOnceWith({
     config: cfg,
     isCancelled: expect.any(Function),
@@ -224,6 +307,8 @@ it("skips optional discovery if foreground work arrives after admission", async 
   });
   await drainPrewarm();
   expect(mocks.prewarmMemorySearchWorker).not.toHaveBeenCalled();
+  expect(mocks.prewarmConfigDrivenReplyRuntime).not.toHaveBeenCalled();
+  expect(mocks.prewarmCodingToolAssembly).not.toHaveBeenCalled();
   expect(mocks.prewarmGatewaySessionHistory).toHaveBeenCalledOnce();
 });
 
@@ -319,6 +404,18 @@ it("skips delayed context preparation when memory falls after history was warmed
   await drainPrewarm();
   expect(mocks.prewarmContextWindowCacheAfterReady).not.toHaveBeenCalled();
   expect(mocks.listManagedPlugins).not.toHaveBeenCalled();
+});
+
+it("leaves the reply pipeline and coding tools cold when memory falls after startup", async () => {
+  const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+  mocks.prewarmGatewaySessionHistory.mockImplementationOnce(async () => {
+    lowMemory.mockReturnValue(true);
+  });
+  schedule();
+  await drainPrewarm();
+  expect(mocks.prewarmGatewaySessionHistory).toHaveBeenCalledOnce();
+  expect(mocks.prewarmConfigDrivenReplyRuntime).not.toHaveBeenCalled();
+  expect(mocks.prewarmCodingToolAssembly).not.toHaveBeenCalled();
 });
 
 it("checks memory between dependency template preparations", async () => {
