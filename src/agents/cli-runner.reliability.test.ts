@@ -77,6 +77,7 @@ import { persistCliSessionBindingResult } from "./cli-session-store.js";
 import * as cliTranscript from "./command/attempt-execution.helpers.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "./harness/hook-history.js";
+import { MISSING_REPLY_NOTICE_TEXT } from "./reply-completion.js";
 import { SessionManager } from "./sessions/session-manager.js";
 
 const MAX_CLI_SESSION_HISTORY_MESSAGES = MAX_AGENT_HOOK_HISTORY_MESSAGES;
@@ -1752,12 +1753,22 @@ describe("runCliAgent reliability", () => {
   it.each([
     { text: "   ", expectation: "optional", disposition: "empty" },
     { text: SILENT_REPLY_TOKEN, expectation: "optional", disposition: "silent" },
-    { text: "   ", expectation: "required", disposition: undefined },
-    { text: "   ", expectation: "result-required", disposition: undefined },
-    { text: SILENT_REPLY_TOKEN, expectation: "result-required", disposition: undefined },
+    { text: "   ", expectation: "required", disposition: undefined, emptyResponse: true },
+    {
+      text: "   ",
+      expectation: "result-required",
+      disposition: undefined,
+      emptyResponse: true,
+    },
+    {
+      text: SILENT_REPLY_TOKEN,
+      expectation: "result-required",
+      disposition: undefined,
+      incompleteTurn: true,
+    },
   ] as const)(
     "settles $expectation CLI output $text according to its reply obligation",
-    async ({ text, expectation, disposition }) => {
+    async ({ text, expectation, disposition, emptyResponse, incompleteTurn }) => {
       const hookRunner = createLifecycleHooks(["llm_output"]);
       supervisorSpawnMock.mockResolvedValueOnce(makeManagedRun({ stdout: text }));
 
@@ -1773,7 +1784,17 @@ describe("runCliAgent reliability", () => {
         expect(result.meta.terminalReply).toEqual({ disposition });
         expect(result.meta.executionTrace?.fallbackUsed).toBe(false);
         expect(hookRunner.runLlmOutput).toHaveBeenCalledOnce();
-      } else {
+      } else if (incompleteTurn) {
+        const result = await operation;
+        expect(result.meta.error).toEqual({
+          kind: "incomplete_turn",
+          message: MISSING_REPLY_NOTICE_TEXT,
+          fallbackSafe: false,
+        });
+        expect(result.meta.terminalReply).toEqual({ disposition: "empty" });
+        expect(result.meta.executionTrace?.fallbackUsed).toBe(false);
+        expect(hookRunner.runLlmOutput).toHaveBeenCalledOnce();
+      } else if (emptyResponse) {
         await expect(operation).rejects.toMatchObject({ reason: "empty_response" });
         expect(hookRunner.runLlmOutput).not.toHaveBeenCalled();
       }
