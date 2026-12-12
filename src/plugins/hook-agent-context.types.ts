@@ -108,5 +108,9 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   /** Present only for post-policy prompt enrichment hooks that requested tool authority. */
   toolAuthority?: PluginHookToolAuthority;
   /** Checks this prompt hook handler's result-acceptance lifetime. */
-  readonly hookInvocation?: Readonly<{ assertActive(): void }>;
+  readonly hookInvocation?: Readonly<{
+    assertActive(): void;
+    cacheOnly?: boolean;
+    signal?: AbortSignal;
+  }>;
 };

@@ -1,7 +1,7 @@
 import {
-  finishGoalContinuationSettlement,
-  withGoalContinuationSettlement,
-} from "../../auto-reply/reply/goal-continuation-return.js";
+  deliverGoalCommandResult,
+  resumeParkedGoal,
+} from "../../auto-reply/reply/goal-continuation.js";
 import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../../gateway/operator-run-recovery.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
@@ -145,6 +145,7 @@ function buildCompletionEvent(
 }
 
 const log = createSubsystemLogger("agents/subagent-completion-inbox");
+const goalResumeRuns = new Map<string, string>();
 
 export async function deliverSubagentCompletions(
   rows: readonly SessionInboxRow[],
@@ -374,10 +375,8 @@ export async function deliverSubagentCompletions(
     const deliverWithGoal = async () => {
       // A follow-up caller awaits one reply; the delivering turn continues it.
       const followup = pause ? undefined : getFollowupForCohort(cohort);
-      const delivery = await withGoalContinuationSettlement(
-        cohort,
-        idempotencyKey,
-        () => true,
+      const delivery = await deliverGoalCommandResult(
+        { sessionKey: requesterSessionKey, runId: idempotencyKey, input: controllerInput },
         () =>
           withSubagentProgressDraft(cohort, idempotencyKey, () =>
             followup
@@ -399,9 +398,15 @@ export async function deliverSubagentCompletions(
         delivered: delivery.delivered,
         finalAssistantVisibleText: delivery.finalAssistantVisibleText,
       });
-      // An armed yield batch resumes its Goal after the batch commit, in the settle path.
-      if (cohort.length > 0 && cohort.every((entry) => !entry.requesterSettleWake)) {
-        await finishGoalContinuationSettlement(cohort, delivery.delivered);
+      if (!pause && delivery.delivered) {
+        // An armed yield batch resumes its Goal after the batch commit, in the settle path.
+        if (cohort.some((entry) => entry.requesterSettleWake)) {
+          for (const entry of cohort) {
+            goalResumeRuns.set(entry.runId, idempotencyKey);
+          }
+        } else {
+          await resumeParkedGoal(requesterSessionKey, idempotencyKey);
+        }
       }
       return delivery;
     };
@@ -445,6 +450,15 @@ export function drainSubagentCompletionInbox(entry: {
   requesterAgentId?: string;
 }): Promise<void> {
   return drainSessionInbox(subagentCompletionInboxTarget(entry));
+}
+
+/** Resumes a Goal parked on a yield batch once its wake commit lands. */
+export async function resumeGoalAfterBatch(entry: SubagentRunRecord): Promise<void> {
+  const runId = goalResumeRuns.get(entry.runId);
+  goalResumeRuns.delete(entry.runId);
+  if (runId) {
+    await resumeParkedGoal(entry.requesterSessionKey, runId);
+  }
 }
 
 /** Only a requester with children can be owed a completion; others never touch the inbox. */

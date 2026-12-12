@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { revokeGoalContinuationReturn } from "../../../auto-reply/reply/goal-continuation-return.js";
 import { prepareGatewayContextBindingOwner } from "../../../plugins/runtime/gateway-context-binding-owner.js";
 import {
   bindGatewayContextResolver,
@@ -278,7 +277,6 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
 
   retireCompletionAuthority(observed: SubagentRunRecord): void {
     const entry = this.currentValue(observed);
-    revokeGoalContinuationReturn(entry);
     this.retiredCompletionEntries.add(getSubagentRunRuntimeKey(entry));
     this.releaseCompletionAuthority(entry);
   }
@@ -702,7 +700,6 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
   }
 
   override clear(): void {
-    this.forEach(revokeGoalContinuationReturn);
     for (const { entry } of this.completionAuthorities.values()) {
       this.releaseCompletionAuthority(entry);
     }

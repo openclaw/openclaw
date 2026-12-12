@@ -151,6 +151,7 @@ export async function runEmbeddedAttemptPromptPhase(
       runAbortSignal: input.runAbortController.signal,
       getPluginToolRoutes: () => promptToolPolicy.current.getPluginToolRoutes(),
       workspaceMemoryPath: prepared.bootstrap.workspaceMemoryPath,
+      projectMemoryBudget: prepared.systemPrompt.projectMemoryBudget,
       hasBaselineTools: promptToolPolicy.hasBaselineTools,
       setActiveSessionSystemPrompt,
       applyPromptBuildToolsAllow: (toolsAllow, pruneForDecision) => {

@@ -1,8 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import {
-  finishGoalContinuationSettlement,
-  revokeGoalContinuationReturn,
-} from "../../../auto-reply/reply/goal-continuation-return.js";
+import { dropParkedGoal } from "../../../auto-reply/reply/goal-continuation.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import { isGatewayRestartDrainError } from "../../../process/gateway-work-admission.js";
 import { getCurrentSessionControllerOwner } from "../../../sessions/session-controller.context.js";
@@ -165,7 +162,7 @@ export async function retireSubagentObligationsInContext(
           return;
         }
         clearRequesterSettleWait(context, scope);
-        revokeGoalContinuationReturn(published);
+        dropParkedGoal(published.requesterSessionKey);
         const requesterAgentId = resolveSubagentRequesterAgentId(
           context.options.getRuntimeConfig(),
           published,
@@ -390,19 +387,16 @@ export function scheduleRequesterSettleWake(
               return;
             }
             // An owed row keeps the wake armed; the inbox retry or the sweeper delivers it.
-            if (
-              !(await (
-                await import("../subagent-completion-inbox.js")
-              ).drainSubagentCompletionInboxForChild(entry))
-            ) {
+            const inbox = await import("../subagent-completion-inbox.js");
+            if (!(await inbox.drainSubagentCompletionInboxForChild(entry))) {
               return;
             }
-            const cohort = [entry];
+            const delivered = entry;
             await completeBatch(
-              cohort,
+              [delivered],
               admittedWake.rearmGeneration,
               { delivered: true, path: "direct" },
-              () => finishGoalContinuationSettlement(cohort, true),
+              () => inbox.resumeGoalAfterBatch(delivered),
             );
           } catch (error: unknown) {
             if (isGatewayRestartDrainError(error)) {

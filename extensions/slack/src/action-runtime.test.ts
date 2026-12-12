@@ -1,6 +1,11 @@
 import { WebClient } from "@slack/web-api";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SlackActionContext } from "./action-runtime.js";
@@ -414,7 +419,6 @@ it("authorizes a context-only download and reports unavailable attachments", asy
     expect.objectContaining({
       channelId: "C_ALLOWED",
       cfg,
-      maxBytes: 20 * 1024 * 1024,
     }),
   );
   expect(result.details).toMatchObject({
@@ -423,11 +427,44 @@ it("authorizes a context-only download and reports unavailable attachments", asy
   });
 });
 
+it("downloads with a limit changed during the turn and names the key when over it", async () => {
+  setRuntimeConfigSnapshot(slackConfig({ mediaMaxMb: 20 }));
+  const turnConfig = getRuntimeConfigSnapshot({ capture: true }) ?? slackConfig();
+  setRuntimeConfigSnapshot(slackConfig({ mediaMaxMb: 250 }));
+  downloadSlackFile.mockImplementationOnce(async (_fileId, opts) => {
+    if (opts && typeof opts === "object" && "onOverLimit" in opts) {
+      const { onOverLimit } = opts;
+      if (typeof onOverLimit === "function") {
+        onOverLimit();
+      }
+    }
+    return null;
+  });
+  try {
+    const result = await handleSlackAction(
+      { action: "downloadFile", fileId: "F123", to: "channel:C1" },
+      turnConfig,
+    );
+    expect(downloadSlackFile).toHaveBeenCalledWith(
+      "F123",
+      expect.objectContaining({ maxBytes: 250 * 1024 * 1024 }),
+    );
+    expect(result.details).toMatchObject({
+      ok: false,
+      error:
+        "File could not be downloaded: larger than the 250MB limit; send a smaller file or share it another way, or an operator can raise channels.slack.mediaMaxMb.",
+    });
+  } finally {
+    clearRuntimeConfigSnapshot();
+  }
+});
+
 it("returns non-image downloadFile results as file metadata instead of image content", async () => {
   downloadSlackFile.mockResolvedValueOnce({
     path: "/tmp/openclaw-media/report.pdf",
     contentType: "application/pdf",
     placeholder: "[Slack file: report.pdf (fileId: F123)]",
+    size: 1024,
   });
 
   const result = await handleSlackAction(

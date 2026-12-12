@@ -123,6 +123,8 @@ export type CliOutput = {
   acceptedSessionSpawns?: AcceptedSessionSpawn[];
   /** The latest sign-in button a tool asked the reply to show. */
   latestMcpConnectAction?: McpConnectAction;
+  /** Successful scheduler (automations/cron) adds this turn, for the reminder guard. */
+  successfulCronAdds?: number;
   yielded?: true;
   yieldAcknowledgment?: string;
 };
