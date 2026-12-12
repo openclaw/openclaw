@@ -42,7 +42,6 @@ it("updates Slack delay and flushes newly buffered top-level keys before immedia
         ephemeral: true,
         sessionPrefix: "slack:slash",
       },
-      mediaMaxBytes: 1024,
       mediaLimit: {
         maxBytes: 1024,
         source: "channel" as const,

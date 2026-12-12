@@ -3,6 +3,7 @@ import {
   createTestRegistry,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { imessageSetupPlugin } from "../channel.setup.js";
 import {
   matchIMessageAcpConversation,
   normalizeIMessageAcpConversationId,
@@ -15,7 +16,7 @@ export function installIMessageConfiguredBindingRegistryForTest(): void {
         pluginId: "imessage",
         source: "test",
         plugin: {
-          id: "imessage",
+          ...imessageSetupPlugin,
           bindings: {
             compileConfiguredBinding: ({ conversationId }) =>
               normalizeIMessageAcpConversationId(conversationId),

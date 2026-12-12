@@ -10,6 +10,7 @@ import {
   getImageMetadata,
   probeVideoDimensions,
 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { isSingleUseReplyToMode } from "openclaw/plugin-sdk/reply-reference";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -135,11 +136,6 @@ export async function sendMessageTelegram(
     const mediaUrls = (opts.mediaUrls?.length ? opts.mediaUrls : [opts.mediaUrl ?? ""])
       .map((url) => url.trim())
       .filter(Boolean);
-    const mediaMaxBytes =
-      opts.maxBytes ??
-      (typeof account.config.mediaMaxMb === "number" ? account.config.mediaMaxMb : 100) *
-        1024 *
-        1024;
     const replyMarkup = buildInlineKeyboard(opts.buttons);
 
     const singleUseReplyTo =
@@ -276,7 +272,12 @@ export async function sendMessageTelegram(
       const media = await loadWebMedia(
         mediaUrl,
         buildOutboundMediaLoadOptions({
-          maxBytes: mediaMaxBytes,
+          maxBytes: resolveChannelMediaLimit({
+            cfg,
+            channel: "telegram",
+            accountId: account.accountId,
+            direction: "outbound",
+          }).maxBytes,
           mediaAccess: opts.mediaAccess,
           mediaLocalRoots: opts.mediaLocalRoots,
           mediaReadFile: opts.mediaReadFile,

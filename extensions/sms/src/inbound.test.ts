@@ -3,6 +3,7 @@ import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helper
 import type { unlinkIfExists as unlinkIfExistsType } from "openclaw/plugin-sdk/media-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { dispatchSmsInboundEvent, type SmsChannelRuntime } from "./inbound.js";
+import { setSmsRuntime } from "./runtime.js";
 import type { sendSmsViaTwilio as sendSmsViaTwilioType } from "./twilio.js";
 import type { ResolvedSmsAccount, SmsInboundMessage } from "./types.js";
 import { createSmsTestAccount } from "./webhook.test-support.js";
@@ -18,8 +19,10 @@ vi.mock("./twilio.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./twilio.js")>()),
   sendSmsViaTwilio,
 }));
-// mock-isolation: Inbound fixtures own media cleanup without loading the production media runtime.
-vi.mock("openclaw/plugin-sdk/media-runtime", () => ({ unlinkIfExists: unlinkIfExistsMock }));
+vi.mock("openclaw/plugin-sdk/media-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/media-runtime")>()),
+  unlinkIfExists: unlinkIfExistsMock,
+}));
 
 type SmsTurnAdoptionLifecycle = NonNullable<
   Parameters<SmsChannelRuntime["inbound"]["run"]>[0]["turnAdoptionLifecycle"]
@@ -160,6 +163,7 @@ function expectCleanedMedia() {
 
 describe("dispatchSmsInboundEvent", () => {
   beforeEach(() => {
+    setSmsRuntime(createPluginRuntimeMock());
     unlinkIfExistsMock.mockReset().mockResolvedValue(undefined);
   });
 

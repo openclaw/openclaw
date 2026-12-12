@@ -1,11 +1,13 @@
 import { parseBuffer, TrackType, type IFileInfo, type IFormat } from "music-metadata";
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
 import { isVoiceMessageCompatibleAudio } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type { PollInput } from "openclaw/plugin-sdk/poll-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CoreConfig } from "../types.js";
+import { resolveDefaultMatrixAccountId } from "./accounts.js";
 import {
   createMatrixPlannedEvents,
   loadMatrixDeliveryPlan,
@@ -18,11 +20,7 @@ import { buildMatrixReactionContent } from "./reaction-common.js";
 import { buildMatrixMessageRelation, resolveMatrixReplyToEventId } from "./relations.js";
 import type { MatrixClient, MatrixRawEvent } from "./sdk.js";
 import { chunkMatrixText, prepareMatrixSingleText } from "./send/chunking.js";
-import {
-  resolveMediaMaxBytes,
-  withResolvedMatrixControlClient,
-  withResolvedMatrixSendClient,
-} from "./send/client.js";
+import { withResolvedMatrixControlClient, withResolvedMatrixSendClient } from "./send/client.js";
 import { resolveMatrixEditContent } from "./send/edit-content.js";
 import {
   buildTextContent,
@@ -239,7 +237,12 @@ export async function sendMessageMatrix(
         };
 
         if (opts.mediaUrl) {
-          const maxBytes = resolveMediaMaxBytes(opts.accountId, cfg);
+          const { maxBytes } = resolveChannelMediaLimit({
+            cfg,
+            channel: "matrix",
+            accountId: opts.accountId ?? resolveDefaultMatrixAccountId(cfg),
+            direction: "outbound",
+          });
           const media = await loadOutboundMediaFromUrl(opts.mediaUrl, {
             maxBytes,
             mediaAccess: opts.mediaAccess,

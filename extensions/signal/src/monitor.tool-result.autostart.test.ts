@@ -294,13 +294,13 @@ describe("monitorSignalProvider tool results", () => {
 
   it("sizes attachment RPC response caps from mediaMaxMb", async () => {
     configure(
-      { transport: { kind: "container", url: "http://container:8080" } },
+      { transport: { kind: "container", url: "http://container:8080" }, mediaMaxMb: 2 },
       { visibleReplies: "automatic" },
     );
     reply.mockResolvedValue({ text: "ok" });
     rpc.mockResolvedValue({ data: "aGVsbG8=" });
     await receiveSignalPayloads({
-      opts: { mediaMaxMb: 2, baseUrl: undefined },
+      opts: { baseUrl: undefined },
       payloads: [
         inboundPayload({
           message: "",

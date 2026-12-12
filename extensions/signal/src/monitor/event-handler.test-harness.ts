@@ -49,7 +49,6 @@ export function createBaseSignalEventHandlerDeps(
     groupPolicy: "open",
     reactionMode: "off",
     reactionAllowlist: [],
-    mediaMaxBytes: 1024,
     ignoreAttachments: true,
     sendReadReceipts: false,
     readReceiptsViaDaemon: false,

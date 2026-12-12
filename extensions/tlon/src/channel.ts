@@ -1,4 +1,7 @@
-import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
+import {
+  channelMediaLimitReloadPrefixes,
+  describeAccountSnapshot,
+} from "openclaw/plugin-sdk/account-helpers";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import { createHybridChannelConfigAdapter } from "openclaw/plugin-sdk/channel-config-helpers";
 import { createChatChannelPlugin } from "openclaw/plugin-sdk/channel-core";
@@ -129,12 +132,16 @@ export const tlonPlugin = createChatChannelPlugin<
     capabilities: {
       chatTypes: ["direct", "group", "thread"],
       media: true,
+      mediaMaxMb: { inbound: 6, outbound: 6 },
       reply: true,
       threads: true,
     },
     setupContract: tlonSetupContract,
     setupWizard: tlonSetupWizardProxy,
-    reload: { configPrefixes: ["channels.tlon"] },
+    reload: {
+      configPrefixes: ["channels.tlon"],
+      noopPrefixes: channelMediaLimitReloadPrefixes("tlon"),
+    },
     configSchema: tlonChannelConfigSchema,
     config: {
       ...tlonConfigAdapter,

@@ -13,6 +13,7 @@ import {
   MediaFetchError,
   probeVideoDimensions,
 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
@@ -261,7 +262,12 @@ function createReplyDeliverer(
         buildOutboundMediaLoadOptions({
           mediaLocalRoots: config.mediaLocalRoots,
           mediaAccess: resolveOutboundMediaAccessForConfig(config.cfg),
-          maxBytes: config.mediaMaxBytes,
+          maxBytes: resolveChannelMediaLimit({
+            cfg: config.cfg ?? {},
+            channel: "telegram",
+            accountId: config.accountId,
+            direction: "outbound",
+          }).maxBytes,
         }),
       );
       const mediaPlan = prepareTelegramOutboundMedia({
@@ -482,7 +488,6 @@ type DeliverRepliesParams = {
   runtime: RuntimeEnv;
   bot: Bot;
   mediaLocalRoots?: readonly string[];
-  mediaMaxBytes?: number;
   replyToMode: ReplyToMode;
   textLimit: number;
   thread?: TelegramThreadSpec | null;

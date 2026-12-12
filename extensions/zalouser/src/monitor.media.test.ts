@@ -71,8 +71,8 @@ async function receive(
     return { stop: vi.fn() };
   });
   const account = createDefaultResolvedZalouserAccount({
-    mediaMaxBytes: 64,
     config: {
+      mediaMaxMb: 64 / (1024 * 1024),
       dmPolicy: options.pairing ? "pairing" : "allowlist",
       allowFrom: options.pairing || options.allowed === false ? [] : ["321"],
       groupPolicy: "open",

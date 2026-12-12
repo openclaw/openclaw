@@ -50,7 +50,6 @@ export function createInboundSlackTestContext(params: {
       sessionPrefix: "slack:slash",
       ephemeral: true,
     },
-    mediaMaxBytes: 1024,
     mediaLimit: {
       maxBytes: 1024,
       source: "channel" as const,

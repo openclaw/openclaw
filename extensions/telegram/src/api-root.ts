@@ -24,6 +24,17 @@ export function normalizeTelegramApiRoot(apiRoot?: string): string {
   return trimmed.replace(/\/+$/u, "");
 }
 
+/** Cloud Bot API limits, or a local Bot API server's when `apiRoot` points elsewhere. */
+export function resolveTelegramMediaMaxMb(
+  config: { apiRoot?: string; trustedLocalFileRoots?: readonly string[] } | undefined,
+): { inbound: number; outbound: number } {
+  if (new URL(normalizeTelegramApiRoot(config?.apiRoot)).hostname === "api.telegram.org") {
+    return { inbound: 20, outbound: 50 };
+  }
+  // Uploads and trusted local-file reads buffer the entire file; retain their memory ceiling.
+  return { inbound: config?.trustedLocalFileRoots?.length ? 100 : 2000, outbound: 100 };
+}
+
 export function hasTelegramBotEndpointApiRoot(apiRoot: unknown): boolean {
   if (typeof apiRoot !== "string" || !apiRoot.trim()) {
     return false;

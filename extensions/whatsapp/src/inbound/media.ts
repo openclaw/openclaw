@@ -1,5 +1,10 @@
 import type { proto, WAMessage } from "baileys";
-import { saveMediaStream, type SavedMedia } from "openclaw/plugin-sdk/media-store";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  resolveChannelMediaLimit,
+  saveMediaStream,
+  type SavedMedia,
+} from "openclaw/plugin-sdk/media-store";
 import { identitiesOverlap } from "../identity.js";
 import type { createWaSocket } from "../session.js";
 import { extractContextInfo } from "./extract.js";
@@ -14,7 +19,7 @@ const NON_MEDIA_URL_HOSTS = new Set(["a.whatsapp.net", "web.whatsapp.net"]);
 export async function downloadInboundMedia(
   msg: proto.IWebMessageInfo,
   sock: Awaited<ReturnType<typeof createWaSocket>>,
-  maxBytes = 50 * 1024 * 1024,
+  context: { cfg: OpenClawConfig; accountId?: string },
   normalizedMessage?: proto.IMessage,
 ): Promise<{ saved: SavedMedia; mimetype?: string; fileName?: string } | undefined> {
   const message = normalizedMessage ?? normalizeMessageContent(msg.message);
@@ -43,11 +48,12 @@ export async function downloadInboundMedia(
       logger: sock.logger,
     },
   );
+  const { cfg, accountId } = context;
   const saved = await saveMediaStream(
     stream as AsyncIterable<unknown>,
     mimetype,
     "inbound",
-    maxBytes,
+    resolveChannelMediaLimit({ cfg, channel: "whatsapp", accountId }).maxBytes,
     fileName,
   );
   return { saved, mimetype, fileName };
@@ -56,7 +62,7 @@ export async function downloadInboundMedia(
 export async function downloadQuotedInboundMedia(
   msg: proto.IWebMessageInfo,
   sock: Awaited<ReturnType<typeof createWaSocket>>,
-  maxBytes = 50 * 1024 * 1024,
+  context: { cfg: OpenClawConfig; accountId?: string },
 ): Promise<{ saved: SavedMedia; mimetype?: string; fileName?: string } | undefined> {
   const message = normalizeMessageContent(msg.message);
   const contextInfo = extractContextInfo(message);
@@ -82,6 +88,6 @@ export async function downloadQuotedInboundMedia(
       messageTimestamp: msg.messageTimestamp,
     },
     sock,
-    maxBytes,
+    context,
   );
 }

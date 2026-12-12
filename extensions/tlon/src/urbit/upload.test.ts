@@ -1,4 +1,9 @@
 import { MAX_IMAGE_BYTES, readRemoteMediaBuffer } from "openclaw/plugin-sdk/media-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { expect, it, vi, beforeEach } from "vitest";
 import { uploadFile } from "../tlon-api.js";
 import { uploadImageFromUrl } from "./upload.js";
@@ -11,6 +16,10 @@ vi.mock("openclaw/plugin-sdk/media-runtime", async (importOriginal) => ({
 vi.mock("../tlon-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../tlon-api.js")>()),
   uploadFile: vi.fn(),
+}));
+// mock-isolation: the plugin runtime store is process-global; only its config reader is needed.
+vi.mock("../runtime.js", () => ({
+  getTlonRuntime: () => ({ config: { current: () => getRuntimeConfigSnapshot() ?? {} } }),
 }));
 const mockReadRemoteMediaBuffer = vi.mocked(readRemoteMediaBuffer);
 const mockUploadFile = vi.mocked(uploadFile);
@@ -34,7 +43,7 @@ it.each([1024, MAX_IMAGE_BYTES * 2])("caps downloads at %s bytes", async (cap) =
   await expect(upload(url, cap)).resolves.toBe(uploadedUrl);
   expect(mockReadRemoteMediaBuffer.mock.lastCall?.[0]).toMatchObject({
     url,
-    maxBytes: Math.min(cap ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES),
+    maxBytes: cap,
     timeoutMs: 180_000,
     responseHeaderTimeoutMs: 120_000,
     readIdleTimeoutMs: 30_000,
@@ -47,6 +56,20 @@ it.each([1024, MAX_IMAGE_BYTES * 2])("caps downloads at %s bytes", async (cap) =
     fileName: "my-image.jpg",
   });
   await expect(params?.blob.arrayBuffer()).resolves.toEqual(Uint8Array.from(buffer).buffer);
+});
+
+it("applies a raised runtime media limit to the next upload", async () => {
+  setupSuccessfulUpload();
+  try {
+    setRuntimeConfigSnapshot({ channels: { tlon: { mediaMaxMb: 1 } } });
+    await upload();
+    expect(mockReadRemoteMediaBuffer.mock.lastCall?.[0].maxBytes).toBe(1024 * 1024);
+    setRuntimeConfigSnapshot({ channels: { tlon: { mediaMaxMb: 2 } } });
+    await upload();
+    expect(mockReadRemoteMediaBuffer.mock.lastCall?.[0].maxBytes).toBe(2 * 1024 * 1024);
+  } finally {
+    clearRuntimeConfigSnapshot();
+  }
 });
 
 it.each([

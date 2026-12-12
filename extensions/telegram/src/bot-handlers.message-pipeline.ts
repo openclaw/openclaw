@@ -2,8 +2,12 @@ import type { Message } from "grammy/types";
 import { firstDefined, isSenderIdAllowed } from "openclaw/plugin-sdk/allow-from";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-dedupe";
-import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import {
+  createRuntimeConfigReader,
+  readRuntimeConfig as getRuntimeConfig,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger, danger } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
 import { expandTelegramAllowFromWithAccessGroups } from "./access-groups.js";
@@ -110,12 +114,12 @@ export function createTelegramMessagePipeline({
   opts,
   telegramTransport,
   runtime,
-  mediaMaxBytes,
   telegramCfg,
   resolveTelegramGroupConfig,
   processMessage,
 }: RegisterTelegramHandlerParams) {
   const { token } = opts;
+  const readConfig = createRuntimeConfigReader(cfg);
   const mediaRuntimeOptions = resolveTelegramMediaRuntimeOptions({
     cfg,
     accountId,
@@ -138,6 +142,9 @@ export function createTelegramMessagePipeline({
     ].filter((signal): signal is AbortSignal => signal !== undefined);
     return {
       ...mediaRuntimeOptions,
+      get limit() {
+        return resolveChannelMediaLimit({ cfg: readConfig(), channel: "telegram", accountId });
+      },
       abortSignal: abortSignals.length > 1 ? AbortSignal.any(abortSignals) : abortSignals[0],
       budget: createMediaBatchBudget(),
     };
@@ -408,7 +415,7 @@ export function createTelegramMessagePipeline({
           const retainedMedia = resolveRetainedTelegramMedia({
             media: node?.resolvedMedia,
             sourceMessage,
-            maxBytes: mediaMaxBytes,
+            maxBytes: mediaRuntime.limit.maxBytes,
             ttlHours: cfg.attachments?.ttlHours,
           });
           if (retainedMedia) {
@@ -420,7 +427,7 @@ export function createTelegramMessagePipeline({
               me: replyCtx.me,
               getFile: async (signal) => await bot.api.getFile(replyFileId, signal),
             },
-            maxBytes: mediaMaxBytes,
+            maxBytes: mediaRuntime.limit.maxBytes,
             ...mediaRuntime,
           });
           if (!media) {

@@ -28,7 +28,7 @@ import {
 } from "../../interactive/payload.js";
 import type { AssistantDeliveryTtsFacts } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
+import { resolveChannelMediaLimit } from "../../media/configured-max-bytes.js";
 import { resolveLocalMediaPath } from "../../media/local-media-path.js";
 import { resolveOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
@@ -573,7 +573,12 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     const mediaUrls = sendPayload.mediaUrls;
     const workspaceRoots = input.workspaceMediaAccess?.localRoots ?? [];
     if (mediaUrls?.length && (workspaceRoots.length > 0 || input.requesterOrigin)) {
-      const maxBytes = resolveOutboundMediaMaxBytes({ cfg, channel, accountId });
+      const { maxBytes } = resolveChannelMediaLimit({
+        cfg,
+        channel,
+        accountId,
+        direction: "outbound",
+      });
       const stagedMediaUrls = await Promise.all(
         mediaUrls.map(async (mediaUrl) => {
           const localPath = resolveLocalMediaPath(mediaUrl);

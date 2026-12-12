@@ -1,8 +1,19 @@
 import type { webhook } from "@line/bot-sdk";
-import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import {
+  createTestRegistry,
+  setActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+  createPluginRuntimeMock,
+} from "openclaw/plugin-sdk/channel-test-helpers";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { lineChannelPluginCommon } from "./channel-shared.js";
 import { setLineRuntime } from "./runtime.js";
 import type { LineAccountConfig } from "./types.js";
 import { createTestMessageEvent } from "./webhook-spool.test-support.js";
@@ -341,7 +352,6 @@ function createHarness(
       },
     },
     runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
-    mediaMaxBytes: 1,
     processMessage,
     ...(params.groupHistories ? { groupHistories: params.groupHistories } : {}),
     ...(params.turnAdoptionLifecycle
@@ -426,6 +436,33 @@ describe("handleLineWebhookEvents", () => {
       throw new Error("downloadLineMedia should not be called from bot-handlers tests");
     });
     getUserDisplayNameMock.mockReset().mockImplementation(async (userId: string) => userId);
+  });
+
+  it("uses the declared media cap and follows a live override on the next download", async () => {
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "line",
+          source: "test",
+          plugin: { id: "line", ...lineChannelPluginCommon },
+        },
+      ]),
+    );
+    const { receive, context } = createHarness({ dmPolicy: "open" });
+    setRuntimeConfigSnapshot(context.cfg, context.cfg);
+    context.cfg = getRuntimeConfigSnapshot({ capture: true })!;
+    mockImageDownloads();
+    try {
+      await receive(imageEvent("limit-first", "limit-user"));
+      expect(downloadLineMediaMock.mock.calls.at(-1)?.[2]).toBe(10 * 1024 * 1024);
+      const next = { channels: { line: { ...context.cfg.channels?.line, mediaMaxMb: 2 } } };
+      setRuntimeConfigSnapshot(next, next);
+      await receive(imageEvent("limit-second", "limit-user"));
+      expect(downloadLineMediaMock.mock.calls.at(-1)?.[2]).toBe(2 * 1024 * 1024);
+    } finally {
+      clearRuntimeConfigSnapshot();
+      resetPluginRuntimeStateForTest();
+    }
   });
   it.each([
     ["inline slash token cannot bypass mention gating", "cd /home", "allowlist", ["user-cmd"]],
@@ -733,9 +770,14 @@ describe("handleLineWebhookEvents", () => {
 
     await receive(event);
 
-    expect(downloadLineMediaMock).toHaveBeenCalledWith("file-audio-1", "token", 1, {
-      originalFilename: "voice-note.m4a",
-    });
+    expect(downloadLineMediaMock).toHaveBeenCalledWith(
+      "file-audio-1",
+      "token",
+      expect.any(Number),
+      {
+        originalFilename: "voice-note.m4a",
+      },
+    );
     expect(buildLineMessageContextMock).toHaveBeenCalledWith(
       expect.objectContaining({
         allMedia: [

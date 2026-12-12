@@ -4,9 +4,9 @@ import {
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/config-contracts";
 import { getFileExtension, mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
 import { resolvePinnedHostnameWithPolicy, type SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
-import { resolveLineAccount } from "./accounts.js";
 import { isHttpsUrl, isLocalLineMediaSource } from "./media-url.js";
 import type { LineOutboundMediaKind } from "./types.js";
 
@@ -120,8 +120,12 @@ export async function buildLineMediaMessage(
     }
     await validateLineMediaUrl(publicBaseUrl);
     const { prepareHostedLineMedia } = await import("./hosted-media.js");
-    const account = resolveLineAccount({ cfg, accountId: opts.accountId });
-    const maxBytes = (account.config.mediaMaxMb ?? 10) * 1024 * 1024;
+    const { maxBytes } = resolveChannelMediaLimit({
+      cfg,
+      channel: "line",
+      accountId: opts.accountId,
+      direction: "outbound",
+    });
     return await prepareHostedLineMedia({
       mediaUrl: source,
       publicBaseUrl,

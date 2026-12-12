@@ -126,6 +126,30 @@ it.each([
   );
 });
 
+it("re-reads the cap for each image sent by an existing tool", async () => {
+  let config = {};
+  const tool = createZalouserTool({ getRuntimeConfig: () => config });
+  image.mockResolvedValue(sent("live"));
+  const params = {
+    action: "image",
+    threadId: "123",
+    url: "https://example.com/image.png",
+  } as const;
+  await tool.execute("first", params);
+  expect(image).toHaveBeenLastCalledWith(
+    "123",
+    params.url,
+    expect.objectContaining({ mediaMaxBytes: undefined }),
+  );
+  config = { channels: { zalouser: { mediaMaxMb: 2 } } };
+  await tool.execute("second", params);
+  expect(image).toHaveBeenLastCalledWith(
+    "123",
+    params.url,
+    expect.objectContaining({ mediaMaxBytes: 2 * 1024 * 1024 }),
+  );
+});
+
 const friendRows = [{ userId: "1", displayName: "Alice" }];
 const groupRows = [{ groupId: "2", name: "Work" }];
 const userInfo = { userId: "7", displayName: "Me" };

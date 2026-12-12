@@ -1,5 +1,16 @@
+import {
+  createTestRegistry,
+  setActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+} from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import {
+  setRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  clearRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { matrixPluginBase } from "../../channel.setup.js";
 import { installMatrixMonitorTestRuntime } from "../../test-runtime.js";
 import { MatrixMediaSizeLimitError } from "../media-errors.js";
 import {
@@ -82,7 +93,6 @@ function createMediaFailureHarness() {
   const harness = setup(false, {
     logger: logger as never,
     runtime: runtime as never,
-    mediaMaxBytes: 5 * 1024 * 1024,
     replyToMode: "first",
   });
 
@@ -113,6 +123,39 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
     echo.mockReset();
     transcribe.mockReset();
     installMatrixMonitorTestRuntime();
+  });
+
+  it("uses the declared cap and applies a live account override on the next download", async () => {
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "matrix", source: "test", plugin: matrixPluginBase }]),
+    );
+    const cfg = { channels: { matrix: { dm: { allowFrom: ["*"] } } } };
+    setRuntimeConfigSnapshot(cfg);
+    const f = setup(false, { cfg: getRuntimeConfigSnapshot({ capture: true })! });
+    try {
+      await f.receive("$first", {
+        msgtype: "m.image",
+        body: "photo.png",
+        url: "mxc://example/first",
+      });
+      expect(download).toHaveBeenLastCalledWith(
+        expect.objectContaining({ maxBytes: 20 * 1024 * 1024 }),
+      );
+      setRuntimeConfigSnapshot({
+        channels: { matrix: { ...cfg.channels.matrix, accounts: { ops: { mediaMaxMb: 2 } } } },
+      });
+      await f.receive("$second", {
+        msgtype: "m.image",
+        body: "photo.png",
+        url: "mxc://example/second",
+      });
+      expect(download).toHaveBeenLastCalledWith(
+        expect.objectContaining({ maxBytes: 2 * 1024 * 1024 }),
+      );
+    } finally {
+      clearRuntimeConfigSnapshot();
+      resetPluginRuntimeStateForTest();
+    }
   });
 
   it.each([
@@ -230,8 +273,10 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
     });
 
     expect(ctx).toMatchObject({
-      RawBody: "check this out\n\n[matrix image attachment too large]",
-      CommandBody: "check this out\n\n[matrix image attachment too large]",
+      RawBody: expect.stringContaining(
+        "check this out\n\n[matrix image attachment too large]\n\nlarger than the ",
+      ),
+      CommandBody: expect.stringContaining("an operator can raise channels.matrix.mediaMaxMb"),
     });
   });
 

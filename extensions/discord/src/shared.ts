@@ -1,4 +1,7 @@
-import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
+import {
+  channelMediaLimitReloadPrefixes,
+  describeAccountSnapshot,
+} from "openclaw/plugin-sdk/account-helpers";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import { formatAllowFromLowercase } from "openclaw/plugin-sdk/allow-from";
 import {
@@ -141,6 +144,8 @@ export function createDiscordPluginBase(params: {
       reactions: true,
       threads: true,
       media: true,
+      // CDN downloads stream to disk; uploads buffer in memory, retaining the 100 MB safety cap.
+      mediaMaxMb: { inbound: 1024, outbound: 100 },
       tts: {
         voice: {
           synthesisTarget: "voice-note",
@@ -160,7 +165,12 @@ export function createDiscordPluginBase(params: {
     },
     reload: {
       configPrefixes: ["channels.discord"],
-      noopPrefixes: [...livePolicyConfigPrefixes, "messages.inbound", "messages.ackReactionScope"],
+      noopPrefixes: [
+        ...livePolicyConfigPrefixes,
+        "messages.inbound",
+        "messages.ackReactionScope",
+        ...channelMediaLimitReloadPrefixes(DISCORD_CHANNEL),
+      ],
     },
     configSchema: DiscordChannelConfigSchema,
     config: {

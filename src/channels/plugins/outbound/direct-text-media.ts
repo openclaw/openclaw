@@ -1,10 +1,10 @@
-import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { chunkText } from "../../../auto-reply/chunk.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { OutboundSendDeps } from "../../../infra/outbound/deliver.js";
 import { sanitizeForPlainText } from "../../../infra/outbound/sanitize-text.js";
+import { resolveChannelMediaLimit } from "../../../media/configured-max-bytes.js";
 import type { OutboundMediaAccess } from "../../../media/load-options.js";
-import { resolveChannelMediaMaxBytes } from "../media-limits.js";
+import { normalizeAccountId } from "../../../routing/session-key.js";
 import type { ChannelOutboundAdapter, ChannelOutboundContext } from "../outbound.types.js";
 
 type DirectSendOptions = {
@@ -26,25 +26,18 @@ type DirectSendFn<TOpts extends Record<string, unknown>, TResult extends DirectS
   opts: TOpts,
 ) => Promise<TResult>;
 
-function readNumberField(record: Record<string, unknown> | undefined, key: string) {
-  const value = record?.[key];
-  return typeof value === "number" ? value : undefined;
-}
-
+/** @deprecated Shipped SDK contract; use `resolveChannelMediaLimit` (`plugin-sdk/media-store`). */
 export function createScopedChannelMediaMaxBytesResolver(channel: string) {
-  return (params: { cfg: OpenClawConfig; accountId?: string | null }) =>
-    resolveChannelMediaMaxBytes({
-      cfg: params.cfg,
-      accountId: params.accountId,
-      resolveChannelLimitMb: ({ cfg, accountId }) => {
-        const channelConfig = asRecord(cfg.channels?.[channel]);
-        const accountConfig = asRecord(asRecord(channelConfig?.accounts)?.[accountId]);
-        return (
-          readNumberField(accountConfig, "mediaMaxMb") ??
-          readNumberField(channelConfig, "mediaMaxMb")
-        );
-      },
+  return ({ cfg, accountId }: { cfg: OpenClawConfig; accountId?: string | null }) => {
+    const limit = resolveChannelMediaLimit({
+      cfg,
+      channel,
+      accountId: normalizeAccountId(accountId),
+      direction: "outbound",
     });
+    // Configured limits only, as before; platform and core defaults stay with the caller's loader.
+    return limit.source === "default" || limit.source === "platform" ? undefined : limit.maxBytes;
+  };
 }
 
 export function createDirectTextMediaOutbound<

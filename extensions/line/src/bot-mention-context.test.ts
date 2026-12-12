@@ -188,7 +188,6 @@ describe("LINE admission facts on the dispatched turn", () => {
         cfg,
         account,
         runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
-        mediaMaxBytes: 1,
         processMessage,
       });
 

@@ -26,7 +26,6 @@ function createDeps(): MSTeamsMessageHandlerDeps {
       cfg: { channels: { msteams: { dmPolicy: "allowlist", allowFrom: ["user-aad"] } } },
     }),
     appId: "test-app",
-    mediaMaxBytes: 1024 * 1024,
   };
 }
 

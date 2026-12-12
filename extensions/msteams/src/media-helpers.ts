@@ -6,9 +6,6 @@ import {
   getFileExtension,
 } from "../runtime-api.js";
 
-// Teams supports up to 100 MiB through file-consent and SharePoint uploads.
-export const MSTEAMS_MAX_MEDIA_BYTES = 100 * 1024 * 1024;
-
 export async function getMimeType(url: string): Promise<string> {
   if (url.startsWith("data:")) {
     const match = url.match(/^data:([^;,]+)/);

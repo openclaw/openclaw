@@ -1,10 +1,26 @@
 import { MAX_IMAGE_BYTES, saveRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
+import {
+  createTestRegistry,
+  setActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { tlonPlugin } from "../channel.js";
 import { buildTlonInboundMediaPrompt, downloadMessageImages } from "./media.js";
 
 vi.mock("openclaw/plugin-sdk/media-runtime", () => ({
   MAX_IMAGE_BYTES: 6 * 1024 * 1024,
   saveRemoteMedia: vi.fn(),
+}));
+
+// mock-isolation: the plugin runtime store is process-global; only its config reader is needed.
+vi.mock("../runtime.js", () => ({
+  getTlonRuntime: () => ({ config: { current: () => getRuntimeConfigSnapshot() ?? {} } }),
 }));
 
 const saveMedia = vi.mocked(saveRemoteMedia);
@@ -21,6 +37,27 @@ describe("tlon monitor media", () => {
   });
 
   afterEach(() => vi.restoreAllMocks());
+
+  it("uses the declared cap and re-reads runtime config before the next download", async () => {
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "tlon", source: "test", plugin: tlonPlugin }]),
+    );
+    saveMedia.mockResolvedValue(savedImage);
+    try {
+      await downloadMessageImages([imageBlock(photoUrl)]);
+      expect(saveMedia).toHaveBeenLastCalledWith(
+        expect.objectContaining({ maxBytes: 6 * 1024 * 1024 }),
+      );
+      setRuntimeConfigSnapshot({ channels: { tlon: { mediaMaxMb: 2 } } }, {});
+      await downloadMessageImages([imageBlock(photoUrl)]);
+      expect(saveMedia).toHaveBeenLastCalledWith(
+        expect.objectContaining({ maxBytes: 2 * 1024 * 1024 }),
+      );
+    } finally {
+      clearRuntimeConfigSnapshot();
+      resetPluginRuntimeStateForTest();
+    }
+  });
 
   it("caps downloaded images at eight per message", async () => {
     const urls = Array.from({ length: 10 }, (_, index) => `https://example.com/${index}.png`);
@@ -51,9 +88,9 @@ caption`,
   });
 
   it.each([
-    [undefined, MAX_IMAGE_BYTES],
+    [undefined, 5 * 1024 * 1024],
     [1024, 1024],
-    [MAX_IMAGE_BYTES * 2, MAX_IMAGE_BYTES],
+    [MAX_IMAGE_BYTES * 2, MAX_IMAGE_BYTES * 2],
   ])("stores fetched media with cap %s as %s bytes", async (maxBytes, expectedMaxBytes) => {
     saveMedia.mockResolvedValue(savedImage);
     const result = await downloadMessageImages([imageBlock(photoUrl)], maxBytes);

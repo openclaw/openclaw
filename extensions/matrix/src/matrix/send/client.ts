@@ -1,6 +1,4 @@
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import type { CoreConfig } from "../../types.js";
-import { resolveMatrixAccountConfig } from "../account-config.js";
 import type { MatrixRuntimeClientOptions } from "../client-bootstrap.js";
 import { getMatrixMonitorTaskSignal } from "../monitor/task-runner.js";
 import type { MatrixClient } from "../sdk.js";
@@ -9,18 +7,6 @@ import { withMatrixSendCurrentness } from "../sdk/send-currentness.js";
 type MatrixControlClientOptions = Omit<MatrixRuntimeClientOptions, "readiness">;
 
 const loadMatrixSendClientRuntime = createLazyRuntimeModule(() => import("../client-bootstrap.js"));
-
-export function resolveMediaMaxBytes(
-  accountId: string | null | undefined,
-  cfg: CoreConfig,
-): number | undefined {
-  const matrixCfg = resolveMatrixAccountConfig({ cfg, accountId });
-  const mediaMaxMb = matrixCfg.mediaMaxMb;
-  // Only a positive value is a cap, matching CommonMediaMaxMbSchema. `0` or a negative
-  // number would become a literal 0-byte limit that rejects every outbound media send;
-  // fall through to the unset path instead. Inbound floors the same field (monitor/index.ts).
-  return typeof mediaMaxMb === "number" && mediaMaxMb > 0 ? mediaMaxMb * 1024 * 1024 : undefined;
-}
 
 export async function withResolvedMatrixSendClient<T>(
   opts: MatrixControlClientOptions & {

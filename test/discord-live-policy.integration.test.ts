@@ -157,7 +157,6 @@ describe("Discord admission through Gateway policy publication", () => {
       botUserId: "999",
       guildHistories: new Map(),
       historyLimit: 0,
-      mediaMaxBytes: 1_000,
       textLimit: 2_000,
       replyToMode: "off",
       dmEnabled: true,

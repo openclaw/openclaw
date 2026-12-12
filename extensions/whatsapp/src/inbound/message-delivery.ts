@@ -12,6 +12,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/logging-core";
 import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { maybeResolveWhatsAppApprovalReaction } from "../approval-reactions.js";
@@ -79,7 +80,6 @@ type WhatsAppMessageDeliveryOptions = {
   socketSession: WhatsAppAttachedSocketSession;
   groupMetadata: WhatsAppGroupMetadataCacheOwner;
   onMessage: (msg: WebInboundCallbackMessage) => Promise<void>;
-  mediaMaxMb?: number;
   /** Send read receipts for incoming messages (default true). */
   sendReadReceipts?: boolean;
   /** Debounce window (ms) for batching rapid consecutive messages from the same sender (0 to disable). */
@@ -92,6 +92,7 @@ type WhatsAppMessageDeliveryOptions = {
 };
 
 export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessageDeliveryOptions) {
+  const readConfig = options.loadConfig ?? createRuntimeConfigReader(options.cfg);
   const inboundLogger = getChildLogger({ module: "web-inbound" });
   const inboundConsoleLog = createSubsystemLogger("gateway/channels/whatsapp").child("inbound");
   const sock = options.sock;
@@ -302,7 +303,8 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const enriched = await enrichWhatsAppInboundMessage({
       msg: inbound.groupEdit ? { ...msg, message: inbound.groupEdit.message } : msg,
       sock,
-      mediaMaxMb: options.mediaMaxMb,
+      cfg: readConfig(),
+      accountId: options.accountId,
     });
     if (!enriched) {
       await maybeMarkNonSelfChatReadReceipt(inbound, deliveryReadReceipt);

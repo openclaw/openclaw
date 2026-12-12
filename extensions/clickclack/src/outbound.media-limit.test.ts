@@ -1,14 +1,34 @@
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, truncate, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
+import {
+  createTestRegistry,
+  setActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it } from "vitest";
+import { clickClackSetupPlugin } from "./channel.setup.js";
 import { sendClickClackMedia } from "./outbound.js";
 
 describe("ClickClack media limits at the upload boundary", () => {
   it.each([false, true])(
     "bounds source bytes before platform writes (durable=%s)",
     async (durable) => {
+      setActivePluginRegistry(
+        createTestRegistry([
+          { pluginId: "clickclack", source: "test", plugin: clickClackSetupPlugin },
+        ]),
+      );
+      expect(
+        resolveChannelMediaLimit({ cfg: {}, channel: "clickclack", direction: "outbound" })
+          .maxBytes,
+      ).toBe(64 * 1024 * 1024);
       const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), "clickclack-cap-")));
       const file = path.join(directory, "attachment.txt");
       const writes: string[] = [];
@@ -57,7 +77,12 @@ describe("ClickClack media limits at the upload boundary", () => {
             await writeFile(file, "x".repeat(1536));
             await expect(sendClickClackMedia(params)).rejects.toThrow(/exceeds.*limit/i);
             expect(writes).toEqual([]);
-            await writeFile(file, "x".repeat(512));
+            setRuntimeConfigSnapshot({ agents: { defaults: { mediaMaxMb: 100 } } }, params.cfg);
+            await truncate(file, 70 * 1024 * 1024);
+            await expect(sendClickClackMedia(params)).rejects.toThrow(/exceeds.*limit/i);
+            expect(writes).toEqual([]);
+            await writeFile(file, "x".repeat(1536));
+            setRuntimeConfigSnapshot({ channels: { clickclack: { mediaMaxMb: 1 } } }, params.cfg);
             await expect(sendClickClackMedia(params)).resolves.toBe("msg_cap");
             expect(writes).toHaveLength(3);
             expect(writes[0]).toMatch(/^\/api\/uploads\?/);
@@ -65,6 +90,8 @@ describe("ClickClack media limits at the upload boundary", () => {
           },
         );
       } finally {
+        resetPluginRuntimeStateForTest();
+        clearRuntimeConfigSnapshot();
         await rm(directory, { recursive: true, force: true });
       }
     },

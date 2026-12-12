@@ -100,7 +100,6 @@ export async function processMessage(params: {
   groupMemberNames: Map<string, Map<string, string>>;
   connectionId: string;
   verbose: boolean;
-  maxMediaBytes: number;
   replyResolver: typeof getReplyFromConfig;
   replyLogger: ReturnType<typeof getChildLogger>;
   backgroundTasks: Set<Promise<unknown>>;
@@ -460,7 +459,6 @@ export async function processMessage(params: {
           connectionId: params.connectionId,
           context: ctxPayload,
           deliverReply: deliverWebReply,
-          maxMediaBytes: params.maxMediaBytes,
           conversationId,
           onModelSelected,
           replyLogger: params.replyLogger,

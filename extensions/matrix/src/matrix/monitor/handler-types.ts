@@ -39,7 +39,6 @@ export type MatrixMonitorHandlerParams = {
   blockStreamingEnabled: boolean;
   dmEnabled: boolean;
   dmPolicy: "open" | "pairing" | "allowlist" | "disabled";
-  mediaMaxBytes: number;
   historyLimit: number;
   directTracker: Pick<ReturnType<typeof createDirectRoomTracker>, "isDirectMessage">;
   getRoomInfo: (

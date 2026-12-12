@@ -71,7 +71,6 @@ export async function createReplyBoundary(
         groupMemberNames: new Map(),
         connectionId: "reply-boundary-proof",
         verbose: false,
-        maxMediaBytes: 1_000_000,
         replyLogger: getChildLogger({ module: "whatsapp-reply-boundary" }),
         ackAlreadySent: true,
       }),

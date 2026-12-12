@@ -71,7 +71,7 @@ Send targets: a bare id (`zalouser:<id>`) or `user:<id>` is a direct chat. Zalo 
 
 - Outbound text is chunked to 2000 characters (Zalo client limit).
 - Canceling or replacing a send stops its later requests after preparation. Messages already submitted may still arrive, and previously reported message IDs remain recorded when a later chunk or audio step fails.
-- `channels.zalouser.mediaMaxMb` limits each inbound and outbound attachment in MiB. The selected channel account's `mediaMaxMb` overrides the root, then `agents.defaults.mediaMaxMb` supplies the fallback. Outbound images may be optimized; omitted limits preserve the shared loader defaults.
+- `channels.zalouser.mediaMaxMb` limits each inbound and outbound attachment in MiB. The selected channel account's `mediaMaxMb` overrides the root, then `agents.defaults.mediaMaxMb`. Without a configured limit, inbound downloads allow 5 MiB and outbound sends retain the shared MIME-kind loader defaults. Changes apply to the next transfer without restarting. Outbound images may be optimized.
 - Inbound files, photos, and videos are downloaded from Zalo CDN hosts after sender and mention checks. If a download fails, the agent receives an attachment-unavailable notice with the original message.
 - Block streaming is off by default. Set `agents.defaults.blockStreamingDefault` to `"on"` to send completed reply blocks as separate messages; see [Streaming and chunking](/concepts/streaming).
 - Completed inbound message ids are retained for 30 days, bounded to the 1000 most recent entries per account.

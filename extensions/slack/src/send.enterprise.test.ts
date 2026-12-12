@@ -1,7 +1,18 @@
 import type { ChatPostMessageResponse, WebClient } from "@slack/web-api";
+import {
+  createTestRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSlackInstallations } from "./approval-native.test-support.js";
+import { slackSetupPlugin } from "./channel.setup.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES } from "./limits.js";
 import type { SlackPostMessagePayload } from "./post-message-payload.js";
 import {
@@ -71,6 +82,10 @@ describe("sendMessageSlack Enterprise listener scope", () => {
     loadOutboundMediaFromUrl.mockClear();
     fetchWithSsrFGuard.mockReset();
     getSlackWriteClientMock.mockReset();
+  });
+  afterEach(() => {
+    clearRuntimeConfigSnapshot();
+    resetPluginRuntimeStateForTest();
   });
 
   it("rejects a bare detached target for an authenticated Enterprise install", async () => {
@@ -143,6 +158,35 @@ describe("sendMessageSlack Enterprise listener scope", () => {
     expect(fetchWithSsrFGuard).not.toHaveBeenCalled();
   });
 
+  it("uses the outbound default and reloads the media cap before the next upload", async () => {
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "slack", source: "test", plugin: slackSetupPlugin }]),
+    );
+    fetchWithSsrFGuard.mockResolvedValue({
+      response: { ok: true, status: 200 },
+      release: vi.fn(async () => {}),
+    });
+    setRuntimeConfigSnapshot(ENTERPRISE_CFG, ENTERPRISE_CFG);
+    const options = {
+      ...enterpriseOptions(client),
+      cfg: getRuntimeConfigSnapshot({ capture: true }) ?? ENTERPRISE_CFG,
+      mediaUrl: "https://example.com/image.png",
+    };
+    await sendMessageSlack("C123", "first", options);
+    expect(loadOutboundMediaFromUrl.mock.calls).toMatchObject([
+      ["https://example.com/image.png", { maxBytes: 20 * 1024 * 1024 }],
+    ]);
+
+    setRuntimeConfigSnapshot({
+      channels: { slack: { accounts: { default: { mediaMaxMb: 7 } } } },
+    });
+    await sendMessageSlack("C123", "second", options);
+    expect(loadOutboundMediaFromUrl.mock.calls[1]).toMatchObject([
+      "https://example.com/image.png",
+      { maxBytes: 7 * 1024 * 1024 },
+    ]);
+  });
+
   it("keeps upload URL reads on the listener and completion plus posts on the one-shot writer", async () => {
     const release = vi.fn(async () => {});
     fetchWithSsrFGuard.mockResolvedValue({
@@ -159,13 +203,12 @@ describe("sendMessageSlack Enterprise listener scope", () => {
       ...enterpriseOptions(client, "T1", writeClient),
       mediaUrl: "https://example.com/image.png",
       textLimit: 8,
-      mediaMaxBytes: 5,
       threadTs: "1712345678.123456",
-      cfg: { channels: { slack: { unfurlLinks: true, unfurlMedia: true } } },
+      cfg: { channels: { slack: { mediaMaxMb: 5, unfurlLinks: true, unfurlMedia: true } } },
     });
 
     expect(loadOutboundMediaFromUrl.mock.calls).toMatchObject([
-      ["https://example.com/image.png", { maxBytes: 5 }],
+      ["https://example.com/image.png", { maxBytes: 5 * 1024 * 1024 }],
     ]);
     expect(fetchWithSsrFGuard.mock.calls).toMatchObject([
       [{ auditContext: "slack-enterprise-immediate-upload" }],

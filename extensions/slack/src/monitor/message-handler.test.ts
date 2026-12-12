@@ -510,21 +510,13 @@ describe("createSlackMessageHandler", () => {
     await handler(makeMessage("1.9004", "archive", { channel: "D1", user: "U1" }));
     await runOnFlush([queuedEntries()[0]!]);
 
-    expect(
-      prepareMock.mock.calls.map(([params]) => ({
-        inbound: params?.ctx.mediaLimit,
-        outboundReplies: params?.ctx.mediaMaxBytes,
-      })),
-    ).toEqual([
+    expect(prepareMock.mock.calls.map(([params]) => params?.ctx.mediaLimit)).toEqual([
       {
-        inbound: {
-          maxBytes: 250 * 1024 * 1024,
-          source: "channel",
-          channel: "slack",
-          configKey: "channels.slack.mediaMaxMb",
-          accountId: "default",
-        },
-        outboundReplies: 250 * 1024 * 1024,
+        maxBytes: 250 * 1024 * 1024,
+        source: "channel",
+        channel: "slack",
+        configKey: "channels.slack.mediaMaxMb",
+        accountId: "default",
       },
     ]);
   });

@@ -16,7 +16,6 @@ import {
   type RuntimeEnv,
 } from "openclaw/plugin-sdk/runtime-env";
 import { enqueueSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
-import { resolveWhatsAppMediaMaxBytes } from "../accounts.js";
 import { WHATSAPP_AUTH_UNSTABLE_CODE, WhatsAppAuthUnstableError } from "../auth-store.js";
 import {
   WhatsAppConnectionController,
@@ -105,7 +104,6 @@ export async function monitorWebChannel(
       accountId: account.accountId,
     }).cfg;
 
-  const maxMediaBytes = resolveWhatsAppMediaMaxBytes(account);
   const heartbeatSeconds = resolveHeartbeatSeconds(tuning.heartbeatSeconds);
   const reconnectPolicy = resolveReconnectPolicy(tuning.reconnect);
   const socketTiming = resolveWhatsAppSocketTiming(tuning.socketTiming);
@@ -198,7 +196,6 @@ export async function monitorWebChannel(
               loadConfig: loadCurrentMonitorConfig,
               verbose,
               connectionId,
-              maxMediaBytes,
               groupHistoryLimit,
               groupHistories,
               groupMemberNames,
@@ -216,7 +213,6 @@ export async function monitorWebChannel(
               verbose,
               accountId: account.accountId,
               authDir: account.authDir,
-              mediaMaxMb: account.mediaMaxMb,
               selfChatMode: account.selfChatMode,
               sendReadReceipts: account.sendReadReceipts,
               socketTiming,

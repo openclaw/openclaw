@@ -377,7 +377,11 @@ describe("Teams text preparation at the SDK HTTP boundary", () => {
         {
           pluginId: "msteams",
           source: "test",
-          plugin: { id: "msteams", meta: { id: "msteams" } },
+          plugin: {
+            id: "msteams",
+            meta: { id: "msteams" },
+            capabilities: { chatTypes: ["direct"] },
+          },
         },
       ]),
     );

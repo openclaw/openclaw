@@ -526,7 +526,7 @@ describe("sendMessageMatrix media", () => {
         formatted_body: "<pre><code>caption @room\n</code></pre>",
       });
       expect(content["m.mentions"]).toEqual({});
-      expect(loadOutboundMediaFromUrlMock.mock.calls[0]?.[1].maxBytes).toBeUndefined();
+      expect(loadOutboundMediaFromUrlMock.mock.calls[0]?.[1].maxBytes).toBe(5 * 1024 * 1024);
       expect(info).toMatchObject({ size: 5, mimetype: "image/png", w: 1600, h: 1200 });
       expect(info.thumbnail_info).toEqual({ w: 800, h: 600, mimetype: "image/jpeg", size: 5 });
       if (encrypted) {

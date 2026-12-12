@@ -1,3 +1,7 @@
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MSTeamsConfig } from "../../runtime-api.js";
 import { resolveMSTeamsRequestTimeoutMs } from "../request-timeout.js";
@@ -83,6 +87,35 @@ describe("Teams inbound media recovery", () => {
   });
   afterEach(() => vi.restoreAllMocks());
   afterEach(() => vi.useRealTimers());
+  it("uses a raised media limit for later messages on the same handler", async () => {
+    const cfg = {
+      channels: { msteams: { ...dmConfig, mediaMaxMb: 1 } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    try {
+      const { deps } = createMessageHandlerDeps(cfg);
+      const handler = createMSTeamsMessageHandler(deps);
+      for (const mediaMaxMb of [1, 2]) {
+        setRuntimeConfigSnapshot({ channels: { msteams: { ...dmConfig, mediaMaxMb } } });
+        await handler(
+          createTurnContext(
+            buildChannelActivity({
+              id: `media-${mediaMaxMb}`,
+              text: "describe this file",
+              conversation: dmConversation,
+              channelData: {},
+              attachments: [
+                { contentType: "application/pdf", contentUrl: "https://example.com/a.pdf" },
+              ],
+            }),
+          ),
+        );
+        expect(media.mock.lastCall?.[0].maxBytes).toBe(mediaMaxMb * 1024 * 1024);
+      }
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
   it("dispatches recovered tagless files without logging instruction text", async () => {
     graphMedia.mockResolvedValue({ media: [document("/tmp/from-graph.pdf")] });
     const { handle, deps } = setup();

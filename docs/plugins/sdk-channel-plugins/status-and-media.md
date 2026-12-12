@@ -46,16 +46,25 @@ uses the shared typing keepalive/cleanup lifecycle. Add
 
 ## Media source params
 
-Resolve account media limits with `resolveChannelMediaMaxBytes(...)` from
-`openclaw/plugin-sdk/account-helpers`. Pass the already-merged account's
-`mediaMaxMb` through `resolveChannelLimitMb`; the helper applies the agent
-default only when the account/channel limit is absent. Its optional byte result
-must reach the actual media loader, capped by any transport ceiling. Preserve
-the loader's existing default when no limit is configured.
+Declare the platform's real file limits as data on the plugin:
+`capabilities.mediaMaxMb: { inbound, outbound }` (MB a bot may download and
+upload). When the limit depends on the account, for example a self-hosted
+server, also declare `capabilities.resolveMediaMaxMb({ cfg, accountId })`,
+which replaces the static value for that account.
+Resolve the cap at each download or send with
+`resolveChannelMediaLimit({ cfg, channel, accountId, direction })` from
+`openclaw/plugin-sdk/media-store`. It reads the current runtime config, so a
+changed `mediaMaxMb` applies to the next transfer without a channel restart.
+Order: account `mediaMaxMb`, channel `mediaMaxMb`, `agents.defaults.mediaMaxMb`,
+the platform limit, then the core default. Use
+`formatChannelMediaLimitExceeded(limit)` for the over-limit reason. Add
+`...channelMediaLimitReloadPrefixes(channelId)` from
+`openclaw/plugin-sdk/account-helpers` to `reload.noopPrefixes`, so those
+`mediaMaxMb` keys do not restart the channel.
 
-The focused account-helper import keeps setup and account resolution free of
-media analysis runtimes. The old `media-runtime` export remains available for
-existing external plugins, but new and bundled callers should use the focused import.
+`resolveChannelMediaMaxBytes(...)` (`account-helpers`, `media-runtime`) and
+`createScopedChannelMediaMaxBytesResolver(...)` remain for existing external
+plugins and are deprecated.
 
 If your channel adds message-tool params that carry media sources, expose
 those param names through `plugin.actions.describeMessageTool(...).mediaSourceParams`.

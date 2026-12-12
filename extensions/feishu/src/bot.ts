@@ -737,13 +737,11 @@ export async function handleFeishuMessage(params: {
       mode: contextVisibilityMode,
     };
 
-    const mediaMaxBytes = (feishuCfg?.mediaMaxMb ?? 30) * 1024 * 1024;
     const mediaList = await resolveFeishuMediaList({
       cfg,
       messageId: ctx.messageId,
       messageType: event.message.message_type,
       content: event.message.content,
-      maxBytes: mediaMaxBytes,
       log,
       accountId: account.accountId,
     });

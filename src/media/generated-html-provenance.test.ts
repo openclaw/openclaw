@@ -19,7 +19,7 @@ import * as stateRead from "../state/openclaw-state-db-readonly.js";
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
-import { resolveOutboundMediaMaxBytes } from "./configured-max-bytes.js";
+import { resolveChannelMediaLimit } from "./configured-max-bytes.js";
 import { HostReadMediaTypeError } from "./local-media-access.js";
 import { resolveOutboundAttachmentFromUrl } from "./outbound-attachment.js";
 import { cleanOldMedia, pruneOutboundMedia, saveMediaBuffer } from "./store.js";
@@ -94,7 +94,7 @@ describe("generated HTML provenance worker boundary", () => {
     const access = { localRoots: [workspace], readFile: (file: string) => fs.readFile(file) };
     const result = await resolveOutboundAttachmentFromUrl(
       source,
-      resolveOutboundMediaMaxBytes({ cfg: {}, channel: "discord" }),
+      resolveChannelMediaLimit({ cfg: {}, channel: "discord", direction: "outbound" }).maxBytes,
       { mediaAccess: access },
     );
     expect(result.path).toBeDefined();

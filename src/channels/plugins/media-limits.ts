@@ -3,7 +3,14 @@ import { normalizeAccountId } from "../../routing/session-key.js";
 
 const MB = 1024 * 1024;
 
-/** Resolves channel media limit bytes from account-specific config or agent defaults. */
+/** Config keys that only change media caps, which channels read live; list them in `reload.noopPrefixes`. */
+export function channelMediaLimitReloadPrefixes(channel: string): string[] {
+  return ["agents.defaults", `channels.${channel}`, `channels.${channel}.accounts.*`].map(
+    (prefix) => `${prefix}.mediaMaxMb`,
+  );
+}
+
+/** @deprecated Shipped SDK contract; use `resolveChannelMediaLimit` (`plugin-sdk/media-store`). */
 export function resolveChannelMediaMaxBytes(params: {
   cfg: OpenClawConfig;
   // Channel-specific config lives under different keys; keep this helper generic

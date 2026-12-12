@@ -19,6 +19,7 @@ import { isDangerousNameMatchingEnabled } from "openclaw/plugin-sdk/dangerous-na
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { type HistoryEntry, createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
@@ -27,6 +28,7 @@ import {
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   resolveDefaultGroupPolicy,
   resolveOpenProviderRuntimeGroupPolicy,
@@ -84,6 +86,7 @@ function logVerbose(core: ZalouserCoreRuntime, runtime: RuntimeEnv, message: str
 
 export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
   const { config } = options;
+  const readConfig = createRuntimeConfigReader(config);
   let { account } = options;
   const { abortSignal, statusSink, runtime } = options;
   // Name resolution below copies the map; retain its authored scope before that projection.
@@ -576,7 +579,11 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
         try {
           saved = await core.channel.media.saveRemoteMedia({
             url: attachment.url,
-            maxBytes: account.mediaMaxBytes,
+            maxBytes: resolveChannelMediaLimit({
+              cfg: readConfig(),
+              channel: "zalouser",
+              accountId: account.accountId,
+            }).maxBytes,
             requireHttps: true,
             // Attachment payloads may name only Zalo CDN hosts, including redirects.
             ssrfPolicy: {
@@ -732,7 +739,12 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
           }),
           deliver: async (payload) => {
             const profile = account.profile;
-            const mediaMaxBytes = account.mediaMaxBytes;
+            const limit = resolveChannelMediaLimit({
+              cfg: readConfig(),
+              channel: "zalouser",
+              accountId: account.accountId,
+              direction: "outbound",
+            });
             const deliveryAccountId = account.accountId;
             let visibleReplySent = false;
             const reply = resolveSendableOutboundReplyParts(payload);
@@ -753,7 +765,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
             const sendReplyPart = async (text: string, mediaUrl?: string) => {
               await sendMessageZalouser(chatId, text, {
                 profile,
-                mediaMaxBytes,
+                mediaMaxBytes: limit.source === "default" ? undefined : limit.maxBytes,
                 ...(mediaUrl
                   ? { mediaUrl, mediaAccess: resolveOutboundMediaAccessForConfig(config) }
                   : {}),

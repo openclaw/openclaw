@@ -22,7 +22,7 @@ How attachments move in and out, how outbound text is chunked, and which deliver
       - `channels.imessage.remoteAttachmentRoots` (remote SCP mode)
       - configured roots extend the default root pattern `/Users/*/Library/Messages/Attachments` (merged, not replaced)
     - SCP uses strict host-key checking (`StrictHostKeyChecking=yes`)
-    - outbound media size uses `channels.imessage.mediaMaxMb` (default 16 MB)
+    - inbound and outbound media use account `mediaMaxMb`, then `channels.imessage.mediaMaxMb`, then `agents.defaults.mediaMaxMb`, then 16 MB. Changes apply to the next transfer without restarting.
 
   </Accordion>
 

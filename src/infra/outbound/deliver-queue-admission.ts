@@ -1,6 +1,6 @@
 // Owns durable outbound admission, immutable payload custody, and media staging.
 import { createRenderedMessageBatchPlan } from "../../channels/message/rendered-batch.js";
-import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
+import { resolveChannelMediaLimit } from "../../media/configured-max-bytes.js";
 import { createInitialDeliveryProducerClaim } from "../delivery-queue-sqlite-claim.kernel.js";
 import { isDeliveryRecoveryOwnedRetry } from "../delivery-recovery.shared.js";
 import { throwSqliteLifecycleErrors } from "../sqlite-lifecycle-errors.js";
@@ -129,11 +129,12 @@ export async function stageAndEnqueueOutboundDelivery(
         params,
         collectPayloadMediaSources(acceptedPayloads),
       ),
-      maxBytes: resolveOutboundMediaMaxBytes({
+      maxBytes: resolveChannelMediaLimit({
+        direction: "outbound",
         cfg: params.cfg,
         channel,
         accountId: params.accountId,
-      }),
+      }).maxBytes,
     },
     params.deliveryQueueStateContext,
   );

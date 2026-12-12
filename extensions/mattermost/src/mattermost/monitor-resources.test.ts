@@ -1,5 +1,16 @@
+import {
+  createTestRegistry,
+  setActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+} from "openclaw/plugin-sdk/channel-test-helpers";
+import {
+  setRuntimeConfigSnapshot,
+  createRuntimeConfigReader,
+  clearRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { mattermostSetupPlugin } from "../channel.setup.js";
 import { createMattermostClient } from "./client.js";
 import {
   createMattermostMonitorResources,
@@ -40,12 +51,42 @@ function createResources(options: Partial<ResourceOptions> = {}) {
     callbackUrl: "https://openclaw.test/callback",
     client: {} as never,
     logger: {},
-    mediaMaxBytes: 1024,
+    readConfig: () => ({}),
     saveRemoteMedia: vi.fn(),
     mediaKindFromMime: () => "document",
     ...options,
   });
 }
+
+it("uses the declared cap and applies a live account override without recreating resources", async () => {
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "mattermost", source: "test", plugin: mattermostSetupPlugin }]),
+  );
+  const cfg = {};
+  setRuntimeConfigSnapshot(cfg);
+  const saveRemoteMedia = vi.fn().mockResolvedValue({ path: "/tmp/media" });
+  const resources = createResources({
+    client: mediaClient,
+    readConfig: createRuntimeConfigReader(cfg),
+    saveRemoteMedia,
+  });
+  try {
+    await resources.resolveMattermostMedia(["first"]);
+    expect(saveRemoteMedia).toHaveBeenLastCalledWith(
+      expect.objectContaining({ maxBytes: 100 * 1024 * 1024 }),
+    );
+    setRuntimeConfigSnapshot({
+      channels: { mattermost: { accounts: { default: { mediaMaxMb: 2 } } } },
+    });
+    await resources.resolveMattermostMedia(["second"]);
+    expect(saveRemoteMedia).toHaveBeenLastCalledWith(
+      expect.objectContaining({ maxBytes: 2 * 1024 * 1024 }),
+    );
+  } finally {
+    clearRuntimeConfigSnapshot();
+    resetPluginRuntimeStateForTest();
+  }
+});
 
 it.each([
   [
@@ -118,15 +159,16 @@ it("downloads media, preserves auth headers, and infers media kind", async () =>
     { ...saved, kind: "image" },
   ]);
 
-  expect(saveRemoteMedia).toHaveBeenCalledWith({
-    url: "https://chat.example.com/api/v4/files/file-1",
-    requestInit: { headers: { Authorization: "Bearer bot-token" } },
-    filePathHint: "file-1",
-    maxBytes: 1024,
-    ssrfPolicy: { allowedHostnames: ["chat.example.com"] },
-    responseHeaderTimeoutMs: 120_000,
-    readIdleTimeoutMs: 30_000,
-  });
+  expect(saveRemoteMedia).toHaveBeenCalledWith(
+    expect.objectContaining({
+      url: "https://chat.example.com/api/v4/files/file-1",
+      requestInit: { headers: { Authorization: "Bearer bot-token" } },
+      filePathHint: "file-1",
+      ssrfPolicy: { allowedHostnames: ["chat.example.com"] },
+      responseHeaderTimeoutMs: 120_000,
+      readIdleTimeoutMs: 30_000,
+    }),
+  );
 });
 
 it("keeps partial download failures aligned with native media metadata", async () => {

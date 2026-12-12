@@ -91,7 +91,6 @@ function mockContext(
     replyStyle: "top-level",
     sdkCloudOptions: { cloud: "Public" },
     tokenProvider: { getAccessToken: vi.fn(async () => "token") },
-    mediaMaxBytes: 8 * 1024,
     sharePointSiteId: undefined,
     ...overrides,
     ref: {
@@ -231,7 +230,6 @@ describe("sendMessageMSTeams", () => {
     mockContext({
       conversationId: "19:group-id@thread.v2",
       conversationType: "groupChat",
-      mediaMaxBytes: 8 * 1024 * 1024,
     });
     mockPdf();
 

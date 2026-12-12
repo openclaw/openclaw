@@ -78,7 +78,6 @@ export type TelegramCommandExecutorParams = {
   bot: Bot;
   runtime: RuntimeEnv;
   accountId: string;
-  mediaMaxBytes?: number;
   resolveGroupPolicy: (chatId: string | number, cfg: OpenClawConfig) => ChannelGroupPolicy;
   resolveTelegramGroupConfig: TelegramGroupConfigResolver;
   opts: Pick<
@@ -444,7 +443,6 @@ export async function prepareTelegramCommandDispatch(
     runtime: params.runtime,
     bot: params.bot,
     mediaLocalRoots,
-    mediaMaxBytes: params.mediaMaxBytes,
     replyToMode: turnSettings.replyToMode,
     textLimit: turnSettings.textLimit,
     thread: auth.threadSpec,

@@ -10,6 +10,10 @@ import {
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
@@ -538,6 +542,57 @@ describe("monitorTlonProvider reply prefixes", () => {
 });
 
 describe("monitorTlonProvider inbound media truth", () => {
+  it("uses a raised runtime media limit without restarting the monitor", async () => {
+    const cfg = {
+      channels: {
+        tlon: {
+          code: "code",
+          ship: "~zod",
+          url: "https://urbit.example.com",
+          ownerShip: "~nec",
+          mediaMaxMb: 1,
+        },
+      },
+    };
+    realUrbitFixture.config = cfg;
+    setRuntimeConfigSnapshot(cfg);
+    authenticateMock.mockResolvedValueOnce("urbauth-~zod=proof");
+    ingressMock.receive.mockResolvedValue({ kind: "ignored" });
+    saveRemoteMediaMock.mockResolvedValue({
+      id: "image",
+      path: "/tmp/image.png",
+      size: 10,
+      contentType: "image/png",
+    });
+    try {
+      await withMonitor(async () => {
+        const chatSubscription = getSubscription("chat");
+        for (const mediaMaxMb of [1, 2]) {
+          setRuntimeConfigSnapshot({
+            channels: { tlon: { ...cfg.channels.tlon, mediaMaxMb } },
+          });
+          await chatSubscription.event({
+            whom: "~nec",
+            id: `dm-media-limit-${mediaMaxMb}`,
+            response: {
+              add: {
+                essay: {
+                  author: "~nec",
+                  content: [{ block: { image: { src: "https://example.com/photo.png" } } }],
+                  sent: 1_700_000_000_000,
+                },
+              },
+            },
+          });
+          expect(saveRemoteMediaMock).toHaveBeenLastCalledWith(
+            expect.objectContaining({ maxBytes: mediaMaxMb * 1024 * 1024 }),
+          );
+        }
+      });
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
   it.each([
     {
       name: "a failed download beside successful images",

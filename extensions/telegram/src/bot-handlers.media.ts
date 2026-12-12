@@ -4,8 +4,6 @@ import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 const TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB = 20;
 
 export class TelegramBotApiFileTooLargeError extends MediaFetchError {
-  readonly limitMb = TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB;
-
   constructor(cause: unknown) {
     super(
       "max_bytes",

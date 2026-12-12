@@ -66,15 +66,6 @@ beforeEach(() => {
 afterEach(() => clearRuntimeConfigSnapshot());
 
 it.each([
-  { mediaMaxMb: 0, expected: 10 },
-  { mediaMaxMb: undefined, expected: 10 },
-  { mediaMaxMb: 2, expected: 2 },
-])("resolves mediaMaxMb=$mediaMaxMb to $expected MB", async ({ mediaMaxMb, expected }) => {
-  expect((await createDelivery(configWith({ mediaMaxMb }))()).mediaMaxBytes).toBe(
-    expected * 1024 * 1024,
-  );
-});
-it.each([
   [20, 3, 3],
   [20, undefined, 20],
   [undefined, undefined, 7],

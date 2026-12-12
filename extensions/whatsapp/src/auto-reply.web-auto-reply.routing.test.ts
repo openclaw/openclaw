@@ -56,7 +56,6 @@ describe("web auto-reply routing", () => {
       cfg,
       verbose: false,
       connectionId: "test",
-      maxMediaBytes: 1024,
       groupHistoryLimit: 3,
       groupHistories: new Map(),
       groupMemberNames: new Map(),

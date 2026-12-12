@@ -9,6 +9,7 @@ import {
   shouldIncludeSupplementalContext,
 } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import type { SignalAccountConfig } from "../account-types.js";
 import { isSignalSenderAllowed, type SignalSender } from "../identity.js";
@@ -35,6 +36,7 @@ function isSameSignalSender(left: SignalSender, right: SignalSender): boolean {
 
 export async function resolveSignalGroupHistoryContext(params: {
   deps: SignalEventHandlerDeps;
+  readConfig: () => SignalEventHandlerDeps["cfg"];
   entry: SignalInboundEntry;
   groupId: string;
   currentMessage: string;
@@ -65,7 +67,7 @@ export async function resolveSignalGroupHistoryContext(params: {
     limit: deps.historyLimit,
   });
   // Pass images through current-turn media so embedded and ACP runtimes both receive them.
-  const images = await fetchSignalHistoryImages(deps, entry, groupId);
+  const images = await fetchSignalHistoryImages(deps, entry, groupId, params.readConfig);
   return { body, inboundHistory, media: [...(entry.media ?? []), ...images] };
 }
 
@@ -73,6 +75,7 @@ async function fetchSignalHistoryImages(
   deps: SignalEventHandlerDeps,
   turn: SignalInboundEntry,
   groupId: string,
+  readConfig: () => SignalEventHandlerDeps["cfg"],
 ): Promise<ChannelInboundMediaInput[]> {
   if (
     !turn.wasMentioned ||
@@ -129,26 +132,34 @@ async function fetchSignalHistoryImages(
       quoted,
     }));
   });
+  const maxBytes = resolveChannelMediaLimit({
+    cfg: readConfig(),
+    channel: "signal",
+    accountId: deps.accountId,
+  }).maxBytes;
   // Reserve space for the explicit reply target before taking the newest ambient photos.
   candidates.sort((left, right) => Number(left.quoted) - Number(right.quoted));
   const fetchedImages = await Promise.all(
-    candidates.slice(-MAX_HISTORY_IMAGES).map(async ({ attachment, messageId }) => {
-      try {
-        const fetched = await deps.fetchAttachment({
-          baseUrl: deps.baseUrl,
-          account: deps.account,
-          groupId,
-          attachment,
-          maxBytes: deps.mediaMaxBytes,
-        });
-        const contentType = fetched?.contentType ?? attachment.contentType;
-        return fetched && contentType && kindFromMime(contentType) === "image"
-          ? { kind: "image" as const, path: fetched.path, contentType, messageId }
-          : undefined;
-      } catch {
-        return undefined;
-      }
-    }),
+    candidates
+      .filter(({ attachment }) => attachment.size == null || attachment.size <= maxBytes)
+      .slice(-MAX_HISTORY_IMAGES)
+      .map(async ({ attachment, messageId }) => {
+        try {
+          const fetched = await deps.fetchAttachment({
+            baseUrl: deps.baseUrl,
+            account: deps.account,
+            groupId,
+            attachment,
+            maxBytes,
+          });
+          const contentType = fetched?.contentType ?? attachment.contentType;
+          return fetched && contentType && kindFromMime(contentType) === "image"
+            ? { kind: "image" as const, path: fetched.path, contentType, messageId }
+            : undefined;
+        } catch {
+          return undefined;
+        }
+      }),
   );
   return fetchedImages.filter((image) => image !== undefined);
 }
@@ -156,18 +167,19 @@ async function fetchSignalHistoryImages(
 export function rememberSignalHistoryImages(
   sender: SignalSender,
   message: SignalDataMessage,
-  maxBytes: number,
 ): SignalHistoryEntry["imageSource"] {
   if (message.viewOnce || (message.expiresInSeconds ?? 0) > 0) {
     return undefined;
   }
   const images = (message.attachments ?? []).filter(
-    (attachment) =>
-      attachment?.id &&
-      kindFromMime(attachment.contentType ?? undefined) === "image" &&
-      (attachment.size == null || attachment.size <= maxBytes),
+    (attachment) => attachment?.id && kindFromMime(attachment.contentType ?? undefined) === "image",
   );
-  return images.length ? { sender, attachments: images.slice(-MAX_HISTORY_IMAGES) } : undefined;
+  const retained = images
+    .toSorted((left, right) => (right.size ?? 0) - (left.size ?? 0))
+    .slice(-MAX_HISTORY_IMAGES);
+  return retained.length
+    ? { sender, attachments: images.filter((attachment) => retained.includes(attachment)) }
+    : undefined;
 }
 
 export function forgetSignalHistoryImages(

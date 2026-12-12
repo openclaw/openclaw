@@ -11,7 +11,11 @@ import { resolveNativeCommandSessionTargets } from "openclaw/plugin-sdk/command-
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
-import { saveMediaBuffer, saveMediaSource } from "openclaw/plugin-sdk/media-store";
+import {
+  resolveChannelMediaLimit,
+  saveMediaBuffer,
+  saveMediaSource,
+} from "openclaw/plugin-sdk/media-store";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import {
   sanitizeQaBusToolCallArguments,
@@ -54,7 +58,7 @@ function decodeAttachmentBase64(value: string): Buffer | null {
 
 async function resolveQaInboundMediaFacts(
   attachments: QaBusMessage["attachments"],
-  maxBytes?: number,
+  resolveMaxBytes: () => number,
 ) {
   let unavailableCount = 0;
   if (!Array.isArray(attachments) || attachments.length === 0) {
@@ -63,6 +67,7 @@ async function resolveQaInboundMediaFacts(
   const mediaList: Array<{ path?: string; url?: string; contentType?: string | null }> = [];
   for (const attachment of attachments) {
     try {
+      const maxBytes = resolveMaxBytes();
       if (!attachment?.mimeType) {
         throw new Error("attachment MIME type is missing");
       }
@@ -129,12 +134,14 @@ export async function handleQaInbound(params: {
   channelLabel: string;
   account: ResolvedQaChannelAccount;
   config: CoreConfig;
+  readConfig?: () => CoreConfig;
   message: QaBusMessage;
   channelRuntime?: PluginRuntime["channel"];
   turnAdoptionLifecycle?: ChannelInboundTurnPlan["turnAdoptionLifecycle"];
   onFollowupQueued?: () => void;
 }) {
   const channelRuntime = params.channelRuntime ?? getQaChannelRuntime().channel;
+  const readConfig = params.readConfig ?? (() => params.config);
   const inbound = params.message;
   const target = buildQaTarget({
     chatType: inbound.conversation.kind,
@@ -351,7 +358,12 @@ export async function handleQaInbound(params: {
   }
   const { media, unavailableCount } = await resolveQaInboundMediaFacts(
     inbound.attachments,
-    params.account.mediaMaxBytes,
+    () =>
+      resolveChannelMediaLimit({
+        cfg: readConfig(),
+        channel: "qa-channel",
+        accountId: params.account.accountId,
+      }).maxBytes,
   );
   const bodyForAgent = unavailableCount
     ? formatInboundMediaUnavailableText({

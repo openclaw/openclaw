@@ -188,7 +188,6 @@ function callProcessMessage({
     route: baseRoute,
     groupHistoryKey: "whatsapp:default:group:123@g.us",
     groupHistoryLimit: 20,
-    maxMediaBytes: 1024,
     ...overrides,
   });
 }

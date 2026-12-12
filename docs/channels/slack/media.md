@@ -29,7 +29,7 @@ In a channel with `requireMention: true`, a captionless audio clip can satisfy t
 
     Downloads use bounded idle and total timeouts. If Slack file retrieval stalls or fails, OpenClaw keeps processing the message and falls back to the file placeholder.
 
-    Inbound files stream to disk. The per-file cap is `channels.slack.accounts.<id>.mediaMaxMb`, then `channels.slack.mediaMaxMb`, then `agents.defaults.mediaMaxMb`, then Slack's own 1 GB file limit. A changed cap applies to the next message or `downloadFile` call without restarting the Slack channel.
+    Inbound files stream to disk. The per-file cap is `channels.slack.accounts.<id>.mediaMaxMb`, then `channels.slack.mediaMaxMb`, then `agents.defaults.mediaMaxMb`, then Slack's own 1 GB (1024 MB) file limit. These settings override both inbound and outbound defaults. A changed cap applies to the next message or `downloadFile` call without restarting the Slack channel.
 
     SSH sandboxes copy files over their remote connection up to the largest of 50 MiB, `agents.defaults.mediaMaxMb` and the Slack account's or channel's `mediaMaxMb` (account first). Remote workspaces on another host copy up to 50 MiB, or `agents.defaults.mediaMaxMb` when that is higher. A file already over its limit is not copied: the agent gets a note naming the file, its size and the limit, and the turn still runs.
 
@@ -41,7 +41,7 @@ In a channel with `requireMention: true`, a captionless audio clip can satisfy t
     - file sends use Slack upload APIs and can include thread replies (`thread_ts`)
     - long file captions use the first Slack-safe text chunk as the upload comment and send remaining chunks as follow-up messages
     - text and context blocks preserve code formatting and literal backslashes across section boundaries
-    - outbound media cap follows `channels.slack.mediaMaxMb` when configured; otherwise channel sends use MIME-kind defaults from media pipeline
+    - outbound media defaults to 20 MB per file, regardless of MIME type. `channels.slack.accounts.<id>.mediaMaxMb`, then `channels.slack.mediaMaxMb`, then `agents.defaults.mediaMaxMb` overrides this default
 
     Native Block Kit sections retain all fields even when their combined accessibility text exceeds the preferred text chunk size. Slack's block limits and the 40,000-character message text hard limit still apply.
 

@@ -1,4 +1,7 @@
-import { describeWebhookAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
+import {
+  channelMediaLimitReloadPrefixes,
+  describeWebhookAccountSnapshot,
+} from "openclaw/plugin-sdk/account-helpers";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import { formatAllowFromLowercase } from "openclaw/plugin-sdk/allow-from";
 import {
@@ -208,7 +211,10 @@ export const zaloPlugin: ChannelPlugin<ResolvedZaloAccount, ZaloProbeResult> =
         nativeCommands: false,
         blockStreaming: true,
       },
-      reload: { configPrefixes: ["channels.zalo"] },
+      reload: {
+        configPrefixes: ["channels.zalo"],
+        noopPrefixes: channelMediaLimitReloadPrefixes("zalo"),
+      },
       configSchema: buildChannelConfigSchema(ZaloConfigSchema),
       config: {
         ...zaloConfigAdapter,

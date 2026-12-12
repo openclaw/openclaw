@@ -33,6 +33,5 @@ export type WebhookTarget = {
   audienceType?: GoogleChatAudienceType;
   audience?: string;
   statusSink?: GoogleChatStatusSink;
-  mediaMaxMb: number;
   ingress: Pick<GoogleChatIngressMonitor, "receive">;
 };

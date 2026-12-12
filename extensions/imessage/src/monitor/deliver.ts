@@ -16,15 +16,15 @@ import { sanitizeOutboundText } from "./sanitize-outbound.js";
 
 export async function deliverIMessageReply(params: {
   cfg: OpenClawConfig;
+  readConfig?: () => OpenClawConfig;
   payload: ReplyPayload;
   target: string;
   accountId?: string;
   runtime: RuntimeEnv;
-  maxBytes: number;
   textLimit: number;
   sentMessageCache?: Pick<SentMessageCache, "remember">;
 }) {
-  const { payload, target, runtime, maxBytes, textLimit, accountId, sentMessageCache } = params;
+  const { payload, target, runtime, textLimit, accountId, sentMessageCache } = params;
   const scope = `${accountId ?? ""}:${target}`;
   const { cfg } = params;
   const tableMode = resolveMarkdownTableMode({
@@ -40,14 +40,17 @@ export async function deliverIMessageReply(params: {
   const accepted = createChannelDeliveryAccumulator({
     kind: reply.mediaUrls.length > 0 ? "media" : "text",
   });
-  const mediaAccess = resolveOutboundMediaAccessForConfig(cfg);
   const sendAccepted = async (text: string, mediaUrl?: string) => {
+    const sendConfig = params.readConfig?.() ?? cfg;
     const sent = await sendMessageIMessage(target, text, {
-      config: cfg,
+      config: sendConfig,
       ...(mediaUrl
-        ? { mediaUrl, mediaAccess, ...(payload.audioAsVoice ? { audioAsVoice: true } : {}) }
+        ? {
+            mediaUrl,
+            mediaAccess: resolveOutboundMediaAccessForConfig(sendConfig),
+            ...(payload.audioAsVoice ? { audioAsVoice: true } : {}),
+          }
         : {}),
-      maxBytes,
       accountId,
       replyToId: payload.replyToId,
     });

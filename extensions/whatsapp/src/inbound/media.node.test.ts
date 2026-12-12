@@ -1,4 +1,5 @@
 import { Readable } from "node:stream";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   mockExtractMessageContent,
@@ -22,7 +23,10 @@ vi.mock("baileys", () => ({
 }));
 
 // mock-isolation: Exercise inbound media streams without writing to the real media store.
-vi.mock("openclaw/plugin-sdk/media-store", () => ({ saveMediaStream }));
+vi.mock(import("openclaw/plugin-sdk/media-store"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  saveMediaStream,
+}));
 
 const mockSock = {
   updateMediaMessage: vi.fn(),
@@ -36,8 +40,9 @@ const mockSock = {
 const SAVED = { id: "saved-media", path: "/tmp/saved-media", size: 15 };
 const IMAGE = { imageMessage: { mimetype: "image/jpeg" } };
 
-function download(message: Record<string, unknown>, maxBytes?: number) {
-  return downloadInboundMedia({ message } as never, mockSock as never, maxBytes);
+function download(message: Record<string, unknown>, mediaMaxMb?: number) {
+  const cfg: OpenClawConfig = { channels: { whatsapp: { mediaMaxMb } } };
+  return downloadInboundMedia({ message } as never, mockSock as never, { cfg });
 }
 
 describe("downloadInboundMedia", () => {
@@ -70,7 +75,7 @@ describe("downloadInboundMedia", () => {
     const error = new Error("Media exceeds limit");
     downloadMediaMessage.mockReturnValueOnce(stream);
     saveMediaStream.mockRejectedValueOnce(error);
-    await expect(download(IMAGE, 7)).rejects.toBe(error);
+    await expect(download(IMAGE, 7 / (1024 * 1024))).rejects.toBe(error);
     expect(downloadMediaMessage.mock.calls[0]?.[1]).toBe("stream");
     expect(saveMediaStream).toHaveBeenCalledWith(stream, "image/jpeg", "inbound", 7, undefined);
   });
@@ -86,6 +91,7 @@ describe("downloadInboundMedia", () => {
         message: { extendedTextMessage: { text: "inspect this", contextInfo } },
       } as never,
       mockSock as never,
+      { cfg: {} },
     );
 
     expect(downloadMediaMessage.mock.calls[0]?.[0]).toMatchObject({

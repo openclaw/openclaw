@@ -3,6 +3,10 @@ import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inb
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { beforeEach, expect, it, vi } from "vitest";
 import { formatSignalMediaText } from "../media-text.js";
 import { resetSignalReplyAuthorsForTests } from "../reply-authors.test-helpers.js";
@@ -267,6 +271,91 @@ it("passes an unquoted image from another group member in an opted-in group", as
     }),
   ]);
 });
+
+it.each([2, 4])(
+  "uses a reloaded %i MB cap when fetching pending group images",
+  async (mediaMaxMb) => {
+    const cfg: OpenClawConfig = {
+      messages: { inbound: { debounceMs: 0 }, groupChat: { mentionPatterns: ["@bot"] } },
+      channels: { signal: { mediaMaxMb: 2, groups: { "*": { requireMention: true } } } },
+    };
+    const fetchAttachment = vi.fn<SignalEventHandlerDeps["fetchAttachment"]>(async () => ({
+      path: "/tmp/pending-image.jpg",
+    }));
+    setRuntimeConfigSnapshot(cfg, cfg);
+    try {
+      const handler = createMentionHandler({
+        cfg,
+        historyLimit: 5,
+        ignoreAttachments: false,
+        fetchAttachment,
+      });
+      await handler(
+        groupEvent("", {
+          attachments: [
+            { id: "pending", contentType: "image/jpeg", size: 3 * 1024 * 1024 },
+            { id: "too-large", contentType: "image/jpeg", size: 5 * 1024 * 1024 },
+          ],
+        }),
+      );
+      expect(fetchAttachment).not.toHaveBeenCalled();
+      const next: OpenClawConfig = {
+        ...cfg,
+        channels: { signal: { ...cfg.channels?.signal, mediaMaxMb } },
+      };
+      setRuntimeConfigSnapshot(next, next);
+      await handler(groupEvent("@bot describe the photo", {}, { timestamp: 1700000000001 }));
+      if (mediaMaxMb >= 3) {
+        expect(fetchAttachment).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            attachment: expect.objectContaining({ id: "pending" }),
+            maxBytes: mediaMaxMb * 1024 * 1024,
+          }),
+        );
+      } else {
+        expect(fetchAttachment).not.toHaveBeenCalled();
+      }
+      expect(getCapturedCtx().media?.map(({ path }) => path) ?? []).toEqual(
+        mediaMaxMb >= 3 ? ["/tmp/pending-image.jpg"] : [],
+      );
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  },
+);
+
+it.each([false, true])(
+  "keeps an eligible history photo ahead of oversized photos in one message: %s",
+  async (singleMessage) => {
+    const fetchAttachment = vi.fn<SignalEventHandlerDeps["fetchAttachment"]>(
+      async ({ attachment }) => ({ path: `/tmp/${attachment.id}.jpg` }),
+    );
+    const handler = createMentionHandler({
+      historyLimit: 10,
+      ignoreAttachments: false,
+      fetchAttachment,
+      cfg: {
+        messages: { inbound: { debounceMs: 0 }, groupChat: { mentionPatterns: ["@bot"] } },
+        channels: { signal: { mediaMaxMb: 2, groups: { "*": { requireMention: true } } } },
+      },
+    });
+    const attachments = [1, 3, 3, 3, 3].map((size, index) => ({
+      id: `photo-${index}`,
+      contentType: "image/jpeg",
+      size: size * 1024 * 1024,
+    }));
+    const messages = singleMessage ? [attachments] : attachments.map((attachment) => [attachment]);
+    for (const [index, images] of messages.entries()) {
+      await handler(groupEvent("", { attachments: images }, { timestamp: 1700000000000 + index }));
+    }
+    await handler(groupEvent("@bot describe the photo", {}, { timestamp: 1700000000010 }));
+
+    expect(fetchAttachment).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ attachment: attachments[0], maxBytes: 2 * 1024 * 1024 }),
+    );
+    expect(getCapturedCtx().media?.map(({ path }) => path)).toEqual(["/tmp/photo-0.jpg"]);
+  },
+);
 
 it.each([
   { name: "own photos", quote: undefined, expected: ["own"], groupId: "g1" },

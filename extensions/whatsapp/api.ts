@@ -2,7 +2,6 @@ export { normalizeE164, resolveUserPath } from "openclaw/plugin-sdk/text-utility
 export { whatsappPlugin } from "./src/channel.js";
 export { whatsappSetupPlugin } from "./src/channel.setup.js";
 export {
-  DEFAULT_WHATSAPP_MEDIA_MAX_MB,
   hasAnyWhatsAppAuth,
   listEnabledWhatsAppAccounts,
   listWhatsAppAccountIds,
@@ -11,9 +10,7 @@ export {
   type ResolvedWhatsAppAccount,
   resolveWhatsAppAccount,
   resolveWhatsAppAuthDir,
-  resolveWhatsAppMediaMaxBytes,
 } from "./src/accounts.js";
-export { DEFAULT_WEB_MEDIA_BYTES } from "./src/auto-reply/constants.js";
 export { whatsappCommandPolicy } from "./src/command-policy.js";
 export {
   resolveWhatsAppGroupRequireMention,

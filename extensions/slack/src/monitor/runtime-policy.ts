@@ -98,7 +98,6 @@ export function resolveSlackMonitorPolicy(
     threadInheritParent: slack.thread?.inheritParent ?? false,
     textLimit: resolveTextChunkLimit(cfg, "slack", accountId, { fallbackLimit: SLACK_TEXT_LIMIT }),
     typingReaction: slack.typingReaction?.trim() ?? "",
-    mediaMaxBytes: (slack.mediaMaxMb ?? 20) * 1024 * 1024,
     mediaLimit: resolveChannelMediaLimit({ cfg, channel: "slack", accountId }),
   };
 }

@@ -5,8 +5,18 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as waitForLogTick } from "node:timers/promises";
 import type { proto } from "baileys";
+import {
+  createTestRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/channel-test-helpers";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { resolveRequestUrl } from "openclaw/plugin-sdk/request-url";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -15,6 +25,7 @@ import {
   mockIsJidGroup,
   mockNormalizeMessageContent,
 } from "../../../test/mocks/baileys.js";
+import { whatsappSetupPlugin } from "./channel.setup.js";
 import { createInboundWorkDrain } from "./inbound-work.test-support.js";
 import { lookupInboundMessageMeta } from "./quoted-message.js";
 
@@ -336,14 +347,19 @@ async function expectFailureDiagnostics(
 describe("web inbound media saves with extension", () => {
   async function startMediaCase(mediaMaxMb?: number, whatsappConfig: Record<string, unknown> = {}) {
     const onMessage = vi.fn();
+    setRuntimeConfigSnapshot({
+      channels: { whatsapp: { allowFrom: ["*"], mediaMaxMb, ...whatsappConfig } },
+    });
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const cfg = getRuntimeConfigSnapshot({ capture: true });
+    assert.ok(cfg);
     const listener = await monitorWebInbox({
-      cfg: { channels: { whatsapp: { allowFrom: ["*"], ...whatsappConfig } } },
+      cfg,
       verbose: false,
       onMessage,
       onPendingWorkChanged: inboundWork.trackListener(),
       accountId: "default",
       authDir: path.join(HOME, "wa-auth"),
-      ...(mediaMaxMb === undefined ? {} : { mediaMaxMb }),
     });
     onTestFinished(() => listener.close());
     const sock = await createWaSocket(false, false);
@@ -389,6 +405,36 @@ describe("web inbound media saves with extension", () => {
     await fs.rm(LOG_PATH, { force: true });
     await fs.rm(HOME, { recursive: true, force: true });
     vi.unstubAllEnvs();
+  });
+
+  it("uses the declared download limit and reloads overrides without recreating the inbox", async () => {
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "whatsapp", source: "test", plugin: whatsappSetupPlugin }]),
+    );
+    onTestFinished(resetPluginRuntimeStateForTest);
+    const { onMessage, send } = await startMediaCase();
+    send("platform-cap", imageMessage());
+    await waitForMessage(onMessage);
+    expect(latestSaveMediaStreamCall()[3]).toBe(2000 * 1024 * 1024);
+
+    setRuntimeConfigSnapshot({
+      channels: { whatsapp: { allowFrom: ["*"], mediaMaxMb: 2 } },
+    });
+    onMessage.mockClear();
+    send("reloaded-cap", imageMessage());
+    await waitForMessage(onMessage);
+    expect(latestSaveMediaStreamCall()[3]).toBe(2 * 1024 * 1024);
+
+    setRuntimeConfigSnapshot({
+      channels: {
+        whatsapp: { allowFrom: ["*"], accounts: { default: { mediaMaxMb: 1 / (1024 * 1024) } } },
+      },
+    });
+    onMessage.mockClear();
+    send("over-reloaded-account-cap", imageMessage());
+    const rejected = await waitForMessage(onMessage);
+    expect(rejected.payload.media?.path).toBeUndefined();
+    expect(rejected.payload.body).toContain("channels.whatsapp.accounts.default.mediaMaxMb");
   });
 
   it("stores image extension and keeps document filename", async () => {

@@ -34,7 +34,6 @@ export {
 } from "./src/auth-store.js";
 export { SILENT_REPLY_TOKEN } from "openclaw/plugin-sdk/reply-runtime";
 
-export { DEFAULT_WEB_MEDIA_BYTES } from "./src/auto-reply/constants.js";
 export { monitorWebChannel } from "./src/auto-reply/monitor.js";
 export type { WebChannelStatus, WebMonitorTuning } from "./src/auto-reply/types.js";
 export { resetWebInboundDedupe } from "./src/inbound/dedupe.js";

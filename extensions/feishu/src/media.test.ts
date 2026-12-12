@@ -8,8 +8,19 @@ import {
   type runFfprobe,
   type transcodeAudioBufferToOpus,
 } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
+import {
+  createTestRegistry,
+  setActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withEnvAsync, withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { feishuPlugin } from "../channel-plugin-api.js";
 import type { ClawdbotConfig } from "../runtime-api.js";
 import { saveMessageResourceFeishu, sendMediaFeishu } from "./media.js";
 import { withFeishuSendContext } from "./send-context.js";
@@ -62,19 +73,25 @@ const account = {
   domain: "feishu",
 };
 
-vi.mock("./client.js", () => ({ createFeishuClient: createFeishuClientMock }));
+vi.mock("./client.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./client.js")>()),
+  createFeishuClient: createFeishuClientMock,
+}));
 
-vi.mock("./accounts.js", () => ({
+vi.mock("./accounts.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./accounts.js")>()),
   resolveFeishuAccount: resolveFeishuAccountMock,
   resolveFeishuRuntimeAccount: resolveFeishuAccountMock,
 }));
 
-vi.mock("./targets.js", () => ({
+vi.mock("./targets.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./targets.js")>()),
   normalizeFeishuTarget: normalizeFeishuTargetMock,
   resolveReceiveIdType: resolveReceiveIdTypeMock,
 }));
 
-vi.mock("./runtime.js", () => ({
+vi.mock("./runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./runtime.js")>()),
   getFeishuRuntime: () => ({ media: { loadWebMedia: loadWebMediaMock } }),
 }));
 
@@ -146,6 +163,8 @@ function downloadResource(
 }
 
 afterAll(() => {
+  resetPluginRuntimeStateForTest();
+  clearRuntimeConfigSnapshot();
   for (const id of [
     "./client.js",
     "./accounts.js",
@@ -159,6 +178,10 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "feishu", source: "test", plugin: feishuPlugin }]),
+  );
+  clearRuntimeConfigSnapshot();
   vi.clearAllMocks();
   resolveFeishuAccountMock.mockReturnValue(account);
   createFeishuClientMock.mockReturnValue({
@@ -226,8 +249,33 @@ describe("sendMediaFeishu msg_type routing", () => {
     ).rejects.toThrow("Feishu image exceeds its 10485760-byte upload limit");
     expectNotCalled(imageCreateMock, messageCreateMock);
   });
+  it("retains the platform file-upload ceiling when the runtime cap is higher", async () => {
+    setRuntimeConfigSnapshot({ agents: { defaults: { mediaMaxMb: 100 } } }, emptyConfig);
+    await expect(
+      sendMedia({ mediaBuffer: Buffer.alloc(30 * 1024 * 1024 + 1), fileName: "oversized.txt" }),
+    ).rejects.toThrow("Feishu file exceeds its 31457280-byte upload limit");
+    expectNotCalled(fileCreateMock, messageCreateMock);
+  });
+
+  it("applies a changed runtime cap to the next send", async () => {
+    expect(
+      resolveChannelMediaLimit({ cfg: {}, channel: "feishu", direction: "outbound" }).maxBytes,
+    ).toBe(30 * 1024 * 1024);
+    const params = { mediaBuffer: Buffer.from("bounded"), fileName: "test.txt" };
+    await sendMedia(params);
+    setRuntimeConfigSnapshot(
+      { channels: { feishu: { mediaMaxMb: 1 / (1024 * 1024) } } },
+      emptyConfig,
+    );
+    await expect(sendMedia(params)).rejects.toThrow("Feishu file exceeds its 1-byte upload limit");
+    expect(fileCreateMock).toHaveBeenCalledTimes(1);
+  });
 
   it("rejects oversized voice inputs before starting transcoding", async () => {
+    setRuntimeConfigSnapshot(
+      { channels: { feishu: { mediaMaxMb: 1 / (1024 * 1024) } } },
+      emptyConfig,
+    );
     resolveFeishuAccountMock.mockReturnValue({
       ...account,
       config: { mediaMaxMb: 1 / (1024 * 1024) },
@@ -343,6 +391,7 @@ describe("sendMediaFeishu msg_type routing", () => {
         });
       }
       resolveFeishuAccountMock.mockReturnValue({ ...account, config: { mediaMaxMb: 1 } });
+      setRuntimeConfigSnapshot({ channels: { feishu: { mediaMaxMb: 1 } } }, emptyConfig);
       await sendMedia({ mediaBuffer: Buffer.from("video"), fileName: "clip.mp4" });
       expect(messageData().msg_type).toBe("file");
       expect(JSON.parse(messageData().content)).toEqual({ file_key: "file_key_1" });

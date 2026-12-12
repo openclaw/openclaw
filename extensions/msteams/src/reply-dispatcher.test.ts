@@ -5,8 +5,14 @@ import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runt
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createReplyDispatcher } from "openclaw/plugin-sdk/reply-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReplyPayload } from "../runtime-api.js";
+import { resolveMSTeamsAccountConfig, withAccountScopedMSTeamsConfig } from "./accounts.js";
+import { createMSTeamsHandlerConfigReader } from "./monitor-handler/config.js";
 import { createStreamMock } from "./reply-dispatcher.test-support.js";
 
 const createChannelMessageReplyPipelineMock = vi.hoisted(() => vi.fn());
@@ -24,7 +30,6 @@ vi.mock("../runtime-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../runtime-api.js")>()),
   createChannelMessageReplyPipeline: createChannelMessageReplyPipelineMock,
   logTypingFailure: vi.fn(),
-  resolveChannelMediaMaxBytes: vi.fn(() => 8 * 1024 * 1024),
 }));
 
 vi.mock("./runtime.js", () => ({
@@ -78,6 +83,7 @@ describe("createMSTeamsReplyDispatcher", () => {
   });
 
   afterEach(() => {
+    clearRuntimeConfigSnapshot();
     vi.useRealTimers();
     vi.unstubAllEnvs();
   });
@@ -86,6 +92,9 @@ describe("createMSTeamsReplyDispatcher", () => {
     conversationType = "personal",
     msteamsConfig: Record<string, unknown> = {},
     onSentMessageIds?: (ids: string[]) => void,
+    configOverrides: Partial<
+      Pick<Parameters<typeof createMSTeamsReplyDispatcher>[0], "cfg" | "readConfig" | "accountId">
+    > = {},
   ) {
     const contextSendActivity = vi.fn(async () => ({ id: "activity-1" }));
     // Only personal chats support native streams.
@@ -110,6 +119,7 @@ describe("createMSTeamsReplyDispatcher", () => {
       replyStyle: "thread",
       textLimit: 4000,
       onSentMessageIds,
+      ...configOverrides,
     });
     return {
       ...dispatcher,
@@ -690,6 +700,58 @@ describe("createMSTeamsReplyDispatcher", () => {
       expect.any(Object),
     );
     expect(sendMessagesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses queued reply media after a named account lowers its limit", async () => {
+    const { sendMSTeamsMessages } =
+      await vi.importActual<typeof import("./messenger.js")>("./messenger.js");
+    sendMessagesMock.mockImplementation(sendMSTeamsMessages);
+    const stateDir = await mkdtemp(path.join(os.tmpdir(), "msteams-reply-limit-"));
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    const source = {
+      channels: {
+        msteams: {
+          accounts: { work: { mediaMaxMb: 10, streaming: { block: { enabled: false } } } },
+        },
+      },
+    };
+    setRuntimeConfigSnapshot(source, source);
+    const cfg = withAccountScopedMSTeamsConfig({
+      cfg: source,
+      accountId: "work",
+      accountConfig: resolveMSTeamsAccountConfig(source, "work"),
+    });
+    const readConfig = createMSTeamsHandlerConfigReader({
+      cfg,
+      accountPolicyCfg: source,
+      accountId: "work",
+    } as never);
+    const file = path.join(stateDir, "media", "reply.txt");
+    try {
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, Buffer.alloc(3 * 1024 * 1024));
+      renderMessagesMock.mockReturnValue([{ mediaUrl: file }]);
+      const dispatcher = createDispatcher("groupchat", {}, undefined, {
+        cfg,
+        readConfig,
+        accountId: "work",
+      });
+      const result = await dispatcher.send({ mediaUrl: file });
+      const finalization = expect(result?.finalization).rejects.toThrow(/exceeds.*2.*MB/i);
+      const next = {
+        channels: {
+          msteams: {
+            accounts: { work: { mediaMaxMb: 2, streaming: { block: { enabled: false } } } },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(next, { ...next });
+      await dispatcher.dispatcherOptions.onSettled?.();
+      await finalization;
+      expect(dispatcher.sendActivity).not.toHaveBeenCalled();
+    } finally {
+      await rm(stateDir, { recursive: true, force: true });
+    }
   });
 
   it("loads reply media only from agent-scoped local roots", async () => {

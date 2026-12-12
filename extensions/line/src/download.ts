@@ -148,7 +148,7 @@ export function isRetryableLineInboundMediaError(err: unknown): boolean {
 export async function downloadLineMedia(
   messageId: string,
   channelAccessToken: string,
-  maxBytes = 10 * 1024 * 1024,
+  maxBytes: number,
   options?: { originalFilename?: string; signal?: AbortSignal },
 ): Promise<Pick<Awaited<ReturnType<typeof saveMediaStream>>, "path" | "contentType">> {
   options?.signal?.throwIfAborted();

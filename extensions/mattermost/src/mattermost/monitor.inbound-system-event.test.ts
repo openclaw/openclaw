@@ -181,7 +181,6 @@ vi.mock("./runtime-api.js", async (importOriginal) => ({
     resolveResponsePrefix: () => params.cfg.channels?.mattermost?.responsePrefix,
   })),
   registerPluginHttpRoute: mockState.registerPluginHttpRoute,
-  resolveChannelMediaMaxBytes: vi.fn(() => 8 * 1024 * 1024),
   warnMissingProviderGroupPolicyFallbackOnce: vi.fn(),
 }));
 

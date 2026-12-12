@@ -4,9 +4,11 @@ import {
   formatInboundMediaUnavailableText,
   toInboundMediaFactsWithMetadata,
 } from "openclaw/plugin-sdk/channel-inbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { collectErrorGraphCandidates } from "openclaw/plugin-sdk/error-runtime";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
 import { MediaFetchError, unlinkIfExists } from "openclaw/plugin-sdk/media-runtime";
+import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { resolveExpiresAtMsFromDurationMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createHostedOutboundMediaStore,
@@ -211,7 +213,13 @@ export async function prepareHostedSmsMedia(params: PrepareHostedSmsMediaParams)
       routePath: route.localRoutePath,
       publicBaseUrl: route.publicBaseUrl,
       maxBytes: Math.min(
-        params.account.mediaMaxBytes ?? aggregateMediaBudget,
+        resolveChannelMediaLimit({
+          // SAFETY: the runtime config is a full OpenClawConfig, read-only here.
+          cfg: getSmsRuntime().config.current() as OpenClawConfig,
+          channel: "sms",
+          accountId: params.account.accountId,
+          direction: "outbound",
+        }).maxBytes,
         aggregateMediaBudget,
       ),
       mediaAccess: resolveOutboundMediaAccess(params),
@@ -404,7 +412,15 @@ export async function materializeSmsInboundMedia(params: {
           },
           filePathHint: inboundMediaFileName(media.contentType, index),
           fallbackContentType: media.contentType,
-          maxBytes: Math.min(params.account.mediaMaxBytes ?? remainingBytes, remainingBytes),
+          maxBytes: Math.min(
+            resolveChannelMediaLimit({
+              // SAFETY: the runtime config is a full OpenClawConfig, read-only here.
+              cfg: getSmsRuntime().config.current() as OpenClawConfig,
+              channel: "sms",
+              accountId: params.account.accountId,
+            }).maxBytes,
+            remainingBytes,
+          ),
           // The initial URL is pinned to the API host above; the CDN is allowed only as a redirect hop.
           ssrfPolicy: { hostnameAllowlist: [TWILIO_API_HOSTNAME, TWILIO_MMS_CDN_HOSTNAME] },
           timeoutMs: TWILIO_MEDIA_TOTAL_TIMEOUT_MS,

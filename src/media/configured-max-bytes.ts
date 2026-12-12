@@ -14,7 +14,6 @@ import { formatExactMediaSize } from "./store.shared.js";
 const MB = 1024 * 1024;
 /** Native local audio/video displayed by webchat is streamed, independently of channel caps. */
 export const WEBCHAT_LOCAL_MEDIA_MAX_BYTES = 4 * 1024 * MB;
-const TELEGRAM_DEFAULT_MEDIA_MAX_MB = 100;
 /**
  * Holds the largest raw image a supported model returns: Gemini "4K" at 5632x3072 is 51.9 MB as
  * uncompressed RGB, which bounds an opaque PNG; transparent gpt-image output tops out at 3840x2160
@@ -80,15 +79,6 @@ function readConfiguredChannelMediaMaxMb(params: {
     : undefined;
 }
 
-/** Reads channel/account media caps from raw channel config without requiring typed account schemas. */
-export function resolveChannelAccountMediaMaxMb(params: {
-  cfg: OpenClawConfig;
-  channel?: string | null;
-  accountId?: string | null;
-}): number | undefined {
-  return readConfiguredChannelMediaMaxMb(params)?.mb;
-}
-
 function mbToBytes(mb: number | undefined): number | undefined {
   return typeof mb === "number" && Number.isFinite(mb) && mb > 0
     ? Math.min(Number.MAX_SAFE_INTEGER, Math.floor(mb * MB))
@@ -106,18 +96,21 @@ export type ChannelMediaLimit = {
 };
 
 /**
- * Owns the byte cap for media a channel account downloads. Order: account `mediaMaxMb`, channel
- * `mediaMaxMb`, `agents.defaults.mediaMaxMb`, the channel's declared platform limit, then the core
- * default. Reads the current runtime config on each call so a config change applies to the next
- * download without a channel restart.
+ * Owns the byte cap for media a channel account moves in one direction. Order: account
+ * `mediaMaxMb`, channel `mediaMaxMb`, `agents.defaults.mediaMaxMb`, the channel's declared
+ * `capabilities.resolveMediaMaxMb` or `capabilities.mediaMaxMb`, then the core default.
+ * Reads the current runtime config on each call so a config change applies to the next transfer
+ * without a channel restart.
  */
 export function resolveChannelMediaLimit(params: {
   cfg: OpenClawConfig;
-  channel: string;
+  channel?: string | null;
   accountId?: string | null;
+  /** Defaults to `inbound` (downloads). */
+  direction?: "inbound" | "outbound";
 }): ChannelMediaLimit {
   const cfg = createRuntimeConfigReader(params.cfg)();
-  const channel = params.channel.trim();
+  const channel = params.channel?.trim() ?? "";
   const accountId = params.accountId?.trim() || undefined;
   const base = { channel, ...(accountId ? { accountId } : {}) };
   const configured = readConfiguredChannelMediaMaxMb({ cfg, channel, accountId });
@@ -131,6 +124,7 @@ export function resolveChannelMediaLimit(params: {
     };
   }
   const agentBytes = mbToBytes(cfg.agents?.defaults?.mediaMaxMb);
+  const channelKey = channel ? `channels.${channel}.mediaMaxMb` : "agents.defaults.mediaMaxMb";
   if (agentBytes !== undefined) {
     return {
       ...base,
@@ -139,10 +133,10 @@ export function resolveChannelMediaLimit(params: {
       configKey: "agents.defaults.mediaMaxMb",
     };
   }
-  const channelKey = `channels.${channel}.mediaMaxMb`;
-  const platformBytes = mbToBytes(
-    getLoadedChannelPluginForRead(channel)?.capabilities.mediaMaxMb?.inbound,
-  );
+  const capabilities = channel ? getLoadedChannelPluginForRead(channel)?.capabilities : undefined;
+  const platform =
+    capabilities?.resolveMediaMaxMb?.({ cfg, accountId }) ?? capabilities?.mediaMaxMb;
+  const platformBytes = mbToBytes(platform?.[params.direction ?? "inbound"]);
   if (platformBytes !== undefined) {
     return { ...base, maxBytes: platformBytes, source: "platform", configKey: channelKey };
   }
@@ -171,30 +165,9 @@ export function resolveStagedInputMaxBytes(
   accountId?: string,
 ): number {
   const cfg = createRuntimeConfigReader(inputCfg)();
-  const channelMb = resolveChannelAccountMediaMaxMb({ cfg, channel, accountId });
-  const channelBytes =
-    typeof channelMb === "number" && Number.isFinite(channelMb) && channelMb > 0
-      ? Math.floor(channelMb * 1024 * 1024)
-      : 0;
+  const channelBytes = mbToBytes(readConfiguredChannelMediaMaxMb({ cfg, channel, accountId })?.mb);
   return Math.min(
     Number.MAX_SAFE_INTEGER,
-    Math.max(STAGED_INPUT_MAX_BYTES, resolveChatAttachmentMaxBytes(cfg), channelBytes),
+    Math.max(STAGED_INPUT_MAX_BYTES, resolveChatAttachmentMaxBytes(cfg), channelBytes ?? 0),
   );
-}
-
-/** Resolves the byte cap for staging an outbound reply's media from its configured channel/account, agent, or Telegram default. */
-export function resolveOutboundMediaMaxBytes(params: {
-  cfg: OpenClawConfig;
-  channel?: string | null;
-  accountId?: string | null;
-}): number {
-  const limitMb =
-    resolveChannelAccountMediaMaxMb(params) ??
-    params.cfg.agents?.defaults?.mediaMaxMb ??
-    (params.channel?.trim().toLowerCase() === "telegram"
-      ? TELEGRAM_DEFAULT_MEDIA_MAX_MB
-      : undefined);
-  return typeof limitMb === "number" && Number.isFinite(limitMb) && limitMb > 0
-    ? Math.floor(limitMb * MB)
-    : MEDIA_MAX_BYTES;
 }

@@ -99,7 +99,6 @@ export type ZalouserAccountConfig = z.input<typeof ZalouserAccountSchema>;
 export type ZalouserConfig = z.input<typeof ZalouserConfigSchema>;
 
 export type ResolvedZalouserAccount = {
-  mediaMaxBytes?: number;
   accountId: string;
   name?: string;
   enabled: boolean;

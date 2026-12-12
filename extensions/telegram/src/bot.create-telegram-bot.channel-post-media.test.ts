@@ -3,6 +3,13 @@ import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inb
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as keyedAsyncQueue from "openclaw/plugin-sdk/keyed-async-queue";
 import type { SavedRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
+import {
+  createTestRegistry,
+  getActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { setLoggerOverride, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -18,6 +25,7 @@ import {
   telegramIngestGroupForTest,
   waitForTelegramMockCalls,
 } from "./bot.create-telegram-bot.test-support.js";
+import { telegramSetupPlugin } from "./channel.setup.js";
 
 const saveRemoteMedia = vi.fn();
 const { triggerInternalHookMock } = vi.hoisted(() => ({
@@ -60,8 +68,11 @@ function createTelegramBot(opts: Partial<import("./bot.types.js").TelegramBotOpt
 
 const loadConfig = getLoadConfigMock();
 type TelegramConfig = NonNullable<OpenClawConfig["channels"]>["telegram"];
-const setTelegramConfig = (telegram: TelegramConfig, messages?: OpenClawConfig["messages"]) =>
-  loadConfig.mockReturnValue({ channels: { telegram }, ...(messages ? { messages } : {}) });
+const setTelegramConfig = (telegram: TelegramConfig, messages?: OpenClawConfig["messages"]) => {
+  const cfg = { channels: { telegram }, ...(messages ? { messages } : {}) };
+  loadConfig.mockReturnValue(cfg);
+  setRuntimeConfigSnapshot(cfg);
+};
 
 const TELEGRAM_TEST_TIMINGS = {
   mediaGroupFlushMs: 20,
@@ -213,7 +224,12 @@ function mediaFile(fileId: string, file_path: string): TelegramFile {
 }
 
 describe("createTelegramBot channel_post media", () => {
+  let previousRegistry = getActivePluginRegistry();
   beforeEach(() => {
+    previousRegistry = getActivePluginRegistry();
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramSetupPlugin }]),
+    );
     triggerInternalHookMock.mockClear();
     saveRemoteMedia.mockReset();
     saveRemoteMedia.mockImplementation(
@@ -232,13 +248,100 @@ describe("createTelegramBot channel_post media", () => {
       },
     );
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (previousRegistry) {
+      setActivePluginRegistry(previousRegistry);
+    } else {
+      resetPluginRuntimeStateForTest();
+    }
+  });
+
+  it.each([
+    ["cloud", undefined, undefined, 20, 99100],
+    ["local streaming", "http://localhost:8081/", undefined, 2000, 99200],
+    ["local buffered", "http://localhost:8081/", ["/var/telegram"], 100, 99300],
+  ] as const)(
+    "rejects cloud 30 MB files before getFile and reads live overrides (%s)",
+    async (_name, apiRoot, trustedLocalFileRoots, platformMb, messageId) => {
+      const telegram = {
+        dmPolicy: "open" as const,
+        allowFrom: ["*"],
+        apiRoot,
+        ...(trustedLocalFileRoots ? { trustedLocalFileRoots: [...trustedLocalFileRoots] } : {}),
+      };
+      const cfgA = { channels: { telegram } };
+      loadConfig.mockReturnValue(cfgA);
+      setRuntimeConfigSnapshot(cfgA);
+      createImageFetchSpy();
+      await createTelegramBot({ config: cfgA });
+      const handler = handleUpdate();
+      const small = createTelegramPrivateMediaContext({ messageId, fileId: `small-${messageId}` });
+      await handler(small);
+      expect(saveRemoteMedia).toHaveBeenLastCalledWith(
+        expect.objectContaining({ maxBytes: platformMb * 1024 * 1024 }),
+      );
+
+      const getFile = vi.fn(async () => mediaFile(`large-${messageId}`, "documents/large.pdf"));
+      const large = createTelegramPrivateMediaContext({
+        messageId: messageId + 1,
+        fileId: `large-${messageId}`,
+        fileName: "large.pdf",
+        getFile,
+      });
+      if (!("document" in large.message)) {
+        throw new Error("Expected a document message fixture");
+      }
+      await handler({
+        ...large,
+        message: {
+          ...large.message,
+          document: { ...large.message.document, file_size: 30 * 1024 * 1024 },
+        },
+      });
+      if (platformMb === 20) {
+        expect(getFile).not.toHaveBeenCalled();
+        expectTelegramDownloadWarning(
+          messageId + 1,
+          "⚠️ File is larger than the 20MB file limit of telegram; send a smaller file or share it another way.",
+        );
+        expect(replySpy.mock.lastCall?.[0].Body).toContain("file exceeds 20MB limit");
+      } else {
+        expect(getFile).toHaveBeenCalledOnce();
+      }
+
+      const cfgB = { channels: { telegram: { ...telegram, mediaMaxMb: 40 } } };
+      loadConfig.mockReturnValue(cfgB);
+      setRuntimeConfigSnapshot(cfgB);
+      const getNextFile = vi.fn(async () => mediaFile(`next-${messageId}`, "documents/next.pdf"));
+      const next = createTelegramPrivateMediaContext({
+        messageId: messageId + 2,
+        fileId: `next-${messageId}`,
+        fileName: "next.pdf",
+        getFile: getNextFile,
+      });
+      if (!("document" in next.message)) {
+        throw new Error("Expected a document message fixture");
+      }
+      await handler({
+        ...next,
+        message: {
+          ...next.message,
+          document: { ...next.message.document, file_size: 30 * 1024 * 1024 },
+        },
+      });
+      expect(getNextFile).toHaveBeenCalledOnce();
+      expect(saveRemoteMedia).toHaveBeenLastCalledWith(
+        expect.objectContaining({ maxBytes: 40 * 1024 * 1024 }),
+      );
+    },
+  );
 
   it.each([
     ["Bot API cap", 100021, 100, "20MB", true],
-    ["fractional Bot API cap", 100022, 0.5, "512KB", true],
-    ["non-binary-exact Bot API cap", 100023, 0.3, "307.20KB", true],
-    ["permanent oversized media", 98077, undefined, "100MB", false],
+    ["fractional configured cap", 100022, 0.5, "512KB", false],
+    ["non-binary-exact configured cap", 100023, 0.3, "307.20KB", false],
+    ["permanent oversized media", 98077, undefined, "20MB", false],
     // Only an aborted owner replays; the media deadline also fails with an abort.
     ["abort without an aborted owner", 98076, undefined, undefined, false],
   ] as const)(
@@ -252,9 +355,15 @@ describe("createTelegramBot channel_post media", () => {
               cause: Object.assign(new Error("aborted"), { name: "AbortError" }),
             }),
       );
-      const warning = reportedLimit
-        ? `⚠️ File too large. Maximum size is ${reportedLimit}.`
-        : "⚠️ Failed to download media. Please try again.";
+      const warning = botApiCap
+        ? "⚠️ Telegram Bot API cannot download files larger than 20 MB. Send a smaller file or share it another way."
+        : reportedLimit
+          ? expect.stringContaining(
+              limit === undefined
+                ? "20MB file limit of telegram"
+                : "operator can raise channels.telegram.mediaMaxMb",
+            )
+          : "⚠️ Failed to download media. Please try again.";
       await createTelegramBot();
       const update = { update_id: messageId };
       const ctx = createTelegramPrivateMediaContext({

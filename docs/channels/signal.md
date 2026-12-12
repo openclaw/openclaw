@@ -382,7 +382,7 @@ OpenClaw reads up to four photos when it handles the mention. It prioritizes the
 - Optional newline chunking: set `channels.signal.streaming.chunkMode="newline"` to split on blank lines (paragraph boundaries) before length chunking.
 - Attachments are supported (base64 fetched from `signal-cli`).
 - Voice-note attachments use the `signal-cli` filename as a MIME fallback when `contentType` is missing, so audio transcription can still classify AAC voice memos.
-- Default media cap: `channels.signal.mediaMaxMb` (default 8).
+- Media uses the account's `mediaMaxMb`, then `channels.signal.mediaMaxMb`, then `agents.defaults.mediaMaxMb`, then 8 MB. Changes apply to the next transfer without restarting.
 - Use `channels.signal.ignoreAttachments` to skip downloading media for any transport.
 - Group history context uses `channels.signal.historyLimit` (or `channels.signal.accounts.*.historyLimit`), falling back to `messages.groupChat.historyLimit`. Set `0` to disable (default 50).
 
@@ -584,7 +584,7 @@ Provider options:
 - `channels.signal.textChunkLimit`: outbound chunk size in characters (default 4000).
 - `channels.signal.markdown.tables`: Markdown table rendering mode, `off | bullets | code` (default `bullets`); `block` falls back to `code` (Signal has no native block tables).
 - `channels.signal.streaming.chunkMode`: `length` (default) or `newline` to split on blank lines (paragraph boundaries) before length chunking.
-- `channels.signal.mediaMaxMb`: inbound/outbound media cap in MB (default 8).
+- `channels.signal.mediaMaxMb`: inbound/outbound media cap in MB. Account overrides take priority, followed by this setting, `agents.defaults.mediaMaxMb`, and the 8 MB fallback.
 - `channels.signal.reactionLevel`: `off | ack | minimal | extensive` (default `minimal`). See [Reactions](#reactions-message-tool).
 - `channels.signal.reactionNotifications`: `off | own | all | allowlist` (default `own`) - when the agent is notified of incoming reactions from others.
 - `channels.signal.reactionAllowlist`: senders whose reactions notify the agent when `reactionNotifications: "allowlist"`.
