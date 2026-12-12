@@ -133,6 +133,8 @@ async function controlUsage(page: Page) {
         computing?: boolean;
         totalCost: number | null;
         cacheHitRate: number | null;
+        // Some usage lacks a price, so even a complete total is shown as a lower bound.
+        lowerBound: boolean;
         partial: boolean;
       }
     >,
@@ -169,6 +171,7 @@ async function controlUsage(page: Page) {
             ms: 0,
             totalCost: null,
             cacheHitRate: null,
+            lowerBound: false,
             partial: false,
           });
           return;
@@ -213,6 +216,7 @@ async function controlUsage(page: Page) {
               ((asOptionalRecord(asOptionalRecord(frame.payload)?.cacheStatus)?.status as
                 | string
                 | undefined) ?? "fresh") !== "fresh",
+            lowerBound: Number(asOptionalRecord(row?.usage)?.missingCostEntries ?? 0) > 0,
             totalCost: (() => {
               const cost = asOptionalRecord(row?.usage)?.totalCost;
               return typeof cost === "number" ? cost : null;
@@ -485,8 +489,10 @@ const sessionCell = async (page: Page, column: "Cache" | "Cost") => {
   );
 };
 const settledRate = /^\d+\.\d{2}%$/;
+// The fixture's seeded history includes unpriced usage, so totals may carry the `≥` marker.
+const amount = (cell: string) => cell.replace(/^≥ /, "");
 const displayedUsd = (cell: string) =>
-  /^\$[\d,]+\.\d+$/.test(cell) ? Number(cell.slice(1).replaceAll(",", "")) : null;
+  /^\$[\d,]+\.\d+$/.test(amount(cell)) ? Number(amount(cell).slice(1).replaceAll(",", "")) : null;
 
 async function settle(page: Page, timeout = 30_000) {
   await popover(page).locator(".chat-context__legend").waitFor({ timeout });
@@ -590,7 +596,7 @@ suite.define(() => {
         });
         const alphaTotal = await totalText(page);
         const alphaCost = await sessionCell(page, "Cost");
-        expect(alphaCost).toMatch(/^\$/);
+        expect(displayedUsd(alphaCost)).not.toBeNull();
         await closeRing(page);
 
         await measure("reload-reopen", async () => {
@@ -673,11 +679,13 @@ suite.define(() => {
             }
             await popover(page).locator(".chat-context__legend").waitFor({ timeout: 2_000 });
             if (refreshes) {
-              expect(await sessionCell(page, "Cost")).toBe(`≥ ${knownCost}`);
+              expect(await sessionCell(page, "Cost")).toBe(`≥ ${amount(knownCost)}`);
               expect(await sessionCell(page, "Cache")).toBe("—");
             } else {
               // A retained pane keeps its accepted read, so it may still show it as exact.
-              expect([knownCost, `≥ ${knownCost}`]).toContain(await sessionCell(page, "Cost"));
+              expect([knownCost, `≥ ${amount(knownCost)}`]).toContain(
+                await sessionCell(page, "Cost"),
+              );
             }
             if (sample === 0) {
               await shot(page, `${scenario}-held`);
@@ -692,12 +700,9 @@ suite.define(() => {
               usage.state.costScale += 1;
               usage.release();
               await expect
-                .poll(() => sessionCell(page, "Cost"), { timeout: 30_000 })
-                .toMatch(/^\$/);
-              expect(await sessionCell(page, "Cost")).not.toBe(knownCost);
-              await expect
                 .poll(() => sessionCell(page, "Cache"), { timeout: 30_000 })
                 .toMatch(settledRate);
+              expect(amount(await sessionCell(page, "Cost"))).not.toBe(amount(knownCost));
               knownCost = await sessionCell(page, "Cost");
             }
           });
@@ -847,9 +852,11 @@ suite.define(() => {
             .poll(
               async () => {
                 const expected = settled();
-                const shown = displayedUsd(await sessionCell(page, "Cost"));
+                const cell = await sessionCell(page, "Cost");
+                const shown = displayedUsd(cell);
                 const rate = shownRate(await sessionCell(page, "Cache"));
                 return (
+                  cell.startsWith("≥ ") === expected?.lowerBound &&
                   (await header()) === finalHeader &&
                   expected !== undefined &&
                   expected.totalCost !== null &&
