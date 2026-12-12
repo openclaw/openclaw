@@ -94,6 +94,14 @@ describe("renderWikiMarkdown", () => {
     expect(page).toBe(canonical);
     expect(parseWikiMarkdown(page).frontmatter).toEqual(frontmatter);
   });
+  it.each([
+    ["\n", "    first_line()\n    second_line()\n"],
+    [" \t\r\n\r\n", "\tfirst_line()\r\n"],
+    ["", "first_line()\n"],
+  ])("preserves the first content line after leading blank lines %j", (prefix, content) => {
+    const page = renderWikiMarkdown({ frontmatter: { confidence: 0.5 }, body: prefix + content });
+    expect(parseWikiMarkdown(page).body).toBe("\n" + content);
+  });
   it("keeps block-scalar newlines when deleting a sibling", () => {
     const original = "---\nnotes: |+\n  body\n\n\nextra: drop me\n---\n\n# Alpha\n";
     const { extra: _extra, ...kept } = parseWikiMarkdown(original).frontmatter;
