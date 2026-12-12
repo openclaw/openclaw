@@ -26,8 +26,9 @@ const hoisted = vi.hoisted(() => ({
 }));
 
 // mock-isolation: the adapter's forwarded reaction is the assertion; real send/auth must not run.
-vi.mock("./channel-react-action.runtime.js", async () => {
+vi.mock("./channel-react-action.runtime.js", async (importOriginal) => {
   return {
+    ...(await importOriginal<typeof import("./channel-react-action.runtime.js")>()),
     handleWhatsAppAction: hoisted.handleWhatsAppAction,
     resolveAuthorizedWhatsAppOutboundTarget: hoisted.resolveAuthorizedWhatsAppOutboundTarget,
     resolveWhatsAppAccount: hoisted.resolveWhatsAppAccount,
@@ -40,18 +41,7 @@ vi.mock("./channel-react-action.runtime.js", async () => {
       args: Record<string, unknown>;
       toolContext?: { currentMessageId?: string | number | null };
     }) => args.messageId ?? toolContext?.currentMessageId ?? null,
-    isWhatsAppGroupJid: (value?: string | null) => (value ?? "").trim().endsWith("@g.us"),
-    normalizeWhatsAppTarget: (value?: string | null) => {
-      const raw = (value ?? "").trim();
-      if (!raw) {
-        return null;
-      }
-      const stripped = raw.replace(/^whatsapp:/, "");
-      if (stripped.endsWith("@g.us")) {
-        return stripped;
-      }
-      return stripped.startsWith("+") ? stripped : `+${stripped.replace(/^\+/, "")}`;
-    },
+    resolveWhatsAppTargetFacts: (await import("./target-facts.js")).resolveWhatsAppTargetFacts,
     readStringParam: (
       params: Record<string, unknown>,
       key: string,
