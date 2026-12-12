@@ -6,6 +6,7 @@ export type DiaryObservation = {
   quote: string;
   excerpt: string;
   offset: number;
+  locator?: string;
 };
 export type DiaryBatch = {
   sha256: string;
@@ -121,21 +122,24 @@ export function verifyDiaryBatch(
         );
       }
       const offset = at + inside;
-      const nextLine = entry.text.indexOf("\n", offset + quote.length);
+      const nextLine = entry.text.indexOf("\n", at + locator.length);
       const line = entry.text
         .slice(
-          entry.text.lastIndexOf("\n", Math.max(0, offset - 1)) + 1,
+          entry.text.lastIndexOf("\n", Math.max(0, at - 1)) + 1,
           nextLine < 0 ? undefined : nextLine,
         )
         .trim();
-      const excerpt =
-        item.excerpt === undefined && Buffer.byteLength(line) <= REMEMBER_EXCERPT_MAX_BYTES
-          ? line
-          : locator;
+      const excerpt = Buffer.byteLength(line) <= REMEMBER_EXCERPT_MAX_BYTES ? line : locator;
       if (Buffer.byteLength(excerpt) > REMEMBER_EXCERPT_MAX_BYTES) {
         throw new Error(`Shorten the excerpt for entry ${review.entry}.`);
       }
-      observations.push({ entry: review.entry, quote, excerpt, offset });
+      observations.push({
+        entry: review.entry,
+        quote,
+        excerpt,
+        offset,
+        ...(locator !== quote && { locator }),
+      });
     }
   }
   if (complete && reviewed.size !== entries.length) {

@@ -59,7 +59,13 @@ function matchesClaim(
   );
 }
 
-function passageHits(entries: DiaryEntry[], text: string, heading?: string, citation?: Evidence) {
+function passageHits(
+  entries: DiaryEntry[],
+  text: string,
+  heading?: string,
+  citation?: Evidence,
+  wholeLines = false,
+) {
   const hits: { entry: number; offset: number; support: string }[] = [];
   for (const [index, entry] of entries.entries()) {
     if (heading && !sameDiaryHeading(entry.heading, heading)) {
@@ -73,13 +79,13 @@ function passageHits(entries: DiaryEntry[], text: string, heading?: string, cita
         }
       }
       const end = entry.text.indexOf("\n", at + text.length);
-      hits.push({
-        entry: index + 1,
-        offset: at,
-        support: entry.text
-          .slice(entry.text.lastIndexOf("\n", Math.max(0, at - 1)) + 1, end < 0 ? undefined : end)
-          .trim(),
-      });
+      const support = entry.text
+        .slice(entry.text.lastIndexOf("\n", Math.max(0, at - 1)) + 1, end < 0 ? undefined : end)
+        .trim();
+      if (wholeLines && support !== text) {
+        continue;
+      }
+      hits.push({ entry: index + 1, offset: at, support });
       if (hits.length === 2) {
         return hits;
       }
@@ -150,15 +156,28 @@ export function planDiaryBatch(
     }
     let withdrawnId: string | undefined,
       ambiguous = false;
-    const heading = diary.entries[entry - 1]!.heading;
+    const current = diary.entries[entry - 1]!;
+    const heading = current.heading;
+    const couldOverlap = (text: string) => {
+      if (!text) {
+        return false;
+      }
+      const start = Math.max(0, offset - text.length + 1);
+      const end = offset + quote.length + text.length - 1;
+      return text.includes(quote) || current.text.slice(start, end).includes(text);
+    };
     for (const record of candidates) {
+      const assertion = record.body.trim().replaceAll("\r\n", "\n");
+      const related = couldOverlap(assertion);
       for (const citation of record.metadata.evidence ?? []) {
         const own =
           citation.filename === "excerpt.txt" && record.metadata.attribution === input.attribution;
         if (!own && citation.filename !== "DREAMS.md" && citation.attribution !== "DREAMS.md") {
           continue;
         }
-        const assertion = ((own && citation.quote) || record.body).trim().replaceAll("\r\n", "\n");
+        const cited = citation.quote?.trim().replaceAll("\r\n", "\n");
+        const locator = cited?.includes(assertion) ? cited : assertion;
+        const anchored = Boolean(assertion) && (!cited || locator.includes(cited));
         let savedHeading: string, support: string;
         if (own) {
           savedHeading =
@@ -168,13 +187,22 @@ export function planDiaryBatch(
           if (savedHeading === "DREAMS.md") {
             savedHeading = "";
           }
-          if (!sameDiaryHeading(savedHeading, heading)) {
-            continue;
-          }
-          if (!assertion.includes(quote) && !quote.includes(assertion)) {
+          if (
+            !sameDiaryHeading(savedHeading, heading) ||
+            (!related && cited && !couldOverlap(cited))
+          ) {
             continue;
           }
           support = retained(citation).excerpt.trim();
+          if (!anchored || !support.includes(locator)) {
+            if (couldOverlap(cited || support)) {
+              ambiguous = true;
+            }
+            continue;
+          }
+          if (!related) {
+            continue;
+          }
         } else {
           const checked = retained(citation);
           let original = archives.get(citation.sha256);
@@ -186,22 +214,17 @@ export function planDiaryBatch(
             );
             archives.set(citation.sha256, original);
           }
-          const cited = citation.quote?.trim().replaceAll("\r\n", "\n");
-          const locator = cited?.includes(assertion) ? cited : assertion;
-          const hits =
-            locator && (!cited || locator.includes(cited))
-              ? passageHits(original, locator, undefined, citation)
-              : [];
+          const hits = anchored ? passageHits(original, locator, undefined, citation) : [];
           if (!hits.length) {
             if (
-              (!cited || cited.includes(quote) || quote.includes(cited)) &&
+              (!cited || couldOverlap(cited)) &&
               passageHits(original, quote, heading, citation).length
             ) {
               ambiguous = true;
             }
             continue;
           }
-          if (!assertion || (!assertion.includes(quote) && !quote.includes(assertion))) {
+          if (!related) {
             continue;
           }
           if (hits.length > 1) {
@@ -217,14 +240,21 @@ export function planDiaryBatch(
           }
           support = hit.support;
         }
-        const hits = passageHits(diary.entries, support, savedHeading);
-        const within = support.indexOf(assertion);
-        if (hits.length !== 1 || within < 0 || support.includes(assertion, within + 1)) {
+        const hits = passageHits(diary.entries, support, savedHeading, undefined, true);
+        const anchorAt = support.indexOf(locator);
+        const assertionAt = locator.indexOf(assertion);
+        if (
+          hits.length !== 1 ||
+          anchorAt < 0 ||
+          support.includes(locator, anchorAt + 1) ||
+          assertionAt < 0 ||
+          locator.includes(assertion, assertionAt + 1)
+        ) {
           ambiguous = true;
           continue;
         }
         const hit = hits[0]!,
-          start = hit.offset + within,
+          start = hit.offset + anchorAt + assertionAt,
           end = start + assertion.length;
         if (hit.entry !== entry || end <= offset || offset + quote.length <= start) {
           continue;

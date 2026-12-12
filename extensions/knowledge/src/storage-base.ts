@@ -41,6 +41,13 @@ import {
 import { Manifest, checkpointKey } from "./store-manifest.js";
 import { digest, type SampleVault, type ScanCache } from "./vault.js";
 /** Storage state, identity fencing, Git checkpointing and external-change observation shared by every storage layer. */
+export function isPublicationExcerpt(filePath: string, scope: string, request: string) {
+  const prefix = `${scope}/artifacts/${request}/`;
+  return (
+    filePath.startsWith(prefix) && /^(?:[0-9]+\/)?excerpt\.txt$/.test(filePath.slice(prefix.length))
+  );
+}
+
 export class StorageBase {
   protected readonly real: RealVault;
   // Content hash per authored file, valid while its stamp is unchanged, so Git
@@ -331,12 +338,19 @@ export class StorageBase {
           );
           // The checkpoint owns the exact blob now. Retain its hash in the outbox;
           // pending jobs must be able to commit even if the vault file changes.
-          const excerpt =
-            typeof request === "string" &&
-            batch.changes.find((c) => c.path === `${scope}/artifacts/${request}/excerpt.txt`);
-          if (excerpt && typeof excerpt.raw === "string") {
-            excerpt.fileHash = digest(excerpt.raw);
-            excerpt.raw = null;
+          let settledExcerpt = false;
+          for (const change of batch.changes) {
+            if (
+              typeof request === "string" &&
+              typeof change.raw === "string" &&
+              isPublicationExcerpt(change.path, scope, request)
+            ) {
+              change.fileHash = digest(change.raw);
+              change.raw = null;
+              settledExcerpt = true;
+            }
+          }
+          if (settledExcerpt) {
             settledBatch = JSON.stringify(batch);
           }
           result = { state: "committed", commit, message: "Local Git history recorded." };

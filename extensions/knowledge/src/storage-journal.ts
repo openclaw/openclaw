@@ -17,7 +17,7 @@ import { publicationRole, PublicationFiles } from "./publication-files.js";
 import { claimReceipt } from "./publication-receipt.js";
 import { observeWithdrawals } from "./retrieval.js";
 import { appendActivity } from "./session-activity.js";
-import { StorageBase } from "./storage-base.js";
+import { isPublicationExcerpt, StorageBase } from "./storage-base.js";
 import type { StorageTables } from "./storage-tables.js";
 import {
   scopeKey,
@@ -182,16 +182,20 @@ export class StorageJournal extends StorageBase {
       }
       const after = JSON.stringify(plan.after),
         serializedReceipt = JSON.stringify(receipt);
-      // The publication hands its bounded excerpt to the exact-byte Git outbox.
-      const excerptPath = plan.rememberPlan && `${plan.scope}/artifacts/${requestId}/excerpt.txt`;
       const gitChanges: GitChange[] = [...gitFiles].map(([file, raw]) => ({ path: file, raw }));
       for (const [relative, fileHash] of Object.entries(plan.originals ?? {})) {
         gitChanges.push({ path: `${plan.scope}/${relative}`, fileHash, raw: null });
       }
+      const retainedChanges =
+        receipt.state === "published" && plan.rememberPlan
+          ? plan.changes.filter(
+              (change) => !isPublicationExcerpt(change.path, plan.scope, requestId),
+            )
+          : plan.changes;
       const publishedPlan =
-        receipt.state === "published" && excerptPath && gitFiles.has(excerptPath)
-          ? JSON.stringify({ ...plan, changes: plan.changes.filter((c) => c.path !== excerptPath) })
-          : null;
+        retainedChanges.length === plan.changes.length
+          ? null
+          : JSON.stringify({ ...plan, changes: retainedChanges });
       this.hook("before-settlement");
       access.assertCurrent();
       // The accepted intent remains durable while files are published. The worker

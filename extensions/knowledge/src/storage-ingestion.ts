@@ -16,6 +16,7 @@ import { contradictsCitedPassage } from "./claim-polarity.js";
 import type { DiaryBatch } from "./diary-passage.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
 import { referenceIds } from "./merge.js";
+import { Evidence } from "./model.js";
 import {
   SavePage,
   ClaimInput,
@@ -803,7 +804,10 @@ export class StorageIngestion extends StorageLifecycle {
               ...(diary &&
                 occurrence && {
                   attribution: diary.entries[occurrence.entry - 1]!.heading || "DREAMS.md",
-                  quote: occurrence.quote,
+                  quote:
+                    occurrence.locator && Check(Evidence.properties.quote, occurrence.locator)
+                      ? occurrence.locator
+                      : occurrence.quote,
                 }),
               start_line: 1,
               end_line: excerpt.split(/\r?\n/).length,

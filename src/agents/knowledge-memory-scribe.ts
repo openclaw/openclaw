@@ -112,7 +112,7 @@ export class MemoryScribeWork {
         const completion = { operation: "complete", file: checkedFile };
         return [
           read,
-          "To finish, call knowledge_memory_import_progress. Review each numbered entry. Each quote becomes one claim, so quote each observed assertion separately.",
+          "To finish, call knowledge_memory_import_progress. Give each entry the observations selected using Learn from Memory. An entry may have none.",
           JSON.stringify({
             ...completion,
             result: { entries: [{ entry: 1, observations: [{ quote: "<exact observation>" }] }] },

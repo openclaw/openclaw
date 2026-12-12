@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createPluginStateKeyedStoreV2ForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { expect, it } from "vitest";
@@ -331,7 +332,7 @@ it("retains shorter re-quotes across an append, date reformat and withdrawal", a
 });
 
 it("reads one sandbox snapshot for two separately cited identical quotes", async () => {
-  const { context, progress, tool } = selectDiary(await registered());
+  const { f, context, progress, tool } = selectDiary(await registered());
   const quote = "It seemed delayed.",
     passages = ["Birch: " + quote, "Cedar: " + quote],
     source = passages.join("\n");
@@ -362,11 +363,65 @@ it("reads one sandbox snapshot for two separately cited identical quotes", async
     ),
   );
   expect(new Set(retained)).toEqual(new Set(passages));
+  const db = new DatabaseSync(f.config.statePath, { readOnly: true });
+  try {
+    const excerpts = "json_extract(c.value, '$.path') GLOB 'private/artifacts/*/excerpt.txt'";
+    expect(
+      db
+        .prepare(
+          `SELECT count(*) AS n FROM mutations m, json_each(m.plan, '$.changes') c WHERE m.state='published' AND ${excerpts}`,
+        )
+        .get()?.n,
+    ).toBe(0);
+    expect(
+      db
+        .prepare(
+          `SELECT count(*) AS n FROM git_jobs j, json_each(j.batch, '$.changes') c WHERE j.state='committed' AND ${excerpts} AND json_extract(c.value, '$.raw') IS NULL AND length(json_extract(c.value, '$.fileHash'))=64`,
+        )
+        .get()?.n,
+    ).toBe(2);
+  } finally {
+    db.close();
+  }
 });
 
-it.each(["Birch: It seemed delayed.", "It seemed delayed. — Birch"])(
-  "leaves a changed diary subject pending when its distinguishing passage disappeared: %s",
-  async (passage) => {
+it("recognizes separate same-line diary observations after an append", async () => {
+  const { diaryPath, progress } = selectDiary(await registered());
+  const quote = "It seemed delayed.";
+  const excerpts = [`Birch: ${quote}`, `Cedar: ${quote}`];
+  const first = `*December 1, 2026*\n${excerpts.join(" ")}`;
+  const entry = { entry: 1, observations: excerpts.map((excerpt) => ({ quote, excerpt })) };
+  writeFileSync(diaryPath, first);
+  expect(await progress(diaryReview(sha(first), entry))).toMatchObject({ saved: 2 });
+  const appended = first + "\n---\n*December 2, 2026*\nNothing new.";
+  writeFileSync(diaryPath, appended);
+  expect(await progress(diaryReview(sha(appended), entry, review(2)))).toMatchObject({
+    saved: 0,
+    alreadyKnown: 2,
+    completed: ["DREAMS.md"],
+  });
+});
+
+it("leaves a partially overlapping re-quote pending across saves", async () => {
+  const { diaryPath, progress } = selectDiary(await registered());
+  const source = "*December 1, 2026*\nThe pump held during rehearsal.";
+  writeFileSync(diaryPath, source);
+  expect(await progress(diaryReview(undefined, review(1, "The pump held")))).toMatchObject({
+    saved: 1,
+  });
+  await expect(
+    progress(diaryReview(sha(source), review(1, "pump held during rehearsal."))),
+  ).rejects.toThrow(/retained diary citation/);
+  expect((await progress({ operation: "check" })).completed).toEqual([]);
+});
+
+it.each([
+  ["Birch: It seemed delayed.", "Cedar"],
+  ["It seemed delayed. — Birch", "Cedar"],
+  ["Birch: It seemed delayed.", "Silver Birch"],
+])(
+  "leaves a changed diary subject pending when its distinguishing passage disappeared: %s to %s",
+  async (passage, replacement) => {
     const { diaryPath, progress } = selectDiary(await registered());
     const quote = "It seemed delayed.";
     const original = `*December 1, 2026*\n${passage}`;
@@ -374,7 +429,7 @@ it.each(["Birch: It seemed delayed.", "It seemed delayed. — Birch"])(
     expect(await progress(diaryReview(sha(original), review(1, quote)))).toMatchObject({
       saved: 1,
     });
-    const changed = original.replace("Birch", "Cedar");
+    const changed = original.replace("Birch", replacement);
     writeFileSync(diaryPath, changed);
     await expect(progress(diaryReview(sha(changed), review(1, quote)))).rejects.toThrow(
       /retained diary citation/,
@@ -386,9 +441,9 @@ it.each(["Birch: It seemed delayed.", "It seemed delayed. — Birch"])(
 it("saves a second assertion from a broader legacy diary citation", async () => {
   const fixture = await registered();
   const { write, attach, ui, tool } = fixture;
-  const pump = "The pump held.";
+  const pump = "The pump held";
   const gate = "The west gate jammed.";
-  const passage = `${pump} ${gate}`;
+  const passage = `${pump} during rehearsal. ${gate}`;
   const original = `*December 1, 2026*\n${passage}`;
   await write("knowledge_create_claim", {
     title: pump,
@@ -401,6 +456,9 @@ it("saves a second assertion from a broader legacy diary citation", async () => 
   });
   const { diaryPath, progress } = selectDiary(fixture);
   writeFileSync(diaryPath, original);
+  await expect(
+    progress(diaryReview(undefined, review(1, "pump held during rehearsal."))),
+  ).rejects.toThrow(/retained diary citation/);
   expect(await progress(diaryReview(sha(original), review(1, pump, gate)))).toMatchObject({
     saved: 1,
     alreadyKnown: 1,
