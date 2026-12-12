@@ -30,6 +30,7 @@ import { FsSafeError } from "../../infra/fs-safe.js";
 import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
+import { MediaFetchError } from "../../media/fetch.js";
 import { ImageOptimizationLimitError } from "../../media/image-optimization-error.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import { HostReadMediaTypeError, LocalMediaAccessError } from "../../media/local-media-access.js";
@@ -81,13 +82,15 @@ function resolveReplyMediaFailureCode(error: unknown): ReplyMediaFailure["code"]
     if (
       ((current instanceof FsSafeError || current instanceof SaveMediaSourceError) &&
         current.code === "too-large") ||
+      (current instanceof MediaFetchError && current.code === "max_bytes") ||
       current instanceof ImageOptimizationLimitError
     ) {
       return "file-too-large";
     }
     if (
-      (current instanceof LocalMediaAccessError || current instanceof FsSafeError) &&
-      current.code === "not-found"
+      ((current instanceof LocalMediaAccessError || current instanceof FsSafeError) &&
+        current.code === "not-found") ||
+      (current instanceof MediaFetchError && current.status === 404)
     ) {
       return "file-not-found";
     }
@@ -657,6 +660,23 @@ export function applyPreparedReplyMedia(
     replyMediaSourceUrls,
     ...(mediaFailures.length > 0 ? { assistantMediaFailures } : {}),
   });
+}
+
+export function applyReplyMediaLoadFailure(
+  payload: ReplyPayload,
+  source: string,
+  error: unknown,
+): ReplyPayload {
+  const failure = createReplyMediaFailure(source, 0, error);
+  if (
+    !(error instanceof MediaFetchError) &&
+    !(error instanceof LocalMediaAccessError) &&
+    !(error instanceof SaveMediaSourceError) &&
+    failure.code !== "file-too-large"
+  ) {
+    throw error;
+  }
+  return applyPreparedReplyMedia(payload, [{ source, outcome: { failure } }]);
 }
 
 export function createReplyMediaPathNormalizer(

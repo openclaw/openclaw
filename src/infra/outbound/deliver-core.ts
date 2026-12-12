@@ -75,6 +75,7 @@ export async function deliverOutboundPayloadsCore(
   const reportedResults = new Map<number, string>();
   let payloadEvidence: {
     placement: ReturnType<typeof createDeliveryPlacementEvidenceRecorder>;
+    dispatched?: boolean;
     suppressionReason?: "adapter_returned_no_send" | "adapter_returned_no_identity";
   } = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
   const observeDeliveryResult = (delivery: OutboundDeliveryResult): boolean => {
@@ -233,7 +234,12 @@ export async function deliverOutboundPayloadsCore(
       onDirectAdapterHandoff: params.onDirectAdapterHandoff,
       withDirectAdapterHandoff: params.withDirectAdapterHandoff,
       assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
-      onPlatformSendDispatch: params.onPlatformSendDispatch,
+      onPlatformSendDispatch: mediaSources.length
+        ? () => {
+            payloadEvidence.dispatched = true;
+            return params.onPlatformSendDispatch?.() ?? Promise.resolve();
+          }
+        : params.onPlatformSendDispatch,
       onDeliveryResult: reportIdentifiedDeliveryResult,
     });
   const baseHandler = await createHandler([]);
@@ -289,6 +295,7 @@ export async function deliverOutboundPayloadsCore(
     sendHandler: ChannelHandler,
     text: string,
     overrides: OutboundMessageSendOverrides,
+    followingMedia?: ReturnType<typeof planOutboundMediaMessageUnits>,
   ) => {
     const units = planOutboundTextMessageUnits({
       text,
@@ -299,7 +306,10 @@ export async function deliverOutboundPayloadsCore(
       textLimit,
       chunkMode,
       formatting: params.formatting,
-      consumeReplyTo: applyReplyToConsumption,
+      followingMedia,
+      consumeReplyTo: followingMedia
+        ? createReplyToDeliveryPolicy({ reply }).applyReplyToConsumption
+        : applyReplyToConsumption,
     });
     for (const unit of units) {
       throwIfAborted(abortSignal);
@@ -476,6 +486,24 @@ export async function deliverOutboundPayloadsCore(
       let deliveredPayload: ReplyPayload = effectivePayload;
       let deliveredSummary = payloadSummary;
       let mediaMessageIds: { first?: string; last?: string } | undefined;
+      const prepareCaptionFallback = async (error: unknown, source: string | undefined) => {
+        if (
+          !source ||
+          !payloadSummary.text.trim() ||
+          payloadEvidence.dispatched ||
+          payloadEvidence.suppressionReason ||
+          results.length !== beforeCount
+        ) {
+          throw error;
+        }
+        const { applyReplyMediaLoadFailure } =
+          await import("../../auto-reply/reply/reply-media-paths.js");
+        deliveredPayload = applyReplyMediaLoadFailure(deliveredPayload, source, error);
+        effectivePayload = deliveredPayload;
+        deliveredSummary = buildPayloadSummary(deliveredPayload);
+        effectiveDeliveryKind = deliveryKindForPayload(deliveredPayload, deliveredSummary);
+        throwIfAborted(abortSignal);
+      };
       if (
         deliveryHandler.sendPayload &&
         ((deliveryHandler.supportsMediaPayload && payloadSummary.mediaUrls.length > 1) ||
@@ -483,10 +511,15 @@ export async function deliverOutboundPayloadsCore(
             sendTextOnlyErrorPayloads: deliveryHandler.sendTextOnlyErrorPayloads,
           }))
       ) {
-        const delivery = await deliveryHandler.sendPayload(
-          effectivePayload,
-          withPreparedTarget(applyReplyToConsumption(sendOverrides)),
-        );
+        const overrides = withPreparedTarget(applyReplyToConsumption(sendOverrides));
+        let delivery: OutboundDeliveryResult;
+        try {
+          delivery = await deliveryHandler.sendPayload(effectivePayload, overrides);
+        } catch (error) {
+          const urls = payloadSummary.mediaUrls;
+          await prepareCaptionFallback(error, urls.length === 1 ? urls[0] : undefined);
+          delivery = await deliveryHandler.sendPayload(deliveredPayload, overrides);
+        }
         await recordIdentifiedDeliveryResult(delivery);
         adoptSuccessfulResultsSince(beforeCount);
         if (results.length <= beforeCount) {
@@ -540,14 +573,27 @@ export async function deliverOutboundPayloadsCore(
         for (const unit of mediaUnits) {
           throwIfAborted(abortSignal);
           const resultIndex = results.length;
-          const delivery = await sendMedia(
-            unit.caption ?? "",
-            unit.mediaUrl,
-            withPreparedTarget(unit.overrides),
-          );
+          let delivery: OutboundDeliveryResult;
+          try {
+            delivery = await sendMedia(
+              unit.caption ?? "",
+              unit.mediaUrl,
+              withPreparedTarget(unit.overrides),
+            );
+          } catch (error) {
+            await prepareCaptionFallback(error, unit.mediaUrl);
+            await sendTextChunks(
+              baseHandler,
+              deliveredSummary.text,
+              { ...sendOverrides, audioAsVoice: undefined },
+              mediaUnits.slice(1),
+            );
+            mediaMessageIds = undefined;
+            continue;
+          }
           const recorded = await recordIdentifiedDeliveryResult(delivery);
           adoptSuccessfulResultsSince(resultIndex);
-          if (recorded) {
+          if (recorded && mediaMessageIds) {
             mediaMessageIds.first ??= delivery.messageId;
             mediaMessageIds.last = delivery.messageId;
           }
@@ -587,7 +633,7 @@ export async function deliverOutboundPayloadsCore(
         : deliveredResults.at(-1)?.messageId;
       recordMessageSentEvent({
         success: deliveredResults.length > 0,
-        content: payloadSummary.hookContent ?? payloadSummary.text,
+        content: deliveredSummary.hookContent ?? deliveredSummary.text,
         messageId: lastMessageId,
       });
       await maybePinDeliveredMessage({

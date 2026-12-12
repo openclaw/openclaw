@@ -1,7 +1,16 @@
 import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-send-result";
 import { createLazyRuntimeMethod, createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import { resolveAskUserQuestionOptionIndices } from "openclaw/plugin-sdk/reply-payload";
-import { readDiscordComponentSpec, type DiscordComponentMessageSpec } from "./components.js";
+import {
+  appendReplyMediaFailures,
+  resolveAskUserQuestionOptionIndices,
+  type ReplyMediaFailure,
+} from "openclaw/plugin-sdk/reply-payload";
+import {
+  DISCORD_COMPONENT_ATTACHMENT_PREFIX,
+  readDiscordComponentSpec,
+  type DiscordComponentBlock,
+  type DiscordComponentMessageSpec,
+} from "./components.js";
 
 type OutboundPayload = Parameters<NonNullable<ChannelOutboundAdapter["sendPayload"]>>[0]["payload"];
 
@@ -137,6 +146,7 @@ export async function buildDiscordPresentationPayload(params: {
 
 export async function resolveDiscordComponentSpec(
   payload: OutboundPayload,
+  mediaFailures?: readonly ReplyMediaFailure[],
 ): Promise<DiscordComponentMessageSpec | undefined> {
   const discordData = payload.channelData?.discord as
     | { components?: unknown; presentationComponents?: DiscordComponentMessageSpec }
@@ -148,14 +158,43 @@ export async function resolveDiscordComponentSpec(
     !Array.isArray(discordData.components)
       ? readDiscordComponentSpec(discordData.components)
       : null);
-  if (rawComponentSpec) {
-    return addPayloadTextFallback(rawComponentSpec, payload);
-  }
-  if (!payload.interactive) {
+  const spec =
+    rawComponentSpec ??
+    (payload.interactive
+      ? (await loadDiscordSharedInteractive()).buildDiscordInteractiveComponents(
+          payload.interactive,
+        )
+      : undefined);
+  if (!spec) {
     return undefined;
   }
-  const interactiveSpec = (await loadDiscordSharedInteractive()).buildDiscordInteractiveComponents(
-    payload.interactive,
-  );
-  return interactiveSpec ? addPayloadTextFallback(interactiveSpec, payload) : undefined;
+  if (!mediaFailures?.length) {
+    return addPayloadTextFallback(spec, payload);
+  }
+  return {
+    ...spec,
+    text: spec.text ? appendReplyMediaFailures(spec.text, mediaFailures) : payload.text,
+    blocks: spec.blocks?.flatMap<DiscordComponentBlock>((block) => {
+      if (block.type === "file") {
+        return [];
+      }
+      if (block.type === "media-gallery") {
+        const items = block.items.filter(
+          ({ url }) => !url.startsWith(DISCORD_COMPONENT_ATTACHMENT_PREFIX),
+        );
+        return items.length ? [{ ...block, items }] : [];
+      }
+      if (
+        block.type === "section" &&
+        block.accessory?.type === "thumbnail" &&
+        block.accessory.url.startsWith(DISCORD_COMPONENT_ATTACHMENT_PREFIX)
+      ) {
+        return (block.texts ?? (block.text ? [block.text] : [])).map((text) => ({
+          type: "text",
+          text,
+        }));
+      }
+      return [block];
+    }),
+  };
 }
