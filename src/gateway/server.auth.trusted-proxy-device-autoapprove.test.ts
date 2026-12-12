@@ -29,6 +29,7 @@ import {
 } from "../infra/device-pairing-tokens.js";
 import {
   getPairedDevice,
+  getPendingDevicePairing,
   listDevicePairing,
   rejectDevicePairing,
   removePairedDevice,
@@ -1294,7 +1295,7 @@ test("keeps the personal account on rotated node-token reconnect after a Gateway
   });
 });
 
-test("keeps operator.pairing management over another person's personal node", async () => {
+test("keeps another person's personal node out of a non-admin pairing manager's reach", async () => {
   await closeSharedProxyGateway();
   const { identityPath, identity } = await prepareAutoApproval(
     [...READ_WRITE, "operator.pairing"],
@@ -1404,8 +1405,8 @@ test("keeps operator.pairing management over another person's personal node", as
     const listed = async (method: string) =>
       JSON.stringify((await rpcReq(manager, method, {})).payload).includes(identity.deviceId);
     expect(await listed("node.list")).toBe(false);
-    expect(await listed("node.pair.list")).toBe(true);
-    expect(await listed("device.pair.list")).toBe(true);
+    expect(await listed("node.pair.list")).toBe(false);
+    expect(await listed("device.pair.list")).toBe(false);
     const denials: string[] = [];
     const stopDenials = onInternalDiagnosticEvent((event) => {
       if (event.type === "security.event" && event.action.startsWith("device.token.")) {
@@ -1435,15 +1436,58 @@ test("keeps operator.pairing management over another person's personal node", as
       "device.token.revocation_denied:role-management-requires-admin",
     ]);
     expect((await getPairedDevice(identity.deviceId))?.tokens?.node?.revokedAtMs).toBeUndefined();
-    expect((await rpcReq(manager, "node.pair.remove", { nodeId: identity.deviceId })).ok).toBe(
-      true,
+    expect(
+      await rpcReq(manager, "node.rename", {
+        nodeId: identity.deviceId,
+        displayName: "Taken over",
+      }),
+    ).toMatchObject({ ok: false, error: { message: "node rename denied" } });
+    await withBrowserWs(port, headersFor("operator@example.com"), async (node) => {
+      await connectReq(node, {
+        skipDefaultAuth: true,
+        client: { ...native, mode: GATEWAY_CLIENT_MODES.NODE },
+        role: "node",
+        scopes: [],
+        deviceIdentityPath: identityPath,
+        commands: ["system.notify", "location.get"],
+      });
+    });
+    const widened = (await listNodePairing()).pending.find(
+      (request) => request.nodeId === identity.deviceId,
     );
-    expect((await getPairedDevice(identity.deviceId))?.tokens?.node).toBeUndefined();
+    expect(widened).toBeDefined();
+    expect(
+      await rpcReq(manager, "node.pair.reject", { requestId: widened!.requestId }),
+    ).toMatchObject({ ok: false });
+    expect(
+      (await listNodePairing()).pending.some((request) => request.requestId === widened!.requestId),
+    ).toBe(true);
+    const deviceRequest = await requestDevicePairing({
+      deviceId: identity.deviceId,
+      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+      role: "operator",
+      scopes: ["operator.read", "operator.write", "operator.pairing"],
+    });
+    for (const [method, message] of [
+      ["device.pair.approve", "device pairing approval denied"],
+      ["device.pair.reject", "device pairing rejection denied"],
+    ] as const) {
+      expect(
+        await rpcReq(manager, method, { requestId: deviceRequest.request.requestId }),
+      ).toMatchObject({ ok: false, error: { message } });
+    }
+    expect(await getPendingDevicePairing(deviceRequest.request.requestId)).not.toBeNull();
+    expect((await rpcReq(manager, "node.pair.remove", { nodeId: identity.deviceId })).ok).toBe(
+      false,
+    );
     expect((await rpcReq(manager, "device.pair.remove", { deviceId: identity.deviceId })).ok).toBe(
-      true,
+      false,
     );
   });
-  expect(await getPairedDevice(identity.deviceId)).toBeNull();
+  const kept = await getPairedDevice(identity.deviceId);
+  expect(kept?.tokens?.node?.person?.profileId).toEqual(expect.any(String));
+  expect(kept?.tokens?.node?.revokedAtMs).toBeUndefined();
+  expect(kept?.nodeSurface?.displayName).not.toBe("Taken over");
 });
 
 test("keeps a personal node with its owner after the owner's profile is merged", async () => {

@@ -18,6 +18,7 @@ import {
 import {
   getPairedDevice,
   listApprovedPairedDeviceRoles,
+  listDevicePairing,
   removePairedDeviceRole,
 } from "../../infra/device-pairing.js";
 import { reconcileRevokedDeviceWorker } from "../device-worker-revocation.js";
@@ -28,6 +29,7 @@ import { PAIRING_SCOPE } from "../operator-scopes.js";
 import { broadcastRejectedNodePairing } from "../pairing-events.js";
 import {
   deniesCrossDeviceManagement,
+  deniesPersonalNodeManagement,
   pairedDeviceHasNonOperatorRole,
   resolveDeviceManagementAuthz,
   resolveDeviceSessionAuthz,
@@ -80,12 +82,15 @@ async function enforcePendingNodePairingOwnership(params: {
   }
 
   const authz = resolveDeviceManagementAuthz(params.client, pending.nodeId);
-  if (!deniesCrossDeviceManagement(authz)) {
+  const reason = deniesCrossDeviceManagement(authz)
+    ? "device-ownership-mismatch"
+    : deniesPersonalNodeManagement(params.client, await getPairedDevice(pending.nodeId))
+      ? "personal-node-owner-mismatch"
+      : undefined;
+  if (!reason) {
     return true;
   }
-  params.context.logGateway.warn(
-    `${deniedMessage} node=${pending.nodeId} reason=device-ownership-mismatch`,
-  );
+  params.context.logGateway.warn(`${deniedMessage} node=${pending.nodeId} reason=${reason}`);
   emitNodePairingDeniedSecurityEvent({
     authz,
     nodeId: pending.nodeId,
@@ -125,7 +130,16 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
       return;
     }
     await respondUnavailableOnThrow(respond, async () => {
-      const list = await listNodePairing();
+      const hidden = new Set(
+        (await listDevicePairing()).paired
+          .filter((device) => deniesPersonalNodeManagement(client, device))
+          .map((device) => device.deviceId.trim()),
+      );
+      const listed = await listNodePairing();
+      const list = {
+        pending: listed.pending.filter((request) => !hidden.has(request.nodeId.trim())),
+        paired: listed.paired.filter((node) => !hidden.has(node.nodeId.trim())),
+      };
       const authz = resolveDeviceSessionAuthz(client);
       const visibleList =
         authz.callerDeviceId && !authz.isAdminCaller
@@ -283,9 +297,11 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
       // self-service callers need admin scope to remove a mixed-role pairing.
       const reason = deniesCrossDeviceManagement(authz)
         ? "device-ownership-mismatch"
-        : authz.callerDeviceId && !authz.isAdminCaller && pairedDeviceHasNonOperatorRole(paired)
-          ? "role-management-requires-admin"
-          : undefined;
+        : deniesPersonalNodeManagement(client, paired)
+          ? "personal-node-owner-mismatch"
+          : authz.callerDeviceId && !authz.isAdminCaller && pairedDeviceHasNonOperatorRole(paired)
+            ? "role-management-requires-admin"
+            : undefined;
       if (reason) {
         context.logGateway.warn(`node pairing removal denied node=${nodeId} reason=${reason}`);
         emitNodeRoleRemovalSecurityEvent({ authz, deviceId: nodeId, reason });
@@ -345,9 +361,14 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
     const { nodeId, displayName } = params;
     await respondUnavailableOnThrow(respond, async () => {
       const authz = resolveDeviceManagementAuthz(client, nodeId);
-      if (deniesCrossDeviceManagement(authz)) {
+      const reason = deniesCrossDeviceManagement(authz)
+        ? "device-ownership-mismatch"
+        : deniesPersonalNodeManagement(client, await getPairedDevice(nodeId.trim()))
+          ? "personal-node-owner-mismatch"
+          : undefined;
+      if (reason) {
         context.logGateway.warn(
-          `node rename denied node=${authz.normalizedTargetDeviceId} reason=device-ownership-mismatch`,
+          `node rename denied node=${authz.normalizedTargetDeviceId} reason=${reason}`,
         );
         emitNodePairingDeniedSecurityEvent({
           authz,

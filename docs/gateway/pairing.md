@@ -102,15 +102,13 @@ Personal enrollment is not capability consent:
   a capability approval.
 - Other accounts without `operator.admin` cannot see the device in `node.list`
   or `node.describe`, invoke it, or queue work on it.
-- `operator.pairing` keeps its Gateway-wide pairing reach. A pairing manager
-  sees another person's personal device in `node.pair.list` and
-  `device.pair.list`, and can reject its pending capability requests, rename
-  it, remove its node role, and remove the device. Approving a capability
-  request that lists commands also needs the scopes in
-  [API surface](#api-surface-gateway-protocol): `operator.write` for ordinary
-  commands. Rotating or revoking its node token still requires
-  `operator.admin`. Grant `operator.pairing` only to people you trust to manage
-  every device.
+- A pairing manager without `operator.admin` does not see another person's
+  personal device in `node.pair.list` or `device.pair.list`, and cannot
+  approve or reject its pending device or capability requests, rename it,
+  remove its node role, or remove the device. `/pair` commands from an
+  admitted run follow the same rule. Rotating or revoking its node token
+  requires `operator.admin`. Shared nodes keep the usual `operator.pairing`
+  reach. Administrators manage every device.
 - Personal node chat and voice requests require an explicit session and the same
   device's active signed-in operator connection. They use that account's normal
   session access. Subscriptions are delivered through the operator connection,
@@ -147,12 +145,14 @@ from the app.
 ### Who a personal device is protected from
 
 Personal enrollment keeps one account's device out of other ordinary accounts'
-node lists, invocations, and queued work. It is not isolation between people
+node lists, invocations, and queued work, and out of the reach of pairing
+managers who are not administrators. It is not isolation between people
 who do not trust each other. These stay trusted, as described in the
 [trust model](/gateway/security/trust-model#scope-one-trust-boundary-per-gateway):
 
 - Administrators (`operator.admin`), who can list, invoke, and manage the device.
-- Pairing managers (`operator.pairing`), who can see and manage its pairing.
+- The verified channel owner's `/pair` commands, which keep Gateway-wide
+  pairing reach.
 - Anyone with access to the Gateway host or its state database.
 - Trusted plugins running in the Gateway.
 - Shared agents. A message from the device reaches an agent that other people
