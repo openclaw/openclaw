@@ -391,6 +391,8 @@ export async function parseMessageWithAttachments(
   let updatedMessage = message;
   let textOnlyImageOffloadCount = 0;
   const savedMediaIds: string[] = [];
+  // Every attachment is validated before any of them is claimed or saved.
+  const commits: (() => Promise<void>)[] = [];
 
   try {
     opts?.assertCurrent?.();
@@ -407,23 +409,27 @@ export async function parseMessageWithAttachments(
       }
 
       if (att.videoUploadId !== undefined) {
-        if (!opts?.claimVideo) {
+        const { claimVideo } = opts ?? {};
+        if (!claimVideo) {
           throw new Error("This entry point cannot accept a video upload.");
         }
-        const saved = await opts.claimVideo(att.videoUploadId);
-        savedMediaIds.push(saved.id);
-        const mediaRef = `media://inbound/${saved.id}`;
-        offloadedRefs.push({
-          id: saved.id,
-          path: saved.path,
-          mediaRef,
-          kind: "video",
-          mimeType: saved.contentType,
-          sizeBytes: saved.size,
-          label: att.fileName ?? "Video",
-          sourceIndex: idx,
+        const videoUploadId = att.videoUploadId;
+        commits.push(async () => {
+          const saved = await claimVideo(videoUploadId);
+          savedMediaIds.push(saved.id);
+          const mediaRef = `media://inbound/${saved.id}`;
+          offloadedRefs.push({
+            id: saved.id,
+            path: saved.path,
+            mediaRef,
+            kind: "video",
+            mimeType: saved.contentType,
+            sizeBytes: saved.size,
+            label: att.fileName ?? "Video",
+            sourceIndex: idx,
+          });
+          updatedMessage += "\n[media attached: " + mediaRef + "]";
         });
-        updatedMessage += "\n[media attached: " + mediaRef + "]";
         continue;
       }
       const { base64: b64, label, mime } = normalizeAttachment(att, idx);
@@ -510,12 +516,17 @@ export async function parseMessageWithAttachments(
       }
 
       if (shouldForceImageOffload && textOnlyImageOffloadCount >= TEXT_ONLY_OFFLOAD_LIMIT) {
-        log?.warn(
-          `attachment ${label}: dropping image because text-only offload limit ` +
-            `${TEXT_ONLY_OFFLOAD_LIMIT} was reached`,
-        );
-        updatedMessage += "\n[image attachment omitted: text-only attachment limit reached]";
+        commits.push(async () => {
+          log?.warn(
+            `attachment ${label}: dropping image because text-only offload limit ` +
+              `${TEXT_ONLY_OFFLOAD_LIMIT} was reached`,
+          );
+          updatedMessage += "\n[image attachment omitted: text-only attachment limit reached]";
+        });
         continue;
+      }
+      if (shouldForceImageOffload) {
+        textOnlyImageOffloadCount++;
       }
 
       const shouldOffload =
@@ -535,78 +546,82 @@ export async function parseMessageWithAttachments(
           width: prepared.width,
           height: prepared.height,
         });
-        images.push(image);
-        imageOrder.push("inline");
+        commits.push(async () => {
+          images.push(image);
+          imageOrder.push("inline");
+        });
         continue;
       }
 
-      const bytes = prepared.buffer;
-      const buffer = bytes
-        ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-        : Buffer.from(b64, "base64");
+      commits.push(async () => {
+        const bytes = prepared.buffer;
+        const buffer = bytes
+          ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+          : Buffer.from(b64, "base64");
 
-      let savedMedia: SavedMedia;
-      let mediaRef: string;
-      try {
-        const labelWithExt = ensureExtension(label, finalMime);
-        savedMedia = await saveMediaBuffer(
-          buffer,
-          finalMime,
-          "inbound",
-          maxBytes,
-          labelWithExt,
-          undefined,
-          { assertCommitAllowed: opts?.assertCurrent },
+        let savedMedia: SavedMedia;
+        let mediaRef: string;
+        try {
+          const labelWithExt = ensureExtension(label, finalMime);
+          savedMedia = await saveMediaBuffer(
+            buffer,
+            finalMime,
+            "inbound",
+            maxBytes,
+            labelWithExt,
+            undefined,
+            { assertCommitAllowed: opts?.assertCurrent },
+          );
+          mediaRef = `media://inbound/${savedMedia.id}`;
+        } catch (err) {
+          if (err instanceof SessionMutationAuthorizationChangedError) {
+            throw err;
+          }
+          opts?.assertCurrent?.();
+          throw new MediaOffloadError(
+            `[Gateway Error] Failed to save intercepted media to disk: ${formatErrorMessage(err)}`,
+            { cause: err },
+          );
+        }
+
+        savedMediaIds.push(savedMedia.id);
+
+        updatedMessage += `\n[media attached: ${mediaRef}]`;
+        log?.info?.(
+          shouldForceImageOffload
+            ? `[Gateway] Offloaded image for text-only model. Saved: ${mediaRef}`
+            : `[Gateway] Offloaded attachment (${finalMime}). Saved: ${mediaRef}`,
         );
-        mediaRef = `media://inbound/${savedMedia.id}`;
-      } catch (err) {
-        if (err instanceof SessionMutationAuthorizationChangedError) {
-          throw err;
-        }
-        opts?.assertCurrent?.();
-        throw new MediaOffloadError(
-          `[Gateway Error] Failed to save intercepted media to disk: ${formatErrorMessage(err)}`,
-          { cause: err },
-        );
-      }
 
-      savedMediaIds.push(savedMedia.id);
-
-      updatedMessage += `\n[media attached: ${mediaRef}]`;
-      log?.info?.(
-        shouldForceImageOffload
-          ? `[Gateway] Offloaded image for text-only model. Saved: ${mediaRef}`
-          : `[Gateway] Offloaded attachment (${finalMime}). Saved: ${mediaRef}`,
-      );
-
-      const offloaded: OffloadedRef = {
-        mediaRef,
-        id: savedMedia.id,
-        path: savedMedia.path,
-        kind: kindFromMime(finalMime) ?? "unknown",
-        mimeType:
-          finalMime === "text/csv" && hasHeaderlessCsvDeclaration(mime)
-            ? HEADERLESS_CSV_MIME_TYPE
-            : finalMime,
-        label,
-        sizeBytes,
-        sourceIndex: idx,
-        ...(att.origin === "paste" || att.origin === "file" ? { origin: att.origin } : {}),
-      };
-      for (const field of ["durationMs", "width", "height"] as const) {
-        // Only byte-derived image geometry is authoritative; absent metadata stays unknown.
-        const value = isImage && field !== "durationMs" ? prepared[field] : att[field];
-        if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-          offloaded[field] = value;
+        const offloaded: OffloadedRef = {
+          mediaRef,
+          id: savedMedia.id,
+          path: savedMedia.path,
+          kind: kindFromMime(finalMime) ?? "unknown",
+          mimeType:
+            finalMime === "text/csv" && hasHeaderlessCsvDeclaration(mime)
+              ? HEADERLESS_CSV_MIME_TYPE
+              : finalMime,
+          label,
+          sizeBytes,
+          sourceIndex: idx,
+          ...(att.origin === "paste" || att.origin === "file" ? { origin: att.origin } : {}),
+        };
+        for (const field of ["durationMs", "width", "height"] as const) {
+          // Only byte-derived image geometry is authoritative; absent metadata stays unknown.
+          const value = isImage && field !== "durationMs" ? prepared[field] : att[field];
+          if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+            offloaded[field] = value;
+          }
         }
-      }
-      offloadedRefs.push(offloaded);
-      if (isImage) {
-        imageOrder.push("offloaded");
-        if (shouldForceImageOffload) {
-          textOnlyImageOffloadCount++;
+        offloadedRefs.push(offloaded);
+        if (isImage) {
+          imageOrder.push("offloaded");
         }
-      }
+      });
+    }
+    for (const commit of commits) {
+      await commit();
     }
     await enrichOffloadedMediaMetadata(offloadedRefs);
     opts?.assertCurrent?.();

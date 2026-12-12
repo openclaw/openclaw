@@ -564,6 +564,28 @@ describe("parseMessageWithAttachments validation errors", () => {
     expect(saveMediaBufferMock).not.toHaveBeenCalled();
     expect(probeMediaFilesWithinBudgetMock).not.toHaveBeenCalled();
   });
+
+  it("saves nothing when a later attachment in the batch is invalid", async () => {
+    const offloadSized = pngAttachment({
+      content: Buffer.concat([Buffer.from(PNG_1x1, "base64"), Buffer.alloc(2_100_000)]).toString(
+        "base64",
+      ),
+    });
+    const oversized = pngAttachment({
+      content: Buffer.concat([
+        Buffer.from(PNG_1x1, "base64"),
+        Buffer.alloc(MAX_IMAGE_BYTES + 1),
+      ]).toString("base64"),
+    });
+    for (const options of [{}, { imagesForModelOnly: { refusal: "images only" } }]) {
+      for (const later of [pngAttachment({ content: "" }), oversized]) {
+        await expect(
+          parseMessageWithAttachments("see", [offloadSized, later], options),
+        ).rejects.toThrow();
+      }
+    }
+    expect(saveMediaBufferMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("attachment validation", () => {
@@ -597,7 +619,7 @@ describe("attachment validation", () => {
     expect(saveMediaBufferMock).not.toHaveBeenCalled();
   });
 
-  it("cleans earlier offloads when cancelled capability resolution returns false", async () => {
+  it("saves nothing when capability resolution is cancelled", async () => {
     const controller = new AbortController();
     const reason = new Error("upload cancelled");
     await expect(
@@ -609,9 +631,16 @@ describe("attachment validation", () => {
         },
       }),
     ).rejects.toBe(reason);
-    expect(saveMediaBufferMock).toHaveBeenCalledOnce();
-    const saved = await saveMediaBufferMock.mock.results[0]?.value;
-    expect(deleteMediaBufferMock).toHaveBeenCalledWith(saved?.id, "inbound");
+    expect(saveMediaBufferMock).not.toHaveBeenCalled();
+  });
+
+  it("deletes earlier offloads when a later save fails", async () => {
+    const first = savedMedia("first.pdf", "application/pdf", 8);
+    saveMediaBufferMock.mockResolvedValueOnce(first).mockRejectedValueOnce(new Error("disk full"));
+    await expect(
+      parseMessageWithAttachments("read these", [pdfAttachment(), pdfAttachment()]),
+    ).rejects.toThrow(/Failed to save intercepted media/);
+    expect(deleteMediaBufferMock).toHaveBeenCalledWith(first.id, "inbound");
   });
 
   it.each(["image", "request"] as const)(
