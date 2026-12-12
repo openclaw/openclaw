@@ -705,6 +705,7 @@ export async function handleSlackAction(
             fileId,
             path: downloaded.path,
             ...(downloaded.contentType ? { contentType: downloaded.contentType } : {}),
+            ...(downloaded.fileName ? { fileName: downloaded.fileName } : {}),
             media: { outbound: false },
           },
           imageSanitization: { maxDimensionPx: cfg.agents?.defaults?.imageMaxDimensionPx },

@@ -189,11 +189,15 @@ describe("resolveChannelMediaLimit", () => {
   it.each([
     {
       cfg: { agents: { defaults: { mediaMaxMb: 2.5 } } },
-      text: "larger than the 2.5 MB limit; send a smaller file or share it another way, or an operator can raise agents.defaults.mediaMaxMb",
+      text: "larger than the 2.50MB limit; send a smaller file or share it another way, or an operator can raise agents.defaults.mediaMaxMb",
+    },
+    {
+      cfg: { agents: { defaults: { mediaMaxMb: 0.01 } } },
+      text: "larger than the 10.24KB limit; send a smaller file or share it another way, or an operator can raise agents.defaults.mediaMaxMb",
     },
     {
       cfg: {},
-      text: "larger than the 1024 MB file limit of roomchat; send a smaller file or share it another way",
+      text: "larger than the 1024MB file limit of roomchat; send a smaller file or share it another way",
     },
   ])("tells the sender what to do and names the setting that applied: $text", ({ cfg, text }) => {
     registerChannel({ inbound: 1024 });

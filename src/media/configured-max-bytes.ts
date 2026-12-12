@@ -8,6 +8,7 @@ import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveChannelAccountKey } from "../routing/account-lookup.js";
 import { STAGED_INPUT_MAX_BYTES } from "./staged-inputs.js";
 import { MEDIA_MAX_BYTES } from "./store.js";
+import { formatMediaSize } from "./store.shared.js";
 
 const MB = 1024 * 1024;
 /** Native local audio/video displayed by webchat is streamed, independently of channel caps. */
@@ -146,11 +147,11 @@ export function resolveChannelMediaLimit(params: {
  * platform itself refuses larger files.
  */
 export function formatChannelMediaLimitExceeded(limit: ChannelMediaLimit): string {
-  const mb = Math.round((limit.maxBytes / MB) * 10) / 10;
+  const size = formatMediaSize(limit.maxBytes);
   if (limit.source === "platform") {
-    return `larger than the ${mb} MB file limit of ${limit.channel}; send a smaller file or share it another way`;
+    return `larger than the ${size} file limit of ${limit.channel}; send a smaller file or share it another way`;
   }
-  return `larger than the ${mb} MB limit; send a smaller file or share it another way, or an operator can raise ${limit.configKey}`;
+  return `larger than the ${size} limit; send a smaller file or share it another way, or an operator can raise ${limit.configKey}`;
 }
 
 /**

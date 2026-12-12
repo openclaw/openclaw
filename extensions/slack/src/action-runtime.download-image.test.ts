@@ -39,6 +39,7 @@ describe("Slack downloaded image results", () => {
       path: imagePath,
       size: 1,
       contentType: "image/png",
+      fileName: "diagram.png",
       placeholder: "synthetic Slack image",
     });
 
@@ -59,6 +60,7 @@ describe("Slack downloaded image results", () => {
     expect(result.details).toMatchObject({
       fileId: "F123",
       path: imagePath,
+      fileName: "diagram.png",
       media: { outbound: false },
     });
   }, 20_000);
@@ -73,6 +75,7 @@ describe("Slack downloaded image results", () => {
       path: largePath,
       size: 20 * 1024 * 1024 + 1,
       contentType: "image/png",
+      fileName: "large.png",
       placeholder: "synthetic large Slack image",
     });
 
@@ -91,6 +94,7 @@ describe("Slack downloaded image results", () => {
       fileId: "F124",
       path: largePath,
       contentType: "image/png",
+      fileName: "large.png",
       media: { mediaUrl: largePath, outbound: false },
     });
   });

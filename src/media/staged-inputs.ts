@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { compileFunction } from "node:vm";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { root as fsRoot, sanitizeUntrustedFileName, type Root } from "../infra/fs-safe.js";
 import type { MediaFact } from "./media-facts.js";
 import { formatMediaSize } from "./store.shared.js";
@@ -14,7 +15,14 @@ export function formatRemoteStagingUnavailable(
   sizeBytes: number,
   maxBytes: number,
 ): string {
-  return `[media unavailable: ${fileName} (${formatMediaSize(sizeBytes)}) is larger than the ${formatMediaSize(maxBytes)} limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]`;
+  const name = truncateUtf16Safe(
+    fileName
+      .replace(/[\p{Cc}\]]+/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim(),
+    256,
+  );
+  return `[media unavailable: ${name} (${formatMediaSize(sizeBytes)}) is larger than the ${formatMediaSize(maxBytes)} limit for files copied to a remote workspace; an operator can raise agents.defaults.mediaMaxMb]`;
 }
 
 const STAGED_INPUT_DIRECTORY_PREFIX = "media/inbound/openclaw-staged-";

@@ -608,7 +608,7 @@ describe("Slack message file intake", () => {
     });
     expect(saveRemoteMediaMock).toHaveBeenCalledOnce();
     expect(result?.rawBody).toContain(
-      "FZIP.png (image/png, fileId: FZIP) unavailable (larger than the 20 MB limit; send a smaller file or share it another way, or an operator can raise channels.slack.mediaMaxMb)",
+      "FZIP.png (image/png, fileId: FZIP) unavailable (larger than the 20MB limit; send a smaller file or share it another way, or an operator can raise channels.slack.mediaMaxMb)",
     );
   });
 
