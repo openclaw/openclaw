@@ -53,6 +53,8 @@ function formatUlimitValue(
 
 export function buildSandboxCreateArgs(params: {
   name: string;
+  backend?: string;
+  dangerous_network_mode?: boolean;
   cfg: SandboxDockerConfig;
   scopeKey: string;
   labels?: Record<string, string>;
@@ -62,9 +64,9 @@ export function buildSandboxCreateArgs(params: {
   // Runtime security validation: blocks dangerous bind mounts, network modes, and profiles.
   validateSandboxSecurity({
     ...params.cfg,
+    backend: params.backend,
+    dangerous_network_mode: params.dangerous_network_mode,
     allowedSourceRoots: params.bindSourceRoots,
-    allowSourcesOutsideAllowedRoots: params.cfg.dangerouslyAllowExternalBindSources === true,
-    allowReservedContainerTargets: params.cfg.dangerouslyAllowReservedContainerTargets === true,
   });
 
   const createdAtMs = Date.now();
@@ -89,7 +91,15 @@ export function buildSandboxCreateArgs(params: {
     args.push("--read-only");
   }
   for (const entry of params.cfg.tmpfs) {
-    args.push("--tmpfs", entry);
+    const [target, options = ""] = entry.split(":", 2);
+    // Engine defaults scale with host RAM; cold dependency stores must not inherit that budget.
+    const size = target === "/tmp/openclaw-deps" ? "4g" : target === "/tmp" ? "1g" : "256m";
+    args.push(
+      "--tmpfs",
+      /(?:^|,)size=/u.test(options)
+        ? entry
+        : `${target}:${options ? `${options},` : ""}size=${size}`,
+    );
   }
   if (params.cfg.network) {
     args.push("--network", params.cfg.network);
@@ -168,6 +178,7 @@ function appendCustomBinds(args: string[], binds: readonly string[] | undefined)
 export async function allocateSandboxContainer(params: {
   engine: SandboxContainerEngine;
   name: string;
+  dangerous_network_mode?: boolean;
   cfg: SandboxDockerConfig;
   dockerTmpfsSource: SandboxConfig["dockerTmpfsSource"];
   workspaceDir: string;
@@ -199,12 +210,11 @@ export async function allocateSandboxContainer(params: {
         })
       : undefined;
   const createCfg = podmanPolicy?.cfg ?? cfg;
-  if (engine.id === "podman") {
-    await ensureContainerImage(engine, cfg.image);
-  }
 
   const { argv: args, env } = buildSandboxCreateArgs({
     name,
+    backend: engine.id,
+    dangerous_network_mode: params.dangerous_network_mode,
     cfg: createCfg,
     scopeKey,
     configHash: params.configHash,
@@ -214,10 +224,8 @@ export async function allocateSandboxContainer(params: {
   if (podmanPolicy) {
     args.push(...podmanPolicy.extraCreateArgs);
   }
-  if (engine.id === "docker") {
-    // Creation already resolves the local image; do not inspect it a second time.
-    args.push("--pull=never");
-  }
+  // Creation resolves the local image atomically; a separate preflight only queues more work.
+  args.push("--pull=never");
   args.push("--workdir", cfg.workdir);
   for (const bind of params.mountPlan.skippedBinds) {
     log.warn(
@@ -251,10 +259,8 @@ export async function allocateSandboxContainer(params: {
     try {
       return await execContainer(engine, args, { assertCurrent: params.assertCurrent });
     } catch (error) {
-      if (engine.id === "docker") {
-        // Retain image/daemon guidance while preserving unrelated creation failures.
-        await ensureContainerImage(engine, cfg.image);
-      }
+      // Retain image/daemon guidance while preserving unrelated creation failures.
+      await ensureContainerImage(engine, cfg.image);
       throw error;
     }
   });

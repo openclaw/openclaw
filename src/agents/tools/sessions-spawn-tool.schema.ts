@@ -54,14 +54,12 @@ function buildSessionsSpawnToolSchema(params: {
           "Child run timeout in seconds; overrides the configured subagent default and is preserved on native continuations. Zero disables the timeout; requester wake turns use their own budget.",
       }),
     ),
-    thinking: Type.Optional(
-      Type.String({ description: "Thinking override; unavailable with visible=true." }),
-    ),
+    thinking: Type.Optional(Type.String({ description: "Thinking override." })),
     cyberAccessProgram: SESSIONS_SPAWN_CYBER_ACCESS_PROGRAM_SCHEMA,
     cwd: Type.Optional(
       Type.String({
         description:
-          "Child working directory. Workspace-contained file tools (apply_patch/file writes) resolve and contain paths against cwd; set cwd for edits outside the agent workspace. Visible paths outside configured agent workspaces require operator.admin. Mutually exclusive with projectId/projectGitUrl. With no source selector and worktree=true: inherit the same-agent parent managed repository; otherwise use the target agent workspace.",
+          "Child working directory. File tools resolve relative paths against cwd. With configuration-only containment, cwd also binds their workspace root. With an explicit restricted permission mode, a hidden native child keeps its inherited recorded root; changing cwd cannot widen it. Required roots, sender restrictions, and sandbox boundaries still apply. Visible paths outside configured agent workspaces require operator.admin. Mutually exclusive with projectId/projectGitUrl. With no source selector and worktree=true: inherit the same-agent parent managed repository; otherwise use the target agent workspace.",
       }),
     ),
     ...(params.threadAvailable
@@ -115,7 +113,7 @@ function buildSessionsSpawnToolSchema(params: {
           collect: Type.Optional(
             Type.Boolean({
               description:
-                "Swarm collector child for large parallel fan-out or required in-turn result collection; collect with agents_wait, no completion notification.",
+                "Swarm collector child for large parallel fan-out or required in-turn result collection; collect with agents_wait using the returned runId in ids, no completion notification.",
             }),
           ),
           outputSchema: Type.Optional(

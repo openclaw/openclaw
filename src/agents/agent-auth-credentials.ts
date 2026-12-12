@@ -10,15 +10,17 @@ import type {
 } from "./agent-auth-credential-modes.js";
 import { isOAuthRefreshFence } from "./auth-profiles/oauth-refresh-marker.js";
 import { resolveAuthProfileOrder } from "./auth-profiles/order.js";
-import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
+import type {
+  AuthProfileCredential,
+  AuthProfileStore,
+  OAuthCredential,
+} from "./auth-profiles/types.js";
 import type { ApiKeyCredential, AuthStorageData } from "./sessions/auth-storage.js";
 
-type AgentOAuthCredential = {
-  type: "oauth";
-  access: string;
-  refresh: string;
-  expires: number;
-};
+type AgentOAuthCredential = Pick<
+  OAuthCredential,
+  "type" | "access" | "refresh" | "expires" | "dpop" | "refreshExpiresAt"
+>;
 
 /** Credential value shape consumed by agent runtimes after auth-profile normalization. */
 type AgentCredential = ApiKeyCredential | AgentOAuthCredential;
@@ -52,6 +54,7 @@ export function resolveUsableAgentCredentialModes(
           ? Object.freeze({
               source: "native",
               mode: native.mode === "api-key" ? "api_key" : native.mode,
+              ...(native.display ? { display: native.display } : {}),
             })
           : "api_key";
       }
@@ -111,6 +114,8 @@ function convertAuthProfileCredentialToAgent(
       access,
       refresh,
       expires,
+      ...(cred.dpop ? { dpop: cred.dpop } : {}),
+      ...(cred.refreshExpiresAt !== undefined ? { refreshExpiresAt: cred.refreshExpiresAt } : {}),
     };
   }
 

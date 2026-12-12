@@ -50,6 +50,9 @@ vi.mock("@mariozechner/clipboard", () => ({
 
 // Ensure Vitest environment is properly set.
 process.env.VITEST = "true";
+// Every request in a session must extend the previous one byte for byte outside the allowed
+// rebuild points. Tests that exercise the production warning path set this to "0".
+process.env.OPENCLAW_PROMPT_CACHE_ASSERT ??= "1";
 // Tests frequently point bundled plugin discovery at temp fixture roots. Production still rejects
 // arbitrary OPENCLAW_BUNDLED_PLUGINS_DIR overrides unless this Vitest-only opt-in is present.
 process.env.OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR ??= "1";
@@ -76,10 +79,10 @@ type SharedTestSetupHandle = {
   tempHome: string;
 };
 
-export function installSharedTestSetup(options?: SharedTestSetupOptions): {
+export async function installSharedTestSetup(options?: SharedTestSetupOptions): Promise<{
   cleanup: () => void;
   tempHome: string;
-} {
+}> {
   const globalState = globalThis as typeof globalThis & {
     [SHARED_TEST_SETUP]?: SharedTestSetupHandle;
   };
@@ -88,7 +91,7 @@ export function installSharedTestSetup(options?: SharedTestSetupOptions): {
     return existing;
   }
 
-  const testEnv = withIsolatedTestHome({
+  const testEnv = await withIsolatedTestHome({
     loadProfileEnv: options?.loadProfileEnv,
   });
   installProcessWarningFilter();

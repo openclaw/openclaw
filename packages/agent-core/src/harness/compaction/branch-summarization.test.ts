@@ -188,6 +188,60 @@ describe("branch summarization", () => {
     expect(capture.readCapture().systemPrompt).toContain("is unattributed");
   });
 
+  it("asks for a branch summary in the language of the user's messages", async () => {
+    const capture = createCapturingStream(createModel(128_000));
+    const result = await capture.summarize([createMessageEntry(user("Rename the flag.", 1), 0)]);
+
+    expect(result.ok).toBe(true);
+    expect(capture.readCapture().systemPrompt).toContain(
+      "Write the summary in the language of the user's own messages, not the language of tool output",
+    );
+  });
+
+  it("leaves a reasoning model room to think before the branch summary", async () => {
+    const model = createCompactionModel({
+      reasoning: true,
+      contextWindow: 128_000,
+      maxTokens: 65_536,
+    });
+    const capture = createCapturingStream(model);
+    const entries = createLongBranchEntries(12);
+
+    expect((await capture.summarize(entries)).ok).toBe(true);
+    expect(capture.readCapture().maxOutputTokens).toBe(8192);
+    expect(capture.readCapture().prompt).toContain("turn-0");
+  });
+
+  it("keeps a reasoning model's branch summary within its own output limit", async () => {
+    const model = createCompactionModel({
+      reasoning: true,
+      contextWindow: 128_000,
+      maxTokens: 4096,
+    });
+    const capture = createCapturingStream(model);
+
+    expect((await capture.summarize([userEntry("Rename the flag.", 0)])).ok).toBe(true);
+    expect(capture.readCapture().maxOutputTokens).toBe(4096);
+  });
+
+  it.each([
+    { reasoning: true, maxTokens: undefined, expected: 8192 },
+    { reasoning: true, maxTokens: 0, expected: 8192 },
+    { reasoning: false, maxTokens: undefined, expected: 2048 },
+  ])(
+    "uses the default branch summary budget when reasoning=$reasoning and maxTokens=$maxTokens",
+    async ({ reasoning, maxTokens, expected }) => {
+      const model = {
+        ...createCompactionModel({ reasoning, contextWindow: 128_000 }),
+        maxTokens,
+      } as Model;
+      const capture = createCapturingStream(model);
+
+      expect((await capture.summarize([userEntry("Rename the flag.", 0)])).ok).toBe(true);
+      expect(capture.readCapture().maxOutputTokens).toBe(expected);
+    },
+  );
+
   it("charges sender-heavy entries before selecting a branch history budget", () => {
     const attributed = user("old", 1, { senderId: "alice-id", senderName: "A".repeat(256) });
     const recent = user("new", 2);

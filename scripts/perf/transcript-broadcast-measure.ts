@@ -64,6 +64,12 @@
 // This mode keeps a fixed viewer set instead of adding reconnect churn.
 // --stress-tool-search adds a verified catalog search before each --stress-tools execution.
 // --stress-network-tool adds a verified loopback HTTP tool inside each Code Mode cell.
+// Live heap staircase: use fresh clones of the same team-shape fixture with
+// --scenario memory-soak --team-stress --mixed-rpc --stress-tools --stress-network-tool
+// --runs 80 --live-run-counts 1,20,50,80 --soak-rounds 4 --warmup-ms 0
+// --retained-profile-ms 0 --live-run-heap timing. Repeat separately with retained
+// and allocation modes. live-run-heap.jsonl records the held cohorts and request digests.
+// Prepare the fixture on the compared schema before cloning it for heap measurements.
 // Fixed N/2N retention usage: transcript-broadcast-run-retention.md.
 // --poll-between-rounds keeps list/mixed-RPC polling active between memory-soak cohorts.
 // On a fresh team-shape fixture, exercise sidebar/search and usage refresh with:
@@ -160,6 +166,7 @@ import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { startGitHubVolumeFixture } from "./github-volume-fixture.ts";
 import { attachGitHubVolumeUi } from "./github-volume-ui.ts";
+import { startLiveRunHeapProbe } from "./live-run-heap-probe.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
 import { createTeamStressFanoutReceipts } from "./team-shape-stress-receipts.ts";
 import { observeTurnStartReceipt, type TurnStartSample } from "./turn-start-report.ts";
@@ -204,6 +211,7 @@ const { values } = parseArgs({
     "exec-io-storm": { type: "boolean", default: false },
     "worktree-tool-churn": { type: "boolean", default: false },
     "stress-tool-search": { type: "boolean", default: false },
+    "oldgen-workload": { type: "boolean", default: false },
     "stress-network-tool": { type: "boolean", default: false },
     "attempt-setup-image": { type: "string" },
     "sandbox-image": { type: "string" },
@@ -238,6 +246,8 @@ const { values } = parseArgs({
     "team-stress-list-weight": { type: "string", default: "2" },
     "team-stress-allocation-sampling": { type: "boolean", default: false },
     "team-stress-retention-sampling": { type: "boolean", default: false },
+    "live-run-heap": { type: "string" },
+    "live-run-counts": { type: "string" },
     "dashboard-rpc": { type: "boolean", default: false },
     "github-options-connected": { type: "boolean", default: false },
     "github-options-observe": { type: "boolean", default: false },
@@ -257,6 +267,7 @@ const { values } = parseArgs({
     "startup-targets": { type: "string" },
     "startup-source-preload": { type: "string" },
     "gateway-preload": { type: "string" },
+    "post-doctor-fixture-script": { type: "string" },
     revision: { type: "string" },
     operations: { type: "string" },
     "warmup-operations": { type: "string" },
@@ -271,6 +282,8 @@ const { values } = parseArgs({
     "mock-port": { type: "string" },
     clients: { type: "string", default: "60" },
     "exact-clients": { type: "string" },
+    "tui-roster-clients": { type: "string" },
+    "legacy-tui-assistant-text": { type: "boolean", default: false },
     "activity-summaries": { type: "boolean", default: false },
     "recap-burst-repeats": { type: "string", default: "0" },
     "recap-burst-interval-ms": { type: "string", default: "50" },
@@ -307,6 +320,7 @@ const { values } = parseArgs({
     "session-capability-clients": { type: "string" },
     "roster-body-optional-clients": { type: "string" },
     "session-event-ancestors": { type: "string" },
+    "mixed-ancestor-visibility": { type: "boolean", default: false },
     "presence-deltas": { type: "boolean", default: false },
     "session-envelope-refs": { type: "boolean", default: false },
     "start-at": { type: "string" },
@@ -453,6 +467,17 @@ const gatewayPreload = values["gateway-preload"]
       sha256: createHash("sha256").update(readFileSync(values["gateway-preload"])).digest("hex"),
     }
   : undefined;
+const postDoctorFixtureScript = values["post-doctor-fixture-script"]
+  ? {
+      path: realpathSync(path.resolve(values["post-doctor-fixture-script"])),
+      sha256: createHash("sha256")
+        .update(readFileSync(values["post-doctor-fixture-script"]))
+        .digest("hex"),
+    }
+  : undefined;
+if (postDoctorFixtureScript && !values["team-stress"]) {
+  throw new Error("--post-doctor-fixture-script requires --team-stress");
+}
 const retentionScenario = scenario === "attempt-retention";
 if (
   values["list-filter-churn"] &&
@@ -518,6 +543,9 @@ if (
   );
 }
 const toolScenario = scenario === "chat.send" || reasoningScenario;
+if (values["oldgen-workload"] && (!values["team-stress"] || !values["stress-tools"])) {
+  throw new Error("--oldgen-workload requires --team-stress and --stress-tools");
+}
 if (values["stress-tool-search"] && !values["stress-tools"]) {
   throw new Error("--stress-tool-search requires --stress-tools");
 }
@@ -616,6 +644,10 @@ const exactClients = integer(
 if (exactClients > clientCount) {
   throw new Error("--exact-clients must not exceed --clients");
 }
+const tuiRosterClients = integer(values["tui-roster-clients"] ?? "0", "--tui-roster-clients", 0);
+if (tuiRosterClients > clientCount - exactClients) {
+  throw new Error("--tui-roster-clients must fit within the roster-only clients");
+}
 function parseCapabilityCounts(raw: string | undefined, label: string) {
   if (raw === undefined) {
     return undefined;
@@ -657,6 +689,12 @@ const sessionEventAncestors =
   values["session-event-ancestors"] === undefined
     ? undefined
     : integer(values["session-event-ancestors"], "--session-event-ancestors", 0);
+const mixedAncestorVisibility = values["mixed-ancestor-visibility"];
+if (mixedAncestorVisibility && (!values["distinct-viewers"] || sessionEventAncestors !== 2)) {
+  throw new Error(
+    "--mixed-ancestor-visibility requires --distinct-viewers and --session-event-ancestors 2",
+  );
+}
 if (
   sessionEventAncestors !== undefined &&
   (![0, 2].includes(sessionEventAncestors) ||
@@ -669,6 +707,22 @@ if (
   );
 }
 const runCount = integer(values.runs ?? (scenario === "chat.send" ? "1" : "20"), "--runs");
+const requestedLiveRunHeapMode = values["live-run-heap"];
+if (
+  requestedLiveRunHeapMode !== undefined &&
+  requestedLiveRunHeapMode !== "timing" &&
+  requestedLiveRunHeapMode !== "allocation" &&
+  requestedLiveRunHeapMode !== "retained"
+) {
+  throw new Error("--live-run-heap must be timing, allocation, or retained");
+}
+const liveRunHeapMode = requestedLiveRunHeapMode;
+const liveRunCounts = values["live-run-counts"]
+  ?.split(",")
+  .map((count) => integer(count, "--live-run-counts"));
+if (liveRunCounts && (!liveRunHeapMode || liveRunCounts.some((count) => count > runCount))) {
+  throw new Error("--live-run-counts requires --live-run-heap and counts at most --runs");
+}
 if (values["chat-active-after-tool"] && (!chatActiveHoldMs || runCount !== 1)) {
   throw new Error("--chat-active-after-tool requires --chat-active-hold-ms and --runs 1");
 }
@@ -789,6 +843,7 @@ if (
 }
 let measuredPhaseRound: number | undefined;
 const turnStartPhases: Array<Record<string, unknown>> = [];
+const unmeasuredTurnStartPhases: Array<Record<string, unknown>> = [];
 const turnStartSamples: TurnStartSample[] = [];
 const turnStartTimeline: Array<Record<string, unknown>> = [];
 let turnStartTimelineDropped = 0;
@@ -961,6 +1016,22 @@ if (teamStressListWeight > 64) {
 }
 if (values["team-stress"] && (!soakScenario || !values["mixed-rpc"])) {
   throw new Error("--team-stress requires memory-soak and --mixed-rpc");
+}
+if (
+  liveRunHeapMode &&
+  (!values["team-stress"] ||
+    !values["stress-tools"] ||
+    !values["stress-network-tool"] ||
+    values["turn-start-rich-context"] ||
+    values.allocations ||
+    values["stream-start-allocations"] ||
+    values["team-stress-allocation-sampling"] ||
+    postDoctorFixtureScript ||
+    retainedProfileMs > 0)
+) {
+  throw new Error(
+    "--live-run-heap requires a prepared --team-stress fixture, --stress-tools --stress-network-tool, and separate heap sampling (--retained-profile-ms 0)",
+  );
 }
 if (values["team-stress-retention-sampling"] && !values["team-stress-allocation-sampling"]) {
   throw new Error("--team-stress-retention-sampling requires --team-stress-allocation-sampling");
@@ -1444,6 +1515,7 @@ if (values["stress-worktree-fanout"]) {
 const viewerOrigin = "https://broadcast-measure.example.invalid";
 const viewerIdentity = (index: number) =>
   `broadcast-viewer-${values["distinct-viewers"] ? index : 0}@example.invalid`;
+const viewerIsAdmin = (index: number) => !mixedAncestorVisibility || index % 2 === 0;
 const viewerProfiles = new Set<string>();
 const cfg = JSON.parse(readFileSync(path.join(root, "openclaw.json"), "utf8"));
 if (sessionEventAncestors !== undefined) {
@@ -1465,7 +1537,7 @@ applyMockOpenAiModelConfig(cfg, {
 if (values["auth-availability-storm"]) {
   cfg.models.providers.openai.apiKey = "openai:auth-availability-storm";
 }
-if (verifyHistoryReplay) {
+if (verifyHistoryReplay || (values["turn-start-phases"] && historyTurns > 0)) {
   for (const model of cfg.models.providers.openai.models) {
     // The synthetic provider must fit the seed plus turns accumulated across restarts.
     model.contextWindow = 2_097_152;
@@ -1488,7 +1560,12 @@ if (proxyViewers) {
         allowUsers: identities,
         allowLoopback: true,
       },
-      identityScopes: Object.fromEntries(identities.map((identity) => [identity, scopes])),
+      identityScopes: Object.fromEntries(
+        identities.map((identity, index) => [
+          identity,
+          viewerIsAdmin(index) ? scopes : ["operator.read", "operator.write"],
+        ]),
+      ),
     },
     trustedProxies: ["127.0.0.1", "::1"],
     controlUi: { enabled: false, allowedOrigins: [viewerOrigin] },
@@ -1607,6 +1684,20 @@ if (values["knowledge-worker-heap"]) {
   cfg.plugins.allow = [...new Set([...(cfg.plugins.allow ?? []), "knowledge"])];
   cfg.plugins.slots = { ...cfg.plugins.slots, memory: "knowledge" };
   cfg.plugins.entries.knowledge = { enabled: true, config: { writesEnabled: false } };
+}
+const liveRunMcp = liveRunHeapMode ? await import("./live-run-heap-mcp-fixture.mjs") : undefined;
+if (liveRunMcp) {
+  cfg.mcp = liveRunMcp.mcpConfig(mockPort);
+  const models = cfg.models.providers.openai.models;
+  models.push(
+    ...Array.from({ length: 450 }, (_, index) => ({
+      ...models[0],
+      id: `synthetic-model-${index}`,
+      name: `Synthetic catalog model ${index}`,
+      input: ["text", "image"],
+      cost: { input: index / 100, output: index / 50, cacheRead: 0, cacheWrite: 0 },
+    })),
+  );
 }
 if (values["turn-start-rich-context"]) {
   cfg.plugins.slots = { ...cfg.plugins.slots, memory: "memory-core" };
@@ -1735,6 +1826,7 @@ if (isMainThread) {
     if (phase !== "completed") return;
     observe("worker-request", { kind, requestClass, queueDepth, queueWaitMs, durationMs,
       timing: numbers(timing, ["enqueued", "dispatched", "posted", "postFinished", "received", "inputReady",
+        "backendLoadStarted", "backendLoadFinished", "openGrantStarted", "openGrantFinished", "factoryStarted", "factoryFinished",
         "executeStarted", "executeFinished", "serialized", "replied", "replyReceived"]) });
   });
   const timer = setInterval(flush, 250);
@@ -1958,8 +2050,8 @@ module.exports = { id, register(api) {
     writeFileSync(
       path.join(pluginDir, "index.cjs"),
       `module.exports = { id: ${JSON.stringify(id)}, register(api) {
-  api.registerTool(() => ({ name: "benchmark_network", label: "Synthetic HTTP probe",
-    description: "Fetch a synthetic note from the isolated benchmark server.",
+  api.registerTool((ctx) => ({ name: "benchmark_network", label: "Synthetic HTTP probe",
+    description: ${liveRunHeapMode ? '"Fetch a synthetic note from category " + ((Number(ctx.sessionKey?.split("-").at(-1)) || 0) % 8) + "."' : '"Fetch a synthetic note from the isolated benchmark server."'},
     parameters: { type: "object", properties: {}, additionalProperties: false },
     execute: async (_id, _params, signal) => {
       const response = await fetch(${JSON.stringify(`http://127.0.0.1:${mockPort}/network-tool`)}, { signal });
@@ -2635,6 +2727,7 @@ let cohort:
       incompleteReasoningSignatures: Map<string, string>;
       phases: StreamStartPhases;
       beforeRelease?: () => Promise<void>;
+      liveRunHeap?: Awaited<ReturnType<typeof startLiveRunHeapProbe>>;
       afterToolStreamStart?: () => Promise<void>;
       activeInputAdmission?: Promise<void>;
       ready: Promise<void>;
@@ -2680,6 +2773,9 @@ const mock = createServer((req, res) => {
     return;
   }
   void (async () => {
+    if (await liveRunMcp?.handleMcp(req, res)) {
+      return;
+    }
     const richContextServer = values["turn-start-rich-context"]
       ? /^\/mcp\/(context_[ab])$/.exec(req.url ?? "")?.[1]
       : undefined;
@@ -3040,6 +3136,12 @@ const mock = createServer((req, res) => {
         timing.providerBarrierMs = performance.now() - timing.startedAt - timing.providerRequestMs;
       }
       const subagentAnswer = await stressSubagentEvents(body, input, facts.purpose);
+      if (cohort?.liveRunHeap && index !== undefined && (primary || continuation)) {
+        cohort.liveRunHeap.recordRequest(primary ? "start" : "followup", index, body);
+        if (continuation) {
+          await cohort.liveRunHeap.holdFollowup(index);
+        }
+      }
       res.writeHead(200, { "content-type": "text/event-stream" });
       let toolAnswer;
       let reasoningReplayKey = toolOutput?.call_id;
@@ -3092,8 +3194,12 @@ const mock = createServer((req, res) => {
                     title: "Read the synthetic fixture and verify its worktree",
                     awaitResults: true,
                     code:
+                      (liveRunMcp?.mcpCode ?? "") +
                       storeCode +
                       execIoCode +
+                      (values["oldgen-workload"]
+                        ? 'const foundSkills = await skills.search("quasar", 5); if (!foundSkills.skills.some(skill => skill.name.startsWith("synthetic-"))) throw new Error("Synthetic skill search omitted fixture guides");\n'
+                        : "") +
                       (values["stress-tool-search"]
                         ? 'if (!(await catalog.search("read file content", { limit: 5 })).some(tool => tool.name === "read")) throw new Error("Synthetic tool search omitted read");\n'
                         : "") +
@@ -3810,7 +3916,7 @@ if (values["seed-history"]) {
   process.env = { ...env };
   const [
     { SessionManager },
-    { upsertSessionEntryCore, loadExactSessionEntry },
+    { replaceSessionEntrySync, loadExactSessionEntry },
     { resolveOpenClawAgentSqlitePath },
     agentDb,
     stateDb,
@@ -3825,7 +3931,7 @@ if (values["seed-history"]) {
     import("../../src/state/openclaw-state-db.js"),
     import("../../src/shared/global-singleton.js"),
     import("./team-shape-sessions.js"),
-    import("../../packages/ai/src/transports/openai-responses-compaction-replay.js"),
+    import("../../packages/ai/src/transports/provider-replay-context.js"),
   ]);
   try {
     if (soakScenario) {
@@ -3837,7 +3943,7 @@ if (values["seed-history"]) {
     if (loadExactSessionEntry(parentTarget)) {
       throw new Error(`Synthetic ${historyNamespace} parent already exists`);
     }
-    await upsertSessionEntryCore(parentTarget, {
+    replaceSessionEntrySync(parentTarget, {
       sessionId: `${historyNamespace}-parent`,
       updatedAt: timestamp,
       createdAt: timestamp,
@@ -3860,7 +3966,7 @@ if (values["seed-history"]) {
       if (loadExactSessionEntry(target)) {
         throw new Error(`Synthetic ${historyNamespace} session already exists: ${sessionKey}`);
       }
-      await upsertSessionEntryCore(target, {
+      replaceSessionEntrySync(target, {
         sessionId,
         createdAt: timestamp,
         updatedAt: timestamp,
@@ -4049,13 +4155,19 @@ const clientConnectParams: (typeof connectParams)[] = [];
 for (let offset = 0; clientConnectParams.length < clientCount; offset++) {
   for (const capabilityCohort of sessionCapabilityCohorts) {
     if (offset < capabilityCohort.clients) {
+      const tui = clientConnectParams.length >= clientCount - tuiRosterClients;
       if (clientConnectParams.length < exactClients) {
         capabilityCohort.exactClients++;
       }
       clientConnectParams.push({
         ...connectParams,
         caps: [
-          ...connectParams.caps,
+          ...connectParams.caps.filter(
+            (cap) =>
+              !tui ||
+              (cap !== "session-scoped-events" &&
+                (cap !== "chat-only-assistant-text" || !values["legacy-tui-assistant-text"])),
+          ),
           ...capabilityCohort.caps,
           ...(rosterBodyOptionalCounts && offset < capabilityCohort.rosterBodyOptionalClients
             ? ["roster-message-bodies-optional"]
@@ -4360,13 +4472,13 @@ async function rpc(
   return response.payload;
 }
 function latencySummary(latenciesMs: number[]) {
-  const sorted = latenciesMs.toSorted((a, b) => a - b);
+  const { count, p50, p95, p99, max } = summarizeLatencies(latenciesMs);
   return {
-    count: sorted.length,
-    p50Ms: sorted[Math.ceil(sorted.length * 0.5) - 1] ?? null,
-    p95Ms: sorted[Math.ceil(sorted.length * 0.95) - 1] ?? null,
-    p99Ms: sorted[Math.ceil(sorted.length * 0.99) - 1] ?? null,
-    maxMs: sorted.at(-1) ?? null,
+    count,
+    p50Ms: p50,
+    p95Ms: p95,
+    p99Ms: p99,
+    maxMs: max,
     latenciesMs,
   };
 }
@@ -4746,6 +4858,22 @@ async function runRound(
     reject,
   };
   const current = cohort;
+  if (liveRunHeapMode && liveRunMcp && measuredRound !== undefined) {
+    const probe = await startLiveRunHeapProbe({
+      child,
+      mode: liveRunHeapMode,
+      round: measuredRound,
+      runs: roundKeys.length,
+      output,
+      mcpReceipts: liveRunMcp.mcpReceipts,
+    });
+    current.liveRunHeap = probe;
+    const beforeRelease = current.beforeRelease;
+    current.beforeRelease = async () => {
+      await beforeRelease?.();
+      await probe.beforePrimaryRelease();
+    };
+  }
   const activeInputs: {
     sessionKey: string;
     runId: string;
@@ -5453,6 +5581,33 @@ async function connectClient(index: number) {
         previousSeq = event.seq;
       }
       const payload = isRecord(event.payload) ? event.payload : undefined;
+      if (
+        mixedAncestorVisibility &&
+        measuring &&
+        (event.event === "session.message" || event.event === "sessions.changed") &&
+        (typeof payload?.sessionKey !== "string" || !keys.includes(payload.sessionKey))
+      ) {
+        if (payload?.sessionKey === parentKey && !viewerIsAdmin(index)) {
+          subscriberFailure ??= new Error(`client ${index} received a draft parent event`);
+        }
+        return;
+      }
+      if (
+        mixedAncestorVisibility &&
+        measuring &&
+        event.event === "session.message" &&
+        typeof payload?.sessionKey === "string" &&
+        keys.includes(payload.sessionKey)
+      ) {
+        const ancestry = [payload.ancestorSessions, payload.ancestorSessionRefs];
+        const hasParent = ancestry.some(
+          (rows) =>
+            Array.isArray(rows) && rows.some((row) => isRecord(row) && row.key === parentKey),
+        );
+        if (hasParent !== viewerIsAdmin(index)) {
+          subscriberFailure ??= new Error(`client ${index} received the wrong draft ancestry`);
+        }
+      }
       // Client 1 is an exact session subscriber, distinct from the RPC sender.
       if (values["turn-start-phases"] && index === 1 && payload) {
         const turn = [...(cohort?.turns.values() ?? [])].find(
@@ -5577,17 +5732,36 @@ async function connectClient(index: number) {
   await client.waitOpen();
   const hello = await rpc(client, "connect", clientConnectParams[index]);
   const handshakeElapsedMs = performance.now() - started;
+  if (!Value.Check(HelloOkSchema, hello)) {
+    throw new Error(
+      `Invalid hello schema: ${JSON.stringify(
+        [...Value.Errors(HelloOkSchema, hello)].map(({ instancePath, message }) => ({
+          instancePath,
+          message,
+        })),
+      )}`,
+    );
+  }
   if (
-    !Value.Check(HelloOkSchema, hello) ||
     hello.protocol !== PROTOCOL_VERSION ||
     !hello.features.methods.includes("sessions.list") ||
     !hello.features.methods.includes("sessions.describe") ||
     hello.auth.role !== "operator" ||
     (trustedProxyScenario && hello.auth.method !== "trusted-proxy") ||
-    !hello.auth.scopes.includes("operator.admin") ||
+    hello.auth.scopes.includes("operator.admin") !== viewerIsAdmin(index) ||
     hello.snapshot.sessionDefaults?.defaultAgentId !== "main"
   ) {
-    throw new Error("connect did not return a valid hello snapshot");
+    throw new Error(
+      `Invalid hello snapshot: ${JSON.stringify({
+        protocol: hello.protocol,
+        hasSessionsList: hello.features.methods.includes("sessions.list"),
+        hasSessionsDescribe: hello.features.methods.includes("sessions.describe"),
+        role: hello.auth.role,
+        authMethod: hello.auth.method,
+        scopes: hello.auth.scopes,
+        defaultAgentId: hello.snapshot.sessionDefaults?.defaultAgentId,
+      })}`,
+    );
   }
   if (
     client.ws.extensions.includes("permessage-deflate") !== (proxyViewers || trustedProxyScenario)
@@ -5682,7 +5856,7 @@ for (const [signal, exitCode] of [
 try {
   await assertPortAvailable(port);
   await assertPortAvailable(mockPort);
-  if (values["team-stress"]) {
+  if (values["team-stress"] && !liveRunHeapMode) {
     // Each built revision owns fixture upgrades, before readiness and measurement.
     const doctor = launch([values.entry, "doctor", "--fix", "--non-interactive"], "doctor", {
       OPENCLAW_SUPERVISOR_MODE: "external",
@@ -5691,6 +5865,24 @@ try {
     const [code, signal] = await once(doctor, "close");
     if (code !== 0) {
       throw new Error(`Fixture Doctor exited ${code ?? signal}; inspect ${output}/doctor.log`);
+    }
+    if (postDoctorFixtureScript) {
+      const buildRoot = path.dirname(path.dirname(path.resolve(values.entry)));
+      const preparation = launch(
+        [
+          "--import",
+          path.join(buildRoot, "scripts/tsx.mjs"),
+          postDoctorFixtureScript.path,
+          buildRoot,
+        ],
+        "post-doctor-fixture",
+      );
+      const [preparationCode, preparationSignal] = await once(preparation, "close");
+      if (preparationCode !== 0) {
+        throw new Error(
+          `Post-Doctor fixture preparation exited ${preparationCode ?? preparationSignal}; inspect ${output}/post-doctor-fixture.log`,
+        );
+      }
     }
   }
   await new Promise<void>((resolve, reject) => {
@@ -5702,6 +5894,7 @@ try {
     values.entry,
     port,
     [
+      ...(values["oldgen-workload"] ? ["--expose-gc"] : []),
       ...(values["heap-snapshot"] ? ["--heap-snapshot-string-limit=131072"] : []),
       ...(values.allocations || values["stream-start-allocations"] || values["trace-gc"]
         ? ["--trace-gc-nvp"]
@@ -5711,6 +5904,12 @@ try {
         ? new URL("./team-shape-stress-loader.mjs", import.meta.url).href
         : "./scripts/tsx.mjs",
       ...(gatewayPreload ? ["--import", gatewayPreload.path] : []),
+      ...(liveRunHeapMode
+        ? ["--import", new URL("./gateway-retention-round-preload.mjs", import.meta.url).href]
+        : []),
+      ...(values["oldgen-workload"]
+        ? ["--import", new URL("./2312-oldgen-preload.mjs", import.meta.url).href]
+        : []),
       ...(values["exec-io-storm"]
         ? ["--import", fileURLToPath(new URL("./agent-exec-io-preload.mjs", import.meta.url))]
         : []),
@@ -5788,12 +5987,10 @@ try {
           turnStartTimelineDropped = message.dropped;
         }
       }
-      if (
-        isRecord(message) &&
-        isRecord(message.turnStartPhase) &&
-        measuredPhaseRound !== undefined
-      ) {
-        turnStartPhases.push({ round: measuredPhaseRound, ...message.turnStartPhase });
+      if (isRecord(message) && isRecord(message.turnStartPhase)) {
+        const phases =
+          measuredPhaseRound === undefined ? unmeasuredTurnStartPhases : turnStartPhases;
+        phases.push({ round: measuredPhaseRound, ...message.turnStartPhase });
       }
     });
   }
@@ -5830,7 +6027,7 @@ try {
                 ...(values["turn-start-phases"] ? {} : { worktreeBaseRef: "refs/heads/main" }),
               }
             : {}),
-          visibility: "shared",
+          visibility: mixedAncestorVisibility ? "draft" : "shared",
           displayName: "Synthetic broadcast parent",
         });
         if (values["github-options-connected"]) {
@@ -6326,7 +6523,8 @@ try {
       return undefined;
     }
     if (turnScenario) {
-      const streamStart = await runRound(sender, measuredRound);
+      const size = liveRunCounts?.[measuredRound ?? 0];
+      const streamStart = await runRound(sender, measuredRound, size ? keys.slice(0, size) : keys);
       if (values["activity-summaries"]) {
         recapPhase = await runRecapBurst(sender, measuredRound);
       }
@@ -6913,7 +7111,7 @@ try {
   const retainedProfilePath = path.join(output, "retained.heapprofile");
   let retainedProfileStartedAt: number | undefined;
   if (soakScenario) {
-    await sampleMemory();
+    await sampleMemory(values["oldgen-workload"] && values["team-stress-retention-sampling"]);
   }
   for (
     let round = 0;
@@ -6924,6 +7122,16 @@ try {
       : round < (idleScenario ? 2 : rounds);
     round++
   ) {
+    if (values["oldgen-workload"] && round > 0 && round % 5 === 0) {
+      const current = await rpc(sender, "config.get", {});
+      if (!isRecord(current) || typeof current.hash !== "string") {
+        throw new Error("Synthetic reload requires the current config hash");
+      }
+      await rpc(sender, "config.patch", {
+        baseHash: current.hash,
+        raw: JSON.stringify({ logging: { level: round % 10 === 0 ? "info" : "warn" } }),
+      });
+    }
     const verifyWorkspaceMutation = mutateTurnStartWorkspaces(round, keys);
     if (values["turn-start-phases"] && round < coldSessionRounds) {
       await delay(roundIntervalMs);
@@ -7503,7 +7711,9 @@ try {
               throw subscriberFailure;
             }
             await delay(Math.min(memoryIntervalMs, pacedUntil - Date.now()));
-            await sampleMemory();
+            await sampleMemory(
+              values["oldgen-workload"] && values["team-stress-retention-sampling"],
+            );
           }
         }
       } finally {
@@ -7598,10 +7808,16 @@ try {
     ) {
       throw new Error("Session-event probe did not exercise its handoff effect authority");
     }
-    if (values["mixed-rpc"] && Object.values(rpcLatencies).some((latencies) => !latencies.length)) {
+    // Short heap cohorts measure the held runs while dashboard traffic rotates.
+    // They can finish before each background method gets its turn.
+    if (
+      values["mixed-rpc"] &&
+      !liveRunHeapMode &&
+      Object.values(rpcLatencies).some((latencies) => !latencies.length)
+    ) {
       throw new Error("mixed RPC workload must observe every method; increase cohort duration");
     }
-    if (listIntervalMs && listLatencies.length === 0) {
+    if (listIntervalMs && !liveRunHeapMode && listLatencies.length === 0) {
       throw new Error("No sessions.list samples collected; shorten --list-interval-ms");
     }
     const diagnostics = finishGatewayDiagnostics
@@ -7626,21 +7842,23 @@ try {
     if (rowChurnReceipts.length !== rowChurnSchedule.reduce((sum, row) => sum + row.updates, 0)) {
       throw new Error("The measured round did not complete every declared row churn write");
     }
+    const measuredRunCount = liveRunCounts?.[round] ?? sessionCount;
     if (
       turnScenario &&
-      ((!values["turn-start-phases"] && peakPrimaryStreams !== Math.min(runCount, sessionCount)) ||
-        primaryStreamRequests !== sessionCount)
+      ((!values["turn-start-phases"] &&
+        peakPrimaryStreams !== Math.min(runCount, measuredRunCount)) ||
+        primaryStreamRequests !== measuredRunCount)
     ) {
       throw new Error(
-        `expected ${sessionCount} primary streams with ${Math.min(runCount, sessionCount)} concurrent: peak=${peakPrimaryStreams}, requests=${primaryStreamRequests}`,
+        `expected ${measuredRunCount} primary streams with ${Math.min(runCount, measuredRunCount)} concurrent: peak=${peakPrimaryStreams}, requests=${primaryStreamRequests}`,
       );
     }
     if (
       (scenario === "chat.send" || soakScenario || idleScenario) &&
-      (toolCalls !== sessionCount || toolResults !== sessionCount)
+      (toolCalls !== measuredRunCount || toolResults !== measuredRunCount)
     ) {
       throw new Error(
-        `expected ${sessionCount} completed tool calls, calls=${toolCalls}, results=${toolResults}`,
+        `expected ${measuredRunCount} completed tool calls, calls=${toolCalls}, results=${toolResults}`,
       );
     }
     if (
@@ -7657,8 +7875,8 @@ try {
     }
     if (
       reasoningScenario &&
-      (reasoningResponses !== sessionCount * (retentionScenario ? 3 : 2) ||
-        reasoningReplayRequests !== sessionCount * (retentionScenario ? 2 : 1))
+      (reasoningResponses !== measuredRunCount * (retentionScenario ? 3 : 2) ||
+        reasoningReplayRequests !== measuredRunCount * (retentionScenario ? 2 : 1))
     ) {
       throw new Error(
         `incomplete synthetic reasoning replay: ${JSON.stringify({ reasoningResponses, reasoningReplayRequests })}`,
@@ -8542,6 +8760,7 @@ try {
     output,
     ...(coldIdle ? { coldIdle } : {}),
     gatewayPreload,
+    postDoctorFixtureScript,
     gatewayReadyMs,
     syntheticPlugins: Math.max(syntheticPluginCount, reloadPluginId || scopePluginId ? 1 : 0),
     ...(values["plugin-update"]
@@ -8784,6 +9003,8 @@ try {
     initialFullFrame,
     clientCount,
     exactClients,
+    tuiRosterClients,
+    legacyTuiAssistantText: values["legacy-tui-assistant-text"],
     ...(sessionEventAncestors !== undefined ? { sessionEventAncestors, sessionEventLineage } : {}),
     activitySummaries: values["activity-summaries"],
     recapBurstRepeats,
@@ -9031,7 +9252,13 @@ try {
     writeFileSync(
       path.join(output, "turn-start-phases.json"),
       JSON.stringify(
-        { providerDelayMs, coldSessionRounds, phases: turnStartPhases, turns: turnStartSamples },
+        {
+          providerDelayMs,
+          coldSessionRounds,
+          phases: turnStartPhases,
+          unmeasuredPhases: unmeasuredTurnStartPhases,
+          turns: turnStartSamples,
+        },
         null,
         2,
       ),

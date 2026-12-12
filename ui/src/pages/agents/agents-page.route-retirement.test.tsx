@@ -259,7 +259,7 @@ it("leaves Agents through RouterOutlet while its admitted file write settles", a
   const client = createTestGatewayClient(request);
   const currentGateway = gateway({
     ...snapshot(client),
-    hello: gatewayHelloForMethods(["agents.files.set"]),
+    hello: gatewayHelloForMethods(["agents.files.list", "agents.files.get", "agents.files.set"]),
   });
   const agents = agentsCapability(async () => ({
     agentId: "main",
@@ -298,7 +298,9 @@ it("leaves Agents through RouterOutlet while its admitted file write settles", a
       ),
     );
     await waitForSolid(() => expect(save.textContent).toContain("Saving"));
-    expect(save.disabled).toBe(true);
+    expect(save.getAttribute("aria-disabled")).toBe("true");
+    save.click();
+    expect(request.mock.calls.filter(([method]) => method === "agents.files.set")).toHaveLength(1);
     mounted.getByRole("button", { name: "Leave Agents" }).click();
     await waitForSolid(() => mounted.getByText("File destination body", { exact: true }));
     expect(mounted.container.querySelector("openclaw-agents-page")).toBeNull();
@@ -329,7 +331,7 @@ it("leaves the avatar route before its admitted generation settles", async () =>
   });
   const currentGateway = gateway({
     ...snapshot(createTestGatewayClient(request)),
-    hello: gatewayHelloForMethods(["agents.update", "agents.avatar.generate"]),
+    hello: gatewayHelloForMethods(["agents.list", "agents.update", "agents.avatar.generate"]),
   });
   const agents = agentsCapability(async () => ({ agentId: "main", workspace: "", files: [] }));
   const baseContext = pageContext(currentGateway, agents);

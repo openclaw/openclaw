@@ -3,14 +3,11 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { isOpenClawRuntimeContextCustomMessage } from "../agents/internal-runtime-context.js";
-import { isHeartbeatOkResponse, isHeartbeatUserMessage } from "../auto-reply/heartbeat-filter.js";
+import { isHeartbeatUserMessage } from "../auto-reply/heartbeat-filter.js";
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
+import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
 import {
-  isCompletionReportInputProvenance,
-  isCronExecutionInputProvenance,
   isSubagentCoordinationInputProvenance,
-  INTER_SESSION_PROMPT_PREFIX_BASE,
   normalizeInputProvenance,
   stripInterSessionPromptPrefixForDisplay,
 } from "../sessions/input-provenance.js";
@@ -23,14 +20,18 @@ import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-o
 import { extractChatHistoryBlockText } from "./chat-display-projection.canvas.js";
 import {
   asRoleContentMessage,
+  attachProjectedTurnBoundary,
+  projectCompletionReportInput,
   extractProjectedText,
   hasAssistantNonTextContent,
   hasAssistantDisplayableNonTextContent,
   hasTranscriptMediaFacts,
-  isEmptyTextOnlyContent,
   isProjectedForwardedMessage,
   isForwardedUserMessage,
   isCronRunMessage,
+  isDisplayHeartbeatAcknowledgement,
+  isHiddenChatMessage,
+  isSubagentAnnounceInterSessionUserMessage,
   userMessageStartsDisplayTurn,
   type RoleContentMessage,
 } from "./chat-display-projection.helpers.js";
@@ -98,9 +99,11 @@ export function createSubagentCoordinationHistoryProjection(
         if (typeof steerTargetRunId === "string") {
           visibleSteerRunIds.add(steerTargetRunId);
         }
-        return message;
+        return projectCompletionReportInput(record, projectedHistoryTurnBoundary(record));
       }
-      if (record.display === false) {
+      // A delivery mirror records a reply the run sent to the human, such as a
+      // message(action=send) from a private coordination turn; it is the outcome.
+      if (record.display === false || isOpenClawDeliveryMirrorAssistantMessage(record)) {
         return message;
       }
       if (
@@ -253,25 +256,6 @@ export function mergeTtsSupplementMessages(
   return changed ? merged : messages;
 }
 
-function isSubagentAnnounceInterSessionUserMessage(
-  message: Record<string, unknown>,
-  readText?: (message: Record<string, unknown>) => string | undefined,
-): boolean {
-  const provenance = normalizeInputProvenance(message.provenance);
-  if (
-    provenance?.kind === "inter_session" &&
-    (provenance.sourceTool === "subagent_announce" || provenance.sourceTool === "subagent_settle")
-  ) {
-    return true;
-  }
-  const text = readText ? readText(message) : extractProjectedText(message.content ?? message.text);
-  return (
-    typeof text === "string" &&
-    text.includes(INTER_SESSION_PROMPT_PREFIX_BASE) &&
-    text.includes("sourceTool=subagent_announce")
-  );
-}
-
 function readChatHistoryRecordTimestampMs(message: unknown): number | undefined {
   const meta = readRecord(readRecord(message)?.["__openclaw"]);
   return asFiniteNumber(meta?.recordTimestampMs) ?? asFiniteNumber(readRecord(message)?.timestamp);
@@ -370,75 +354,6 @@ export function projectPluginSteeringMessage(message: Record<string, unknown>) {
   };
 }
 
-function isDisplayHiddenProjectedMessage(message: Record<string, unknown>): boolean {
-  if (message.display === false) {
-    return true;
-  }
-  return isOpenClawRuntimeContextCustomMessage(message);
-}
-
-function isDisplayHeartbeatAcknowledgement(
-  message: RoleContentMessage,
-  allowTruncated = false,
-): boolean {
-  // Model history ignores reasoning when classifying no-op heartbeats. Chat
-  // displays reasoning-only items, so empty answer text cannot hide those rows.
-  return (
-    (!hasAssistantNonTextContent(message) || Boolean(extractAssistantPhaseText(message))) &&
-    isHeartbeatOkResponse(message, undefined, allowTruncated)
-  );
-}
-
-function shouldHideProjectedHistoryMessage(
-  message: Record<string, unknown>,
-  roleContent: RoleContentMessage | null,
-  heartbeatUser: boolean,
-): boolean {
-  if (isDisplayHiddenProjectedMessage(message)) {
-    return true;
-  }
-  if (isProjectedForwardedMessage(message)) {
-    return false;
-  }
-  if (!roleContent) {
-    return false;
-  }
-  const provenance = normalizeInputProvenance(message.provenance);
-  if (
-    roleContent.role === "user" &&
-    provenance?.kind === "internal_system" &&
-    (provenance.sourceTool === "exec" ||
-      provenance.sourceTool === "restart" ||
-      provenance.sourceTool === "cron_failure_repair" ||
-      provenance.sourceTool === "tool_handoff")
-  ) {
-    // Internal repair instructions and yielded tool results belong to the model transcript,
-    // not the chat feed.
-    // Keep the agent's authored outcome visible, including requests for user help.
-    return true;
-  }
-  if (roleContent.role === "user" && isCronExecutionInputProvenance(provenance)) {
-    return true;
-  }
-  if (roleContent.role === "user" && isCompletionReportInputProvenance(message.provenance)) {
-    return true;
-  }
-  if (roleContent.role === "user" && isSubagentAnnounceInterSessionUserMessage(message)) {
-    return true;
-  }
-  if (
-    roleContent.role === "user" &&
-    isEmptyTextOnlyContent(message.content ?? message.text) &&
-    !hasTranscriptMediaFacts(message)
-  ) {
-    return true;
-  }
-  if (roleContent.role === "assistant" && isEmptyTextOnlyContent(message.content ?? message.text)) {
-    return false;
-  }
-  return heartbeatUser || isDisplayHeartbeatAcknowledgement(roleContent);
-}
-
 /** Identifies the hidden native input that starts a heartbeat-driven turn. */
 function isHeartbeatHistoryTurnBoundaryMessage(message: unknown): boolean {
   const record = readRecord(message);
@@ -449,36 +364,19 @@ function isHeartbeatHistoryTurnBoundaryMessage(message: unknown): boolean {
   return roleContent?.role === "user" && isHeartbeatUserMessage(roleContent, HEARTBEAT_PROMPT);
 }
 
-/** Hidden heartbeat, exec, or restart input keeps the next reply in its own turn. */
-export function isProjectedHistoryTurnBoundaryMessage(message: unknown): boolean {
+export function projectedHistoryTurnBoundary(message: unknown): PendingTurnBoundary {
   if (isHeartbeatHistoryTurnBoundaryMessage(message)) {
     return true;
   }
   const record = readRecord(message);
-  if (!record || isForwardedUserMessage(record)) {
+  if (!record || isForwardedUserMessage(record) || asRoleContentMessage(record)?.role !== "user") {
     return false;
   }
-  const roleContent = asRoleContentMessage(record);
-  const provenance = normalizeInputProvenance(record.provenance);
-  return (
-    roleContent?.role === "user" &&
-    provenance?.kind === "internal_system" &&
-    (provenance.sourceTool === "exec" || provenance.sourceTool === "restart")
-  );
-}
-
-function attachProjectedTurnBoundary(message: Record<string, unknown>): Record<string, unknown> {
-  const metadata = readRecord(message["__openclaw"]);
-  if (metadata?.turnBoundary === true) {
-    return message;
+  const { kind, sourceTool } = normalizeInputProvenance(record.provenance) ?? {};
+  if (kind === "internal_system" && (sourceTool === "exec" || sourceTool === "restart")) {
+    return sourceTool;
   }
-  return {
-    ...message,
-    __openclaw: {
-      ...metadata,
-      turnBoundary: true,
-    },
-  };
+  return kind === "inter_session" && sourceTool === "subagent_settle" ? "subagent" : false;
 }
 
 function canCarryProjectedTurnBoundary(message: RoleContentMessage | null): boolean {
@@ -556,10 +454,10 @@ export function toProjectedMessages(messages: unknown[]): Array<Record<string, u
 
 export function filterVisibleProjectedHistoryMessages(
   messages: Array<Record<string, unknown>>,
-  turnBoundaryPending = false,
+  turnBoundaryPending: PendingTurnBoundary = false,
 ): {
   messages: Array<Record<string, unknown>>;
-  turnBoundaryPending: boolean;
+  turnBoundaryPending: PendingTurnBoundary;
 } {
   if (messages.length === 0) {
     return { messages, turnBoundaryPending };
@@ -596,9 +494,10 @@ export function filterVisibleProjectedHistoryMessages(
       i++;
       continue;
     }
-    if (shouldHideProjectedHistoryMessage(current, currentRoleContent, heartbeatUser)) {
+    if (isHiddenChatMessage(current, currentRoleContent, heartbeatUser)) {
       changed = true;
-      pendingTurnBoundary ||= isProjectedHistoryTurnBoundaryMessage(current);
+      // The latest wake decides: a heartbeat after a resumed command starts its own turn.
+      pendingTurnBoundary = projectedHistoryTurnBoundary(current) || pendingTurnBoundary;
       continue;
     }
     const mirrorSourceId = readRecord(current.openclawDeliveryMirror)?.sourceAssistantMessageId;
@@ -618,7 +517,7 @@ export function filterVisibleProjectedHistoryMessages(
       pendingTurnBoundary = false;
       visible.push(current);
     } else if (pendingTurnBoundary && canCarryProjectedTurnBoundary(currentRoleContent)) {
-      visible.push(attachProjectedTurnBoundary(current));
+      visible.push(attachProjectedTurnBoundary(current, pendingTurnBoundary));
       pendingTurnBoundary = false;
       changed = true;
     } else {

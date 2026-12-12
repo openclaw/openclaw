@@ -107,6 +107,13 @@ list means the fault did not fire and cannot support a failure claim.
 }
 ```
 
+OpenClaw's Telegram sender treats a generic 400 as ambiguous (`unknown_after_send`),
+because other 400s can follow partial album acceptance. To prove the permanent
+no-send path, set `description` to a Bot API error the sender classifies as
+rejected, for example
+`"description": "Bad Request: group chat was upgraded to a supergroup chat"`.
+`description` replaces the 400 text only; it does not apply with `retryAfter` or `reset`.
+
 For flood control, add `retryAfter` (seconds): the proxy answers with Bot API
 429 `Too Many Requests` and `parameters.retry_after`. `times` (default 1)
 rejects that many consecutive matching requests before the control disarms.
@@ -127,6 +134,31 @@ show that no call reached Telegram inside a flood window.
   "times": 3,
   "retryAfter": 5
 }
+```
+
+For an ambiguous network failure, add `reset`. `"before-forward"` resets the
+Gateway's connection without forwarding the request, so Telegram never sees it.
+`"after-forward"` forwards the request, waits for Telegram's response, then
+resets the connection, so Telegram accepted the send but the Gateway sees
+`read ECONNRESET`. The rejection event records `reset: true` and
+`upstreamForwarded`. `reset` cannot be combined with `retryAfter`.
+
+```json
+{
+  "type": "telegramApiReject",
+  "method": "sendMessage",
+  "bodyIncludes": "FINAL_MARKER",
+  "reset": "after-forward"
+}
+```
+
+For a server that accepts a request and never answers, use `reset: "hang"`. The
+proxy keeps the connection open without forwarding until the Gateway's own
+timeout gives up; `times` hangs that many consecutive matching requests, so a
+call that retries keeps hanging. The rejection event records `hang: true`.
+
+```json
+{ "type": "telegramApiReject", "method": "getFile", "reset": "hang", "times": 12 }
 ```
 
 Select `deleteMessage` without a body filter to reject the next cleanup deletion.

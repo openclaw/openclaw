@@ -13,6 +13,7 @@ import type {
   ManagedWorktreeRecord,
 } from "../../agents/worktrees/types.js";
 import * as gitReads from "../../infra/git-read-cache.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { registerProjectRegistry, removeProjectRegistry } from "../../projects/project-registry.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -87,6 +88,9 @@ it("routes checkout operations through the managed worktree service", async () =
   const createParams = { repoRoot: "/repo", name: "task-one", baseRef: "main" };
 
   await expectResult(invoke("list"), { worktrees: [record] });
+  await expectResult(invoke("list", {}, admin), {
+    worktrees: [{ ...record, gcProtection: "branch-moved" }],
+  });
   await expectResult(invoke("create", createParams, admin), record);
   await expectResult(invoke("remove", { id: record.id, force: true }), removed);
   await expectResult(invoke("restore", { id: record.id }), restored);
@@ -111,7 +115,61 @@ it("routes checkout operations through the managed worktree service", async () =
     id: record.id,
     reason: "manual-delete",
     allowSnapshotLoss: true,
+    retryPreserved: undefined,
+    onRemovalRecorded: expect.any(Function),
   });
+  const preserved = {
+    state: "preserved",
+    reason: "nested-repository",
+    attempts: 1,
+    nextAttemptAt: null,
+  };
+  remove.mockResolvedValue({ removed: false, preserved });
+  await expectResult(invoke("remove", { id: record.id }), { removed: false, preserved });
+  await expectResult(invoke("remove", { id: record.id, retryPreserved: true }), {
+    removed: false,
+    preserved,
+  });
+  expect(remove).toHaveBeenLastCalledWith(expect.objectContaining({ retryPreserved: true }));
+});
+
+it("reports a recorded removal only to its current owner and preserves uncertainty", async () => {
+  const checkOwner = vi.fn<() => void>();
+  vi.spyOn(localStateOwner, "captureLocalStateMutationGuard").mockReturnValue(checkOwner);
+  const uncertain = new SqliteWorkerError("settlement outcome unknown", "outcome-unknown");
+  vi.spyOn(managedWorktrees, "remove")
+    .mockRejectedValueOnce(uncertain)
+    .mockImplementation(async ({ onRemovalRecorded }) => {
+      onRemovalRecorded?.();
+      throw uncertain;
+    });
+  vi.spyOn(managedWorktrees, "removeIfLossless").mockImplementation(async (_id, guard) => {
+    guard?.onRemovalRecorded?.();
+    return true;
+  });
+  vi.spyOn(managedWorktrees, "listRegistryRecords").mockRejectedValue(
+    new Error("status read failed"),
+  );
+  const invoke = requests(admin);
+  const failure = async (ifLossless = false) => {
+    const reply = await invoke("remove", { id: record.id, expectedOwnerId: "owner", ifLossless });
+    expect(reply).toMatchObject([false, undefined, { code: "UNAVAILABLE", retryable: false }]);
+    return reply?.[2]?.message;
+  };
+
+  expect(await failure()).toBe(String(uncertain));
+  expect(await failure()).toBe(
+    `Worktree removal was recorded. Finalization reported an error. ${String(uncertain)}\nIf you need recovery, check the worktree list on this Gateway for a retained snapshot.`,
+  );
+  expect(await failure(true)).toBe(
+    "Worktree removal was recorded. Cleanup status could not be read. Error: status read failed\nIf you need recovery, check the worktree list on this Gateway for a retained snapshot.",
+  );
+
+  checkOwner.mockImplementation(() => {
+    throw new Error("owner changed");
+  });
+  expect(await failure()).toBe("Error: owner changed");
+  expect(await failure(true)).toBe("Error: owner changed");
 });
 
 it("lists branches for admin clients and configured workspaces only", async () => {

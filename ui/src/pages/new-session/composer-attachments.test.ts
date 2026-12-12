@@ -5,9 +5,9 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import * as toast from "../../lib/toast.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { NewSessionAttachmentDraft } from "./attachment-draft.ts";
+import type { NewSessionComposerOptions } from "./composer-options.ts";
 import { createNewSessionComposerTextarea } from "./composer-textarea.ts";
 import { mountNewSessionComposer } from "./composer.test-support.ts";
-import type { NewSessionComposerOptions } from "./composer.tsx";
 import { NewSessionModelControl } from "./model-control.ts";
 
 afterEach(() => {
@@ -110,7 +110,7 @@ it.each(["owner", "tile"] as const)(
     expect([...container.querySelectorAll(".chat-attachment-thumb")]).toEqual([tiles[0], tiles[2]]);
     expect(container.querySelector(".chat-attachment-error")).toBeNull();
     expect(notify).toHaveBeenCalledExactlyOnceWith({
-      message: "Could not attach file. Try again.",
+      message: "Couldn’t attach this file. Try adding it again.",
       placement: "top-center",
       severity: "error",
     });

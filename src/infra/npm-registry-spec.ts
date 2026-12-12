@@ -11,6 +11,36 @@ import {
 export { compareOpenClawReleaseVersions };
 export { resolveNpmJsonEntries } from "../../scripts/lib/npm-json-output.mts";
 
+export type NpmSpecResolution = {
+  name?: string;
+  version?: string;
+  resolvedSpec?: string;
+  integrity?: string;
+  shasum?: string;
+  resolvedAt?: string;
+  packageOpenClaw?: Record<string, unknown>;
+};
+
+type NpmResolutionFields = {
+  resolvedName?: string;
+  resolvedVersion?: string;
+  resolvedSpec?: string;
+  integrity?: string;
+  shasum?: string;
+  resolvedAt?: string;
+};
+
+export function buildNpmResolutionFields(resolution?: NpmSpecResolution): NpmResolutionFields {
+  return {
+    resolvedName: resolution?.name,
+    resolvedVersion: resolution?.version,
+    resolvedSpec: resolution?.resolvedSpec,
+    integrity: resolution?.integrity,
+    shasum: resolution?.shasum,
+    resolvedAt: resolution?.resolvedAt,
+  };
+}
+
 const DIST_TAG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /**
@@ -110,6 +140,12 @@ export function validateRegistryNpmSpec(rawSpec: string): string | null {
 /** Returns whether a value is an exact semver selector, with optional leading `v`. */
 export function isExactSemverVersion(value: string): boolean {
   return validSemver(value.trim()) !== null;
+}
+
+/** Returns whether npm reads `<name>@<value>` as an exact registry version. */
+export function isExactRegistryVersion(value: string): boolean {
+  // npm-package-arg recognizes archives before semver, including after a package name.
+  return isExactSemverVersion(value) && !/\.(?:tgz|tar\.gz|tar)$/iu.test(value.trim());
 }
 
 /** Returns whether a version is an OpenClaw monthly patch stable correction release. */

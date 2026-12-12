@@ -24,6 +24,15 @@ export function normalizeControlUiBasePath(basePath?: string): string {
   return trimmed ? `/${trimmed}` : "";
 }
 
+/** Trim one trailing character without rescanning interior runs in request paths. */
+export function trimTrailingChar(value: string, char: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === char) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 export function isReservedSessionRest(rest: string, mainKey?: string): boolean {
   const normalized = rest.toLowerCase();
   const configuredMainKey = normalizeNullableString(mainKey)?.toLowerCase() ?? DEFAULT_MAIN_KEY;
@@ -37,6 +46,6 @@ export function parseShortSessionRef(
   if (!shortId) {
     return null;
   }
-  const slugHint = sessionRef.slice(0, sessionRef.length - shortId.length).replace(/-+$/u, "");
+  const slugHint = trimTrailingChar(sessionRef.slice(0, sessionRef.length - shortId.length), "-");
   return slugHint ? { shortId, slugHint } : { shortId };
 }

@@ -1,7 +1,11 @@
+import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
-import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import {
+  deferOpenClawAgentPostCommitPublication,
+  type OpenClawAgentDatabase,
+} from "../../state/openclaw-agent-db.js";
 import type { MaterializedSessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
-import { readExactSessionEntryRowForCanonicalRepair } from "./session-accessor.sqlite-canonical-repair.js";
+import { readExactSessionEntryRowForCanonicalRepair } from "./session-accessor.sqlite-canonical-read.js";
 import {
   sqliteSessionEntriesEqual,
   type SqliteLifecycleTargetSnapshot,
@@ -37,6 +41,7 @@ import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-t
 import { commitSessionCreationReceipt } from "./session-creation-receipts.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
 import { SessionEntryLifecycleUpsertConflictError } from "./session-mutation-conflict-error.js";
+import { clearSessionPublicShare, resolveSessionPublicShare } from "./session-public-share.js";
 import type { SessionEntry } from "./types.js";
 
 type ProjectedLifecycleCommitOptions = Omit<ProjectedLifecycleCommitInput, "maintenance"> & {
@@ -82,6 +87,7 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
   const { projected, removalPlans, materializationFailed } = options;
   let pendingArchives = true;
   const removedSessionKeys: string[] = [];
+  const publicShareRevokedKeys: string[] = [];
   if (
     projected.archiveRecovery?.databaseIdentity ===
     readOpenClawAgentDatabaseIdentity(database).identity
@@ -190,7 +196,9 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
         ? [removal.sessionKey]
         : [];
     });
-    writeSessionEntry(database, sessionKey, entry, {
+    // A manual context clear ends publication even when the transcript id stays.
+    const nextEntry = resetBoundary?.context === "clear" ? clearSessionPublicShare(entry) : entry;
+    writeSessionEntry(database, sessionKey, nextEntry, {
       // Inbound initialization observes activity even without authoritative route facts.
       observeConversation: true,
       publishConversationBinding: relatedRemovalKeys.length > 0,
@@ -209,6 +217,16 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
       postimages: options.postimages,
       ...(routeContext !== undefined ? { routeContext } : {}),
     });
+    if (resetBoundary?.context === "clear" && resolveSessionPublicShare(currentEntry)) {
+      publicShareRevokedKeys.push(sessionKey);
+      deferOpenClawAgentPostCommitPublication(database, () => {
+        emitSessionLifecycleEvent({
+          agentId: options.resetScope.agentId,
+          sessionKey,
+          reason: "sharing",
+        });
+      });
+    }
     if (!currentEntry) {
       afterCount += 1;
     }
@@ -278,6 +296,7 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
         : afterCount,
     maintenancePlans: [options.applyMaintenance(database, options.postimages)],
     removedSessionKeys,
+    publicShareRevokedKeys,
     pendingArchives,
   };
 }

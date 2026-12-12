@@ -1,3 +1,4 @@
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import {
@@ -20,6 +21,7 @@ import {
 import type { QueuedChatSendOptions } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
+import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import { readQueuedMessageById, removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
@@ -75,6 +77,12 @@ const resetRetryState = (
 };
 
 export async function steerQueuedChatMessage(host: ChatHost, id: string): Promise<void> {
+  if (id.startsWith("pending-input:")) {
+    return mutateChatPendingInput(host, {
+      kind: "steer-queued",
+      inputId: id.slice("pending-input:".length),
+    });
+  }
   if (chatProviderReviewRow(host)?.providerReview || isInitialChatHistoryUnavailable(host)) {
     return;
   }
@@ -296,10 +304,9 @@ export async function retryQueuedChatMessage(
       }
     : undefined;
   const connectionIsCurrent = captureChatConnectionOwner(host);
-  const [{ scheduleStoredChatOutboxDrain }, { chatOutboxDrainDependencies }] = await Promise.all([
-    import("./chat-outbox-drain.ts"),
-    import("./chat-send-delivery.runtime.ts"),
-  ]);
+  const { scheduleStoredChatOutboxDrain, chatOutboxDrainDependencies } = await retryControlUiImport(
+    () => import("./chat-send-delivery.runtime.ts"),
+  );
   if (!connectionIsCurrent() || (canDispatch && !canDispatch())) {
     return;
   }

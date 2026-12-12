@@ -1,11 +1,46 @@
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { isFrozenTemplateToolAllowPolicy } from "../templates/tool-policy-runtime.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
+import { captureDelegatedToolPolicyAssertion } from "./delegated-tool-policy.js";
+import { participationToolPolicy } from "./participation-ceiling.js";
+import { toolPolicyNames } from "./tool-operation-identity.js";
+import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import {
   applyToolPolicyPipeline,
   buildDefaultToolPolicyPipelineSteps,
   type ToolPolicyPipelineStep,
 } from "./tool-policy-pipeline.js";
-import { mergeAlsoAllowPolicy, type ToolPolicyLike } from "./tool-policy.js";
+import { isToolExecutionAllowlist } from "./tool-policy-shared.js";
+import {
+  attachToolAllowlistIntersection,
+  attachToolExecutionAllowlist,
+  buildPluginToolGroups,
+  expandPolicyWithPluginGroups,
+  mergeAlsoAllowPolicy,
+  readToolAllowlistIntersection,
+  type ToolPolicyLike,
+} from "./tool-policy.js";
+
+export function createDelegatedToolExecutionAssertion(params: {
+  config?: OpenClawConfig;
+  capabilityProfile: ResolvedConversationCapabilityProfile;
+}) {
+  const delegatedPolicy = params.capabilityProfile.policy.delegatedToolPolicy;
+  if (!delegatedPolicy) {
+    return undefined;
+  }
+  if (!params.config) {
+    throw new Error("Delegated execution requires its source configuration.");
+  }
+  const assertCurrent = captureDelegatedToolPolicyAssertion(params.config, delegatedPolicy);
+  const fallback = params.capabilityProfile.policy.inheritedToolPolicyForSpawn;
+  return (tool: Parameters<typeof getPluginToolMeta>[0]) => {
+    const groups = buildPluginToolGroups({ tools: [tool], toolMeta: getPluginToolMeta });
+    const allowed = createToolPolicyMatcher(expandPolicyWithPluginGroups(fallback, groups));
+    return toolPolicyNames(tool).every(allowed) ? undefined : assertCurrent;
+  };
+}
 
 function mergePolicyAllowlist<TPolicy extends ToolPolicyLike>(
   policy: TPolicy | undefined,
@@ -14,7 +49,35 @@ function mergePolicyAllowlist<TPolicy extends ToolPolicyLike>(
   if (isFrozenTemplateToolAllowPolicy(policy)) {
     return policy;
   }
-  return mergeAlsoAllowPolicy(policy, alsoAllow ? [...alsoAllow] : undefined);
+  return mergeAlsoAllowPolicy(policy, alsoAllow);
+}
+
+function withSourceBoundCompletionMessage(
+  policy: ToolPolicyLike | undefined,
+): ToolPolicyLike | undefined {
+  const allow = policy?.allow;
+  if (
+    !isToolExecutionAllowlist(allow) &&
+    !readToolAllowlistIntersection(allow ?? [])?.some(isToolExecutionAllowlist)
+  ) {
+    return mergePolicyAllowlist(policy, ["message"]);
+  }
+  if (!allow?.length || isFrozenTemplateToolAllowPolicy(policy)) {
+    return policy;
+  }
+  const extend = (limit: string[]) => {
+    if (!limit.length || limit.includes("message")) {
+      return limit;
+    }
+    const names = limit.concat("message");
+    return isToolExecutionAllowlist(limit) ? attachToolExecutionAllowlist(names) : names;
+  };
+  const limits = readToolAllowlistIntersection(allow);
+  if (!limits) {
+    return { ...policy, allow: extend(allow) };
+  }
+  const extended = limits.map(extend);
+  return { ...policy, allow: attachToolAllowlistIntersection(extended.flat(), extended) };
 }
 
 /**
@@ -25,7 +88,7 @@ export function resolveConversationToolPolicies(params: {
   capabilityProfile: Pick<ResolvedConversationCapabilityProfile, "policy">;
   additionalProfileAllow?: readonly string[];
   additionalPolicyAllow?: readonly string[];
-  additionalInheritedAllow?: readonly string[];
+  additionalInheritedAllow?: readonly ["message"];
 }) {
   const policy = params.capabilityProfile.policy;
   const profileAllow = [
@@ -54,10 +117,10 @@ export function resolveConversationToolPolicies(params: {
     sandboxPolicy: mergePolicyAllowlist(policy.sandboxPolicy, params.additionalPolicyAllow),
     subagentPolicy: mergePolicyAllowlist(policy.subagentPolicy, params.additionalPolicyAllow),
     runtimeToolPolicy: policy.runtimeToolPolicyForInheritance,
-    inheritedToolPolicy: mergePolicyAllowlist(
-      policy.inheritedToolPolicy,
-      params.additionalInheritedAllow,
-    ),
+    inheritedToolPolicy:
+      params.additionalInheritedAllow && policy.requesterPolicySource === "completion-handoff"
+        ? withSourceBoundCompletionMessage(policy.inheritedToolPolicy)
+        : mergePolicyAllowlist(policy.inheritedToolPolicy, params.additionalInheritedAllow),
   };
 }
 
@@ -103,6 +166,15 @@ export function buildConversationToolPolicyPipelineSteps(params: {
       ? [step(params.policies.runtimeToolPolicy, "runtime tools.allow", "runtime")]
       : []),
     step(params.policies.inheritedToolPolicy, "inherited tools"),
+    ...(profile.operatorAuthority?.participationCeiling
+      ? [
+          step(
+            participationToolPolicy(profile.operatorAuthority.participationCeiling),
+            "participation ceiling",
+            "runtime",
+          ),
+        ]
+      : []),
   ];
 }
 
@@ -110,7 +182,7 @@ export function buildConversationToolPolicyPipelineSteps(params: {
 export function projectConversationToolNames<TName extends string>(params: {
   capabilityProfile: ResolvedConversationCapabilityProfile;
   toolNames: readonly TName[];
-  toolMeta?: (tool: { name: TName }) => { pluginId: string } | undefined;
+  toolMeta?: (tool: { name: TName }) => { pluginId: string; ownerUnverified?: boolean } | undefined;
   warn: (message: string) => void;
 }): TName[] {
   const policies = resolveConversationToolPolicies({
@@ -132,7 +204,7 @@ export function projectConversationToolNames<TName extends string>(params: {
 export function isConversationToolAllowed(
   capabilityProfile: ResolvedConversationCapabilityProfile,
   toolName: string,
-  toolMeta?: { pluginId: string },
+  toolMeta?: { pluginId: string; ownerUnverified?: boolean },
 ): boolean {
   return (
     projectConversationToolNames({

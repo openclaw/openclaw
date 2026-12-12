@@ -32,6 +32,15 @@ function isControlUiChatClient(url) {
   return pathname === "/" || pathname === "/chat" || pathname?.startsWith("/chat/") === true;
 }
 
+// Standalone shellless documents (CONTROL_UI_DOCUMENT_ROUTE_PATHS in
+// ui/src/app-route-paths.ts) have no app shell or Back action, so they must
+// never repurpose an unrelated app tab.
+function isControlUiDocumentPathname(pathname) {
+  return ["/approve", "/ask"].some(
+    (route) => pathname === route || pathname.startsWith(`${route}/`),
+  );
+}
+
 // A resumed/BFCache document may have missed activation entirely. Build identity
 // belongs to the running worker, not its potentially old sw.js?v= registration URL.
 self.addEventListener("message", (event) => {
@@ -80,7 +89,9 @@ function cacheableResponse(response) {
     !/(?:^|,)\s*(?:no-store|private)(?:\s|,|=|$)/i.test(
       response.headers.get("Cache-Control") || "",
     ) &&
-    !/(?:^|,)\s*(?:cookie|authorization)\s*(?:,|$)/i.test(response.headers.get("Vary") || "") &&
+    !/(?:^|,)\s*(?:cookie|authorization|x-openclaw-gateway-authorization)\s*(?:,|$)/i.test(
+      response.headers.get("Vary") || "",
+    ) &&
     !response.headers.has("WWW-Authenticate") &&
     !response.headers.has("Set-Cookie") &&
     !response.headers.get("Content-Type")?.toLowerCase().includes("text/html")
@@ -600,19 +611,19 @@ self.addEventListener("fetch", (event) => {
   // Public asset membership comes from the same build inventory as their version.
   const hashedAsset =
     /^\/assets\/[^/]+-[\w-]{8,}\.(?:js|css|webp|png|svg|woff2)$/u.test(pathname) && !url.search;
+  // Prior documents retain versioned fonts/themes too. New network writes
+  // still require the current version; private reads never need cache policy.
+  const publicAsset =
+    OFFLINE_BOOT?.publicAssets.includes(pathname.slice(1)) && /^\?v=[^&]+$/u.test(url.search);
   const permitsCache =
-    event.request.cache !== "no-store" && !event.request.headers.has("Authorization");
+    (hashedAsset || publicAsset) &&
+    !event.request.headers.has("Authorization") &&
+    !event.request.headers.has("X-OpenClaw-Gateway-Authorization") &&
+    event.request.cache !== "no-store";
 
   respondToControlUiRequest(event, async () => {
     const cacheable = permitsCache && (hashedAsset || isVersionedPublicAsset(url, pathname));
-    // Prior documents retain versioned fonts/themes too. Only exact cached
-    // URLs are reusable; new network writes still require the current version.
-    const publicAsset =
-      OFFLINE_BOOT?.publicAssets.includes(pathname.slice(1)) && /^\?v=[^&]+$/u.test(url.search);
-    const cached =
-      permitsCache && (hashedAsset || publicAsset)
-        ? await matchControlUiAsset(event.request, cacheable)
-        : undefined;
+    const cached = permitsCache ? await matchControlUiAsset(event.request, cacheable) : undefined;
     return cached || fetchControlUiRequest(event, cacheable);
   });
 });
@@ -675,6 +686,8 @@ self.addEventListener("notificationclick", (event) => {
   } catch {
     // Malformed notification targets can only fall back to the registered app scope.
   }
+  const targetPathname = controlUiPathname(targetUrl);
+  const targetIsDocument = targetPathname !== null && isControlUiDocumentPathname(targetPathname);
 
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
@@ -705,6 +718,12 @@ self.addEventListener("notificationclick", (event) => {
                 ? 2
                 : 1
               : 0;
+        // Repurposing destroys the tab's live session; standalone documents
+        // only reuse tabs already on that document path. SPA targets keep
+        // rank-0 reuse.
+        if (targetIsDocument && clientRank === 0) {
+          continue;
+        }
         if (clientRank > targetClientRank) {
           targetClient = client;
           targetClientRank = clientRank;

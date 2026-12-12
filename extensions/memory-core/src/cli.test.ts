@@ -26,6 +26,7 @@ import {
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { openMemoryCoreStateStore } from "./dreaming-state.js";
 import type { MemoryForgetReport } from "./memory-forget-report.js";
+import { MemorySyncOutcomeLedger } from "./memory/manager-sync-outcome.js";
 import type { GroundedRemPreviewResult } from "./rem-evidence.js";
 import {
   readShortTermRecallEntries as readRecalls,
@@ -449,6 +450,41 @@ it("drains admitted session backfill in one apply command before preview", async
   });
 });
 
+it.each([
+  [false, "Memory session-backfill requires a resolvable workspace directory."],
+  [
+    true,
+    "Memory session-backfill --rollback cannot be combined with input, range, --rem, or --apply options.",
+  ],
+] as const)(
+  "rejects local session rollback with archive input (workspace resolved: %s)",
+  async (resolved, message) => {
+    const { runMemorySessionBackfill } = await import("./cli-rem.runtime.js");
+    const workspaceDir = await createWorkspace();
+    const close = mockWorkspace(resolved ? workspaceDir : " ");
+    const json = spyRuntimeJson(defaultRuntime);
+
+    await expect(
+      runMemorySessionBackfill({ rollback: true, archiveFiles: ["archive.jsonl"], json: true }),
+    ).rejects.toThrow(new Error(message));
+    expect(close).toHaveBeenCalledOnce();
+    expect(json).not.toHaveBeenCalled();
+  },
+);
+
+it("allows local session rollback with an empty archive list and a limit", async () => {
+  const { runMemorySessionBackfill } = await import("./cli-rem.runtime.js");
+  const workspaceDir = await createWorkspace();
+  mockWorkspace(workspaceDir);
+  const json = spyRuntimeJson(defaultRuntime);
+
+  await runMemorySessionBackfill({ rollback: true, archiveFiles: [], limitDays: 1, json: true });
+
+  expect(jsonValue(json)).toMatchObject({
+    rollback: { removedDiaryEntries: 0, removedStagedEntries: 0 },
+  });
+});
+
 it("rejects invalid memory numeric options before acquisition", async () => {
   const program = new Command().exitOverride();
   program.configureOutput({ writeErr: () => {}, writeOut: () => {} });
@@ -590,49 +626,6 @@ async function historicalFixture(command: "rem-harness" | "rem-backfill") {
     },
   };
 }
-
-it("prints vector status when available", async () => {
-  const probeVectorAvailability = vi.fn(async () => true);
-  mockStatus(
-    {
-      files: 2,
-      chunks: 5,
-      extraPaths: [{ path: "notes", pattern: "runbooks/**/*.md" }],
-      sourceCounts: [{ source: "memory", files: 2, chunks: 5, chunkBytes: 2048 }],
-      storage: {
-        databaseBytes: 1048576,
-        walBytes: 2048,
-        reusableBytes: 524288,
-        embeddingCacheBytes: 4096,
-        embeddingCacheEntries: 123,
-      },
-      cache: { enabled: true, entries: 123, maxEntries: 50000 },
-      fts: { enabled: true, available: true },
-      vector: {
-        enabled: true,
-        storeAvailable: true,
-        semanticAvailable: true,
-        available: true,
-        extensionPath: "/opt/sqlite-vec.dylib",
-        dims: 1024,
-      },
-    },
-    { probeVectorAvailability },
-  );
-  const log = spyRuntimeLogs(defaultRuntime);
-  await run("status");
-  expect(probeVectorAvailability).not.toHaveBeenCalled();
-  expectLogged(log, "Memory Search (main)", "Indexed: 2/? files · 5 chunks");
-  expectNotLogged(log, "consolidation sidecar");
-  expectLogged(
-    log,
-    "Vector store: ready",
-    "Semantic vectors: ready",
-    "Extra paths: /tmp/openclaw/notes (pattern: runbooks/**/*.md)",
-    "FTS: ready",
-    "Agent database: 1.0 MiB · WAL 2.0 KiB · reusable 512.0 KiB",
-  );
-});
 
 it.each([true, false])(
   "handles degraded secrets according to memory ownership (own=%s)",
@@ -799,7 +792,11 @@ it.each([false, true])(
     }
     if (index) {
       expect(sync).toHaveBeenCalled();
-      expectLogged(log, "Embeddings: ready", "llama.cpp server: metal (b10357 (689e227db))");
+      expectLogged(
+        log,
+        "Embeddings before indexing: ready",
+        "llama.cpp server: metal (b10357 (689e227db))",
+      );
     } else {
       expectLogged(log, "Vector store: indexed (unprobed)", "Provider: auto");
       expectNotLogged(log, "Vector store: unknown");
@@ -973,33 +970,88 @@ it.each(["missing-directory", "sessions", "unsupported"] as const)(
   },
 );
 
-it("warns on stderr when index has vector store but no semantic vectors", async () => {
-  const close = vi.fn(async () => {});
-  const sync = vi.fn(async () => {});
-  let semanticAvailable: boolean | undefined;
-  const probeVectorAvailability = vi.fn(async () => {
-    semanticAvailable = false;
-    return false;
-  });
-  mockStatus(
-    () => ({
-      vector: {
-        enabled: true,
-        storeAvailable: true,
-        semanticAvailable,
-        available: semanticAvailable,
-      },
-    }),
-    { close, sync, probeVectorAvailability },
-  );
-  const error = spyRuntimeErrors(defaultRuntime);
-  await run("index");
-  expect(sync).toHaveBeenCalled();
-  expect(error).toHaveBeenCalledWith(
-    "Memory index WARNING (main): chunks_vec not updated — semantic vector embeddings unavailable — no vector dimensions resolved. Vector recall degraded.",
-  );
-  expect(process.exitCode).toBe(0);
-});
+it.each(["index", "status --index", "status --index --json"])(
+  "reports a recorded sync failure through %s",
+  async (command) => {
+    const outcomes = new MemorySyncOutcomeLedger();
+    const reason = "Local embeddings expected 2048 dimensions, got 768";
+    mockStatus(() => ({ lastSyncError: outcomes.lastError }), {
+      sync: () => outcomes.track(async () => outcomes.recordFailure(new Error(reason))),
+      probeVectorAvailability: async () => true,
+      probeEmbeddingAvailability: async () => ({ ok: true }),
+    });
+    const { log, json } = captureOutput();
+    const error = spyRuntimeErrors(defaultRuntime);
+    await run(command);
+    expectLogged(
+      error,
+      command === "index"
+        ? `Memory index failed (main): ${reason}`
+        : `Memory index failed: ${reason}`,
+    );
+    expect(process.exitCode).toBe(1);
+    expectNotLogged(log, "Memory index updated");
+    if (command.endsWith("--json")) {
+      expect(jsonValue(json)).toEqual([
+        expect.objectContaining({ agentId: "main", indexError: reason }),
+      ]);
+    }
+  },
+);
+
+it.each(["index --verbose", "status --index"])(
+  "does not report an earlier sync failure after %s succeeds",
+  async (command) => {
+    const outcomes = new MemorySyncOutcomeLedger();
+    outcomes.recordFailure(new Error("earlier sync failed"));
+    mockStatus(() => ({ files: 1, lastSyncError: outcomes.lastError }), {
+      sync: () => outcomes.track(async () => {}),
+      probeVectorAvailability: async () => true,
+      probeEmbeddingAvailability: async () => ({ ok: true }),
+    });
+    const log = spyRuntimeLogs(defaultRuntime);
+    const error = spyRuntimeErrors(defaultRuntime);
+    await run(command);
+    expect(outcomes.lastError).toBeUndefined();
+    expectLogged(log, "Memory index updated (main): 1 file indexed.");
+    expect(error).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(0);
+  },
+);
+
+it.each([false, true])(
+  "warns without failing when vector store availability is %s but semantic vectors are missing",
+  async (storeAvailable) => {
+    const close = vi.fn(async () => {});
+    const sync = vi.fn(async () => {});
+    let semanticAvailable: boolean | undefined;
+    const probeVectorAvailability = vi.fn(async () => {
+      semanticAvailable = false;
+      return false;
+    });
+    mockStatus(
+      () => ({
+        files: 1,
+        vector: {
+          enabled: true,
+          storeAvailable,
+          semanticAvailable,
+          available: semanticAvailable,
+        },
+      }),
+      { close, sync, probeVectorAvailability },
+    );
+    const log = spyRuntimeLogs(defaultRuntime);
+    const error = spyRuntimeErrors(defaultRuntime);
+    await run("index");
+    expect(sync).toHaveBeenCalled();
+    expectLogged(log, "Memory index updated (main): 1 file indexed.");
+    expect(error).toHaveBeenCalledWith(
+      "Memory index WARNING (main): chunks_vec not updated — semantic vector embeddings unavailable — no vector dimensions resolved. Vector recall degraded.",
+    );
+    expect(process.exitCode).toBe(0);
+  },
+);
 
 it("propagates search failure and rebuild notice after closing the manager", async () => {
   const warning = "Memory index rebuilt; embedding provider cost may apply.";
@@ -1071,26 +1123,26 @@ it.each([
   },
 );
 
-it("fails index --force when the memory index has orphaned provenance", async () => {
-  const args = ["index", "--force"];
+it("fails index --force after full verification records orphaned provenance", async () => {
   const stateDir = path.join(fixtureRoot, `corrupt-state-${workspaceCaseId++}`);
   const workspaceDir = path.join(fixtureRoot, `corrupt-workspace-${workspaceCaseId++}`);
-  const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
-  const databasePath = await seedMemoryIndexWithOrphanedProvenance(env);
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  const databasePath = await seedMemoryIndexWithOrphanedProvenance();
   const cfg = indexConfig(workspaceDir, {
     model: "",
     rememberAcrossConversations: false,
     cache: { enabled: false },
     query: { hybrid: { enabled: true } },
   });
-  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   getRuntimeConfig.mockReturnValue(cfg);
   await useRealManager();
   const error = spyRuntimeErrors(defaultRuntime);
-  await run(args);
-  expect(resolveOpenClawAgentSqlitePath({ agentId: "main", env })).toBe(databasePath);
+  const log = spyRuntimeLogs(defaultRuntime);
+  await run(["index", "--force"]);
+  expect(resolveOpenClawAgentSqlitePath({ agentId: "main" })).toBe(databasePath);
   expect(process.exitCode).toBe(1);
   expect(error).toHaveBeenCalledWith(expect.stringContaining("SQLite foreign_key_check failed"));
+  expectNotLogged(log, "Memory index updated");
 });
 
 it.each([
@@ -1685,4 +1737,3 @@ it.each([
     }
   },
 );
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -357,6 +357,9 @@
 /* Keep the checklist's smaller type while sharing the desktop row geometry. */
 .chat-details-desktop-body .task-progress-details--desktop[data-desktop-details] {
   .session-progress-card__steps {
+    /* Size rows from their wrapped text, not WebKit’s stale grid tracks after reopening Details. */
+    display: flex;
+    flex-direction: column;
     row-gap: var(--details-row-list-gap, 4px);
   }
 

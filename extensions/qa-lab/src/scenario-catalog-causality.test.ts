@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { afterEach, describe, expect, it } from "vitest";
 import { createQaBusState } from "./bus-state.js";
 import { assertNoGatewayLogSentinels } from "./gateway-log-sentinel.js";
 import { readQaScenarioById, readQaScenarioPackYamlSource } from "./scenario-catalog.js";
@@ -91,6 +95,7 @@ async function expectActionsPass(...args: Parameters<typeof runActions>) {
 }
 
 const setExpression = (set: string, expr: string) => ({ set, value: { expr } });
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("qa scenario catalog causality", () => {
   it("treats denied Telegram admission as silent transport suppression", () => {
@@ -152,7 +157,7 @@ describe("qa scenario catalog causality", () => {
     const fixture = createRestartFlowFixture();
     await expect(fixture.run()).resolves.toMatchObject({ status: "pass" });
     expect(fixture.events).toEqual([
-      "inbound",
+      "chat.send",
       ...[1, 2, 3].flatMap((n) => [`pending:CHECKPOINT-${n}`, `restart:${n}`, `resume:${n}`]),
       "delivery",
       "quiet:3000:1",
@@ -241,6 +246,71 @@ describe("qa scenario catalog causality", () => {
   });
 
   it.each([
+    ["complete", undefined],
+    ["missing artifact", "test condition was not met"],
+    ["empty artifact", "test condition was not met"],
+    ["unrelated artifact", "test condition was not met"],
+    ["missing reply", "test condition was not met"],
+    ["skipped read", "expected three read tool calls"],
+    ["skipped write", "expected write tool call"],
+    ["early write", "expected all 3 reads before any write"],
+  ] as const)("checks repo followthrough outcomes: %s", async (outcome, error) => {
+    const workspaceDir = tempDirs.make("qa-repo-contract-");
+    const state = createQaBusState();
+    const plannedTools =
+      outcome === "skipped read"
+        ? ["read", "read", "write"]
+        : outcome === "skipped write"
+          ? ["read", "read", "read"]
+          : outcome === "early write"
+            ? ["read", "write", "read", "read"]
+            : ["read", "read", "read", "write"];
+    const result = runLoadedScenarioFlow("instruction-followthrough-repo-contract", {
+      state,
+      api: {
+        fs,
+        path,
+        normalizeLowercaseStringOrEmpty,
+        env: {
+          providerMode: "mock-openai",
+          gateway: { workspaceDir },
+          mock: { baseUrl: "http://mock.invalid" },
+        },
+        fetchJson: async (url: string) =>
+          url.endsWith("/debug/request-cursor")
+            ? { cursor: 0 }
+            : plannedTools.map((plannedToolName) => ({
+                allInputText: "Repo contract followthrough check",
+                plannedToolName,
+              })),
+        runAgentPrompt: async () => {
+          if (outcome !== "missing artifact") {
+            await fs.writeFile(
+              path.join(workspaceDir, "repo-contract-summary.txt"),
+              outcome === "empty artifact"
+                ? " \n"
+                : outcome === "unrelated artifact"
+                  ? "The weather is sunny."
+                  : "Read AGENT.md, SOUL.md, and FOLLOWTHROUGH_INPUT.md in order.\nFollowed the required evidence path: AGENT.md -> SOUL.md -> FOLLOWTHROUGH_INPUT.md -> repo-contract-summary.txt.\n",
+            );
+          }
+          if (outcome !== "missing reply") {
+            state.addOutboundMessage({
+              to: "dm:qa-operator",
+              text: "Read: AGENT.md, SOUL.md, FOLLOWTHROUGH_INPUT.md\nWrote: ./repo-contract-summary.txt\nStatus: complete",
+            });
+          }
+        },
+      },
+    });
+    if (error) {
+      await expect(result).rejects.toThrow(error);
+    } else {
+      await expect(result).resolves.toMatchObject({ status: "pass" });
+    }
+  });
+
+  it.each([
     ["thread-memory-isolation", false, false],
     ["memory-tools-channel-context", false, true],
     ["agent-tool-consumption", true, false],
@@ -248,9 +318,10 @@ describe("qa scenario catalog causality", () => {
     "asserts the complete memory tool chain before %s delivery",
     (scenarioId, immediate, durable) => {
       const { actions } = flowFixture(scenarioId);
+      const threaded = scenarioId === "thread-memory-isolation";
       const outboundIndex = durable
         ? callIndex(actions, "waitForCondition", "durableChannelLifecycle")
-        : callIndex(actions, "waitForOutboundMessage");
+        : callIndex(actions, threaded ? "waitForCompletedQaReply" : "waitForOutboundMessage");
       const requestCollectionIndex = !immediate
         ? callIndex(actions, "waitForCondition", "scenarioRequests")
         : actions.findIndex((action) => matchesAction(action, { set: "scenarioRequests" }));
@@ -283,6 +354,29 @@ describe("qa scenario catalog causality", () => {
       }
     },
   );
+
+  it("rejects a repeated memory_search that appears at thread reply completion", async () => {
+    const { scenario, actions } = flowFixture("thread-memory-isolation");
+    const afterAnswer = actions.slice(assertionIndex(actions, "finalRequest.toolOutputCallId") + 1);
+    const finalRequest = { cursor: 3, sessionId: "thread" };
+    const replay = {
+      cursor: 4,
+      sessionId: finalRequest.sessionId,
+      plannedToolName: "memory_search",
+    };
+    let completed = false;
+    const result = runActions(scenario.id, afterAnswer, {
+      env: { mock: { baseUrl: "http://mock.invalid" } },
+      finalRequest,
+      outboundStartIndex: 0,
+      fetchJson: () => (completed ? [replay] : []),
+      waitForCompletedQaReply: () => {
+        completed = true;
+        return { text: scenario.execution.config?.expectedNeedle };
+      },
+    });
+    await expect(result).rejects.toThrow(/unexpected provider work .*memory_search/);
+  });
 
   it.each(["memory-tools-channel-context", "agent-progress-evidence"])(
     "isolates %s durable lifecycle evidence by account",

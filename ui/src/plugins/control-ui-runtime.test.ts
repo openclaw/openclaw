@@ -129,7 +129,7 @@ function initializeWith(
 it("completes an unavailable catalog without requests or diagnostics for a limited connection", async () => {
   const request = vi.fn();
   const context = connectedContext(clientFor(request));
-  context.gateway.snapshot.hello!.auth!.scopes = ["operator.sessions.read"];
+  context.gateway.snapshot.hello!.auth!.scopes = ["operator.approvals"];
   const runtime = runtimeFor(context);
   runtime.start();
   await runtime.refresh();
@@ -275,6 +275,7 @@ it.each(["cross-origin", "authenticated HTTP", "pending import"])(
   async (scenario) => {
     const distribution = {
       pluginId: "workboard",
+      name: "Workboard",
       revision: "same-bytes",
       bundledDistribution: { packageName: "@openclaw/workboard", packageVersion: "1.0.0" },
       entry: new URL("/assets/plugins/workboard/same-bytes/index.js", location.href).href,
@@ -284,7 +285,6 @@ it.each(["cross-origin", "authenticated HTTP", "pending import"])(
     packaged.push(distribution);
     let descriptor: PluginsControlUiCatalog["plugins"][number] = {
       ...distribution,
-      name: "Workboard",
       entryUrl: "/untrusted-gateway-path.js",
     };
     const pending = createDeferred();
@@ -408,7 +408,7 @@ it.each(["document", "published", "listener"] as const)(
       await config.refresh();
       expect(links()).toEqual([]);
       expect(runtime.errors).toContainEqual(
-        diagnostic("Native plugin assets must be served by this Control UI Gateway."),
+        diagnostic("Native plugin assets must be served by this web app’s Gateway."),
       );
       modules = [];
       await config.refresh();
@@ -488,11 +488,11 @@ it.each([
   const loads = scenario === "base path" || scenario === "public HTTP";
   const error =
     scenario === "cross-origin"
-      ? "Native plugin UI requires the Control UI served by the connected Gateway. Open https://remote.example and reconnect there."
+      ? "Native plugin UI requires the web app served by the connected Gateway. Open https://remote.example and reconnect there."
       : scenario === "no grant"
         ? "Native plugin asset grant unavailable: review"
         : scenario === "authenticated HTTP"
-          ? "Native plugin UI requires HTTPS or localhost to authenticate its assets. Open this Gateway through HTTPS/Tailscale Serve, or use its loopback dashboard."
+          ? "Native plugin UI requires HTTPS or localhost to authenticate its assets. Open this Gateway through HTTPS/Tailscale Serve, or use its loopback address."
           : null;
   vi.stubGlobal("isSecureContext", secure);
   const request = vi.fn(async (method: string, _params: unknown) =>
@@ -721,5 +721,55 @@ it.each([true, false])(
     await pending;
     expect(runtime.errors).toContainEqual(expect.objectContaining({ message }));
     expect(translate).toHaveBeenCalledWith("pluginUi.activationTimedOut");
+  },
+);
+
+it.each(["config publication", "grant renewal"] as const)(
+  "activates a native plugin whose asset grant arrives by %s",
+  async (source) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.stubGlobal("isSecureContext", true);
+    let granted = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          basePath: "",
+          pluginAssetsRequireAuth: true,
+          pluginFrameGrants: granted ? grants() : [],
+        }),
+      ),
+    );
+    const config = createApplicationConfigCapability({ resourceBasePath: "" });
+    const request = vi.fn(async (method: string, _params: unknown) =>
+      method === "plugins.controlUi.list"
+        ? catalog([pluginDescriptor("one", `${assetPath()}index.js`)])
+        : { ok: true },
+    );
+    initializeWith((host) => {
+      host.ui.registerNavigation(navigation());
+    });
+    const runtime = runtimeFor(connectedContext(clientFor(request), config, "", catalogMethods));
+    runtime.start();
+    await runtime.refresh();
+    expect(runtime.errors).toEqual([diagnostic("Native plugin asset grant unavailable: review")]);
+    expect(controlUiLoader.initializeControlUiPlugin).not.toHaveBeenCalled();
+    granted = true;
+    if (source === "config publication") {
+      await config.refresh();
+    } else {
+      await vi.advanceTimersByTimeAsync(150_000);
+    }
+    await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+    expect(runtime.errors).toEqual([]);
+    await vi.waitFor(() =>
+      expect(request.mock.calls.at(-1)).toEqual([
+        "plugins.controlUi.report",
+        { reports: [activationReport("review")] },
+      ]),
+    );
   },
 );

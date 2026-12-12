@@ -2,6 +2,7 @@ import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type { CliSessionBinding } from "../../config/sessions.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { resolveCompatibleCyberAccessProgram } from "../../shared/model-access-program.js";
 import { hasCompletionMessageSessionSpawn } from "../accepted-session-spawn.js";
 import {
   filterAgentRunTerminalPayloadsForPresentation,
@@ -19,7 +20,7 @@ import {
   shouldClearFailedCliSessionBinding,
   shouldClearInterruptedCliSessionBinding,
 } from "../cli-session.js";
-import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
+import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import {
   hasCompletedSourceReplyDeliveryEvidence,
   resolveExplicitFinalSourceReplyDeliveryEvidence,
@@ -27,7 +28,9 @@ import {
 import { resolveAuthProfileFailureReason } from "../embedded-agent-runner/run/auth-profile-failure-policy.js";
 import { mergeAttemptToolMediaPayloads } from "../embedded-agent-runner/run/tool-media-payloads.js";
 import { isFailoverError } from "../failover-error.js";
-import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
+import { readErrorRetrySignal } from "../failover/retry-evidence.js";
+import { resolveCyberAccessProgramForProvider } from "../model-catalog-access-programs.js";
+import { resolveConfiguredCyberAccessProgram } from "../model-extra-params.js";
 import {
   createMissingReplyNotice,
   MISSING_REPLY_NOTICE_TEXT,
@@ -165,7 +168,7 @@ async function settleCliAuthProfile(params: {
         agentDir: params.agentDir,
         runId: params.terminal.runId,
         modelId: params.terminal.modelId,
-        retryAfterMs: resolveRetryAfterMs(formatErrorMessage(error), Date.now(), error),
+        ...readErrorRetrySignal(formatErrorMessage(error), error),
       });
     }
   } catch (error) {
@@ -502,7 +505,8 @@ export function buildCliRunResult(params: {
   usedHistoryPrompt: boolean;
   userTurnHandled: boolean;
   sessionBindingDisabled: boolean;
-  preparedContextAgentMeta: { contextTokens?: number };
+  /** Turn facts settled before the result: context size and the transcript-priced cost. */
+  preparedContextAgentMeta: Pick<EmbeddedAgentMeta, "contextTokens" | "costUsd" | "cliUsageWrite">;
 }): EmbeddedAgentRunResult {
   const {
     assistantTranscriptOwned,
@@ -518,6 +522,20 @@ export function buildCliRunResult(params: {
     userTurnHandled,
   } = params;
   const runParams = context.params;
+  const requestedAccessProgram =
+    runParams.cyberAccessProgram ??
+    runParams.sessionEntry?.cyberAccessProgram ??
+    resolveConfiguredCyberAccessProgram({
+      config: runParams.config,
+      provider: runParams.modelProvider ?? runParams.provider,
+      modelId: context.modelId,
+      agentId: runParams.agentId,
+    });
+  const accessProgram = resolveCyberAccessProgramForProvider(
+    requestedAccessProgram,
+    runParams.modelProvider ?? runParams.provider,
+  ).program;
+  const compatibleAccessProgram = resolveCompatibleCyberAccessProgram(["standard"], accessProgram);
   const rawText = output.rawText ?? output.text;
   const rawFinalText = output.rawFinalText;
   const { sourceReplyMirror } = preparedReply;
@@ -529,9 +547,10 @@ export function buildCliRunResult(params: {
       : shouldSuppressCliAutomaticFinal(output, runParams, sourceReplyMirror.delivered)
         ? undefined
         : text
-          ? (output.textParts && text === output.text ? output.textParts : [text]).map(
-              (partText, assistantMessageIndex) =>
-                assistantTranscriptOwned || output.textParts
+          ? (preparedReply.textParts ?? [text]).flatMap((partText, assistantMessageIndex) =>
+              !partText
+                ? []
+                : assistantTranscriptOwned || output.textParts
                   ? setReplyPayloadMetadata(
                       { text: partText },
                       {
@@ -636,6 +655,11 @@ export function buildCliRunResult(params: {
     );
   }
 
+  const cliSessionBinding =
+    persistedCliSessionId &&
+    (runParams.controlOperation !== "compact" || output.resumeCheckpointId !== undefined)
+      ? buildCliSessionBinding(context, persistedCliSessionId, output, reseedReceipt)
+      : undefined;
   return {
     payloads: resultPayloads,
     meta: {
@@ -703,20 +727,36 @@ export function buildCliRunResult(params: {
         // the execution trace and keys native session bindings.
         provider: runParams.modelProvider ?? runParams.provider,
         model: context.modelId,
+        ...(requestedAccessProgram !== undefined &&
+        compatibleAccessProgram !== undefined &&
+        compatibleAccessProgram !== requestedAccessProgram
+          ? {
+              cyberAccessProgramFallback: {
+                previous: requestedAccessProgram,
+                program: compatibleAccessProgram,
+              },
+            }
+          : {}),
+        ...(runParams.modelRoutingProvenance?.stage !== "fallback" &&
+        (runParams.cyberAccessProgram !== undefined ||
+          runParams.sessionEntry?.cyberAccessProgram !== undefined) &&
+        accessProgram !== undefined &&
+        compatibleAccessProgram !== undefined &&
+        compatibleAccessProgram !== accessProgram
+          ? {
+              cyberAccessProgram: compatibleAccessProgram,
+              cyberAccessProgramRepair: {
+                previous: accessProgram,
+                program: compatibleAccessProgram,
+              },
+            }
+          : {}),
         ...preparedContextAgentMeta,
         usage: output.usage,
         ...(output.usage ? { lastCallUsage: output.usage } : {}),
         ...(output.diagnosticUsage ? { diagnosticUsage: output.diagnosticUsage } : {}),
-        ...(persistedCliSessionId
-          ? {
-              cliSessionBinding: buildCliSessionBinding(
-                context,
-                persistedCliSessionId,
-                output,
-                reseedReceipt,
-              ),
-            }
-          : {}),
+        ...output.nativeCompaction,
+        ...(cliSessionBinding ? { cliSessionBinding } : {}),
         ...(cliSessionBindingCleared ? { clearCliSessionBinding: true } : {}),
       },
     },
@@ -724,5 +764,9 @@ export function buildCliRunResult(params: {
     ...(output.acceptedSessionSpawns?.length
       ? { acceptedSessionSpawns: output.acceptedSessionSpawns }
       : {}),
+    ...(output.latestMcpConnectAction
+      ? { latestMcpConnectAction: output.latestMcpConnectAction }
+      : {}),
+    ...(output.successfulCronAdds ? { successfulCronAdds: output.successfulCronAdds } : {}),
   };
 }

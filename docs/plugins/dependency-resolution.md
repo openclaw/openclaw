@@ -149,9 +149,13 @@ install. Packaging verifies the installed patch identity and packs its bytes
 into the temporary dependency install, then restores the original public
 version specifier in the published manifest. This also applies when bundling
 all runtime dependencies is disabled; unrelated dependencies retain their
-normal install behavior. A stale source install or an explicit
-`bundleRuntimeDependencies: false` opt-out stops packaging rather than
-publishing an unpatched dependency.
+normal install behavior. With `bundleRuntimeDependencies: false`, every patched
+dependency must be explicitly named in the package's `bundleDependencies` or
+`bundledDependencies` array. Otherwise packaging stops rather than publishing an
+unpatched dependency. An explicit array ships only its selected dependencies and
+their required closure; a blanket `true` is not a selective opt-in. A global
+bundling request never overrides the native-heavy opt-out. Stale source installs
+still stop packaging.
 
 Native-heavy packages (Codex, ACPX, Copilot, llama.cpp,
 memory-lancedb, Microsoft Teams, Tlon) opt out with
@@ -227,10 +231,10 @@ path is under the Gateway's `plugin-captures` directory:
 [gateway] [plugins] plugin failed during register: runtime dependencies are missing for externally distributed plugin discord; reinstall or update the plugin package, then restart the Gateway. (Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'mdast-util-to-string' imported from ~/.openclaw/tmp/plugin-captures/<id>/captures/<build>/package-0/node_modules/@openclaw/discord/node_modules/mdast-util-from-markdown/lib/index.js)
 ```
 
-Before it loads a plugin, the Gateway copies each package into its own capture
-directory and connects them with symlinks. A nested dependency's own
-dependencies are linked next to its captured copy. Node normally follows the
-symlink to that copy and finds them there. With `--preserve-symlinks`, Node
+When the Gateway captures a plugin, packages from the same `node_modules`
+directory stay together. The Gateway uses symlinks to connect packages across
+directories. Node normally follows each symlink and looks for dependencies
+next to the captured package. With `--preserve-symlinks`, Node
 resolves from the symlink's location inside the plugin's directory instead,
 where those packages are not linked. Reinstalling or updating the plugin does
 not help, because the installed package already has every file.

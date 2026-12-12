@@ -186,7 +186,7 @@ export async function persistSessionTranscriptTurn(
   ) {
     throw new Error("Awaited transcript preparation requires an expected session id");
   }
-  if (options.sessionLifecyclePatch || options.sessionTurnMutation || options.initialSessionEntry) {
+  if (options.sessionLifecyclePatch || options.initialSessionEntry) {
     throw new Error("Cannot mutate a session turn without an expected session id");
   }
   const fixedMessages =
@@ -214,7 +214,7 @@ export async function persistSessionTranscriptTurn(
   // rejection. Use the caller's session id (target.sessionId). Mirror-only
   // entries (from scope.sessionStore/scope.sessionEntry) and transcript-only
   // scopes (no entry) keep the legacy append — the guarded transaction
-  // requires a persisted row to validate. (#119221)
+  // requires a persisted row to validate.
   if (
     (target.resolveRuntimeTarget || target.selectedSessionId != null) &&
     target.storePath &&
@@ -423,7 +423,6 @@ async function persistExpectedSessionTranscriptTurn(
           onMessageCommitted: options.onMessageCommitted,
           onCommittedSource,
           sessionLifecyclePatch: options.sessionLifecyclePatch,
-          sessionTurnMutation: options.sessionTurnMutation,
           sessionFile: target.sessionKey!,
           touchSessionEntry: options.touchSessionEntry,
         },
@@ -462,7 +461,6 @@ async function persistExpectedSessionTranscriptTurn(
     scope.sessionStore[target.sessionKey] = turn.sessionEntry;
   }
   return {
-    sessionTurnMutationResult: turn.sessionTurnMutationResult,
     predicateSkipped: turn.predicateSkipped,
     messages: turn.appendedMessages,
     sessionEntry: turn.sessionEntry ?? scope.sessionEntry,

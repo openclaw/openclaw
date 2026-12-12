@@ -1,6 +1,6 @@
 import { channel } from "node:diagnostics_channel";
-import { EventEmitter, once } from "node:events";
-import { MessageChannel, type Worker } from "node:worker_threads";
+import { EventEmitter, on, once } from "node:events";
+import { MessageChannel, type MessagePort, type Worker } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -13,7 +13,7 @@ import { CodeModeNodeProgress } from "./code-mode-node-progress.js";
 import type { CodeModeNodeInput, CodeModeWorkerThreadResult } from "./code-mode-worker-types.js";
 
 const fixture = vi.hoisted(() => ({
-  observe: undefined as ((samples: GcSample[]) => void) | undefined,
+  observers: new Set<(samples: GcSample[]) => void>(),
   run: undefined as
     | ((input: CodeModeNodeInput) => Promise<CodeModeWorkerThreadResult<undefined>>)
     | undefined,
@@ -37,8 +37,8 @@ vi.mock("../infra/gc-observer.js", () => ({
   getOldGenerationAfterGcBytes: () => undefined,
   flushGcSamples: () => {},
   observeGcSamples: (observe: (samples: GcSample[]) => void) => {
-    fixture.observe = observe;
-    return () => {};
+    fixture.observers.add(observe);
+    return () => fixture.observers.delete(observe);
   },
 }));
 // mock-isolation: Exercise the cell handler without installing a process task server.
@@ -78,9 +78,10 @@ it("warns through the memory port with parked-cell attribution, bounded cadence,
   trackNativeWorkerForCpu(worker, new URL("./code-mode-node.worker.ts", import.meta.url));
   const parent = new MessageChannel();
   const attached = once(parent.port1, "message");
-  const { close } = serveWorkerMemorySamples(parent.port2);
+  const memory = serveWorkerMemorySamples(parent.port2);
   const [message] = await attached;
-  const initial = once(message.port, "message");
+  const port: MessagePort = message.port;
+  const initial = once(port, "message");
   receiveWorkerMemoryPort(worker, message);
   await initial;
   const config = {
@@ -109,15 +110,23 @@ it("warns through the memory port with parked-cell attribution, bounded cadence,
     kind: GcSample["kind"] = "mark_sweep_compact",
   ) => {
     now.mockReturnValue(at);
-    fixture.observe!(
-      Array.from({ length: count }, () => ({ kind, reason: "forced", durationMs: 0 })),
-    );
-    // A memory request fences the warning on the same port, including while no task is running.
-    const sampled = once(message.port, "message");
-    message.port.postMessage(undefined, []);
-    await sampled;
+    const samples = Array.from({ length: count }, (): GcSample => ({
+      kind,
+      reason: "forced",
+      durationMs: 0,
+    }));
+    for (const observe of fixture.observers) {
+      observe(samples);
+    }
+    port.postMessage({ flush: true }, []);
+    for await (const [record] of on(port, "message")) {
+      if (record.flushed === true) {
+        break;
+      }
+    }
   };
   try {
+    memory.setTaskMetrics(true);
     await import("./code-mode-node.worker.js");
     const parked = await fixture.run!({
       ...input,
@@ -193,7 +202,7 @@ it("warns through the memory port with parked-cell attribution, bounded cadence,
     expect(fixture.capture).toHaveBeenCalledTimes(1);
   } finally {
     storm.unsubscribe(onRetirement);
-    close();
+    memory.close();
     parent.port1.close();
     parent.port2.close();
     worker.emit("exit");

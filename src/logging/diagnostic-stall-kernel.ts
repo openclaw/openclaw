@@ -70,6 +70,9 @@ export function createStallKernelRecorder(
     return undefined;
   }
   return {
+    isCurrentBeat(at: number | undefined) {
+      return at === Number(Atomics.load(heartbeat, 0));
+    },
     take(stall?: { startedAt: number; endedAt: number }) {
       const samples: KernelSample[] = [];
       let received: ReturnType<typeof receiveMessageOnPort>;

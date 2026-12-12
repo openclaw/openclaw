@@ -144,12 +144,11 @@ Notes:
 
 ### Custom Chrome MCP launch
 
-OpenClaw includes an exact-pinned Chrome DevTools MCP 1.10.1 dependency with a
-temporary document-identity patch and starts its CLI directly with the runtime
-running OpenClaw, Node or Bun.
+OpenClaw includes a pinned, patched Chrome DevTools MCP server and launches it
+with the runtime running OpenClaw, Node or Bun.
 The npm package carries the patched dependency; source checkouts obtain it through
 `pnpm install`. This keeps the server used at runtime aligned with OpenClaw's
-browser contract tests. The patch is tracked in
+browser contract tests. The document-identity patch is tracked in
 [the upstream repair](https://github.com/ChromeDevTools/chrome-devtools-mcp/pull/2788).
 
 Override the server per profile for a custom executable or version. Custom servers
@@ -187,6 +186,11 @@ to use host-local attachment.
 When an endpoint is selected, `userDataDir` is ignored: Chrome MCP attaches to the
 running browser behind that endpoint rather than opening a profile directory.
 
+Explicit CDP endpoints, including localhost, stream file contents. Automatic local
+attachment keeps path uploads. The Gateway or node host needs temporary space for
+the selected files, and the existing upload timeout applies. Custom MCP servers
+must support streamed uploads; otherwise, use the bundled server.
+
 <Accordion title="Existing-session feature limitations">
 
 Compared to the managed `openclaw` profile, existing-session drivers are more constrained:
@@ -194,7 +198,7 @@ Compared to the managed `openclaw` profile, existing-session drivers are more co
 - **Ambiguous iframe refs** - The packaged server scopes element IDs to their frame and document. If a custom server returns the same ID for different documents, OpenClaw discards the snapshot and invalidates its refs. Ref-free page screenshots remain available; update the custom server or use a managed browser profile for ref-based work.
 - **Screenshots** - page captures and `--ref` element captures work; CSS `--element` selectors do not. Playwright is not required for page or ref-based element screenshots. (`--full-page` cannot combine with `--ref` or `--element` on any profile, not just existing-session.)
 - **Actions** - `click`, `type`, `hover`, `scrollIntoView`, `drag`, and `select` require snapshot refs (no CSS selectors). `click-coords` sends native input at visible viewport coordinates without a snapshot ref, supporting left clicks and double clicks. Right/middle buttons and nonzero delays return an unsupported-operation error. `click` is left-button only (no button overrides or modifiers). `type` does not support `slowly=true`; use `fill` or `press`. `press` does not support `delayMs`. `type`, `hover`, `scrollIntoView`, `drag`, `select`, and `fill` do not support per-call `timeoutMs` overrides; `evaluate` does. `select` accepts one exact HTML option value, including empty or whitespace values; duplicate display labels do not change which value is selected. `batch` is not supported; send actions individually.
-- **Wait / upload / dialog** - `wait --url` supports exact, substring, and glob patterns (same as managed); `wait --load networkidle` is not supported on existing-session profiles (it works on managed and raw/remote CDP profiles). Upload hooks require `ref` or `inputRef` and do not support CSS `element`; pass multiple paths when the page's file input accepts multiple files. Dialog hooks do not support timeout overrides or `dialogId`.
+- **Wait / upload / dialog** - `wait --url` supports exact, substring, and glob patterns; plain patterns match as substrings and braces are literal here, unlike managed profiles (see [Wait power-ups](/tools/browser-control#wait-power-ups)); `wait --load networkidle` is not supported on existing-session profiles (it works on managed and raw/remote CDP profiles). Upload hooks require `ref` or `inputRef` and do not support CSS `element`; pass multiple paths when the page's file input accepts multiple files. Dialog hooks do not support timeout overrides or `dialogId`.
 - **Dialog visibility** - Managed browser action responses include `blockedByDialog` and `browserState.dialogs.pending` when an action opens a modal dialog; snapshots also include pending dialog state. Respond with `browser dialog --accept/--dismiss --dialog-id <id>` while a dialog is pending. Dialogs handled outside OpenClaw appear under `browserState.dialogs.recent`.
 - **Playwright-only features** - PDF export, download interception, `responsebody`, and the agent actions `requests`, `errors`, `text`, and `emulate` require a Playwright-backed profile, such as the managed `openclaw` profile. Use `snapshot` to inspect an existing-session page.
 

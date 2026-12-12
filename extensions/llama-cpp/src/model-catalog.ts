@@ -8,6 +8,7 @@ import {
   DEFAULT_LLAMA_CPP_MODEL_SIZE_BYTES,
   DEFAULT_LLAMA_CPP_MODEL_URI,
   buildLlamaCppModel,
+  resolveLlamaCppModelSource,
 } from "./defaults.js";
 import { formatLlamaCppMemory, type LlamaCppHardware } from "./hardware.js";
 
@@ -20,6 +21,19 @@ type CatalogArtifact = {
   expectedSha256: string;
 };
 
+export type LlamaCppDraftRecipe = {
+  source: string;
+  artifact: CatalogArtifact;
+  memoryBytes: number;
+  platform: NodeJS.Platform;
+  arch: string;
+  backend: "cuda";
+  devices: readonly string[];
+  contextSize: number;
+  type: "draft-dflash2";
+  maxTokens: number;
+};
+
 export type LlamaCppModelRecipe = {
   model: ModelDefinitionConfig;
   sizeBytes: number;
@@ -27,6 +41,7 @@ export type LlamaCppModelRecipe = {
   minimumSystemMemoryBytes: number;
   requiresAcceleration: boolean;
   artifact: CatalogArtifact;
+  draft?: LlamaCppDraftRecipe;
 };
 
 function modelRecipe(params: {
@@ -44,6 +59,7 @@ function modelRecipe(params: {
   maxTokens?: number;
   source?: string;
   cacheFile?: string;
+  draft?: LlamaCppDraftRecipe;
 }): LlamaCppModelRecipe {
   const source = params.source ?? `hf:${params.repository}/${params.file}#${params.revision}`;
   return {
@@ -52,6 +68,7 @@ function modelRecipe(params: {
     memoryBytes: params.memoryGiB * GIB,
     minimumSystemMemoryBytes: params.minimumSystemGiB * GIB,
     requiresAcceleration: params.requiresAcceleration ?? false,
+    ...(params.draft ? { draft: params.draft } : {}),
     artifact: {
       fileName:
         params.cacheFile ??
@@ -66,7 +83,7 @@ function modelRecipe(params: {
 // Ordered by recommendation tier, not a benchmark score. These text-only recipes use
 // native tool templates and 64K context; no unverified vision projector is enabled.
 // Budgets include weights, KV cache, compute buffers, and the concurrent embedding model.
-const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
+export const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
   modelRecipe({
     id: "qwen3.8-27b-ud-q4_k_m",
     name: "Qwen3.8 27B (UD-Q4_K_M)",
@@ -94,6 +111,25 @@ const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
     requiresAcceleration: true,
     reasoning: true,
     maxTokens: 16384,
+    draft: {
+      source:
+        "hf:z-lab/Muse-Glimmer-30B-DFlash2-GGUF/Muse-Glimmer-30B-DFlash2-Q4_K_M.gguf#880882627431093d99d3b2368efb4a6fcf12d4cb",
+      artifact: {
+        fileName:
+          "hf_z-lab_Muse-Glimmer-30B-DFlash2-GGUF_880882627431093d99d3b2368efb4a6fcf12d4cb_Muse-Glimmer-30B-DFlash2-Q4_K_M.gguf",
+        url: "https://huggingface.co/z-lab/Muse-Glimmer-30B-DFlash2-GGUF/resolve/880882627431093d99d3b2368efb4a6fcf12d4cb/Muse-Glimmer-30B-DFlash2-Q4_K_M.gguf?download=true",
+        expectedSize: 1_645_657_280,
+        expectedSha256: "93dbfb6f88e4645dec1347cf93f9d6fc80b90d413038722385b2a8e53565c949",
+      },
+      memoryBytes: 3 * GIB,
+      platform: "linux",
+      arch: "x64",
+      backend: "cuda",
+      devices: ["NVIDIA L40S"],
+      contextSize: 65536,
+      type: "draft-dflash2",
+      maxTokens: 15,
+    },
   }),
   modelRecipe({
     id: "gemma-4-26b-a4b-it-ud-q4_k_m",
@@ -174,8 +210,38 @@ const LLAMA_CPP_MODEL_RECIPES: readonly LlamaCppModelRecipe[] = [
 ];
 
 export function resolveLlamaCppCatalogArtifact(source: string): CatalogArtifact | undefined {
-  return LLAMA_CPP_MODEL_RECIPES.find((recipe) => recipe.model.params?.modelPath === source)
-    ?.artifact;
+  return (
+    findLlamaCppModelRecipe(source)?.artifact ??
+    LLAMA_CPP_MODEL_RECIPES.find((recipe) => recipe.draft?.source === source)?.draft?.artifact
+  );
+}
+
+export function findLlamaCppModelRecipe(source: string): LlamaCppModelRecipe | undefined {
+  return LLAMA_CPP_MODEL_RECIPES.find((recipe) => recipe.model.params?.modelPath === source);
+}
+
+export function resolveLlamaCppDraftRecipe(
+  model: Pick<ModelDefinitionConfig, "id" | "params" | "contextTokens">,
+  hardware: LlamaCppHardware,
+): LlamaCppDraftRecipe | undefined {
+  const recipe = findLlamaCppModelRecipe(resolveLlamaCppModelSource(model));
+  const draft = recipe?.draft;
+  const contextSize = model.params?.contextSize ?? model.contextTokens;
+  if (
+    !recipe ||
+    !draft ||
+    hardware.platform !== draft.platform ||
+    hardware.arch !== draft.arch ||
+    hardware.accelerator.kind !== "cuda" ||
+    hardware.accelerator.devices.length !== 1 ||
+    !draft.devices.includes(hardware.accelerator.devices[0]!.name) ||
+    typeof contextSize !== "number" ||
+    contextSize > draft.contextSize ||
+    hardware.totalMemoryBytes < recipe.minimumSystemMemoryBytes
+  ) {
+    return undefined;
+  }
+  return draft;
 }
 
 type LlamaCppRecommendation =
@@ -260,6 +326,16 @@ export function resolveLlamaCppDiskBudget(
   return { kind: "available", modelDiskBudget, runtimeDiskBytes };
 }
 
+// Keep measured values readable without rounding a refusal up to a whole-GiB threshold.
+function formatMeasuredMemory(bytes: number): string {
+  const gib = bytes / GIB;
+  const rounded = Number(gib.toFixed(2));
+  if (rounded === 0 && bytes > 0) {
+    return "less than 0.01 GiB";
+  }
+  return `${Number.isInteger(rounded) && rounded > gib ? "just under " : ""}${rounded} GiB`;
+}
+
 export function recommendLlamaCppModel(
   hardware: LlamaCppHardware,
   backend: "cpu" | "metal" | "cuda",
@@ -294,11 +370,44 @@ export function recommendLlamaCppModel(
       reason: `${recipe.model.name} fits the ${formatLlamaCppMemory(memoryBudgetBytes)} ${placement} budget with a 64K context. Runtime verification checks the actual model before activation.`,
     };
   }
-  return {
-    kind: "unavailable",
-    reason:
-      candidates.length > 0
-        ? "There is not enough free disk space for a recommended model, embeddings, and the runtime. Free space in the model cache and retry setup."
-        : `No recommended model fits the current ${formatLlamaCppMemory(Math.max(0, memoryBudgetBytes))} memory budget. Close other applications and retry, or configure an existing GGUF or external server. For local memory search without a chat model, an embedding-only local server (about 0.3 GB for the default embedding model) can fit instead. Set memory.search.provider to "local" with openclaw config set memory.search.provider local, then re-run openclaw models auth login --provider llama-cpp --method local using the same profile for both commands.`,
-  };
+  if (candidates.length > 0) {
+    return {
+      kind: "unavailable",
+      reason:
+        "There is not enough free disk space for a recommended model, embeddings, and the runtime. Free space in the model cache and retry setup.",
+    };
+  }
+  const smallestRecipe = LLAMA_CPP_MODEL_RECIPES.filter(
+    (recipe) => hardware.totalMemoryBytes >= recipe.minimumSystemMemoryBytes,
+  ).toSorted((a, b) => a.memoryBytes - b.memoryBytes)[0];
+  const minimumSystemMemoryBytes = Math.min(
+    ...LLAMA_CPP_MODEL_RECIPES.map((recipe) => recipe.minimumSystemMemoryBytes),
+  );
+  const explanation = [
+    `No recommended model fits the current ${formatMeasuredMemory(memoryBudgetBytes)} memory budget.`,
+    `Usable host memory: ${formatMeasuredMemory(hardware.totalMemoryBytes)} total, ${formatMeasuredMemory(hardware.availableMemoryBytes)} available now.`,
+  ];
+  if (smallestRecipe) {
+    explanation.push(
+      `The smallest recipe eligible for this host, ${smallestRecipe.model.name}, needs a ${formatLlamaCppMemory(smallestRecipe.memoryBytes)} memory budget.`,
+    );
+    if (hardware.availableMemoryBytes < smallestRecipe.memoryBytes) {
+      explanation.push(
+        `It needs about ${formatLlamaCppMemory(smallestRecipe.memoryBytes)} available (${formatMeasuredMemory(smallestRecipe.memoryBytes - hardware.availableMemoryBytes)} more). Close other applications and retry.`,
+      );
+    }
+    if (backend === "cuda") {
+      explanation.push(
+        "CUDA also requires this budget on a single GPU after GPU headroom; freeing host memory alone may not be enough.",
+      );
+    }
+  } else {
+    explanation.push(
+      `This host is below every recommended recipe's minimum system memory (at least ${formatLlamaCppMemory(minimumSystemMemoryBytes)} total required). The operating system reports usable memory, which can be less than the installed RAM. Freeing memory cannot make a recommended model fit.`,
+    );
+  }
+  explanation.push(
+    'Configure an existing GGUF or external server. For local memory search without a chat model, an embedding-only local server (about 0.3 GB for the default embedding model) can fit instead. Set memory.search.provider to "local" with openclaw config set memory.search.provider local, then re-run openclaw models auth login --provider llama-cpp --method local using the same profile for both commands.',
+  );
+  return { kind: "unavailable", reason: explanation.join(" ") };
 }

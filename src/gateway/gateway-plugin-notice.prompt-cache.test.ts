@@ -132,6 +132,6 @@ it("keeps the foreground prompt prefix when a plugin posts a transcript-only not
   // The queued system event reaches only the next turn's appended input.
   expect(previous.history.join("\n")).not.toContain(SYSTEM_EVENT_TEXT);
   expect(appended).toContain(SYSTEM_EVENT_TEXT);
-  // The transcript-only notice row never enters model context (#189964 contract).
+  // The transcript-only notice row never enters model context.
   expect(JSON.stringify(after)).not.toContain(NOTICE_TEXT);
 }, 180_000);

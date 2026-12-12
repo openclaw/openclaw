@@ -2,12 +2,15 @@
  * Detects providers whose model selections are backed by CLI runtimes.
  */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveManifestActivationPluginIds } from "../plugins/activation-planner.js";
 import { resolveRuntimeCliBackends } from "../plugins/cli-backends.runtime.js";
 import { isInstalledPluginEnabled } from "../plugins/installed-plugin-index.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { resolveProviderRefOwnership } from "../plugins/providers.js";
 import { getActivePluginRegistryWorkspaceDirFromState } from "../plugins/runtime-state.js";
 import { normalizeProviderId } from "./model-ref-shared.js";
+import { findNormalizedProviderValue } from "./model-selection-normalize.js";
 
 export type CliProviderClassifier = (provider: string) => boolean;
 
@@ -74,4 +77,28 @@ export function isCliProvider(
     (id) => normalizeProviderId(id) === normalized,
   );
   return Boolean(backendId);
+}
+
+export function isAgentHarnessProvider(
+  provider: string,
+  cfg?: OpenClawConfig,
+  metadataSnapshot?: PluginMetadataSnapshot,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (findNormalizedProviderValue(cfg?.models?.providers, provider)) {
+    return false;
+  }
+  const snapshot = resolveSetupCliBackendSnapshot(cfg, metadataSnapshot);
+  if (
+    resolveProviderRefOwnership({ provider, config: cfg, metadataSnapshot: snapshot }).status !==
+    "unowned"
+  ) {
+    return false;
+  }
+  return resolveManifestActivationPluginIds({
+    trigger: { kind: "agentHarness", runtime: provider },
+    config: cfg,
+    manifestRecords: snapshot.plugins,
+    requireExplicitManifestOwnerTrust: true,
+  }).some((pluginId) => isInstalledPluginEnabled(snapshot.index, pluginId, cfg, env));
 }

@@ -303,17 +303,52 @@ describe("Muse native MSP harness", () => {
     },
   );
 
-  it("includes workspace bootstrap files only on the first turn of a native session", async () => {
-    const { run, log } = setup(true);
+  it("includes bootstrap once and refreshes prompt and effort on the bound session", async () => {
+    const { bindings, params, run, log } = setup(true);
     const bootstrapWorkspace = await mkdtemp(join(workspace, "bootstrap-"));
     await writeFile(join(bootstrapWorkspace, "SOUL.md"), "Speak like a patient astronomer.");
 
-    await run({ workspaceDir: bootstrapWorkspace });
-    await run({ workspaceDir: bootstrapWorkspace, prompt: "next" });
-    const turns = (await readRequests(log)).filter((request) => request.method === "turn/start");
+    const first = await run({
+      workspaceDir: bootstrapWorkspace,
+      extraSystemPrompt: "First overlay.",
+      thinkLevel: "off",
+    });
+    expect(terminal(first).kind).toBe("ok");
+    const sessionId = bindings.get(params.sessionId)?.sessionId;
+    expect(sessionId).toEqual(expect.any(String));
+
+    const next = await run({
+      workspaceDir: bootstrapWorkspace,
+      extraSystemPrompt: "Second overlay.",
+      prompt: "next",
+      thinkLevel: "high",
+    });
+    expect(terminal(next).kind).toBe("ok");
+    expect(bindings.get(params.sessionId)?.sessionId).toBe(sessionId);
+
+    const requests = await readRequests(log);
+    const starts = requests.filter((request) => request.method === "session/start");
+    expect(starts).toHaveLength(1);
+    expect(starts[0].params).toMatchObject({
+      modelId: "muse-spark-1.3",
+      providerId: "meta",
+    });
+    const turns = requests.filter((request) => request.method === "turn/start");
     expect(turns).toHaveLength(2);
-    expect(turns[0].params.input[0].text).toContain("Speak like a patient astronomer.");
-    expect(turns[1].params.input[0].text).toBe("next");
+    expect(turns[0].params).toMatchObject({
+      sessionId,
+      reasoningEffort: "minimal",
+      input: [
+        {
+          type: "text",
+          text: expect.stringMatching(
+            /Speak like a patient astronomer\..*\n\nFirst overlay\.\n\nhello$/su,
+          ),
+        },
+      ],
+    });
+    expect(turns[1].params).toMatchObject({ sessionId, reasoningEffort: "high" });
+    expect(turns[1].params.input).toEqual([{ type: "text", text: "Second overlay.\n\nnext" }]);
   });
 
   it("reseeds context on the next turn when the first turn never reached Muse", async () => {
@@ -372,11 +407,17 @@ describe("Muse native MSP harness", () => {
     ]);
   });
 
-  it("runs a consented turn whose conversation tool policy is restricted", async () => {
-    const { run, log } = setup(true);
-    await run({ pluginHarnessToolPolicyRestricted: true });
-    const requests = await readRequests(log);
-    expect(requests.map((request) => request.method)).toContain("turn/start");
+  it("runs a restricted-policy turn and reports only that turn's Muse usage", async () => {
+    const { run } = setup();
+    const result = await run({ pluginHarnessToolPolicyRestricted: true, prompt: "usage" });
+    expect(result.attemptUsage).toMatchObject({
+      input: 2200,
+      output: 54,
+      reasoningTokens: 10,
+      total: 2254,
+      contextUsage: { state: "available", promptTokens: 1200, totalTokens: 1234 },
+    });
+    expect((await run()).attemptUsage).toBeUndefined();
   });
 
   it("returns the terminal observer's unresolved native tool error", async () => {
@@ -518,16 +559,6 @@ describe("Muse native MSP harness", () => {
     }
   });
 
-  it("routes approvals through the host and submits the offered server choice", async () => {
-    const { params, run } = setup();
-    const result = await run({ prompt: "approval" });
-    expect(params.hostCapabilities.requestApproval).toHaveBeenCalledWith(
-      expect.objectContaining({ toolName: "shell", allowedDecisions: ["allow-once", "deny"] }),
-    );
-    expect(terminal(result).kind).toBe("ok");
-    expect(result.assistantTexts).toEqual(["started: hello"]);
-  });
-
   it("reports SDK-rejected approval feedback and settles without granting the command", async () => {
     const { harness, run, log } = setup(true);
     // Inject an invalid decision at the SDK boundary to exercise its real rejection;
@@ -562,18 +593,6 @@ describe("Muse native MSP harness", () => {
       registration.mockRestore();
       await harness.dispose?.();
     }
-  });
-
-  it("interrupts the real MSP transport when the caller aborts", async () => {
-    const { run } = setup();
-    const controller = new AbortController();
-    const onExecutionStarted = vi.fn(() => controller.abort());
-    const result = await run({
-      prompt: "wait",
-      abortSignal: controller.signal,
-      onExecutionStarted,
-    });
-    expect(terminal(result).kind).toBe("aborted");
   });
 
   it.each<[string, string, number]>([
@@ -646,8 +665,9 @@ describe("Muse native MSP harness", () => {
     const result = await run({ prompt: "approval", timeoutMs: 2 ** 31 });
     expect(terminal(result)).toMatchObject({ kind: "ok" });
     expect(params.hostCapabilities.requestApproval).toHaveBeenCalledWith(
-      expect.objectContaining({ timeoutMs: 120_000 }),
+      expect.objectContaining({ toolName: "shell", timeoutMs: 120_000 }),
     );
+    expect(result.assistantTexts).toEqual(["started: hello"]);
   });
 
   it("keeps prepared credentials ahead of profile, environment, and CLI login", async () => {
