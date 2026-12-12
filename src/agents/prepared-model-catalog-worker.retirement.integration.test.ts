@@ -107,10 +107,14 @@ it("joins a parent capture retired synchronously before its promise is registere
   const retirement = vi
     .spyOn(providerRuntime, "captureProviderSyntheticAuthFacts")
     .mockImplementationOnce((params) => {
-      const pending = capture(params).finally(() => {
-        captureSettled.resolve();
-        return releaseCapture.promise;
-      });
+      const pending = (async () => {
+        try {
+          return await capture(params);
+        } finally {
+          captureSettled.resolve();
+          await releaseCapture.promise;
+        }
+      })();
       markPreparedModelRuntimeSnapshotsStale(undefined, {
         agentIds: new Set([fixture.agentIds[0]!]),
       });
