@@ -58,14 +58,32 @@ final class BackgroundWakeRefreshAttempt: @unchecked Sendable {
 enum OpenClawAppModelRegistry {
     static var appModel: NodeAppModel? {
         didSet {
-            guard let appModel, self.pendingLiveVoiceStart else { return }
-            self.pendingLiveVoiceStart = false
-            appModel.requestLiveVoiceStart()
+            guard let appModel else { return }
+            if self.pendingLiveVoiceStart {
+                self.pendingLiveVoiceStart = false
+                appModel.requestLiveVoiceStart()
+            }
+            if let action = self.pendingHomeScreenAction {
+                self.pendingHomeScreenAction = nil
+                appModel.pendingHomeScreenAction = action
+            }
         }
     }
 
     /// App Intents can arrive before SwiftUI installs the single application model.
     private static var pendingLiveVoiceStart = false
+
+    private static var pendingHomeScreenAction: HomeScreenQuickAction?
+
+    static func handleShortcutItem(_ item: UIApplicationShortcutItem) -> Bool {
+        guard let action = HomeScreenQuickAction(rawValue: item.type) else { return false }
+        if let appModel {
+            appModel.pendingHomeScreenAction = action
+        } else {
+            self.pendingHomeScreenAction = action
+        }
+        return true
+    }
 
     static func requestLiveVoiceStart() {
         guard let appModel else {
@@ -164,6 +182,16 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
             await self.registerForRemoteNotificationsIfEnrollmentReady(application)
         }
         return true
+    }
+
+    func application(
+        _: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options _: UIScene.ConnectionOptions) -> UISceneConfiguration
+    {
+        let configuration = connectingSceneSession.configuration
+        configuration.delegateClass = OpenClawSceneDelegate.self
+        return configuration
     }
 
     func applicationProtectedDataDidBecomeAvailable(_: UIApplication) {

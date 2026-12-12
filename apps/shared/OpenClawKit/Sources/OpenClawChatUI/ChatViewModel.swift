@@ -25,6 +25,12 @@ public final class OpenClawChatViewModel {
     var reactionState = ChatMessageReactionState()
     public let statusStrip = OpenClawChatStatusStrip()
 
+    var isDictationStartRequested = false
+
+    public func requestDictation() {
+        self.isDictationStartRequested = true
+    }
+
     public var input: String = "" {
         didSet {
             guard !self.input.utf8.elementsEqual(oldValue.utf8) else { return }

@@ -2,11 +2,130 @@ import AppIntents
 import Foundation
 import OpenClawChatUI
 import OpenClawKit
+import SwiftUI
 import Testing
 import UIKit
 @testable import OpenClaw
 
 @Suite(.serialized) struct OpenClawAppDelegateTests {
+    @Test @MainActor func `home screen actions are available before first launch`() throws {
+        let items = try #require(Bundle.main.infoDictionary?["UIApplicationShortcutItems"] as? [[String: String]])
+        #expect(items.map { $0["UIApplicationShortcutItemType"] } == [
+            "ai.openclaw.quick-action.new-chat", "ai.openclaw.quick-action.voice-input",
+        ])
+        #expect(items.map { $0["UIApplicationShortcutItemTitle"] } == ["New Chat", "Voice Input"])
+    }
+
+    @Test @MainActor func `home screen actions survive model initialization without starting Live Voice`() {
+        withUserDefaults(["talk.enabled": false]) {
+            let previousModel = OpenClawAppModelRegistry.appModel
+            OpenClawAppModelRegistry.appModel = nil
+            defer { OpenClawAppModelRegistry.appModel = previousModel }
+
+            #expect(OpenClawAppModelRegistry.handleShortcutItem(UIApplicationShortcutItem(
+                type: "ai.openclaw.quick-action.voice-input",
+                localizedTitle: "Voice Input")))
+            let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+            OpenClawAppModelRegistry.appModel = model
+            #expect(model.pendingHomeScreenAction == .voiceInput)
+            #expect(!model.pendingLiveVoiceStart)
+            #expect(!model.talkMode.isEnabled)
+            #expect(!model.isChatDictationPending)
+            #expect(model.newChatRequestID == 0)
+
+            model.pendingHomeScreenAction = nil
+            OpenClawAppModelRegistry.appModel = model
+            #expect(model.pendingHomeScreenAction == nil)
+            #expect(!OpenClawAppModelRegistry.handleShortcutItem(UIApplicationShortcutItem(
+                type: "unknown", localizedTitle: "Unknown")))
+            #expect(model.pendingHomeScreenAction == nil)
+        }
+    }
+
+    @Test @MainActor func `warm scene shortcut callback acknowledges and routes only supported actions`() throws {
+        try withUserDefaults(["talk.enabled": false]) {
+            let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+            let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+            let previousModel = OpenClawAppModelRegistry.appModel
+            OpenClawAppModelRegistry.appModel = model
+            defer { OpenClawAppModelRegistry.appModel = previousModel }
+            let delegate = try #require(scene.delegate as? UIWindowSceneDelegate)
+            var results: [Bool] = []
+            delegate.windowScene?(
+                scene,
+                performActionFor: UIApplicationShortcutItem(
+                    type: "ai.openclaw.quick-action.new-chat",
+                    localizedTitle: "New Chat"))
+            {
+                results.append($0)
+            }
+            #expect(model.pendingHomeScreenAction == .newChat)
+            delegate.windowScene?(
+                scene,
+                performActionFor: UIApplicationShortcutItem(
+                    type: "ai.openclaw.quick-action.voice-input",
+                    localizedTitle: "Voice Input"))
+            {
+                results.append($0)
+            }
+            #expect(model.pendingHomeScreenAction == .voiceInput)
+            delegate.windowScene?(
+                scene, performActionFor: UIApplicationShortcutItem(type: "unknown", localizedTitle: "Unknown"))
+            {
+                results.append($0)
+            }
+            #expect(results == [true, true, false])
+            #expect(model.pendingHomeScreenAction == .voiceInput)
+            #expect(!model.talkMode.isEnabled)
+        }
+    }
+
+    @Test(arguments: [true, false]) @MainActor
+    func `voice input request uses composer dictation once without sending`(beforeMount: Bool) async throws {
+        try await withUserDefaults(["talk.enabled": false]) {
+            let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+            model.enterScreenshotFixtureMode()
+            model.chatPresentation.sync(appModel: model)
+            let chat = try #require(model.chatPresentation.viewModel)
+            defer { chat.detachTransport() }
+            chat.input = "Existing draft"
+            var starts = 0
+            let control = OpenClawChatDictationControl(
+                phase: .idle, isAvailable: true, partialTranscript: "", level: 0,
+                start: {
+                    starts += 1
+                    return "spoken words"
+                }, finish: {}, cancel: {})
+            if beforeMount { chat.requestDictation() }
+            @MainActor func composer(enabled: Bool) -> some View {
+                OpenClawChatView(
+                    viewModel: chat, loadsOnAppear: false, composerChrome: .clean,
+                    isComposerEnabled: enabled, dictationControl: control)
+            }
+            let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+            let window = UIWindow(windowScene: scene)
+            let host = UIHostingController(rootView: composer(enabled: !beforeMount))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true }
+            window.rootViewController?.view.layoutIfNeeded()
+            if beforeMount {
+                #expect(starts == 0)
+                host.rootView = composer(enabled: true)
+            } else {
+                chat.requestDictation()
+            }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while chat.input != "Existing draft spoken words", ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(starts == 1)
+            #expect(chat.input == "Existing draft spoken words")
+            #expect(!chat.isSubmittingDraft)
+            #expect(!model.talkMode.isEnabled)
+        }
+    }
+
     @Test @MainActor func `background refresh task is permitted and launchable from the app bundle`() throws {
         // BGTaskScheduler rejects submit with .notPermitted unless the identifier is listed
         // and the `fetch` background mode is declared; both contracts live in the app Info.plist.

@@ -971,6 +971,19 @@ same iOS limits as Talk started inside the app.
   while queued updates can arrive later in the background.
 - Reconnect fails after reinstall: the Keychain pairing token was cleared; re-pair the node.
 
+## Home Screen quick actions
+
+Touch and hold the OpenClaw icon, then choose **New Chat** to open a fresh native
+chat draft, or **Voice Input** to start dictating into the selected chat. Voice
+Input uses the composer's microphone flow: **Done** adds recognized words to the
+draft and **Cancel** discards them. It does not send a message, record an audio
+attachment, or start Live Voice.
+
+The actions work when the app is closed or already running. A request waits for
+startup and onboarding to finish. Microphone and speech-recognition permissions
+still apply. Finish an existing recording or attachment before starting Voice
+Input.
+
 ## Related docs
 
 - [Pairing](/channels/pairing)

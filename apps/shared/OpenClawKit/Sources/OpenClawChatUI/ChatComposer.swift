@@ -388,8 +388,17 @@ struct OpenClawChatComposer: View {
             }
     }
 
+    private var isRequestedDictationReady: Bool {
+        self.viewModel.isDictationStartRequested && self.isComposerEnabled && self.dictationControl?.isAvailable == true
+    }
+
     private var lifecycleComposer: some View {
         self.recorderLifecycleComposer
+            .onChange(of: self.isRequestedDictationReady, initial: true) { _, ready in
+                guard ready, let control = self.dictationControl else { return }
+                self.viewModel.isDictationStartRequested = false
+                ChatDictationActions.start(control, task: self.$dictationTask, viewModel: self.viewModel)
+            }
             .onChange(of: ObjectIdentifier(self.viewModel)) { _, _ in
                 self.viewModel.loadSlashCommandsIfNeeded()
             }
@@ -399,6 +408,7 @@ struct OpenClawChatComposer: View {
                     self.addSheetBranchFocusOwner = nil
                 }
                 #endif
+                self.viewModel.isDictationStartRequested = false
                 ChatDictationActions.cancel(task: self.$dictationTask, control: self.dictationControl)
                 #if !os(macOS)
                 self.dismissAttachmentCapture()
@@ -412,6 +422,7 @@ struct OpenClawChatComposer: View {
                 #if os(iOS)
                 self.addSheetBranchFocusOwner = nil
                 #endif
+                self.viewModel.isDictationStartRequested = false
                 ChatDictationActions.cancel(task: self.$dictationTask, control: self.dictationControl)
                 #if !os(macOS)
                 self.dismissAttachmentCapture()

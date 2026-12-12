@@ -45,6 +45,7 @@ struct RootTabs: View {
         let isRecording: Bool
         let isAttachmentOwnerPinned: Bool
         let newChatRequestID: Int
+        let hasPreparedClientDatabases: Bool
         let authority: GatewayConnectConfig.ControlUIInputs?
     }
 
@@ -205,6 +206,7 @@ struct RootTabs: View {
             isRecording: self.appModel.voiceNoteRecorder.ownsPendingChatAttachment,
             isAttachmentOwnerPinned: self.appModel.chatPresentation.viewModel?.isAttachmentOwnerPinned == true,
             newChatRequestID: self.appModel.newChatRequestID,
+            hasPreparedClientDatabases: self.appModel.hasPreparedClientDatabases,
             authority: self.appModel.activeGatewayConnectConfig?.controlUIInputs)
     }
 
@@ -698,6 +700,10 @@ struct RootTabs: View {
                 guard !newValue else { return }
                 self.maybeRequestLocalNetworkAccess(reason: "onboarding_dismissed")
             }
+            .onChange(of: self.readyHomeScreenAction, initial: true) { _, action in
+                guard let action else { return }
+                self.handleHomeScreenQuickAction(action)
+            }
             .onChange(of: self.appModel.pendingLiveVoiceStart) { _, _ in
                 self.handleLiveVoiceStartRequest()
             }
@@ -899,6 +905,44 @@ extension RootTabs {
     private func handleOpenChatRequest(_ requestID: Int) {
         guard self.appModel.consumeOpenChatRequest(requestID) else { return }
         self.selectSidebarDestination(.chat)
+    }
+
+    private var readyHomeScreenAction: HomeScreenQuickAction? {
+        guard self.didApplyInitialChatSession, self.didEvaluateOnboarding,
+              self.scenePhase == .active, !self.appModel.isBackgrounded, !self.showOnboarding,
+              self.appModel.chatPresentation.viewModel != nil
+        else { return nil }
+        return self.appModel.pendingHomeScreenAction
+    }
+
+    private func handleHomeScreenQuickAction(_ action: HomeScreenQuickAction) {
+        guard let viewModel = self.appModel.chatPresentation.viewModel else { return }
+        self.appModel.pendingHomeScreenAction = nil
+        self.presentedSheet = nil
+        self.isSearchPresented = false
+        self.pendingSearchTarget = nil
+        self.subagentChat = nil
+        self.showGatewayProblemDetails = false
+        self.selectSidebarDestination(.chat)
+        switch action {
+        case .newChat:
+            if !viewModel.startNewChatDraft(focusComposer: UIDevice.current.userInterfaceIdiom == .phone) {
+                self.appModel.toasts.post(OpenClawToast(
+                    String(localized: "Finish the current chat action before starting a new chat."),
+                    systemImage: "bubble.left",
+                    kind: .warning))
+            }
+        case .voiceInput:
+            guard !self.appModel.isChatDictationPending, !self.appModel.isChatDictationActive else { return }
+            guard !viewModel.isAttachmentOwnerPinned, !self.appModel.isTalkCaptureActive else {
+                self.appModel.toasts.post(OpenClawToast(
+                    String(localized: "Finish the current recording or attachment before starting Voice Input."),
+                    systemImage: "mic.slash",
+                    kind: .warning))
+                return
+            }
+            viewModel.requestDictation()
+        }
     }
 
     private func handleLiveVoiceStartRequest() {
