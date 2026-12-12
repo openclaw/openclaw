@@ -864,7 +864,9 @@ suite.define(() => {
               .slice(finalBoundary)
               .findLast((request) => request.key === alpha.key);
             const reply =
-              last && last.at >= (finalCountAt ?? Infinity)
+              // The observer runs as a microtask after the flush that sends the read, so allow
+              // a few milliseconds; an older count's read precedes the final paint by far more.
+              last && last.at >= (finalCountAt ?? Infinity) - 50
                 ? usage.state.responses.find((response) => response.id === last.id)
                 : undefined;
             return reply?.ok && !reply.computing && !reply.partial && reply.totalCost !== null
