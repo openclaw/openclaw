@@ -120,16 +120,21 @@ async function stageSandboxMediaIntoWorkspace(
     params.assertCurrent?.();
   };
   const channel = ctx.Surface ?? ctx.Provider;
-  const stagingMaxBytes = resolveStagedInputMaxBytes(cfg, channel, ctx.AccountId);
-  // A streamed copy may take whatever the channel admitted for download; the buffered SSH
-  // bridge copy keeps the staging cap.
-  const channelLimit = channel
-    ? resolveChannelMediaLimit({ cfg, channel, accountId: ctx.AccountId })
-    : undefined;
-  const streamedStagingMaxBytes =
-    channelLimit && channelLimit.source !== "default"
-      ? Math.max(stagingMaxBytes, channelLimit.maxBytes)
-      : stagingMaxBytes;
+  const resolveStagingLimits = () => {
+    const stagingMaxBytes = resolveStagedInputMaxBytes(cfg, channel, ctx.AccountId);
+    // A streamed copy may take whatever the channel admitted for download; the buffered SSH
+    // bridge copy keeps the staging cap.
+    const channelLimit = channel
+      ? resolveChannelMediaLimit({ cfg, channel, accountId: ctx.AccountId })
+      : undefined;
+    return {
+      stagingMaxBytes,
+      streamedStagingMaxBytes:
+        channelLimit && channelLimit.source !== "default"
+          ? Math.max(stagingMaxBytes, channelLimit.maxBytes)
+          : stagingMaxBytes,
+    };
+  };
   assertInputCurrent();
   const media = normalizeMediaFacts(ctx.media);
   const pathEntries = media.flatMap((fact, index) =>
@@ -242,6 +247,7 @@ async function stageSandboxMediaIntoWorkspace(
 
   for (const entry of pathEntries) {
     assertCurrent();
+    const { stagingMaxBytes, streamedStagingMaxBytes } = resolveStagingLimits();
     const source = await resolveStageableMediaSource(entry.path);
     if (!source) {
       console.warn(`Staging skipped for ${entry.path}: unable to resolve a stageable source`);
@@ -464,7 +470,11 @@ async function stageSandboxMediaIntoWorkspace(
   if (unavailable.size > 0) {
     const notes = [...unavailable.values()];
     for (const target of new Set([ctx, sessionCtx])) {
-      target.ChannelPromptContext = [...(target.ChannelPromptContext ?? []), ...notes];
+      const existing = target.ChannelPromptContext ?? [];
+      target.ChannelPromptContext = [
+        ...existing,
+        ...notes.filter((note) => !existing.includes(note)),
+      ];
     }
   }
   if (staged.size === 0) {
