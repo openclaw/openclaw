@@ -149,8 +149,9 @@ describe("first publication of a generated fallback branch", () => {
     expect(() => held.readCurrent()).not.toThrow();
     expect(await f.remoteRefs()).toEqual([`refs/heads/${READABLE}`]);
     expect(await f.recorded()).toEqual({ registry: READABLE, session: READABLE });
-    // The local checkout keeps its branch; publication pushes HEAD to the recorded one.
-    expect(await f.git("symbolic-ref", "--short", "HEAD")).toBe(FALLBACK);
+    // Retirement and restore read refs/heads/<recorded branch>, so the checkout follows the name.
+    expect(await f.git("symbolic-ref", "--short", "HEAD")).toBe(READABLE);
+    expect(await f.git("branch", "--list", FALLBACK)).toBe("");
 
     const firstHead = (await f.git("ls-remote", f.remote, READABLE)).split(/\s/u)[0];
     await patchSessionEntryCore(
@@ -213,6 +214,7 @@ describe("first publication of a generated fallback branch", () => {
     await recordPublishedSessionBranch(scope, record, READABLE);
 
     expect(await f.recorded()).toEqual({ registry: FALLBACK, session: "openclaw/elsewhere" });
+    expect(await f.git("symbolic-ref", "--short", "HEAD")).toBe(FALLBACK);
   });
 
   it("keeps a fallback branch that was already published", async () => {

@@ -10,6 +10,7 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { runPublicationCommand } from "./github-publication-git-transport.js";
 import { resolveExplicitSessionName } from "./session-title-state.js";
 
 const log = createSubsystemLogger("session-worktree");
@@ -46,9 +47,11 @@ export function readableFirstPublicationBranch(
 }
 
 /**
- * Records the branch a first publication pushed as the session's `worktree.branch`. The registry
- * row is the authority and the session binding mirrors it. Best effort: the push already
- * succeeded, and a later publication derives the same name while the fallback is unpublished.
+ * Records the branch a first publication pushed as the session's `worktree.branch`. The local
+ * branch is renamed first (files and HEAD commit stay), because retirement, restore and eviction
+ * read `refs/heads/<branch>` in the checkout. The registry row is the authority and the session
+ * binding mirrors it. Best effort: the push already succeeded, and a later publication derives
+ * the same name while the fallback is unpublished.
  */
 export async function recordPublishedSessionBranch(
   scope: SessionAccessScope,
@@ -65,8 +68,19 @@ export async function recordPublishedSessionBranch(
       { branch: to },
       { workerAuthority: { predicates: [{ kind: "live-binding", record: from }] } },
     );
+  const renameLocalBranch = async (from: string, to: string) => {
+    const renamed = await runPublicationCommand(["git", "branch", "-m", from, to], {
+      cwd: worktree.path,
+    });
+    if (renamed.code !== 0) {
+      throw new Error(`git branch -m failed: ${renamed.stderr.toString().trim()}`);
+    }
+  };
+  let localRenamed = false;
   let registryRecorded = false;
   try {
+    await renameLocalBranch(worktree.branch, branch);
+    localRenamed = true;
     await setRegistryBranch(worktree, branch);
     registryRecorded = true;
     const patched = await patchSessionEntryCore(
@@ -82,10 +96,13 @@ export async function recordPublishedSessionBranch(
     }
   } catch (error) {
     // Turn admission refuses a session whose binding and registry name differ, so undo the
-    // registry write; the next publication derives the same branch and records it again.
-    // A Gateway stop between the two writes is an accepted gap.
+    // writes; the next publication derives the same branch and records it again.
+    // A Gateway stop between the writes is an accepted gap.
     if (registryRecorded) {
       await setRegistryBranch({ ...worktree, branch }, worktree.branch).catch(() => undefined);
+    }
+    if (localRenamed) {
+      await renameLocalBranch(branch, worktree.branch).catch(() => undefined);
     }
     log.warn("Published session branch was not recorded", {
       worktreeId: worktree.id,
