@@ -132,6 +132,32 @@ it.for([
     expect(request.images?.map(({ data }) => data)).toEqual(
       images.filter((_, index) => !missing || index !== 1).map(({ data }) => data),
     );
+    if (missing) {
+      await Promise.all([fs.unlink(images[0]!.path), fs.unlink(images[2]!.path)]);
+      Object.assign(
+        context,
+        await prepareCliSessionHistoryInput({
+          workspaceDir: dir,
+          prompt: "Review the screenshots",
+          messages: [
+            {
+              role: "user",
+              content: "Original screenshots",
+              images: images.map(({ id }, slot) => ({
+                kind: "image",
+                url: `media://inbound/${id}`,
+                slot,
+              })),
+            },
+          ],
+        }),
+      );
+      context.params.controlOperation = "fork";
+      await executePreparedCliRun(context);
+      expect(execute.mock.lastCall?.[0].promptContext?.appendContext).toContain(
+        "Attached screenshots in order: none. Other numbered screenshots are unavailable.",
+      );
+    }
   },
 );
 

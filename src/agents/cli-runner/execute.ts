@@ -239,8 +239,8 @@ export async function executePreparedCliRun(
     promptContext ??= {};
     let notice: string | undefined;
     const imageFactIndexes = readRuntimePromptImageFactIndexes(forkImages);
-    if (imageFactIndexes) {
-      const numbers = imageFactIndexes.flatMap((index, i) =>
+    if (historyImages || imageFactIndexes) {
+      const numbers = (imageFactIndexes ?? []).flatMap((index, i) =>
         index !== null && inherited.includes(forkImages[i]!) ? [index + 1] : [],
       );
       notice = `Attached screenshots in order: ${numbers.join(", ") || "none"}. Other numbered screenshots are unavailable.`;
