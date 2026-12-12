@@ -9,7 +9,10 @@ const CHANNEL_PARTIAL_DELIVERY_ERROR_CODE = "CHANNEL_PARTIAL_DELIVERY";
 type ChannelPartialDeliveryEnvelope = {
   cause?: unknown;
   code: typeof CHANNEL_PARTIAL_DELIVERY_ERROR_CODE;
-  deliveryResult: ChannelDeliveryOutcome & { visibleReplySent: true };
+  deliveryResult: ChannelDeliveryOutcome & {
+    visibleReplySent: true;
+    attemptedMediaCount?: number;
+  };
 };
 
 export type ChannelPartialDeliveryError = Error & ChannelPartialDeliveryEnvelope;
@@ -17,7 +20,7 @@ export type ChannelPartialDeliveryError = Error & ChannelPartialDeliveryEnvelope
 /** Preserves provider-visible delivery facts when a later native operation fails. */
 export function createChannelPartialDeliveryError(
   cause: unknown,
-  deliveryResult: ChannelDeliveryOutcome & { visibleReplySent: true },
+  deliveryResult: ChannelPartialDeliveryEnvelope["deliveryResult"],
 ): ChannelPartialDeliveryError & { sentBeforeError: true; visibleReplySent: true } {
   return Object.assign(new Error(formatErrorMessage(cause), { cause }), {
     code: "CHANNEL_PARTIAL_DELIVERY" as const,

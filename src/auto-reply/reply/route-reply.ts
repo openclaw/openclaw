@@ -213,12 +213,19 @@ async function routeReplyOperation(
   assertGatewayCurrent?: () => void,
 ): Promise<RouteReplyResult> {
   const { channel, to, accountId, threadId, cfg, abortSignal } = params;
-  const suppress = (reason?: "suppressed" | "channel_transform"): RouteReplyResult => ({
-    ok: true,
-    delivered: false,
-    ...(reason ? { suppressed: true } : {}),
-    ...(reason === "channel_transform" ? { reason } : {}),
-  });
+  const suppress = (
+    reason?: "suppressed" | "channel_transform" | "adapter_returned_no_send",
+  ): RouteReplyResult => {
+    if (reason && reason !== "adapter_returned_no_send") {
+      params.onFinalDelivery?.({ status: "rejected" });
+    }
+    return {
+      ok: true,
+      delivered: false,
+      ...(reason ? { suppressed: true } : {}),
+      ...(reason === "channel_transform" ? { reason } : {}),
+    };
+  };
   const payload = operation.kind === "raw" ? operation.payload : operation.plan.payload;
   if (operation.kind === "raw" && shouldSuppressReasoningPayload(payload)) {
     return suppress("suppressed");
@@ -394,7 +401,7 @@ async function routeReplyOperation(
       });
       params.onFinalDelivery({
         status,
-        route: evidence.captionMissing ? undefined : physical[0],
+        route: evidence.caption === "missing" ? undefined : (evidence.caption ?? physical[0]),
         mediaRoutes,
       });
       return;
@@ -523,12 +530,14 @@ async function routeReplyOperation(
       const queueCustody = isOutboundDeliveryError(send.error)
         ? send.error.queueCustody
         : undefined;
-      if (queueCustody === "held" && !ambiguous && !evidence?.media?.includes("rejected")) {
+      const rejectedPart =
+        evidence?.caption === "rejected" || evidence?.media?.includes("rejected");
+      if (queueCustody === "held" && !ambiguous && !rejectedPart) {
         evidence = undefined;
       }
       if (findPlatformMessageRejectedError(send.error) && !evidence?.media) {
         params.onFinalDelivery?.({ status: "rejected" });
-      } else if (ambiguous || queueCustody === "held" || evidence?.media?.includes("rejected")) {
+      } else if (ambiguous || queueCustody === "held" || rejectedPart) {
         reportFinalDelivery("pending", send.status === "partial_failed" ? send.receipt : undefined);
       }
       return {
@@ -549,7 +558,7 @@ async function routeReplyOperation(
         send.reason === "empty_after_message_sending_hook" ||
         send.reason === "empty_after_reply_payload_sending_hook")
     ) {
-      return suppress("suppressed");
+      return suppress(send.reason === "adapter_returned_no_send" ? send.reason : "suppressed");
     }
     if (send.status === "suppressed" && durableMessageBatchMayHaveReachedRecipient(send)) {
       reportFinalDelivery("pending", send.receipt);
