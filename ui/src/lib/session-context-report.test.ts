@@ -181,7 +181,7 @@ it("shares pending reads, cached tab return and explicit refresh while releasing
   updated.resolve(response({ ...report, generatedAt: 2 }));
   await refresh;
   expect(request).toHaveBeenCalledTimes(3);
-  expect(store.get(finalTarget).report).toEqual(report);
+  expect(store.get(finalTarget)).toMatchObject({ report: { generatedAt: 2 }, loading: true });
   const finalRead = store.refresh(finalTarget);
   latest.resolve(response({ ...report, generatedAt: 3 }));
   await finalRead;
@@ -236,6 +236,83 @@ it("fences a pending response across same-client reconnect and reloads only acti
   publish(connected);
   expect(request).toHaveBeenCalledTimes(2);
   store.unwatch(owner);
+});
+
+it("paints the last known breakdown on remount and reconnect, never across scopes", async () => {
+  const { gateway, publish, request, store } = setup();
+  const withCost = (value: SessionSystemPromptReport) => ({
+    sessions: [
+      {
+        key: target.sessionKey,
+        sessionId: target.sessionId,
+        contextWeight: value,
+        usage: { totalCost: 1.5, missingCostEntries: 0, input: 10, output: 5 },
+      },
+    ],
+  });
+  const first = {};
+  request.mockResolvedValueOnce(withCost(report));
+  store.watch(first, target);
+  await store.refresh(target);
+  store.unwatch(first);
+
+  const pending = createDeferredCore<ReturnType<typeof withCost>>();
+  request.mockReturnValueOnce(pending.promise);
+  const second = {};
+  onTestFinished(() => store.unwatch(second));
+  const later = { ...target, used: target.used + 4000 };
+  store.watch(second, later);
+  expect(store.get(later)).toMatchObject({ report, cost: { usd: 1.5 }, loading: true });
+  expect(store.get({ ...later, sessionId: "other" })).toMatchObject({ report: null, cost: null });
+  expect(store.get({ ...later, model: "other-model" }).report).toBeNull();
+  pending.resolve(withCost({ ...report, generatedAt: 2 }));
+  await store.refresh(later);
+  expect(store.get(later)).toMatchObject({ report: { generatedAt: 2 }, loading: false });
+
+  const connected = gateway.snapshot;
+  publish({ ...connected, phase: "reconnecting" });
+  expect(store.get(later)).toMatchObject({ report: { generatedAt: 2 }, offline: true });
+  request.mockReturnValueOnce(new Promise(() => {}));
+  publish(connected);
+  expect(store.get(later)).toMatchObject({
+    report: { generatedAt: 2 },
+    cost: { usd: 1.5 },
+    loading: true,
+  });
+
+  publish({ ...connected, hello: gatewayHelloForMethods([], ["operator.sessions.read"]) });
+  request.mockResolvedValueOnce(withCost(report));
+  publish(connected);
+  expect(store.get(later)).toMatchObject({ report: null, cost: null });
+  await store.refresh(later);
+  expect(store.get(later).report).toEqual(report);
+  request.mockReturnValue(new Promise(() => {}));
+  Object.assign(gateway, { connectionRevision: gateway.connectionRevision + 1 });
+  publish({ ...connected });
+  expect(store.get(later)).toMatchObject({ report: null, cost: null });
+});
+
+it("shows a read that lands after the token count moved, then refreshes the total once", async () => {
+  const first = createDeferredCore<ReturnType<typeof response>>();
+  const second = createDeferredCore<ReturnType<typeof response>>();
+  const { request, store } = setup(first.promise, second.promise);
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  const latest = { ...target, used: target.used + 16_000 };
+  store.watch(owner, { ...target, used: target.used + 8_000 });
+  store.watch(owner, latest);
+  expect(request).toHaveBeenCalledTimes(1);
+  const read = store.refresh(latest);
+  first.resolve(response());
+  await read;
+  expect(store.get(latest)).toMatchObject({ report, loading: true });
+  expect(request).toHaveBeenCalledTimes(2);
+  const refresh = store.refresh(latest);
+  second.resolve(response({ ...report, generatedAt: 2 }));
+  await refresh;
+  expect(store.get(latest)).toMatchObject({ report: { generatedAt: 2 }, loading: false });
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
 it.each(["sessionId", "model", "provider"] as const)(

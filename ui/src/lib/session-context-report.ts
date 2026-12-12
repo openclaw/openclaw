@@ -51,6 +51,7 @@ type Entry = {
   retry: ReturnType<typeof createGatewayRetryOwner>;
   request?: { controller: AbortController; promise: Promise<SessionContextReportOutcome> };
 };
+const KNOWN_LIMIT = 32;
 const stores = new WeakMap<ApplicationGateway, ReturnType<typeof createSessionContextReports>>();
 const keyFor = (target: SessionContextReportTarget) =>
   JSON.stringify([
@@ -64,6 +65,8 @@ const keyFor = (target: SessionContextReportTarget) =>
 function createSessionContextReports(gateway: ApplicationGateway) {
   const changes = createChangeListeners();
   const entries = new Map<string, Entry>();
+  // Last accepted values per exact target, kept across remounts and reconnects in one scope.
+  const known = new Map<string, Pick<SessionContextReportSnapshot, "report" | "cost">>();
   const watchers = new Map<object, { key: string; presented: boolean }>();
   const connection = createGatewayConnectionLifecycle(gateway.snapshot);
   let scope = gatewayPresentationScope(gateway).key;
@@ -76,9 +79,10 @@ function createSessionContextReports(gateway: ApplicationGateway) {
   let unsubscribe: (() => void) | undefined;
   let stopVisibility: (() => void) | undefined;
   const visible = () => document.visibilityState !== "hidden";
-  const empty = (): SessionContextReportSnapshot => ({
+  const empty = (key?: string): SessionContextReportSnapshot => ({
     report: null,
     cost: null,
+    ...(key && (canRead() || gateway.snapshot.phase !== "connected") ? known.get(key) : undefined),
     loading: canRead(),
     failed: false,
     offline: gateway.snapshot.phase !== "connected",
@@ -127,7 +131,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       { key: sessionKey, includeContextWeight: true, signal: controller.signal },
     )
       .then((response): SessionContextReportOutcome => {
-        if (!current() || entry.target.used !== target.used) {
+        if (!current()) {
           return "retired";
         }
         entry.retry.reset();
@@ -160,7 +164,12 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           failed: false,
           offline: false,
         };
-        entry.resolved = true;
+        known.delete(key);
+        known.set(key, { report: entry.snapshot.report, cost: entry.snapshot.cost });
+        if (known.size > KNOWN_LIMIT) {
+          known.delete(known.keys().next().value!);
+        }
+        entry.resolved = entry.target.used === target.used;
         return "ready";
       })
       .catch((error: unknown): SessionContextReportOutcome => {
@@ -168,6 +177,9 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           return "retired";
         }
         const transient = isRetryableGatewayReadError(error, "sessions.usage");
+        if (!transient) {
+          known.delete(key);
+        }
         entry.snapshot = {
           report: transient ? entry.snapshot.report : null,
           cost: transient ? entry.snapshot.cost : null,
@@ -198,10 +210,9 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           return;
         }
         delete entry.request;
+        changes.publish();
         if (!entry.resolved && entry.target.used !== target.used && demanded(key)) {
           void load(key, entry);
-        } else {
-          changes.publish();
         }
       });
     entry.request = { controller, promise };
@@ -218,13 +229,16 @@ function createSessionContextReports(gateway: ApplicationGateway) {
     if (!changed && nextScope === scope && nextReadable === readable) {
       return;
     }
+    if (nextScope !== scope || (gateway.snapshot.phase === "connected" && !nextReadable)) {
+      known.clear();
+    }
     readable = nextReadable;
     scope = nextScope;
-    for (const entry of entries.values()) {
+    for (const [key, entry] of entries) {
       cancel(entry);
       entry.retry.reset();
       entry.resolved = false;
-      entry.snapshot = empty();
+      entry.snapshot = empty(key);
     }
     changes.publish();
     for (const [key, entry] of entries) {
@@ -269,7 +283,8 @@ function createSessionContextReports(gateway: ApplicationGateway) {
   return {
     subscribe: changes.subscribe,
     get(target: SessionContextReportTarget): SessionContextReportSnapshot {
-      return entries.get(keyFor(target))?.snapshot ?? empty();
+      const key = keyFor(target);
+      return entries.get(key)?.snapshot ?? empty(key);
     },
     watch(owner: object, target: SessionContextReportTarget, presented = true) {
       if (!unsubscribe) {
@@ -283,7 +298,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       if (!entry) {
         entry = {
           target: { ...target },
-          snapshot: empty(),
+          snapshot: empty(key),
           resolved: false,
           retry: createGatewayRetryOwner(),
         };
