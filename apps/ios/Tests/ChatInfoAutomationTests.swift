@@ -131,7 +131,7 @@ struct ChatInfoAutomationTests {
         """.utf8)
         var job = try JSONDecoder().decode(ChatInfoAutomation.self, from: data)
         #expect(job.status == "Paused")
-        #expect(job.timing(self.formatter) == "0 9 * * FRI#2")
+        #expect(job.timing(self.formatter) == "Second Friday at 9:00 AM")
         #expect(job.detailQuery == [URLQueryItem(name: "job", value: "id /?&")])
         job.lastRunStatus = "error"
         #expect(job.status == "Run failed")
