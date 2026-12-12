@@ -637,9 +637,18 @@ it("keeps owner-only standing within the retained scope and fences control edits
           restored.release();
         }
       }
+      const sessionKey = "agent:main:dashboard:standing-parent";
+      const parent = {
+        sessionId: "standing-parent",
+        lifecycleRevision: "original",
+        updatedAt: 1,
+        createdActor: { type: "human", source: "profile", id: profile.id } as const,
+      };
+      await replaceSessionEntry({ sessionKey }, parent);
       let job = await cron.add(
         {
           name: "standing ceiling",
+          sessionKey,
           enabled: true,
           schedule: { kind: "every", everyMs: 3_600_000 },
           sessionTarget: "isolated",
@@ -649,6 +658,11 @@ it("keeps owner-only standing within the retained scope and fences control edits
         {
           createdActor: { type: "human", source: "profile", id: profile.id },
           operatorSource: source(narrow.snapshot),
+          sourceConversation: {
+            sessionKey,
+            sessionId: parent.sessionId,
+            lifecycleRevision: parent.lifecycleRevision,
+          },
         },
       );
       for (const [patch, client] of [
@@ -665,12 +679,19 @@ it("keeps owner-only standing within the retained scope and fences control edits
         staleJob.enabled = true;
         staleSource.executionRevision = "retained-stale-execution";
         await saveCronStore(storePath, stored);
+        await replaceSessionEntry(
+          { sessionKey },
+          { ...parent, sessionId: "reset-parent", lifecycleRevision: "reset" },
+        );
         await dispatchGatewayRequestInProcess(
           "cron.update",
           { id: job.id, patch: { enabled: false } },
           { client: broad.client, context, hasCurrentClientAuthority: () => true },
         );
         expect((await cron.readJob(job.id))?.operatorSource).toEqual(staleSource);
+        expect((await cron.readJob(job.id))?.sourceConversation).toEqual(
+          staleJob.sourceConversation,
+        );
         await expect(cron.update(job.id, { enabled: true })).rejects.toThrow(
           /sign-in.*Automations/i,
         );

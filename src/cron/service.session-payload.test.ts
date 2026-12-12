@@ -178,6 +178,7 @@ describe("ordinary session agent turns", () => {
         job.id,
         { enabled: false },
         {
+          sourceConversation: { sessionKey: "agent:main:replacement", sessionId: "reset" },
           operatorSource: source,
           operatorSourceCaptured: true,
           operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(
@@ -186,6 +187,7 @@ describe("ordinary session agent turns", () => {
         },
       );
       expect(cron.getJob(job.id)).toMatchObject({ ownerTransferPending: true });
+      expect(cron.getJob(job.id)?.sourceConversation).toBeUndefined();
       // The reauthorizing enable captures a fresh operator source and releases the job.
       await cron.update(
         job.id,

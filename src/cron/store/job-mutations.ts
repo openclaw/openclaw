@@ -20,6 +20,7 @@ import {
   applyCronStreamSandboxTarget,
   cloneCronJobForMutation,
   finalizeUpdatedJob,
+  isCronJobPausePatch,
 } from "../service/jobs-mutation.js";
 import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
 import {
@@ -92,17 +93,14 @@ export function planCronJobMutation(
     const ids = new Set(mutation.ids);
     next.jobs = next.jobs.filter((job) => !ids.has(job.id));
   } else {
-    const options =
-      mutation.kind === "update" &&
-      mutation.patch.enabled === false &&
-      Object.keys(mutation.patch).length === 1
+    const options: typeof mutation.options =
+      mutation.kind === "update" && isCronJobPausePatch(mutation.patch)
         ? {
-            ...mutation.options,
-            operatorSource: undefined,
-            operatorSourceCaptured: undefined,
-            operatorSourceExecutionRevision: undefined,
             captured: false,
-            runtimeAuthority: undefined,
+            watchedCommandExited: mutation.options.watchedCommandExited,
+            offerOwnerProfileId: mutation.options.offerOwnerProfileId,
+            expectedOfferedOwner: mutation.options.expectedOfferedOwner,
+            requireOwnerReauthorization: mutation.options.requireOwnerReauthorization,
           }
         : mutation.options;
     const validation = { ...options, defaultAgentId, cronConfig, configuredChannels };

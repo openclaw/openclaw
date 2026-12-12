@@ -21,6 +21,7 @@ import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.j
 import { clearCronOwnerAccountPins } from "../../cron/human-owner.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
+import { isCronJobPausePatch } from "../../cron/service/jobs-mutation.js";
 import {
   canRetainCronRecipientSource,
   resolveCronOperatorExecutionRevision,
@@ -55,6 +56,7 @@ import {
   resolveCronRequesterProvenanceForJob,
   resolveCronScheduledToolPolicyForCaller,
 } from "./cron-caller-scope.js";
+import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js";
 import { prepareCronCreatorSession } from "./cron-creator-session.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
 import { cronHistoryHandler } from "./cron-history.js";
@@ -154,6 +156,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       return;
     }
     const patch: CronJobPatch = normalizedPatch;
+    const pauseOnly = isCronJobPausePatch(patch);
     const cfg = context.getRuntimeConfig();
     const currentJob = await context.cron.readJob(jobId);
     const personalEdit =
@@ -409,9 +412,10 @@ export const cronHandlers: GatewayRequestHandlers = {
         );
       }
       streamExecPolicy = resolveCronStreamExecPolicy(client, requiresStreamExec);
-      capture = currentJob.requiresOperatorSource
-        ? undefined
-        : resolveCronCreatorAuthorityCapture(creatorScope);
+      capture =
+        pauseOnly || currentJob.requiresOperatorSource
+          ? undefined
+          : resolveCronCreatorAuthorityCapture(creatorScope);
       const runtimeAuthority = capture?.captureRuntimeAuthority();
       capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
       if ((touchesToolRuntime && !accountOnly) || narrowsTrustedJob) {
@@ -461,12 +465,24 @@ export const cronHandlers: GatewayRequestHandlers = {
         sealed?.source.snapshot.participationCeiling ||
         currentJob.streamOperatorSource,
       );
+      const renewScriptCopy =
+        currentJob.requiresOperatorSource &&
+        sealed?.executionRevision !== resolveCronOperatorExecutionRevision(currentJob) &&
+        !creatorScope &&
+        isDirectGatewayUserClient(client) &&
+        client?.internal?.authenticatedControlUi === true &&
+        currentJob.createdActor?.type === "human" &&
+        currentJob.createdActor.source === "profile" &&
+        currentJob.createdActor.id === client.authenticatedUserProfile?.profileId &&
+        currentJob.ownerProfileId === client.authenticatedUserProfile?.profileId &&
+        (touchesToolRuntime || "name" in patch || "description" in patch || "displayName" in patch);
       const captureSource =
         requiresStreamExec ||
         takingOwnership ||
         (currentJob.requiresOperatorSource
-          ? resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
-            resolveCronOperatorExecutionRevision(currentJob)
+          ? renewScriptCopy ||
+            resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
+              resolveCronOperatorExecutionRevision(currentJob)
           : creatorScope ||
             (!sealed &&
               (patch.enabled === true ||
@@ -482,6 +498,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       const captureNativeStreamSource =
         requiresStreamExec && !currentJob.streamSandbox && !streamExecPolicy?.sandboxContext;
       if (
+        !pauseOnly &&
         captureSource &&
         !transferredCreator &&
         (!keepExecutionSource || captureNativeStreamSource)
