@@ -2,7 +2,7 @@ import { t } from "./i18n/index.js";
 /** The Scribes tab: the list of scribes grouped by state, and one scribe's detail and controls. */
 import type { Page } from "./page-context.js";
 import { button, chip, el } from "./page-dom.js";
-import { discoverScribes } from "./scribe-contributions.js";
+import { parseScribeRecipe } from "./scribe-contributions.js";
 import {
   openConfirmDialog,
   openStartDialog,
@@ -227,7 +227,12 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const { s, live } = ui;
   const host = s.context.host;
   const agentId = ui.viewedAgent();
-  const supplied = await discoverScribes(host);
+  const answer = await host
+    .request<{ recipes?: unknown }>("plugins.recipes", { kind: "knowledge.scribe" })
+    .catch(() => undefined);
+  const supplied = (Array.isArray(answer?.recipes) ? answer.recipes : []).flatMap(
+    (recipe) => parseScribeRecipe(recipe) ?? [],
+  );
   const selected = scribeById(s.scribe);
   const [loaded, detection] = await Promise.all([
     loadScribes(host, agentId, ui.feature, supplied),

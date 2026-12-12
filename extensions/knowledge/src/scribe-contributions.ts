@@ -1,4 +1,3 @@
-import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   PLUGIN_ID,
@@ -132,15 +131,4 @@ export function parseScribeRecipe(recipe: unknown): ScribeDefinition | undefined
       tools: [...new Set(["knowledge_status", "skills_read", ...tools])],
     },
   };
-}
-
-export async function discoverScribes(
-  host: Pick<ControlUiHost, "request">,
-): Promise<ScribeDefinition[]> {
-  const answer = await host
-    .request<{ recipes?: unknown }>("plugins.recipes", { kind: "knowledge.scribe" })
-    .catch(() => undefined);
-  return (Array.isArray(answer?.recipes) ? answer.recipes : []).flatMap(
-    (recipe) => parseScribeRecipe(recipe) ?? [],
-  );
 }
