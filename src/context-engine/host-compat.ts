@@ -27,6 +27,10 @@ export const OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST = {
     "bootstrap",
     "assemble-before-prompt",
     "after-turn",
+    // This runner names the durable-advancement candidate's logicalTurnId on
+    // agent_end. Plugins keep fallback capture for every attempt and correlate it
+    // by that id; commitTurn for the same id supersedes a recorded capture.
+    "agent-end-context-engine-turn-v1",
     "maintain",
     "compact",
     "runtime-llm-complete",
