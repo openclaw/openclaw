@@ -32,6 +32,7 @@ import {
 import { resolveLoggerBackedRuntime } from "openclaw/plugin-sdk/extension-shared";
 import { resolveGatewayPort } from "openclaw/plugin-sdk/gateway-config-runtime";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   buildWebhookChannelStatusSummary,
   createComputedAccountStatusAdapter,
@@ -369,6 +370,7 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
             start: async () => {
               const core = getNextcloudTalkRuntime();
               const cfg = ctx.cfg;
+              const readConfig = createRuntimeConfigReader(cfg);
               const monitoredAccount = resolveNextcloudTalkAccount({
                 cfg,
                 accountId: account.accountId,
@@ -409,7 +411,7 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
                   await handleNextcloudTalkInbound({
                     message,
                     account: monitoredAccount,
-                    config: cfg,
+                    config: readConfig(),
                     runtime,
                     statusSink,
                     turnAdoptionLifecycle: lifecycle,

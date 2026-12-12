@@ -97,10 +97,13 @@ describe("resolveChannelMediaLimit", () => {
     resetPluginRuntimeStateForTest();
   });
 
-  function registerChannel(mediaMaxMb?: ChannelCapabilities["mediaMaxMb"]) {
+  function registerChannel(
+    mediaMaxMb?: ChannelCapabilities["mediaMaxMb"],
+    resolveMediaMaxMb?: ChannelCapabilities["resolveMediaMaxMb"],
+  ) {
     const plugin = createChannelTestPluginBase({
       id: "roomchat",
-      capabilities: { chatTypes: ["direct"], ...(mediaMaxMb ? { mediaMaxMb } : {}) },
+      capabilities: { chatTypes: ["direct"], mediaMaxMb, resolveMediaMaxMb },
     });
     setActivePluginRegistry(createTestRegistry([{ pluginId: "roomchat", source: "test", plugin }]));
   }
@@ -184,7 +187,9 @@ describe("resolveChannelMediaLimit", () => {
       resolveChannelMediaLimit({ cfg: {}, channel: "roomchat", direction: "outbound" }),
     ).toMatchObject({ maxBytes: 50 * MB, source: "platform" });
     expect(resolveChannelMediaLimit({ cfg: {}, channel: "roomchat" }).maxBytes).toBe(20 * MB);
-    registerChannel(({ accountId }) => (accountId === "local" ? { inbound: 2000 } : {}));
+    registerChannel({ inbound: 20 }, ({ accountId }) =>
+      accountId === "local" ? { inbound: 2000 } : {},
+    );
     expect(
       resolveChannelMediaLimit({ cfg: {}, channel: "roomchat", accountId: "local" }).maxBytes,
     ).toBe(2000 * MB);

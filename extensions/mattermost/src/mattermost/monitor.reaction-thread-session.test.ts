@@ -85,7 +85,7 @@ async function runReactionThroughMonitor(params: {
     callbackUrl: "http://127.0.0.1:9/mattermost/callback",
     client,
     logger: { debug: () => {} },
-    cfg: {},
+    readConfig: () => ({}),
     saveRemoteMedia: async () => ({ path: "/tmp/mattermost-loopback-media" }),
     mediaKindFromMime: () => null,
   });

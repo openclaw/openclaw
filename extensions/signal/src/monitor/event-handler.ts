@@ -158,6 +158,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
     const history = historyKey
       ? await resolveSignalGroupHistoryContext({
           deps,
+          readConfig,
           entry,
           groupId: historyKey,
           currentMessage: body,

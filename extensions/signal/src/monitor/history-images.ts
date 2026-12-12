@@ -36,6 +36,7 @@ function isSameSignalSender(left: SignalSender, right: SignalSender): boolean {
 
 export async function resolveSignalGroupHistoryContext(params: {
   deps: SignalEventHandlerDeps;
+  readConfig: () => SignalEventHandlerDeps["cfg"];
   entry: SignalInboundEntry;
   groupId: string;
   currentMessage: string;
@@ -66,7 +67,7 @@ export async function resolveSignalGroupHistoryContext(params: {
     limit: deps.historyLimit,
   });
   // Pass images through current-turn media so embedded and ACP runtimes both receive them.
-  const images = await fetchSignalHistoryImages(deps, entry, groupId);
+  const images = await fetchSignalHistoryImages(deps, entry, groupId, params.readConfig);
   return { body, inboundHistory, media: [...(entry.media ?? []), ...images] };
 }
 
@@ -74,6 +75,7 @@ async function fetchSignalHistoryImages(
   deps: SignalEventHandlerDeps,
   turn: SignalInboundEntry,
   groupId: string,
+  readConfig: () => SignalEventHandlerDeps["cfg"],
 ): Promise<ChannelInboundMediaInput[]> {
   if (
     !turn.wasMentioned ||
@@ -141,7 +143,7 @@ async function fetchSignalHistoryImages(
           groupId,
           attachment,
           maxBytes: resolveChannelMediaLimit({
-            cfg: deps.cfg,
+            cfg: readConfig(),
             channel: "signal",
             accountId: deps.accountId,
           }).maxBytes,

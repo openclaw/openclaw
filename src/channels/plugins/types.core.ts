@@ -244,12 +244,11 @@ export type ChannelCapabilities = {
   media?: boolean;
   /**
    * Largest file, in MB, the platform lets a bot download (`inbound`) or upload (`outbound`).
-   * Applies when neither the channel/account nor `agents.defaults` sets `mediaMaxMb`. A function
-   * answers per account, e.g. when a self-hosted server allows more.
+   * Applies when neither the channel/account nor `agents.defaults` sets `mediaMaxMb`.
    */
-  mediaMaxMb?:
-    | ChannelMediaMaxMb
-    | ((params: { cfg: OpenClawConfig; accountId?: string }) => ChannelMediaMaxMb);
+  mediaMaxMb?: ChannelMediaMaxMb;
+  /** Per-account platform limit, e.g. a self-hosted server that allows more; replaces `mediaMaxMb`. */
+  resolveMediaMaxMb?: (params: { cfg: OpenClawConfig; accountId?: string }) => ChannelMediaMaxMb;
   tts?: {
     voice?: ChannelTtsVoiceDeliveryCapabilities;
   };

@@ -166,7 +166,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     callbackUrl,
     client,
     logger: { debug: (message) => logger.debug?.(String(message)) },
-    cfg,
+    readConfig,
     saveRemoteMedia: (params) => core.channel.media.saveRemoteMedia(params),
     mediaKindFromMime: (contentType) => core.media.mediaKindFromMime(contentType),
   });

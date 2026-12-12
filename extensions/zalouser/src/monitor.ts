@@ -28,6 +28,7 @@ import {
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   resolveDefaultGroupPolicy,
   resolveOpenProviderRuntimeGroupPolicy,
@@ -85,6 +86,7 @@ function logVerbose(core: ZalouserCoreRuntime, runtime: RuntimeEnv, message: str
 
 export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
   const { config } = options;
+  const readConfig = createRuntimeConfigReader(config);
   let { account } = options;
   const { abortSignal, statusSink, runtime } = options;
   // Name resolution below copies the map; retain its authored scope before that projection.
@@ -578,7 +580,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
           saved = await core.channel.media.saveRemoteMedia({
             url: attachment.url,
             maxBytes: resolveChannelMediaLimit({
-              cfg: config,
+              cfg: readConfig(),
               channel: "zalouser",
               accountId: account.accountId,
             }).maxBytes,
@@ -738,7 +740,7 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
           deliver: async (payload) => {
             const profile = account.profile;
             const limit = resolveChannelMediaLimit({
-              cfg: config,
+              cfg: readConfig(),
               channel: "zalouser",
               accountId: account.accountId,
               direction: "outbound",

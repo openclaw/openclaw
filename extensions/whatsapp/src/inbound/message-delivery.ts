@@ -12,6 +12,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/logging-core";
 import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { maybeResolveWhatsAppApprovalReaction } from "../approval-reactions.js";
@@ -91,6 +92,7 @@ type WhatsAppMessageDeliveryOptions = {
 };
 
 export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessageDeliveryOptions) {
+  const readConfig = options.loadConfig ?? createRuntimeConfigReader(options.cfg);
   const inboundLogger = getChildLogger({ module: "web-inbound" });
   const inboundConsoleLog = createSubsystemLogger("gateway/channels/whatsapp").child("inbound");
   const sock = options.sock;
@@ -301,7 +303,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const enriched = await enrichWhatsAppInboundMessage({
       msg: inbound.groupEdit ? { ...msg, message: inbound.groupEdit.message } : msg,
       sock,
-      cfg: options.loadConfig?.() ?? options.cfg,
+      cfg: readConfig(),
       accountId: options.accountId,
     });
     if (!enriched) {

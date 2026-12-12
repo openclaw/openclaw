@@ -90,7 +90,7 @@ export function createMattermostMonitorResources(params: {
   callbackUrl: string;
   client: MattermostClient;
   logger: { debug?: (...args: unknown[]) => void };
-  cfg: OpenClawConfig;
+  readConfig: () => OpenClawConfig;
   saveRemoteMedia: SaveRemoteMedia;
   mediaKindFromMime: (contentType?: string) => MediaKind | null | undefined;
 }) {
@@ -150,8 +150,11 @@ export function createMattermostMonitorResources(params: {
             },
           },
           filePathHint: fileId,
-          maxBytes: resolveChannelMediaLimit({ cfg: params.cfg, channel: "mattermost", accountId })
-            .maxBytes,
+          maxBytes: resolveChannelMediaLimit({
+            cfg: params.readConfig(),
+            channel: "mattermost",
+            accountId,
+          }).maxBytes,
           ssrfPolicy: { allowedHostnames: [new URL(client.baseUrl).hostname] },
           // Without these, a Mattermost host that never returns headers can stall
           // inbound preprocessing indefinitely (idle timeout never starts).

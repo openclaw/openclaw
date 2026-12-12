@@ -98,7 +98,7 @@ export type ChannelMediaLimit = {
 /**
  * Owns the byte cap for media a channel account moves in one direction. Order: account
  * `mediaMaxMb`, channel `mediaMaxMb`, `agents.defaults.mediaMaxMb`, the channel's declared
- * `capabilities.mediaMaxMb` (per account when it is a function), then the core default.
+ * `capabilities.resolveMediaMaxMb` or `capabilities.mediaMaxMb`, then the core default.
  * Reads the current runtime config on each call so a config change applies to the next transfer
  * without a channel restart.
  */
@@ -133,10 +133,9 @@ export function resolveChannelMediaLimit(params: {
       configKey: "agents.defaults.mediaMaxMb",
     };
   }
-  const declared = channel
-    ? getLoadedChannelPluginForRead(channel)?.capabilities.mediaMaxMb
-    : undefined;
-  const platform = typeof declared === "function" ? declared({ cfg, accountId }) : declared;
+  const capabilities = channel ? getLoadedChannelPluginForRead(channel)?.capabilities : undefined;
+  const platform =
+    capabilities?.resolveMediaMaxMb?.({ cfg, accountId }) ?? capabilities?.mediaMaxMb;
   const platformBytes = mbToBytes(platform?.[params.direction ?? "inbound"]);
   if (platformBytes !== undefined) {
     return { ...base, maxBytes: platformBytes, source: "platform", configKey: channelKey };

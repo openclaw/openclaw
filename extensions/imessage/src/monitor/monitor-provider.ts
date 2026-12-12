@@ -786,7 +786,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         }
       : await stageIMessageAttachments(mediaCandidates, {
           maxBytes: resolveChannelMediaLimit({
-            cfg,
+            cfg: readConfig(),
             channel: "imessage",
             accountId: accountInfo.accountId,
           }).maxBytes,

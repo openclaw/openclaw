@@ -21,6 +21,7 @@ import {
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { sleepWithAbort, waitForAbortSignal } from "openclaw/plugin-sdk/runtime-env";
 import {
   resolveDefaultGroupPolicy,
@@ -84,6 +85,7 @@ type ZaloProcessingContext = {
   token: string;
   account: ResolvedZaloAccount;
   config: OpenClawConfig;
+  readConfig: () => OpenClawConfig;
   runtime: ZaloRuntimeEnv;
   core: ZaloCoreRuntime;
   canHostMedia: boolean;
@@ -208,7 +210,7 @@ async function handleImageMessage(
   if (photo_url) {
     try {
       const { maxBytes } = resolveChannelMediaLimit({
-        cfg: params.config,
+        cfg: params.readConfig(),
         channel: "zalo",
         accountId: account.accountId,
       });
@@ -539,7 +541,7 @@ async function processMessageWithPipeline(params: ZaloMessagePipelineParams): Pr
         const { webhookUrl, webhookPath, canHostMedia } = params;
         const proxyUrl = account.config.proxy;
         const { maxBytes: mediaMaxBytes } = resolveChannelMediaLimit({
-          cfg: params.config,
+          cfg: params.readConfig(),
           channel: "zalo",
           accountId: params.account.accountId,
           direction: "outbound",
@@ -690,6 +692,7 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
     token,
     account,
     config,
+    readConfig: createRuntimeConfigReader(config),
     runtime,
     core,
     canHostMedia,

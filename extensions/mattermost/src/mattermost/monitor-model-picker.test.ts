@@ -333,7 +333,7 @@ it("records a DM picker against its conversation's agent", async () => {
     callbackUrl: "https://gateway.example/callback",
     client,
     logger: {},
-    cfg,
+    readConfig: () => cfg,
     saveRemoteMedia: async () => ({ path: state.path("media") }),
     mediaKindFromMime: () => null,
   });

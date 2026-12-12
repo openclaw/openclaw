@@ -321,7 +321,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       conversationMessageId,
       teamAadGroupId: resolvedTeamAadGroupId,
       resolveTeamAadGroupId,
-      cfg,
+      cfg: readConfig(),
       accountId,
       tokenProvider,
       mediaAllowHosts: currentMSTeamsCfg?.mediaAllowHosts,

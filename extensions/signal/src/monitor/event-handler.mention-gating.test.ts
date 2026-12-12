@@ -3,6 +3,10 @@ import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inb
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { beforeEach, expect, it, vi } from "vitest";
 import { formatSignalMediaText } from "../media-text.js";
 import { resetSignalReplyAuthorsForTests } from "../reply-authors.test-helpers.js";
@@ -267,6 +271,49 @@ it("passes an unquoted image from another group member in an opted-in group", as
     }),
   ]);
 });
+
+it.each([2, 8])(
+  "uses a reloaded %i MB cap when fetching pending group images",
+  async (mediaMaxMb) => {
+    const cfg: OpenClawConfig = {
+      messages: { inbound: { debounceMs: 0 }, groupChat: { mentionPatterns: ["@bot"] } },
+      channels: { signal: { mediaMaxMb: 4, groups: { "*": { requireMention: true } } } },
+    };
+    const fetchAttachment = vi.fn<SignalEventHandlerDeps["fetchAttachment"]>(
+      async ({ maxBytes }) =>
+        maxBytes >= 3 * 1024 * 1024 ? { path: "/tmp/pending-image.jpg" } : null,
+    );
+    setRuntimeConfigSnapshot(cfg, cfg);
+    try {
+      const handler = createMentionHandler({
+        cfg,
+        historyLimit: 5,
+        ignoreAttachments: false,
+        fetchAttachment,
+      });
+      await handler(
+        groupEvent("", {
+          attachments: [{ id: "pending", contentType: "image/jpeg", size: 3 * 1024 * 1024 }],
+        }),
+      );
+      expect(fetchAttachment).not.toHaveBeenCalled();
+      const next: OpenClawConfig = {
+        ...cfg,
+        channels: { signal: { ...cfg.channels?.signal, mediaMaxMb } },
+      };
+      setRuntimeConfigSnapshot(next, next);
+      await handler(groupEvent("@bot describe the photo", {}, { timestamp: 1700000000001 }));
+      expect(fetchAttachment).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ maxBytes: mediaMaxMb * 1024 * 1024 }),
+      );
+      expect(getCapturedCtx().media?.map(({ path }) => path) ?? []).toEqual(
+        mediaMaxMb >= 3 ? ["/tmp/pending-image.jpg"] : [],
+      );
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  },
+);
 
 it.each([
   { name: "own photos", quote: undefined, expected: ["own"], groupId: "g1" },

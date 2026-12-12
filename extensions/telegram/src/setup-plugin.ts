@@ -29,7 +29,8 @@ export function createTelegramSetupPluginBase(params: {
       reactionSlots: "single",
       threads: true,
       media: true,
-      mediaMaxMb: ({ cfg, accountId }) =>
+      mediaMaxMb: resolveTelegramMediaMaxMb(undefined),
+      resolveMediaMaxMb: ({ cfg, accountId }) =>
         resolveTelegramMediaMaxMb(mergeTelegramAccountConfig(cfg, accountId ?? "default")),
       tts: {
         voice: {

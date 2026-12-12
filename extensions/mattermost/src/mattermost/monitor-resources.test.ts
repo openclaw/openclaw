@@ -5,7 +5,7 @@ import {
 } from "openclaw/plugin-sdk/channel-test-helpers";
 import {
   setRuntimeConfigSnapshot,
-  getRuntimeConfigSnapshot,
+  createRuntimeConfigReader,
   clearRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withServer } from "openclaw/plugin-sdk/test-env";
@@ -51,7 +51,7 @@ function createResources(options: Partial<ResourceOptions> = {}) {
     callbackUrl: "https://openclaw.test/callback",
     client: {} as never,
     logger: {},
-    cfg: {},
+    readConfig: () => ({}),
     saveRemoteMedia: vi.fn(),
     mediaKindFromMime: () => "document",
     ...options,
@@ -62,11 +62,12 @@ it("uses the declared cap and applies a live account override without recreating
   setActivePluginRegistry(
     createTestRegistry([{ pluginId: "mattermost", source: "test", plugin: mattermostSetupPlugin }]),
   );
-  setRuntimeConfigSnapshot({});
+  const cfg = {};
+  setRuntimeConfigSnapshot(cfg);
   const saveRemoteMedia = vi.fn().mockResolvedValue({ path: "/tmp/media" });
   const resources = createResources({
     client: mediaClient,
-    cfg: getRuntimeConfigSnapshot({ capture: true })!,
+    readConfig: createRuntimeConfigReader(cfg),
     saveRemoteMedia,
   });
   try {

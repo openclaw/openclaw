@@ -9,10 +9,7 @@ import {
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import {
-  getRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { setLoggerOverride, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -273,9 +270,11 @@ describe("createTelegramBot channel_post media", () => {
         apiRoot,
         ...(trustedLocalFileRoots ? { trustedLocalFileRoots: [...trustedLocalFileRoots] } : {}),
       };
-      setTelegramConfig(telegram);
+      const cfgA = { channels: { telegram } };
+      loadConfig.mockReturnValue(cfgA);
+      setRuntimeConfigSnapshot(cfgA);
       createImageFetchSpy();
-      await createTelegramBot({ config: getRuntimeConfigSnapshot({ capture: true })! });
+      await createTelegramBot({ config: cfgA });
       const handler = handleUpdate();
       const small = createTelegramPrivateMediaContext({ messageId, fileId: `small-${messageId}` });
       await handler(small);
@@ -311,13 +310,27 @@ describe("createTelegramBot channel_post media", () => {
         expect(getFile).toHaveBeenCalledOnce();
       }
 
-      setTelegramConfig({ ...telegram, accounts: { default: { mediaMaxMb: 40 } } });
+      const cfgB = { channels: { telegram: { ...telegram, mediaMaxMb: 40 } } };
+      loadConfig.mockReturnValue(cfgB);
+      setRuntimeConfigSnapshot(cfgB);
+      const getNextFile = vi.fn(async () => mediaFile(`next-${messageId}`, "documents/next.pdf"));
       const next = createTelegramPrivateMediaContext({
         messageId: messageId + 2,
         fileId: `next-${messageId}`,
         fileName: "next.pdf",
+        getFile: getNextFile,
       });
-      await handler(next);
+      if (!("document" in next.message)) {
+        throw new Error("Expected a document message fixture");
+      }
+      await handler({
+        ...next,
+        message: {
+          ...next.message,
+          document: { ...next.message.document, file_size: 30 * 1024 * 1024 },
+        },
+      });
+      expect(getNextFile).toHaveBeenCalledOnce();
       expect(saveRemoteMedia).toHaveBeenLastCalledWith(
         expect.objectContaining({ maxBytes: 40 * 1024 * 1024 }),
       );

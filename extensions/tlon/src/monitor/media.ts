@@ -1,6 +1,8 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { saveRemoteMedia } from "openclaw/plugin-sdk/media-runtime";
 import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { TLON_MEDIA_FETCH_TIMEOUTS } from "../media-fetch-timeouts.js";
+import { getTlonRuntime } from "../runtime.js";
 
 const MAX_IMAGES_PER_MESSAGE = 8;
 
@@ -22,7 +24,11 @@ export function buildTlonInboundMediaPrompt(messageText: string, media: TlonInbo
 
 export async function downloadMessageImages(
   content: unknown,
-  maxBytes = resolveChannelMediaLimit({ cfg: {}, channel: "tlon" }).maxBytes,
+  maxBytes = resolveChannelMediaLimit({
+    // SAFETY: the runtime config is a full OpenClawConfig, read-only here.
+    cfg: getTlonRuntime().config.current() as OpenClawConfig,
+    channel: "tlon",
+  }).maxBytes,
   abortSignal?: AbortSignal,
 ) {
   const images: string[] = [];

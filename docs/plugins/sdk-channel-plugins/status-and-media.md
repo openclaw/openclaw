@@ -49,7 +49,8 @@ uses the shared typing keepalive/cleanup lifecycle. Add
 Declare the platform's real file limits as data on the plugin:
 `capabilities.mediaMaxMb: { inbound, outbound }` (MB a bot may download and
 upload). When the limit depends on the account, for example a self-hosted
-server, declare a function `({ cfg, accountId }) => ({ inbound, outbound })`.
+server, also declare `capabilities.resolveMediaMaxMb({ cfg, accountId })`,
+which replaces the static value for that account.
 Resolve the cap at each download or send with
 `resolveChannelMediaLimit({ cfg, channel, accountId, direction })` from
 `openclaw/plugin-sdk/media-store`. It reads the current runtime config, so a

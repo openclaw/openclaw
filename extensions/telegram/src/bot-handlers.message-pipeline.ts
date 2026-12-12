@@ -4,7 +4,10 @@ import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
 import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-dedupe";
-import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import {
+  createRuntimeConfigReader,
+  readRuntimeConfig as getRuntimeConfig,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger, danger } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
 import { expandTelegramAllowFromWithAccessGroups } from "./access-groups.js";
@@ -116,6 +119,7 @@ export function createTelegramMessagePipeline({
   processMessage,
 }: RegisterTelegramHandlerParams) {
   const { token } = opts;
+  const readConfig = createRuntimeConfigReader(cfg);
   const mediaRuntimeOptions = resolveTelegramMediaRuntimeOptions({
     cfg,
     accountId,
@@ -139,7 +143,7 @@ export function createTelegramMessagePipeline({
     return {
       ...mediaRuntimeOptions,
       get limit() {
-        return resolveChannelMediaLimit({ cfg, channel: "telegram", accountId });
+        return resolveChannelMediaLimit({ cfg: readConfig(), channel: "telegram", accountId });
       },
       abortSignal: abortSignals.length > 1 ? AbortSignal.any(abortSignals) : abortSignals[0],
       budget: createMediaBatchBudget(),
