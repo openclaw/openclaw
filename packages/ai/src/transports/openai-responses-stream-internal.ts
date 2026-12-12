@@ -666,6 +666,13 @@ export async function processResponsesStream<TApi extends Api>(
           finalizeToolCall(item, readResponsesOutputIndex(event), streamingToolCall, validated);
         }
       } else if (event.type === "response.completed" || event.type === "response.incomplete") {
+        if (
+          event.type === "response.completed" &&
+          !rejectedToolCall &&
+          !streamingToolCalls.hasActive()
+        ) {
+          outputs.reconcileTerminalPrefix(event.response.output ?? []);
+        }
         // Preserve reported accounting before rejecting unfinished tool calls.
         terminal.finalizeResponse(event.response, event.type, rejectedToolCall);
         if (event.type === "response.completed" || output.stopReason === "length") {

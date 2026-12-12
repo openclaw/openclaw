@@ -1,4 +1,8 @@
-import type { ResponseReasoningItem } from "openai/resources/responses/responses.js";
+import { isDeepStrictEqual } from "node:util";
+import type {
+  ResponseOutputItem,
+  ResponseReasoningItem,
+} from "openai/resources/responses/responses.js";
 import type { AssistantMessage, TextContent } from "../types.js";
 import { isResponsesTerminalEventType } from "./openai-responses-contracts.js";
 import {
@@ -39,6 +43,9 @@ type ResponsesOutputIdentityItem = {
   type: string;
   id?: string | null;
   call_id?: string | null;
+  content?: readonly unknown[] | null;
+  phase?: string | null;
+  role?: string;
 };
 
 type ResponsesOutputState = {
@@ -48,6 +55,7 @@ type ResponsesOutputState = {
   contentIndex: number;
   completed: boolean;
   completedProse?: string;
+  completedItem?: ResponsesOutputIdentityItem;
 };
 
 export type ResponsesOutputTracker = ReturnType<typeof createResponsesOutputTracker>;
@@ -79,6 +87,85 @@ export function createResponsesOutputTracker(
     const callId = item.call_id ?? item.id;
     return item.type === "function_call" && callId ? `function_call:${callId}` : undefined;
   };
+  let terminalPrefix = 0;
+  const reconcileTerminalPrefix = (items: ResponseOutputItem[]): void => {
+    if (
+      !terminalAllowsRetry ||
+      providerToolObserved ||
+      items[0]?.type !== "reasoning" ||
+      outputs.get(0)?.type === "reasoning"
+    ) {
+      return;
+    }
+    const prefix = items.findIndex((item) => item.type !== "reasoning");
+    if (prefix <= 0 || !outputs.has(0)) {
+      return;
+    }
+    const count = items.length - prefix;
+    for (const state of outputs.values()) {
+      if (
+        state.outputIndex === undefined ||
+        state.outputIndex >= count ||
+        outputs.get(state.outputIndex) !== state
+      ) {
+        return;
+      }
+    }
+    const ids = new Set<string>();
+    const prefixIds = new Set<string>();
+    const calls = new Set<string>();
+    for (const [index, item] of items.entries()) {
+      if (!("id" in item) || !item.id || ids.has(item.id)) {
+        return;
+      }
+      ids.add(item.id);
+      if (index < prefix) {
+        if (item.type !== "reasoning" || (item.status && item.status !== "completed")) {
+          return;
+        }
+        prefixIds.add(item.id);
+        continue;
+      }
+      const state = outputs.get(index - prefix);
+      const prior = state?.completedItem;
+      if (!state?.completed || !prior?.id || prefixIds.has(prior.id) || item.type !== prior.type) {
+        return;
+      }
+      if (item.type === "message") {
+        if (
+          item.status !== "completed" ||
+          item.id !== prior.id ||
+          item.role !== prior.role ||
+          item.phase !== prior.phase ||
+          !isDeepStrictEqual(item.content, prior.content)
+        ) {
+          return;
+        }
+      } else if (item.type === "function_call") {
+        const block = message.content[state.contentIndex];
+        if (
+          block?.type !== "toolCall" ||
+          !item.call_id ||
+          item.call_id !== prior.call_id ||
+          calls.has(item.call_id) ||
+          prefixIds.has(item.call_id) ||
+          (item.id !== prior.id && item.id !== item.call_id) ||
+          (item.status && item.status !== "completed") ||
+          item.name !== block.name ||
+          item.arguments !==
+            (block.argumentsSignature?.value === JSON.stringify(block.arguments)
+              ? block.argumentsSignature.raw
+              : JSON.stringify(block.arguments))
+        ) {
+          return;
+        }
+        calls.add(item.call_id);
+      } else {
+        return;
+      }
+    }
+    terminalPrefix = prefix;
+  };
   const peek = (item: ResponsesOutputIdentityItem, outputIndex?: number) => {
     const key = identity(item);
     const output =
@@ -95,7 +182,10 @@ export function createResponsesOutputTracker(
     return output;
   };
   const get = (item: ResponsesOutputIdentityItem, outputIndex?: number) => {
-    const output = peek(item, outputIndex);
+    if (terminalPrefix && outputIndex !== undefined && outputIndex < terminalPrefix) {
+      return undefined;
+    }
+    const output = peek(item, outputIndex === undefined ? undefined : outputIndex - terminalPrefix);
     if (!output) {
       return undefined;
     }
@@ -197,6 +287,8 @@ export function createResponsesOutputTracker(
       return isResponsesTerminalEventType(event.type);
     },
     get,
+    reconcileTerminalPrefix,
+    isTerminalPrefix: (index: number) => index < terminalPrefix,
     set(
       item: ResponsesOutputIdentityItem,
       contentIndex: number,
@@ -210,6 +302,9 @@ export function createResponsesOutputTracker(
         completed,
       };
       Object.assign(output, { contentIndex, completed });
+      if (completed && (item.type === "message" || item.type === "function_call")) {
+        output.completedItem = item;
+      }
       if (completedProse !== undefined) {
         // Collapsed message items share a public block, not their completed prose.
         output.completedProse = completedProse;
