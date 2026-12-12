@@ -9,21 +9,27 @@ const repositorySeeds = useAutoCleanupTempDirTracker(afterAll);
 let seed: ReturnType<typeof buildFixture> | undefined;
 const script = join(process.cwd(), "scripts/release-backport-companions.mjs");
 
-function git(root: string, args: string[]): string {
+function git(root: string, args: string[], commitDate = "2026-01-01T00:00:00Z"): string {
   return execFileSync("git", ["-c", "maintenance.auto=false", "-c", "gc.auto=0", ...args], {
     cwd: root,
+    env: { ...process.env, GIT_AUTHOR_DATE: commitDate, GIT_COMMITTER_DATE: commitDate },
     encoding: "utf8",
   }).trim();
 }
 
-function commit(root: string, message: string, files: Record<string, string>): string {
+function commit(
+  root: string,
+  message: string,
+  files: Record<string, string>,
+  commitDate?: string,
+): string {
   for (const [path, value] of Object.entries(files)) {
     const target = join(root, path);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, value, "utf8");
   }
   git(root, ["add", "."]);
-  git(root, ["commit", "-qm", message]);
+  git(root, ["commit", "-qm", message], commitDate);
   return git(root, ["rev-parse", "HEAD"]);
 }
 
@@ -149,16 +155,23 @@ describe("release-backport-companions", () => {
     git(repo.root, ["switch", "-qc", "line", repo.baseline]);
     git(repo.root, ["cherry-pick", "-x", repo.selected]);
     git(repo.root, ["switch", "-q", "main"]);
+    const followUpDate = "2026-01-01T00:01:00Z";
     const reference = commit(
       repo.root,
       `refactor: simplify output\n\nThis does not revert ${repo.selected}.`,
       {
         [file]: "refactored\n",
       },
+      followUpDate,
     );
-    const correction = commit(repo.root, "fix: reject broken output\n\nIntroduced by #101.", {
-      [file]: "corrected\n",
-    });
+    const correction = commit(
+      repo.root,
+      "fix: reject broken output\n\nIntroduced by #101.",
+      {
+        [file]: "corrected\n",
+      },
+      followUpDate,
+    );
     git(repo.root, ["switch", "-q", "line"]);
     commit(
       repo.root,
