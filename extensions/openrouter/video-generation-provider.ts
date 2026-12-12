@@ -309,10 +309,12 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
               await assertOkOrThrowHttpError(
                 pollResponse,
                 "OpenRouter video status request failed",
+                { requestHeaders: headers },
               );
               return readOpenRouterVideoResponse(
                 await readProviderJsonObjectResponse(pollResponse, "OpenRouter video generation", {
                   malformedResponseError: OPENROUTER_VIDEO_MALFORMED_RESPONSE,
+                  requestHeaders: headers,
                 }),
               );
             } finally {
@@ -353,6 +355,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
         await assertOkOrThrowHttpError(
           downloadResponse,
           "OpenRouter generated video download failed",
+          { requestHeaders: headers },
         );
         video = await readGeneratedVideoAsset(downloadResponse, {
           label: "OpenRouter generated video download",

@@ -620,6 +620,21 @@ describe("google video generation provider", () => {
     expect(headers.has("x-goog-api-key")).toBe(false);
   });
 
+  it("requires an authorized Google Files link from a relay", async () => {
+    mockGoogleApiKeyAuth("relay-key");
+    generateVideosMock.mockResolvedValue(completedVideo());
+    const fetchMock = vi.fn(async () => new Response(null, { status: 403 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const google = { baseUrl: "https://relay.example", models: [] };
+    await expect(generateVideo({ cfg: { models: { providers: { google } } } })).rejects.toThrow(
+      "Configure the relay to return an authorized download link",
+    );
+    expect(fetchInputUrl(fetchMock, 0)).not.toContain("relay-key");
+    expect(new Headers(requireFetchCall(fetchMock, 0)[1]?.headers).has("x-goog-api-key")).toBe(
+      false,
+    );
+  });
+
   it("rejects SDK file-handle downloads that exceed the configured media cap", async () => {
     mockGoogleApiKeyAuth();
     generateVideosMock.mockResolvedValue(

@@ -16,7 +16,7 @@ export async function resolveFalHttpRequestConfig(params: {
     authStore?: AuthProfileStore;
   };
   capability: ProviderRequestCapability;
-}) {
+}): Promise<ReturnType<typeof resolveProviderHttpRequestConfig>> {
   const auth = await resolveApiKeyForProvider({
     provider: "fal",
     cfg: params.req.cfg,
@@ -28,8 +28,7 @@ export async function resolveFalHttpRequestConfig(params: {
   }
 
   const provider = params.req.cfg?.models?.providers?.fal;
-  const authHeaders = { Authorization: `Key ${auth.apiKey}` };
-  const http = resolveProviderHttpRequestConfig({
+  return resolveProviderHttpRequestConfig({
     baseUrl: normalizeOptionalString(provider?.baseUrl),
     defaultBaseUrl: DEFAULT_FAL_BASE_URL,
     providerHeaders: provider?.headers,
@@ -37,12 +36,11 @@ export async function resolveFalHttpRequestConfig(params: {
     // Configured relay URLs retain the same strict SSRF policy as public fal endpoints.
     allowPrivateNetwork: false,
     defaultHeaders: {
-      ...authHeaders,
+      Authorization: `Key ${auth.apiKey}`,
       "Content-Type": "application/json",
     },
     provider: "fal",
     capability: params.capability,
     transport: "http",
   });
-  return { ...http, authHeaders };
 }

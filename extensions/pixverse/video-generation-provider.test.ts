@@ -135,7 +135,10 @@ describe("pixverse video generation provider", () => {
 
   it.each([
     [{ ErrCode: 0, Resp: { video_id: 123.5 } }, "response missing video_id"],
-    [{ ErrCode: 400017, ErrMsg: "Invalid parameter" }, "failed: Invalid parameter"],
+    [
+      { ErrCode: 400017, ErrMsg: "Invalid parameter provider-key" },
+      "failed: Invalid parameter ***",
+    ],
   ] as const)("rejects invalid create response %j before polling", async (payload, message) => {
     post.mockResolvedValue(releasedResponse(streamedJsonResponse(payload)));
     await expect(generateVideo()).rejects.toThrow(`PixVerse video generation ${message}`);

@@ -58,7 +58,7 @@ describe("Google generation credentials", () => {
           res.writeHead(200, { "Content-Type": "application/json" }).end('{"candidates":[]}');
           return;
         }
-        res.writeHead(400).end(`request captured for ${req.headers["x-tenant"]}`);
+        res.writeHead(400).end(`request captured for ${String(req.headers["x-tenant"])}`);
       },
       async (baseUrl) => {
         const google = {
@@ -91,7 +91,7 @@ describe("Google generation credentials", () => {
     }
   });
 
-  it("blocks a Google SDK redirect to another origin", async () => {
+  it("blocks a Google SDK redirect from an environment relay to another origin", async () => {
     let followed = false;
     let nativeKey: string | string[] | undefined;
     await withServer(
@@ -107,11 +107,10 @@ describe("Google generation credentials", () => {
             res.writeHead(307, { Location: target }).end();
           },
           async (baseUrl) => {
-            const google = { baseUrl, models: [], headers: { "X-Tenant": "studio" } };
+            vi.stubEnv("GOOGLE_GEMINI_BASE_URL", baseUrl);
             await expect(
               googleMusicGenerationProvider.generateMusic({
                 ...request({ [KEY_PROFILE]: keyCredential() }),
-                cfg: { models: { providers: { google } } },
                 provider: "google",
                 model: "lyria",
                 prompt: "ocean",

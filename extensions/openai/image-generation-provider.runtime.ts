@@ -457,7 +457,9 @@ async function generateOpenAICodexImage(params: {
     });
     const { response, release } = requestResult;
     try {
-      await assertOkOrThrowHttpError(response, "OpenAI Codex image generation failed");
+      await assertOkOrThrowHttpError(response, "OpenAI Codex image generation failed", {
+        requestHeaders: headers,
+      });
       return await readCodexImageGenerationResponse(response, {
         model,
         ...resolveOutputMime(req.outputFormat),

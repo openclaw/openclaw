@@ -14,6 +14,10 @@ import {
 } from "openclaw/plugin-sdk/provider-http";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import {
+  asOptionalRecord,
+  normalizeOptionalString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { parseGeminiAuth } from "./gemini-auth.js";
 import { resolveGoogleApiClientHeaders } from "./google-api-client-header.js";
 import {
@@ -27,7 +31,9 @@ export function resolveGoogleGenerationHttpConfig(
   capability: "audio" | "video",
   apiKey: string,
 ) {
-  const options = resolveGoogleGenerativeAiSdkHttpOptions(provider?.baseUrl);
+  const options = resolveGoogleGenerativeAiSdkHttpOptions(
+    normalizeOptionalString(provider?.baseUrl) ?? process.env.GOOGLE_GEMINI_BASE_URL,
+  );
   const request = sanitizeConfiguredModelProviderRequest(provider?.request);
   const useNativeAuth = !request?.auth || request.auth.mode === "provider-default";
   const http = resolveProviderHttpRequestConfigWithOriginTrust({
@@ -128,14 +134,15 @@ export function resolveGoogleGenerativeAiHttpRequestConfig(params: {
 }
 
 export function extractGoogleApiErrorCode(error: unknown): number | undefined {
-  const status = (error as { status?: unknown } | undefined)?.status;
+  const status = asOptionalRecord(error)?.status;
   if (typeof status === "number") {
     return status;
   }
   const message = error instanceof Error ? error.message : String(error);
   try {
-    const parsed = JSON.parse(message) as { code?: unknown; error?: { code?: unknown } };
-    const code = typeof parsed.code === "number" ? parsed.code : parsed.error?.code;
+    const parsed = asOptionalRecord(JSON.parse(message));
+    const code =
+      typeof parsed?.code === "number" ? parsed.code : asOptionalRecord(parsed?.error)?.code;
     return typeof code === "number" ? code : undefined;
   } catch {
     return /\b404\b/u.test(message) ? 404 : undefined;

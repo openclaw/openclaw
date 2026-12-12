@@ -237,7 +237,9 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
               },
             );
             try {
-              await assertOkOrThrowHttpError(result.response, params.requestFailedMessage);
+              await assertOkOrThrowHttpError(result.response, params.requestFailedMessage, {
+                requestHeaders: params.init.headers,
+              });
               return result;
             } catch (error) {
               await result.release();
@@ -312,6 +314,7 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
               "xAI video generation response",
               {
                 malformedResponseError: XAI_VIDEO_MALFORMED_RESPONSE,
+                requestHeaders: headers,
               },
             );
             const video = payload.video;

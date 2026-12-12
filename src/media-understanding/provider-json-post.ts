@@ -26,9 +26,15 @@ export async function postJsonResponse(
     params;
   const { response, release } = await postJsonRequest(request);
   try {
-    await assertOkOrThrowHttpError(response, errorLabel, errorOptions);
+    await assertOkOrThrowHttpError(response, errorLabel, {
+      requestHeaders: request.headers,
+      ...errorOptions,
+    });
     const read = objectResponse ? readProviderJsonObjectResponse : readProviderJsonResponse;
-    return await read(response, responseLabel ?? errorLabel, readOptions);
+    return await read(response, responseLabel ?? errorLabel, {
+      requestHeaders: request.headers,
+      ...readOptions,
+    });
   } finally {
     await release();
   }

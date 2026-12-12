@@ -289,7 +289,9 @@ export function buildOpenRouterMusicGenerationProvider(): MusicGenerationProvide
       });
 
       try {
-        await assertOkOrThrowHttpError(response, "OpenRouter music generation failed");
+        await assertOkOrThrowHttpError(response, "OpenRouter music generation failed", {
+          requestHeaders: headers,
+        });
         const streamResult = await readOpenRouterAudioStream(
           response,
           resolveGeneratedMediaMaxBytes(req.cfg, "audio"),

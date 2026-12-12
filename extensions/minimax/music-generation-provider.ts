@@ -151,7 +151,9 @@ export function buildMinimaxMusicGenerationProvider(
       });
 
       try {
-        await assertOkOrThrowHttpError(res, "MiniMax music generation failed");
+        await assertOkOrThrowHttpError(res, "MiniMax music generation failed", {
+          requestHeaders: jsonHeaders,
+        });
         const responseContentType = normalizeOptionalString(res.headers.get("content-type")) ?? "";
         const lowerContentType = responseContentType.toLowerCase();
         const maxGeneratedMusicBytes = resolveGeneratedMediaMaxBytes(req.cfg, "audio");

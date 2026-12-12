@@ -350,6 +350,7 @@ async function fetchDashscopeGuardedResponse(params: {
         );
         try {
           await assertOkOrThrowHttpError(guarded.response, params.failureLabel, {
+            requestHeaders: params.headers,
             bodyTimeoutMs: params.bodyReadOptions.timeoutMs,
             onBodyTimeout: (timeout) => {
               const error = params.bodyReadOptions.onTimeout(timeout);
@@ -417,7 +418,7 @@ export async function pollDashscopeVideoTaskUntilComplete(params: {
       payload = await readProviderJsonResponse<DashscopeVideoGenerationResponse>(
         pollResult.response,
         `${params.providerLabel} video-generation task poll`,
-        bodyReadOptions,
+        { ...bodyReadOptions, requestHeaders: params.headers },
       );
     } finally {
       await pollResult.release();

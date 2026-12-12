@@ -31,7 +31,6 @@ import {
   resolveGoogleGenerationHttpConfig,
 } from "./http-request.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
-import { resolveGoogleGenerativeAiSdkHttpOptions } from "./src/google-api-base-url.js";
 
 const GOOGLE_VIDEO_ORIGIN = "https://generativelanguage.googleapis.com";
 const DEFAULT_TIMEOUT_MS = 180_000;
@@ -61,11 +60,6 @@ function exceedsGoogleVideoByteLimit(base64: string, maxBytes: number): boolean 
   return false;
 }
 
-function resolveGoogleVideoRestBaseUrl(configuredBaseUrl?: string): string {
-  const { baseUrl, apiVersion } = resolveGoogleGenerativeAiSdkHttpOptions(configuredBaseUrl);
-  return `${baseUrl ?? GOOGLE_VIDEO_ORIGIN}${apiVersion ? `/${apiVersion}` : ""}`;
-}
-
 function parseVideoSize(size: string | undefined): { width: number; height: number } | undefined {
   const trimmed = normalizeOptionalString(size);
   if (!trimmed) {
@@ -85,15 +79,14 @@ function parseVideoSize(size: string | undefined): { width: number; height: numb
 
 function resolveGoogleGeneratedVideoFileDownloadUrl(params: {
   file: unknown;
-  configuredBaseUrl?: string;
+  restBaseUrl: string;
 }): string | undefined {
   const resource = params.file as { name?: unknown; uri?: unknown } | undefined;
   const name = normalizeOptionalString(resource?.name) ?? normalizeOptionalString(resource?.uri);
   if (!name || !/^files\/[^/?#]+$/u.test(name)) {
     return undefined;
   }
-  const baseUrl = resolveGoogleVideoRestBaseUrl(params.configuredBaseUrl);
-  const url = new URL(`${baseUrl}/${name}:download`);
+  const url = new URL(`${params.restBaseUrl}/${name}:download`);
   url.searchParams.set("alt", "media");
   return url.toString();
 }
@@ -200,8 +193,8 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
       apiKey,
     );
     const { httpOptions, headers: authHeaders } = http;
-    const configuredBaseUrl = httpOptions.baseUrl;
-    const restBaseUrl = resolveGoogleVideoRestBaseUrl(configuredBaseUrl);
+    const { baseUrl = GOOGLE_VIDEO_ORIGIN, apiVersion } = httpOptions;
+    const restBaseUrl = apiVersion ? `${baseUrl}/${apiVersion}` : baseUrl;
     const durationSeconds = normalizeVideoGenerationDuration({
       durationSeconds: req.durationSeconds,
       supportedDurationSeconds: GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS,
@@ -406,6 +399,11 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
                   // A debug-capture clone can keep the tee open, so waiting for cancel
                   // would hang before the HTTP error and dispatcher can be released.
                   void response.body?.cancel().catch(() => undefined);
+                  if (!sameOrigin && (response.status === 401 || response.status === 403)) {
+                    throw new Error(
+                      `Google Files denied the video download (HTTP ${response.status}). Configure the relay to return an authorized download link or serve the file itself.`,
+                    );
+                  }
                   const errorHeaders = new Headers(http.headers);
                   const downloadKey = url.searchParams.get("key");
                   if (downloadKey) {
@@ -451,7 +449,7 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
         const fileDownload = await download(
           resolveGoogleGeneratedVideoFileDownloadUrl({
             file: inline,
-            configuredBaseUrl,
+            restBaseUrl,
           }),
         );
         if (!fileDownload) {

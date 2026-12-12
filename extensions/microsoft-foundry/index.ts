@@ -275,11 +275,14 @@ export default definePluginEntry({
 
         const { response, release } = await request;
         try {
-          await assertOkOrThrowHttpError(response, `${label} failed`);
+          await assertOkOrThrowHttpError(response, `${label} failed`, {
+            requestHeaders: requestOptions.headers,
+          });
           const payload = await readProviderJsonResponse(
             response,
             "microsoft-foundry.image-generation",
             {
+              requestHeaders: requestOptions.headers,
               maxBytes: resolveInlineImageJsonResponseMaxBytes(
                 MAI_IMAGE_MAX_RESULTS,
                 resolveGeneratedImageDownloadMaxBytes(req.cfg),

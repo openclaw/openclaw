@@ -182,8 +182,10 @@ async function fetchOpenRouterModels(params: {
         auditContext: `openrouter-${kind}-models`,
       });
       try {
-        await assertOkOrThrowHttpError(response, label);
-        return await readProviderJsonArrayFieldResponse(response, label, "data");
+        await assertOkOrThrowHttpError(response, label, { requestHeaders: headers });
+        return await readProviderJsonArrayFieldResponse(response, label, "data", {
+          requestHeaders: headers,
+        });
       } finally {
         await release();
       }

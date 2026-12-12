@@ -229,11 +229,12 @@ export function createOpenAiCompatibleImageGenerationProvider(
         await assertOkOrThrowHttpError(
           response,
           options.failureLabels?.[mode] ?? `${operation} failed`,
-          { bodyTimeoutMs: remainingTimeoutMs },
+          { bodyTimeoutMs: remainingTimeoutMs, requestHeaders: requestOptions.headers },
         );
         const maxImages = options.capabilities[mode].maxCount ?? count;
         const maxBytes = resolveGeneratedImageDownloadMaxBytes(req.cfg);
         const payload = await readProviderJsonResponse(response, `${options.id}.image-generation`, {
+          requestHeaders: requestOptions.headers,
           maxBytes: resolveInlineImageJsonResponseMaxBytes(maxImages, maxBytes),
           timeoutMs: remainingTimeoutMs,
         });

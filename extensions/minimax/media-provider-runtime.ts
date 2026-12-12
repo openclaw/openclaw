@@ -109,7 +109,9 @@ export async function fetchMinimaxResponse(params: {
         resolveMinimaxGuardedRequestOptions(params.policy),
       );
       try {
-        await assertOkOrThrowHttpError(result.response, params.requestFailedMessage);
+        await assertOkOrThrowHttpError(result.response, params.requestFailedMessage, {
+          requestHeaders: params.init?.headers,
+        });
       } catch (error) {
         await result.release();
         throw error;
