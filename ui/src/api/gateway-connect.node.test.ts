@@ -89,6 +89,68 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     }
   });
 
+  it("retries an unusable compact hello without negotiation after the catalog import failed", async () => {
+    vi.doMock("./gateway-hello-feature-catalog.ts", () => {
+      throw new Error("catalog chunk unavailable");
+    });
+    try {
+      const onHello = vi.fn();
+      client = createClient({ onHello });
+      const first = await startConnect(client);
+      const cap = "hello-feature-catalog-v1";
+      expect(first.connectFrame.params.caps).toContain(cap);
+      await vi.dynamicImportSettled();
+      first.ws.emitMessage({
+        type: "res",
+        id: first.connectFrame.id,
+        ok: true,
+        payload: {
+          type: "hello-ok",
+          protocol: PROTOCOL_VERSION,
+          features: {
+            methods: [],
+            events: [],
+            catalogRevision: "a".repeat(43),
+            catalogUnchanged: true,
+          },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onHello).not.toHaveBeenCalled();
+      first.ws.emitClose(4008, "connect failed");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(wsInstances).toHaveLength(2);
+      const next = await challengeConnect(client, "full-retry");
+      expect(next.connectFrame.params.caps?.filter((value) => value.startsWith(cap))).toEqual([]);
+      await acceptConnect(next, { role: "operator", scopes: ["operator.read"] });
+      expect(onHello).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.doUnmock("./gateway-hello-feature-catalog.ts");
+    }
+  });
+
+  it("retires live hello before native cancellation starts a replacement", async () => {
+    const observed = vi.fn();
+    client = createClient({
+      onConnecting: () => observed(client.hello, client.auth),
+      nativeConnectAuth: async ({ nonce, signedAt, signal }) => {
+        signal?.addEventListener("abort", () => client.start(), { once: true });
+        return {
+          client: { id: "openclaw-macos", mode: "ui", platform: "darwin", version: "test" },
+          scopes: ["operator.read"],
+          auth: { deviceToken: "native-device-token" },
+          device: { id: "native-device", publicKey: "test", signature: "test", nonce, signedAt },
+        };
+      },
+    });
+    const first = await startConnect(client);
+    await acceptConnect(first, { role: "operator", scopes: ["operator.read"] });
+    expect(client.auth).not.toBeNull();
+    first.ws.emitClose(1006, "disconnected");
+    expect(observed).toHaveBeenCalledTimes(2);
+    expect(observed).toHaveBeenLastCalledWith(null, null);
+  });
+
   it("restores a compact catalog before onHello and retries a bad acknowledgment without opting in", async () => {
     const cap = "hello-feature-catalog-v1";
     const revision = "a".repeat(43);
@@ -123,6 +185,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       await vi.advanceTimersByTimeAsync(2_000);
       return challengeConnect(client, nonce);
     };
+    await import("./gateway-hello-feature-catalog.ts");
     const first = await startConnect(client);
     expect(first.connectFrame.params.caps).toContain(cap);
     await reply(first, features, 100);

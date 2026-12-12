@@ -263,7 +263,7 @@ export class GatewayProtocolClient<TPlan> {
             return;
           }
           this.socket = null;
-          this.connectionAbort?.abort();
+          const closing = this.connectionAbort;
           this.clearHandshakeTimer();
           const context: GatewayProtocolCloseContext = {
             ...this.closeContext(),
@@ -279,6 +279,7 @@ export class GatewayProtocolClient<TPlan> {
               new Error(`gateway closed (${code}): ${reason}`),
           );
           this.invoke("close", () => this.opts.onClose?.(context, decision));
+          closing?.abort();
           // A close callback can reconnect synchronously and already own the next socket or retry.
           if (decision.retry && !this.stopped && !this.socket && !this.reconnectSignal) {
             const error = decision.pendingError ?? context.connectFailure?.error;

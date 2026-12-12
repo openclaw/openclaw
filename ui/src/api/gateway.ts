@@ -426,7 +426,7 @@ export class GatewayBrowserClient {
     if (catalog && !catalog.disabled) {
       catalog.accept(hello, plan.params.caps);
     } else if (features?.catalogUnchanged) {
-      if (catalog === undefined) {
+      if (plan.params.caps?.includes("hello-feature-catalog-v1")) {
         this.helloFeatureCatalog = false;
         throw new Error("unknown hello feature catalog revision");
       }
