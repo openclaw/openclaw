@@ -24,7 +24,7 @@ export function DockResizer<TDock extends DockPanelPlacement>(props: {
           prop:measureRatio={resizer().measureRatio}
           prop:measureSize={resizer().measureSize}
           onResize={(event: CustomEvent<{ splitRatio: number }>) => props.controller.resize(event)}
-          onResize-end={() => props.controller.persist()}
+          onResize-end={() => props.controller.finishResize()}
         />
       )}
     </Show>

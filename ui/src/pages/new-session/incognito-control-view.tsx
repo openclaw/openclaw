@@ -4,6 +4,7 @@ import { Popover } from "../../components/solid/popover.tsx";
 import "../../components/tooltip.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { chatThreadWidthReader } from "../chat/components/chat-thread-width-preview.ts";
 import * as catalog from "./catalog-target.ts";
 import type { NewSessionVisibility } from "./create-params.ts";
 import type { NewSessionPageOwner } from "./new-session-page-owner.ts";
@@ -105,7 +106,7 @@ export function NewSessionIncognitoNotice(props: {
 }) {
   return (
     <div
-      ref={(element) => props.ref?.(element)}
+      ref={[(element) => props.ref?.(element), chatThreadWidthReader()]}
       class={[
         "new-session-page__incognito-notice",
         { "new-session-page__incognito-notice--visible": props.active },

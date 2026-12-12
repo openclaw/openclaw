@@ -453,6 +453,12 @@ suite.define(() => {
       await page.mouse.down();
       await expect.poll(() => sidebarResizer.getAttribute("class")).toContain("dragging");
       await page.mouse.move(resizerX + 100, resizerY);
+      await expect.poll(() => roundedWidth(shellNav)).toBe(410);
+      expect(
+        await page
+          .locator(".shell")
+          .evaluate((shell) => getComputedStyle(shell).transitionProperty),
+      ).toBe("none");
       await page.mouse.up();
       await expect.poll(() => roundedWidth(shellNav)).toBe(410);
       await expect.poll(() => sidebarResizer.getAttribute("aria-valuetext")).toBe("410 pixels");

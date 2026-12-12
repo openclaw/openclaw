@@ -3,6 +3,7 @@ import { t } from "../../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { createPointerDrag } from "../../../lib/reactive/pointer-drag.ts";
 import { transcriptColumnWidth, type ComposerWidthOptions } from "./chat-composer-width-ref.tsx";
+import { previewChatThreadWidth } from "./chat-thread-width-preview.ts";
 
 /**
  * Gesture and geometry owner for writable composers, loaded outside chat boot.
@@ -21,7 +22,8 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
         previous.width === next.width && previous.transcript === next.transcript,
     },
   );
-  const drag = createPointerDrag();
+  // One width write per frame; pointer events can arrive faster than the display rate.
+  const drag = createPointerDrag({ coalesceMoves: true });
   let edge: HTMLDivElement | undefined;
   const shell = () => edge?.parentElement;
   const input = () => edge?.previousElementSibling;
@@ -128,16 +130,14 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
     const root = host.closest<HTMLElement>(".chat, .new-session-page") ?? host.parentElement!;
     const start = host.getBoundingClientRect().width;
     const origin = event.clientX;
-    const prior = root.style.getPropertyValue("--chat-thread-max-width");
+    // The root keeps its variable during the drag; see chat-thread-width-preview.ts.
     let width = start;
     let moved = false;
     const finish = (save: boolean) => {
       dragging = false;
-      if (prior) {
-        root.style.setProperty("--chat-thread-max-width", prior);
-      } else {
-        root.style.removeProperty("--chat-thread-max-width");
-      }
+      // Removing the overrides falls back to the root variable, and a save renders the
+      // new value there before the next frame.
+      previewChatThreadWidth(undefined);
       if (save && moved && Math.abs(width - start) >= 3) {
         commit(`${width}px`);
       }
@@ -150,7 +150,7 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
         }
         moved = true;
         width = clampWidth(start - 2 * delta);
-        root.style.setProperty("--chat-thread-max-width", `${width}px`);
+        previewChatThreadWidth({ root, width });
       },
       end: () => finish(true),
       cancel: () => finish(false),

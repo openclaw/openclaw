@@ -17,6 +17,7 @@ import {
   hasNativeUpdateBridge,
   NATIVE_UPDATE_AVAILABILITY_CHANGED_EVENT,
 } from "../app/native-link-routing.ts";
+import { shellNavWidthReader } from "../app/shell-nav-width-preview.ts";
 import {
   confirmAndStartUpdate,
   type ConfirmAndStartUpdateParams,
@@ -34,14 +35,15 @@ import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-atte
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { createInterval } from "../lib/reactive/timers.ts";
 import "../styles/sidebar-update-card.css";
+import { createInterval } from "../lib/reactive/timers.ts";
+import { shellDockReservationReader } from "./dock-reservation-preview.ts";
 import { sidebarAttentionFocusRef } from "./sidebar-attention-focus.ts";
 import { isUpdateRunAttentionVisible } from "./sidebar-attention-update.ts";
 import { SidebarNotificationCard } from "./sidebar-notification-card.tsx";
+import "./tooltip.ts";
 import { Icon } from "./solid/icon.tsx";
 import { UpdateGitRevisions } from "./solid/update-git-revisions.tsx";
-import "./tooltip.ts";
 
 registerEnglishCatalog(registerSidebarAttentionEnglish);
 // Update titles and finishing-campaign copy.
@@ -483,7 +485,17 @@ export function SidebarUpdateCard(
             ? t("updates.refreshBlocked")
             : undefined;
     return (
-      <div class="refresh-notice" role="status" aria-live="polite">
+      <div
+        ref={[
+          shellNavWidthReader(),
+          shellDockReservationReader((side, total) =>
+            side === "right" ? { "--shell-dock-reserve-right": total } : undefined,
+          ),
+        ]}
+        class="refresh-notice"
+        role="status"
+        aria-live="polite"
+      >
         {renderStatus()}
         <button
           ref={sidebarAttentionFocusRef()}

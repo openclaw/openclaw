@@ -66,6 +66,7 @@ import {
   prepareComposerWidthEdge,
 } from "../chat/components/chat-composer-width-ref.tsx";
 import { ChatLazyBoundary } from "../chat/components/chat-lazy-boundary.tsx";
+import { chatThreadWidthReader } from "../chat/components/chat-thread-width-preview.ts";
 import { NewSessionPlusMenu, StartControl } from "./composer-capability-controls.tsx";
 import type { NewSessionComposerOptions } from "./composer-options.ts";
 import { createComposerPlaceholder } from "./composer-placeholder.ts";
@@ -516,7 +517,7 @@ export function NewSessionComposer(props: {
   };
   return (
     <div
-      ref={footerControl}
+      ref={[footerControl, chatThreadWidthReader()]}
       class="agent-chat__composer-shell new-session-page__composer"
       onPointerEnter={() => void prepareComposerWidthEdge()}
       onKeyDown={() => void prepareComposerWidthEdge()}

@@ -1,5 +1,9 @@
 import { observeWindowResize } from "../lib/reactive/window-resize.ts";
 import type { DockPanelLayoutStore, DockPanelPlacement } from "./dock-panel-layout.ts";
+import {
+  startDockReservationPreview,
+  type DockReservationPreview,
+} from "./dock-reservation-preview.ts";
 
 /** Geometry and open intent stay synchronous for panel actions and persistence. */
 export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
@@ -17,6 +21,11 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
   let suppressed = false;
   let persistedOpen = false;
   let stopResize: (() => void) | undefined;
+  let preview: DockReservationPreview | undefined;
+  const clearPreview = () => {
+    preview?.clear();
+    preview = undefined;
+  };
   const isFullscreen = () => deps.isFullscreen?.() === true;
   // Embedded/fullscreen parents own geometry; only standalone docks reserve the viewport.
   const reservesViewport = () => !isFullscreen() && !deps.isEmbedded?.();
@@ -75,6 +84,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
         if (height === dock.height && width === dock.width && !deps.rightSidebar?.()) {
           return;
         }
+        clearPreview();
         dock.height = height;
         dock.width = width;
         dock.syncReservation();
@@ -84,6 +94,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     dispose() {
+      clearPreview();
       stopResize?.();
       stopResize = undefined;
       if (reservesViewport()) {
@@ -129,6 +140,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
 
     setDock(placement: TDock, persist = true) {
       dock.dock = placement;
+      clearPreview();
       dock.syncReservation();
       if (persist) {
         dock.persist();
@@ -147,6 +159,11 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     syncReservation() {
+      // Presentation updates during a drag must not publish the preview on <html>.
+      if (preview && dock.open && deps.isAvailable() && reservesViewport()) {
+        return;
+      }
+      clearPreview();
       if (!reservesViewport()) {
         return;
       }
@@ -168,6 +185,8 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     resize(event: CustomEvent<{ splitRatio: number }>) {
+      // Window resize listeners would publish every dock's reservation mid-drag.
+      event.stopPropagation();
       const { sidebar, horizontal, min, max, size } = resizeBounds();
       const next = Math.min(max, Math.max(min, (1 - event.detail.splitRatio) * size));
       if (sidebar) {
@@ -180,12 +199,28 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
       } else {
         dock.width = next;
       }
-      dock.syncReservation();
+      // A drag frame writes the live reservation only to its readers; writing
+      // <html> would restyle the whole page. Closed, embedded, and left/main
+      // docks reserve nothing, so no reader changes.
+      const side = sidebar ? "right" : dock.dock;
+      if (
+        (side === "bottom" || side === "right") &&
+        reservesViewport() &&
+        deps.isAvailable() &&
+        dock.open
+      ) {
+        preview ??= startDockReservationPreview(deps.reservationPrefix);
+        preview.apply(side, sidebar?.width ?? next);
+      }
       deps.onResize?.();
       deps.notify();
     },
 
     finishResize() {
+      if (preview) {
+        clearPreview();
+        dock.syncReservation();
+      }
       const sidebar = deps.rightSidebar?.();
       if (sidebar) {
         sidebar.persist();

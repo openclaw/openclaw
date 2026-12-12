@@ -56,14 +56,6 @@
   /* Desktop has no topbar row — the sidebar owns navigation. Narrow viewports
      (layout.mobile.css) and the chat split toolbar restore the row height. */
   --shell-topbar-height: 0px;
-  --shell-dock-reserve-bottom: calc(
-    var(--oc-terminal-reserve-bottom, 0px) + var(--oc-browser-reserve-bottom, 0px) +
-      var(--oc-link-reader-reserve-bottom, 0px) + var(--oc-assistant-reserve-bottom, 0px)
-  );
-  --shell-dock-reserve-right: calc(
-    var(--oc-terminal-reserve-right, 0px) + var(--oc-browser-reserve-right, 0px) +
-      var(--oc-link-reader-reserve-right, 0px) + var(--oc-assistant-reserve-right, 0px)
-  );
   --shell-focus-duration: 200ms;
   --shell-focus-ease: var(--ease-out);
   height: var(--shell-content-height);
@@ -77,9 +69,13 @@
     "nav content"
     "nav save-status";
   gap: 0;
-  /* Route chrome changes atomically; only explicit sidebar resizing animates. */
+  /* The sidebar toggle animates; the pointer resize below follows the pointer directly. */
   transition: grid-template-columns var(--shell-focus-duration) var(--shell-focus-ease);
   overflow: hidden;
+}
+
+.shell--nav-resizing {
+  transition: none;
 }
 
 .control-ui-environment-stripe {

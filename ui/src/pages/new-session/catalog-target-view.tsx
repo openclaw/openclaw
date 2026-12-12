@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, Errored, isPending, latest, Loading } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
+import { chatThreadWidthReader } from "../chat/components/chat-thread-width-preview.ts";
 import { isPendingRouteTarget, isTarget } from "./catalog-target.ts";
 import type { NewSessionRouteData } from "./location.ts";
 
@@ -37,13 +38,15 @@ export function CatalogBar(props: {
   return (
     <div
       class="new-session-page__triggers"
-      ref={() =>
-        props.ref?.(() =>
-          [runtime, unavailable].filter(
-            (element): element is HTMLSpanElement => element?.isConnected === true,
+      ref={[
+        () =>
+          props.ref?.(() =>
+            [runtime, unavailable].filter(
+              (element): element is HTMLSpanElement => element?.isConnected === true,
+            ),
           ),
-        )
-      }
+        chatThreadWidthReader(),
+      ]}
     >
       {isTarget(props.data) ? (
         <span

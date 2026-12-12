@@ -10,6 +10,7 @@ import {
   type Accessor,
 } from "solid-js";
 import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
+import { shellNavWidthReader } from "../app/shell-nav-width-preview.ts";
 import {
   cancelStaleChunkRecovery,
   isStaleChunkImportError,
@@ -21,6 +22,7 @@ import { listen } from "../lib/reactive/listener.ts";
 import type { JSX } from "../types/solid-elements.d.ts";
 import type { AssistantPanelOwner } from "./assistant-panel-controller.ts";
 import { AssistantPanelLoading } from "./assistant-panel-loading.tsx";
+import { dockPanelReservationReader } from "./dock-reservation-preview.ts";
 import { Icon } from "./solid/icon.tsx";
 import { LazyViewError } from "./solid/lazy-view-error.tsx";
 import { askBrandLabel } from "./theme-brand-label.ts";
@@ -60,6 +62,11 @@ export function AssistantPanelView(props: {
   const style = () => `${dock() === "bottom" ? "height" : "width"}:${frame().size}`;
   return (
     <section
+      ref={[
+        shellNavWidthReader(),
+        // assistant-panel.css
+        dockPanelReservationReader(["terminal", "browser", "link-reader"]),
+      ]}
       class={["assistant-panel", `assistant-panel--${dock()}`]}
       style={style()}
       hidden={!visible()}

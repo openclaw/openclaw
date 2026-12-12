@@ -1,8 +1,9 @@
 import { createSignal, flush, Show } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ControlUiEnvironment } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { NAV_DRAWER_TOGGLE_REGISTRATION } from "../app/navigation-surface.ts";
 import { RouteElements, type RouteElementEvent } from "../app/route-elements.ts";
+import { previewShellNavWidth } from "../app/shell-nav-width-preview.ts";
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { cleanupSolid, mountSolid } from "../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
@@ -224,5 +225,30 @@ describe("Solid shell chrome", () => {
     expect(
       view.container.querySelector<HTMLElement>(".macos-titlebar-controls__forward"),
     ).not.toBeNull();
+  });
+
+  it.each([
+    { host: "standard macOS window", macos: true, left: "" },
+    {
+      host: "other web-chrome hosts",
+      macos: false,
+      left: "calc(320px + var(--shell-content-leading-inset))",
+    },
+  ])("positions titlebar controls during a sidebar drag in the $host", ({ macos, left }) => {
+    Object.assign(window, { __OPENCLAW_NATIVE_WEB_CHROME__: true });
+    document.documentElement.classList.toggle("openclaw-native-macos", macos);
+    onTestFinished(() => {
+      previewShellNavWidth(undefined);
+      flush();
+      document.documentElement.classList.remove("openclaw-native-macos");
+      Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_WEB_CHROME__");
+    });
+    const view = mountSolid(() => (
+      <MacosTitlebarControls historyOnly={false} canGoBack={false} canGoForward={false} />
+    ));
+    previewShellNavWidth(320);
+    flush();
+    const host = view.container.querySelector<HTMLElement>("openclaw-macos-titlebar-controls")!;
+    expect(host.style.getPropertyValue("--shell-native-titlebar-controls-left")).toBe(left);
   });
 });

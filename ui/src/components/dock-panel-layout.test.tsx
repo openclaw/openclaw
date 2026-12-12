@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { createSignal } from "solid-js";
+import { createRoot, createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanupSolid, mountSolid } from "../test-helpers/mount-solid.ts";
 import { flush } from "../test-helpers/solid-settle.ts";
@@ -8,6 +8,10 @@ import { createStorageMock } from "../test-helpers/storage.ts";
 import { DockResizer } from "./dock-layout-solid.tsx";
 import { createDockLayout, type DockLayout } from "./dock-layout.ts";
 import { createDockPanelLayout, type DockPanelPlacement } from "./dock-panel-layout.ts";
+import {
+  dockPanelReservationReader,
+  shellDockReservationReader,
+} from "./dock-reservation-preview.ts";
 
 function createLayout(
   defaultDock: Exclude<DockPanelPlacement, "main">,
@@ -231,4 +235,74 @@ it("exposes keyboard-operable separator semantics for right and bottom docks", a
   expect(container.querySelector("resizable-divider")).toBeNull();
   controller.dispose();
   unmount();
+});
+
+it("previews a drag on reservation readers and writes <html> once on release", async () => {
+  vi.stubGlobal("innerWidth", 1600);
+  const home = createDock("assistant", {
+    rightSidebar: () => ({ width: 400, minWidth: 360, maxWidth: 480, persist: vi.fn() }),
+  });
+  home.connect();
+  home.setOpen(true, false);
+  const root = document.documentElement.style;
+  root.setProperty("--oc-browser-reserve-right", "100px");
+  document.body.insertAdjacentHTML(
+    "beforeend",
+    `<div class="shell"><main class="content"></main></div>
+     <openclaw-browser-panel></openclaw-browser-panel><section class="assistant-panel"></section>`,
+  );
+  const content = document.querySelector<HTMLElement>(".content")!;
+  const browser = document.querySelector<HTMLElement>("openclaw-browser-panel")!;
+  const assistant = document.querySelector<HTMLElement>(".assistant-panel")!;
+  // Stand in for the shell and panel components, which bind these readers.
+  const disposeReaders = createRoot((dispose) => {
+    shellDockReservationReader((side, total) => ({
+      [side === "bottom" ? "margin-bottom" : "margin-right"]: total,
+    }))(content);
+    dockPanelReservationReader(["terminal"])(browser);
+    dockPanelReservationReader(["terminal", "browser", "link-reader"])(assistant);
+    return dispose;
+  });
+  const host = { notify: vi.fn() };
+  const controller = createDock("terminal", host);
+  controller.connect();
+  controller.setOpen(true, false);
+  const { container, unmount } = mountResizer(host, controller);
+  const separator = await separatorIn(container);
+  const setRoot = vi.spyOn(root, "setProperty");
+  for (const width of [480, 400]) {
+    separator.dispatchEvent(
+      new CustomEvent("resize", {
+        bubbles: true,
+        detail: { splitRatio: 1 - width / window.innerWidth },
+      }),
+    );
+    controller.syncReservation();
+  }
+  flush();
+  // A drag frame must not restyle the whole page through <html>.
+  expect(setRoot).not.toHaveBeenCalled();
+  expect(reserve("terminal")).toBe("520px");
+  // The browser test checks the resolved sum, including responsive sidebar widths.
+  expect(content.style.marginRight).not.toBe("");
+  // Panel rules sum the `--oc-*` properties themselves.
+  expect(browser.style.getPropertyValue("--oc-terminal-reserve-right")).toBe("400px");
+  expect(assistant.style.getPropertyValue("--oc-terminal-reserve-right")).toBe("400px");
+
+  separator.dispatchEvent(new CustomEvent("resize-end", { bubbles: true }));
+  expect(reserve("terminal")).toBe("400px");
+  expect(setRoot).toHaveBeenCalledTimes(2);
+  flush();
+  for (const element of [content, browser, assistant]) {
+    expect(element.getAttribute("style") ?? "").toBe("");
+  }
+  setRoot.mockRestore();
+  disposeReaders();
+  home.dispose();
+  controller.dispose();
+  unmount();
+  document.body.replaceChildren();
+  root.removeProperty("--oc-browser-reserve-right");
+  root.removeProperty("--oc-terminal-reserve-right");
+  root.removeProperty("--oc-terminal-reserve-bottom");
 });

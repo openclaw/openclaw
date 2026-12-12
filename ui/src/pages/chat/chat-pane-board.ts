@@ -248,6 +248,7 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     renderedLayout: SidebarLayout,
     columnId: string,
     size: number,
+    options?: { persist?: boolean },
   ): void {
     const state = this.state;
     if (!state) {
@@ -264,10 +265,11 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     ) {
       state.updateSidebarLayout(resizeSidebarPanel(state.sidebarLayout, columnId, fittedSize), {
         geometryOnly: true,
+        persist: options?.persist,
       });
       return;
     }
-    this.commitSidebarLayout(fittedProjection, { geometryOnly: true });
+    this.commitSidebarLayout(fittedProjection, { geometryOnly: true, persist: options?.persist });
   }
 
   protected resolveBoardConversation() {

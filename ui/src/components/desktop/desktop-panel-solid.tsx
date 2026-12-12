@@ -1,5 +1,6 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createMemo, Errored, merge, onSettled, Show } from "solid-js";
+import { shellNavWidthReader } from "../../app/shell-nav-width-preview.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
@@ -8,8 +9,9 @@ import { handleCopyButton } from "../copy-button-state.ts";
 import { createDesktopFullscreen, type DesktopFullscreen } from "../desktop-fullscreen.ts";
 import { DockResizer } from "../dock-layout-solid.tsx";
 import { nativeDockPanelCss as dockStyles } from "../dock-panel-styles.ts";
-import { IconButton } from "../solid/icon-button.tsx";
 import "../tooltip.ts";
+import { dockPanelReservationReader } from "../dock-reservation-preview.ts";
+import { IconButton } from "../solid/icon-button.tsx";
 import { StrokeIcon } from "../solid/stroke-icon.tsx";
 import { createDesktopAppLauncher } from "./desktop-app-launcher.ts";
 import { DesktopAudioControl, DesktopAudioNotice } from "./desktop-audio-view.tsx";
@@ -54,6 +56,9 @@ const ownerFor = (host: DesktopPanelElement) => {
 export const DesktopPanel = defineSolidBridge<DesktopPanelInputs, Methods>(
   "openclaw-desktop-panel",
   (inputs, host) => {
+    shellNavWidthReader()(host);
+    // desktop-panel.css
+    dockPanelReservationReader(["terminal", "browser"])(host);
     const retained = owners.has(host);
     const panel = ownerFor(host);
     const fullscreen = createDesktopFullscreen(host.ownerDocument, panel.notify);
