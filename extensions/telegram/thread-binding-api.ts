@@ -63,7 +63,7 @@ export function resolveDeliveryPlacement(params: {
   if (
     facts.some(
       (fact) =>
-        inputKey(String(fact.requestedTo)) !== inputKey(params.intended.to) ||
+        inputKey(fact.requestedTo) !== inputKey(params.intended.to) ||
         fact.requestedThreadId !== parseTelegramThreadId(params.intended.threadId) ||
         (normalizeTelegramChatId(target.chatId) !== undefined && fact.chatId !== requestedChat) ||
         fact.chatId !== facts[0]?.chatId ||

@@ -166,19 +166,21 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     await runOutboundDeliveryCommitHooks(deliveredResults);
   };
   const auditBatch = () => ({ payloadCount, results: deliveredResults, payloadOutcomes });
-  let confirmedBatch: ReturnType<typeof resolveConfirmedDeliveryEvidence> = undefined;
-  let batchDecided = false;
+  const batchDecision: {
+    decided: boolean;
+    proof: ReturnType<typeof resolveConfirmedDeliveryEvidence>;
+  } = { decided: false, proof: undefined };
   const decideDeliveryBatch = (settled = false): void => {
     if (
-      batchDecided ||
+      batchDecision.decided ||
       params.onDeliveryBatch === undefined ||
       (!settled && payloadOutcomes.length < payloadCount)
     ) {
       return;
     }
-    batchDecided = true;
-    confirmedBatch = resolveConfirmedDeliveryEvidence(auditBatch(), params);
-    params.onDeliveryBatch?.(Boolean(confirmedBatch));
+    batchDecision.decided = true;
+    batchDecision.proof = resolveConfirmedDeliveryEvidence(auditBatch(), params);
+    params.onDeliveryBatch?.(Boolean(batchDecision.proof));
   };
   const failedTerminals = (failureStage: AuditMessageFailureStage) =>
     failedOutboundAuditTerminals({ ...auditBatch(), failureStage });
@@ -393,7 +395,9 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       reusableProducerClaimId &&
       results.length > 0 &&
       (payloadOutcomes.some(hasMissingDeliveryIdentity) ||
-        (params.onDeliveryBatch !== undefined && failedOutcomes.length === 0 && !confirmedBatch))
+        (params.onDeliveryBatch !== undefined &&
+          failedOutcomes.length === 0 &&
+          !batchDecision.proof))
     ) {
       const error = "platform send returned no delivery identity for part of the delivery batch";
       await failAfterPlatformSend(queueOwner, error);
@@ -507,7 +511,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
                 if (queuePolicy === "required") {
                   throw err;
                 }
-                params.onDeliveryBatch?.(Boolean(confirmedBatch), err);
+                params.onDeliveryBatch?.(Boolean(batchDecision.proof), err);
                 log.warn(
                   hasSendEvidence
                     ? `failed to ack queued delivery ${queueId}; preserved unknown-after-send state: ${formatErrorMessage(err)}`
