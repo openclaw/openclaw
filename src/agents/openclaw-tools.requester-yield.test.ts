@@ -731,6 +731,7 @@ describe("requester yield ownership", () => {
       if (paused) {
         next.execution = { status: "terminal", endedAt: Date.now() };
         next.pauseReason = "sessions_yield";
+        next.waitForMessage = true;
       }
       return { value: undefined, postimages: new Map([[runId, next]]) };
     });
@@ -742,8 +743,6 @@ describe("requester yield ownership", () => {
     { leaf: "armed", exec: false, silent: true, expected: "already_pending" },
     { leaf: "paused", exec: false, silent: false, expected: "already_pending" },
     { leaf: "unarmed", exec: false, silent: false, expected: "already_pending" },
-    { leaf: "foreign-store", exec: false, silent: false, expected: "nothing_pending" },
-    { leaf: "legacy-store", exec: false, silent: false, expected: "nothing_pending" },
     { leaf: "none", exec: false, silent: false, expected: "nothing_pending" },
   ] as const)(
     "re-pauses a task turn only for a wake-armed earlier-partition child ($leaf, exec=$exec, silent=$silent)",
@@ -760,12 +759,7 @@ describe("requester yield ownership", () => {
           runId: "run-leaf",
           childSessionKey: "agent:main:subagent:leaf",
           requesterTurnRunId: undefined,
-          requesterStorePath:
-            leaf === "foreign-store"
-              ? "store-other"
-              : leaf === "legacy-store"
-                ? undefined
-                : "store-main",
+          requesterStorePath: "store-main",
         });
         if (leaf !== "unarmed") {
           await armEarlierPartitionWake("run-leaf", leaf === "paused");
@@ -793,12 +787,11 @@ describe("requester yield ownership", () => {
       });
       await expectYield(tool, expected);
       if (expected === "yielded") {
-        // The runner counts the armed wake as this turn's continuation source (#207095).
         expect(onYield).toHaveBeenCalledWith(
           "Turn yielded.",
           undefined,
           undefined,
-          exec ? { execWakeArmed: true } : { taskChildrenPending: true },
+          ...(exec ? [{ execWakeArmed: true }] : []),
         );
       } else {
         expect(onYield).not.toHaveBeenCalled();

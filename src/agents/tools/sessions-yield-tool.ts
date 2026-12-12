@@ -31,8 +31,6 @@ export type SessionsYieldClaimResult =
   | { resumesInPlace: true }
   // The claim armed background commands whose exit resumes this session.
   | { execWakeArmed: true }
-  // The claim re-paused an adopted task turn whose retained task children resume it.
-  | { taskChildrenPending: true }
   | { messageWaitRegistered: boolean }
   | {
       exitedExecs: readonly { text: string; details: object; acknowledge: () => void }[];
@@ -50,8 +48,6 @@ export type SessionsYieldCallback = (
     resumesInPlace?: true;
     /** This yield armed background commands whose exit resumes the session. */
     execWakeArmed?: true;
-    /** This yield re-paused an adopted task turn whose retained task children resume it. */
-    taskChildrenPending?: true;
   },
 ) => Promise<void> | void;
 
@@ -235,14 +231,12 @@ export function createSessionsYieldTool(opts?: {
           : undefined;
       const resumesInPlace = typeof claim === "object" && "resumesInPlace" in claim;
       const requesterExecWake = typeof claim === "object" && "execWakeArmed" in claim;
-      const taskChildrenPending = typeof claim === "object" && "taskChildrenPending" in claim;
       // Both claims arm background commands whose exit resumes this session.
       const execWakeArmed = resumesInPlace || requesterExecWake;
-      await (execWakeArmed || taskChildrenPending
+      await (execWakeArmed
         ? opts.onYield(message, acknowledgment, messageWaitRegistered, {
             ...(resumesInPlace ? { resumesInPlace: true as const } : {}),
-            ...(execWakeArmed ? { execWakeArmed: true as const } : {}),
-            ...(taskChildrenPending ? { taskChildrenPending: true as const } : {}),
+            execWakeArmed: true,
           })
         : opts.onYield(message, acknowledgment, messageWaitRegistered));
       return jsonResult({
@@ -253,7 +247,7 @@ export function createSessionsYieldTool(opts?: {
           ? {
               note: "Turn ended. The scheduler delivers child output under the job's delivery policy.",
             }
-          : waitFor === "message" && (claim === true || requesterExecWake || taskChildrenPending)
+          : waitFor === "message" && (claim === true || requesterExecWake)
             ? { note: WAIT_FOR_NOT_APPLIED_NOTE }
             : {}),
       });

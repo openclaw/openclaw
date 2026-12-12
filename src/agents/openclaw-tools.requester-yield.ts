@@ -182,12 +182,8 @@ export function createRequesterYieldCallback(params: {
         // The armed exit wake is this turn's continuation; report it so the runner sees it.
         return { execWakeArmed: true };
       }
-      if (taskChildrenPending) {
-        // Re-pause the adopted task turn: a later child partition's settle adopts
-        // it again, and only the final partition's turn announces the completion.
-        return { taskChildrenPending: true };
-      }
-      if (runtimeClaim === true || registryClaimed) {
+      // A re-paused task turn resumes when a later child partition settles.
+      if (taskChildrenPending || runtimeClaim === true || registryClaimed) {
         return true;
       }
     }

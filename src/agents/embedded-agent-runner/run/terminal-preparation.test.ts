@@ -561,9 +561,9 @@ describe("prepareEmbeddedRunTerminal", () => {
         }
       },
     );
-    it.each([{ yieldExecWakeArmed: true }, { yieldTaskChildrenPending: true }, {}])(
-      "treats a yield-armed exec/task wake as its continuation (%#)",
-      async (wake) => {
+    it.each([true, false])(
+      "treats a yield-armed background exec wake as its continuation (%s)",
+      async (yieldExecWakeArmed) => {
         const assistant = {
           ...assistantMessage("aborted"),
           content: [
@@ -578,7 +578,7 @@ describe("prepareEmbeddedRunTerminal", () => {
           currentAttemptAssistant: undefined,
           currentAttemptCompletedAssistant: assistant,
           yieldDetected: true,
-          ...wake,
+          yieldExecWakeArmed,
           runtimeContinuationStarted: false,
           toolMetas: [{ toolName: "exec" }, { toolName: "process" }],
         });
@@ -593,8 +593,7 @@ describe("prepareEmbeddedRunTerminal", () => {
           activeErrorContext: { provider: "openai", model: "mock-1" },
           terminalState: terminal.terminalState,
         });
-        const continued = Object.keys(wake).length > 0;
-        expect(hasRunContinuationEvidence(attempt)).toBe(continued);
+        expect(hasRunContinuationEvidence(attempt)).toBe(yieldExecWakeArmed);
         const result = await resolveEmbeddedRunTerminal({ ...terminal, prepared });
         expectComplete(result);
         expect(result.result.meta).toMatchObject({ yielded: true });

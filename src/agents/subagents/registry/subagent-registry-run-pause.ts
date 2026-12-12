@@ -104,16 +104,13 @@ export async function claimSubagentYieldInRuns(params: {
     return "pending-work";
   }
   if (!params.waitForMessage) {
-    // A task-owned turn adopted after a partial partition settle still owes its
-    // requester the final completion. While an earlier yield's wake-armed children
-    // can resume this session, re-pause instead of finalizing an interim turn, so
-    // the last partition's turn adopts the same task lineage (#207095).
+    // A task turn adopted after a partial settle still owes its requester the final
+    // answer: re-pause while an earlier yield's armed children can resume it.
     if (
       expected.expectsCompletionMessage === true &&
       listUnsettledRequesterChildrenInRuns({
         requesterSessionKey: params.sessionKey,
         requesterAgentId: params.agentId,
-        requesterStorePath: expected.requesterStorePath,
         excludeRequesterTurnRunId: params.runId,
         runs: params.runs,
       }).some((child) => child.wakeArmed && child.state !== "paused")
