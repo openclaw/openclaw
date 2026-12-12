@@ -128,6 +128,21 @@ describe("linkSourcePluginDependencies", () => {
     ).toThrow(/ENOENT/);
   });
 
+  it("still fails for a declared scoped dependency whose link cannot be resolved", () => {
+    const root = fs.realpathSync(createTempDir("openclaw-required-scoped-dependency-link-"));
+    const plugin = path.join(root, "extensions/x");
+    const modules = path.join(plugin, "node_modules");
+    fs.mkdirSync(path.join(modules, "@scope"), { recursive: true });
+    fs.writeFileSync(
+      path.join(plugin, "package.json"),
+      JSON.stringify({ dependencies: { "@scope/required": "1" } }),
+    );
+    fs.symlinkSync(path.join(root, "absent"), path.join(modules, "@scope/required"), "junction");
+    expect(() =>
+      linkSourcePluginDependencies(plugin, path.join(root, "dist/extensions/x/node_modules")),
+    ).toThrow(/ENOENT/);
+  });
+
   it("does not hide unknown filesystem corruption for optional dependencies", () => {
     const root = fs.realpathSync(createTempDir("openclaw-invalid-dependency-link-"));
     const plugin = path.join(root, "extensions/x");

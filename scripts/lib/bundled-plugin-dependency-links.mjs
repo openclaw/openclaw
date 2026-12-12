@@ -42,12 +42,15 @@ export function linkSourcePluginDependencies(pluginDir, distNodeModules) {
     ...Object.keys(packageJson.optionalDependencies ?? {}),
     ...Object.keys(packageJson.peerDependencies ?? {}),
   ]);
+  // Keep package names in manifest form (`@scope/name`) so they compare with the
+  // dependency fields above on every platform; path.join would yield `@scope\name`
+  // on Windows and never match a declared or optional dependency.
   const packages = fs.readdirSync(sourceModules).flatMap((name) => {
     if (name.startsWith(".") && name !== ".bin") {
       return [];
     }
     return name.startsWith("@")
-      ? fs.readdirSync(path.join(sourceModules, name)).map((child) => path.join(name, child))
+      ? fs.readdirSync(path.join(sourceModules, name)).map((child) => `${name}/${child}`)
       : [name];
   });
   // An outer node_modules junction misresolves pnpm's relative links on Windows.
