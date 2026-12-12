@@ -7,6 +7,11 @@ import {
   expectDiagnostic,
 } from "./registry-registration.test-support.js";
 import { createTestPluginRegistry as createTestRegistry } from "./registry-runtime.test-helpers.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  rollbackStagedPluginRegistry,
+  stageActivePluginRegistry,
+} from "./runtime.js";
 import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
 import { createPluginRecord } from "./status.test-fixtures.js";
 import type { OpenClawPluginChannelRegistration, PluginRegistrationMode } from "./types.js";
@@ -47,15 +52,23 @@ it("sends through a live channel after an unrelated channel was disposed", async
   const borrower = getPluginInstance(local)!;
   const entry = builder.registry.channels[0]!;
   builder.registry.channels[0] = { ...borrower.wrap(donor.wrap(entry)) };
-  await borrower.dispose();
+  const previous = captureActivePluginRegistrySnapshot();
   try {
-    await withPluginRuntimeRegistryScope(builder.registry, async () => {
-      const load = (channel: string) => createChannelHandler({ channel, cfg: {}, to: "recipient" });
-      const handler = await load("second");
-      await expect(handler.sendText("hello")).resolves.toMatchObject({ messageId: "second:hello" });
-      await expect(load("first")).rejects.toThrow(/reloaded or disabled/);
-    });
+    stageActivePluginRegistry(builder.registry, null, "default");
+    await borrower.dispose();
+    for (const channels of [builder.registry.channels, builder.registry.channels.slice(0, 1), []]) {
+      await withPluginRuntimeRegistryScope({ ...builder.registry, channels }, async () => {
+        const load = (channel: string) =>
+          createChannelHandler({ channel, cfg: {}, to: "recipient" });
+        const handler = await load("second");
+        await expect(handler.sendText("hello")).resolves.toMatchObject({
+          messageId: "second:hello",
+        });
+        await expect(load("first")).rejects.toThrow(/reloaded or disabled/);
+      });
+    }
   } finally {
+    rollbackStagedPluginRegistry(previous);
     await live.dispose();
     await donor.dispose();
   }
