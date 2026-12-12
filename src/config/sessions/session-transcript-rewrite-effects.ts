@@ -126,3 +126,21 @@ export function transcriptRewritePreservesProjection(
     isDeepStrictEqual(extractTranscriptIndexEntry(before, 0), extractTranscriptIndexEntry(after, 0))
   );
 }
+
+export function transcriptRewriteOnlyChangesUserMetadata(
+  beforeJson: string,
+  afterJson: string,
+): boolean {
+  const before: unknown = JSON.parse(beforeJson);
+  const after: unknown = JSON.parse(afterJson);
+  if (JSON.stringify(before) !== beforeJson || JSON.stringify(after) !== afterJson) {
+    return false;
+  }
+  for (const event of [before, after]) {
+    if (!isRecord(event) || event.type !== "message" || !isUserMessage(event.message)) {
+      return false;
+    }
+    delete event.message["__openclaw"];
+  }
+  return isDeepStrictEqual(before, after);
+}

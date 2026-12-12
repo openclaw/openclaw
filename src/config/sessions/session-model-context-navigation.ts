@@ -126,3 +126,7 @@ export function projectSessionModelContextNavigation(entry: SessionTreeEntry): S
   // SAFETY: Navigation preserves every entry discriminant and control field with empty payloads.
   return projected as SessionTreeEntry;
 }
+
+export function modelContextNavigationWriteScope(sessionId: string) {
+  return { sessionId, partition: "model-context-navigation" };
+}

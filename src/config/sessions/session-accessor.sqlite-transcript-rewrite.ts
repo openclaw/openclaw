@@ -28,6 +28,7 @@ import {
 } from "./session-transcript-index.js";
 import { reconcileRewrittenTranscriptIndex } from "./session-transcript-reconcile.js";
 import {
+  transcriptRewriteOnlyChangesUserMetadata,
   transcriptRewritePreservesAdmission,
   transcriptRewritePreservesProjection,
 } from "./session-transcript-rewrite-effects.js";
@@ -162,7 +163,14 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       // payload rewrites still invalidate admissions and cursors.
       const generation = admissionUnchanged
         ? undefined
-        : rotateTranscriptGenerationInTransaction(database, resolved.sessionId);
+        : rotateTranscriptGenerationInTransaction(
+            database,
+            resolved.sessionId,
+            !options.legacyTextStorage &&
+              rewrites.every((row) =>
+                transcriptRewriteOnlyChangesUserMetadata(row.expectedEventJson, row.eventJson),
+              ),
+          );
       if (generation && previousGeneration && !options.legacyTextStorage) {
         carryTranscriptUsageAcrossRewriteInTransaction(
           database.db,
