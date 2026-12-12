@@ -92,7 +92,10 @@ export function isOpenAIGpt6Model(model: OpenAIReasoningModel): boolean {
     id === "gpt-6-sol" ||
     id === "gpt-6-luna" ||
     id === "gpt-6.1-sol" ||
-    id === "gpt-6.1-terra"
+    id === "gpt-6.1-terra" ||
+    id === "gpt-6.2-astra" ||
+    id === "gpt-6.2-sol" ||
+    id === "gpt-6.3-astra"
   );
 }
 
@@ -135,6 +138,9 @@ export function resolveOpenAIModelReasoningEfforts(
   const supportsMax = api !== "openai-completions";
   // Azure deployment capabilities remain explicit until its GPT-6 contracts are verified.
   if (isOpenAIGpt6Model(model) && api !== "azure-openai-responses") {
+    if (id === "gpt-6.2-astra" || id === "gpt-6.2-sol" || id === "gpt-6.3-astra") {
+      return GPT_6_MANDATORY_REASONING_EFFORTS;
+    }
     if (id === "gpt-6-astra" || id === "gpt-6.1-sol") {
       return supportsMax ? GPT_6_MANDATORY_REASONING_EFFORTS : GPT_CODEX_REASONING_EFFORTS;
     }

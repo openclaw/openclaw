@@ -30,6 +30,7 @@ import {
 } from "./openai-responses-contracts.js";
 import {
   applyOpenAIResponsesPayloadPolicy,
+  readCompatPayloadBoolean,
   resolveOpenAIResponsesPayloadPolicy,
 } from "./openai-responses-payload-policy.js";
 import {
@@ -173,10 +174,12 @@ export function buildOpenAIResponsesParams(
   if (options?.temperature !== undefined && supportsOpenAITemperature(model)) {
     params.temperature = options.temperature;
   }
-  // Native GPT-6 rejects top_p; Azure deployments retain their configured sampling.
+  // Explicit top_p policy runs on the resolved client endpoint after payload hooks.
   if (
     options?.topP !== undefined &&
-    (!isOpenAIGpt6Model(model) || resolveOpenAIThinkingApi(model.api) === "azure-openai-responses")
+    (readCompatPayloadBoolean(model.compat, "supportsTopP") !== undefined ||
+      !isOpenAIGpt6Model(model) ||
+      resolveOpenAIThinkingApi(model.api) === "azure-openai-responses")
   ) {
     params.top_p = options.topP;
   }

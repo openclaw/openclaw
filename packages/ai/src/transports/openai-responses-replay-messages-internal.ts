@@ -402,7 +402,7 @@ function convertResponsesMessagesWithStyle(
   const recoveredCalls = recoveryAnchor ? new Set<string>() : undefined;
   const replayCallId = (id: string) =>
     recoveryAnchor ? `call_${shortHash(`${recoveryAnchor}:${id}`)}` : id;
-  const appendAssistant = createResponsesInputReplay(model);
+  const appendAssistant = createResponsesInputReplay(replayContext);
   const convertMessage = (
     msg: Context["messages"][number],
     messageIndex: number,

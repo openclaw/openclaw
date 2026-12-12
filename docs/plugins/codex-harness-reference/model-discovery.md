@@ -145,9 +145,9 @@ upgrading the Gateway to see the picker for your account. OpenClaw does not
 change existing configured model selections on upgrade.
 </Note>
 
-OpenClaw reasoning controls preserve supported native levels, including `ultra`.
-Codex owns Ultra's proactive delegation and model-specific inference effort;
-Platform API effort metadata does not downgrade the selected runtime mode.
+Codex manages delegation for `ultra` and the turn budget for
+[`persistent`](/tools/thinking). Persistent appears only when Codex lists it.
+Like GPT-6.2, Astra starts at 272K with a 1M maximum. Account limits take precedence.
 
 Tune discovery under `plugins.entries.codex.config.discovery`:
 

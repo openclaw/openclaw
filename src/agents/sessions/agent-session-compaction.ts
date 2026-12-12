@@ -13,6 +13,7 @@ import {
   settleCompactionSummary,
   withCompactionSummaryRoute,
 } from "../compaction-summary-refusal.js";
+import { checkpointSummaryRequest } from "../embedded-agent-runner/provider-prompt-state.js";
 import {
   calculateContextTokens,
   compact,
@@ -331,7 +332,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         thinkingLevel: compactionThinkingLevel,
         streamFn: this.agent.streamFn,
       };
-      const extensionResult = await this.currentExtensionRunner.emit(event);
+      const extensionResult = await checkpointSummaryRequest.run(true, () =>
+        this.currentExtensionRunner.emit(event),
+      );
 
       if (extensionResult?.cancel) {
         const floor = await settleCompactionSafeguardCancellation(
@@ -358,16 +361,18 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         preparation.latestUnresolvedUserRequest,
       );
       const runCoreCompaction = () =>
-        compact(
-          preparation,
-          model,
-          auth.apiKey,
-          auth.headers,
-          coreInstructions,
-          options.signal,
-          compactionThinkingLevel,
-          this.agent.streamFn,
-          createCompactionRuntime((usage) => recordSessionModelUsage(this.sessionManager, usage)),
+        checkpointSummaryRequest.run(true, () =>
+          compact(
+            preparation,
+            model,
+            auth.apiKey,
+            auth.headers,
+            coreInstructions,
+            options.signal,
+            compactionThinkingLevel,
+            this.agent.streamFn,
+            createCompactionRuntime((usage) => recordSessionModelUsage(this.sessionManager, usage)),
+          ),
         );
       let result = await runCoreCompaction();
       // Automatic core compaction owns one retry for invalid summary output.

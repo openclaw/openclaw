@@ -178,6 +178,7 @@ export type OpenAIResponsesCompactionReplayState = ProviderReplayState & {
   );
 
 export type OpenAIResponsesOptions = BaseOpenAIStreamOptions & {
+  persistentReasoning?: import("./openai-responses-continuation.js").PersistentResponsesTurn;
   reasoning?: OpenAIRequestReasoningEffort;
   reasoningEffort?: OpenAIReasoningEffort;
   reasoningSummary?: "auto" | "detailed" | "concise" | null;

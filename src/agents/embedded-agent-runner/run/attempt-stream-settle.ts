@@ -557,6 +557,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
   session.agent.streamFn = wrapStreamFnWithProviderPromptState({
     streamFn: session.agent.streamFn,
     ...input.providerPromptState,
+    persistent: attempt.thinkLevel === "persistent",
     ...(sessionFork
       ? {
           finalizePayload: (payload: Record<string, unknown>) =>

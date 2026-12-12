@@ -1,5 +1,7 @@
+import { PersistentResponsesTurn } from "@openclaw/ai/internal/openai";
 import { expect, it } from "vitest";
 import type { Model } from "../../llm/types.js";
+import { wrapStreamFnWithProviderPromptState } from "../embedded-agent-runner/provider-prompt-state.js";
 import { createAttemptCompactionThinkingResolver } from "../embedded-agent-runner/run/attempt-compaction-thinking.js";
 import { textStream } from "./agent-session-boundary.test-support.js";
 import {
@@ -41,15 +43,23 @@ it.each([
     const sessionManager = SessionManager.inMemory();
     for (const [index, turn] of ["old", "latest"].entries()) {
       const timestamp = index * 2 + 1;
-      sessionManager.appendMessage({ role: "user", content: `${turn} prompt`, timestamp });
-      sessionManager.appendMessage({
+      await sessionManager.appendMessageAsync({
+        role: "user",
+        content: `${turn} prompt`,
+        timestamp,
+      });
+      await sessionManager.appendMessageAsync({
         ...createAssistant(model, `${turn} answer`),
         timestamp: timestamp + 1,
       });
     }
     const reasoning: Array<string | undefined> = [];
+    const persistentOptions: unknown[] = [];
     streamMocks.streamSimple.mockImplementation((activeModel, _context, options) => {
       reasoning.push(options?.reasoning);
+      persistentOptions.push(
+        (options as { persistentReasoning?: unknown } | undefined)?.persistentReasoning,
+      );
       const first = reasoning.length === 1;
       return textStream(activeModel, first ? "reply" : "summary", "stop", first ? 3_900 : 30);
     });
@@ -63,6 +73,14 @@ it.each([
       }),
       resolveCompactionThinkingLevel: resolver(configured),
     });
+    const persistentReasoning = new PersistentResponsesTurn();
+    const state = { persistentReasoning };
+    session.agent.streamFn = wrapStreamFnWithProviderPromptState({
+      streamFn: session.agent.streamFn,
+      state,
+      persistent: true,
+      effectiveContextTokenBudget: model.contextWindow,
+    });
     const ends: Array<Extract<AgentSessionEvent, { type: "compaction_end" }>> = [];
     session.subscribe((event) => {
       if (event.type === "compaction_end") {
@@ -74,6 +92,8 @@ it.each([
 
     expect(ends).toMatchObject([{ reason: "threshold", outcome: { status: "completed" } }]);
     expect(reasoning).toEqual(["high", expected, expected]);
+    expect(persistentOptions).toEqual([persistentReasoning, undefined, undefined]);
+    expect(state.persistentReasoning).toBe(persistentReasoning);
   },
 );
 

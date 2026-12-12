@@ -1,3 +1,5 @@
+import { PersistentResponsesTurn } from "@openclaw/ai/internal/openai";
+import { supportsNativeOpenAIResponsesEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import type { WorkerInferenceModelRef } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import {
@@ -71,11 +73,22 @@ export async function prepareWorkerTurnModel(params: {
     agentRuntime: "openclaw",
     level: params.turn.thinkLevel,
   });
+  const persistent =
+    "prepared" in approved &&
+    params.turn.thinkLevel === "persistent" &&
+    supportsNativeOpenAIResponsesEndpoint(model)
+      ? {
+          reasoning: new PersistentResponsesTurn(),
+          replay: new Map<string, Record<string, unknown>>(),
+        }
+      : undefined;
   return {
     model,
     reasoning,
     transcriptPolicy: approved.transcriptPolicy,
     inference:
-      "prepared" in approved ? executePreparedWorkerInference.bind(undefined, approved) : undefined,
+      "prepared" in approved
+        ? executePreparedWorkerInference.bind(undefined, approved, persistent)
+        : undefined,
   };
 }
