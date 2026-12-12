@@ -216,7 +216,12 @@ export function createGatewayAuxHandlers(
       if (request.runId && params.hasRunAbortMarker?.(request.runId) === true) {
         return null;
       }
-      if (request.mcpTool && request.agentId && request.agentId !== "*") {
+      if (
+        request.mcpTool &&
+        request.agentId &&
+        request.agentId !== "*" &&
+        request.agentId !== "default"
+      ) {
         const servers = getRuntimeConfig().mcp?.servers;
         const server =
           servers && Object.hasOwn(servers, request.mcpTool.server)

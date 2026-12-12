@@ -9,6 +9,7 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
+import { rebindModelCatalogThinkingPolicies } from "../../plugins/provider-thinking.js";
 import {
   getInProcessGatewayRequestContext,
   getPluginRuntimeGatewayRequestScope,
@@ -243,6 +244,24 @@ export async function prepareReplyAgentTurn<TConfigured>(
       });
       assertAdmissionCurrent();
       run = { ...run, config };
+      if (claimQueuedFirst && run.thinkingCatalog?.length) {
+        const { getPublishedPreparedModelCatalogOwnerSnapshot } =
+          await import("../../agents/prepared-model-catalog.js");
+        const published = getPublishedPreparedModelCatalogOwnerSnapshot({
+          config,
+          agentId: run.agentId,
+          agentDir: run.agentDir,
+        });
+        if (published) {
+          run = {
+            ...run,
+            thinkingCatalog: rebindModelCatalogThinkingPolicies(
+              run.thinkingCatalog,
+              published.readFullModelCatalog?.() ?? published.modelCatalog,
+            ),
+          };
+        }
+      }
       principalAuthority = await prepareReplySystemPrincipalAuthority({
         followupRun: { ...params.queued, run },
         sessionKey: replySessionKey,
@@ -433,7 +452,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
         // This same once-only preparation also guards runtime admission below.
         // Check before maintenance can invoke a model for the queued request.
         await prepareChildSessionPublication(turn.queued.run);
-        await params.signalRunStart?.();
+        await params.signalRunStart?.(turn);
         participation = await prepareGroupParticipation({
           run: turn.queued,
           operation,
@@ -510,6 +529,10 @@ export async function prepareReplyAgentTurn<TConfigured>(
         ) {
           return { kind: "skipped", reason: "goal-inactive", operation } as const;
         }
+      }
+      const source = turn.queued.queuedFollowupReplyDisposition;
+      if (source?.kind === "deliver" && source.deliver.onYielded) {
+        turn.queued.queuedFollowupReplyDisposition = { ...source, sendPolicy: turn.sendPolicy };
       }
       // Only a returned turn transfers presentation cleanup to the runner.
       queuedFollowupAdmitted = false;

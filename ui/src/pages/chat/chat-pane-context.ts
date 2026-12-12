@@ -253,9 +253,11 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         snapshot?.approvalQueue.filter((entry) => entry.id !== inlineApproval?.id).length ?? 0,
       onOpenPendingApprovals:
         overlays && visible
-          ? () => {
+          ? (opener: HTMLButtonElement) => {
               if (overlays.snapshot.approvalQueue.length > 0) {
-                window.dispatchEvent(new CustomEvent(SHELL_APPROVALS_OPEN_EVENT));
+                window.dispatchEvent(
+                  new CustomEvent(SHELL_APPROVALS_OPEN_EVENT, { detail: opener }),
+                );
               }
             }
           : undefined,
@@ -475,7 +477,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       state.chatLoading = isChatHistoryLoading(getChatHistoryLoadState(state));
     }
     const resumedHistory =
-      !wasConnected && state.connected ? resumePendingChatHistoryLoad(state) : undefined;
+      !wasConnected && state.connected
+        ? resumePendingChatHistoryLoad(state, !catalogRouteKey)
+        : undefined;
     if (sourceChanged) {
       retireSessionWorkspaceCheckout(state);
     }

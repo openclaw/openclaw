@@ -534,7 +534,7 @@ export function* createPluginGenerationArtifactSteps(
       };
       moduleCaptures.set(target, moduleCapture);
       // Only Bun previews need deferred-code facts without acquiring unresolved references.
-      if (inspected || (entry && !executableEntry) || process.versions.bun) {
+      if (inspected || (entry && !executableEntry && !directoryAncestors) || process.versions.bun) {
         const inspection = yield* referenceCapture.inspect(
           () => readPluginCapturedCode(target, capturedDirectories.has(target)),
           captureFileSteps,

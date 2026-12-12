@@ -1,4 +1,5 @@
 // Creates backup archives while filtering volatile runtime state.
+import type { BigIntStats, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -67,14 +68,18 @@ import {
 } from "./backup-sqlite-discovery-retry.js";
 import {
   classifyBackupSqliteSource,
-  createBackupSqliteSnapshotPlan,
+  prepareBackupSqliteHeaderLookup,
   stripSqliteSidecarSuffix,
-} from "./backup-sqlite-snapshot.js";
+} from "./backup-sqlite-discovery.js";
+import { createBackupSqliteSnapshotPlan } from "./backup-sqlite-snapshot.js";
 import { writeTarArchiveWithRetry } from "./backup-tar-retry.js";
 import { walkBackupTar } from "./backup-tar-walk.js";
 import { withDatabaseEngineSelection } from "./database-engine/context.js";
 import { listDatabaseEngineStores } from "./database-engine/registry.js";
+import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { safeStat } from "./path-existence.js";
+import { withSessionColdBackupCustody } from "./session-cold-backup-custody.js";
+import { probeSqliteDatabaseHeaders } from "./sqlite-header-probe.js";
 import { assertDeferredSqliteContent } from "./sqlite-snapshot-file.js";
 import { isUpdateCapturePath } from "./update-capture-paths.js";
 
@@ -333,11 +338,13 @@ async function createBackupArchiveInScope(opts: BackupCreateOptions): Promise<Ba
   const plan = await resolveBackupPlanFromDisk(options);
   opts.onProgress?.({ stage: "plan", phase: "done" });
   const selection = plan.databaseSelection;
-  const capture = () =>
+  const captureArchive = () =>
     withBackupSqliteDiscoveryRetry(
       (requiredPaths) => createBackupArchiveAttempt(options, plan, requiredPaths),
       opts.log,
     );
+  const capture = () =>
+    opts.dryRun || onlyConfig ? captureArchive() : withSessionColdBackupCustody(captureArchive);
   if (opts.localCompanion) {
     if (
       onlyConfig ||
@@ -468,6 +475,10 @@ async function createBackupArchiveAttempt(
       onProgress: opts.onProgress,
     });
     const inventory = stateSqliteBackup.inventory;
+    using headerIndex = stateSqliteBackup.headerIndexPath
+      ? openNodeSqliteDatabase(stateSqliteBackup.headerIndexPath, { readOnly: true })
+      : undefined;
+    const lookupHeader = headerIndex && prepareBackupSqliteHeaderLookup(headerIndex);
     const capturedPaths = stateSqliteBackup.snapshots.map((snapshot) => snapshot.archiveSourcePath);
     for (const pathname of requiredPaths) {
       if (!capturedPaths.includes(pathname)) {
@@ -516,7 +527,7 @@ async function createBackupArchiveAttempt(
     // Linked state roots can have distinct configured and canonical capture siblings.
     // Otherwise the inventory owns privacy admission, except for config-only exports.
     const checkConfiguredCaptureRoot = onlyConfig || plan.stateDir !== inventory.stateDir;
-    const tarFilter = (entryPath: string, entryStat: import("node:fs").Stats): boolean => {
+    const tarFilter = (entryPath: string, entryStat: Stats, identity: BigIntStats): boolean => {
       const resolvedEntryPath = path.resolve(entryPath);
       const inventoryPath = sourcePathRemaps.get(resolvedEntryPath) ?? resolvedEntryPath;
       if (checkConfiguredCaptureRoot && isUpdateCapturePath(inventoryPath, plan.stateDir)) {
@@ -552,7 +563,17 @@ async function createBackupArchiveAttempt(
       }
       const sqliteSourceKind = onlyConfig
         ? undefined
-        : classifyBackupSqliteSource(resolvedEntryPath, inventory);
+        : classifyBackupSqliteSource(
+            resolvedEntryPath,
+            inventory,
+            (databasePath) =>
+              lookupHeader?.(
+                databasePath,
+                databasePath === resolvedEntryPath ? identity : undefined,
+              ) ??
+              ((databasePath !== resolvedEntryPath || entryStat.isFile()) &&
+                probeSqliteDatabaseHeaders([databasePath]).get(databasePath) === true),
+          );
       if (sqliteSourceKind === "opaque-skip") {
         opaqueSqliteSourcePaths.set(resolvedEntryPath, "skipped");
         return false;

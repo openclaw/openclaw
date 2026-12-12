@@ -446,6 +446,20 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
     get needsPreparation() {
       return needsPreparation();
     },
+    needsPreparationFor<T>(
+      candidates: Iterable<T>,
+      resolve: (candidate: T) => { key: string; storeTarget: { storePath: string } } | undefined,
+    ) {
+      if (needsPreparation()) {
+        for (const candidate of candidates) {
+          const row = resolve(candidate);
+          if (row && !ready(row.storeTarget.storePath, row.key)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    },
     needsPreparationIn(paths: Iterable<string>) {
       for (const path of paths) {
         const store = aliases.get(path);

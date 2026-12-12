@@ -89,7 +89,7 @@ export function createChatTranscript(
     },
     trackSearchTables(pans: SearchTablePans): void {
       if (sessionVirtualizer) {
-        sessionVirtualizer.prependAnchor.tablePans = pans;
+        sessionVirtualizer.searchReturn.tablePans = pans;
       }
     },
     revealMessage(target: TranscriptMessageTarget): boolean {

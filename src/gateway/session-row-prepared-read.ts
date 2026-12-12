@@ -86,6 +86,7 @@ export type SessionRowSelectionPreparationOptions = {
   metadataOnly?: boolean;
   includeCatalog?: boolean;
   scope?: { agentId?: string; configuredAgentsOnly?: boolean };
+  keys?: ReadonlyMap<string, ReadonlySet<string>>;
 };
 
 export type SessionRowPreparationOptions = {
