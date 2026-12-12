@@ -30,6 +30,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import { withReadySessionRows } from "../session-row-prepared-read.js";
 import { createSessionRowProjection } from "../session-row-projection.js";
 import * as lifecycleDrain from "./sessions-lifecycle-drain.js";
@@ -96,7 +97,7 @@ async function invokePatchSession(
 ) {
   const responses: Parameters<RespondFn>[] = [];
   await sessionMutationHandlers[method]?.({
-    params,
+    ...gatewayHandlerRequest(method, params),
     client: requestClient,
     context: {
       getRuntimeConfig: () => ({}),

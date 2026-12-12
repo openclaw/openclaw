@@ -43,6 +43,7 @@ import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-c
 import { ExecApprovalManager } from "../exec-approval-manager.js";
 import { installTestApprovalClock } from "../exec-approval-manager.test-support.js";
 import { getOperatorApprovalDetailed } from "../operator-approval-store.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import { cancelAgentRuntimeBoundApprovals } from "./approval-run-cancellation.js";
 import { runSystemAgentGatewayTask } from "./system-agent-execution.js";
 import { systemAgentHandlers, type SystemAgentChatSession } from "./system-agent.js";
@@ -215,7 +216,11 @@ describe("Full Access delegated chat", () => {
       const handler = expectDefined(systemAgentHandlers["openclaw.chat"], "chat handler");
       await metadata.run(() =>
         handler({
-          params: { sessionId: "delegate-full", message, delegation },
+          ...gatewayHandlerRequest("openclaw.chat", {
+            sessionId: "delegate-full",
+            message,
+            delegation,
+          }),
           respond,
           context,
           client: {
