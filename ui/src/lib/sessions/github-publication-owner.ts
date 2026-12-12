@@ -31,6 +31,8 @@ export type GitHubPublicationView = GitHubPublicationScope & {
   publish: () => void;
   confirm: () => void;
   refresh: () => void;
+  /** Repeats the failed operation: a failed read reads again, a lost publish resends its key. */
+  retry: () => void;
   /** Forget a finished receipt the viewer hid; the Gateway keeps it. */
   dismiss: () => void;
 };
@@ -49,6 +51,14 @@ export function publicationPending(result: SessionGitHubPublicationResult | null
     result?.status === "publishing" ||
     result?.status === "needs_confirmation"
   );
+}
+
+/** The publisher a receipt was made with, as a choice the viewer can make again. */
+export function recordedSource(
+  result: SessionGitHubPublicationResult | null | undefined,
+): GitHubPublicationSource | null {
+  const source = result?.publisher?.source;
+  return source ? (source === "personal" ? "personal" : "shared") : null;
 }
 
 export function publicationChoices(
@@ -74,6 +84,7 @@ type State = {
   result: SessionGitHubPublicationResult | null;
   confirmation: SessionGitHubStatusResult["confirmation"];
   error: string | null;
+  failed: "read" | "publish" | null;
 };
 
 /** What the session registry hands a publication owner for one session. */
@@ -95,6 +106,8 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
   let unacknowledged: string | null = null;
   // A hidden receipt stays hidden when the Gateway reports it again.
   let dismissed: string | null = null;
+  // A receipt change seen during another operation; read once when it settles.
+  let stale = false;
   let state: State = {
     busy: null,
     options: null,
@@ -102,6 +115,7 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
     result: null,
     confirmation: null,
     error: null,
+    failed: null,
   };
   const update = (next: Partial<State>) => {
     state = { ...state, ...next };
@@ -109,19 +123,32 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
   };
   const scope = () => [...scopes.values()].find((value) => value !== null) ?? null;
 
-  async function run(kind: "loading" | "publishing", work: () => Promise<Partial<State>>) {
-    if (state.busy || !current()) {
+  async function run(
+    kind: "loading" | "publishing",
+    failed: "read" | "publish",
+    work: () => Promise<Partial<State>>,
+  ) {
+    if (state.busy) {
+      stale ||= failed === "read";
       return;
     }
-    update({ busy: kind, error: null });
+    if (!current()) {
+      return;
+    }
+    update({ busy: kind, error: null, failed: null });
     let next: Partial<State>;
     try {
       next = await work();
     } catch (error) {
-      next = { error: formatUiError(error) };
+      next = { error: formatUiError(error), failed };
     }
-    if (current()) {
-      update({ ...next, busy: null });
+    if (!current()) {
+      return;
+    }
+    update({ ...next, busy: null });
+    if (stale) {
+      stale = false;
+      refresh();
     }
   }
 
@@ -132,7 +159,7 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
     });
 
   function refresh() {
-    void run(publicationPending(state.result) ? "publishing" : "loading", async () => {
+    void run(publicationPending(state.result) ? "publishing" : "loading", "read", async () => {
       if (publicationPending(state.result)) {
         return await readStatus(state.result!.requestId);
       }
@@ -145,6 +172,10 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       const recovered = options.pendingPersonal ?? latest;
       // Only this browser saw a finished My GitHub publication; shared receipts come back.
       const kept = state.result?.publisher?.source === "personal" ? state.result : null;
+      // A pending receipt holds any admitted request, so a finished one releases the lost key.
+      if (recovered && !publicationPending(recovered.result)) {
+        unacknowledged = null;
+      }
       return {
         options,
         result: recovered?.result ?? kept,
@@ -170,16 +201,16 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
     if (!chosen) {
       return;
     }
-    void run("publishing", async () => {
+    void run("publishing", "publish", async () => {
       unacknowledged ??= generateUUID();
       const result = await connection.client.request<SessionGitHubPublicationResult>(
         "sessions.github.publish",
         { ...target, idempotencyKey: unacknowledged, selection: chosen },
       );
       unacknowledged = null;
-      return result.status === "needs_confirmation"
-        ? await readStatus(result.requestId)
-        : { result, confirmation: null };
+      // The confirmation details are a read; its failure must not resend the publish.
+      stale ||= result.status === "needs_confirmation";
+      return { result, confirmation: null };
     });
   }
 
@@ -188,7 +219,7 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
     if (!confirmation || !result || !scope()?.personalReady) {
       return;
     }
-    void run("publishing", async () => {
+    void run("publishing", "read", async () => {
       const next = await connection.client.request<SessionGitHubPublicationResult>(
         "sessions.github.confirm",
         {
@@ -199,9 +230,8 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
           requestDigest: confirmation.requestDigest,
         },
       );
-      return next.status === "needs_confirmation"
-        ? await readStatus(next.requestId)
-        : { result: next, confirmation: null };
+      stale ||= next.status === "needs_confirmation";
+      return { result: next, confirmation: null };
     });
   }
 
@@ -211,19 +241,11 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       return undefined;
     }
     const { shared, personal } = publicationChoices({ ...facts, options: state.options });
-    const recorded = state.result?.publisher?.source;
+    // The recorded publisher wins only while it is still available to this viewer.
     const source =
-      (state.choice === "personal" && personal) || (state.choice === "shared" && shared)
-        ? state.choice
-        : recorded
-          ? recorded === "personal"
-            ? "personal"
-            : "shared"
-          : shared
-            ? "shared"
-            : personal
-              ? "personal"
-              : null;
+      [state.choice, recordedSource(state.result), "shared" as const, "personal" as const].find(
+        (choice) => (choice === "shared" && shared) || (choice === "personal" && personal),
+      ) ?? null;
     return {
       ...facts,
       busy: state.busy,
@@ -236,6 +258,7 @@ export function createGitHubPublicationOwner(context: GitHubPublicationContext) 
       publish,
       confirm,
       refresh,
+      retry: state.failed === "publish" ? publish : refresh,
       dismiss: () => {
         const { result } = state;
         if (!state.busy && (result?.status === "published" || result?.status === "failed")) {

@@ -5,6 +5,7 @@ import { registerGitHubEnglish } from "../../../i18n/locales/en-github.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import {
   publicationChoices,
+  recordedSource,
   type GitHubPublicationView,
 } from "../../../lib/sessions/github-publication-owner.ts";
 
@@ -21,12 +22,18 @@ function sourceLabel(source: string): string {
 }
 
 function primaryAction(view: GitHubPublicationView, publishLabel: string | undefined) {
-  const { result, error, options, busy, source } = view;
+  const { result, error, busy, source } = view;
   const { shared, personal } = publicationChoices(view);
   if (busy === "loading") {
     return { label: t("common.loading"), busy: true };
   }
-  if (busy || result?.status === "requested" || result?.status === "publishing") {
+  if (busy) {
+    return { label: t("chat.pullRequests.publishing"), busy: true };
+  }
+  if (error) {
+    return { label: t("common.retry"), run: view.retry };
+  }
+  if (result?.status === "requested" || result?.status === "publishing") {
     return { label: t("chat.pullRequests.publishing"), busy: true };
   }
   if (result?.status === "needs_confirmation") {
@@ -35,19 +42,27 @@ function primaryAction(view: GitHubPublicationView, publishLabel: string | undef
       ? { label: t("githubPublication.confirm"), run: view.confirm }
       : { label: t("githubPublication.confirm") };
   }
-  if (error && !options) {
-    return { label: t("common.retry"), run: view.refresh };
+  // The receipt's link is the whole outcome; a new publication needs a new opportunity.
+  if (result?.status === "published") {
+    return null;
   }
   if (!source || (source === "personal" && !view.personalReady)) {
     return shared || personal ? { label: publishLabel ?? t("chat.pullRequests.publishPr") } : null;
   }
-  if (error || result?.status === "failed") {
-    return { label: t("common.retry"), run: view.publish };
+  const publishAs = t("githubPublication.publishAs", {
+    account: (source === "personal" ? personal?.account.login : shared?.login) ?? "",
+  });
+  if (result?.status === "failed") {
+    // An unavailable original publisher is replaced by the account this viewer can use.
+    return {
+      label: source === recordedSource(result) ? t("common.retry") : publishAs,
+      run: view.publish,
+    };
   }
   return {
     label:
-      source === "personal" && !shared && personal
-        ? t("githubPublication.publishAs", { account: personal.account.login })
+      source === "personal" && !shared
+        ? publishAs
         : (publishLabel ?? t("chat.pullRequests.publishPr")),
     run: view.publish,
   };
@@ -64,7 +79,8 @@ function statusLine(view: GitHubPublicationView) {
   }
   switch (result?.status) {
     case "failed":
-      return { alert: true, text: `${t("githubPublication.statusFailed")}: ${result.message}` };
+      // The Gateway's message is generic; nextAction names the cause and the remedy.
+      return { alert: true, text: `${t("githubPublication.statusFailed")}: ${result.nextAction}` };
     case "requested":
       return { text: t("githubPublication.statusRequested") };
     case "publishing":

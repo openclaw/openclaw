@@ -904,7 +904,7 @@ suite.define(() => {
     });
     expect(publicationRequestKey(second.params)).toBe(publicationRequestKey(first.params));
     const failure = page.locator('.chat-pr__publication-status[role="alert"]');
-    await pollText(failure).toBe(`Couldn’t publish: ${terminalFailure.message}`);
+    await pollText(failure).toBe(`Couldn’t publish: ${terminalFailure.nextAction}`);
     expect(
       await page
         .locator(

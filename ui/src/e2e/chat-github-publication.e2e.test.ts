@@ -23,8 +23,9 @@ const failed = {
   status: "failed",
   publisher: sharedPublisher,
   code: "push_rejected",
-  message: "fatal: the remote rejected the push (protected branch)",
-  nextAction: "Retry publication.",
+  message: "GitHub publication failed.",
+  nextAction:
+    "GitHub rejected the push to the protected branch. Allow pushes, then retry publication.",
 };
 const published = {
   requestId: "8c698e8a-bdc7-4927-a0f2-73a842c2d7c2",
@@ -59,7 +60,7 @@ suite.define(() => {
       await gateway.resolveDeferred("sessions.github.publish", failed);
 
       const status = surface.locator('.chat-pr__publication-status[role="alert"]');
-      await expect.poll(() => status.textContent()).toBe(`Couldn’t publish: ${failed.message}`);
+      await expect.poll(() => status.textContent()).toBe(`Couldn’t publish: ${failed.nextAction}`);
 
       const second = await gateway.deferNext("sessions.github.publish");
       await publicationAction(surface, "Retry").click();
@@ -68,6 +69,8 @@ suite.define(() => {
 
       const link = page.getByRole("link", { name: "Open PR" }).first();
       await expect.poll(() => link.getAttribute("href")).toBe(published.url);
+      // A published receipt offers its link only, never another publish.
+      expect(await publicationAction(surface, "Create PR").count()).toBe(0);
       const requests = await gateway.getRequests("sessions.github.publish");
       expect(requests).toHaveLength(2);
       for (const request of requests) {
@@ -94,7 +97,7 @@ suite.define(() => {
     const surface = await openChatPublication(page);
     await expect
       .poll(() => surface.locator(".chat-pr__publication-status").textContent())
-      .toBe(`Couldn’t publish: ${failed.message}`);
+      .toBe(`Couldn’t publish: ${failed.nextAction}`);
     await publicationAction(surface, "Retry").waitFor();
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
   });

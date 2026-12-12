@@ -6,6 +6,14 @@ import { GitHubPublication } from "./chat-github-publication.tsx";
 import { publication } from "./chat-pull-requests.test-support.ts";
 
 const shared = { source: "system-configured" as const, accountId: 1, login: "system-bot" };
+const failed = {
+  requestId: "request-1",
+  publisher: shared,
+  status: "failed" as const,
+  code: "push_rejected" as const,
+  message: "GitHub publication failed.",
+  nextAction: "Allow pushes to openclaw/demo, then retry publication.",
+};
 
 function render(view = publication()) {
   const mounted = mountSolid(GitHubPublication, { publication: view });
@@ -15,7 +23,7 @@ function render(view = publication()) {
   return { ...mounted, button, status };
 }
 
-it("publishes with one button and links the published PR on the status line", () => {
+it("publishes with one button and then shows only the published PR link", () => {
   const publish = vi.fn();
   const view = render(publication({ publish }));
   expect(view.button()?.textContent).toBe("Publish PR");
@@ -40,26 +48,42 @@ it("publishes with one button and links the published PR on the status line", ()
   const link = view.status()?.querySelector("a");
   expect(link?.getAttribute("href")).toBe("https://github.com/openclaw/openclaw/pull/42");
   expect(link?.textContent).toBe("Open PR");
+  expect(view.button()).toBeNull();
 });
 
-it("shows a failed publication as one server line with Retry", () => {
+it("shows the Gateway's next action for a failed publication with Retry", () => {
+  const publish = vi.fn();
+  const view = render(publication({ publish, result: failed }));
+  expect(view.status()?.getAttribute("role")).toBe("alert");
+  expect(view.status()?.textContent).toBe(`Couldn’t publish: ${failed.nextAction}`);
+  expect(view.button()?.textContent).toBe("Retry");
+  view.button()!.click();
+  expect(publish).toHaveBeenCalledOnce();
+});
+
+it("offers the available account when the recorded publisher is gone", () => {
   const publish = vi.fn();
   const view = render(
     publication({
       publish,
-      result: {
-        requestId: "request-1",
-        publisher: shared,
-        status: "failed",
-        code: "push_rejected",
-        message: "fatal: the remote rejected the push",
-        nextAction: "Retry",
+      result: failed,
+      source: "personal",
+      options: {
+        shared: null,
+        personal: {
+          state: "connected",
+          generation: "bdca439a-e787-4f9f-b5f3-a878c662cc76",
+          account: { accountId: 2, login: "alice-tools" },
+          accessExpiresAtMs: null,
+          refreshState: "available",
+          pending: null,
+        },
+        pendingPersonal: null,
+        latestShared: null,
       },
     }),
   );
-  expect(view.status()?.getAttribute("role")).toBe("alert");
-  expect(view.status()?.textContent).toBe("Couldn’t publish: fatal: the remote rejected the push");
-  expect(view.button()?.textContent).toBe("Retry");
+  expect(view.button()?.textContent).toBe("Publish as @alice-tools");
   view.button()!.click();
   expect(publish).toHaveBeenCalledOnce();
 });
@@ -81,9 +105,23 @@ it("disables the control while the Gateway is publishing", () => {
 });
 
 it("retries a failed options read and names the reason", () => {
-  const refresh = vi.fn();
-  const view = render(publication({ options: null, error: "Gateway unavailable", refresh }));
+  const retry = vi.fn();
+  const view = render(publication({ options: null, error: "Gateway unavailable", retry }));
   expect(view.status()?.textContent).toBe("Couldn’t load publication status: Gateway unavailable");
   view.button()!.click();
-  expect(refresh).toHaveBeenCalledOnce();
+  expect(retry).toHaveBeenCalledOnce();
+});
+
+it("keeps Retry usable when a status read fails during publishing", () => {
+  const retry = vi.fn();
+  const view = render(
+    publication({
+      error: "Gateway unavailable",
+      retry,
+      result: { requestId: "request-1", publisher: shared, status: "publishing", message: "x" },
+    }),
+  );
+  expect(view.button()?.disabled).toBe(false);
+  view.button()!.click();
+  expect(retry).toHaveBeenCalledOnce();
 });

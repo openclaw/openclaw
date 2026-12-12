@@ -45,6 +45,7 @@ export const publication = fixture<GitHubPublicationView>(() => ({
   confirm: () => {},
   dismiss: () => {},
   refresh: () => {},
+  retry: () => {},
 }));
 
 export const sessionBranch = fixture<ControlUiSessionBranch>(() => ({

@@ -30,8 +30,8 @@ const failed = {
   publisher: shared,
   status: "failed" as const,
   code: "push_rejected" as const,
-  message: "fatal: the remote rejected the push",
-  nextAction: "Retry",
+  message: "GitHub publication failed.",
+  nextAction: "Allow pushes to openclaw/demo, then retry publication.",
 };
 const published = {
   requestId: "request-2",
@@ -47,6 +47,11 @@ const row: GatewaySessionRow = {
   kind: "direct",
   sessionId: "publication",
   updatedAt: 1,
+};
+const publicationEvent = {
+  type: "event" as const,
+  event: "sessions.changed",
+  payload: { agentId: "main", reason: "github-publication", session: row },
 };
 
 function setup(replies: Record<string, (params?: unknown) => unknown>) {
@@ -113,7 +118,7 @@ it("shows a lost publish as a one-line error that Retry resends under the same k
   expect(rejected.error).toContain("Push rejected by GitHub");
   expect(rejected.result).toBeNull();
 
-  rejected.publish();
+  rejected.retry();
   const retried = await settled();
   expect(retried.error).toBeNull();
   expect(retried.result).toEqual(published);
@@ -122,6 +127,74 @@ it("shows a lost publish as a one-line error that Retry resends under the same k
   );
   expect(keys).toHaveLength(2);
   expect(keys[1]).toBe(keys[0]);
+});
+
+it("retries a failed status read as a read, never as a publish", async () => {
+  let reads = 0;
+  const { settled, harness, calls } = setup({
+    "sessions.github.options": () => {
+      reads += 1;
+      if (reads === 2) {
+        throw new Error("Gateway unavailable");
+      }
+      return options;
+    },
+    "sessions.github.publish": () => published,
+  });
+  await settled();
+  harness.emitEvent(publicationEvent);
+  const failedRead = await vi.waitFor(async () => {
+    const view = await settled();
+    expect(view.error).toContain("Gateway unavailable");
+    return view;
+  });
+  failedRead.retry();
+  expect((await settled()).error).toBeNull();
+  expect(calls("options")).toHaveLength(3);
+  expect(calls("publish")).toHaveLength(0);
+});
+
+it("reads again after a completion that arrives during an earlier status read", async () => {
+  const publishing = {
+    requestId: published.requestId,
+    publisher: shared,
+    status: "publishing" as const,
+    message: "Pushing.",
+  };
+  let release!: (value: unknown) => void;
+  const { settled, harness, calls } = setup({
+    "sessions.github.options": () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    "sessions.github.status": () => ({ result: published, confirmation: null }),
+  });
+  await vi.waitFor(() => expect(calls("options")).toHaveLength(1));
+  // The publishing and completion notices both land while the first read is in flight.
+  harness.emitEvent(publicationEvent);
+  harness.emitEvent(publicationEvent);
+  release({ ...options, latestShared: { result: publishing, confirmation: null } });
+  await vi.waitFor(() => expect(calls("status")).toHaveLength(1));
+  expect((await settled()).result).toEqual(published);
+});
+
+it("offers My GitHub when the failed receipt's shared publisher is gone", async () => {
+  const { settled, calls } = setup({
+    "sessions.github.options": () => ({
+      ...options,
+      shared: null,
+      latestShared: { result: failed, confirmation: null },
+    }),
+    "sessions.github.publish": () => published,
+  });
+  const view = await settled();
+  expect(view.result).toEqual(failed);
+  expect(view.source).toBe("personal");
+  view.publish();
+  await settled();
+  expect(calls("publish")[0]?.[1]).toMatchObject({
+    selection: { source: "personal", generation, account },
+  });
 });
 
 it("publishes with My GitHub and confirms the original request", async () => {
@@ -174,11 +247,7 @@ it("rereads the Gateway when a publication event names the session", async () =>
   });
   expect((await settled()).result).toBeNull();
   latest = { result: published, confirmation: null };
-  harness.emitEvent({
-    type: "event",
-    event: "sessions.changed",
-    payload: { agentId: "main", reason: "github-publication", session: row },
-  });
+  harness.emitEvent(publicationEvent);
   await vi.waitFor(() => expect(calls("options")).toHaveLength(2));
   expect((await settled()).result).toEqual(published);
 });

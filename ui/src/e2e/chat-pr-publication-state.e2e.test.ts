@@ -357,7 +357,7 @@ suite.define(() => {
       const merged = page.locator('.chat-prs article[data-state="merged"]');
       await merged.waitFor();
       const status = page.locator('.chat-pr__publication-status[role="alert"]');
-      await expect.poll(() => status.textContent()).toBe(`Couldn’t publish: ${failure.message}`);
+      await expect.poll(() => status.textContent()).toBe(`Couldn’t publish: ${failure.nextAction}`);
       expect(await status.evaluate((element) => element.closest("article") === null)).toBe(true);
 
       await gateway.setMethodResponse(githubOptions, publicationOptions);
