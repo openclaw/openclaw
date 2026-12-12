@@ -509,9 +509,7 @@ export async function captureSettledGitHubPublicationWorkspaceSnapshot(
     await step(() => fs.utimes(env.GIT_INDEX_FILE, indexTimestamp, indexTimestamp));
     // Staging would resolve conflicts to the working files, markers included.
     if (await git(["ls-files", "--unmerged"], env)) {
-      throw new Error(
-        "Workspace has unresolved Git conflicts. Resolve and stage them, then retry publication.",
-      );
+      throw new Error("Workspace has unresolved Git conflicts; resolve and stage them.");
     }
     // Ordinary staging preserves unchanged blobs; renormalization would rewrite unrelated CRLF files.
     try {

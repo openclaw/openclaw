@@ -73,7 +73,11 @@ type Mutation<Row> =
   | ({ operation: "claim" } & Execution<Row>)
   | (GitHubPublicationEffectTransition & Execution<Row>)
   | { operation: "report"; requestId: string };
-export type PersonalPublicationMutation = Mutation<PersonalPublicationRow>;
+// Only repository rows chain a pushed head.
+export type PersonalPublicationMutation = Exclude<
+  Mutation<PersonalPublicationRow>,
+  { operation: "recordPush" }
+>;
 export type RepositoryPublicationMutation =
   | Mutation<RepositoryPublicationRow>
   | {

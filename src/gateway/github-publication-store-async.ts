@@ -110,7 +110,11 @@ function withMutationAuthority(
   return scope.mutate(command, assertCurrent, publish, () => authority.prepareSource());
 }
 
-function effects<Row>(apply: (transition: GitHubPublicationEffectTransition) => Promise<Row>) {
+function effects<Row>(
+  apply: (
+    transition: Exclude<GitHubPublicationEffectTransition, { operation: "recordPush" }>,
+  ) => Promise<Row>,
+) {
   return {
     updateHead: (headCommit: string) => apply({ operation: "updateHead", headCommit }),
     complete: (result: SessionGitHubPublicationResult) => apply({ operation: "complete", result }),
