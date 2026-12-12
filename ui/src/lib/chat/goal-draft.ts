@@ -1,5 +1,17 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatGoalDraftMode } from "./chat-types.ts";
+import { readHumanMentions } from "./human-mentions.ts";
+
+function isPreviousDraft(value: unknown): boolean {
+  return (
+    typeof value === "string" ||
+    (isRecord(value) &&
+      typeof value.chatMessage === "string" &&
+      Object.keys(value).every((key) => key === "chatMessage" || key === "chatMentions") &&
+      (value.chatMentions === undefined ||
+        Boolean(readHumanMentions(value.chatMessage, value.chatMentions))))
+  );
+}
 
 /** Browser drafts keep their interpretation with their text, including after reload. */
 export function isChatGoalDraftMode(value: unknown): value is ChatGoalDraftMode {
@@ -17,6 +29,6 @@ export function isChatGoalDraftMode(value: unknown): value is ChatGoalDraftMode 
       (value.action === "edit" &&
         typeof value.goalId === "string" &&
         value.goalId.length > 0 &&
-        typeof value.previousDraft === "string"))
+        isPreviousDraft(value.previousDraft)))
   );
 }

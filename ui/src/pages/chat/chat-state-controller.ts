@@ -32,7 +32,7 @@ import {
   isIncognitoComposerScope,
 } from "./composer-persistence-state.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
-import { activeChatInputRecall } from "./input-history.ts";
+import { activeChatInputRecall, captureChatInputDraft } from "./input-history.ts";
 import { activeQueuedMessageEdit, subscribeQueuedMessageEdit } from "./queued-message-edit.ts";
 import {
   type AfterCommitEffect,
@@ -42,7 +42,7 @@ import {
 import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { cancelChatScroll, scheduleCommittedChatScroll } from "./scroll.ts";
 
-const goalEditDrafts = new WeakMap<
+const goalEditRecalls = new WeakMap<
   ChatGoalDraftMode,
   Pick<ChatPageHost, "chatMessage" | "chatMentions" | "chatInputRecall">
 >();
@@ -121,22 +121,28 @@ export function createChatState<TState extends ChatPageHost>(
       const current = state.chatGoalDraftMode;
       if (mode?.action === "edit") {
         const recall = activeChatInputRecall(state);
-        const edit = recall ? { ...mode, previousDraft: recall.draft.chatMessage } : mode;
-        goalEditDrafts.set(edit, {
-          chatMessage: mode.previousDraft,
-          chatMentions: state.chatMentions,
-          chatInputRecall: recall && { ...recall, pending: undefined },
-        });
+        const visible =
+          typeof mode.previousDraft === "string"
+            ? captureChatInputDraft(state, mode.previousDraft)
+            : mode.previousDraft;
+        const edit = { ...mode, previousDraft: recall?.draft ?? visible };
+        if (recall) {
+          goalEditRecalls.set(edit, {
+            ...visible,
+            chatInputRecall: { ...recall, pending: undefined },
+          });
+        }
         state.chatGoalDraftMode = edit;
         state.chatMentions = emptyMentions;
         state.chatInputRecall = undefined;
       } else {
         state.chatGoalDraftMode = mode;
         if (current?.action === "edit") {
-          const previous = goalEditDrafts.get(current);
-          state.chatMessage = previous?.chatMessage ?? current.previousDraft;
-          state.chatMentions = previous?.chatMentions;
-          state.chatInputRecall = previous?.chatInputRecall;
+          const recall = goalEditRecalls.get(current);
+          const draft = recall ?? current.previousDraft;
+          state.chatMessage = typeof draft === "string" ? draft : draft.chatMessage;
+          state.chatMentions = typeof draft === "string" ? undefined : draft.chatMentions;
+          state.chatInputRecall = recall?.chatInputRecall;
         }
       }
       composerPersistence.schedule();

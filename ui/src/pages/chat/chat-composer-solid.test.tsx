@@ -241,11 +241,12 @@ it("publishes a restored persisted draft and queue after adopting their revision
   expect(view.textarea()).toBe(textarea);
 });
 
-it.each(["mention", "recall", "reopen"])(
+it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
   "restores the draft after a goal edit: %s",
   async (scenario) => {
+    vi.stubGlobal("sessionStorage", createStorageMock());
     const goal = createSessionGoalFixture("goal", "Verify the deployment");
-    const { state, view } = mountOwnedComposer({
+    const { owner, state, view } = mountOwnedComposer({
       currentSessionId: "session",
       selectedSession: { key: "agent:main:draft-source", kind: "direct", updatedAt: 1, goal },
       onAttachmentsChange: vi.fn(),
@@ -257,7 +258,7 @@ it.each(["mention", "recall", "reopen"])(
     state.handleChatDraftChange(draft, mentions);
     const press = (key: "ArrowUp" | "ArrowDown") =>
       state.handleChatInputHistoryKey({ key, selectionStart: 0, selectionEnd: 0 });
-    if (scenario === "recall") {
+    if (scenario === "recall" || scenario === "reload during recall") {
       state.chatMessages = [{ role: "user", content: "Earlier prompt" }];
       expect(await press("ArrowUp")).toBe(true);
     }
@@ -275,6 +276,13 @@ it.each(["mention", "recall", "reopen"])(
     if (scenario === "reopen") {
       edit().click();
       expect(state.chatMessage).toBe(goal.objective + pasted);
+    }
+    if (scenario.startsWith("reload")) {
+      state.connected = true;
+      expect(persistChatComposerState(state, state.sessionKey)).toBe(true);
+      state.chatGoalDraftMode = null;
+      expect(owner.composerPersistence.restore()).toBe(true);
+      flush();
     }
     findComposerButton(view.container, "Cancel goal entry").click();
     flush();
