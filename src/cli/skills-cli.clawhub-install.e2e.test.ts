@@ -92,6 +92,7 @@ it("installs and discovers a legacy ClawHub GitHub skill through the CLI", async
           ...process.env,
           OPENCLAW_STATE_DIR: stateDir,
           OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
+          OPENCLAW_TEST_RUNTIME_LOG: "1",
           OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
         },
       });
