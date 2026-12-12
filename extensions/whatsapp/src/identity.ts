@@ -1,6 +1,7 @@
 import type { MediaPlaceholderTextFact } from "openclaw/plugin-sdk/channel-inbound";
 import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
 import { jidToE164 } from "./targets-runtime.js";
+import type { WhatsAppStructuredContactContext } from "./vcard.js";
 
 const WHATSAPP_LID_RE = /@(lid|hosted\.lid)$/i;
 
@@ -18,6 +19,7 @@ export type WhatsAppReplyContext = {
   id?: string;
   body: string;
   media?: MediaPlaceholderTextFact;
+  contact?: WhatsAppStructuredContactContext;
   sender?: WhatsAppIdentity | null;
 };
 
