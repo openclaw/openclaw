@@ -80,6 +80,26 @@ it("supplies the retained result as data without changing job instructions", () 
   expect(commandBody).toContain('{"action":"record_result","outcome":"no_change"}');
 });
 
+it("names the exact automations tool instead of an ambiguous automation tool", async () => {
+  const { commandBody } = await buildCronCommandBody({
+    job: {
+      id: "outcome",
+      name: "Synthetic outcome job",
+      payload: { kind: "agentTurn", message: "Check queue." },
+    },
+    cfg: {},
+    message: "Check queue.",
+    baseSessionKey: "agent:main:main",
+    formattedTime: "2026-10-26T00:00:00Z",
+    timeLine: "Current time: 2026-10-26T00:00:00Z",
+  });
+  expect(commandBody).toContain(
+    'If the `automations` tool is available, use {"action":"record_result","outcome":"no_change"}',
+  );
+  expect(commandBody).toContain("use that tool, not an MCP or connector automation tool");
+  expect(commandBody).not.toContain("If OpenClaw’s automations tool is available");
+});
+
 it("points a shortened scratch at the scratch_get action instead of an unaddressed reread", () => {
   const content = `oldest-first checklist line\n${"detail ".repeat(420)}`;
   const prompt = appendCronJobScratchPrompt("Run the check.", {
