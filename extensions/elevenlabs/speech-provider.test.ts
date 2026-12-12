@@ -78,7 +78,7 @@ describe("elevenlabs speech provider", () => {
     },
   );
 
-  it("keeps the configured output format in the resolved Talk config", () => {
+  it("keeps the configured Talk format without overriding the client's voice", () => {
     const config = provider.resolveTalkConfig?.({
       cfg: {},
       baseTtsConfig: {},
@@ -86,6 +86,7 @@ describe("elevenlabs speech provider", () => {
       timeoutMs: 1_000,
     });
     expect(config).toHaveProperty("outputFormat", "mp3_44100_128");
+    expect(config?.voiceId).toBeUndefined();
   });
 
   it("keeps general speech playable when a raw output format is saved", async () => {
