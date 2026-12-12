@@ -49,7 +49,7 @@ import { createCloudWorkerProfileLink } from "./cloud-worker-profile-link.ts";
 import { useCloudWorkerConfig } from "./use-cloud-worker-config.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
-const CLOUD_WORKERS_DOCS_URL = "https://docs.openclaw.ai/gateway/cloud-workers";
+const CRABBOX_PROVIDER_REFERENCE_URL = "https://crabbox.sh/providers/index.html";
 type ProfileSummary = NonNullable<EnvironmentsListResult["profiles"]>[number];
 type EditorState = { kind: "add" } | { kind: "edit"; profileId: string } | null;
 
@@ -488,7 +488,9 @@ export function CloudWorkersPage() {
           description={
             <>
               {t("cloudWorkersPage.fields.backendHelp")}{" "}
-              <DocsLink url={CLOUD_WORKERS_DOCS_URL}>{t("cloudWorkersPage.providerList")}</DocsLink>
+              <DocsLink url={CRABBOX_PROVIDER_REFERENCE_URL}>
+                {t("cloudWorkersPage.providerList")}
+              </DocsLink>
             </>
           }
           placeholder={t("cloudWorkersPage.fields.backendPlaceholder")}
