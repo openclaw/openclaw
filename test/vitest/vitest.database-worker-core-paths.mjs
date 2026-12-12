@@ -231,6 +231,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/gateway/mention-inbox.guest.test.ts",
   "src/gateway/session-activity-summary-source.test.ts",
   "src/gateway/github-oauth-lifecycle.test.ts",
+  "src/gateway/github-oauth-lifecycle.real-behavior.test.ts",
   "src/gateway/github-oauth-lifecycle-helpers.test.ts",
   "src/gateway/github-oauth-lifecycle.scheduling.test.ts",
   "src/tts/tts-preferences.worker.test.ts",
