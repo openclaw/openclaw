@@ -149,7 +149,8 @@ function createSessionContextReports(gateway: ApplicationGateway) {
         const settling = Boolean(
           response.partial ||
           row?.computing ||
-          (response.cacheStatus?.status ?? "fresh") !== "fresh",
+          (response.cacheStatus?.status ?? "fresh") !== "fresh" ||
+          entry.target.used !== target.used,
         );
         const pendingCost =
           !usage && sameInstance && (row?.computing || inconclusive) && entry.snapshot.cost

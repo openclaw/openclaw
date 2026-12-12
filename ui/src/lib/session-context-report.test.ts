@@ -522,6 +522,26 @@ it("keeps known values through a budget-expired empty response and clears on an 
   expect(request).toHaveBeenCalledTimes(4);
 });
 
+it("keeps a fresh first response provisional when the token count moved while it was held", async () => {
+  const first = createDeferredCore<ReturnType<typeof computingRow>>();
+  const next = createDeferredCore<ReturnType<typeof computingRow>>();
+  const { request, store } = setup();
+  request.mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise);
+  const owner = {};
+  onTestFinished(() => store.unwatch(owner));
+  store.watch(owner, target);
+  const moved = { ...target, used: target.used + 10_000 };
+  store.watch(owner, moved);
+  first.resolve(computingRow(1.5, false));
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  expect(store.get(moved)).toMatchObject({
+    report,
+    cost: { usd: 1.5, partial: true, cacheHitRate: null },
+  });
+  next.resolve(computingRow(2.5, false));
+  await vi.waitFor(() => expect(store.get(moved).cost).toMatchObject({ usd: 2.5, partial: false }));
+});
+
 it("lets a token change replace a pending still-computing poll", async () => {
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
   onTestFinished(() => vi.useRealTimers());
