@@ -23,7 +23,24 @@ const ownInput = stored(3, "own-input", { role: "user", content: prompt });
 const runFinal = (text: string) => receipt(text, "live-final", runId);
 const completion = { runId };
 
-function failure(input: Parameters<typeof assertColdRecallOutcome>[0], assertion: string) {
+type RecallOutcomeFixture = {
+  fixture: typeof fixture;
+  runId: string;
+  completed: {
+    runId: string;
+    terminalReceipt?: {
+      runId: string;
+      sessionId: string;
+      assistantTranscriptIdempotencyKey: string;
+    };
+    terminalReply?: { disposition: string; text: string };
+  };
+  beforeHistory: typeof rows;
+  history: { sessionId: string; messages: ReturnType<typeof receipt>[] };
+  afterHistory: typeof rows;
+};
+
+function failure(input: RecallOutcomeFixture, assertion: string) {
   try {
     assertColdRecallOutcome(input);
   } catch (error) {
