@@ -99,8 +99,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-.chat-environment__branch-controls > .chat-pr__publication-actions {
-  margin-inline-start: auto;
+.chat-environment__branch-controls {
+  flex-wrap: wrap;
+}
+
+.chat-environment__branch-controls > .github-publication {
+  flex: 1 1 auto;
 }
 
 .chat-details .chat-environment__branch .chat-environment__branch-name {

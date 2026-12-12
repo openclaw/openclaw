@@ -2,7 +2,7 @@ import type {
   ControlUiSessionBranch,
   ControlUiSessionPullRequest,
 } from "../../../../../src/gateway/control-ui-contract.js";
-import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
+import type { GitHubPublicationView } from "../../../lib/sessions/session-github-publication.ts";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import type { ChatPullRequestsProps } from "./chat-pull-request-shared.tsx";
 import { ChatPullRequestsContent } from "./chat-pull-requests-content.tsx";
@@ -26,23 +26,24 @@ export const pullRequest = fixture<ControlUiSessionPullRequest>(() => ({
 }));
 
 export const publication = fixture<GitHubPublicationView>(() => ({
-  readiness: { read: null, retired: new Promise(() => {}) },
-  activity: null,
+  busy: false,
   canPublishShared: true,
   canPublishPersonal: true,
-  locked: false,
-  options: null,
-  selection: {
-    source: "shared",
-    expected: { source: "system-configured", accountId: 1, login: "system-bot" },
+  personalReady: true,
+  options: {
+    shared: { source: "system-configured", accountId: 1, login: "system-bot" },
+    personal: null,
+    pendingPersonal: null,
+    latestShared: null,
   },
+  source: "shared",
   result: null,
   confirmation: null,
   error: null,
-  optionsUnavailable: false,
-  personalReady: true,
-  onPublish: () => {},
-  onRefresh: () => {},
+  select: () => {},
+  publish: () => {},
+  confirm: () => {},
+  refresh: () => {},
 }));
 
 export const sessionBranch = fixture<ControlUiSessionBranch>(() => ({

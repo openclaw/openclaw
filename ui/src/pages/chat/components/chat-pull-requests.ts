@@ -4,7 +4,7 @@ import type {
   ControlUiSessionPullRequest,
 } from "../../../../../src/gateway/control-ui-contract.js";
 import { parseGitHubItemPath } from "../../../components/github-link-target.ts";
-import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
+import type { GitHubPublicationView } from "../../../lib/sessions/session-github-publication.ts";
 import { getSafeLocalStorage } from "../../../local-storage.ts";
 import type { ChatPullRequestsProps } from "./chat-pull-request-shared.tsx";
 
@@ -25,11 +25,10 @@ export function chatBranchId(branch: ControlUiSessionBranch): string {
   return `${branch.owner}/${branch.repo}`.toLowerCase() + `@${branch.branch}`;
 }
 
+/** An outcome that needs the publication surface; published PRs continue as PR rows. */
 export function retainedPublication(publication: GitHubPublicationView | undefined) {
-  return (
-    publication?.result ||
-    publication?.locked ||
-    (publication?.error && !publication.optionsUnavailable)
+  return Boolean(
+    publication?.error || (publication?.result && publication.result.status !== "published"),
   );
 }
 
@@ -62,10 +61,9 @@ export function showWorkRow(
     (!props.pullRequests.length &&
       (retainedPublication(props.publication) ||
         (!props.branchDismissed &&
-          (props.publication?.choosingNewPublication ||
-            (props.publication?.canPublishShared &&
-              !props.publication.canPublishPersonal &&
-              props.publication.options?.shared))))),
+          props.publication?.canPublishShared &&
+          !props.publication.canPublishPersonal &&
+          props.publication.options?.shared))),
   );
 }
 

@@ -1,11 +1,11 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type {
+  SessionGitHubOptionsResult,
   SessionGitHubPublicationResult,
   SessionGitHubStatusResult,
 } from "../../../packages/gateway-protocol/src/schema/session-github-publication.ts";
 import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../../src/gateway/control-ui-contract.js";
-import type { GitHubPublicationOptions } from "../lib/sessions/github-publication-owner.ts";
 import {
   controlUiSessionUrl,
   installMockGateway,
@@ -35,13 +35,13 @@ const options = {
   shared: publisher,
   pendingPersonal: null,
   latestShared: null,
-} satisfies GitHubPublicationOptions;
+} satisfies SessionGitHubOptionsResult;
 const historyText = "The visitor's change is ready for publication.";
 
 async function installGuestGateway(
   page: Page,
   hasWorkspace = true,
-  shared: GitHubPublicationOptions["shared"] = publisher,
+  shared: SessionGitHubOptionsResult["shared"] = publisher,
 ) {
   return await installMockGateway(page, {
     assistantName: "Publication QA",
@@ -129,15 +129,18 @@ suite.define(() => {
         selection: { source: "shared", expected: publisher },
       });
       await gateway.resolveDeferred("sessions.github.publish", requested);
-      await page.getByText(requested.message, { exact: true }).waitFor({ state: "attached" });
+      await page.getByText("Publication queued", { exact: true }).waitFor({ state: "attached" });
 
       await gateway.setMethodResponse("sessions.github.status", receipt);
       await gateway.setMethodResponse("sessions.github.options", {
         ...options,
         latestShared: receipt,
       });
-      await openChatPublication(page);
-      await publicationAction(page, "Check publication").click();
+      await gateway.emitGatewayEvent("sessions.changed", {
+        sessionKey,
+        agentId: "main",
+        reason: "github-publication",
+      });
       const status = await gateway.waitForRequest("sessions.github.status");
       expect(status.params).toEqual({ sessionKey, agentId: "main", requestId });
       const publishedGroup = await openDetailsPullRequests(page);

@@ -16,7 +16,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { observeIntersection } from "../../../lib/reactive/observers.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
-import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
+import type { GitHubPublicationView } from "../../../lib/sessions/session-github-publication.ts";
 import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
 import { hasVisibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
@@ -281,39 +281,21 @@ function pullRequestView(
 }
 
 function publicationView(view: GitHubPublicationView): PillView {
-  if (view.activity !== null) {
+  if (view.busy) {
     return {
-      label:
-        view.activity === "read"
-          ? view.result || view.locked
-            ? t("chat.activityPills.publication.verifying")
-            : t("chat.activityPills.publication.checkingOptions")
-          : t("chat.activityPills.publication.publishing"),
+      label: t("chat.activityPills.publication.publishing"),
       icon: "gitPullRequest",
       badge: { icon: "spinner", tone: "normal", label: t("chat.activityPills.pending") },
     };
   }
-  if (view.optionsUnavailable) {
+  if (view.error) {
     return {
       label: t("chat.activityPills.publication.unavailable"),
       icon: "gitPullRequest",
       badge: {
         icon: "alertTriangle",
         tone: "warn",
-        label: t("chat.activityPills.publication.discoveryUnavailable"),
-      },
-      attention: true,
-    };
-  }
-  // A failed verification must stay visible over the retained request/result.
-  if (view.error || (view.locked && !view.result)) {
-    return {
-      label: t("chat.activityPills.publication.unconfirmed"),
-      icon: "gitPullRequest",
-      badge: {
-        icon: "alertTriangle",
-        tone: "warn",
-        label: t("chat.activityPills.publication.verifyBeforeRetry"),
+        label: t("githubPublication.statusUnavailable"),
       },
       attention: true,
     };

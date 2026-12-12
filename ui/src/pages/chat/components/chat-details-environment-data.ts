@@ -1,3 +1,4 @@
+import { publicationPending } from "../../../lib/sessions/session-github-publication.ts";
 import { hasDesktopDetailsMachine } from "./chat-details-content-presence.ts";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import type { ChatPullRequestsProps } from "./chat-pull-request-shared.tsx";
@@ -23,12 +24,18 @@ export function detailsEnvironmentWork<
   >,
 >(candidate: Work | undefined): Work | undefined {
   const publication = candidate?.publication;
+  const published = publication?.result?.status === "published" ? publication.result : undefined;
   // A live PR replaces the branch unless an unresolved publication still needs attention.
+  // A new branch, or a closed or merged PR, offers the next publication.
   if (
     !candidate ||
-    publication?.result?.status === "published" ||
+    (published &&
+      (!candidate.branch || candidate.branch.branch === published.branch) &&
+      !candidate.pullRequests.some(
+        (pr) => pr.url === published.url && pr.state !== "open" && pr.state !== "draft",
+      )) ||
     (!candidate.branch &&
-      !publication?.locked &&
+      !publicationPending(publication?.result) &&
       candidate.pullRequests.some((pr) => pr.state === "open" || pr.state === "draft"))
   ) {
     return undefined;

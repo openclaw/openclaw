@@ -194,23 +194,6 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
         pullRequestEpoch,
       );
     }
-    const published =
-      this.publication.binding?.result?.status === "published"
-        ? this.publication.binding?.result
-        : undefined;
-    const publishedPullRequest = published
-      ? result.pullRequests.find((pullRequest) => pullRequest.url === published.url)
-      : undefined;
-    if (
-      result.branch &&
-      published &&
-      (result.branch.branch !== published.branch ||
-        (publishedPullRequest &&
-          publishedPullRequest.state !== "open" &&
-          publishedPullRequest.state !== "draft"))
-    ) {
-      this.publication.binding?.reset();
-    }
     return refreshAdmitted;
   }
 

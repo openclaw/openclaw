@@ -727,7 +727,7 @@ it.each([false, true])(
     const element = await mount({
       detailsWorkspace: { root: "/synthetic/project", label: "project", branch: branch.branch },
       pullRequestsBranch: branch,
-      githubPublication: publication({ onPublish }),
+      githubPublication: publication({ publish: onPublish }),
       onOpenSessionDiff,
     });
     element.desktop = desktop;
@@ -815,14 +815,16 @@ it("keeps local Changes after publication and accepts a confirmed clean working 
   );
 });
 
-it("keeps unresolved publication recovery and a different unpublished branch available", async () => {
+it("keeps in-flight publication and a different unpublished branch available", async () => {
+  const publisher = { source: "system-configured", accountId: 1, login: "system-bot" } as const;
   const failed = publication({
     result: {
       requestId: "failed",
       status: "failed",
+      publisher,
       code: "unavailable",
       message: "Publication failed.",
-      nextAction: "Check publication.",
+      nextAction: "Retry publication.",
     },
   });
   const element = await mount({
@@ -834,11 +836,11 @@ it("keeps unresolved publication recovery and a different unpublished branch ava
   expect(environment.querySelector(".chat-pr__publication-actions")).toBeNull();
   await updateDetails(element, {
     githubPublication: publication({
-      locked: true,
+      result: { requestId: "pending", status: "publishing", publisher, message: "Pushing." },
     }),
   });
   await waitForSolid(() =>
-    expect(environment.querySelector(".chat-pr__create")?.textContent).toBe("Check publication"),
+    expect(environment.querySelector(".chat-pr__create")?.textContent).toBe("Publishing…"),
   );
   await updateDetails(element, {
     githubPublication: failed,

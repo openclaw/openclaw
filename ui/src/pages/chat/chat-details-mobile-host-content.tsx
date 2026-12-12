@@ -441,7 +441,7 @@ function MobileHostContent(
         details.pullRequestsBranch === branch &&
         !details.pullRequestsBranchDismissed &&
         !retainedPublication(details.githubPublication) &&
-        details.githubPublication?.activity === null &&
+        details.githubPublication?.busy === false &&
         Boolean(details.onDismissPullRequestsBranch);
       result.push({
         kind: "publication",
@@ -506,10 +506,6 @@ function MobileHostContent(
                 !details.onDismissPullRequest
               ) {
                 return;
-              }
-              // The receipt would otherwise reappear as this PR's pill.
-              if (publicationPullRequest(details.githubPublication, [request])) {
-                void details.githubPublication?.onNewAction?.();
               }
               details.onDismissPullRequest(request);
               if (props.host === owner.host && owner.host.destination === owner.destination) {

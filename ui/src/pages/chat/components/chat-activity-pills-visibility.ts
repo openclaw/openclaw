@@ -1,4 +1,4 @@
-import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
+import type { GitHubPublicationView } from "../../../lib/sessions/session-github-publication.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
 import { publicationPullRequest } from "./chat-pull-requests.ts";
 
