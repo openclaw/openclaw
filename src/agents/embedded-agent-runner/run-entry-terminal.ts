@@ -1,3 +1,4 @@
+import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AgentRunTerminalDeliverySnapshot } from "../agent-run-terminal-delivery.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
@@ -197,6 +198,16 @@ export function buildRunEntryTerminal(params: {
     terminalReply = { ...terminalReply, modelRouteChange };
   }
   const metadata: EmbeddedAgentRunEntryTerminal["metadata"] = { terminalReply };
+  // Publish only explicitly host-authored failure copy, never arbitrary error diagnostics.
+  const hostErrorNotice = meta.error
+    ? params.result.payloads?.find(
+        (payload) => payload.isError && getReplyPayloadMetadata(payload)?.hostNotice === true,
+      )?.text
+    : undefined;
+  if (hostErrorNotice) {
+    metadata.errorNotice = hostErrorNotice;
+    metadata.summaryAsTitle = true;
+  }
   if (typeof meta.suppressErrorNotice === "boolean") {
     metadata.suppressErrorNotice = meta.suppressErrorNotice;
   }

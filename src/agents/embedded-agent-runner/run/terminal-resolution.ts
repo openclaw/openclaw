@@ -215,7 +215,8 @@ export async function resolveEmbeddedRunTerminal(input: {
         !textToolCallAttempt &&
         !isRejectedBeforeDispatch(attempt)) ||
         emptyAssistantReplyIsSilent ||
-        input.prepared.replyDeliveryState !== "missing"));
+        // Streaming or sending a text tool call does not complete the requested work.
+        (input.prepared.replyDeliveryState !== "missing" && !textToolCallAttempt)));
   const replyRecoveryAllowed = !replyRecoverySuppressed && !settledTurnFinalizationAttempted;
   const [nextReasoningOnlyRetryInstruction, nextEmptyResponseRetryInstruction] =
     replyRecoveryAllowed
@@ -387,6 +388,7 @@ export async function resolveEmbeddedRunTerminal(input: {
       continuationPending,
       attemptReplaySafe,
       incompleteTurnText,
+      textToolCallFailure: textToolCallAttempt,
       payloadCount: terminalFacts.payloadCount,
       incompleteTurnFallbackSafe,
       terminalToolPresentation,
@@ -437,6 +439,7 @@ async function completeEmbeddedRun(
     emptyAssistantReplyIsSilent?: boolean;
     intentionalTerminalCompletion?: boolean;
     incompleteTurnText?: string;
+    textToolCallFailure?: boolean;
     incompleteTurnFallbackSafe?: boolean;
     terminalToolPresentation?: string;
   },
@@ -627,6 +630,9 @@ async function completeEmbeddedRun(
                 ),
               ]
             : input.payloadsForTerminalPath;
+  if (input.textToolCallFailure && terminalPayloads?.[0]) {
+    setReplyPayloadMetadata(terminalPayloads[0], { hostNotice: true });
+  }
   const sourceFinal = input.attempt.messagingToolSourceReplyPayloads?.findLast(
     (payload) => payload.sourceReplyFinal === true && payload.text?.trim(),
   );
