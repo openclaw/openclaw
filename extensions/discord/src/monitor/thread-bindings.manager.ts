@@ -235,6 +235,7 @@ function createLoadedThreadBindingManager(
           continue;
         }
         if (isThreadArchived(channel)) {
+          // Posting a farewell would reopen an archived, unlocked thread.
           await manager.unbindThread({
             threadId: binding.threadId,
             expected: binding,
