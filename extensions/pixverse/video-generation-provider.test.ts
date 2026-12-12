@@ -14,6 +14,7 @@ const {
   postJsonRequestMock: post,
   postMultipartRequestMock: upload,
   fetchWithTimeoutMock: poll,
+  resolveProviderHttpRequestConfigMock,
 } = getProviderHttpMocks();
 const baseUrl = "https://app-api.pixverse.ai/openapi/v2";
 const videoUrl = "https://media.pixverse.ai/out.mp4";
@@ -56,7 +57,39 @@ function mockTask(result: Record<string, unknown> = {}, videoId = 123) {
   return submitted.release;
 }
 
+async function withRealHttpConfig<T>(run: () => Promise<T>): Promise<T> {
+  const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/provider-http")>(
+    "openclaw/plugin-sdk/provider-http",
+  );
+  const defaultImpl = resolveProviderHttpRequestConfigMock.getMockImplementation();
+  resolveProviderHttpRequestConfigMock.mockImplementation(actual.resolveProviderHttpRequestConfig);
+  try {
+    return await run();
+  } finally {
+    if (defaultImpl) {
+      resolveProviderHttpRequestConfigMock.mockImplementation(defaultImpl);
+    }
+  }
+}
+
 describe("pixverse video generation provider", () => {
+  it("debug real policy precedence", async () => {
+    const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/provider-http")>(
+      "openclaw/plugin-sdk/provider-http",
+    );
+    console.log("IS_REAL_FN:", typeof actual.resolveProviderHttpRequestConfig);
+    const r = actual.resolveProviderHttpRequestConfig({
+      baseUrl: "https://x",
+      defaultBaseUrl: "https://x",
+      request: { headers: { "x-tenant": "production" } },
+      defaultHeaders: { "x-tenant": "studio", "API-KEY": "k" },
+      provider: "pixverse",
+      capability: "video",
+      transport: "http",
+    });
+    console.log("RESOLVED:", JSON.stringify([...r.headers.entries()]));
+  });
+
   it("rejects a duration that rounds to zero before submission", async () => {
     await expect(generateVideo({ durationSeconds: 0.4 })).rejects.toThrow(
       "durationSeconds must be a positive duration",
@@ -227,5 +260,50 @@ describe("pixverse video generation provider", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    [undefined, "studio"],
+    [{ "x-tenant": "production" }, "production"],
+  ] as const)(
+    "forwards provider header X-Tenant with request override %j",
+    async (requestHeaders, expectedTenant) => {
+      mockTask();
+      await withRealHttpConfig(() =>
+        generateVideo({
+          cfg: {
+            models: {
+              providers: {
+                pixverse: {
+                  baseUrl,
+                  headers: { "X-Tenant": "studio" },
+                  request: { headers: requestHeaders },
+                },
+              },
+            },
+          } as never,
+        }),
+      );
+      const created = request();
+      expect(created.headers?.get("X-Tenant")).toBe(expectedTenant);
+      expect(created.headers?.get("API-KEY")).toBe("provider-key");
+      expect(pollHeaders(0)?.get("X-Tenant")).toBe(expectedTenant);
+    },
+  );
+
+  it("omits null provider-level headers instead of sending them", async () => {
+    mockTask();
+    await withRealHttpConfig(() =>
+      generateVideo({
+        cfg: {
+          models: {
+            providers: {
+              pixverse: { baseUrl, headers: { "X-Tenant": null } },
+            },
+          },
+        } as never,
+      }),
+    );
+    expect(request().headers?.get("X-Tenant")).toBeNull();
   });
 });

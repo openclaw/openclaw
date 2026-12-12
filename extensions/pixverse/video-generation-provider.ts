@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { bufferToBlobPart } from "openclaw/plugin-sdk/blob-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
@@ -14,6 +15,7 @@ import {
   resolveProviderHttpRequestConfig,
   sanitizeConfiguredModelProviderRequest,
 } from "openclaw/plugin-sdk/provider-http";
+import { resolveConfiguredSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import {
   asFiniteNumber,
   asSafeIntegerInRange,
@@ -69,6 +71,29 @@ type PixVerseVideoResultResponse = {
 
 function readPixVerseSeed(value: unknown): number | undefined {
   return asSafeIntegerInRange(value, { min: 0, max: PIXVERSE_SEED_MAX });
+}
+
+async function resolvePixVerseProviderHeaders(
+  configuredHeaders: unknown,
+  cfg: OpenClawConfig,
+): Promise<Headers | undefined> {
+  if (!configuredHeaders || typeof configuredHeaders !== "object") {
+    return undefined;
+  }
+  const headers = new Headers();
+  for (const [name, rawValue] of Object.entries(configuredHeaders)) {
+    const path = `models.providers.${PIXVERSE_PROVIDER_ID}.headers[${JSON.stringify(name)}]`;
+    const resolved = await resolveConfiguredSecretInputString({
+      config: cfg,
+      env: process.env,
+      value: rawValue,
+      path,
+    });
+    if (resolved.value) {
+      headers.set(name, resolved.value);
+    }
+  }
+  return headers;
 }
 
 function buildPixVerseHeaders(headers: Headers, contentType?: string): Headers {
@@ -210,12 +235,17 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
         }
         configuredBaseUrl = PIXVERSE_BASE_URL_BY_REGION[normalized ?? DEFAULT_PIXVERSE_REGION];
       }
+      const providerHeaders = await resolvePixVerseProviderHeaders(
+        providerConfig?.headers,
+        req.cfg,
+      );
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         resolveProviderHttpRequestConfig({
           baseUrl: configuredBaseUrl,
           defaultBaseUrl: DEFAULT_PIXVERSE_BASE_URL,
           request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
           defaultHeaders: {
+            ...Object.fromEntries(providerHeaders ?? []),
             "API-KEY": auth.apiKey,
           },
           provider: PIXVERSE_PROVIDER_ID,
