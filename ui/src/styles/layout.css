@@ -3759,6 +3759,18 @@ openclaw-tooltip.sidebar-hover-tooltip {
   margin-top: 20px;
 }
 
+.shell--settings
+  .content:not(
+    .content--chat,
+    .content--custodian,
+    .content--workboard,
+    .content--plugin-embed,
+    .content--logs-page,
+    .content--terminal-page
+  ) {
+  scrollbar-gutter: stable;
+}
+
 .content--chat,
 .content--custodian,
 .content--workboard,
