@@ -108,7 +108,8 @@ const report = (history) => process.stdout.write(JSON.stringify({ baseCommit, ..
   }
   try {
     const { env } = view;
-    const git = (args) => cp.spawnSync("git", args, { cwd: root, env, encoding: "utf8" });
+    const git = (args) =>
+      cp.spawnSync("git", args, { cwd: env.GIT_COMMON_DIR, env, encoding: "utf8" });
     const head = git(["rev-parse", "--verify", "HEAD^{commit}"]);
     if (head.status !== 0) throw new Error("Worker Git HEAD is unavailable");
     const headCommit = head.stdout.trim();
@@ -123,7 +124,7 @@ const report = (history) => process.stdout.write(JSON.stringify({ baseCommit, ..
     if (descendsFromBase && headCommit !== baseCommit) {
       // Objects absent from a partial clone fail here instead of being fetched.
       const child = cp.spawn("git", ["pack-objects", "--revs", "--stdout"], {
-        cwd: root,
+        cwd: env.GIT_COMMON_DIR,
         env,
         stdio: ["pipe", "pipe", "pipe"],
       });
@@ -139,26 +140,25 @@ const report = (history) => process.stdout.write(JSON.stringify({ baseCommit, ..
         );
       });
       child.stdin.end(headCommit + "\n^" + baseCommit + "\n");
+      const writePack = pipeline(
+        child.stdout,
+        new Transform({
+          transform(chunk, encoding, callback) {
+            bytes += chunk.length;
+            callback(
+              bytes > 268435456 ? new Error("Worker Git pack exceeds its byte limit") : null,
+              chunk,
+            );
+          },
+        }),
+        fs.createWriteStream(packPath, { flags: "wx", mode: 0o600 }),
+      );
       try {
-        await Promise.all([
-          exit,
-          pipeline(
-            child.stdout,
-            new Transform({
-              transform(chunk, encoding, callback) {
-                bytes += chunk.length;
-                callback(
-                  bytes > 268435456 ? new Error("Worker Git pack exceeds its byte limit") : null,
-                  chunk,
-                );
-              },
-            }),
-            fs.createWriteStream(packPath, { flags: "wx", mode: 0o600 }),
-          ),
-        ]);
+        await Promise.all([exit, writePack]);
       } catch (error) {
         child.kill("SIGKILL");
-        await exit.catch(() => {});
+        // Git can exit before the output stream has opened its file.
+        await Promise.allSettled([exit, writePack]);
         fs.rmSync(packPath, { force: true });
         unavailableReason = (error instanceof Error ? error.message : String(error)).slice(0, 512);
       }

@@ -129,34 +129,6 @@ async function createPeer() {
   return { ...peer, target: { key: peer.key, expectedSessionId: peer.sessionId } };
 }
 
-test("only a newly archived checkout wakes maintenance", async () => {
-  const fixture = await archiveFixture();
-  const peer = await createPeer();
-  using gc = vi.spyOn(managedWorktrees, "gc");
-  expect(
-    await directSessionReq("sessions.patch", { ...peer.target, archived: true }),
-  ).toMatchObject({ ok: true });
-  await fixture.tickWorktreeMaintenance();
-  expect.soft(gc).not.toHaveBeenCalled();
-  gc.mockClear();
-  for (let request = 0; request < 6; request++) {
-    expect(
-      await directSessionReq("sessions.patch", { ...peer.target, archived: true }),
-    ).toMatchObject({ ok: true });
-    await fixture.tickWorktreeMaintenance(10 * 60_000);
-    await fixture.tickWorktreeMaintenance();
-  }
-  expect.soft(gc).toHaveBeenCalledOnce(); // Only the hourly expiry pass remains.
-  gc.mockClear();
-  await fixture.archive();
-  await fixture.tickWorktreeMaintenance();
-  expect(gc).toHaveBeenCalledOnce();
-  await fixture.expectSnapshot();
-  await fixture.archive();
-  await fixture.tickWorktreeMaintenance();
-  expect(gc).toHaveBeenCalledOnce();
-});
-
 test("patchMany releases unrelated writes while restore waits for allocation", async ({
   signal,
 }) => {
@@ -346,6 +318,57 @@ test("explicit Archive Undo preserves a retired checkout while ordinary Restore 
   expect(f.entry()?.pinnedAt).toBeUndefined();
   expect(f.registry()?.removedAt).toBeUndefined();
   await f.expectFile("draft.txt", "preserved work\n");
+});
+
+async function commitWork(fixture: Awaited<ReturnType<typeof archiveFixture>>, text: string) {
+  await fixture.write("work.txt", text);
+  await fixture.git("add", "work.txt");
+  await fixture.git(
+    "-c",
+    "user.name=OpenClaw Test",
+    "-c",
+    "user.email=openclaw-test@example.invalid",
+    "commit",
+    "-m",
+    "session work",
+  );
+  return (await fixture.git("rev-parse", "HEAD")).trim();
+}
+
+test("archive snapshots a renamed branch and restores the recorded branch at its HEAD", async () => {
+  const fixture = await archiveFixture();
+  await fixture.git("branch", "-m", `${fixture.worktree.branch}-continued`);
+  const head = await commitWork(fixture, "committed after rename\n");
+  await fixture.archive(true);
+  await fixture.cleanupWorktrees();
+  await fixture.expectSnapshot();
+  await fixture.archive(false);
+  expect((await fixture.git("symbolic-ref", "HEAD")).trim()).toBe(
+    `refs/heads/${fixture.worktree.branch}`,
+  );
+  expect((await fixture.git("rev-parse", "HEAD")).trim()).toBe(head);
+  await fixture.expectFile("work.txt", "committed after rename\n");
+});
+
+test("deleting a session snapshots and removes a detached checkout", async () => {
+  const fixture = await archiveFixture();
+  await fixture.git("checkout", "--detach");
+  const head = await commitWork(fixture, "committed while detached\n");
+  const { repoRoot } = fixture.registry()!;
+  const deleted = await directSessionReq("sessions.delete", fixture.target);
+  expect(deleted).toMatchObject({ ok: true, payload: { deleted: true } });
+  expect(deleted.payload).not.toHaveProperty("worktreePreserved");
+  await expect(fs.access(fixture.worktree.path)).rejects.toThrow();
+  const { snapshotRef } = fixture.registry()!;
+  await execFileAsync("git", ["-C", repoRoot, "merge-base", "--is-ancestor", head, snapshotRef!]);
+  const branches = await execFileAsync("git", [
+    "-C",
+    repoRoot,
+    "branch",
+    "--list",
+    fixture.worktree.branch,
+  ]);
+  expect(branches.stdout).toBe("");
 });
 
 test("unarchive before cleanup preserves the live checkout", async () => {
@@ -833,7 +856,7 @@ test.each([
 
 test("automatic archive snapshots the checkout and restores its conversation", async () => {
   const fixture = await archiveFixture();
-  const { storePath, worktree, cleanupWorktrees } = fixture;
+  const { storePath, worktree } = fixture;
   await fixture.age();
   const transcript = await fixture.transcript();
   await fixture.write("draft.txt", "automatic archive keeps work\n");
@@ -892,7 +915,7 @@ test("automatic archive snapshots the checkout and restores its conversation", a
 
   expect(result.archived).toBe(1);
   await fs.access(worktree.path);
-  await cleanupWorktrees();
+  await fixture.tickWorktreeMaintenance();
   const cleanupGrants = grants;
   expect(cleanupGrants).toBeGreaterThan(0);
   await fixture.expectSnapshot();

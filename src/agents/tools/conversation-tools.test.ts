@@ -37,7 +37,7 @@ const operatorOptions = {
 
 function conversationTool(
   kind: "list" | "send" | "turn",
-  options: Parameters<typeof createHostedConversationTools>[0] = {},
+  options: Parameters<typeof createHostedConversationTools>[0],
 ) {
   const tool = expectDefined(
     createHostedConversationTools(options, "main", {}).find(
@@ -58,7 +58,7 @@ function conversationTool(
 
 async function execute(
   kind: "list" | "send" | "turn",
-  args: Record<string, unknown> = {},
+  args: Record<string, unknown>,
   id: string = kind,
 ) {
   const tool = conversationTool(kind, operatorOptions);
@@ -159,7 +159,7 @@ describe("conversation tools", () => {
     expect(first.params).toMatchObject(request.mock.calls[0]?.[1]);
   });
 
-  it("validates references and owner access before Gateway delivery", async () => {
+  it("validates references before Gateway delivery and leaves owner access to the turn gate", async () => {
     const callGateway = mockGateway();
     await expect(
       conversationTool("send", { config: {} }).execute("send", {
@@ -167,10 +167,6 @@ describe("conversation tools", () => {
         message: "hello",
       }),
     ).rejects.toThrow("Invalid conversationRef");
-    for (const kind of ["list", "send", "turn"] as const) {
-      const tool = conversationTool(kind, { senderIsOwner: false, config: {} });
-      await expect(tool.execute("blocked", message)).rejects.toThrow("require owner access");
-    }
     expect(callGateway).not.toHaveBeenCalled();
     for (const name of ["conversations_list", "conversations_send", "conversations_turn"]) {
       expect(GATEWAY_OWNER_ONLY_CORE_TOOLS).toContain(name);

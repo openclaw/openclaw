@@ -63,6 +63,13 @@ describe("status-all format", () => {
     );
   });
 
+  it("distinguishes a shared Gateway from the model in an isolated setup", () => {
+    const differentGatewayFolders = { cli: "my-setup", gateway: "shared-setup" };
+    row("Folders", { differentGatewayFolders }).toContain("shared-setup");
+    row("Folders", {}).toBeUndefined();
+    row("Gateway check", {}).toBeUndefined();
+  });
+
   it("formats dashboard values consistently", () => {
     row("Dashboard", {
       advertisedControlUiLinks: { httpUrl: "https://openclaw.local", wsUrl: "" },

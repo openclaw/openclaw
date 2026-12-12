@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readToolApprovalReviews } from "../../lib/chat/tool-approval-reviews.ts";
 import { readPreparedActivity, summarizeToolGroup } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolCardsCached, resolveToolCardOutcome } from "../../lib/chat/tool-cards.ts";
@@ -14,6 +14,7 @@ import { resetToolStream, resetToolStreamRun } from "./tool-stream-state.ts";
 import {
   agentEvent,
   createHost,
+  registerToolStreamNodeHooks,
   TOOL_STREAM_TEST_NOW,
   useToolStreamFakeTimers,
 } from "./tool-stream.test-helpers.ts";
@@ -55,25 +56,7 @@ function reviewData(
   };
 }
 
-const globalWithWindow = globalThis as typeof globalThis & {
-  window?: Window & typeof globalThis;
-};
-let installedTestWindow = false;
-
-beforeAll(() => {
-  if (!globalWithWindow.window) {
-    globalWithWindow.window = globalThis as unknown as Window & typeof globalThis;
-    installedTestWindow = true;
-  }
-});
-
-afterAll(() => {
-  if (installedTestWindow) {
-    Reflect.deleteProperty(globalWithWindow, "window");
-  }
-});
-
-afterEach(() => vi.useRealTimers());
+registerToolStreamNodeHooks();
 
 it.each(["live", "history"] as const)(
   "declines marked stdout before sequence admission without changing legacy updates (%s)",
@@ -812,6 +795,21 @@ describe("app-tool-stream result blocks", () => {
         approvalReviewOutcome: "denied",
       });
     }
+  });
+
+  it("preserves the last preview and stdout tail on compact progress", () => {
+    const host = createHost({ chatRunId: "run-1" });
+    const emit = toolEvents(host, "run-1", { name: "exec", toolCallId: "command" });
+    emit(1, { phase: "start" });
+    const liveOutput = { text: "latest stdout", omittedChars: 12 };
+    emit(2, { phase: "update", partialResult: { text: "preview", liveOutput } });
+    emit(3, { phase: "update" });
+    const entry = host.toolStreamById.get(buildToolStreamIdentity("run-1", "command"));
+    expect(entry?.output).toBe("preview");
+    expect(entry?.liveOutput).toEqual(liveOutput);
+    emit(4, { phase: "result", result: { text: "done" } });
+    expect(entry?.output).toBe("done");
+    expect(entry?.liveOutput).toBeUndefined();
   });
 
   it("does not revive a live output tail from late progress after a run terminates", () => {

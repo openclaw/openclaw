@@ -37,6 +37,7 @@ import {
 } from "../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
 import { readProcessMachineIdentity } from "./current-machine-identity.js";
+import { isTruthyEnvValue } from "./env.js";
 import {
   classifyGatewayOwnerProcessNamespace,
   describeGatewayLockHolder,
@@ -66,7 +67,10 @@ import {
 import { readDatabasePathIdentitySync } from "./sqlite-worker-identity.js";
 import { createSqliteWorkerWriteAdmission } from "./sqlite-worker-store.js";
 import { STARTUP_MIGRATION_LEASE_TTL_MS } from "./startup-migration-checkpoint.js";
-import { readStateLeaseProcessOwnerStatus } from "./state-lease-process-owner.js";
+import {
+  readSameNamespaceProcessOwnerStatus,
+  readStateLeaseProcessOwnerStatus,
+} from "./state-lease-process-owner.js";
 
 const log = createSubsystemLogger("gateway");
 
@@ -83,7 +87,20 @@ function resolveStoppedGatewayOwnerLease(previous: GatewayOwnerLeaseIdentity | u
   if (!previous) {
     return undefined;
   }
-  if (previous.state === "dead") {
+  if (
+    previous.state === "dead" ||
+    // Physical custody precedes this check. For a legacy Windows lease, also
+    // verify the recorded process on its own host; expiry alone cannot retire it.
+    (previous.processNamespace === undefined &&
+      typeof previous.expiresAt === "number" &&
+      previous.expiresAt <= Date.now() &&
+      !isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF) &&
+      !isStatePostgres() &&
+      (process.platform === "linux" ||
+        (process.platform === "win32" &&
+          previous.host === hostname() &&
+          readSameNamespaceProcessOwnerStatus(previous) === "dead")))
+  ) {
     return previous;
   }
   const namespace = classifyGatewayOwnerProcessNamespace(previous.processNamespace, {

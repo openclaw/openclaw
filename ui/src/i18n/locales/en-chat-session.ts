@@ -35,10 +35,8 @@ const enChatSession = {
       settings: "Task progress settings",
       progressHidden: "Task progress hidden in this browser.",
       automationError: en.chat.sessionDetails.automationError,
-      automationUpdateError: "Couldn’t update automations. Try again.",
       automationShowMore: "Show more",
       automationUnavailable: en.chat.sessionDetails.automationUnavailable,
-      automationOffline: "Disconnected · last-known automations",
       automationLoading: en.chat.sessionDetails.automationLoading,
       automationEmpty: en.chat.sessionDetails.automationEmpty,
       automationMore: en.chat.sessionDetails.automationMore,
@@ -62,7 +60,6 @@ const enChatSession = {
     },
     sessionSharing: {
       sessionAccess: "Session access",
-      creator: "Creator",
       sharingOptions: "Sharing options",
       menu: "Session sharing",
       current: "Session visibility: {visibility}",
@@ -78,7 +75,8 @@ const enChatSession = {
       guestWelcomeRetry: "Try again",
       publicIndicator: "Public",
       worldReadable: "Public — anyone can read without signing in.",
-      publicUnavailable: "Public access requires a saved, non-incognito session.",
+      publicUnavailable:
+        "You can only turn on public access for a saved session that isn’t incognito.",
     },
     reactions: {
       add: "Add reaction",
@@ -109,11 +107,6 @@ const enChatSession = {
       panels: "Panels",
       continueInTerminal: {
         action: "Continue in terminal…",
-        disconnected: "Reconnect to continue in a terminal.",
-        queryRouted:
-          "This Gateway address can’t open a terminal. Use the CLI or a Gateway address without a query string.",
-        unavailable:
-          "This session can’t continue in a terminal. Check the session and Gateway address.",
       },
       workspaceAria: "Workspace actions for {workspace}",
       revealFinder: "Reveal in Finder",
@@ -123,26 +116,11 @@ const enChatSession = {
       copyBranch: "Copy branch name",
       copied: "Copied",
       branches: "Versions",
-      versionsHelp:
-        "Saved copies of this conversation from rewinds or repairs. You can return to an earlier version here.",
-      versionsEmptyTitle: "No earlier versions yet.",
-      versionsEmptyDescription: "Saved versions appear after a rewind or repair.",
-      branchSwitchUnavailable: "Versions cannot be switched while the agent is working.",
-      untitledBranch: "Untitled version",
-      oneMessage: "{count} message",
-      messages: "{count} messages",
-      activeBranch: "Current version",
+      branchSwitchUnavailable: "Wait for the agent to finish before switching versions.",
     },
     board: {
       resetTitle: "Reset conversation?",
       resetDescription: "The conversation context resets. Your dashboard stays.",
-    },
-    taskSuggestions: {
-      adminRequired: "You need admin access to start suggested tasks.",
-      reconnectRequired: "Reconnect to start suggested tasks.",
-      unavailable: "Starting suggested tasks isn’t available here.",
-      copyPromptFailed: "Couldn’t copy the prompt. Try again.",
-      startUnconfirmed: "Couldn't confirm the task started. Retry checks the same task.",
     },
     view: {
       menu: "View",
@@ -158,10 +136,9 @@ const enChatSession = {
       morePaths: "+{count} more paths",
       stagedResult: "Staged cloud result",
       eventSender: "Cloud workspace",
-      eventTitleOne: "Cloud result applied with 1 conflict",
-      eventTitleMany: "Cloud result applied with {count} conflicts",
-      eventDescription:
-        "Local versions were kept for these paths; other cloud changes were applied.",
+      eventTitleOne: "1 cloud workspace conflict",
+      eventTitleMany: "{count} cloud workspace conflicts",
+      eventDescription: "OpenClaw kept the local versions where changes conflicted.",
     },
     skillLearned: {},
     asyncQuestions: {
@@ -177,7 +154,7 @@ const enChatSession = {
       inComposer: "Answer above the message box.",
       archived: "No longer pending",
       archivedReason: "The conversation moved on. You can still answer this question.",
-      sendFailed: "Couldn’t send your answer. Your draft is still here. Try again.",
+      sendFailed: "Your draft is still here.",
       queued: "Answer queued",
       sending: "Sending answer…",
       sent: "Answer sent",
@@ -185,8 +162,9 @@ const enChatSession = {
       awaitingConfirmation: "Awaiting delivery confirmation",
       retry: "Retry answer",
       draftStorageFailed:
-        "This answer is not saved on this device. Keep this page open or copy your answer.",
-      draftConflict: "This question was edited in another tab. Copy your answer before reloading.",
+        "OpenClaw couldn’t use this browser’s draft storage. Keep this page open or copy your answer.",
+      draftConflict:
+        "The saved draft changed. Your latest changes weren’t saved. Copy your answer before reloading.",
     },
     youtube: {
       video: "YouTube video",
@@ -206,7 +184,7 @@ const enChatSession = {
       showEarlier: "Show earlier",
       retryEarlier: "Retry earlier messages",
       earlierUnavailable: "Couldn’t load earlier messages. Try again.",
-      earlierInterrupted: "History refreshed before this page loaded. Try again.",
+      earlierInterrupted: "Loading earlier messages was interrupted.",
       earlierHint: "Scroll up for earlier messages",
       noMatches: "No matches in the messages loaded so far.",
       noMessages: "No messages yet",
@@ -230,7 +208,7 @@ const enChatSession = {
       requiresWriteAccess: "Operator write access is required to open this discussion.",
       openExternal: "Open discussion in a new tab",
       frameTitle: "Session discussion",
-      unavailable: "This discussion cannot be embedded.",
+      unavailable: "OpenClaw can’t show this discussion here.",
     },
     workspaceFiles: {
       collapse: "Collapse session workspace",
@@ -244,12 +222,11 @@ const enChatSession = {
       steerBlocked: "Steering — sends when the current step finishes.",
       steerUnavailable: "Steering — sends on the next model turn.",
       agentUpdate: {
-        cancelled: "This agent update was cancelled before delivery.",
+        cancelled: "This agent update was canceled before delivery.",
       },
       waitingForWorkspaceSync: "Received · waiting for workspace sync",
       waitingForWorkerSetup: "Received · setting up device",
-      cancelled:
-        "Cancelled before the agent started it. It will not run automatically; copy it and send again.",
+      cancelled: "Canceled before the agent started. Copy the message and send it again.",
       earlier: "Show earlier unsent messages",
       latest: "Show latest unsent messages",
       dismiss: "Dismiss",

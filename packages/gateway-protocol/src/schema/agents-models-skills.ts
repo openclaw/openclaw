@@ -208,10 +208,16 @@ export const ModelsProbeResultSchema = closedObject({
 
 /** Reads installed skill status, optionally for a selected agent. */
 export const SkillsStatusParamsSchema = closedObject({
+  projection: Type.Optional(Type.Literal("names")),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
   /** Refresh file-backed discovery before reporting status after an explicit local change. */
   refresh: Type.Optional(Type.Boolean()),
+});
+
+/** The ordered names from the selected workspace status report. */
+export const SkillsStatusNamesResultSchema = closedObject({
+  skills: Type.Array(closedObject({ name: Type.String() })),
 });
 
 /** Empty request payload for listing available skill bins. */
@@ -490,6 +496,8 @@ export const SkillsWorkshopArchiveParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   name: NonEmptyString,
   reason: Type.Optional(Type.String({ minLength: 1, maxLength: 1_000 })),
+  /** Undo this restore of an archived skill while preserving its previous default version. */
+  undoRestoreChangeId: Type.Optional(NonEmptyString),
 });
 
 /** Restores a saved version (newest when omitted); the current live copy is versioned first. */

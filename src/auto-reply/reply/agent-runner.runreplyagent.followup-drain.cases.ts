@@ -1,4 +1,5 @@
-import { expect, it, vi, type Mock } from "vitest";
+import { setImmediate } from "node:timers/promises";
+import { expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
   createOperationalRunInstanceRef,
@@ -9,14 +10,23 @@ import { expectPendingQuestionAnswerClaimable } from "../../agents/harness/gatew
 import type { AgentQuestionDispatcher } from "../../agents/harness/gateway-question-dispatch.js";
 import { registerPendingAgentQuestion } from "../../agents/harness/gateway-question.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../../agents/harness/tool-authority.runtime.js";
+import { listSubagentRunsForRequester } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
-import { getSessionControllerOperation } from "../../sessions/session-controller.js";
+import {
+  createReplyOperation,
+  getSessionControllerOperation,
+} from "../../sessions/session-controller.js";
+import type { QueuedFollowupReplyBatch } from "../get-reply-options.types.js";
 import type { TemplateContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
+import { mockAcceptedWaitingStatusRun } from "./agent-runner.runreplyagent.waiting-status.cases.js";
+import { prepareQueuedOriginDelivery } from "./get-reply-run-queue.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import * as pendingToolTaskDrain from "./pending-tool-task-drain.js";
 import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
 import type { FollowupRun } from "./queue.js";
+import { clearSessionQueues } from "./queue/cleanup.js";
+import { replyCallbackCustody } from "./reply-callback-custody.js";
 import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
@@ -63,6 +73,157 @@ export function registerFollowupDrainCases({
   runEmbeddedAgentMock,
   requireScheduledFollowupRunner,
 }: FollowupDrainFixture): void {
+  it.each([
+    ["direct", "success"],
+    ["queued", "success"],
+    ["direct", "acquisition failure"],
+    ["queued", "acquisition failure"],
+    ["direct", "finalization failure"],
+  ] as const)(
+    "reports the physical outcome and first handoff (%s, %s)",
+    async (admission, result) => {
+      const events: string[] = [];
+      const lifetime = new AbortController();
+      onTestFinished(() => lifetime.abort());
+      const opts = {
+        abortSignal: lifetime.signal,
+        onAgentRunTerminalOutcome: (outcome) => {
+          events.push(`physical:${outcome}`);
+        },
+        onQueuedFollowupReplyBatch: Object.assign(
+          (batch: QueuedFollowupReplyBatch) => {
+            if (batch.completion.kind !== "progress") {
+              events.push(`logical:${batch.completion.kind}`);
+            }
+          },
+          {
+            ownsCompletion: () => true,
+            onYielded: () => {
+              events.push("yielded");
+            },
+          },
+        ),
+      } satisfies InternalGetReplyOptions;
+      const retain = vi.fn(() => () => {});
+      const failure = new Error(result);
+      await mockAcceptedWaitingStatusRun(
+        runEmbeddedAgentMock,
+        async () => {
+          if (result === "acquisition failure") {
+            retain.mockImplementationOnce(() => {
+              throw failure;
+            });
+          }
+          return { meta: { durationMs: 0, yielded: true } };
+        },
+        "parent",
+      );
+      if (result === "finalization failure") {
+        const accounting = await import("./agent-runner-result-accounting.js");
+        const fault = vi.spyOn(accounting, "accountAgentTurn").mockRejectedValueOnce(failure);
+        onTestFinished(() => {
+          fault.mockRestore();
+        });
+      }
+      const queued = admission === "queued";
+      const { run, followupRun } = createMinimalRun({
+        opts,
+        isActive: queued,
+        isRunActive: () => false,
+        shouldFollowup: queued,
+        resolvedQueueMode: "followup",
+      });
+      Object.assign(followupRun, prepareQueuedOriginDelivery(opts));
+      followupRun.runObservers = { onAgentRunTerminalOutcome: opts.onAgentRunTerminalOutcome };
+      followupRun[replyCallbackCustody] = { retain };
+      if (queued) {
+        await run();
+        await requireScheduledFollowupRunner()(followupRun);
+      } else if (result === "success") {
+        await run();
+      } else {
+        await expect(run()).rejects.toThrow(failure.message);
+      }
+      if (result === "acquisition failure") {
+        expect(events).toEqual(
+          queued ? ["physical:failed", "logical:failed"] : ["physical:failed"],
+        );
+      } else {
+        const outcome = result === "finalization failure" ? "failed" : "completed";
+        expect(events).toEqual(["yielded", `physical:${outcome}`]);
+      }
+    },
+  );
+
+  it("releases a queued turn's completion child when a separate tool handoff remains pending", async () => {
+    let requesterSessionKey = "";
+    await mockAcceptedWaitingStatusRun(
+      runEmbeddedAgentMock,
+      async (params) => {
+        requesterSessionKey = params.sessionKey ?? "";
+        expect(
+          listSubagentRunsForRequester(requesterSessionKey).map(
+            (child) => child.requesterTurnRunId,
+          ),
+        ).toEqual([params.runId]);
+        return { meta: { durationMs: 0, continuationPending: true } };
+      },
+      "parent",
+    );
+    const { followupRun, run } = createMinimalRun({
+      isActive: true,
+      isRunActive: () => false,
+      shouldFollowup: true,
+      resolvedQueueMode: "collect",
+    });
+
+    await run();
+    await requireScheduledFollowupRunner()(followupRun);
+
+    const children = listSubagentRunsForRequester(requesterSessionKey);
+    expect(children).toMatchObject([{ completionTarget: "parent" }]);
+    expect(children[0]?.requesterTurnRunId).toBeUndefined();
+    expect(children[0]?.requesterSettleWake).toBeUndefined();
+  });
+
+  it.each(["the active owner clears", "the queued input is cleared"])(
+    "types for a queued input past its dispatch until %s",
+    async (end) => {
+      const active = createReplyOperation({
+        sessionKey: "main",
+        sessionId: "session",
+        resetTriggered: false,
+      });
+      const onReplyStart = vi.fn();
+      const onTypingCleanup = vi.fn();
+      const { run } = createMinimalRun({
+        opts: { onReplyStart, onTypingCleanup },
+        isActive: true,
+        isRunActive: () => true,
+        shouldFollowup: true,
+        resolvedQueueMode: "collect",
+      });
+
+      await expect(run()).resolves.toBeUndefined();
+      expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[5]).toBe(false);
+      expect(vi.mocked(scheduleFollowupDrain)).not.toHaveBeenCalled();
+      expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
+      // The queued input's typing outlives the dispatch that queued it.
+      expect(onReplyStart).toHaveBeenCalledTimes(1);
+      expect(onTypingCleanup).not.toHaveBeenCalled();
+
+      if (end === "the queued input is cleared") {
+        clearSessionQueues(["main"], "reset");
+        await setImmediate();
+        expect(onTypingCleanup).toHaveBeenCalledTimes(1);
+      }
+      active.complete();
+      expect(vi.mocked(scheduleFollowupDrain)).toHaveBeenCalledTimes(1);
+      expect(onTypingCleanup).toHaveBeenCalledTimes(1);
+      expect(onReplyStart).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("defers hooks until an active run's follow-up is admitted", async () => {
     state.beforeAgentReplyHasHooksMock.mockImplementation(
       (hookName) => hookName === "before_agent_reply",

@@ -5,7 +5,7 @@ import { inheritLegacyDefaultAgentId } from "../../../config/legacy.default-agen
 import type { OpenClawConfigWithLegacyRoster } from "../../../config/legacy.roster.js";
 import { copyConfigResolutionFactsThroughRewrite } from "../../../config/resolution-facts.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { preparePluginDoctorContractModules } from "../../../plugins/doctor-contract-preparation.js";
+import { readPluginDoctorContracts } from "../../../plugins/doctor-contract-registry.js";
 import { runPluginSetupConfigMigrations } from "../../../plugins/setup-registry.js";
 import { migrateLegacyCommandOwners } from "../../doctor-command-owner.js";
 import { LegacyHeartbeatSchema } from "../../doctor-heartbeat-legacy.js";
@@ -114,9 +114,14 @@ export async function normalizeCompatibilityConfigValues(
   normalizeLegacyOllamaNativeNumCtxParams(next, changes);
   normalizeLegacyMistralModelDefaults(next, changes);
   stripRetiredTuningKnobs(next, changes);
-  await preparePluginDoctorContractModules({ config: next, surfaces: ["configRepair"] });
+  const contracts = await readPluginDoctorContracts({
+    config: next,
+    surface: "configRepair",
+    historicalWebhookListeners: true,
+  });
   const channels = applyChannelDoctorCompatibilityMigrations(next, {
     historicalWebhookListeners: true,
+    pluginCompatibility: contracts,
   });
   warnings.push(...(channels.warnings ?? []));
   if (channels.changes.length) {

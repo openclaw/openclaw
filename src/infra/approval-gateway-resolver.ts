@@ -21,6 +21,7 @@ type ResolveApprovalOverGatewayBaseParams = {
   channel?: string;
   accountId?: string | null;
   senderId?: string | null;
+  conversationId?: string;
   gatewayUrl?: string;
   clientDisplayName?: string;
 };
@@ -114,12 +115,15 @@ export async function resolveApprovalOverGateway(
   const senderId = params.senderId?.trim();
   const channel = params.channel?.trim();
   const accountId = params.accountId?.trim();
-  const hasReviewerIdentity = Boolean(channel || accountId || senderId);
+  const conversationId = params.conversationId?.trim();
+  const hasReviewerIdentity = Boolean(channel || accountId || senderId || conversationId);
   if (hasReviewerIdentity && (!channel || !accountId || !senderId)) {
     throw new Error("channel approval resolution requires channel, account, and sender identity");
   }
   const reviewer: ApprovalChannelReviewer | undefined =
-    channel && accountId && senderId ? { channel, accountId, senderId } : undefined;
+    channel && accountId && senderId
+      ? { channel, accountId, senderId, ...(conversationId ? { conversationId } : {}) }
+      : undefined;
   // Channel manifests own operator-facing labels; using their generated metadata
   // keeps approval clients aligned without importing plugin runtime or hardcoding ids.
   const channelLabel = channel ? (findChatChannelLabel(channel) ?? channel) : undefined;

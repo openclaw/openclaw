@@ -134,11 +134,12 @@ async function createControlsFixture(
 }
 
 describe("chat pane model-setting permissions", () => {
-  it("explains why a read-only connection cannot change thinking level or session permissions", async () => {
+  it("explains why a read-only connection cannot change Effort or session permissions", async () => {
     const { controls, container } = await createControlsFixture("operator.read");
-    expect(
-      container.querySelector("[data-chat-thinking-select]")?.getAttribute("aria-description"),
-    ).toBe("You don’t have permission to change the thinking level.");
+    const effort = container.querySelector("[data-chat-thinking-select]");
+    const reason = "You need write access to this session to change Effort.";
+    expect(effort?.getAttribute("title")).toBe(reason);
+    expect(effort?.getAttribute("aria-description")).toBe(reason);
     const picker = mountSolid(ChatPermissionPicker, controls.permissionPicker!);
     expect(
       picker.container
@@ -169,6 +170,12 @@ describe("chat pane model-setting permissions", () => {
     expect(controls.composerControls.model.snapshot).toBeDefined();
     expect(controls.permissionPicker).toMatchObject({ mode: "workspace", disabled: false });
   });
+  it("lists model accounts on picker open only when the connection can read them", async () => {
+    const sessionOnly = await createControlsFixture("operator.sessions.write");
+    expect(sessionOnly.state.request).not.toHaveBeenCalledWith("users.listModelAccounts", {});
+    const reader = await createControlsFixture("operator.write");
+    expect(reader.state.request).toHaveBeenCalledExactlyOnceWith("users.listModelAccounts", {});
+  });
   it("persists an explicit Standard choice over inherited speed", async () => {
     const { state, selectedSession, container } =
       await createControlsFixture("operator.sessions.write");
@@ -178,7 +185,6 @@ describe("chat pane model-setting permissions", () => {
     const standard = container.querySelector<HTMLButtonElement>('[data-chat-speed-option="off"]')!;
     expect(standard.getAttribute("aria-checked")).toBe("true");
     expect(standard.disabled).toBe(false);
-    expect(state.request).toHaveBeenCalledExactlyOnceWith("users.listModelAccounts", {});
     state.request.mockImplementation(async (method, params) => {
       if (method === "sessions.patch") {
         if (

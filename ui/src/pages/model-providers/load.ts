@@ -14,7 +14,7 @@ import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { loadModelAuthStatus } from "../../lib/model-auth.ts";
-import { loadModelCatalog, modelCatalogRefreshError } from "../../lib/model-catalog-store.ts";
+import { loadModelCatalog } from "../../lib/model-catalog-store.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 
 registerSettingsEnglish();
@@ -113,15 +113,15 @@ export type ModelProvidersCatalogData = Pick<
 
 /** Names the providers whose listing failed, so the warning points at its cause. */
 export function catalogDiscoveryError(result: ModelCatalogResult): string | null {
+  if (!result.refreshFailed) {
+    return null;
+  }
   const failed = new Set(
     (result.providerOutcomes ?? [])
       .filter((outcome) => outcome.status === "unavailable")
       .map((outcome) => providerDisplayLabel(outcome.provider)),
   );
-  return modelCatalogRefreshError(
-    result,
-    failed.size
-      ? t("modelProviders.defaults.discoverFailedFor", { providers: [...failed].join(", ") })
-      : t("modelProviders.defaults.discoverFailed"),
-  );
+  return failed.size
+    ? t("modelProviders.defaults.discoverFailedFor", { providers: [...failed].join(", ") })
+    : t("modelProviders.defaults.discoverFailed");
 }

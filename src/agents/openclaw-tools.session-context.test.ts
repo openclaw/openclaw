@@ -111,6 +111,8 @@ function sessionPolicyConfig(visibility: "all" | "self" = "all") {
   };
 }
 
+const scribeSessionKey = "agent:research:dock:scribe";
+
 function mockSessionDiscovery(response?: (request: GatewayRequest) => unknown) {
   embeddedGatewayResponseMock.mockImplementation((request: GatewayRequest) => {
     if (request.method === "sessions.list") {
@@ -118,6 +120,7 @@ function mockSessionDiscovery(response?: (request: GatewayRequest) => unknown) {
         sessions: [
           { key: "agent:main:main", agentId: "main", kind: "main" },
           { key: "agent:research:main", agentId: "research", kind: "main" },
+          { key: scribeSessionKey, agentId: "research", kind: "other" },
         ],
         hasMore: false,
       };
@@ -130,7 +133,7 @@ function mockSessionDiscovery(response?: (request: GatewayRequest) => unknown) {
 it.each(["once", "scheduled"] as const)(
   "keeps %s conversation learning in its owning agent under default visibility",
   async (mode) => {
-    const runSessionKey = "agent:research:dock:scribe";
+    const runSessionKey = scribeSessionKey;
     const declarationKey = "knowledge:scribe:conversations";
     const runId = mode === "once" ? `${declarationKey}:${runSessionKey}:attempt` : "scheduled-run";
     const operationalRunInstance = createOperationalRunInstanceRef(runId);
@@ -178,7 +181,7 @@ it.each(["once", "scheduled"] as const)(
     );
 
     await expect(call("sessions_list", { archived: "all" })).resolves.toMatchObject({
-      details: { count: 1, sessions: [{ agentId: "research" }] },
+      details: { count: 1, sessions: [{ key: "agent:research:main", agentId: "research" }] },
     });
     expectGateway("sessions.list", { agentId: "research" });
     await expectForbidden(call, "sessions_history", { sessionKey: "agent:main:main" });

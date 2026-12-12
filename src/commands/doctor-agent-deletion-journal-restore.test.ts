@@ -243,14 +243,34 @@ it.each(["different-agent", "noncanonical-path"])(
     }, "openclaw"),
 );
 
-it.each(["first-upgrade", "already-held", "upgraded-producer"])(
-  "restores a populated published store with verified backups on %s",
-  (phase) =>
+it.each([
+  ...["first-upgrade", "already-held"].map((phase) => ({
+    phase,
+    schemaVersion: 24 as const,
+    appVersion: "2026.10.4",
+    updatedAt: 1000,
+  })),
+  ...([24, 26] as const).flatMap((schemaVersion) =>
+    ["2026.10.4", "2026.10.6"].flatMap((appVersion) =>
+      [1000, 2000].map((updatedAt) => ({
+        phase: "upgraded-producer",
+        schemaVersion,
+        appVersion,
+        updatedAt,
+      })),
+    ),
+  ),
+])(
+  "restores a populated published store on $phase schema=$schemaVersion version=$appVersion updated=$updatedAt",
+  ({ phase, schemaVersion, appVersion, updatedAt }) =>
     withFixture(
       async ({ env, agentPath, sharedPath, root, configPath }) => {
         exec(sharedPath, "DROP TABLE agent_deletion_journal");
         if (phase === "upgraded-producer") {
-          exec(agentPath, "UPDATE schema_meta SET app_version = '2026.10.6', updated_at = 2000");
+          using database = new DatabaseSync(agentPath);
+          database
+            .prepare("UPDATE schema_meta SET app_version = ?, updated_at = ?")
+            .run(appVersion, updatedAt);
         }
         const agentPaths = [agentPath];
         if (phase === "first-upgrade") {
@@ -327,22 +347,26 @@ it.each(["first-upgrade", "already-held", "upgraded-producer"])(
             expect(row(database, "SELECT count(*) AS n FROM migration_runs")?.n).toBeGreaterThan(0);
           },
           (database) => {
-            expect(row(database, "PRAGMA user_version")?.user_version).toBe(
-              phase === "upgraded-producer" ? 26 : 24,
-            );
+            expect(row(database, "PRAGMA user_version")?.user_version).toBe(schemaVersion);
             expect(
-              row(database, "SELECT * FROM schema_meta WHERE meta_key = 'primary'"),
-            ).toMatchObject({
-              role: "agent",
-              app_version: phase === "upgraded-producer" ? "2026.10.6" : "2026.10.4",
-              updated_at: phase === "upgraded-producer" ? 2000 : 1000,
-            });
+              (phase === "first-upgrade" ? ["main", "contador", "ayudante"] : ["main"]).map(
+                (agentId) => ({
+                  meta_key: "primary",
+                  role: "agent",
+                  schema_version: schemaVersion,
+                  agent_id: agentId,
+                  app_version: appVersion,
+                  created_at: 1000,
+                  updated_at: updatedAt,
+                }),
+              ),
+            ).toContainEqual(row(database, "SELECT * FROM schema_meta WHERE meta_key = 'primary'"));
           },
         );
         expect(await repair(env)).toEqual({ changes: [], warnings: [] });
       },
       "main",
-      phase === "upgraded-producer" ? 26 : 24,
+      schemaVersion,
     ),
 );
 

@@ -12,10 +12,10 @@ import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import type { ChatFollowUpMode, ChatSendShortcut } from "../../../app/settings.ts";
 import type { SessionProgressCardRefreshAction } from "../../../components/session-progress-card.ts";
 import type {
-  ChatGoalAction,
+  ChatGoalActionHandler,
   ChatGoalDraft,
   ChatGoalDraftMode,
-  ChatGoalRecovery,
+  ChatGoalPending,
   ChatQueueItem,
   ChatQueueDisplayItem,
   ChatReplyTarget,
@@ -35,7 +35,7 @@ import type { ChatRunStartupStatus } from "../chat-run-startup.ts";
 import type { ChatSessionStateSnapshot } from "../chat-session-state-snapshot.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
-import type { ChatInputHistoryKeyInput, ChatInputHistoryKeyResult } from "../input-history.ts";
+import type { ChatInputHistoryKeyInput } from "../input-history.ts";
 import type { ChatRunError, ChatRunUiStatus } from "../run-lifecycle.ts";
 import type { CompactionStatus, FallbackStatus } from "../tool-stream-contract.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
@@ -47,7 +47,7 @@ import type {
   HumanMentionMenu,
 } from "./chat-composer-mention-menu-state.ts";
 import type { ChatComposerCapabilityMenuSource } from "./chat-composer-plus-menu.types.ts";
-import type { SkillMenu } from "./chat-composer-skill-menu-state.ts";
+import type { SkillMenu, SkillMenuHost } from "./chat-composer-skill-menu-state.ts";
 import type { SlashMenu } from "./chat-composer-slash-menu-state.ts";
 import type { ChatPermissionPickerProps } from "./chat-permission-picker.tsx";
 import type { createReplyPreviewResolver } from "./chat-reply-preview.ts";
@@ -143,6 +143,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   /** Optional route that resolves the disabled reason, shown beside it. */
   disabledReasonAction?: { label: string; href: string; onNavigate: () => void };
   disabledReasonBusy?: boolean;
+  disabledReasonExpandable?: boolean;
   disabledBanner?: ChatComposerDisabledBanner;
   runError?: ChatRunError | null;
   sending: boolean;
@@ -207,11 +208,10 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   senderAgentAvatars?: ReplyAuthorProps["senderAgentAvatars"];
   mediaReadAllowed?: boolean;
   gatewayClient?: GatewayBrowserClient | null;
+  dictationRecovery?: import("../composer-dictation-recovery.ts").ComposerDictationRecoveryTarget;
   chatMessageMaxWidth?: string | null;
   onComposerWidthChange?: (value: string | undefined) => void;
-  composerHoldToRecord?: boolean;
   realtimeTalkInputDeviceId?: string;
-  onComposerHoldToRecordChange?: (enabled: boolean) => void;
   onOpenTalkSettings?: () => void;
   onOpenDictationSettings?: () => void;
   onTypingChange?: (typing: boolean, preview?: string, cursor?: number) => void;
@@ -220,7 +220,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   };
   footerContent?: JSX.Element;
   /** False while the pane is retained but hidden; plugin composer actions retire then. */
-  pluginActionsPresented?: boolean;
+  composerPresented?: boolean;
   composerRecovery?:
     | (Parameters<typeof PaneOutboxRecovery>[0] & {
         component: typeof PaneOutboxRecovery;
@@ -229,8 +229,9 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   notices?: JSX.Element;
   permissionPicker?: ChatPermissionPickerProps;
   onDraftChange: (next: string, mentions?: readonly HumanMention[]) => void;
-  onHistoryKeydown?: (input: ChatInputHistoryKeyInput) => ChatInputHistoryKeyResult;
+  onHistoryKeydown?: (input: ChatInputHistoryKeyInput) => boolean | Promise<boolean>;
   onSlashIntent?: () => void | Promise<void>;
+  getSkillCommands?: SkillMenuHost["getSkillCommands"];
   onSlashCommand?: (command: string) => void;
   onSend: (
     followUpModeOverride?: ChatFollowUpMode,
@@ -243,6 +244,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onDismissRealtimeTalkInputNotice?: () => void;
   onUseSystemDefaultMicrophone?: () => Promise<void>;
   onAbort?: () => void;
+  onCancelScheduledRetry?: () => void;
   onQueueRemove: (id: string) => void;
   onQueueCopy?: (id: string) => void;
   onQueueRetry?: (id: string) => void;
@@ -255,9 +257,9 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   displayQueue?: ChatQueueDisplayItem[];
   queuedEdit?: ChatQueuedEditProps;
   onClearReply?: () => void;
-  goalRecovery?: ChatGoalRecovery;
+  goalPending?: ChatGoalPending;
   goalResumeBusy?: boolean;
-  onGoalAction?: (goalId: string, action: ChatGoalAction) => void;
+  onGoalAction?: ChatGoalActionHandler;
   onGoalSubmit?: (draft: ChatGoalDraft, submissionAction?: Event) => Promise<boolean>;
   goalDraftMode?: ChatGoalDraftMode | null;
   onGoalDraftModeChange?: (mode: ChatGoalDraftMode | null) => void;
@@ -280,6 +282,7 @@ export type ChatComposerState = {
   goalPending: Signal<ChatGoalDraftMode | null>;
   composerComposing: boolean;
   editRevision: number;
+  pendingRecallRevision: number | null;
   mentionMenu: HumanMentionMenu;
   emojiMenu: ComposerEmojiMenu;
   mentionInput?: HumanMentionInput;

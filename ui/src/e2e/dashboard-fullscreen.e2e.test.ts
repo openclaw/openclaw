@@ -236,6 +236,59 @@ suite.define(() => {
     });
   });
 
+  it("fits dashboard tabs to the available space and keeps the selected tab visible", async () => {
+    await suite.withPage(
+      { serviceWorkers: "block", viewport: { width: 1200, height: 720 } },
+      async ({ page }) => {
+        const names = [
+          "Overview",
+          "Deployments",
+          "Latency",
+          "Traffic",
+          "Errors",
+          "Capacity",
+          "Dependencies",
+          "Incidents",
+          "Runbooks",
+        ];
+        await installBoard(page, {
+          methodResponses: {
+            "board.get": {
+              ...boardSnapshot,
+              tabs: names.map((title, position) => ({
+                tabId: position === 0 ? "main" : title.toLowerCase(),
+                title,
+                position,
+                chatDock: "right",
+              })),
+            },
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}${initialFocusPath}`);
+        const board = page.locator("openclaw-board-document");
+        const tabs = board.getByRole("tab");
+        const more = board.getByRole("button", { name: "More dashboard tabs" });
+        await board.getByRole("tab", { name: "Overview" }).waitFor();
+        await expect.poll(() => tabs.allTextContents()).toEqual(names);
+        expect(await more.count()).toBe(0);
+
+        await page.setViewportSize({ width: 390, height: 720 });
+        await more.click();
+        await board.getByRole("menuitem", { name: "Runbooks" }).click();
+        const selected = board.getByRole("tab", { name: "Runbooks", selected: true });
+        await selected.waitFor();
+        expect(await more.evaluate((button) => button === document.activeElement)).toBe(true);
+        await expect.poll(() => tabs.count()).toBeLessThan(names.length);
+
+        await page.setViewportSize({ width: 1200, height: 720 });
+        await expect.poll(() => tabs.allTextContents()).toEqual(names);
+        expect(await more.count()).toBe(0);
+        expect(await selected.count()).toBe(1);
+        expect(await selected.evaluate((tab) => tab === document.activeElement)).toBe(true);
+      },
+    );
+  });
+
   it("keeps widget and tab menus separate from document dismissal on touch screens", async () => {
     await suite.withPage(
       { hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } },
@@ -774,6 +827,7 @@ suite.define(() => {
 
   it("expands dashboard and restores split without replacing its iframe", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      await page.setViewportSize({ width: 2200, height: 850 });
       const widgetUrl = `${suite.server.baseUrl}__widget/seamless-dashboard`;
       await page.route(widgetUrl, (route) =>
         route.fulfill({
@@ -796,6 +850,11 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         sessionKey,
         featureMethods: ["board.get"],
+        historyMessages: Array.from({ length: 24 }, (_, index) => ({
+          role: index % 2 ? "assistant" : "user",
+          content: `Release checkpoint ${index + 1}`,
+          __openclaw: { id: `checkpoint-${index}`, seq: index + 1 },
+        })),
         methodResponses: { "board.get": singleWidget },
       });
       await rememberMainTab(page);
@@ -826,11 +885,17 @@ suite.define(() => {
             bottom: outer.bottom - inner.bottom,
           };
         });
+      const marks = page.locator(".chat-position-rail__marks");
+      await marks.waitFor();
       await focusChatSidePanel(page);
       await expect.poll(() => page.locator(".sidebar-region--expanded").count()).toBe(1);
       await expect.poll(() => page.locator(".chat-thread").isHidden()).toBe(true);
       await page.mouse.move(0, 0);
-      await page.screenshot({ path: `${suite.artifactDir}/single-widget-focused.png` });
+      await page.screenshot({
+        path: `${suite.artifactDir}/single-widget-focused.png`,
+        animations: "disabled",
+      });
+      expect(await marks.isVisible()).toBe(false);
       await expect.poll(frameInsets).toEqual({ left: 12, right: 12, top: 12, bottom: 12 });
       expect(await widget.evaluate((element) => getComputedStyle(element).borderTopWidth)).toBe(
         "0px",
@@ -842,6 +907,7 @@ suite.define(() => {
       await expect.poll(() => page.locator(".sidebar-region--expanded").count()).toBe(0);
       await page.locator('.sidebar-region__primary[data-region="main"] .chat-thread').waitFor();
       await page.locator('[data-panel-slot="dashboard"][data-region="side"]').waitFor();
+      await marks.waitFor();
       // Side cards scroll as the widget reports new content height.
       await expect.poll(frameInsets).toMatchObject({ left: 29, right: 29, top: 25 });
       expect(await widget.evaluate((element) => getComputedStyle(element).borderTopWidth)).toBe(
@@ -911,14 +977,72 @@ suite.define(() => {
     });
   });
 
-  it("keeps the bounded session chooser and its exit reachable on a phone", async () => {
+  it("restores the opened dashboard choice only on Back from the dashboard", async () => {
+    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      const violet = {
+        key: "agent:main:dashboard:12345678-bbbb-cdef-8123-567890abcdef",
+        agentId: "main",
+        displayName: "Violet review desk",
+        boardFace: "dashboard",
+      };
+      const ambiguity = { ok: false, candidates: [resolvedSession, violet] };
+      const gateway = await installBoard(page, {
+        methodResponses: {
+          "sessions.resolve": ambiguity,
+          "sessions.describe": { session: { ...violet, kind: "direct", updatedAt: 1 } },
+          "board.get": { ...boardSnapshot, sessionKey: violet.key, widgets: [] },
+        },
+      });
+      await openFocusFromDashboards(page, initialFocusPath);
+      const amberLink = page.getByRole("link", { name: sessionRow.displayName });
+      const violetLink = page.getByRole("link", { name: violet.displayName });
+      const close = page.getByRole("button", { name: "Close dashboard", exact: true });
+      await violetLink.waitFor();
+      await page.keyboard.press("Tab");
+      await expect
+        .poll(() => amberLink.evaluate((link) => document.activeElement === link))
+        .toBe(true);
+      await page.keyboard.press("Tab");
+      await gateway.setMethodResponse("sessions.resolve", { ...violet, ok: true });
+      await page.keyboard.press("Enter");
+      await page.locator("openclaw-board-document").waitFor();
+      expect((await gateway.waitForRequest("board.get")).params).toMatchObject({
+        sessionKey: violet.key,
+      });
+
+      await gateway.setMethodResponse("sessions.resolve", ambiguity);
+      await page.goBack();
+      await page.waitForURL(`${suite.server.baseUrl}${initialFocusPath}`);
+      await violetLink.waitFor();
+      await expect
+        .poll(() => violetLink.evaluate((link) => document.activeElement === link))
+        .toBe(true);
+      await page.keyboard.press("Tab");
+      expect(await close.evaluate((button) => document.activeElement === button)).toBe(true);
+
+      await page.reload();
+      await violetLink.waitFor();
+      expect(await violetLink.evaluate((link) => document.activeElement === link)).toBe(false);
+      await closeFocusedView(page, "Close dashboard");
+      await page.goForward();
+      await violetLink.waitFor();
+      expect(await violetLink.evaluate((link) => document.activeElement === link)).toBe(false);
+      await page.goto(`${suite.server.baseUrl}dashboards`);
+      await page.locator("openclaw-app-shell").waitFor();
+      await page.goBack();
+      await violetLink.waitFor();
+      expect(await violetLink.evaluate((link) => document.activeElement === link)).toBe(false);
+    });
+  });
+
+  it("shows full choice names and keeps the bounded chooser and its exit reachable on a phone", async () => {
     await suite.withPage(
       { serviceWorkers: "block", viewport: { width: 390, height: 844 }, hasTouch: true },
       async ({ page }) => {
         const candidates = Array.from({ length: 10 }, (_, index) => ({
           key: `agent:main:dashboard:12345678-${index}123-4567-89ab-0123456789ab`,
           agentId: "main",
-          displayName: `Review board ${index + 1} — November team planning notes and cross-platform milestones for the next scheduled release`,
+          displayName: `November team planning notes and cross-platform milestones for the next scheduled release — Dashboard ${index + 1}`,
           boardFace: "dashboard",
         }));
         const gateway = await installMockGateway(page, {
@@ -928,28 +1052,56 @@ suite.define(() => {
         await openFocusFromDashboards(page, initialFocusPath);
         const exit = page.getByRole("button", { name: "Close dashboard", exact: true });
         await exit.waitFor();
-        const links = page.getByRole("link");
-        expect(await links.count()).toBe(10);
-        const first = links.first();
-        expect(await first.getAttribute("title")).toBe(candidates[0]!.displayName);
-        expect(
-          await first.evaluate((link) => {
-            const style = getComputedStyle(link);
-            return (
-              style.textOverflow === "ellipsis" &&
-              link.scrollWidth > link.clientWidth &&
-              link.getBoundingClientRect().height <= Number.parseFloat(style.lineHeight) + 1
-            );
-          }),
-        ).toBe(true);
-        // Locator clicks scroll even clipped ancestors. Test the untouched touch target instead.
-        const center = await exit.evaluate((button) => {
-          const bounds = button.getBoundingClientRect();
-          const x = bounds.left + bounds.width / 2;
-          const y = bounds.top + bounds.height / 2;
-          return { x, y, hittable: button.contains(document.elementFromPoint(x, y)) };
-        });
+        const choices = page.getByRole("list");
+        const links = choices.getByRole("link");
+        expect(await choices.getByRole("listitem").count()).toBe(10);
+        const assertReadableChoice = async (choice: Locator, name: string) => {
+          expect(await choice.textContent()).toBe(name);
+          const layout = await choice.evaluate((link) => {
+            const text = link.firstChild;
+            if (!(text instanceof Text)) {
+              throw new Error("Expected the dashboard name as visible link text");
+            }
+            const range = new Range();
+            range.setStart(text, text.length - 2);
+            range.setEnd(text, text.length);
+            const { left, right, top, bottom } = range.getBoundingClientRect();
+            const linkBounds = link.getBoundingClientRect();
+            return {
+              unclipped: left >= linkBounds.left && right <= linkBounds.right,
+              hittable: link.contains(
+                document.elementFromPoint((left + right) / 2, (top + bottom) / 2),
+              ),
+              height: linkBounds.height,
+            };
+          });
+          expect(layout).toMatchObject({ unclipped: true, hittable: true });
+          expect(layout.height).toBeGreaterThanOrEqual(44);
+        };
+        const exitCenter = () =>
+          exit.evaluate((button) => {
+            const bounds = button.getBoundingClientRect();
+            const x = bounds.left + bounds.width / 2;
+            const y = bounds.top + bounds.height / 2;
+            return {
+              x,
+              y,
+              height: bounds.height,
+              hittable: button.contains(document.elementFromPoint(x, y)),
+            };
+          });
+        expect((await exitCenter()).hittable).toBe(true);
+        await assertReadableChoice(links.first(), candidates[0]!.displayName);
+        expect(await scrollTop(choices)).toBe(0);
+        for (const link of await links.all()) {
+          await page.keyboard.press("Tab");
+          expect(await link.evaluate((choice) => document.activeElement === choice)).toBe(true);
+        }
+        await assertReadableChoice(links.last(), candidates[9]!.displayName);
+        expect(await scrollTop(choices)).toBeGreaterThan(0);
+        const center = await exitCenter();
         expect(center.hittable).toBe(true);
+        expect(center.height).toBeGreaterThanOrEqual(44);
         expect(await gateway.getRequests("board.get")).toHaveLength(0);
         await page.touchscreen.tap(center.x, center.y);
         await page.waitForURL(`${suite.server.baseUrl}dashboards`);

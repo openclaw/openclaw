@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { ensureSessionDiffBaseline } from "../../sessions/session-diff-baseline.js";
@@ -76,14 +77,13 @@ async function prepareReplySessionDiffBaseline(
     sessionKey: sessionState.sessionKey,
     storePath: sessionState.storePath,
   });
-  const current = sessionState.sessionEntryHandle.getCurrent() ?? sessionState.sessionEntry;
+  const current: InternalSessionEntry =
+    sessionState.sessionEntryHandle.getCurrent() ?? sessionState.sessionEntry;
   if (current.sessionId === entry.sessionId) {
-    const next = {
-      ...current,
-      sessionDiffBaseline: entry.sessionDiffBaseline,
-      sessionDiffBaselineCapture: entry.sessionDiffBaselineCapture,
-    };
-    sessionState.sessionEntry = next;
-    sessionState.sessionEntryHandle.replaceCurrent(next);
+    // Publishing diff metadata must not invalidate an in-flight account selection.
+    current.sessionDiffBaseline = entry.sessionDiffBaseline;
+    current.sessionDiffBaselineCapture = entry.sessionDiffBaselineCapture;
+    sessionState.sessionEntry = current;
+    sessionState.sessionEntryHandle.replaceCurrent(current);
   }
 }

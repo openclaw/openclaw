@@ -110,7 +110,7 @@ describe("drainActiveSessionsForShutdown", () => {
         drainSettled = true;
         return value;
       });
-      // #57790: drain must await the handler, not fire and forget.
+      // Drain must await the handler, not fire and forget.
       await Promise.resolve();
       await Promise.resolve();
       expect(drainSettled).toBe(false);

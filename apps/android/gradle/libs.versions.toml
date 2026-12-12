@@ -8,13 +8,14 @@ androidx-compose-bom = "2026.09.00"
 androidx-core = "1.19.1"
 androidx-core-splashscreen = "1.2.0"
 androidx-exifinterface = "1.4.2"
-androidx-lifecycle = "2.11.0"
+androidx-lifecycle = "2.11.1"
 androidx-security = "1.1.0"
 androidx-test-ext = "1.3.0"
 androidx-test-runner = "1.7.0"
 androidx-uiautomator = "2.4.0"
+androidx-browser = "1.10.0"
 androidx-webkit = "1.18.0"
-androidx-wear-compose = "1.7.1"
+androidx-wear-compose = "1.7.2"
 androidx-wear-input = "1.2.0"
 androidx-wear-protolayout = "1.4.2"
 androidx-wear-tiles = "1.6.2"
@@ -67,6 +68,7 @@ androidx-security-crypto = { module = "androidx.security:security-crypto", versi
 androidx-test-ext-junit = { module = "androidx.test.ext:junit", version.ref = "androidx-test-ext" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidx-test-runner" }
 androidx-uiautomator = { module = "androidx.test.uiautomator:uiautomator", version.ref = "androidx-uiautomator" }
+androidx-browser = { module = "androidx.browser:browser", version.ref = "androidx-browser" }
 androidx-webkit = { module = "androidx.webkit:webkit", version.ref = "androidx-webkit" }
 androidx-wear-compose-foundation = { module = "androidx.wear.compose:compose-foundation", version.ref = "androidx-wear-compose" }
 androidx-wear-compose-material3 = { module = "androidx.wear.compose:compose-material3", version.ref = "androidx-wear-compose" }

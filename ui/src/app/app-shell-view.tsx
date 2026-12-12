@@ -2,10 +2,7 @@ import type { JSX as SolidJSX } from "@solidjs/web";
 import "../lib/toast-host.tsx";
 import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
 import { registerModalSurface } from "../components/overlay-registry.ts";
-import {
-  LazySettingsSaveStatus,
-  LazySettingsSidebar,
-} from "../components/settings-sidebar-lazy.tsx";
+import { LazySettingsFeedback, LazySettingsSidebar } from "../components/settings-sidebar-lazy.tsx";
 import { GatewayConnectionView } from "../components/solid/gateway-connection-view.tsx";
 import { GatewayStatus, gatewayStatusLabel } from "../components/solid/gateway-status.tsx";
 import { Icon } from "../components/solid/icon.tsx";
@@ -21,7 +18,9 @@ import { isGatewayConnectionAttemptPending } from "../lib/gateway-status.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
 import { anchorFromNavigationEvent, shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { observeResize } from "../lib/reactive/observers.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
+import { observeWindowResize } from "../lib/reactive/window-resize.ts";
 import { resolveUiSelectedSessionAgentId } from "../lib/sessions/session-key.ts";
 import { registerToastContainer } from "../lib/toast.ts";
 import { PluginSurface } from "../plugins/control-ui-view.solid.tsx";
@@ -99,6 +98,19 @@ export function ApplicationShell(props: {
       releaseNavDrawer?.();
     };
   });
+  onSettled(() => {
+    props.host.fitNavigationToContent(content.offsetWidth);
+    return observeResize(
+      [content],
+      (entries) => {
+        const size = entries.at(-1)?.borderBoxSize[0];
+        if (size) {
+          props.host.fitNavigationToContent(size.inlineSize);
+        }
+      },
+      { box: "border-box" },
+    );
+  });
   const [navResizing, setNavResizing] = createSignal(false);
   // Plugin pages decide their sidebar from plugin navigation, which arrives after the route.
   const [pluginRevision, setPluginRevision] = createSignal(0);
@@ -107,6 +119,7 @@ export function ApplicationShell(props: {
   );
   const view = createMemo(() => {
     props.host.shellRevision();
+    props.host.viewportRevision();
     pluginRevision();
     return readShellView(props.host);
   });
@@ -124,6 +137,7 @@ export function ApplicationShell(props: {
     },
   );
   // Single-attribute bindings lack an equality guard; resize-only updates keep inert unchanged.
+  const sidebarAlongsidePage = createMemo(() => view().sidebarProperties.sidebarAlongsidePage);
   const navBackdropInert = createMemo(() => !view().navDrawerOpen);
   const settingsSaveStatusInert = createMemo(() => view().mobileNavLayout && view().navDrawerOpen);
   const sessionOwner = createMemo(() => view().context.sessions);
@@ -131,6 +145,30 @@ export function ApplicationShell(props: {
     projectOwner(sessionOwner(), (sessions) => sessions.state.result?.sessions),
   );
   const shellConnectionStatus = createMemo(() => view().shellConnectionStatus);
+  function SidebarDivider() {
+    const [resize, setResize] = createSignal(0);
+    onSettled(() => observeWindowResize(window, () => setResize((revision) => revision + 1)));
+    const width = createMemo(() => {
+      resize();
+      return view().shellWidth;
+    });
+    return (
+      <resizable-divider
+        class="sidebar-resizer"
+        prop:label={t("nav.resize")}
+        prop:measureSize={() => view().shellWidth}
+        prop:splitRatio={view().expandedNavWidth / width()}
+        prop:minRatio={(NAV_WIDTH_MIN + view().railWidth) / width()}
+        prop:maxRatio={(NAV_WIDTH_MAX + view().railWidth) / width()}
+        aria-valuetext={`${view().expandedNavWidth} pixels`}
+        onResize-start={() => setNavResizing(true)}
+        onResize-end={() => setNavResizing(false)}
+        onResize={(event: CustomEvent<{ splitRatio: number }>) =>
+          props.host.resizeNavigation(event.detail.splitRatio)
+        }
+      />
+    );
+  }
   const footerStatus = createMemo(() =>
     view().chromeGatewayStatus.kind && (shellConnectionStatus() || view().connectionRecovery)
       ? view().chromeGatewayStatus
@@ -191,6 +229,7 @@ export function ApplicationShell(props: {
           }
         }}
         onMouseDown={beginNativeWindowDragFromTitlebar}
+        data-native-web-chrome={view().nativeWebChrome ? "" : undefined}
         class={[
           "shell",
           {
@@ -384,29 +423,8 @@ export function ApplicationShell(props: {
             </Show>
           </div>
         </Show>
-        <Show
-          when={
-            !view().nativeEmbed &&
-            !view().mobileNavLayout &&
-            !view().navCollapsed &&
-            !view().onboarding &&
-            !view().settingsTakeover
-          }
-        >
-          <resizable-divider
-            class="sidebar-resizer"
-            prop:label={t("nav.resize")}
-            prop:measureSize={() => view().shellWidth}
-            prop:splitRatio={view().expandedNavWidth / view().shellWidth}
-            prop:minRatio={(NAV_WIDTH_MIN + view().railWidth) / view().shellWidth}
-            prop:maxRatio={(NAV_WIDTH_MAX + view().railWidth) / view().shellWidth}
-            aria-valuetext={`${view().expandedNavWidth} pixels`}
-            onResize-start={() => setNavResizing(true)}
-            onResize-end={() => setNavResizing(false)}
-            onResize={(event: CustomEvent<{ splitRatio: number }>) =>
-              props.host.resizeNavigation(event.detail.splitRatio)
-            }
-          />
+        <Show when={sidebarAlongsidePage()}>
+          <SidebarDivider />
         </Show>
         <Show
           when={
@@ -483,6 +501,9 @@ export function ApplicationShell(props: {
           </Show>
           <ShellLayoutProvider
             value={{
+              get sidebarAlongsidePage() {
+                return sidebarAlongsidePage();
+              },
               get owner() {
                 return props.host.shellLayout;
               },
@@ -516,7 +537,7 @@ export function ApplicationShell(props: {
         </main>
         <Show when={view().settingsTakeover}>
           <div class="settings-save-status" inert={settingsSaveStatusInert()}>
-            <LazySettingsSaveStatus host={props.host} />
+            <LazySettingsFeedback host={props.host} />
           </div>
         </Show>
         <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">

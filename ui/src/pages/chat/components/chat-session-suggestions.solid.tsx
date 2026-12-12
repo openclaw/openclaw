@@ -9,7 +9,10 @@ import { IconButton } from "../../../components/solid/icon-button.tsx";
 import type { IconName } from "../../../components/solid/icon.tsx";
 import { registerChatSessionSharingEnglish } from "../../../i18n/locales/en-chat-session-sharing.ts";
 import { findChatSubmissionMessage } from "../../../lib/chat/history-message-identity.ts";
+import { focusComposerInput } from "../../../lib/composer-input.ts";
+import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import type { ChatProps } from "../chat-view-frame.ts";
 import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
 
 registerEnglishCatalog(registerChatSessionSharingEnglish);
@@ -24,13 +27,13 @@ const actions: readonly [SessionSuggestionResolution, string, IconName][] = [
 export function ChatSessionSuggestions(props: {
   suggestions: readonly SessionSuggestion[];
   role?: SessionSharingRole;
-  busyIds: ReadonlySet<string>;
+  busyIds: Pick<ReadonlySet<string>, "has">;
   archived: boolean;
   onClose?: (id: string) => void;
   liveResolutions?: ReadonlyMap<string, boolean>;
   messages?: readonly unknown[];
   canResolve: boolean;
-  onResolve?: (suggestion: SessionSuggestion, resolution: SessionSuggestionResolution) => void;
+  onResolve?: ChatProps["onResolveSessionSuggestion"];
 }) {
   const [expanded, setExpanded] = createSignal(false);
   const canResolve = () => props.canResolve && (props.role === "owner" || props.role === "admin");
@@ -50,14 +53,36 @@ export function ChatSessionSuggestions(props: {
     ),
   );
 
+  const rendered = createMemo(() => (expanded() ? visible() : visible().slice(0, 3)));
+  const summaries = new Map<string, HTMLElement>();
+  const summaryRef = (id: string) =>
+    elementRef((summary: HTMLElement) => {
+      summaries.set(id, summary);
+      return () => summaries.delete(id);
+    });
+
   return (
     <Show when={visible().length > 0}>
       <div class="chat-queue session-suggestions" aria-live="polite">
-        <For
-          each={expanded() ? visible() : visible().slice(0, 3)}
-          keyed={(suggestion) => suggestion.id}
-        >
-          {(suggestion) => {
+        <For each={rendered()} keyed={(suggestion) => suggestion.id}>
+          {(suggestion, index) => {
+            let row!: HTMLElement;
+            const resolve = (resolution: SessionSuggestionResolution) => {
+              if (resolution !== "dismiss" || !row.contains(row.ownerDocument.activeElement)) {
+                props.onResolve?.(suggestion(), resolution);
+                return;
+              }
+              props.onResolve?.(suggestion(), resolution, (composer) => {
+                const rows = rendered();
+                const neighbor = rows[index() + 1] ?? rows[index() - 1];
+                const summary = neighbor && summaries.get(neighbor.id);
+                if (summary) {
+                  summary.focus({ preventScroll: true });
+                } else {
+                  focusComposerInput(composer, { preventScroll: true });
+                }
+              });
+            };
             const author = () => suggestion().author.label ?? suggestion().author.id;
             // Suggestion authors are Gateway identities, like queued sends and sent user turns.
             const sender = () => ({
@@ -73,9 +98,14 @@ export function ChatSessionSuggestions(props: {
               (props.role === "viewer" || props.role === "member") &&
               suggestion().state === "pending";
             return (
-              <article class="session-suggestion" data-suggestion-id={suggestion().id}>
+              <article
+                ref={(element) => (row = element)}
+                class="session-suggestion"
+                data-suggestion-id={suggestion().id}
+              >
                 <details class="session-suggestion__details">
                   <summary
+                    ref={[summaryRef(suggestion().id)]}
                     class="session-suggestion__summary"
                     title={`${author()}: ${suggestion().text}`}
                   >
@@ -131,7 +161,7 @@ export function ChatSessionSuggestions(props: {
                               author: author(),
                             })}
                             disabled={props.busyIds.has(suggestion().id)}
-                            onClick={() => props.onResolve?.(suggestion(), action[0])}
+                            onClick={() => resolve(action[0])}
                           />
                         </Show>
                       )}

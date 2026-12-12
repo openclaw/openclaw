@@ -11,7 +11,7 @@ import {
   type ActiveRemoteModelCatalog,
   type RemoteCatalogPublicationResult,
 } from "../model-catalog/remote-overlay.js";
-import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
   recordPreparedModelCatalogReplacement,
@@ -203,7 +203,7 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
       existing?.provenance === "configured" ? existing : undefined,
     );
     owner.onPluginGenerationRetired = context.onPluginGenerationRetired.bind(undefined, owner);
-    owner.catalogInventory = inventories.get(
+    owner.catalogInventory ??= inventories.get(
       ownerKey({ ...input, runtimePluginSelections: undefined }),
     );
     return owner;
@@ -218,6 +218,7 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     // candidates, while a newer config epoch stops every remaining build in this publication.
     isBuildCurrent: isPublicationCurrent,
     onBuildStats: options.onBuildStats,
+    retainNativeInventory: options.retainNativeInventory,
     selectPluginGeneration: options.preservePluginGenerations
       ? (owner) => owner.pluginGeneration
       : undefined,
@@ -384,10 +385,23 @@ async function publishPreparedModelRuntimeCatalogReplacement(
         }
       }
       for (const [index, { owner }] of claims.entries()) {
-        recordPreparedModelCatalogReplacement(owner.snapshot!, candidates[index]!.snapshot!);
+        const previousSnapshot = owner.snapshot!;
+        const replacement = candidates[index]!.snapshot!;
+        const providerIds = previousSnapshot.readPendingScopedNativeRefresh?.();
+        recordPreparedModelCatalogReplacement(previousSnapshot, replacement);
         owner.generation += 1;
         retirePreparedModelRuntimeGeneration(owner);
         releasePreparedPluginPublication(owner);
+        if (providerIds?.length) {
+          // Resume the admitted scoped demand, not the retired generation’s results.
+          void replacement
+            .loadFullModelCatalog?.({
+              providerIds,
+              refresh: true,
+              requireNativeProviderOwnership: true,
+            })
+            .catch(() => undefined);
+        }
       }
       publication.staged.clear();
     });

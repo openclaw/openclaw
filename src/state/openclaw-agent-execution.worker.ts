@@ -237,6 +237,15 @@ function openAgentDatabaseBackend(
       admitOpen();
       const sharedDatabase = openShared();
       const lease = prepareOpenClawAgentDatabaseWorkerLease(options, sharedDatabase, input.leaseId);
+      if (input.shutdownCheckpoint) {
+        if (!opening.existingIdentity) {
+          throw new Error("A shutdown checkpoint cannot create an agent database");
+        }
+        lease.existingIdentity = {
+          key: opening.existingIdentity,
+          birthtime: admittedFileBirthtime,
+        };
+      }
       prepareAgentDatabaseSharedOwner(sharedDatabase, lease);
       lease.startupIntegrityRequired = startup?.startupIntegrityRequired;
       lease.startupRepair = startup?.startupJournal
@@ -561,17 +570,11 @@ function openAgentDatabaseBackend(
       }
       const preparing = registry.prepare(command.type);
       if (command.type === "session.turn.prepare" || command.type === "session.turn.commit") {
-        const predicate = command.input.options.sessionTurnMutation?.routingPredicate;
         const voice =
           command.type === "session.turn.commit" && command.input.options.voiceTranscript;
         // Command preparation also runs after the registry is warm and before BEGIN.
         return Promise.all([
           preparing,
-          predicate
-            ? import("../config/sessions/session-turn-predicate.js").then((turn) =>
-                turn.prepareSessionTurnRoutingDependencies(predicate),
-              )
-            : undefined,
           voice
             ? import("../config/sessions/session-turn.worker.js").then((turn) =>
                 turn.prepareVoiceTranscriptCommit(),
