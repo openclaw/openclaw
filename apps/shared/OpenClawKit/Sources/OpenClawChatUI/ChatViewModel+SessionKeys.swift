@@ -152,15 +152,15 @@ extension OpenClawChatViewModel {
             }
             return runID
         }
-        let authoritativeRunIDs = Set(normalized)
-        let removedStates = self.liveRunStateByRunID.filter { !authoritativeRunIDs.contains($0.key) }
-        for (runID, state) in removedStates where state.terminal || !self.pendingRuns.contains(runID) {
-            // Explicit absence releases a terminal tombstone, but the sequence
-            // stays monotonic if the gateway later reuses the same run ID.
-            self.liveRunStateByRunID[runID] = ChatLiveRunState(
-                sequence: state.sequence,
-                outputTokens: nil,
-                terminal: false)
+        var states = self.liveRunStateByRunID
+        for (runID, state) in states {
+            let released = ChatLiveRunState(sequence: state.sequence)
+            if state != released, !seen.contains(runID), state.terminal || !self.pendingRuns.contains(runID) {
+                states[runID] = released
+            }
+        }
+        if states != self.liveRunStateByRunID {
+            self.liveRunStateByRunID = states
         }
         guard normalized != self.activeSessionRunIDs else { return }
         self.activeSessionRunIDs = normalized
