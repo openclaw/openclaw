@@ -239,7 +239,7 @@ it("revokes the restart seal when the planner itself fails before its read-only 
       expect(String(failure)).toContain("planner open fixture");
       // The planner released its own lease without a confirmed close; no fallback ran.
       expect(modes).toEqual(["disk"]);
-      expect(plannerLeaseId).toMatch(/^[a-f0-9-]+$/u);
+      expect(plannerLeaseId).toMatch(/^transcript-planner:[a-f0-9-]+$/u);
       expect(
         rows(
           state.db,

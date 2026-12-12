@@ -367,8 +367,6 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         supportsNativeQuiescence: async () =>
           (await readWorkspaceCapabilities()).workspaceQuiescence ===
           NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
-        supportsPublicationIntegration: async () =>
-          (await readWorkspaceCapabilities()).publicationIntegration === 1,
         supportsGitResults: async () =>
           (await readWorkspaceCapabilities()).workspaceResultVersion ===
           NODE_WORKSPACE_RESULT_VERSION,

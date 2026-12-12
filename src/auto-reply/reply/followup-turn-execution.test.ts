@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
+import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
@@ -8,11 +10,13 @@ import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-e
 import {
   createFollowupTurnTestTurn as createTurn,
   executeFollowupTurnForTest as executeFollowupTurn,
+  executeQueuedFollowupTurnForTest,
   getFollowupTurnTestState,
   resetFollowupTurnTestState,
 } from "./followup-turn-execution.test-support.js";
 import { createQueueCase } from "./queue.case.test-support.js";
 import { clearFollowupQueue } from "./queue/state.js";
+import { bindQueuedGroupHistory } from "./queue/types.js";
 import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
@@ -95,6 +99,79 @@ describe("executeFollowupTurn queue overflow notice", () => {
 });
 
 describe("executeFollowupTurn", () => {
+  it("consumes single-source history through its claim after preparation", async () => {
+    const q = createQueueCase({ mode: "followup", debounceMs: 0 });
+    let body = "Thursday";
+    let rowsAtClose: number | undefined;
+    const entries = [
+      { sender: "Ada", body: "Thursday" },
+      { sender: "Lin", body: "Dock 3" },
+    ];
+    const readBody = vi.fn((entry: (typeof entries)[number]) => {
+      if (entry === entries[1]) {
+        throw new Error("reader unavailable");
+      }
+      return body;
+    });
+    const source = createTurn().queued;
+    source.run.sessionKey = q.key;
+    source.run.sessionId = q.key;
+    const ownBlock = "Thursday\nDock 3";
+    source.currentInboundContext = {
+      text: ownBlock + "\n\nRetired goal",
+      injectedGoalContexts: ["Retired goal"],
+    };
+    bindQueuedGroupHistory(source, {
+      owner: Symbol("history"),
+      key: "history",
+      includesSender: () => true,
+      own: entries.map((entry) => ({
+        senderIds: [entry.sender],
+        line: entry.body,
+        editable: { entry, format: (value: string) => value },
+      })),
+      carried: [],
+      spare: 0,
+      ownBlock,
+      retainQueuedRows: (pending, until) => {
+        until.addEventListener("abort", () => {
+          rowsAtClose = pending().length;
+        });
+        return readBody;
+      },
+    });
+    const execution = createDeferred();
+    try {
+      expect(q.add(source)).toBe(true);
+      q.start((queued) =>
+        executeQueuedFollowupTurnForTest(queued, {
+          runId: "history-followup",
+          admit: true,
+          opts: {
+            onQueuedFollowupAdmitted: async () => {
+              body = "Friday";
+              expect(readBody).not.toHaveBeenCalled();
+              enqueueSystemEvent(
+                "Late notice",
+                withSystemEventOwner({ sessionKey: q.key }, source.run.agentId),
+              );
+            },
+          },
+        }).then(() => execution.resolve(), execution.reject),
+      );
+      await execution.promise;
+      await source.controllerInput!.settlement.promise;
+      expect(state.execute).toHaveBeenCalledOnce();
+      const input = (state.execute.mock.calls[0]![0] as AgentTurnParams).followupRun;
+      expect(readBody.mock.calls.map(([entry]) => entry)).toEqual(entries);
+      expect(rowsAtClose).toBe(0);
+      expect(input.currentInboundContext?.text).toMatch(/^Friday\nDock 3[\s\S]+Late notice/);
+      expect(input.currentInboundContext?.text).not.toContain("Retired goal");
+    } finally {
+      clearFollowupQueue(q.key, "reset");
+    }
+  });
+
   it.each([
     { typingMode: "instant", speaking: false },
     { typingMode: "instant", speaking: true },

@@ -36,6 +36,7 @@ export type ChatNoticeProps = {
       | "runActive"
       | "runWorking"
       | "onRetryRun"
+      | "retryTimer"
       | "onStartNewSession"
       | "onDismissPendingInput"
     >;
