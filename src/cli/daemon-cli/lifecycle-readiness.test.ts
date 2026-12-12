@@ -352,6 +352,36 @@ describe("Gateway service readiness", () => {
     },
   );
 
+  it.each([false, true])(
+    "gives a replacement Gateway a fresh readiness deadline (maintenance=%s)",
+    async (maintenance) => {
+      mockProcessPlatform("darwin");
+      const { deadlineMs } = resolveGatewayStartupTiming();
+      const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+      const start = maintenance ? { deadlineAt: 200, maintenancePid: 4242 } : {};
+      waitForGatewayHealthyRestart.mockResolvedValueOnce({
+        waitOutcome: "stopped-free",
+        staleConnection: "installation-replaced",
+      });
+      runServiceStart.mockImplementation(async ({ postStartCheck }) => {
+        const check = { warnings: [], fail: vi.fn() };
+        expect(await postStartCheck({ ...check, runningPid: 4242, watchReplaced: true })).toEqual({
+          exitedPort: 18789,
+        });
+        clock.mockReturnValue(100 + deadlineMs);
+        await postStartCheck(check);
+      });
+      await withGatewayServiceInstallation({ start }, () => runDaemonStart({}));
+      const nextDeadline = performance.now() + deadlineMs;
+      expect(
+        waitForGatewayHealthyRestart.mock.calls.map(([options]) => options.deadline.deadlineMs),
+      ).toEqual([maintenance ? 200 : 100 + deadlineMs, nextDeadline]);
+      expect(waitForGatewayHttpReadiness).toHaveBeenCalledWith(
+        expect.objectContaining({ deadlineAt: nextDeadline }),
+      );
+    },
+  );
+
   it.each([4242, 4243])(
     "uses the managed startup PID at an exhausted deadline (pid %i)",
     async (pid) => {

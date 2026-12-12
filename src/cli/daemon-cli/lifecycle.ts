@@ -29,10 +29,7 @@ import {
   formatGatewayPidList,
   signalVerifiedGatewayPidSync,
 } from "../../infra/gateway-processes.js";
-import {
-  getGatewayServiceStartContext,
-  resolveGatewayServiceStartDeadlineAt,
-} from "../../infra/gateway-service-installation-context.js";
+import { getGatewayServiceStartContext } from "../../infra/gateway-service-installation-context.js";
 import { captureStalledGatewayStartup } from "../../infra/gateway-startup-owner.js";
 import {
   isGatewayExternallySupervised,
@@ -261,6 +258,7 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
   }
   const expectedPort = (await resolveGatewayConfigPorts()).explicit;
   let context = await resolveGatewayLifecycleContext(service);
+  let preflight = getGatewayServiceStartContext();
   const beforeServiceMutation = () => {
     assertGatewayServiceActionAllowed("start", "start the gateway");
     return releaseOpenClawStateDatabaseCustody();
@@ -297,18 +295,17 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
       });
       if (result) {
         context = createGatewayLifecycleContext(service, result.lifecycle);
+        preflight = undefined;
       }
       return result;
     },
     postStartCheck: async ({ fail, warnings, runningPid, watchReplaced }) => {
       const watchReplacedPid = watchReplaced ? runningPid : undefined;
       let waitingForStartupProbe =
-        !watchReplaced &&
-        runningPid !== undefined &&
-        runningPid === getGatewayServiceStartContext()?.maintenancePid;
+        !watchReplaced && runningPid !== undefined && runningPid === preflight?.maintenancePid;
       const { deadlineMs } = resolveGatewayStartupTiming();
       const { port } = context;
-      const deadlineAt = resolveGatewayServiceStartDeadlineAt(deadlineMs);
+      const deadlineAt = preflight?.deadlineAt ?? performance.now() + deadlineMs;
       const attempts = Math.ceil(deadlineMs / DEFAULT_RESTART_HEALTH_DELAY_MS);
       const healthDeadline = createGatewayRestartDeadline({
         timeoutMs: Math.max(0, deadlineAt - performance.now()),
@@ -344,6 +341,7 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
           observed.waitOutcome === "stopped-free" &&
           observed.staleConnection === "installation-replaced"
         ) {
+          preflight = undefined;
           return { exitedPort: port };
         }
       }
