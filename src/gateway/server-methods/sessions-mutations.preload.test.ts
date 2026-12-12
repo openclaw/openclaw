@@ -5,6 +5,10 @@ import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import type { ProviderLocalServiceLease } from "../../agents/provider-local-service-target.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  registerActiveManagedProxyUrl,
+  stopActiveManagedProxyRegistration,
+} from "../../infra/net/proxy/active-proxy-state.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { decideTurnGrant } from "../operator-admission.js";
 
@@ -152,6 +156,7 @@ async function patch(
   shown: boolean | (() => boolean),
   { key, viewerKey } = { key: sessionKey, viewerKey: sessionKey },
   answered = true,
+  signal?: AbortSignal,
 ) {
   const params = { key, ...fields };
   const isShown = typeof shown === "function" ? shown : () => shown;
@@ -171,6 +176,7 @@ async function patch(
   const { respond, responses, running } = startSessionMutationRequest("sessions.patch", params, {
     client: null,
     context,
+    ...(signal ? { signal } : {}),
   });
   await running;
   expect(expectDefined(responses[0], "patch response")[0]).toBe(answered);
@@ -295,6 +301,26 @@ it.each([
   }),
 );
 
+it.each(["proxy", "block"] as const)(
+  "starts no server for a chat on screen when the managed proxy's loopbackMode is %s",
+  (loopbackMode) =>
+    withState(async () => {
+      const registration = registerActiveManagedProxyUrl(new URL("http://127.0.0.1:3128"), {
+        loopbackMode,
+      });
+      onTestFinished(() => stopActiveManagedProxyRegistration(registration));
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        { sessionId: "s", updatedAt: 1 },
+      );
+
+      await patch({ model: "local/qwen" }, config(), true);
+
+      await preloadLine(`skipped: the managed proxy's loopbackMode is ${loopbackMode}`);
+      expect(acquire).not.toHaveBeenCalled();
+    }),
+);
+
 it("holds the operator role the patch admitted until the preload of its model ends", () =>
   withState(async () => {
     await upsertSessionEntryCore({ agentId: "main", sessionKey }, { sessionId: "s", updatedAt: 1 });
@@ -312,6 +338,60 @@ it("holds the operator role the patch admitted until the preload of its model en
     started.resolve({ release: vi.fn() });
     await preloadLine("finished: local/qwen");
     await vi.waitFor(() => expect(holds.count).toBe(0));
+  }));
+
+it("stops the server start of a model chosen by a caller whose access ends", () =>
+  withState(async () => {
+    await upsertSessionEntryCore({ agentId: "main", sessionKey }, { sessionId: "s", updatedAt: 1 });
+    admit.mockImplementationOnce((input) =>
+      Promise.resolve({
+        authority: createAdmittedRunOperatorAuthority({
+          canonicalIdentity: null,
+          profileId: "operator",
+          scopes: ["operator.write"],
+          grant: decideTurnGrant(["operator.write"]),
+          signal: (input as { invocationAuthority?: { signal?: AbortSignal } }).invocationAuthority
+            ?.signal,
+        }),
+        release: vi.fn(),
+      }),
+    );
+    const access = new AbortController();
+    const started = createDeferredCore<ProviderLocalServiceLease>();
+    acquire.mockReturnValueOnce(started.promise);
+
+    await patch({ model: "local/qwen" }, config(), true, undefined, true, access.signal);
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+    const startSignal = expectDefined(acquire.mock.calls[0]?.[1] as AbortSignal, "start signal");
+    expect(startSignal.aborted).toBe(false);
+
+    access.abort(new Error("access ended"));
+
+    expect(startSignal.aborted).toBe(true);
+    expect(closing.aborted).toBe(false);
+    started.resolve({ release: vi.fn() });
+    await preloadLine("finished: local/qwen");
+  }));
+
+it("stops the server start of a model chosen by a caller with no personal operator role whose access ends", () =>
+  withState(async () => {
+    await upsertSessionEntryCore({ agentId: "main", sessionKey }, { sessionId: "s", updatedAt: 1 });
+    const access = new AbortController();
+    const started = createDeferredCore<ProviderLocalServiceLease>();
+    acquire.mockReturnValueOnce(started.promise);
+
+    await patch({ model: "local/qwen" }, config(), true, undefined, true, access.signal);
+    await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+    expect(preload).toHaveBeenCalledWith(expect.objectContaining({ operator: undefined }));
+    const startSignal = expectDefined(acquire.mock.calls[0]?.[1] as AbortSignal, "start signal");
+    expect(startSignal.aborted).toBe(false);
+
+    access.abort(new Error("access ended"));
+
+    expect(startSignal.aborted).toBe(true);
+    expect(closing.aborted).toBe(false);
+    started.resolve({ release: vi.fn() });
+    await preloadLine("finished: local/qwen");
   }));
 
 it("loads nothing for a model chosen for a chat that left every screen while its preload waited", () =>

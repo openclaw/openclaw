@@ -203,6 +203,7 @@ describe("the preloads a request starts", () => {
       client: expect.objectContaining({ connId: "conn-viewer" }),
       context,
       hasCurrentClientAuthority: undefined,
+      invocationAuthority: { assertCurrent: expect.any(Function), signal: undefined },
     });
     expect(preloadShownChatModel).toHaveBeenCalledTimes(2);
     expect(operator.release).toHaveBeenCalledTimes(1);

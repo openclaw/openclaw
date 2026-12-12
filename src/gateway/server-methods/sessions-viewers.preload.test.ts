@@ -5,6 +5,10 @@ import { clearAgentHarnesses, registerAgentHarness } from "../../agents/harness/
 import type { ProviderLocalServiceLease } from "../../agents/provider-local-service-target.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  registerActiveManagedProxyUrl,
+  stopActiveManagedProxyRegistration,
+} from "../../infra/net/proxy/active-proxy-state.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as profileReader from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -47,7 +51,11 @@ import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js
 import { callAgentHandler } from "./agents-mutate.test-support.js";
 import { setupSessionMutationState } from "./sessions-mutations.state.test-support.js";
 import { sessionSubscriptionHandlers } from "./sessions-subscriptions.js";
-import type { GatewayClient, GatewayRequestContext } from "./types.js";
+import type {
+  GatewayClient,
+  GatewayRequestContext,
+  GatewayRequestHandlerOptions,
+} from "./types.js";
 
 const withState = setupSessionMutationState();
 const preload = vi.mocked(preloadShownChatModel);
@@ -131,7 +139,7 @@ function withSpareServer(cfg: OpenClawConfig): OpenClawConfig {
   return cfg;
 }
 
-type Live = { config: OpenClawConfig };
+type Live = { config: OpenClawConfig; signal?: AbortSignal };
 
 /** The chats each connection shows, as its last sessions.viewers.set declared them. */
 function viewerPresence() {
@@ -190,7 +198,11 @@ function request(
     requestEntryLifetime: { signal: closing },
   } as unknown as GatewayRequestContext;
   const handler = expectDefined(sessionSubscriptionHandlers[method], method);
-  return callAgentHandler(handler, method, params, { context, client });
+  return callAgentHandler(handler, method, params, {
+    context,
+    client,
+    ...(live.signal ? { signal: live.signal } : {}),
+  });
 }
 
 /** Every request that can show a chat with `model`: the New chat page, a chat shown or focused. */
@@ -298,6 +310,229 @@ describe("a person's operator role", () => {
       expectAnswered(await send(live, "local/big"));
       await preloadLine("finished: local/big");
       expect(acquire).toHaveBeenCalledTimes(1);
+    }),
+  );
+});
+
+describe("a managed proxy", () => {
+  function proxyWithLoopbackMode(loopbackMode: "gateway-only" | "proxy" | "block") {
+    const registration = registerActiveManagedProxyUrl(new URL("http://127.0.0.1:3128"), {
+      loopbackMode,
+    });
+    onTestFinished(() => stopActiveManagedProxyRegistration(registration));
+  }
+
+  it.each(
+    (["proxy", "block"] as const).flatMap((loopbackMode) =>
+      TRIGGERS.map(({ trigger, send }) => ({ loopbackMode, trigger, send })),
+    ),
+  )("starts no server from $trigger when loopbackMode is $loopbackMode", ({ loopbackMode, send }) =>
+    withState(async () => {
+      proxyWithLoopbackMode(loopbackMode);
+
+      expectAnswered(await send({ config: config(["local/big"]) }, "local/big"));
+
+      await preloadLine(`skipped: the managed proxy's loopbackMode is ${loopbackMode}`);
+      expect(acquire).not.toHaveBeenCalled();
+    }),
+  );
+
+  it.each(TRIGGERS)(
+    "starts the server from $trigger when loopbackMode is gateway-only",
+    ({ send }) =>
+      withState(async () => {
+        proxyWithLoopbackMode("gateway-only");
+
+        expectAnswered(await send({ config: config(["local/big"]) }, "local/big"));
+
+        await preloadLine("finished: local/big");
+        expect(acquire).toHaveBeenCalledTimes(1);
+      }),
+  );
+});
+
+describe("a person whose access ends", () => {
+  it.each(TRIGGERS)("stops the server start begun from $trigger", ({ send }) =>
+    withState(async () => {
+      const access = new AbortController();
+      const started = createDeferredCore<ProviderLocalServiceLease>();
+      acquire.mockReturnValueOnce(started.promise);
+
+      expectAnswered(
+        await send({ config: config(["local/big"]), signal: access.signal }, "local/big"),
+      );
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+      const startSignal = expectDefined(acquire.mock.calls[0]?.[1] as AbortSignal, "start signal");
+      expect(startSignal.aborted).toBe(false);
+
+      access.abort(new Error("access ended"));
+
+      expect(startSignal.aborted).toBe(true);
+      expect(closing.aborted).toBe(false);
+      started.resolve({ release: vi.fn() });
+      await preloadLine("finished: local/big");
+    }),
+  );
+
+  it.each(TRIGGERS)(
+    "stops the server start begun from $trigger when the caller has no personal operator role",
+    ({ send }) =>
+      withState(async () => {
+        admit.mockResolvedValueOnce(undefined);
+        const access = new AbortController();
+        const started = createDeferredCore<ProviderLocalServiceLease>();
+        acquire.mockReturnValueOnce(started.promise);
+
+        expectAnswered(
+          await send({ config: config(["local/big"]), signal: access.signal }, "local/big"),
+        );
+        await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+        const startSignal = expectDefined(
+          acquire.mock.calls[0]?.[1] as AbortSignal,
+          "start signal",
+        );
+        expect(startSignal.aborted).toBe(false);
+
+        access.abort(new Error("access ended"));
+
+        expect(startSignal.aborted).toBe(true);
+        expect(closing.aborted).toBe(false);
+        started.resolve({ release: vi.fn() });
+        await preloadLine("finished: local/big");
+      }),
+  );
+
+  it("reports a queued chat whose caller's access ended as the caller's, not the Gateway's", () =>
+    withState(async () => {
+      const live = { config: withSpareServer(config(["local/big", "spare/small"], "local/big")) };
+      const started = createDeferredCore<ProviderLocalServiceLease>();
+      acquire.mockReturnValueOnce(started.promise);
+      await request("sessions.newChat.shown", { agentId: "main" }, live);
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+
+      const access = new AbortController();
+      await request(
+        "sessions.newChat.shown",
+        { agentId: "main", model: "spare/small" },
+        { ...live, signal: access.signal },
+        SHOWS_EVERY_CHAT,
+        { connId: "conn-second-window", open: true },
+      );
+      await preloadLine("queued: another preload is running");
+      access.abort(new Error("access ended"));
+      started.resolve({ release: vi.fn() });
+
+      await preloadLine("skipped: the caller's access ended");
+      expect(preloadLog).not.toHaveBeenCalledWith(
+        "Local model preload skipped: the Gateway is closing",
+      );
+      expect(acquire).toHaveBeenCalledTimes(1);
+    }));
+});
+
+describe("a caller whose access ends before its role is bound to the request", () => {
+  const METHODS = [
+    { method: "sessions.viewers.set", params: { sessionKeys: [CHAT] } },
+    { method: "sessions.viewers.focused", params: { sessionKeys: [CHAT] } },
+    { method: "sessions.newChat.shown", params: { agentId: "main", model: "local/big" } },
+  ] as const;
+
+  async function requestEndingAccess(
+    method: (typeof METHODS)[number]["method"],
+    params: Record<string, unknown>,
+    client: GatewayClient,
+    cfg: OpenClawConfig,
+  ) {
+    const access = new AbortController();
+    const context = {
+      getRuntimeConfig: () => cfg,
+      isConnectionActive: () => true,
+      sessionViewerPresence: SHOWS_EVERY_CHAT,
+      requestEntryLifetime: { signal: closing },
+    } as unknown as GatewayRequestContext;
+    const respond = vi.fn<GatewayRequestHandlerOptions["respond"]>(() => access.abort());
+    await expectDefined(
+      sessionSubscriptionHandlers[method],
+      method,
+    )({
+      req: { type: "req", id: method, method },
+      params,
+      respond,
+      client,
+      context,
+      isWebchatConnect: () => false,
+      signal: access.signal,
+    });
+    expectAnswered(respond);
+  }
+
+  it.each(METHODS)("lets an inherited role go once from $method", ({ method, params }) =>
+    withState(async () => {
+      await storePick("local/big");
+      const holds = { count: 0, taken: 0 };
+      const client: GatewayClient = {
+        connId: CONN,
+        connect: gatewayConnect(["operator.write"]),
+        internal: {
+          operatorRunAuthority: createTestOperatorAuthority({
+            profileId,
+            scopes: ["operator.write"],
+            retain: () => {
+              holds.count++;
+              holds.taken++;
+              return () => void holds.count--;
+            },
+          }),
+        },
+      };
+
+      const cfg = config(["local/big"]);
+      cfg.gateway = {};
+      await requestEndingAccess(method, params, client, cfg);
+
+      expect(holds).toEqual({ count: 0, taken: 1 });
+      expect(acquire).not.toHaveBeenCalled();
+    }),
+  );
+
+  it.each(METHODS)("lets a local owner's identity go once from $method", ({ method, params }) =>
+    withState(async () => {
+      await storePick("local/big");
+      const { ensureCanonicalGatewayOwnerProfile } =
+        await import("../../state/user-profile-writes.js");
+      const { captureGatewayAuthPolicy } = await import("../auth-policy.js");
+      const owner = await ensureCanonicalGatewayOwnerProfile("Preload owner");
+      const cfg = config(["local/big"]);
+      cfg.gateway = { auth: { mode: "none" } };
+      const client: GatewayClient = {
+        connId: CONN,
+        connect: gatewayConnect(["operator.write"]),
+        internal: { isLocalClient: true },
+        authPolicy: captureGatewayAuthPolicy(cfg, { role: "operator", authMethod: "none" }),
+        authenticatedUserProfile: gatewayProfile(owner.id, "Preload owner"),
+      };
+      const readIdentity = profileReader.prepareUserProfileIdentity;
+      const identities = { taken: 0, released: 0 };
+      const spy = vi
+        .spyOn(profileReader, "prepareUserProfileIdentity")
+        .mockImplementation(async (...args) => {
+          const identity = await readIdentity(...args);
+          identities.taken++;
+          return {
+            ...identity,
+            release: () => {
+              identities.released++;
+              identity.release();
+            },
+          };
+        });
+      onTestFinished(() => spy.mockRestore());
+
+      await requestEndingAccess(method, params, client, cfg);
+
+      expect(identities.taken).toBeGreaterThan(0);
+      expect(identities.released).toBe(identities.taken);
+      expect(acquire).not.toHaveBeenCalled();
     }),
   );
 });

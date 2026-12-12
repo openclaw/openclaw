@@ -49,7 +49,11 @@ async function preloadShownChats(
     client,
     context,
     hasCurrentClientAuthority,
-  }: Pick<GatewayRequestHandlerOptions, "client" | "context" | "hasCurrentClientAuthority">,
+    signal,
+  }: Pick<
+    GatewayRequestHandlerOptions,
+    "client" | "context" | "hasCurrentClientAuthority" | "signal"
+  >,
   chats: readonly ShownChatTarget[],
 ): Promise<void> {
   const providers = Object.values(context.getRuntimeConfig().models?.providers ?? {});
@@ -63,6 +67,7 @@ async function preloadShownChats(
       client,
       context,
       hasCurrentClientAuthority,
+      invocationAuthority: { assertCurrent: () => signal?.throwIfAborted(), signal },
     });
   } catch {
     return;
@@ -90,6 +95,7 @@ async function preloadShownChats(
         getConfig: () => context.getRuntimeConfig(),
         operator: operator?.authority,
         signal: context.requestEntryLifetime?.signal,
+        callerSignal: signal,
       });
     }
   } finally {

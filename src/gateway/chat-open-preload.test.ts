@@ -17,6 +17,10 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { ChannelModelByChannelConfig } from "../config/types.channels.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  registerActiveManagedProxyUrl,
+  stopActiveManagedProxyRegistration,
+} from "../infra/net/proxy/active-proxy-state.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { decideTurnGrant } from "./operator-admission.js";
 
@@ -582,6 +586,40 @@ describe("preloadShownChatModel", () => {
 
     expect(acquire).not.toHaveBeenCalled();
     expect(preloadLog).toHaveBeenCalledWith("Local model preload skipped: the Gateway is closing");
+  });
+
+  it("reports the caller's access ending while it reads the chat as the caller's, not the Gateway's", async () => {
+    fakeLease();
+    rows.set(CHAT, row());
+    const read = createDeferredCore();
+    sessionRead.gate = read.promise;
+    const access = new AbortController();
+    const closing = new AbortController();
+    const preload = preloadShownChatModel({
+      getConfig: config,
+      agentId: "main",
+      sessionKey: CHAT,
+      operator: createAdmittedRunOperatorAuthority({
+        canonicalIdentity: null,
+        profileId: "leaving-operator",
+        scopes: ["operator.write"],
+        grant: decideTurnGrant(["operator.write"]),
+        signal: access.signal,
+      }),
+      signal: closing.signal,
+    });
+
+    access.abort();
+    read.resolve();
+    await preload;
+
+    expect(acquire).not.toHaveBeenCalled();
+    expect(preloadLog).toHaveBeenCalledWith(
+      "Local model preload skipped: the caller's access ended",
+    );
+    expect(preloadLog).not.toHaveBeenCalledWith(
+      "Local model preload skipped: the Gateway is closing",
+    );
   });
 
   it("hands the Gateway's closing signal to the server start", async () => {
@@ -1391,6 +1429,192 @@ describe("preloadShownChatModel with a llama.cpp router", () => {
     },
     ROUTER_SILENCE_TEST_TIMEOUT_MS,
   );
+
+  it.each([
+    { name: "the caller's access ends", withGateway: true, stop: "access" },
+    { name: "the Gateway starts to close", withGateway: true, stop: "gateway" },
+    {
+      name: "the caller's access ends, with no Gateway signal",
+      withGateway: false,
+      stop: "access",
+    },
+  ] as const)(
+    "stops waiting for the model when $name while the caller waits",
+    async ({ withGateway, stop }) => {
+      const lease = fakeLease();
+      guardedFetch.mockImplementation(({ url, signal }: { url: string; signal?: AbortSignal }) =>
+        url.endsWith("/models/load")
+          ? Promise.resolve({ response: new Response("{}"), release: async () => {} })
+          : new Promise((_resolve, reject) => {
+              signal?.addEventListener(
+                "abort",
+                () => reject(signal.reason instanceof Error ? signal.reason : new Error("aborted")),
+                { once: true },
+              );
+            }),
+      );
+      const access = new AbortController();
+      const closing = new AbortController();
+      const operator = createAdmittedRunOperatorAuthority({
+        canonicalIdentity: null,
+        profileId: "waiting-operator",
+        scopes: ["operator.write"],
+        grant: decideTurnGrant(["operator.write"]),
+        signal: access.signal,
+      });
+      const cfg = routerConfig(8080, { readyTimeoutMs: 2_000 });
+      const preload = preloadShownChatModel({
+        getConfig: () => cfg,
+        agentId: "main",
+        operator,
+        ...(withGateway ? { signal: closing.signal } : {}),
+      });
+      await vi.waitFor(() => expect(guardedFetch).toHaveBeenCalledTimes(2));
+
+      (stop === "access" ? access : closing).abort(new Error(`${stop} stopped`));
+      await preload;
+
+      expect(lease.release).toHaveBeenCalledTimes(1);
+      expect(preloadLog).toHaveBeenCalledWith(`Local model preload failed: ${stop} stopped`);
+    },
+    ROUTER_SILENCE_TEST_TIMEOUT_MS,
+  );
+
+  describe("when the managed proxy takes loopback over during the preload", () => {
+    const registrations: ReturnType<typeof registerActiveManagedProxyUrl>[] = [];
+    afterEach(() => {
+      for (const registration of registrations.splice(0)) {
+        stopActiveManagedProxyRegistration(registration);
+      }
+    });
+
+    function proxyLoopback(loopbackMode: "proxy" | "block") {
+      registrations.push(
+        registerActiveManagedProxyUrl(new URL("http://127.0.0.1:3128"), { loopbackMode }),
+      );
+    }
+
+    const liveChildren = () =>
+      getManagedProviderLocalServiceDiagnosticsForTest().filter(
+        (entry) => entry.pid !== undefined && !entry.exit,
+      );
+
+    it.each(["proxy", "block"] as const)(
+      "sends the router nothing once loopbackMode becomes %s while the server starts",
+      async (loopbackMode) => {
+        const server = await router((res) => res.end('{"success":true}'));
+        const lease = { release: vi.fn() };
+        acquire.mockImplementation(async () => {
+          proxyLoopback(loopbackMode);
+          return lease;
+        });
+
+        await preloadShownChatModel({
+          getConfig: () => routerConfig(server.port),
+          agentId: "main",
+        });
+
+        expect(server.requests).toEqual([]);
+        expect(lease.release).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("asks no readiness once loopbackMode becomes proxy after the load request", async () => {
+      const server = await router((res, url) => {
+        if (url === "/models/load") {
+          proxyLoopback("proxy");
+        }
+        res.end('{"success":true}');
+      });
+      const lease = fakeLease();
+
+      await preloadShownChatModel({ getConfig: () => routerConfig(server.port), agentId: "main" });
+
+      expect(server.requests).toEqual(['POST /models/load {"model":"qwen"}']);
+      expect(lease.release).toHaveBeenCalledTimes(1);
+    });
+
+    it("checks nothing and starts no server once loopbackMode becomes proxy before its check", async () => {
+      const server = await router((res) => res.end());
+      const cfg = routerConfig(server.port, { ...STAND_IN_ROUTER, readyTimeoutMs: 1_000 });
+      acquireSignal.mockImplementationOnce(() => proxyLoopback("proxy"));
+
+      await preloadShownChatModel({ getConfig: () => cfg, agentId: "main" });
+
+      expect(server.requests).toEqual([]);
+      expect(liveChildren()).toEqual([]);
+    });
+
+    it("stops the server it started once loopbackMode becomes proxy while it waits for it", async () => {
+      let checks = 0;
+      const server = await router((res, url) => {
+        if (url === "/health" && ++checks === 1) {
+          proxyLoopback("proxy");
+          res.statusCode = 503;
+        }
+        res.end();
+      });
+      const cfg = routerConfig(server.port, { ...STAND_IN_ROUTER, readyTimeoutMs: 2_000 });
+
+      await preloadShownChatModel({ getConfig: () => cfg, agentId: "main" });
+
+      expect(server.requests).toEqual(["GET /health "]);
+      expect(liveChildren()).toEqual([]);
+    });
+
+    it("leaves another caller's server running once loopbackMode becomes proxy before its check", async () => {
+      const health = [503, 200];
+      const server = await router((res, url) => {
+        res.statusCode = url === "/health" ? (health.shift() ?? 200) : 200;
+        res.end();
+      });
+      const cfg = routerConfig(server.port, STAND_IN_ROUTER);
+      const other = await holdForAnotherCaller(cfg);
+      const sent = server.requests.length;
+      acquireSignal.mockImplementationOnce(() => proxyLoopback("proxy"));
+
+      await preloadShownChatModel({ getConfig: () => cfg, agentId: "main" });
+
+      expect(server.requests).toHaveLength(sent);
+      expect(liveChildren()).toHaveLength(1);
+      other.release();
+    });
+
+    it("lets a request that joined its server start finish once loopbackMode becomes proxy", async () => {
+      const server = await router((res) => res.end());
+      const cfg = routerConfig(server.port, STAND_IN_ROUTER);
+      const actual = await vi.importActual<typeof import("../infra/net/fetch-guard.js")>(
+        "../infra/net/fetch-guard.js",
+      );
+      const checking = createDeferredCore();
+      const resume = createDeferredCore();
+      guardedFetch.mockImplementationOnce(
+        async (params: Parameters<typeof actual.fetchConfiguredLocalOriginWithSsrFGuard>[0]) => {
+          checking.resolve();
+          await resume.promise;
+          return await actual.fetchConfiguredLocalOriginWithSsrFGuard(params);
+        },
+      );
+      const preload = preloadShownChatModel({ getConfig: () => cfg, agentId: "main" });
+      await checking.promise;
+      const request = createConfiguredProviderLocalServiceAcquirer(() => cfg)({
+        providerId: "local",
+        baseUrl: local(cfg).baseUrl,
+      });
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+
+      proxyLoopback("proxy");
+      resume.resolve();
+      const lease = await request;
+      await preload;
+
+      expect(lease).toBeDefined();
+      expect(server.requests).toEqual(["GET /health "]);
+      lease?.release();
+    });
+  });
 });
 
 describe("preloadShownChatModel with a stand-in server", () => {

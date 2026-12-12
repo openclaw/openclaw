@@ -20,6 +20,7 @@ import {
   fetchConfiguredLocalOriginWithSsrFGuard,
   type GuardedFetchResult,
 } from "../infra/net/fetch-guard.js";
+import { SsrFBlockedError } from "../infra/net/ssrf.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import type { Model } from "../llm/types.js";
@@ -451,6 +452,10 @@ async function acquireProviderLocalService(
         managed.startupAbort?.abort(toAbortError(signal));
         await stopManagedService(key, managed, "startup-aborted");
       }
+    } else if (target.forChatPreload && error instanceof SsrFBlockedError) {
+      if (ownsStartup && managed.active === 0) {
+        await stopManagedService(key, managed, "startup-failed");
+      }
     } else if (!credentialRevoked || ownsStartup) {
       // A rejected credential releases only its own lease. It must not retire a
       // healthy shared process whose other callers still hold valid leases.
@@ -513,6 +518,7 @@ async function probeHealth(
         ? { allowedOrigins: [new URL(url).origin] }
         : { allowPrivateNetwork: true },
       maxRedirects: forChatPreload ? 0 : 20,
+      requireDirectLoopback: forChatPreload,
       capture: false,
       beforeRequest: () => {
         try {
@@ -526,7 +532,7 @@ async function probeHealth(
     return guarded.response.ok;
   } catch (error) {
     // A failed per-hop admission is terminal, never an unhealthy probe to retry.
-    if (credentialRevoked) {
+    if (credentialRevoked || (forChatPreload && error instanceof SsrFBlockedError)) {
       throw error;
     }
     if (signal?.aborted) {
@@ -551,13 +557,22 @@ async function startAndWaitForLocalService(params: {
 }): Promise<void> {
   const { key, provider, service, healthUrl, healthHeaders, managed, signal, assertAuthCurrent } =
     params;
-  const healthy = await probeHealth(
-    healthUrl,
-    healthHeaders,
-    signal,
-    assertAuthCurrent,
-    managed.startupForChatPreload,
-  );
+  const probeStartupHealth = async () => {
+    const forChatPreload = managed.startupForChatPreload;
+    try {
+      return await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent, forChatPreload);
+    } catch (error) {
+      if (
+        !forChatPreload ||
+        managed.startupForChatPreload ||
+        !(error instanceof SsrFBlockedError)
+      ) {
+        throw error;
+      }
+      return await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent);
+    }
+  };
+  const healthy = await probeStartupHealth();
   assertCurrentServiceAcquisition(key, managed, signal);
   if (healthy) {
     return;
@@ -639,15 +654,7 @@ async function startAndWaitForLocalService(params: {
   // configured readiness bound. Spawn/ready timestamps stay wall-clock facts.
   const deadline = monotonicNow() + readyTimeoutMs;
   for (;;) {
-    if (
-      await probeHealth(
-        healthUrl,
-        healthHeaders,
-        signal,
-        assertAuthCurrent,
-        managed.startupForChatPreload,
-      )
-    ) {
+    if (await probeStartupHealth()) {
       diagnostics.readyAt = Date.now();
       // Retain bounded stderr without letting diagnostic pipes pin one-shot hosts.
       unrefLocalServiceOutput(child);

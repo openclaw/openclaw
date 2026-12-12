@@ -26,6 +26,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { readCurrentHostPowerSource } from "../infra/host-power.js";
 import { fetchConfiguredLocalOriginWithSsrFGuard } from "../infra/net/fetch-guard.js";
+import { getActiveManagedProxyLoopbackMode } from "../infra/net/proxy/active-proxy-state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveSessionDispatchKind } from "../sessions/session-key-utils.js";
 import { sessionDeliveryChannel } from "../utils/delivery-context.read.js";
@@ -47,6 +48,7 @@ type ShownChat = {
   operator?: AdmittedRunOperatorAuthority;
   isShown?: () => boolean;
   signal?: AbortSignal;
+  callerSignal?: AbortSignal;
 };
 
 type QueuedChat = ShownChat & { releaseOperator: () => void };
@@ -95,8 +97,13 @@ async function preload({
   agentRuntime,
   operator,
   isShown,
-  signal,
+  signal: gatewaySignal,
+  callerSignal,
 }: ShownChat): Promise<void> {
+  const signals = [operator?.signal, callerSignal, gatewaySignal].filter(
+    (stop): stop is AbortSignal => stop !== undefined,
+  );
+  const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
   const skip = (reason: string) => log.debug(`Local model preload skipped: ${reason}`);
   if (isShown && !isShown()) {
     return skip(
@@ -203,8 +210,12 @@ async function preload({
   if (row?.baseUrl && row.baseUrl !== provider.baseUrl) {
     return skip("the model has its own endpoint");
   }
+  const loopbackMode = getActiveManagedProxyLoopbackMode();
+  if (loopbackMode === "proxy" || loopbackMode === "block") {
+    return skip(`the managed proxy's loopbackMode is ${loopbackMode}`);
+  }
   if (signal?.aborted) {
-    return skip("the Gateway is closing");
+    return skip(gatewaySignal?.aborted ? "the Gateway is closing" : "the caller's access ended");
   }
   const acquire = createConfiguredProviderLocalServiceAcquirer(() => cfg, { forChatPreload: true });
   const lease = await acquire({ providerId: model.provider, baseUrl: provider.baseUrl }, signal);
@@ -289,6 +300,7 @@ async function loadRouterModel(
       configuredLocalOriginBaseUrl: provider.baseUrl,
       policy: { allowedOrigins: [url.origin] },
       maxRedirects: 0,
+      requireDirectLoopback: true,
       signal: stop,
       capture: false,
       auditContext: "local-model-preload",

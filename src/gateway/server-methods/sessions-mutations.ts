@@ -253,6 +253,7 @@ function createSessionPatchHandler(
           isShown,
           operator: (await preparingOperator)?.authority,
           signal: context.requestEntryLifetime?.signal,
+          callerSignal: signal,
         });
       }
     } finally {
