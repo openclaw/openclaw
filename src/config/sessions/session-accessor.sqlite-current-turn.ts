@@ -7,6 +7,7 @@ import {
 import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type {
   SessionTranscriptCurrentTurnEntryRead,
@@ -28,11 +29,23 @@ export function readSessionTranscriptCurrentTurnEntry(
       const { database, resolved } = projection;
       const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
       const version = projection.version;
-      if (
-        version.generation !== options.version.generation ||
-        version.rawSeq !== options.version.rawSeq ||
-        version.updatedAt !== options.version.updatedAt
-      ) {
+      const unchanged = sameSessionTranscriptContextVersion(version, options.version);
+      const identity =
+        options.includeEntry || !unchanged
+          ? readActiveTranscriptEntryIdentityInSnapshot(projection, options.entryId)
+          : undefined;
+      // A captured view stays valid when the only change is a later append and the entry
+      // it names still occupies the same sequence. Replaced transcripts, rewrites and
+      // invalidated entries keep failing.
+      const appendedOnly =
+        !fence &&
+        options.version.generation === version.generation &&
+        options.version.rawSeq !== null &&
+        version.rawSeq !== null &&
+        version.rawSeq > options.version.rawSeq &&
+        identity !== undefined &&
+        identity.seq <= options.version.rawSeq;
+      if (!unchanged && !appendedOnly) {
         throw new SessionWorkStartChangedError(
           "Persisted user turn changed before replay admission. Retry the turn.",
         );
@@ -41,11 +54,8 @@ export function readSessionTranscriptCurrentTurnEntry(
       if (fence && anchor && anchor.rawSeq >= fence.beforeRawSeq) {
         return { kind: "current-turn-entry", version };
       }
-      const identity = options.includeEntry
-        ? readActiveTranscriptEntryIdentityInSnapshot(projection, options.entryId)
-        : undefined;
       const event =
-        identity && (!fence || identity.seq < fence.beforeRawSeq)
+        options.includeEntry && identity && (!fence || identity.seq < fence.beforeRawSeq)
           ? readTranscriptEventAtSeqInTransaction(database, resolved.sessionId, identity.seq)?.event
           : undefined;
       return {

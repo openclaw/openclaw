@@ -368,9 +368,10 @@ it("pairs current-turn entries with the complete hydrated version and captured p
     }
     const laterEntryId = source.appendMessage(makeUserMessage("newer user", 2));
     await waitForSessionTranscriptProjection(target);
-    await expect(reader.readCurrentTurnEntry(request)).rejects.toThrow(
-      "changed before replay admission",
-    );
+    const afterAppend = await reader.readCurrentTurnEntry(request);
+    expect(afterAppend.anchor).toEqual(current.anchor);
+    expect(afterAppend.event).toEqual(source.getEntry(entryId));
+    expect(afterAppend.event).not.toEqual(source.getEntry(laterEntryId));
     const fencedReader = runWithSessionTranscriptReadFence(
       { ...current.anchor, logicalTurnId: "current-turn-prefix", role: "user" },
       () => prepareSessionTranscriptHydration(target, { maxBytes: 4096, maxEvents: 5 }),
