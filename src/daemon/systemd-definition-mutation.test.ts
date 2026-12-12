@@ -259,7 +259,10 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
                 })
               : buildSystemdManagerPropertyOutput({
                   programArguments: ["/usr/bin/node", "gateway"],
-                  environment: ["TOKEN=manager-secret-canary"],
+                  environment: [
+                    "TOKEN=manager-secret-canary",
+                    ...(env.OPENCLAW_PROFILE ? [`OPENCLAW_PROFILE=${env.OPENCLAW_PROFILE}`] : []),
+                  ],
                   environmentFiles,
                 }),
       };

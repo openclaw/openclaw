@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { normalizeHomeDirValue } from "@openclaw/normalization-core/home-dir";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { buildParseArgv, getCommandPathWithRootOptions } from "../cli/argv.js";
+import { getCommandPathWithRootOptions } from "../cli/argv.js";
 import { isValidProfileName, normalizeProfileName } from "../cli/profile-utils.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import {
@@ -334,27 +334,23 @@ export async function readSystemdGatewayCommand(
   const executable = command.programArguments[0] ?? "";
   const runtime = isNodeRuntime(executable) || isBunRuntime(executable);
   const script = runtime ? resolveRuntimeScriptPosition(command.programArguments).position : 0;
-  const profile = parseCliProfileArgs(
-    typeof script === "number"
-      ? [
-          "node",
-          command.programArguments[script] ?? executable,
-          ...command.programArguments.slice(script + 1),
-        ]
-      : buildParseArgv(command.programArguments, runtime ? "openclaw" : executable),
-  );
+  if (typeof script !== "number") {
+    return null;
+  }
+  const profile = parseCliProfileArgs([
+    "node",
+    command.programArguments[script] ?? executable,
+    ...command.programArguments.slice(script + 1),
+  ]);
   if (!profile.ok) {
     throw new Error("Systemd Gateway profile could not be inspected. Set OPENCLAW_SYSTEMD_UNIT.");
   }
   if (profile.profile) {
     applyCliProfileEnv({ profile: profile.profile, env: serviceEnv, homedir: accountHome });
   }
-  const programArguments =
-    runtime && typeof script === "number"
-      ? [...command.programArguments.slice(0, script + 1), ...profile.argv.slice(2)]
-      : runtime
-        ? profile.argv
-        : [executable, ...profile.argv.slice(2)];
+  const programArguments = runtime
+    ? [...command.programArguments.slice(0, script + 1), ...profile.argv.slice(2)]
+    : [executable, ...profile.argv.slice(2)];
   if (getCommandPathWithRootOptions(profile.argv, 1)[0] === "node") {
     return null;
   }
