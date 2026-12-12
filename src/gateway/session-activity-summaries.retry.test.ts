@@ -49,6 +49,10 @@ import {
   recapRpc,
   seedRecapConversation,
 } from "./session-activity-summaries.test-support.js";
+import {
+  ACTIVITY_RECAP_REWRITE_SYSTEM_PROMPT,
+  ACTIVITY_RECAP_SYSTEM_PROMPT,
+} from "./session-activity-summary-prompt.js";
 import { readActivitySummaryBatch } from "./session-activity-summary-source.worker.js";
 import {
   projectSessionActivitySummary,
@@ -553,6 +557,7 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
           text: oldText,
         });
         await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(2));
+        expect(complete.mock.calls[1]![0].systemPrompt).toBe(ACTIVITY_RECAP_SYSTEM_PROMPT);
         expect(JSON.parse(complete.mock.calls[1]![0].prompt)).toMatchObject({
           messages: newWork
             ? ["user: Request 1", "assistant: Verified additional work."]
@@ -617,6 +622,7 @@ describe("Activity recap admission, refresh, and provider recovery", () => {
     const refreshed = publication(target);
     await ensureRecap(target);
     expect(await refreshed).toMatchObject({ state: "current", text: result.text });
+    expect(complete.mock.calls[1]![0].systemPrompt).toBe(ACTIVITY_RECAP_REWRITE_SYSTEM_PROMPT);
     expect(JSON.parse(complete.mock.calls[1]![0].prompt)).toEqual({
       messages: [],
       previousRecap: legacy.text,

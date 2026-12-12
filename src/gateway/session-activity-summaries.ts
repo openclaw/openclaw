@@ -49,7 +49,10 @@ import {
   projectActivitySummaryEntry,
   subscribeActivitySummaryEntryReceipts,
 } from "./session-activity-summary-entry-receipts.js";
-import { ACTIVITY_RECAP_SYSTEM_PROMPT } from "./session-activity-summary-prompt.js";
+import {
+  ACTIVITY_RECAP_REWRITE_SYSTEM_PROMPT,
+  ACTIVITY_RECAP_SYSTEM_PROMPT,
+} from "./session-activity-summary-prompt.js";
 import { readActivitySummarySource } from "./session-activity-summary-source.js";
 import {
   activitySummaryScope,
@@ -416,7 +419,9 @@ export function createSessionActivitySummaries(deps: {
               sessionId: state.sessionId,
               sessionKey: state.key,
               config: deps.getConfig(),
-              systemPrompt: ACTIVITY_RECAP_SYSTEM_PROMPT,
+              systemPrompt: previousRecap
+                ? ACTIVITY_RECAP_REWRITE_SYSTEM_PROMPT
+                : ACTIVITY_RECAP_SYSTEM_PROMPT,
               prompt: JSON.stringify({
                 previousRecap,
                 messages: notes,
