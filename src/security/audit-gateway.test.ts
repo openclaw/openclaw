@@ -114,6 +114,25 @@ describe("security audit gateway config findings", () => {
     expect(collect(rateLimitedConfig)).not.toContainEqual(finding("gateway.auth_no_rate_limit"));
   });
 
+  it.each(["off", "serve", "funnel"] as const)(
+    "scores missing auth rate limits for custom loopback with Tailscale %s",
+    (mode) => {
+      const findings = collect({
+        gateway: {
+          bind: "custom",
+          customBindHost: "127.0.0.1",
+          tailscale: { mode },
+          auth: { mode: "token", token: "test-token" },
+        },
+      });
+      if (mode === "off") {
+        expect(findings).not.toContainEqual(finding("gateway.auth_no_rate_limit"));
+      } else {
+        expect(findings).toContainEqual(finding("gateway.auth_no_rate_limit", "warn"));
+      }
+    },
+  );
+
   it("warns when OPENCLAW_GATEWAY_TOKEN shadows a different configured token source", () => {
     const cfg: OpenClawConfig = {
       gateway: { auth: { token: "config-token" } },
