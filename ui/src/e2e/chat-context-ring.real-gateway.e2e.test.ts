@@ -42,8 +42,6 @@ type Step =
 /** Each model request takes the next scripted step; an empty script answers briefly. */
 async function startScriptedProvider() {
   const script: Step[] = [];
-  // When each model response finished; the Gateway cannot know a token count before then.
-  const servedAt: number[] = [];
   let requests = 0;
   const write = async (response: import("node:http").ServerResponse, step: Step) => {
     const n = requests;
@@ -98,14 +96,12 @@ async function startScriptedProvider() {
           await once(request, "end");
           requests += 1;
           await write(response, script.shift() ?? { kind: "text", text: "Done.", input: 30_000 });
-          servedAt.push(Date.now());
         })().catch(() => response.destroy());
       }),
   });
   return {
     port: reserved.claim.port as number,
     script,
-    servedAt,
     async stop() {
       await runQaGatewayFixture(
         async () => {
@@ -800,26 +796,15 @@ suite.define(() => {
           gate.resolve();
           // Hold the last model step until the ring shows the intermediate count, so every read
           // requested after this boundary follows it and the final count is unknown before it.
-          const servedBeforeFinal = provider.servedAt.length;
-          await expect
-            .poll(() => provider.servedAt.length, { timeout: 30_000 })
-            .toBeGreaterThan(servedBeforeFinal);
-          let intermediate = await header();
-          await expect
-            .poll(
-              async () => {
-                const shown = await header();
-                const stable = shown === intermediate;
-                intermediate = shown;
-                return stable;
-              },
-              { intervals: [1_000], timeout: 30_000 },
-            )
-            .toBe(true);
+          // The ring shows the latest model call's prompt plus its 400 output tokens.
+          const shows = (input: number) =>
+            new RegExp(`^${String((input + 400) / 1000).replace(".", "\\.")}k /`);
+          await expect.poll(header, { timeout: 30_000 }).toMatch(shows(60_000));
+          const intermediate = await header();
           const finalBoundary = usage.state.requests.length;
           finalStep.resolve();
           await chatControls(page).stop.waitFor({ state: "hidden", timeout: 60_000 });
-          await expect.poll(header, { timeout: 30_000 }).not.toBe(intermediate);
+          await expect.poll(header, { timeout: 30_000 }).toMatch(shows(70_000));
           const finalHeader = await header();
           usage.release();
           await settle(page);
