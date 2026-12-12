@@ -1,19 +1,24 @@
+import { statSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { requireDirectorySync, syncDirectorySync } from "../../infra/directory-durability.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
+import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db.js";
 import {
   hashSessionArchiveBytes,
   publishEncodedSessionTranscriptArchive,
 } from "./session-accessor.sqlite-archive-artifact.js";
 import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types.js";
 import { deleteSessionEntryRows } from "./session-accessor.sqlite-entry-store.js";
-import { deleteMaterializedSessionStatePlans } from "./session-accessor.sqlite-lifecycle-state.js";
-import { readSessionGenerationIdsForKeys } from "./session-accessor.sqlite-references.js";
+import { deleteSqliteSessionStateRows } from "./session-accessor.sqlite-lifecycle-state.js";
 import {
   readSessionColdChunks,
   readVerifiedSessionColdChunk,
 } from "./session-cold-storage-chunks.js";
 import {
   decodeSessionColdRecords,
+  resolveSessionColdArchivePath,
   verifyPublishedSessionColdArchive,
 } from "./session-cold-storage-codec.js";
 import { prepareArchivedSessionDetachment } from "./session-cold-storage-detach-prepare.worker.js";
@@ -21,57 +26,105 @@ import { detachedSessionManifestName } from "./session-cold-storage-detached-man
 import type { SessionDetachmentCandidate } from "./session-cold-storage-selection.js";
 import type { SessionEntry } from "./types.js";
 
+function fileRevision(path: string): string {
+  const { dev, ino, mtimeNs, ctimeNs, size } = statSync(path, { bigint: true });
+  return `${dev}:${ino}:${mtimeNs}:${ctimeNs}:${size}`;
+}
+
+export function prepareColdDetachmentInWorker(
+  options: OpenClawAgentDatabaseOptions & { path: string },
+  candidate: SessionDetachmentCandidate,
+) {
+  const opened = withOpenClawAgentDatabaseReadOnly(
+    (database) =>
+      runSqliteReadSnapshotSync(database.db, () => {
+        const selected = prepareArchivedSessionDetachment(
+          database,
+          options.path,
+          candidate,
+          [],
+          false,
+        );
+        if (!selected) {
+          return undefined;
+        }
+        const fileRevisions = new Map<string, string>();
+        const manifest = buildDetachedSessionManifest(
+          database,
+          options.path,
+          {
+            ...selected,
+            archivedAt: candidate.archived_at,
+          },
+          (archiveName, verify) => {
+            const filename = resolveSessionColdArchivePath(options.path, archiveName);
+            const revision = fileRevision(filename);
+            const result = verify();
+            if (fileRevision(filename) !== revision) {
+              throw new Error("Cold transcript archive changed during detachment preparation");
+            }
+            fileRevisions.set(filename, revision);
+            return result;
+          },
+        );
+        return { selected, manifest, fileRevisions };
+      }),
+    options,
+  );
+  return opened.found ? opened.value : undefined;
+}
+
+export type PreparedColdDetachment = ReturnType<typeof prepareColdDetachmentInWorker>;
+
 export function detachArchivedSessionInTransaction(
   database: OpenClawAgentDatabase,
   storePath: string,
   candidate: SessionDetachmentCandidate,
-  admissionIdentities: readonly string[],
+  prepared: PreparedColdDetachment,
   authorize: () => void,
 ): boolean {
-  const prepared = prepareArchivedSessionDetachment(
-    database,
-    storePath,
-    candidate,
-    admissionIdentities,
-  );
-  if (!prepared) {
+  const current = prepared && prepareArchivedSessionDetachment(database, storePath, candidate);
+  if (!prepared || !current || !isDeepStrictEqual(current, prepared.selected)) {
     authorize();
     return false;
   }
-  const {
-    entry,
-    sessionKey,
-    lastActivityAt,
-    windows,
-    archiveDirectory,
-    plans,
-    protectedIds,
-    keys,
-  } = prepared;
-  deleteMaterializedSessionStatePlans(database, plans, protectedIds, keys, undefined, () =>
-    publishDetachedSessionManifest(
-      database,
-      storePath,
-      {
-        entry,
-        sessionKey,
-        lastActivityAt,
-        archivedAt: candidate.archived_at,
-        windows,
-        archiveDirectory,
-      },
-      authorize,
-    ),
-  );
-  if (readSessionGenerationIdsForKeys(database, keys, { exactStoredKeys: true }).length > 0) {
-    throw new Error("Archived session changed before detachment");
+  for (const [index, archive] of current.windows.entries()) {
+    if (
+      readSessionColdChunks(database.db, archive).length !== prepared.manifest.chunkCounts[index]
+    ) {
+      authorize();
+      return false;
+    }
   }
-  deleteSessionEntryRows(database, sessionKey, { deleteOwnedWindows: true, validatedEntry: entry });
+  for (const [filename, revision] of prepared.fileRevisions) {
+    if (fileRevision(filename) !== revision) {
+      authorize();
+      return false;
+    }
+  }
+  authorize();
+  publishPreparedDetachedManifest(prepared.manifest);
+  for (const archive of current.windows) {
+    deleteSqliteSessionStateRows(database, archive.session_id);
+  }
+  deleteSessionEntryRows(database, current.sessionKey, {
+    deleteOwnedWindows: true,
+    validatedEntry: current.entry,
+  });
   return true;
 }
 
-export function publishDetachedSessionManifest(
-  database: OpenClawAgentDatabase,
+type DetachedSessionManifestInput = {
+  entry: SessionEntry;
+  sessionKey: string;
+  lastActivityAt: number;
+  archivedAt: number;
+  windows: readonly Omit<SessionColdArchive, "archive_blob">[];
+  archiveDirectory: string;
+};
+
+function buildDetachedSessionManifest(
+  database: Pick<OpenClawAgentDatabase, "db" | "agentId">,
   storePath: string,
   {
     entry,
@@ -80,21 +133,13 @@ export function publishDetachedSessionManifest(
     archivedAt,
     windows,
     archiveDirectory,
-  }: {
-    entry: SessionEntry;
-    sessionKey: string;
-    lastActivityAt: number;
-    archivedAt: number;
-    windows: readonly Omit<SessionColdArchive, "archive_blob">[];
-    archiveDirectory: string;
-  },
-  authorize: () => void,
-): void {
-  if (windows.length === 0) {
-    return;
-  }
+  }: DetachedSessionManifestInput,
+  verifyFile: <T>(archiveName: string, verify: () => T) => T,
+) {
+  const chunkCounts: number[] = [];
   const manifestWindows = windows.map((archive) => {
     const chunks = readSessionColdChunks(database.db, archive);
+    chunkCounts.push(chunks.length);
     if (
       (chunks.length ? chunks : [archive]).some(
         (file) => file.archive_name !== file.archive_sha256 + ".jsonl.zst",
@@ -103,11 +148,13 @@ export function publishDetachedSessionManifest(
       throw new Error("Cannot verify a cold transcript filename for detachment");
     }
     const files = chunks.map((chunk) => {
-      verifyPublishedSessionColdArchive(storePath, chunk);
+      verifyFile(chunk.archive_name, () => verifyPublishedSessionColdArchive(storePath, chunk));
       return { sha256: chunk.archive_sha256, firstSeq: chunk.first_seq, lastSeq: chunk.last_seq };
     });
     if (files.length === 0) {
-      const verified = readVerifiedSessionColdChunk(database.db, storePath, archive);
+      const verified = verifyFile(archive.archive_name, () =>
+        readVerifiedSessionColdChunk(database.db, storePath, archive),
+      );
       let firstSeq: number | undefined;
       for (const record of decodeSessionColdRecords(verified.bytes, verified.archive)) {
         if (record.kind === "event") {
@@ -138,12 +185,37 @@ export function publishDetachedSessionManifest(
     }) + "\n",
   );
   const archiveName = detachedSessionManifestName(entry.sessionId);
-  authorize();
-  publishEncodedSessionTranscriptArchive({
+  return {
     archiveDirectory,
     archiveName,
     bytes,
     sha256: hashSessionArchiveBytes(bytes),
-  });
-  requireDirectorySync(syncDirectorySync(archiveDirectory), "Cold detachment manifest directory");
+    chunkCounts,
+  };
+}
+
+function publishPreparedDetachedManifest(
+  manifest: ReturnType<typeof buildDetachedSessionManifest>,
+) {
+  publishEncodedSessionTranscriptArchive(manifest);
+  requireDirectorySync(
+    syncDirectorySync(manifest.archiveDirectory),
+    "Cold detachment manifest directory",
+  );
+}
+
+export function publishDetachedSessionManifest(
+  database: OpenClawAgentDatabase,
+  storePath: string,
+  input: DetachedSessionManifestInput,
+  authorize: () => void,
+): void {
+  if (input.windows.length === 0) {
+    return;
+  }
+  const manifest = buildDetachedSessionManifest(database, storePath, input, (_name, verify) =>
+    verify(),
+  );
+  authorize();
+  publishPreparedDetachedManifest(manifest);
 }
