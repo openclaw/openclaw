@@ -802,13 +802,27 @@ export function createKnowledgeService(
       ) {
         throw new Error("Scribe tool checks are unavailable for this agent.");
       }
-      const required = scribeById(input.scribe)?.requiredTools;
+      const required =
+        typeof input.scribe === "string"
+          ? scribeById(input.scribe)?.requiredTools
+          : {
+              core: input.scribe.readsSkills ? ["skills_read"] : [],
+              knowledge: [
+                "knowledge_scribe_checkpoint",
+                "knowledge_grep",
+                "knowledge_ontology",
+                "knowledge_create_claim",
+                "knowledge_verify",
+              ],
+            };
       if (!required) {
         throw new Error("Unknown Scribe preflight.");
       }
       const target = { agentId: input.agent };
       const reports = await Promise.all([
-        api.runtime.agent.explainToolAvailability({ ...target, toolNames: required.core }),
+        required.core.length
+          ? api.runtime.agent.explainToolAvailability({ ...target, toolNames: required.core })
+          : { tools: [] },
         api.runtime.agent.explainToolAvailability({
           ...target,
           toolNames: required.knowledge,
@@ -826,7 +840,7 @@ export function createKnowledgeService(
         throw operatorOnly();
       }
       const { agentId, client } = context.action;
-      if (!agentId || !stores.agents().includes(agentId) || !client?.allowsAgent?.(agentId)) {
+      if (!agentId || !client || !stores.agents().includes(agentId)) {
         throw new Error("Scribe setup is unavailable for this agent.");
       }
       client.assertCurrent?.();

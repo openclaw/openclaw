@@ -334,10 +334,11 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
       schedule: scheduleText({ kind: "cron", expr: snapshot.scribe.supplied.schedule }),
     }),
     start: async (setup, text) => {
-      if (snapshot.scribe.requiredTools) {
+      const { drafted } = snapshot.scribe;
+      if (snapshot.scribe.requiredTools || drafted) {
         const { missing } = await ui.base.invoke("scribe_preflight", {
           agent: agentId,
-          scribe: snapshot.scribe.id,
+          scribe: drafted ? { readsSkills: drafted.skills.length > 0 } : snapshot.scribe.id,
         });
         if (missing.length) {
           throw new ScribeActionError(

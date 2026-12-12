@@ -670,7 +670,16 @@ export const contract = defineFeatureContract({
       kind: "query",
       description:
         "Check the selected agent's required Scribe tools without starting work or changing policy.",
-      input: Type.Object({ agent: text(64), scribe: text(64) }, { additionalProperties: false }),
+      input: Type.Object(
+        {
+          agent: text(64),
+          scribe: Type.Union([
+            text(64),
+            Type.Object({ readsSkills: Type.Boolean() }, { additionalProperties: false }),
+          ]),
+        },
+        { additionalProperties: false },
+      ),
       output: Type.Object({ missing: Type.Array(text(128)) }, { additionalProperties: false }),
     },
     scribe_assess: {

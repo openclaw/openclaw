@@ -124,6 +124,25 @@ describe("buildWorkspaceSkillStatus", () => {
     );
   });
 
+  it("distinguishes incomplete ClawHub discovery from a complete inventory", async () => {
+    const dir = path.join(workspaceDir, "skills", "notes");
+    await writeClawHubStatusFixture(workspaceDir, dir, "notes");
+    const entry = createEntry("notes", { baseDir: dir, source: "openclaw-workspace" });
+    const other = createEntry("remote", {
+      baseDir: path.join(workspaceDir, "other"),
+      source: "openclaw-workspace",
+    });
+    other.skill.fileHost = "workspace";
+    const load = (entries: SkillEntry[]) =>
+      buildWorkspaceSkillStatus(workspaceDir, {
+        entries,
+        managedSkillsDir: path.join(workspaceDir, "managed"),
+      });
+    expect(load([other]).clawhubInventoryComplete).toBe(false);
+    expect(load([other]).skills[0]?.fileHost).toBe("workspace");
+    expect(load([entry]).clawhubInventoryComplete).toBe(true);
+  });
+
   it("preserves file facts and requested Skill Card content for caller-supplied entries", async () => {
     const content = "# Selected Skill Card\n";
     const { skillDir, cardPath } = await cardFixture(content);

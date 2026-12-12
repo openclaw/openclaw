@@ -567,10 +567,13 @@ and the prompt its runs get before anything is saved or run.
 - Each source gets its own automation, also when two names differ only in
   punctuation. A plugin or skill whose name is longer than a drafted scribe's id
   allows gets no suggestion.
-- When the plugin or skill goes away, or the plugin later offers its own
-  scribe, the next load of the Scribes tab by an administrator disables the
-  drafted scribe's automation. It stays listed with its past runs until you turn
-  it off; it can't be run or enabled again.
+- Setup skips skills stored on remote workspaces that it cannot read. Before
+  saving, it checks that the agent can use the required Knowledge tools and,
+  for a skill source, the skill reader.
+- When removal or replacement is confirmed, or the plugin starts supplying its
+  own scribe, the next administrator to open Scribes pauses the draft. An
+  incomplete skill inventory leaves the automation unchanged. If a pause
+  fails, the page says the scribe is still on. Past runs stay available.
 
 ## Scribes from other plugins
 

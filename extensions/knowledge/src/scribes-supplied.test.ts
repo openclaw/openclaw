@@ -564,6 +564,39 @@ it("fits a large source into the assessment contract and grants only the reviewe
   });
 });
 
+it("omits workspace-host readers that skills.files.get cannot open", async () => {
+  const w = fixture({
+    skills: [
+      {
+        ...usable,
+        name: "notes",
+        fileHost: "workspace",
+        source: "openclaw-workspace",
+        filePath: "/remote/notes/SKILL.md",
+        clawhub,
+      },
+    ],
+  });
+  expect(rows(await w.render(), "Learn from notes")).toHaveLength(0);
+});
+
+it("checks draft readers before creating the automation", async () => {
+  const w = fixture({
+    skills: [{ ...usable, name: "notes", filePath: "/skills/notes/SKILL.md", clawhub }],
+    missingTools: ["skills_read"],
+    assess: () => ({ worth: true, reason: "Notes", recipe: "Read notes." }),
+  });
+  buttonNamed(rows(await w.render(), "Learn from notes")[0]!, "Set up…").click();
+  await flush();
+  const dialog = w.page.querySelector("dialog")!;
+  buttonNamed(dialog, "Start").click();
+  await flush();
+  expect(w.create).not.toHaveBeenCalled();
+  expect(writes(w.calls)).toEqual([]);
+  expect(dialog.open).toBe(true);
+  expect(dialog.textContent).toContain("skills_read");
+});
+
 const fieldNotesJob = {
   id: "job-d",
   name: "Knowledge scribe · Learn from Field Notes",
@@ -576,6 +609,25 @@ const fieldNotesJob = {
   payload: { kind: "agentTurn", message: "x", toolsAllow: DRAFTED_TOOLS },
   state: {},
 };
+
+it.each([false, true])(
+  "requires complete ClawHub inventory before pausing an absent reader (%s)",
+  async (complete) => {
+    const w = fixture({
+      jobs: [{ ...fieldNotesJob, declarationKey: "knowledge:scribe:knowledge:s-notes" }],
+    });
+    const request = w.request.getMockImplementation()!;
+    w.request.mockImplementation(async (method, params) =>
+      method === "skills.status"
+        ? { skills: [], clawhubInventoryComplete: complete }
+        : request(method, params),
+    );
+    await w.render();
+    expect(writes(w.calls)).toEqual(
+      complete ? [["cron.update", { id: "job-d", patch: { enabled: false } }]] : [],
+    );
+  },
+);
 
 it.each(["plugins.list", "tools.effective", "skills.status"])(
   "keeps an installed source running when %s fails",

@@ -125,7 +125,11 @@ export async function suggestScribes(
   ]);
   const [plugins, status] = await Promise.all([
     host.request<{ plugins?: unknown[] }>("plugins.list", {}).catch(() => undefined),
-    host.request<{ skills?: unknown[] }>("skills.status", { agentId }).catch(() => undefined),
+    host
+      .request<{ skills?: unknown[]; clawhubInventoryComplete?: boolean }>("skills.status", {
+        agentId,
+      })
+      .catch(() => undefined),
   ]);
   const skills = Array.isArray(status?.skills) ? status.skills : undefined;
   const installed = Array.isArray(plugins?.plugins) ? plugins.plugins : undefined;
@@ -191,7 +195,11 @@ export async function suggestScribes(
   }
   const fromClawHub: Source[] = [];
   for (const skill of usable) {
-    if (typeof skill.filePath !== "string") {
+    if (
+      typeof skill.filePath !== "string" ||
+      skill.fileHost === "workspace" ||
+      skill.filePath.startsWith("node://")
+    ) {
       continue;
     }
     const reader = { name: skill.name, file: skill.filePath };
@@ -234,27 +242,28 @@ export async function suggestScribes(
           )
         );
       }
-      return (
-        id.startsWith(`${DRAFTED_PREFIX}s-`) &&
-        skills !== undefined &&
-        !skills.some(
-          (skill) =>
-            isRecord(skill) &&
-            isRecord(skill.clawhub) &&
-            skill.clawhub.valid === true &&
-            typeof skill.name === "string" &&
-            draftId("s", skill.name) === id &&
-            jobs.every(({ payload }) => {
-              const readers = payload?.scribeReaders;
-              const saved = isRecord(readers) && readers.clawhub;
-              const link = skill.clawhub;
-              return (
-                !isRecord(saved) ||
-                (isRecord(link) && link.slug === saved.slug && link.registry === saved.registry)
-              );
-            }),
-        )
+      if (!id.startsWith(`${DRAFTED_PREFIX}s-`) || !skills) {
+        return false;
+      }
+      const current = skills.find(
+        (skill) =>
+          isRecord(skill) && typeof skill.name === "string" && draftId("s", skill.name) === id,
       );
+      if (!isRecord(current)) {
+        return status?.clawhubInventoryComplete === true;
+      }
+      const link = current.clawhub;
+      if (!isRecord(link)) {
+        return true;
+      }
+      if (link.valid !== true) {
+        return false;
+      }
+      return jobs.some(({ payload }) => {
+        const readers = payload?.scribeReaders;
+        const saved = isRecord(readers) && readers.clawhub;
+        return isRecord(saved) && (link.slug !== saved.slug || link.registry !== saved.registry);
+      });
     },
   };
 }
