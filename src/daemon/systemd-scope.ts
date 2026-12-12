@@ -13,11 +13,20 @@ import {
   resolveConfigPathCandidate,
   resolveStateDir,
 } from "../config/paths.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
+import {
+  runtimeProcessExternalPackageEntrypoints,
+  runtimeProcessGatewayEntrypointNames,
+} from "../infra/runtime-process-manifest.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
-import { GATEWAY_SERVICE_KIND, isGatewayServiceEnv, NODE_SERVICE_KIND } from "./constants.js";
+import {
+  GATEWAY_SERVICE_KIND,
+  isGatewayServiceEnv,
+  NODE_SERVICE_KIND,
+  resolveGatewaySystemdServiceNameCandidates,
+} from "./constants.js";
 import { resolveDaemonHomeDir } from "./paths.js";
 import { isBunRuntime, isNodeRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import {
@@ -217,10 +226,7 @@ export async function assertNoSystemGatewayOwnership(
     return;
   }
   const selected = resolveSystemdServiceName(env);
-  const candidates = resolveInstalledSystemdServiceNameCandidates({
-    ...env,
-    OPENCLAW_SYSTEMD_UNIT: undefined,
-  });
+  const candidates = resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE);
   const names =
     selected !== candidates[0] && candidates.includes(selected)
       ? [selected, candidates[0]]
@@ -282,11 +288,18 @@ export async function assertNoSystemGatewayOwnershipForActivation(
   }
 }
 
-export async function readSystemdGatewayCommand(
+async function readSystemdGatewayCommand(
   env: GatewayServiceEnv,
   target: SystemdServiceReadTarget,
   options?: SystemdDiscoveryOptions,
-): Promise<(GatewayServiceCommandConfig & { environment: GatewayServiceEnv }) | null> {
+): Promise<
+  | (GatewayServiceCommandConfig & {
+      environment: GatewayServiceEnv;
+      primary: string | undefined;
+      runtimeScript: string | undefined;
+    })
+  | null
+> {
   let command: GatewayServiceCommandConfig | null;
   const { onAccountMismatch, ...readOptions } = options ?? {};
   try {
@@ -351,13 +364,20 @@ export async function readSystemdGatewayCommand(
   const programArguments = runtime
     ? [...command.programArguments.slice(0, script + 1), ...profile.argv.slice(2)]
     : [executable, ...profile.argv.slice(2)];
-  if (getCommandPathWithRootOptions(profile.argv, 1)[0] === "node") {
+  const primary = getCommandPathWithRootOptions(profile.argv, 1)[0];
+  if (primary === "node") {
     return null;
   }
-  return { ...command, programArguments, environment: serviceEnv };
+  return {
+    ...command,
+    programArguments,
+    environment: serviceEnv,
+    primary,
+    runtimeScript: runtime ? programArguments[script] : undefined,
+  };
 }
 
-export async function inspectSystemdGatewayCommandLayout(
+async function inspectSystemdGatewayCommandLayout(
   command: GatewayServiceCommandConfig,
 ): Promise<string> {
   const executable = command.programArguments[0] ?? "";
@@ -398,6 +418,50 @@ async function systemdInstallationIdentity(env: GatewayServiceEnv): Promise<stri
     }),
   );
   return JSON.stringify([normalizeProfileName(profile), ...paths]);
+}
+
+export async function resolveLegacySystemdGatewayUnit(
+  env: GatewayServiceEnv,
+  environment?: GatewayServiceEnv,
+): Promise<string | undefined> {
+  if (env.OPENCLAW_SERVICE_KIND?.trim() === NODE_SERVICE_KIND) {
+    return undefined;
+  }
+  const [, legacy] = resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE);
+  if (!legacy) {
+    return undefined;
+  }
+  const installed = await findSystemdGatewayScope(env, "user");
+  if (installed?.unitName !== `${legacy}.service`) {
+    return undefined;
+  }
+  const command = await readSystemdGatewayCommand(env, installed);
+  if (
+    command?.primary !== "gateway" ||
+    (await systemdInstallationIdentity(command.environment)) !==
+      (await systemdInstallationIdentity({ ...env, ...environment }))
+  ) {
+    throw new Error(
+      `Cannot replace ${installed.unitName}: its Gateway service identity could not be verified.`,
+    );
+  }
+  const launcher = command.runtimeScript;
+  if (
+    env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
+    command.sourcePath &&
+    isGatewayServiceEnv(command.environment) &&
+    launcher &&
+    path.isAbsolute(launcher) &&
+    (launcher.endsWith(`/${runtimeProcessExternalPackageEntrypoints.cliLauncher}`) ||
+      runtimeProcessGatewayEntrypointNames.some((name) =>
+        launcher.endsWith(`/${runtimeProcessExternalPackageEntrypoints[name]}`),
+      )) &&
+    !(await fs.stat(launcher).catch(ignoreMissingPath))
+  ) {
+    return installed.unitName;
+  }
+  await inspectSystemdGatewayCommandLayout(command);
+  return installed.unitName;
 }
 
 function systemdGatewayCommandPort(command: GatewayServiceCommandConfig): number | null {

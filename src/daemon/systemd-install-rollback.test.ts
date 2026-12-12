@@ -69,29 +69,32 @@ async function createInstallFixture() {
   return { env, unit, environment, originals, installArgs };
 }
 
+const nodeCommand = ["/usr/bin/openclaw", "node", "run"];
+const nodeArgs = ["--profile", "work", "--log-level", "debug", "node", "run"];
+const entry = "/srv/openclaw/dist/index.js";
 it.each([
-  { kind: undefined, explicit: false, profileArg: false, profile: "node-work", runtime: false },
-  { kind: "gateway", explicit: false, profileArg: true, profile: "node-work", runtime: false },
-  { kind: "gateway", explicit: true, profileArg: true, profile: "node-work", runtime: true },
-  { kind: "node", explicit: false, profileArg: false, profile: "default", runtime: false },
-])(
-  "does not replace an effective Node host ($kind, explicit=$explicit, profileArg=$profileArg)",
-  async ({ kind, explicit, profileArg, profile, runtime }) => {
+  ["node-work", undefined, false, nodeCommand],
+  ["node-work", "gateway", false, ["/usr/bin/openclaw", ...nodeArgs]],
+  ["node-work", "gateway", true, ["/usr/bin/node", "--enable-source-maps", entry, ...nodeArgs]],
+  ["default", "node", false, nodeCommand],
+  ["work", "gateway", false, ["/usr/bin/openclaw", "--profile", "other", "gateway"]],
+  [
+    "work",
+    "gateway",
+    false,
+    ["/usr/bin/node", "--max-http-header-size", "32768", entry, "node", "run"],
+  ],
+] as const)(
+  "leaves foreign legacy commands untouched (profile=%s, kind=%s, explicit=%s, argv=%j)",
+  async (profile, kind, explicit, argv) => {
     const { env, unit, installArgs } = await createInstallFixture();
-    const name = profile === "default" ? "openclaw.service" : "openclaw-node-work.service";
+    const name = profile === "default" ? "openclaw.service" : `openclaw-${profile}.service`;
     const legacy = path.join(path.dirname(unit), name);
-    const original = "[Service]\nExecStart=/usr/bin/openclaw node run\n";
+    const original = `[Service]\nExecStart=${argv.join(" ")}\n`;
     await fs.writeFile(legacy, original, { mode: 0o600 });
     native.read.mockResolvedValue({
-      programArguments: [
-        ...(runtime
-          ? ["/usr/bin/node", "--enable-source-maps", "/srv/openclaw/dist/index.js"]
-          : ["/usr/bin/openclaw"]),
-        ...(profileArg ? ["--profile", "work", "--log-level", "debug"] : []),
-        "node",
-        "run",
-      ],
-      environment: kind ? { OPENCLAW_SERVICE_KIND: kind } : undefined,
+      programArguments: [...argv],
+      environment: { OPENCLAW_PROFILE: profile, ...(kind && { OPENCLAW_SERVICE_KIND: kind }) },
     });
     await expect(
       stageSystemdService({
@@ -101,37 +104,6 @@ it.each([
           OPENCLAW_PROFILE: profile,
           OPENCLAW_SYSTEMD_UNIT: explicit ? name : undefined,
         },
-      }),
-    ).rejects.toThrow("Gateway service identity could not be verified");
-    expect(await fs.readFile(legacy, "utf8")).toBe(original);
-  },
-);
-
-it.each([
-  ["/usr/bin/openclaw", "--profile", "other", "gateway"],
-  [
-    "/usr/bin/node",
-    "--max-http-header-size",
-    "32768",
-    "/srv/openclaw/dist/index.js",
-    "node",
-    "run",
-  ],
-])(
-  "does not adopt an unverified or foreign-profile legacy command %j",
-  async (...programArguments) => {
-    const { env, unit, installArgs } = await createInstallFixture();
-    const legacy = path.join(path.dirname(unit), "openclaw-work.service");
-    const original = "[Service]\nExecStart=/usr/bin/openclaw gateway\n";
-    await fs.writeFile(legacy, original, { mode: 0o600 });
-    native.read.mockResolvedValue({
-      programArguments,
-      environment: { OPENCLAW_SERVICE_KIND: "gateway", OPENCLAW_PROFILE: "work" },
-    });
-    await expect(
-      stageSystemdService({
-        ...installArgs,
-        env: { ...env, OPENCLAW_PROFILE: "work", OPENCLAW_SYSTEMD_UNIT: undefined },
       }),
     ).rejects.toThrow("Gateway service identity could not be verified");
     expect(await fs.readFile(legacy, "utf8")).toBe(original);

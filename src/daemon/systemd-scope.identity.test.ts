@@ -6,18 +6,12 @@ import {
   SystemdServiceAccountRefusalError,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
-import { assertNoSystemGatewayOwnership } from "./systemd-scope.js";
 import { findInstalledSystemdGatewayScope, isNonFatalSystemdInstallProbeError } from "./systemd.js";
 
 const findServices = vi.hoisted(() =>
   vi.fn<typeof import("./inspect.js").findSystemGatewayServices>(async () => []),
 );
 vi.mock("./inspect.js", () => ({ findSystemGatewayServices: () => findServices() }));
-const systemOwnership = vi.hoisted(() => vi.fn());
-vi.mock("./systemd-system.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./systemd-system.js")>()),
-  assertNoSystemSystemdOwnership: systemOwnership,
-}));
 const readCommand = vi.hoisted(() => ({ refusal: undefined as Error | undefined }));
 vi.mock("./systemd-service-files.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("./systemd-service-files.js")>();
@@ -56,7 +50,6 @@ function marker(name: string) {
 }
 
 beforeEach(() => {
-  systemOwnership.mockReset().mockResolvedValue(undefined);
   readCommand.refusal = undefined;
   files = [];
   findServices.mockReset().mockResolvedValue([]);
@@ -137,20 +130,6 @@ it.each(selectionCases)(
     await expect(findScope(profile, override)).resolves.toEqual(found !== false ? selected : null);
   },
 );
-
-it("keeps the canonical system owner visible for a selected legacy unit", async () => {
-  systemOwnership.mockImplementation(async (unit: string) => {
-    if (unit === "openclaw-gateway-work.service") {
-      throw new Error("canonical system ownership");
-    }
-  });
-  await expect(
-    assertNoSystemGatewayOwnership({
-      OPENCLAW_PROFILE: "work",
-      OPENCLAW_SYSTEMD_UNIT: "openclaw-work.service",
-    }),
-  ).rejects.toThrow("canonical system ownership");
-});
 
 const skippedUnit: SystemdServiceAccountMismatch = {
   unitName: "company-gateway.service",

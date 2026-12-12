@@ -116,7 +116,9 @@ export function resolveGatewayNativeServiceIdentityConflict(
     const expected = `${resolveGatewaySystemdServiceName(profile)}.service`;
     return normalizedActual &&
       !resolveGatewaySystemdServiceNameCandidates(profile).some(
-        (name) => normalizedActual === `${name}.service`,
+        (name) =>
+          !name.startsWith(`${NODE_SYSTEMD_SERVICE_NAME}-`) &&
+          normalizedActual === `${name}.service`,
       )
       ? { envKey, expected }
       : null;

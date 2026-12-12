@@ -1,7 +1,5 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { getCommandPathWithRootOptions } from "../cli/argv.js";
-import { normalizeProfileName } from "../cli/profile-utils.js";
 import { resolveStateDir } from "../config/paths.js";
 import {
   isUnresolvedShellReference,
@@ -16,7 +14,6 @@ import {
 } from "./constants.js";
 import { formatLine, writeFormattedLines } from "./output.js";
 import { assertServiceInspectionFallbackAllowed } from "./service-inspection-error.js";
-import { resolveServiceEntrypointIndex } from "./service-layout.js";
 import {
   hasEnvironmentFileSource,
   hasInlineEnvironmentSource,
@@ -57,13 +54,11 @@ import {
 import {
   assertNoSystemGatewayOwnership,
   findSystemdGatewayScope,
-  inspectSystemdGatewayCommandLayout,
-  readSystemdGatewayCommand,
+  resolveLegacySystemdGatewayUnit,
 } from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
-  resolveInstalledSystemdServiceNameCandidates,
   resolveLegacyNodeSystemdEnvironmentFilePath,
   resolveSystemdEnvironmentFilePath,
   resolveSystemdServiceName,
@@ -227,49 +222,21 @@ async function writeSystemdUnit(
     beforeAction?: (action: string) => void,
   ) => Promise<void>,
 ): Promise<{ unitPath: string; backedUp: boolean }> {
-  let env = invocationEnv;
-  let environment = plannedEnvironment;
-  await withGatewayServiceInstallationRecovery(
+  const { env, environment } = await withGatewayServiceInstallationRecovery(
     async () => {
-      await assertSystemdAvailable(env);
-      await assertNoSystemGatewayOwnership(env);
+      await assertSystemdAvailable(invocationEnv);
+      const legacy = await resolveLegacySystemdGatewayUnit(invocationEnv, plannedEnvironment);
+      const selected = legacy ? { ...invocationEnv, OPENCLAW_SYSTEMD_UNIT: legacy } : invocationEnv;
+      await assertNoSystemGatewayOwnership(selected);
+      return {
+        env: selected,
+        environment: legacy
+          ? { ...plannedEnvironment, OPENCLAW_SYSTEMD_UNIT: legacy }
+          : plannedEnvironment,
+      };
     },
     async () => false,
   );
-
-  const installed = await findSystemdGatewayScope(env, "user");
-  const legacyNames = resolveInstalledSystemdServiceNameCandidates({
-    ...env,
-    OPENCLAW_SYSTEMD_UNIT: undefined,
-  }).slice(1);
-  if (installed && legacyNames.some((name) => installed.unitName === `${name}.service`)) {
-    if (env.OPENCLAW_SERVICE_KIND !== "node") {
-      const command = await readSystemdGatewayCommand(env, installed);
-      const entrypoint = command
-        ? resolveServiceEntrypointIndex(command.programArguments)
-        : undefined;
-      const primary =
-        command && entrypoint !== undefined
-          ? getCommandPathWithRootOptions(
-              ["node", ...command.programArguments.slice(entrypoint)],
-              1,
-            )[0]
-          : undefined;
-      if (
-        !command ||
-        primary !== "gateway" ||
-        normalizeProfileName(command?.environment.OPENCLAW_PROFILE) !==
-          normalizeProfileName(env.OPENCLAW_PROFILE)
-      ) {
-        throw new Error(
-          `Cannot replace ${installed.unitName}: its Gateway service identity could not be verified.`,
-        );
-      }
-      await inspectSystemdGatewayCommandLayout(command);
-    }
-    env = { ...env, OPENCLAW_SYSTEMD_UNIT: installed.unitName };
-    environment = { ...environment, OPENCLAW_SYSTEMD_UNIT: installed.unitName };
-  }
   const unitPath = resolveSystemdUnitPath(env);
   return await withSystemdDefinitionMutation(
     env,
