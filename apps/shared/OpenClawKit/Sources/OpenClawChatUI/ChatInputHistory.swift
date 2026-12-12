@@ -117,11 +117,9 @@ struct ChatInputHistory: Equatable, Sendable {
         return true
     }
 
-    mutating func draftChanged(to draft: String, revision: UInt64 = 0) {
+    mutating func draftChanged(revision: UInt64) {
         self.lastEditRevision = revision
-        guard let cursor, self.entries.indices.contains(cursor),
-              !self.entries[cursor].utf8.elementsEqual(draft.utf8) else { return }
-        self.resetNavigation()
+        if self.isRecalling { self.resetNavigation() }
     }
 
     func draftForSessionSwitch(currentDraft: String) -> String {
@@ -317,7 +315,7 @@ extension OpenClawChatViewModel {
         self.composerRevisionsBySession[key, default: 0] &+= 1
         self.clearComposerNotice()
         self.inputHistoriesBySession[key, default: ChatInputHistory()].draftChanged(
-            to: self.input, revision: self.composerRevisionsBySession[key, default: 0])
+            revision: self.composerRevisionsBySession[key, default: 0])
         self.scheduleComposerDraftSave()
     }
 
