@@ -9,7 +9,7 @@ import { McpAppContextStrip } from "../../../components/solid/mcp-app-context-st
 import { preserveComposerActionTarget } from "../../../lib/composer-input.ts";
 import { isGatewayMethodAdvertised } from "../../../lib/gateway-methods.ts";
 import type { createMcpAppCatalog } from "../../../lib/mcp-app-catalog.ts";
-import { shouldHandleNavigationClick } from "../../../lib/navigation-click.ts";
+import { handleNavigationClick } from "../../../lib/navigation-click.ts";
 import { projectGateway } from "../../../lib/reactive/application.ts";
 import "../../../styles/chat/composer-surface.css";
 import "../../../styles/chat/composer-mobile.css";
@@ -215,57 +215,71 @@ export function renderChatComposerView(
     const text = context().predictionText;
     return text ? t("chat.composer.predictionAvailable", { text }) : "";
   };
-  const statusText = createMemo(() => props.disabledReason || composerError());
+  const primaryComposerStatus = createMemo(() =>
+    props.disabledReason
+      ? {
+          text: props.disabledReason,
+          expandable: props.disabledReasonExpandable,
+          tone: props.disabledReasonTone ?? ("danger" as const),
+          icon: props.disabledReasonBusy ? (
+            <span class="btn__spinner" aria-hidden="true" />
+          ) : (props.disabledReasonTone ?? "danger") === "danger" ? (
+            <Icon name="alertTriangle" />
+          ) : (
+            <Icon name="shieldQuestion" />
+          ),
+        }
+      : composerError()
+        ? {
+            text: composerError(),
+            tone: "danger" as const,
+            icon: <Icon name="alertTriangle" />,
+            dismissible: !context().mentionError,
+          }
+        : null,
+  );
+  // Keep the same branch while a status is visible, including its focused controls.
+  const composerStatusEntry = createMemo(() => showComposerInput() && primaryComposerStatus(), {
+    equals: (previous, next) => Boolean(previous) === Boolean(next),
+  });
   const composerStatus = (
-    <Show when={showComposerInput() && Boolean(statusText())}>
-      {(_visible) => {
-        const tone = () => (props.disabledReason && props.disabledReasonTone) || "danger";
-        const dismissible = () => !props.disabledReason && !context().mentionError;
+    <Show when={composerStatusEntry()} keyed>
+      {(initialStatus) => {
+        // Solid can rerun the outgoing bindings after the live status clears.
+        const status = () => primaryComposerStatus() ?? initialStatus;
         const [expanded, setExpanded] = createSignal<boolean | undefined>(undefined);
         let text: HTMLSpanElement;
         createLayoutMeasurement(
-          () => (props.disabledReasonExpandable && !expanded() ? props.disabledReason : null),
+          () => (status().expandable && !expanded() ? status().text : null),
           () => {
             const next = text.scrollWidth > text.clientWidth + 1;
             return () => setExpanded(next ? false : undefined);
           },
           { targets: (reason) => (reason ? [text] : []), fonts: true },
         );
-        const expandable = () => props.disabledReasonExpandable && expanded() !== undefined;
+        const expandable = () => status().expandable && expanded() !== undefined;
         return (
-          <div class="agent-chat__composer-status" data-tone={tone()}>
+          <div class="agent-chat__composer-status" data-tone={status().tone}>
             <div
               id={props.disabledReason ? disabledReasonId() : undefined}
               class={[
                 "agent-chat__composer-status-band",
                 {
                   "agent-chat__composer-status-band--wrap":
-                    dismissible() || (expandable() && expanded()),
+                    status().dismissible || (expandable() && expanded()),
                 },
               ]}
-              role={tone() === "danger" ? "alert" : "status"}
+              role={status().tone === "danger" ? "alert" : "status"}
               aria-live="polite"
               aria-busy={props.disabledReasonBusy ? "true" : "false"}
-              onMouseDown={(event) => {
-                if (expandable()) {
-                  event.preventDefault();
-                }
-              }}
-              onClick={() => {
-                if (expandable()) {
-                  setExpanded((open) => !open);
-                }
-              }}
+              onMouseDown={(event) => expandable() && event.preventDefault()}
+              onClick={() => expandable() && setExpanded(!expanded())}
             >
               <span class="agent-chat__composer-status-icon" aria-hidden="true">
-                {props.disabledReason && props.disabledReasonBusy ? (
-                  <span class="btn__spinner" aria-hidden="true" />
-                ) : (
-                  <Icon name={tone() === "danger" ? "alertTriangle" : "shieldQuestion"} />
-                )}
+                {status().icon}
               </span>
               <span class="agent-chat__composer-status-text" ref={(element) => (text = element)}>
-                {statusText()}
+                {status().text}
               </span>
               <Show when={expandable()}>
                 <button
@@ -283,7 +297,7 @@ export function renderChatComposerView(
                   </span>
                 </button>
               </Show>
-              <Show when={dismissible()}>
+              <Show when={status().dismissible}>
                 <IconButton
                   size={28}
                   class="agent-chat__composer-status-dismiss"
@@ -298,12 +312,7 @@ export function renderChatComposerView(
                   <a
                     class="btn btn--sm"
                     href={action().href}
-                    onClick={(event: MouseEvent) => {
-                      if (shouldHandleNavigationClick(event)) {
-                        event.preventDefault();
-                        action().onNavigate();
-                      }
-                    }}
+                    onClick={(event) => handleNavigationClick(event, action().onNavigate)}
                   >
                     {action().label}
                   </a>
