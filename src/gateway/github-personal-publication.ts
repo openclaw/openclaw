@@ -43,7 +43,6 @@ import {
   type GitHubPublicationTransitionAuthority,
 } from "./github-publication-store-async.js";
 import { prepareGitHubPublicationTarget } from "./github-publication-target.js";
-import { recordPublishedSessionBranch } from "./session-worktree-binding.js";
 import type { WorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 
 /** @deprecated Use PersonalGitHubSessionActionV2; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
@@ -309,24 +308,16 @@ export function createPersonalGitHubPublicationCoordinator(
         assertWorkflowChangesAllowed: assertCurrent,
         recordHead: (facts) => execution.updateHead(facts.headCommit),
       });
-      const completed = await execution.complete({
-        requestId: row.request_id,
-        status: "published",
-        url: published.url,
-        repository: row.repository,
-        branch: row.branch,
-        headCommit: published.headCommit,
-      });
-      await recordPublishedSessionBranch(
-        {
-          agentId: row.agent_id,
-          sessionKey: row.session_key,
-          storePath: workspace.loaded.storePath,
-        },
-        workspace.worktree,
-        row.branch,
+      return projectGitHubPublicationResult(
+        await execution.complete({
+          requestId: row.request_id,
+          status: "published",
+          url: published.url,
+          repository: row.repository,
+          branch: row.branch,
+          headCommit: published.headCommit,
+        }),
       );
-      return projectGitHubPublicationResult(completed);
     } catch (error) {
       if (isAbortError(error) || error instanceof GitHubPublicationRecoveryPendingError) {
         try {
@@ -382,12 +373,7 @@ export function createPersonalGitHubPublicationCoordinator(
           bound,
           workspace.assertCurrent,
         );
-        const target = await prepareGitHubPublicationTarget({
-          worktree,
-          identity,
-          entry: workspace.loaded.entry,
-          assertCurrent,
-        });
+        const target = await prepareGitHubPublicationTarget({ worktree, identity, assertCurrent });
         const snapshot = await captureGitHubPublicationWorkspaceSnapshot({
           cwd: worktree.path,
           assertCurrent,

@@ -55,7 +55,6 @@ import { parseGitHubRemoteUrl } from "./github-remote.js";
 import { resolveSessionStoreIdentity } from "./session-store-key.js";
 import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
-import { isFallbackSessionBranch } from "./session-worktree-binding.js";
 
 // Discovery is best effort for 15 seconds; publication resolves the current Git repository again.
 const repositoryTargets = createStaleWhileRevalidateCache<boolean>({
@@ -234,15 +233,7 @@ export async function prepareGitHubPublicationSession(
       sessionKey: key,
       entry,
       matches: (before, after) =>
-        fields.every((field) =>
-          // A first publication replaces the generated fallback with the branch it pushed.
-          field === "worktree" && before?.worktree && isFallbackSessionBranch(before.worktree)
-            ? isDeepStrictEqual(
-                { ...before.worktree, branch: undefined },
-                after?.worktree && { ...after.worktree, branch: undefined },
-              )
-            : isDeepStrictEqual(before?.[field], after?.[field]),
-        ),
+        fields.every((field) => isDeepStrictEqual(before?.[field], after?.[field])),
     });
   };
   let loaded: PublicationSessionRead;

@@ -4,8 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 import { readRegistryWorktrees } from "../agents/worktrees/registry-read.js";
 import { deleteRegistryWorktree } from "../agents/worktrees/registry.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { createRealPublicationWorkspace } from "./github-publication-git.test-support.js";
+import { readSharedGitHubPublication } from "./github-publication-shared-read.js";
 import {
   SESSION_KEY,
   commandResult,
@@ -17,7 +19,6 @@ import {
   publicationWorktree,
   root,
 } from "./github-publication.test-support.js";
-import { recordPublishedSessionBranch } from "./session-worktree-binding.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 
 // Real Git against a local bare remote; only the GitHub REST API is simulated.
@@ -27,7 +28,7 @@ const FALLBACK = "openclaw/crisp-shrimp-8a82bd";
 const TITLE = "Fix the Publish button for renamed branches";
 const READABLE = "openclaw/fix-the-publish-button-for-renamed-8a82bd";
 
-async function fallbackSession(entry: { displayName?: string; incognito?: true }) {
+async function fallbackSession(entry: Partial<SessionEntry>) {
   const worktree = { ...publicationWorktree(), id: WORKTREE_ID, branch: FALLBACK };
   mocks.findWorktree.mockImplementation(() => worktree);
   const loadSession = mocks.loadSession.getMockImplementation()!;
@@ -115,11 +116,21 @@ async function fallbackSession(entry: { displayName?: string; incognito?: true }
       placements: createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() }),
     });
   const coordinator = start();
+  // The worktree, its session binding and the local branch never change name.
   const recorded = async () => ({
     registry: (await readRegistryWorktrees(process.env)).find((row) => row.id === WORKTREE_ID)
       ?.branch,
     session: session.read().worktree?.branch,
+    local: await workspace.git("symbolic-ref", "--short", "HEAD"),
   });
+  // What status and the publish options show for this session.
+  const shown = async () =>
+    (
+      await readSharedGitHubPublication(
+        { agentId: "main", sessionKey: SESSION_KEY, sessionId: session.read().sessionId },
+        {},
+      )
+    )?.status;
   return {
     ...workspace,
     remote,
@@ -128,6 +139,7 @@ async function fallbackSession(entry: { displayName?: string; incognito?: true }
     github,
     start,
     recorded,
+    shown,
     session,
     publish: (idempotencyKey: string) =>
       coordinator.requestForSessionV2({ agentId: "main", sessionKey: SESSION_KEY, idempotencyKey }),
@@ -135,23 +147,18 @@ async function fallbackSession(entry: { displayName?: string; incognito?: true }
   };
 }
 
+const UNCHANGED = { registry: FALLBACK, session: FALLBACK, local: FALLBACK };
+
 describe("first publication of a generated fallback branch", () => {
   installGitHubPublicationTestHarness();
 
-  it("publishes to the titled branch, records it, and keeps it on the next publication", async () => {
+  it("publishes to the titled branch and reuses it on the next publication", async () => {
     const f = await fallbackSession({ displayName: TITLE });
-    // The Gateway method holds the session across the request and checks it afterwards.
-    const { prepareGitHubPublicationSession } =
-      await import("./github-publication-availability.js");
-    using held = await prepareGitHubPublicationSession(SESSION_KEY, { agentId: "main" });
 
     expect(await f.publish("first")).toMatchObject({ status: "published", branch: READABLE });
-    expect(() => held.readCurrent()).not.toThrow();
     expect(await f.remoteRefs()).toEqual([`refs/heads/${READABLE}`]);
-    expect(await f.recorded()).toEqual({ registry: READABLE, session: READABLE });
-    // Retirement and restore read refs/heads/<recorded branch>, so the checkout follows the name.
-    expect(await f.git("symbolic-ref", "--short", "HEAD")).toBe(READABLE);
-    expect(await f.git("branch", "--list", FALLBACK)).toBe("");
+    expect(await f.recorded()).toEqual(UNCHANGED);
+    expect(await f.shown()).toBe("published");
 
     const firstHead = (await f.git("ls-remote", f.remote, READABLE)).split(/\s/u)[0];
     await patchSessionEntryCore(
@@ -165,7 +172,7 @@ describe("first publication of a generated fallback branch", () => {
       "",
     );
     expect(f.pulls).toEqual([{ head: `openclaw:${READABLE}`, url: expect.any(String) }]);
-    expect(await f.recorded()).toEqual({ registry: READABLE, session: READABLE });
+    expect(await f.recorded()).toEqual(UNCHANGED);
   });
 
   it("resumes an interrupted first publication on the branch it already pushed", async () => {
@@ -184,37 +191,34 @@ describe("first publication of a generated fallback branch", () => {
 
     expect(await f.remoteRefs()).toEqual([`refs/heads/${READABLE}`]);
     expect(f.pulls).toEqual([{ head: `openclaw:${READABLE}`, url: expect.any(String) }]);
-    expect(await f.recorded()).toEqual({ registry: READABLE, session: READABLE });
+    expect(await f.recorded()).toEqual(UNCHANGED);
   });
 
-  it("replays a failed first publication with its key", async () => {
+  it("shows and replays a failed first publication", async () => {
     const f = await fallbackSession({ displayName: TITLE });
     f.github.refuseCreate = true;
     const failed = await f.publish("refused");
     expect(failed).toMatchObject({ status: "failed" });
+    expect(await f.remoteRefs()).toEqual([`refs/heads/${READABLE}`]);
+    expect(await f.shown()).toBe("failed");
     await patchSessionEntryCore(
       { agentId: "main", sessionKey: SESSION_KEY, storePath: f.session.storePath },
       () => ({ displayName: "A later title" }),
     );
 
     expect(await f.publish("refused")).toEqual(failed);
-    expect(await f.recorded()).toEqual({ registry: FALLBACK, session: FALLBACK });
+    expect(await f.recorded()).toEqual(UNCHANGED);
   });
 
-  it("leaves the registry name alone when the session binding cannot record it", async () => {
-    const f = await fallbackSession({ displayName: TITLE });
-    const scope = { agentId: "main", sessionKey: SESSION_KEY, storePath: f.session.storePath };
-    await patchSessionEntryCore(scope, (entry) => ({
-      worktree: { ...entry.worktree!, branch: "openclaw/elsewhere" },
-    }));
-    const record = (await readRegistryWorktrees(process.env)).find(
-      (row) => row.id === WORKTREE_ID,
-    )!;
+  it("never names a branch from a chat subject, channel or space", async () => {
+    const f = await fallbackSession({
+      subject: "Private deal room",
+      groupChannel: "engineering-private",
+      space: "acme-internal",
+    });
 
-    await recordPublishedSessionBranch(scope, record, READABLE);
-
-    expect(await f.recorded()).toEqual({ registry: FALLBACK, session: "openclaw/elsewhere" });
-    expect(await f.git("symbolic-ref", "--short", "HEAD")).toBe(FALLBACK);
+    expect(await f.publish("unnamed")).toMatchObject({ status: "published", branch: FALLBACK });
+    expect(await f.remoteRefs()).toEqual([`refs/heads/${FALLBACK}`]);
   });
 
   it("keeps a fallback branch that was already published", async () => {
@@ -224,7 +228,7 @@ describe("first publication of a generated fallback branch", () => {
 
     expect(await f.publish("existing")).toMatchObject({ status: "published", branch: FALLBACK });
     expect(await f.remoteRefs()).toEqual([`refs/heads/${FALLBACK}`]);
-    expect(await f.recorded()).toEqual({ registry: FALLBACK, session: FALLBACK });
+    expect(await f.recorded()).toEqual(UNCHANGED);
   });
 
   it("keeps the fallback for an incognito session", async () => {
@@ -232,6 +236,6 @@ describe("first publication of a generated fallback branch", () => {
 
     expect(await f.publish("incognito")).toMatchObject({ status: "published", branch: FALLBACK });
     expect(await f.remoteRefs()).toEqual([`refs/heads/${FALLBACK}`]);
-    expect(await f.recorded()).toEqual({ registry: FALLBACK, session: FALLBACK });
+    expect(await f.recorded()).toEqual(UNCHANGED);
   });
 });

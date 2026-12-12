@@ -3,6 +3,7 @@ import type {
   SessionGitHubPublicationResult,
   SessionGitHubStatusResult,
 } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import { isFallbackWorktreeBranch } from "../agents/worktrees/name.js";
 import { acquireWorktreeRunLease } from "../agents/worktrees/run-lease.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
@@ -60,6 +61,7 @@ import {
   type GitHubPublicationRequesterPolicyV2,
   type GitHubPublicationRequesterV2,
 } from "./github-publication-requester.js";
+import { readSharedGitHubPublication } from "./github-publication-shared-read.js";
 import { bindGitHubPublicationSourceLifetime } from "./github-publication-source.js";
 import {
   claimGitHubPublicationExecutionAsync,
@@ -74,7 +76,6 @@ import { createRepositoryGitHubPublicationCoordinator } from "./github-repositor
 import { GatewayOperatorAccessUnavailableError } from "./operator-access-policy.js";
 import { SessionMutationAuthorizationChangedError } from "./session-sharing.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
-import { recordPublishedSessionBranch } from "./session-worktree-binding.js";
 import type {
   WorkerSessionPlacementStore,
   WorkerSessionTurnClaim,
@@ -295,14 +296,29 @@ export function createGitHubPublicationCoordinator(params: {
               );
             }
             const pullRequest = owner.loaded.entry.worktree?.githubPullRequest;
-            // A resumed row keeps the branch it recorded before pushing, whatever the title is now.
+            // A fallback-named worktree keeps the remote branch its first publication chose: a
+            // resumed row reuses the branch it pushed, a later one the last published branch.
+            const publishedBranch = row.head_commit
+              ? row.branch
+              : !pullRequest && isFallbackWorktreeBranch(owner.worktree)
+                ? (
+                    await readSharedGitHubPublication(
+                      {
+                        agentId: row.agent_id,
+                        sessionKey: row.session_key,
+                        sessionId: row.session_id,
+                      },
+                      { status: "published" },
+                    )
+                  )?.branch
+                : undefined;
             const target = await prepareGitHubPublicationTarget({
-              worktree: row.head_commit
-                ? { ...owner.worktree, branch: row.branch }
+              worktree: publishedBranch
+                ? { ...owner.worktree, branch: publishedBranch }
                 : owner.worktree,
               identity,
               pullRequest,
-              ...(row.head_commit ? {} : { entry: owner.loaded.entry }),
+              ...(publishedBranch ? {} : { entry: owner.loaded.entry }),
             });
             const actor = requester.snapshot.actor;
             const policy = requester;
@@ -366,26 +382,16 @@ export function createGitHubPublicationCoordinator(params: {
                 }),
             });
             // Step 7: record the URL and head; the transcript sweep reports the row.
-            const completed = await store.complete(row, {
-              requestId: row.request_id,
-              status: "published",
-              url: published.url,
-              repository: target.repository,
-              branch: target.branch,
-              headCommit: published.headCommit,
-            });
-            if (!pullRequest) {
-              await recordPublishedSessionBranch(
-                {
-                  agentId: row.agent_id,
-                  sessionKey: row.session_key,
-                  storePath: owner.loaded.storePath,
-                },
-                owner.worktree,
-                target.branch,
-              );
-            }
-            return publicationResult(completed);
+            return publicationResult(
+              await store.complete(row, {
+                requestId: row.request_id,
+                status: "published",
+                url: published.url,
+                repository: target.repository,
+                branch: target.branch,
+                headCommit: published.headCommit,
+              }),
+            );
           } catch (error) {
             if (
               isAbortError(error) ||
