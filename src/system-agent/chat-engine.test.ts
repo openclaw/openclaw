@@ -96,42 +96,39 @@ it.each([
   "<details><summary>Review</summary>",
   "```markdown\n",
   "<div hidden>",
-])(
-  "shows the host description once when the model stages a proposal after %j",
-  async (modelText) => {
-    const config: OpenClawConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
-    const question =
-      "Apply this operation: bootstrap OpenClaw setup for workspace /tmp/release-notes?";
-    vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (params) => {
-      if (!params.systemAgentTool) {
-        throw new Error("system agent tool missing");
-      }
-      await createSystemAgentTool(params.systemAgentTool).execute("proposal", {
-        action: "setup",
-        workspace: "/tmp/release-notes",
-      });
-      return { meta: { durationMs: 1, finalAssistantVisibleText: modelText } };
+])("shows the host description while a proposal remains pending after %j", async (modelText) => {
+  const config: OpenClawConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
+  const question =
+    "Apply this operation: bootstrap OpenClaw setup for workspace /tmp/release-notes?";
+  vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (params) => {
+    if (!params.systemAgentTool) {
+      throw new Error("system agent tool missing");
+    }
+    await createSystemAgentTool(params.systemAgentTool).execute("proposal", {
+      action: "setup",
+      workspace: "/tmp/release-notes",
     });
-    const engine = await verifiedEngine(config, {
-      runAgentTurn: runSystemAgentTurn,
-    });
+    return { meta: { durationMs: 1, finalAssistantVisibleText: modelText } };
+  });
+  const engine = await verifiedEngine(config, {
+    runAgentTurn: runSystemAgentTurn,
+  });
 
-    const staged = await engine.handle("create a session goal: ship the release notes");
-    const followUp = await engine.handle("what does setup do?");
+  const staged = await engine.handle("create a session goal: ship the release notes");
+  const followUp = await engine.handle("what does setup do?");
 
-    expect(staged.text).toBe(`${escapeMarkdownText(modelText)}\n\n${escapeMarkdownText(question)}`);
-    expect(staged.question).toMatchObject({
-      question,
-      options: [
-        { label: "Yes", reply: "yes" },
-        { label: "No", reply: "no" },
-      ],
-      isOther: true,
-    });
-    expect(followUp.text).toBe(modelText);
-    expect(followUp.question).toBeUndefined();
-  },
-);
+  expect(staged.text).toBe(`${escapeMarkdownText(modelText)}\n\n${escapeMarkdownText(question)}`);
+  expect(staged.question).toMatchObject({
+    question,
+    options: [
+      { label: "Yes", reply: "yes" },
+      { label: "No", reply: "no" },
+    ],
+    isOther: true,
+  });
+  expect(followUp.text).toBe(staged.text);
+  expect(followUp.question).toEqual(staged.question);
+});
 
 it.each(["yes", "no"])(
   "discloses the complete replacement and consumes %s once",
@@ -191,7 +188,7 @@ it.each(["yes", "no"])(
     );
     expect(runConfigSet).not.toHaveBeenCalled();
 
-    expect((await engine.handle("why that prefix?")).question).toBeUndefined();
+    expect((await engine.handle("why that prefix?")).question).toEqual(staged.question);
     expect(runConfigSet).not.toHaveBeenCalled();
     expect(engine.getPendingOperatorProposal()?.operation).toMatchObject({
       kind: "config-set",
@@ -200,8 +197,9 @@ it.each(["yes", "no"])(
     });
     const resolved = await engine.handle(decision);
     expect(resolved.text).not.toContain("Model text before the write.");
+    expect(resolved.question).toBeUndefined();
     expect(engine.getPendingOperatorProposal()).toBeNull();
-    await engine.handle("yes");
+    expect((await engine.handle("yes")).question).toBeUndefined();
     if (decision === "yes") {
       expect(runConfigSet).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({

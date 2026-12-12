@@ -36,6 +36,42 @@ function mockApprovedOperation(execute: typeof nativeExecuteOperation) {
 }
 
 describe("SystemAgentChatEngine operations", () => {
+  it("retains a host-seeded proposal through a conversational follow-up", async () => {
+    const engine = createEngine({
+      runAgentTurn: async () => ({ text: "This changes the Gateway port." }),
+    });
+    engine.propose({ kind: "config-set", path: "gateway.port", value: "19001" });
+    const pending = engine.getPendingOperatorProposal();
+
+    const reply = await engine.handle("what does this setting do?");
+
+    expect(reply.text).toContain("This changes the Gateway port");
+    expect(reply.question?.question).toBe(
+      "Apply this operation: set config gateway.port to 19001?",
+    );
+    expect(engine.getPendingOperatorProposal()).toEqual(pending);
+    expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+  });
+
+  it.each(["config get gateway.port", "config schema gateway.port"])(
+    "retains the approval controls after a typed read: %s",
+    async (input) => {
+      const runAgentTurn = vi.fn(async () => ({ text: "model must not run" }));
+      const engine = createEngine({ runAgentTurn });
+      engine.propose({ kind: "config-set", path: "gateway.port", value: "19001" });
+      const pending = engine.getPendingOperatorProposal();
+
+      const reply = await engine.handle(input);
+
+      expect(reply.question?.question).toBe(
+        "Apply this operation: set config gateway.port to 19001?",
+      );
+      expect(engine.getPendingOperatorProposal()).toEqual(pending);
+      expect(runAgentTurn).not.toHaveBeenCalled();
+      expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps a utility-only agent handoff in setup", async () => {
     const agentId = "helper";
     const engine = createEngine({
@@ -123,6 +159,8 @@ describe("SystemAgentChatEngine operations", () => {
     expect(handoff.action).toBe("open-tui");
     expect(handoff.handoff).toMatchObject({ kind: "open-tui", agentId: "work" });
     expect(handoff.text).toContain("Handing you over");
+    expect(handoff.question).toBeUndefined();
+    expect(engine.getPendingOperatorProposal()).toBeNull();
     expect(armed).toEqual([false, false, false]);
   });
 
@@ -158,6 +196,8 @@ describe("SystemAgentChatEngine operations", () => {
     expect(reply.applied).toBe(false);
     expect(reply.text).toContain("That did not go through: setup requires working inference");
     expect(reply.text).not.toContain("Done");
+    expect(reply.question).toBeUndefined();
+    expect(engine.getPendingOperatorProposal()).toBeNull();
   });
 
   it.each([false, true])(

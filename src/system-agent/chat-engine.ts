@@ -286,7 +286,29 @@ export class SystemAgentChatEngine {
   }
 
   private completeTurn(reply: SystemAgentChatReply, userHistoryText: string): SystemAgentChatReply {
-    const completed = this.wizard.decorateReply(reply);
+    // Every ordinary follow-up, including typed reads, keeps the current host
+    // question actionable. Completed actions and wizard/handoff replies keep
+    // their own presentation; existing questions are already host-owned.
+    const pending =
+      !this.options.operatorApprovalOnly &&
+      !this.wizard.active &&
+      reply.action === "none" &&
+      !reply.question &&
+      !reply.handoff
+        ? this.getPendingOperatorProposal()
+        : null;
+    const approval = pending
+      ? createSystemAgentApprovalReply(pending.operation, undefined, pending.description)
+      : null;
+    const completed = this.wizard.decorateReply(
+      approval
+        ? {
+            ...reply,
+            text: [reply.text, approval.text].filter(Boolean).join("\n\n"),
+            question: approval.question,
+          }
+        : reply,
+    );
     this.history.appendTurn(userHistoryText, completed.text);
     return completed;
   }
@@ -537,6 +559,8 @@ export class SystemAgentChatEngine {
     await this.requireVerifiedInference();
     const reply = await applyTurnDirective({
       loopReply,
+      approvalPending:
+        !this.options.operatorApprovalOnly && this.getPendingOperatorProposal() !== null,
       runOperation: (operation) => this.runOperation(operation),
       applyApproved: (operation) => this.applyApprovedPersistentOperation(operation),
     });

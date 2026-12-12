@@ -298,9 +298,9 @@ it.for([
               }
               if (scenario === "direct") {
                 expect(proposal.description).toContain(untrustedTemplateName);
-                expect((await engine.handle("Why these dependencies?")).text).toBe(
-                  "The reviewed plan describes the dependencies.",
-                );
+                const followUp = await engine.handle("Why these dependencies?");
+                expect(followUp.text).toContain("The reviewed plan describes the dependencies");
+                expect(followUp.question).toEqual(proposed.question);
                 expect(proposed.question?.options).toEqual([
                   { label: "Yes", reply: "yes" },
                   { label: "No", reply: "no" },

@@ -152,19 +152,19 @@ export async function applyTurnDirective(params: {
   loopReply: {
     text: string;
     directive?: SystemAgentTurnDirective;
-    stagedProposal?: SystemAgentOperation;
   };
+  approvalPending: boolean;
   runOperation: (operation: SystemAgentOperation) => Promise<SystemAgentChatReply>;
   applyApproved: (operation: SystemAgentOperation) => Promise<SystemAgentChatReply>;
 }): Promise<SystemAgentChatReply> {
   const { loopReply, runOperation, applyApproved } = params;
   const directive = loopReply.directive;
   if (!directive) {
-    // The user answers a newly staged proposal against the host description, not the model's.
-    const staged = loopReply.stagedProposal;
-    return staged
-      ? createSystemAgentApprovalReply(staged, loopReply.text)
-      : { text: loopReply.text, action: "none" };
+    // A pending host question must remain visible after untrusted model prose.
+    return {
+      text: params.approvalPending ? escapeMarkdownText(loopReply.text) : loopReply.text,
+      action: "none",
+    };
   }
   if (directive.kind === "approved-operation") {
     return await applyApproved(directive.operation);
