@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import { systemAgentHandlers, type SystemAgentChatSession } from "./system-agent.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
@@ -97,6 +98,7 @@ async function callChat(
   respond = vi.fn<RespondFn>(),
 ) {
   await chatHandler({
+    req: gatewayRequest("lifecycle", "openclaw.chat", params),
     params,
     client: defaultClient,
     context,

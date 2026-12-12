@@ -31,6 +31,90 @@ const activated: SkillsLibraryActivateResult = {
 };
 
 describe("composer session library ownership", () => {
+  it.each([
+    ["attach", "refused"],
+    ["detach", "refused"],
+    ["attach", "refresh failed"],
+    ["detach", "refresh failed"],
+  ] as const)("previews a held %s and recovers when %s", async (action, outcome) => {
+    const client = new GatewayBrowserClient({ url: "ws://127.0.0.1:12345" });
+    const clicked = read.entry;
+    const sibling = buildSkillLibraryMock()[2].entry;
+    const adding = action === "attach";
+    const before = adding ? [sibling] : [sibling, clicked];
+    const after = adding ? [sibling, clicked] : [sibling];
+    const held = {
+      ...list,
+      entries: [clicked, sibling],
+      session: { sessionKey, selections: before, attachable: adding ? [clicked] : [] },
+    };
+    const activation = createDeferred<SkillsLibraryActivateResult>();
+    const request = vi
+      .spyOn(client, "request")
+      .mockResolvedValueOnce(held)
+      .mockImplementationOnce(() => activation.promise)
+      .mockRejectedValueOnce(new Error("Library could not be refreshed."))
+      .mockResolvedValue({ commands: [], models: [] });
+    onTestFinished(() => request.mockRestore());
+    const library = new ComposerLibrarySession(vi.fn());
+    library.synchronize({
+      client,
+      connectionEpoch: 1,
+      sessionKey,
+      agentId: "main",
+      isCurrent: () => true,
+    });
+    await library.load();
+
+    const writing = library.activate(
+      action,
+      clicked.skillId,
+      adding ? clicked.revision : undefined,
+    );
+    const displayed = () => library.displayResult?.session?.selections.map((pin) => pin.skillId);
+    expect(displayed()).toEqual(after.map((pin) => pin.skillId));
+    expect(library.result).toBe(held);
+    expect(library.busy).toBe(true);
+    await library.openRead(sibling.skillId, sibling.revision);
+    await library.load(true);
+    expect(request).toHaveBeenCalledTimes(2);
+
+    if (outcome === "refused") {
+      activation.reject(new Error("Selection could not be saved."));
+      expect(await writing).toBeNull();
+      expect(displayed()).toEqual(before.map((pin) => pin.skillId));
+      expect(library.error).toBe("Selection could not be saved.");
+      expect(request).toHaveBeenCalledTimes(2);
+    } else {
+      // Another client can add a pin after this tab read its Library list.
+      const remote = { ...sibling, skillId: "remote-skill", name: "remote_command" };
+      const confirmed = [...after, remote];
+      const selections = confirmed.map(({ skillId, name, revision, ownerProfileId }) => ({
+        skillId,
+        revision,
+        ownerProfileId,
+        name: skillId === clicked.skillId ? "gateway_command_name" : name,
+      }));
+      activation.resolve({ ...activated, selections });
+      expect(await writing).toBeNull();
+      expect(displayed()).toEqual(confirmed.map((pin) => pin.skillId));
+      expect(library.result).toBeNull();
+      expect(library.displayResult?.session?.selections).toMatchObject(selections);
+      expect(library.displayResult?.session?.attachable).toEqual(adding ? [] : [clicked]);
+      expect(library.error).toBe("Library could not be refreshed.");
+      expect(library.actionsBlocked).toBe(true);
+      request.mockResolvedValueOnce({
+        ...held,
+        session: { sessionKey, selections: confirmed, attachable: adding ? [] : [clicked] },
+      });
+      await library.load(true);
+      expect(library.displayResult).toBe(library.result);
+      expect(library.actionsBlocked).toBe(false);
+      expect(library.error).toBeNull();
+    }
+    expect(library.busy).toBe(false);
+  });
+
   it.each(["list", "read", "activate"] as const)(
     "discards a late %s result after the viewer connection changes",
     async (operation) => {
