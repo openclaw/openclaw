@@ -173,12 +173,13 @@ it("lets only the standalone bottom dock own the shared reservation", () => {
   expect(reservation()).toEqual(cleared);
 });
 
-it("keeps the page usable when a second right dock opens and restores the preferred width", () => {
+it("keeps the page usable when a second right dock opens and restores the preferred width", async () => {
   vi.stubGlobal("innerWidth", 1540);
   setShellSidebarWidth(52);
   const layout = createLayout("right", { minWidth: 380 });
   layout.save({ ...layout.defaults, open: true, width: 1230 });
-  const browser = createDock("browser", { layout });
+  const host = { notify: vi.fn() };
+  const browser = createDock("browser", { layout, ...host });
   const home = { width: 400, minWidth: 360, maxWidth: 480, persist: vi.fn() };
   const assistant = createDock("assistant", {
     layout: createLayout("bottom"),
@@ -192,8 +193,16 @@ it("keeps the page usable when a second right dock opens and restores the prefer
     assistant.setOpen(true);
     expect(reserve("browser")).toBe("648px");
     expect(reserve("assistant")).toContain("360px");
-    browser.resize(new CustomEvent("resize", { detail: { splitRatio: 0 } }));
+    const { container } = mountResizer(host, browser);
+    keydown(await separatorIn(container), "ArrowLeft");
+    expect(layout.load().width).toBe(1230);
     expect(browser.width).toBe(648);
+    assistant.setOpen(false);
+    expect(reserve("browser")).toBe("1008px");
+    assistant.setOpen(true);
+    expect(reserve("browser")).toBe("648px");
+    keydown(await separatorIn(container), "ArrowRight");
+    expect(layout.load().width).toBeCloseTo(617.2);
     browser.setDock("bottom");
     expect(reserve("assistant")).toContain("400px");
     expect(home.width).toBe(400);

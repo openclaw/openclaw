@@ -210,8 +210,11 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     resize(event: CustomEvent<{ splitRatio: number }>) {
-      const { sidebar, horizontal, min, max, size } = resizeBounds();
+      const { sidebar, horizontal, min, max, size, current } = resizeBounds();
       const next = Math.min(max, Math.max(min, (1 - event.detail.splitRatio) * size));
+      if (!horizontal && Math.abs(next - current) < 1e-6) {
+        return;
+      }
       if (sidebar) {
         if (max <= min) {
           return;
