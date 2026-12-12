@@ -8,7 +8,7 @@ import {
   getOptionalBrowserStateRuntime,
   isBrowserStateRuntimeCurrent,
 } from "./browser-runtime-state.js";
-import type { BrowserTab } from "./browser/client.types.js";
+import type { BrowserTabsResult } from "./browser/client.types.js";
 import { getBrowserRequestScope } from "./browser/request-scope.js";
 import { resolveBrowserSessionKey } from "./browser/session-tab-identity.js";
 import { resolveTargetIdFromTabs } from "./browser/target-id.js";
@@ -41,7 +41,7 @@ export async function requestBrowserLogin(params: {
   profile: string;
   targetId: string;
   targetUrl?: string;
-  tabs: BrowserTab[];
+  listTabs: (profile: string) => Promise<BrowserTabsResult>;
   signal?: AbortSignal;
 }) {
   const { agentId, profile, targetId, signal } = params;
@@ -51,7 +51,8 @@ export async function requestBrowserLogin(params: {
   if (!system || !sessionKey) {
     throw new Error("Ask for sign-in from a conversation with the Browser panel.");
   }
-  const { tabs } = params;
+  const listing = await params.listTabs(profile);
+  const { tabs } = listing;
   const resolved = resolveTargetIdFromTabs(targetId, tabs);
   const tab = resolved.ok && tabs.find((entry) => entry.targetId === resolved.targetId);
   if (!tab || !/^https?:/.test(tab.url) || tab.urlUnavailableReason) {
@@ -62,6 +63,21 @@ export async function requestBrowserLogin(params: {
       "The tab and URL don’t match. List the open tabs and select the one for sign-in.",
     );
   }
+  const previous = browserLoginForSession(sessionKey, runtime);
+  if (previous && !previous.sending) {
+    const prior =
+      previous.tab.profile === profile ? listing : await params.listTabs(previous.tab.profile);
+    if (
+      prior.running &&
+      !prior.tabs.some((entry) => entry.targetId === previous.tab.targetId) &&
+      runtime.loginRequests?.get(previous.tab.targetId) === previous &&
+      isBrowserStateRuntimeCurrent(runtime)
+    ) {
+      signal?.throwIfAborted();
+      getBrowserRequestScope()?.assertInvocationCurrent?.();
+      await finishBrowserLogin(sessionKey, previous.id, true);
+    }
+  }
   const expectedTarget = await system.captureSessionEventTarget(agentId, sessionKey);
   signal?.throwIfAborted();
   getBrowserRequestScope()?.assertInvocationCurrent?.();
@@ -69,17 +85,11 @@ export async function requestBrowserLogin(params: {
     throw new Error("The browser restarted. Request sign-in again.");
   }
   const requests = (runtime.loginRequests ??= new Map<string, BrowserLoginRequest | null>());
-  let pending = browserLoginForSession(sessionKey, runtime);
+  const pending = browserLoginForSession(sessionKey, runtime);
   if (
     pending &&
-    !pending.sending &&
-    pending.tab.profile === profile &&
-    !tabs.some((entry) => entry.targetId === pending?.tab.targetId)
+    (pending.closed || pending.tab.targetId !== tab.targetId || pending.tab.profile !== profile)
   ) {
-    requests.set(pending.tab.targetId, null);
-    pending = undefined;
-  }
-  if (pending && (pending.tab.targetId !== tab.targetId || pending.tab.profile !== profile)) {
     throw new Error(
       "There’s already a sign-in request in this conversation. Continue other work until it finishes.",
     );
@@ -135,7 +145,7 @@ export async function finishBrowserLogin(sessionKey: string, id: string, cancell
   const runtime = getBrowserStateRuntime();
   const requests = runtime.loginRequests;
   const login = browserLoginForSession(sessionKey, runtime);
-  if (!requests || !login || login.id !== id || !runtime.system) {
+  if (!requests || !login || login.id !== id || (login.closed && !cancelled) || !runtime.system) {
     throw new Error("This sign-in request has ended.");
   }
   if (login.sending) {
@@ -179,11 +189,16 @@ export async function finishBrowserLogin(sessionKey: string, id: string, cancell
 export async function closeBrowserLogin(targetId: string) {
   const requests = getOptionalBrowserStateRuntime()?.loginRequests;
   const login = requests?.get(targetId);
-  if (login && !login.sending) {
+  if (login?.sending) {
+    return;
+  }
+  if (login) {
+    login.closed = true;
     try {
       await finishBrowserLogin(login.sessionKey, login.id, true);
     } catch {
       logger.warn("Could not notify the agent that the sign-in tab closed.");
+      return;
     }
   }
   requests?.delete(targetId);

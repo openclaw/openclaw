@@ -1,5 +1,7 @@
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { closeBrowserLogin } from "../browser-login.js";
+import { getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
 import {
   assertChromeMcpCdpTransportAllowed,
   resolveCdpControlPolicy,
@@ -259,8 +261,29 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
   };
 
   const listTabs = async (options?: BrowserOperationOptions): Promise<BrowserTab[]> => {
-    const tabs = await readTabs(options);
+    const requests = options?.includeOperatorPages
+      ? getOptionalBrowserStateRuntime()?.loginRequests
+      : undefined;
+    const pending = requests?.size
+      ? [...requests.values()].filter((login) => login?.tab.profile === profile.name)
+      : [];
+    let tabs = await readTabs(options);
     options?.signal?.throwIfAborted();
+    if (
+      pending.some((login) => login && !tabs.some((tab) => tab.targetId === login.tab.targetId))
+    ) {
+      tabs = await readTabs(options);
+      options?.signal?.throwIfAborted();
+    }
+    for (const login of pending) {
+      if (
+        login &&
+        requests?.get(login.tab.targetId) === login &&
+        !tabs.some((tab) => tab.targetId === login.tab.targetId)
+      ) {
+        await closeBrowserLogin(login.tab.targetId);
+      }
+    }
     // Chrome MCP target identity is authoritative. A replacement tab cannot
     // inherit an alias safely, even when its URL matches the closed tab.
     // Aliases follow the agent-visible list, so operator-only pages never get or take one.

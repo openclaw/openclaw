@@ -42,6 +42,9 @@ export function createBrowserPanelControl(host: BrowserPanelControlHost) {
             host.setState("controlAvailable", control.available);
             if (host.operations.captureClient() === client) {
               host.showLogin(control.login);
+              if (control.loginNotifyFailed) {
+                host.setState("noticeText", t("browser.loginNotifyFailed"));
+              }
             }
           }
         },

@@ -526,6 +526,21 @@ describe("Browser panel streaming", () => {
     expect(controller.view?.targetId).toBe("tab-a");
   });
 
+  it("leaves inspect mode when sign-in reuses a live tab", async () => {
+    const { controller, host } = setup();
+    host.sessionKey = "agent:main:chat";
+    const opening = controller.selectTab(otherRoute.targetId, otherRoute, {
+      focusBrowserTab: false,
+    });
+    await flush();
+    sockets.at(-1)!.receive(ready);
+    sockets.at(-1)!.receive(screencastFrame());
+    await opening;
+    controller.setMode("inspect");
+    controller.showLogin({ id: "request", tab: otherRoute });
+    expect(controller.mode).toBe("interact");
+  });
+
   it("forgets the sign-in when the panel closes its tab by alias", async () => {
     let closed = false;
     const { controller, host } = setup(async (request) => {

@@ -223,7 +223,11 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         panel.setState("running", snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
         if (active || host.sessionKey) {
-          control.probe(client);
+          const loginTarget = panel.login?.tab.targetId;
+          control.probe(
+            client,
+            Boolean(loginTarget && !snapshot.tabs.some((tab) => tab.targetId === loginTarget)),
+          );
         }
         panel.setState(
           "tabs",
@@ -550,7 +554,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         await closeBrowserTab(client, targetId);
         if (panel.login?.tab.targetId === closing) {
           panel.setState("login", null);
-          control.invalidateProbe();
+          panel.checkLogin();
         }
         operations.forgetNavigation(client, targetId);
         if (!operations.isLive(epoch, client)) {
@@ -607,7 +611,16 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return;
       }
       if (login) {
-        void panel.selectTab(login.tab.targetId, login.tab, { focusBrowserTab: false });
+        if (panel.mode !== "interact") {
+          panel.exitCaptureModes();
+        }
+        const current =
+          !operations.route && panel.controlling
+            ? panel.tabs.find((tab) => tab.targetId === login.tab.targetId)
+            : undefined;
+        void panel.selectTab(current?.id ?? login.tab.targetId, current ? undefined : login.tab, {
+          focusBrowserTab: false,
+        });
       }
       panel.setState("login", login ?? null);
     },

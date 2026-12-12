@@ -168,7 +168,7 @@ async function labeled() {
   });
   await harness.openclaw.labelTab("ABCDEF123456", "docs");
   await harness.openclaw.labelTab("ABC999", "app");
-  return harness;
+  return { ...harness, closed };
 }
 
 // Chrome answers /json/close with 200 "Target is closing" when the close is only
@@ -788,41 +788,61 @@ describe("browser tab selection and ownership", () => {
   });
 });
 
-it("notifies the requesting conversation when its sign-in tab closes", async () => {
-  const { openclaw } = await labeled();
-  const enqueueSessionEvent = vi
-    .fn<PluginRuntime["system"]["enqueueSessionEvent"]>()
-    .mockReturnValue({
-      id: "closed",
-      cancel: () => false,
-      accepted: Promise.resolve({ ok: true }),
-      settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
-    });
-  const captureSessionEventTarget = vi.fn<PluginRuntime["system"]["captureSessionEventTarget"]>();
-  const state = sessionTabStore.initializeBrowserSessionTabStore({
-    state: { openKeyedStore: (options) => createPluginStateKeyedStoreForTests("browser", options) },
-    system: { captureSessionEventTarget, enqueueSessionEvent },
-  });
-  const sessionKey = "agent:main:chat";
-  const tab = { target: "host" as const, profile: "openclaw", targetId: "ABC999" };
-  state.loginRequests = new Map([
-    [
-      tab.targetId,
-      {
-        id: "request",
-        agentId: "main",
-        sessionKey,
-        tab,
-        expectedTarget: await captureSessionEventTarget("main", sessionKey),
+it.each(["panel", "website", "failed notification"])(
+  "notifies the conversation on sign-in tab close via %s",
+  async (scenario) => {
+    const { openclaw, closed } = await labeled();
+    const enqueueSessionEvent = vi
+      .fn<PluginRuntime["system"]["enqueueSessionEvent"]>()
+      .mockReturnValue({
+        id: "closed",
+        cancel: () => false,
+        accepted: Promise.resolve({ ok: true }),
+        settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
+      });
+    const captureSessionEventTarget = vi.fn<PluginRuntime["system"]["captureSessionEventTarget"]>();
+    const state = sessionTabStore.initializeBrowserSessionTabStore({
+      state: {
+        openKeyedStore: (options) => createPluginStateKeyedStoreForTests("browser", options),
       },
-    ],
-  ]);
-  await openclaw.closeTab("docs");
-  expect(enqueueSessionEvent).not.toHaveBeenCalled();
-  await openclaw.closeTab("app");
-  expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
-    expect.stringContaining("cancelled"),
-    expect.objectContaining({ sessionKey, idempotencyKey: "request" }),
-  );
-  expect(state.loginRequests.size).toBe(0);
-});
+      system: { captureSessionEventTarget, enqueueSessionEvent },
+    });
+    const sessionKey = "agent:main:chat";
+    const tab = { target: "host" as const, profile: "openclaw", targetId: "ABC999" };
+    state.loginRequests = new Map([
+      [
+        tab.targetId,
+        {
+          id: "request",
+          agentId: "main",
+          sessionKey,
+          tab,
+          expectedTarget: await captureSessionEventTarget("main", sessionKey),
+        },
+      ],
+    ]);
+    await openclaw.closeTab("docs");
+    expect(enqueueSessionEvent).not.toHaveBeenCalled();
+    if (scenario === "website") {
+      closed.add(tab.targetId);
+      await openclaw.listTabs({ includeOperatorPages: true });
+    } else {
+      if (scenario === "failed notification") {
+        enqueueSessionEvent.mockImplementationOnce(() => {
+          throw new Error("notification unavailable");
+        });
+      }
+      await openclaw.closeTab("app");
+      if (scenario === "failed notification") {
+        expect(state.loginRequests.get(tab.targetId)?.id).toBe("request");
+        enqueueSessionEvent.mockClear();
+        await openclaw.listTabs({ includeOperatorPages: true });
+      }
+    }
+    expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("cancelled"),
+      expect.objectContaining({ sessionKey, idempotencyKey: "request" }),
+    );
+    expect(state.loginRequests.size).toBe(0);
+  },
+);

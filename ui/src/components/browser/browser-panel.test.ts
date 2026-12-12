@@ -163,7 +163,7 @@ describe("Browser panel", () => {
     expect(panel.querySelector(".empty-state button")?.textContent).toContain("Refresh");
   });
 
-  it.each(["embedded", "dock", "open"])(
+  it.each(["embedded", "dock", "open", "default"])(
     "keeps Release control reachable for sign-in in the %s panel",
     async (mode) => {
       stubScreenshotMedia();
@@ -198,7 +198,7 @@ describe("Browser panel", () => {
         client,
         embedded: mode !== "dock",
         sessionKey: "agent:main:chat",
-        preferredTab: { tab, revision: "1" },
+        preferredTab: mode === "default" ? undefined : { tab, revision: "1" },
       });
       if (mode === "dock") {
         panel.toggle();
@@ -221,10 +221,11 @@ describe("Browser panel", () => {
       if (mode === "dock") {
         panel.toggle();
       }
-      if (mode === "open") {
+      if (mode === "open" || mode === "default") {
         toggle(panel, { open: true });
       }
       await waitForSolid(() => expect(button("Hand back to agent")).toBeTruthy());
+      expect(held).toBe(true);
       button("Release control").click();
       await waitForSolid(() => expect(held).toBe(false));
       expect(button("Hand back to agent")).toBeTruthy();
