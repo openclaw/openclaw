@@ -197,6 +197,34 @@ it("allows the expected active bin while rejecting unrelated manager paths", asy
   expectIssue(result, codes.gatewayPathNonMinimal, { detail: "/Users/testuser/.asdf/shims" });
 });
 
+it("accepts a Linux runtime alias after an operator prefix but still reports unrelated drift", async () => {
+  const root = tempDirs.make("audit-runtime-alias-");
+  const bin = path.join(root, "bin");
+  const alias = path.join(root, ".asdf", "shims");
+  await fs.mkdir(bin);
+  await fs.mkdir(path.dirname(alias));
+  await fs.symlink(bin, alias, "junction");
+  const linuxRoot = "/" + path.relative(path.parse(root).root, root).split(path.sep).join("/");
+  const active = linuxRoot + "/bin";
+  const selectedAlias = linuxRoot + "/.asdf/shims";
+  const otherManager = "/opt/other/.volta/bin";
+  const result = await audit(
+    {
+      programArguments: [active + "/node", "/opt/index.js", "gateway"],
+      environment: { PATH: ["/opt/operator", selectedAlias, otherManager].join(":") },
+    },
+    { expectedServicePath: [active, "/opt/absent-custom"].join(":") },
+  );
+  const native = process.platform === "linux";
+  const missing = native ? ["/opt/absent-custom"] : [active, "/opt/absent-custom"];
+  expect(findIssue(result, codes.gatewayPathMissingDirs)?.message).toBe(
+    `Gateway service PATH missing required dirs: ${missing.join(", ")}`,
+  );
+  expectIssue(result, codes.gatewayPathNonMinimal, {
+    detail: native ? otherManager : [selectedAlias, otherManager].join(", "),
+  });
+});
+
 it.each(["current/bin", "aliases/default/bin"])(
   "accepts fnm without the equivalent %s",
   async (omitted) => {

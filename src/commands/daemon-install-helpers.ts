@@ -164,6 +164,7 @@ async function buildGatewayInstallEnvironment(params: {
   authStore?: AuthProfileStore;
   warn?: DaemonInstallWarnFn;
   serviceEnvironment: Record<string, string | undefined>;
+  executable: string | undefined;
   existingEnvironment?: Record<string, string | undefined>;
   existingEnvironmentValueSources?: Record<
     string,
@@ -566,6 +567,8 @@ async function buildGatewayInstallEnvironment(params: {
     params.existingEnvironment?.PATH,
     params.serviceEnvironment.TMPDIR,
     params.platform,
+    params.executable,
+    params.serviceEnvironment.HOME,
   );
   if (mergedPath) {
     environment.PATH = mergedPath;
@@ -705,6 +708,7 @@ export async function buildGatewayInstallPlan(params: {
     authStore: params.authStore,
     warn: params.warn,
     serviceEnvironment,
+    executable: programArguments[0],
     existingEnvironment,
     existingEnvironmentValueSources: params.existingEnvironmentValueSources,
     platform,

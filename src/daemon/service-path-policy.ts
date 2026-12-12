@@ -4,6 +4,7 @@ import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { matchesVersionManagerPath } from "../shared/version-manager-path.js";
+import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
 
 /** Normalize launcher paths for platform-aware identity comparison. */
 export function normalizeServicePathForCompare(
@@ -17,7 +18,21 @@ export function normalizeServicePathForCompare(
   return platform === "win32" ? path.win32.resolve(trimmed).toLowerCase() : path.resolve(trimmed);
 }
 
-export function normalizeServicePathEntry(entry: string, platform: NodeJS.Platform): string {
+export function normalizeServicePathEntry(
+  entry: string,
+  platform: NodeJS.Platform,
+  mode?: "directory-identity",
+): string {
+  if (mode === "directory-identity" && platform === "linux" && path.posix.isAbsolute(entry)) {
+    if (platform !== process.platform) {
+      return linuxDirectorySpelling(entry);
+    }
+    try {
+      return fs.realpathSync.native(entry);
+    } catch {
+      return linuxDirectorySpelling(entry);
+    }
+  }
   const pathModule = platform === "win32" ? path.win32 : path.posix;
   const normalized = pathModule.normalize(entry).replaceAll("\\", "/");
   if (platform === "win32") {
@@ -40,57 +55,132 @@ export function isNonMinimalServicePathEntry(entry: string, platform: NodeJS.Pla
   );
 }
 
+export const LINUX_SYSTEM_SERVICE_PATH = ["/usr/local/bin", "/usr/bin", "/bin"] as const;
+
+function linuxDirectorySpelling(dir: string) {
+  return (
+    "/" +
+    dir
+      .split("/")
+      .filter((part) => part && part !== ".")
+      .join("/")
+  );
+}
+
+export function resolveLinuxServiceRuntimeDir(executable?: string) {
+  if (
+    !executable ||
+    !path.posix.isAbsolute(executable) ||
+    !(isNodeRuntime(executable) || isBunRuntime(executable))
+  ) {
+    return undefined;
+  }
+  const runtimeDir = linuxDirectorySpelling(path.posix.dirname(executable));
+  if (runtimeDir.includes(path.posix.delimiter)) {
+    return undefined;
+  }
+  const identity = normalizeServicePathEntry(runtimeDir, "linux", "directory-identity");
+  const matches = (entry: string) => {
+    if (!path.posix.isAbsolute(entry)) {
+      return false;
+    }
+    const entrySpelling = linuxDirectorySpelling(entry);
+    if (entrySpelling === "/bin" || entrySpelling === "/usr/bin") {
+      return entrySpelling === runtimeDir;
+    }
+    return (
+      entry === runtimeDir ||
+      normalizeServicePathEntry(entry, "linux", "directory-identity") === identity
+    );
+  };
+  return { dir: runtimeDir, identity, matches };
+}
+
+export function createServicePathPolicy(platform: NodeJS.Platform, tmpDir?: string, home?: string) {
+  const platformPath = platform === "win32" ? path.win32 : path.posix;
+  const native = platform === process.platform;
+  const rootSpellings = (root?: string) => {
+    if (!root || !platformPath.isAbsolute(root)) {
+      return [];
+    }
+    const normalized = platformPath.join(root, ".");
+    if (native) {
+      try {
+        return [normalized, fs.realpathSync.native(normalized)];
+      } catch {
+        return [normalized];
+      }
+    }
+    return [normalized];
+  };
+  const temporaryRoots = [
+    platformPath.sep + "proc",
+    ...rootSpellings(tmpDir?.trim()),
+    ...(native ? rootSpellings(os.tmpdir()) : []),
+  ];
+  const workingRoots = native ? rootSpellings(process.cwd()) : [];
+  const excludedRoots = [...temporaryRoots, ...workingRoots];
+  const excludes = (dir: string, roots = excludedRoots) => {
+    const within = (candidate: string) =>
+      roots.some((root) => candidate === root || candidate.startsWith(root + platformPath.sep));
+    return within(dir) || (native && within(resolveIdentityPathViaExistingAncestorSync(dir)));
+  };
+  function prioritizeRuntime(
+    entries: string[],
+    executable?: string,
+    requiredFirst?: string,
+  ): string[] {
+    const runtime = resolveLinuxServiceRuntimeDir(executable);
+    if (!runtime) {
+      return entries;
+    }
+    const others = entries.filter((entry) => !runtime.matches(entry));
+    const installingFromHome =
+      native && rootSpellings(home ?? os.homedir()).some((dir) => workingRoots.includes(dir));
+    const standard = LINUX_SYSTEM_SERVICE_PATH.some((dir) => dir === runtime.dir);
+    const roots = installingFromHome || standard ? temporaryRoots : excludedRoots;
+    if (
+      excludes(runtime.dir, roots) ||
+      (runtime.identity !== runtime.dir && excludes(runtime.identity, roots))
+    ) {
+      return others;
+    }
+    if (native) {
+      try {
+        const stat = fs.statSync(runtime.dir, { throwIfNoEntry: false });
+        if (stat && (!stat.isDirectory() || (stat.mode & 0o022) !== 0)) {
+          return others;
+        }
+      } catch {
+        return others;
+      }
+    }
+    if (requiredFirst !== undefined && !runtime.matches(requiredFirst)) {
+      return entries;
+    }
+    return [requiredFirst ?? runtime.dir, ...others];
+  }
+  return { excludes, prioritizeRuntime };
+}
+
 export function mergeServicePath(
   nextPath: string | undefined,
   existingPath: string | undefined,
   tmpDir: string | undefined,
   platform: NodeJS.Platform,
+  executable?: string,
+  home?: string,
 ): string | undefined {
+  const platformPath = platform === "win32" ? path.win32 : path.posix;
   const segments: string[] = [];
   const seen = new Set<string>();
-  const normalizedTmpDirs = [tmpDir, os.tmpdir()]
-    .map((value) => value?.trim())
-    .filter((value): value is string => Boolean(value))
-    .map((value) => path.resolve(value));
-  const realTmpDirs = normalizedTmpDirs.map((tmpRoot) => {
-    try {
-      return path.normalize(fs.realpathSync.native(tmpRoot));
-    } catch {
-      return tmpRoot;
-    }
-  });
-  const isSameOrChildPath = (candidate: string, parent: string) =>
-    candidate === parent || candidate.startsWith(`${parent}${path.sep}`);
-  const isUnsafeProcPath = (candidate: string) =>
-    candidate === `${path.sep}proc` || candidate.startsWith(`${path.sep}proc${path.sep}`);
+  const policy = createServicePathPolicy(platform, tmpDir, home);
   const normalizePreservedPathSegment = (segment: string): string | undefined => {
-    if (!path.isAbsolute(segment)) {
+    if (!platformPath.isAbsolute(segment)) {
       return undefined;
     }
-    const normalized = path.normalize(segment);
-    if (isUnsafeProcPath(normalized)) {
-      return undefined;
-    }
-    const cwd = path.resolve(process.cwd());
-    if (isSameOrChildPath(normalized, cwd)) {
-      return undefined;
-    }
-    const realSegment = resolveIdentityPathViaExistingAncestorSync(normalized);
-    try {
-      const realCwd = path.normalize(fs.realpathSync.native(cwd));
-      if (isSameOrChildPath(realSegment, realCwd)) {
-        return undefined;
-      }
-    } catch {
-      // Unavailable cwd identity leaves the lexical check in force.
-    }
-    if (isNonMinimalServicePathEntry(normalized, platform)) {
-      return undefined;
-    }
-    return [...normalizedTmpDirs, ...realTmpDirs].some(
-      (tmpRoot) =>
-        isSameOrChildPath(normalized, tmpRoot) || isSameOrChildPath(realSegment, tmpRoot),
-    )
+    const normalized = platformPath.normalize(segment);
+    return isNonMinimalServicePathEntry(normalized, platform) || policy.excludes(normalized)
       ? undefined
       : normalized;
   };
@@ -98,7 +188,7 @@ export function mergeServicePath(
     if (typeof value !== "string" || value.trim().length === 0) {
       return;
     }
-    for (const segment of value.split(path.delimiter)) {
+    for (const segment of value.split(platformPath.delimiter)) {
       const trimmed = segment.trim();
       const candidate = options?.preserve ? normalizePreservedPathSegment(trimmed) : trimmed;
       if (!candidate || seen.has(candidate)) {
@@ -109,7 +199,6 @@ export function mergeServicePath(
     }
   };
   addPath(nextPath);
-  const platformPath = platform === "win32" ? path.win32 : path.posix;
   const normalizeOrderEntry = (entry: string) => {
     const normalized =
       platform === "win32"
@@ -123,7 +212,7 @@ export function mergeServicePath(
     // LaunchAgents keep only regenerated entries, but the installed order among them
     // survives so the preservation audit accepts the refresh.
     const rank = new Map<string, number>();
-    for (const segment of existingPath?.split(path.delimiter) ?? []) {
+    for (const segment of existingPath?.split(platformPath.delimiter) ?? []) {
       const key = normalizeOrderEntry(segment.trim());
       if (!rank.has(key)) {
         rank.set(key, rank.size);
@@ -137,12 +226,12 @@ export function mergeServicePath(
     const ordered = segments.map((segment) =>
       position(segment) === undefined ? segment : (shared[next++] ?? segment),
     );
-    return ordered.length > 0 ? ordered.join(path.delimiter) : undefined;
+    return ordered.length > 0 ? ordered.join(platformPath.delimiter) : undefined;
   }
   addPath(existingPath, { preserve: true });
   // Regenerated entries are already admitted even when existing-only filters reject them.
   const admitted = new Map(segments.map((segment) => [normalizeOrderEntry(segment), segment]));
-  const preserved = (existingPath?.split(path.delimiter) ?? []).flatMap((segment) => {
+  const preserved = (existingPath?.split(platformPath.delimiter) ?? []).flatMap((segment) => {
     const trimmed = segment.trim();
     const normalized = platformPath.normalize(trimmed);
     // Keep admitted spellings because the audit distinguishes trailing separators.
@@ -158,5 +247,6 @@ export function mergeServicePath(
     ...segments.filter((segment) => !existing.has(normalizeOrderEntry(segment))),
     ...preserved,
   ];
-  return ordered.length > 0 ? ordered.join(path.delimiter) : undefined;
+  const result = platform === "linux" ? policy.prioritizeRuntime(ordered, executable) : ordered;
+  return result.length > 0 ? result.join(platformPath.delimiter) : undefined;
 }
