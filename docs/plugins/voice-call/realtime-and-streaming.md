@@ -209,7 +209,33 @@ The failure can come from carrier hangup or local finalization after hangup succ
 Inspect that call's status and logs before retrying; an active local record does not
 necessarily mean the carrier call is still connected.
 
-### Hangup detection
+### Long prepared statements
+
+OpenAI response-mode calls can deliver a long prepared opening or later `speak`
+statement in bounded passages. The shorter `say` steering route retains its existing
+500-character limit. The next passage starts only after generation
+finishes and the carrier acknowledges playback. This prevents the model from
+filling the audio queue faster than the listener can hear it.
+
+Opening greetings stay protected from caller speech, including the gaps between
+passages. For a long opening, caller input stays live before the first greeting audio.
+Protection then lasts through the final carrier playback acknowledgment.
+
+Later statements follow the call's interruption setting. When interruptions are
+enabled, the caller can interrupt with a question and hear the answer without
+restarting the reading. On a later turn, ask in your own words to pick up where
+you left off. The voice model interprets the request; there is no fixed phrase.
+Resume repeats the last unacknowledged passage so unheard words are not skipped.
+Ask to stop entirely to discard the remainder without ending the call.
+The host supplies new prepared statements; the control tool cannot start or replace
+them. Host-supplied passages are spoken directly, not routed back through the tool.
+
+This does not guarantee unlimited spontaneous model replies: those are not known
+text that the host can split in advance. Other providers, including continuous/native-delegation providers,
+retain their existing delivery path. The audio queue's overflow protection stays
+enabled; text length alone cannot guarantee how much audio a model produces.
+
+## Hangup detection
 
 Realtime calls normally end when the carrier sends a stream stop event or closes
 the media WebSocket. If an intermediary does not promptly forward that close,
