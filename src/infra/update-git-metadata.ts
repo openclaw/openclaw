@@ -172,7 +172,7 @@ export async function readGitRemoteFetchRefs(
   }
   const refspecs = configured === "" ? ["HEAD"] : configured.replace(/\0$/u, "").split("\0");
   const sources = refspecs
-    .filter((ref) => ref && !ref.startsWith("^"))
+    .filter((ref) => !ref.startsWith("^"))
     .map((ref) => ref.replace(/^\+/u, "").split(":", 1)[0]!);
   const refs = new Set<string>();
   // Query one configured source at a time: unrelated namespaces cannot consume the output cap,
