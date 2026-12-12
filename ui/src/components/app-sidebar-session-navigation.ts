@@ -541,7 +541,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     this.onUpdateSidebarEntries?.(this.sidebarEntries.filter((entry) => entry !== serialized));
   }
 
-  protected visibleSessionRowsInOrder = (): SidebarRecentSession[] => {
+  visibleSessionRowsInOrder = (): SidebarRecentSession[] => {
     const rows = this.selectedAgentSessionRows(this.getSessionNavigationState());
     const { visibleRows } = this.zonedVisibleSections(rows);
     return sidebarVisibleRowsInOrder(this.reconciledSidebarZone(rows), visibleRows, this);
@@ -549,13 +549,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   protected visibleSessionTreeInOrder(): SidebarRecentSession[] {
     return this.sessionProjection.visibleTree(this.visibleSessionRowsInOrder(), this);
-  }
-
-  selectedVisibleSessions(): SidebarRecentSession[] {
-    if (this.selectedSessionKeys.size === 0) {
-      return [];
-    }
-    return this.visibleSessionRowsInOrder().filter((row) => this.selectedSessionKeys.has(row.key));
   }
 
   handleSessionRowClick(event: MouseEvent, session: SidebarRecentSession) {
