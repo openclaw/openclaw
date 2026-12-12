@@ -39,7 +39,7 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { runDoctorAgentDatabaseOperationAsync } from "./doctor-agent-database-operation.js";
-import { backupDoctorSqliteDatabases } from "./doctor-migration-backup.js";
+import { backupDoctorMigrationDatabases } from "./doctor-migration-backup.js";
 import type { DoctorSqliteMaintenanceAuthority } from "./doctor-sqlite-maintenance-lock.js";
 import {
   rewriteDoctorSessionEntries,
@@ -356,13 +356,15 @@ export async function repairLegacySessionEntryStates(params: {
         }
       };
       assertCurrent();
-      const backup = await backupDoctorSqliteDatabases({
+      const pendingDatabasePaths = plan.pending.map(({ target }) => target.sqlitePath);
+      const databasePaths = (
+        params.deferToMediaPreparation ? plan.inspectedTargets : plan.targets
+      ).map((target) => target.sqlitePath);
+      const backup = await backupDoctorMigrationDatabases({
         env: params.env,
-        pendingDatabasePaths: plan.pending.map(({ target }) => target.sqlitePath),
-        databasePaths: (params.deferToMediaPreparation ? plan.inspectedTargets : plan.targets).map(
-          (target) => target.sqlitePath,
-        ),
-        authority: { assertCurrent },
+        pendingDatabasePaths,
+        databasePaths,
+        sqliteAuthority: { assertCurrent },
       });
       assertCurrent();
       note(backup.changes.map((change) => `- ${change}`).join("\n"), "Session SQLite backups");
