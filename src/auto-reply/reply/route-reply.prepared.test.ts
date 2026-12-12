@@ -9,7 +9,6 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
-import { shouldSkipReplyPart } from "../../infra/outbound/source-delivery-plan.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -39,6 +38,7 @@ function prepare(payload: ReplyPayload) {
 
 describe("prepared reply routing", () => {
   const fixtures = installRouteReplyFixture();
+  const room = { channel: destination.channel, to: destination.to };
   let visible: ReplyPayload[];
   let beforeDelivery: (() => Promise<void>) | undefined;
 
@@ -175,20 +175,15 @@ describe("prepared reply routing", () => {
     }
     if (mode === "held") {
       expect(result.queueCustody).toBe("held");
+      expect(delivery).toEqual({ status: "pending", route: room });
+      return;
     }
-    if (mode === "caption") {
-      expect(shouldSkipReplyPart(delivery, destination)).toBe(true);
-    }
-    const missing = mediaUrls.filter(
-      (_, index) => !shouldSkipReplyPart(delivery, destination, index),
-    );
-    expect(missing).toEqual(
-      mode === "held"
-        ? []
-        : mode === "caption"
-          ? mediaUrls
-          : mediaUrls.slice(mode === "permanent" ? 2 : 1),
-    );
+    const remaining =
+      mode === "permanent" ? ["rejected", undefined] : mediaUrls.slice(1).map(() => undefined);
+    expect(delivery).toMatchObject({
+      route: room,
+      mediaRoutes: mode === "caption" ? [] : [room, ...remaining],
+    });
   });
 
   it.each(["reorder", "group", "split-caption", "text-progress", "fallback"])(
@@ -267,25 +262,25 @@ describe("prepared reply routing", () => {
             evidence = r;
           },
         });
-        const skipText = shouldSkipReplyPart(evidence, destination);
-        const skipFiles = files.map((_, i) => shouldSkipReplyPart(evidence, destination, i));
         if (reordered) {
           expect(sent).toEqual(files.toReversed());
         }
         if (mode === "text-progress") {
-          expect(skipText).toBe(false);
+          expect(evidence).toBeUndefined();
           return;
         }
         expect(result.ok).toBe(false);
-        if (mode === "split-caption") {
-          expect(skipFiles[0]).toBe(true);
-          expect(skipText).toBe(false);
-          return;
-        }
-        expect(skipText).toBe(true);
-        expect(skipFiles).toEqual(
-          mode === "fallback" ? [false, false] : reordered ? [false, true] : [true, false],
-        );
+        expect(evidence).toMatchObject({
+          route: mode === "split-caption" ? undefined : room,
+          mediaRoutes:
+            mode === "fallback"
+              ? []
+              : mode === "split-caption"
+                ? [room]
+                : reordered
+                  ? [undefined, room]
+                  : [room, undefined],
+        });
       } finally {
         if (reordered) {
           resetGlobalHookRunner();
