@@ -30,7 +30,7 @@ const diaryReview = Type.Object(
                 excerpt: Type.Optional(
                   Type.String({
                     minLength: 1,
-                    maxLength: Evidence.properties.quote.maxLength,
+                    ...Evidence.properties.quote,
                     description:
                       "Additional verbatim context that locates the quote in this entry.",
                   }),
