@@ -54,7 +54,6 @@ export { resolveChannelMediaMaxBytes } from "../channels/plugins/media-limits.js
 export {
   formatChannelMediaLimitExceeded,
   resolveChannelMediaLimit,
-  type ChannelMediaDirection,
   type ChannelMediaLimit,
 } from "../media/configured-max-bytes.js";
 export {
