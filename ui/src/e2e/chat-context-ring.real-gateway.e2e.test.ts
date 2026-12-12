@@ -711,6 +711,7 @@ suite.define(() => {
           // Tokens advance only once the first usage read is in flight.
           const advance = createDeferred();
           const gate = createDeferred();
+          const finalStep = createDeferred();
           provider.script.push(
             { kind: "exec", command: "echo step-1", input: 40_000 },
             {
@@ -723,7 +724,11 @@ suite.define(() => {
               release: gate.promise,
               next: { kind: "exec", command: "echo step-3", input: 60_000 },
             },
-            { kind: "text", text: "All steps finished.", input: 70_000 },
+            {
+              kind: "hold",
+              release: finalStep.promise,
+              next: { kind: "text", text: "All steps finished.", input: 70_000 },
+            },
           );
           const header = () => popover(page).locator(".context-usage__context-value").textContent();
           const before = usage.state.requests.length;
@@ -793,18 +798,38 @@ suite.define(() => {
           expect(provisional.cost).toMatch(/^≥ \$/);
           usage.state.costScale += 1;
           gate.resolve();
+          // Hold the last model step until the ring shows the intermediate count, so every read
+          // requested after this boundary follows it and the final count is unknown before it.
+          const servedBeforeFinal = provider.servedAt.length;
+          await expect
+            .poll(() => provider.servedAt.length, { timeout: 30_000 })
+            .toBeGreaterThan(servedBeforeFinal);
+          let intermediate = await header();
+          await expect
+            .poll(
+              async () => {
+                const shown = await header();
+                const stable = shown === intermediate;
+                intermediate = shown;
+                return stable;
+              },
+              { intervals: [1_000], timeout: 30_000 },
+            )
+            .toBe(true);
+          const finalBoundary = usage.state.requests.length;
+          finalStep.resolve();
           await chatControls(page).stop.waitFor({ state: "hidden", timeout: 60_000 });
+          await expect.poll(header, { timeout: 30_000 }).not.toBe(intermediate);
+          const finalHeader = await header();
           usage.release();
           await settle(page);
-          // The final token count exists only once the provider served the last step, so the
-          // settled figures must come from a complete reply to the newest read requested after it.
-          const finalServedAt = provider.servedAt.at(-1) ?? Infinity;
+          // The settled figures must come from a complete reply to the newest read requested after
+          // the boundary, while the ring stays on the final count.
           const settled = () => {
-            const last = usage.state.requests.findLast((request) => request.key === alpha.key);
-            const reply =
-              last && last.at > finalServedAt
-                ? usage.state.responses.find((response) => response.id === last.id)
-                : undefined;
+            const last = usage.state.requests
+              .slice(finalBoundary)
+              .findLast((request) => request.key === alpha.key);
+            const reply = last && usage.state.responses.find((response) => response.id === last.id);
             return reply?.ok && !reply.computing && !reply.partial && reply.totalCost !== null
               ? reply
               : undefined;
@@ -818,6 +843,7 @@ suite.define(() => {
                 const shown = displayedUsd(await sessionCell(page, "Cost"));
                 const rate = shownRate(await sessionCell(page, "Cache"));
                 return (
+                  (await header()) === finalHeader &&
                   expected !== undefined &&
                   expected.totalCost !== null &&
                   expected.cacheHitRate !== null &&
@@ -838,7 +864,9 @@ suite.define(() => {
               cache: await sessionCell(page, "Cache"),
               cost: await sessionCell(page, "Cost"),
             },
-            finalServedAt,
+            intermediate,
+            finalHeader,
+            finalBoundary,
             settledReply: settled(),
             usageRequests: usage.state.requests.length - before,
             header: await header(),
