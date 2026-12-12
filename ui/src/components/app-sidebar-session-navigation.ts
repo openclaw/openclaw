@@ -889,11 +889,13 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   agentUnreadCount(agentId: string): number {
     const normalized = normalizeAgentId(agentId);
-    const rows =
-      this.sidebarAgentsMode === "chip" && normalized !== this.expandedAgentId()
-        ? rosterActivityStore(this.context).snapshot.result?.sessions
-        : this.selectedAgentSessionResult(normalized)?.sessions;
-    return this.sessionProjection.agentUnreadCount(normalized, rows ?? [], this);
+    const cached = this.selectedAgentSessionResult(normalized)?.sessions ?? [];
+    const roster =
+      normalized === this.expandedAgentId() ? undefined : this.sessionData.chipUnreadRows;
+    const rows = roster
+      ? [...new Map([...cached, ...roster].map((row) => [row.key, row])).values()]
+      : cached;
+    return this.sessionProjection.agentUnreadCount(normalized, rows, this);
   }
 
   otherAgentsHaveUnread(): boolean {
