@@ -9,11 +9,7 @@ import {
 } from "@openclaw/acp-core/runtime/session-identity";
 import type { AcpRuntime, AcpRuntimeHandle } from "@openclaw/acp-core/runtime/types";
 import { logVerbose } from "../../globals.js";
-import {
-  AcpRuntimeError,
-  toAcpRuntimeError,
-  withAcpRuntimeErrorBoundary,
-} from "../runtime/errors.js";
+import { AcpRuntimeError, withAcpRuntimeErrorBoundary } from "../runtime/errors.js";
 import {
   matchesAcpSessionControlBinding,
   resolveAcpSessionControlOwner,
@@ -23,7 +19,6 @@ import { assertAcpSessionMutationEntry } from "../runtime/session-meta-entry.ker
 import type { ManagerRuntimeHandleCache } from "./manager.runtime-handle-cache.js";
 import {
   assertAcpRuntimeOwnerSupport,
-  isAcpOwnerRepairRequired,
   persistedAcpRuntimeHandle,
 } from "./manager.runtime-owner.js";
 import type {
@@ -35,7 +30,6 @@ import type {
 import {
   assertCurrentAcpActor,
   createSupersededActorError,
-  isSupersededActorError,
   hasLegacyAcpIdentityProjection,
   resolveAcpAgentFromSessionKey,
 } from "./manager.utils.js";
@@ -203,7 +197,6 @@ export async function ensureManagerRuntimeHandle(
       throw error;
     }
   };
-  let ensured: AcpRuntimeHandle;
   if (shouldPrepareFreshPersistentSession) {
     if (expectedControlBinding || params.readAcpControl?.()) {
       await assertControlBindingCurrent();
@@ -216,47 +209,7 @@ export async function ensureManagerRuntimeHandle(
     });
     assertCurrentAcpActor(isCurrentActor(), params.sessionKey);
   }
-  if (persistedResumeSessionId) {
-    try {
-      ensured = await ensureSession(persistedResumeSessionId);
-    } catch (error) {
-      const acpError = toAcpRuntimeError({
-        error,
-        fallbackCode: "ACP_SESSION_INIT_FAILED",
-        fallbackMessage: "Could not initialize ACP session runtime.",
-      });
-      if (!isCurrentActor()) {
-        throw acpError;
-      }
-      params.assertActive?.();
-      if (
-        isAcpOwnerRepairRequired(acpError) ||
-        isSupersededActorError(acpError) ||
-        acpError.code !== "ACP_SESSION_INIT_FAILED"
-      ) {
-        throw acpError;
-      }
-      logVerbose(
-        `acp-manager: resume init failed for ${params.sessionKey}; retrying without persisted ACP session id: ${acpError.message}`,
-      );
-      if (identityForEnsure) {
-        const {
-          acpxSessionId: _staleAcpxSessionId,
-          agentSessionId: _staleAgentSessionId,
-          ...retryIdentity
-        } = identityForEnsure;
-        // The persisted resume identifiers already failed, so do not merge them back into the
-        // fresh named-session handle returned by the retry path.
-        identityForEnsure = {
-          ...retryIdentity,
-          state: "pending",
-        };
-      }
-      ensured = await ensureSession();
-    }
-  } else {
-    ensured = await ensureSession();
-  }
+  const ensured = await ensureSession(persistedResumeSessionId);
 
   const now = Date.now();
   const effectiveCwd = normalizeText(ensured.cwd) ?? cwd;

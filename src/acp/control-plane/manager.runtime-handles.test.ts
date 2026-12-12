@@ -328,7 +328,7 @@ describe("AcpSessionManager runtime handles", () => {
     },
   );
 
-  it("prefers the agent resume id then retries fresh without resurrecting stale identifiers", async () => {
+  it("preserves a persistent conversation when resume initialization fails", async () => {
     const f = fixture({
       identity: resolvedIdentity({
         acpxSessionId: "acpx-sid-stale",
@@ -347,23 +347,21 @@ describe("AcpSessionManager runtime handles", () => {
         backendSessionId: "acpx-sid-fresh",
       };
     });
-    f.getStatus.mockResolvedValue({
-      summary: "status=alive",
-      backendSessionId: "acpx-sid-fresh",
-      details: { status: "alive" },
+    await expect(f.run()).rejects.toMatchObject({
+      code: "ACP_SESSION_INIT_FAILED",
+      message: "failed to resume persisted ACP session",
     });
-    await f.run();
-    expect(f.ensureSession).toHaveBeenCalledTimes(2);
+    expect(f.ensureSession).toHaveBeenCalledOnce();
     expect(f.ensureSession.mock.calls[0]?.[0]).toMatchObject({
       sessionKey: f.target.sessionKey,
       agent: "codex",
       resumeSessionId: "agent-sid-stale",
     });
-    expect(f.ensureSession.mock.calls[1]?.[0].resumeSessionId).toBeUndefined();
-    expect(f.runTurn.mock.calls[0]?.[0].handle.backendSessionId).toBe("acpx-sid-fresh");
-    expect(f.runTurn.mock.calls[0]?.[0].handle.agentSessionId).toBeUndefined();
-    expect(f.persisted.currentMeta.identity?.acpxSessionId).toBe("acpx-sid-fresh");
-    expect(f.persisted.currentMeta.identity?.agentSessionId).toBeUndefined();
+    expect(f.runTurn).not.toHaveBeenCalled();
+    expect(f.persisted.currentMeta.identity).toMatchObject({
+      acpxSessionId: "acpx-sid-stale",
+      agentSessionId: "agent-sid-stale",
+    });
   });
 });
 
