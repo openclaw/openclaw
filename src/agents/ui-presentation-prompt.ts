@@ -29,7 +29,7 @@ export function buildUiPresentationPrompt(params: {
       !showWidgetToolName &&
       "Custom authoring is unavailable this turn, not unsupported.",
     portalToolName &&
-      `App previews: \`${portalToolName}\`.${screenToolName ? "" : " No `screen` this turn; use Control UI → Portals."}`,
+      `App previews: \`${portalToolName}\`.${screenToolName ? "" : " If `screen` cannot run this turn, use Control UI → Portals."}`,
   ].filter(Boolean);
   return lines.length > 0 ? ["## UI Presentation", ...lines].join("\n") : "";
 }

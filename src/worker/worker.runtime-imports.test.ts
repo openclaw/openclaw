@@ -75,6 +75,7 @@ describe("worker runtime imports during admission", () => {
         "hello-frame-received",
         "hello-ok-received",
         "turn-runtime-imported",
+        "github-ready",
       ]);
     }
   });

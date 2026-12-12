@@ -27,6 +27,7 @@ import {
   createSwarmCollectorWriteAuthority,
   resolveSwarmCollectorToolContext,
 } from "../agents/openclaw-tools.swarm.js";
+import type { OpenClawSharedToolsOptions } from "../agents/openclaw-tools.types.js";
 import { resolveSandboxRuntimeStatusAsync } from "../agents/sandbox/runtime-status.js";
 import { createScheduledMessageInvocationAdmission } from "../agents/scheduled-message-invocation.js";
 import { resolveScheduledToolCallerContext } from "../agents/scheduled-tool-policy.js";
@@ -72,6 +73,7 @@ import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { resolveOperatorScopedToolDenylist } from "../security/dangerous-tools.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
+import type { SkillSnapshot } from "../skills/types.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
 import {
   captureGatewayToolResolutionAuthority,
@@ -97,6 +99,7 @@ export async function resolveGatewayScopedTools(
     messageActionTurnCapability?: string;
     /** Host-minted audience from a run-bound loopback grant; ignored on other surfaces. */
     memoryAudience?: MemoryAudience;
+    getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
     authProfileStore?: AuthProfileStore;
     agentDir?: string;
     onYield?: (message: string, acknowledgment?: string) => Promise<void> | void;
@@ -131,6 +134,7 @@ export async function resolveGatewayScopedTools(
     nodeExecAvailable?: (node?: string) => boolean;
     pairedNodeComputerUse?: import("../agents/computer-use-node-capabilities.js").PreparedPairedComputerUse;
     skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
+    skillsSnapshot?: SkillSnapshot;
     /**
      * Configured MCP tools owned by the caller: a run for an exclusive CLI grant,
      * or one standalone invocation. They enter the same policy pipeline as
@@ -413,6 +417,7 @@ export async function resolveGatewayScopedTools(
     assertInputCommitAllowed: params.assertInputCommitAllowed,
     assertInvocationCurrent,
     memoryAudience: surface === "loopback" ? params.memoryAudience : undefined,
+    getCurrentUserMessages: surface === "loopback" ? params.getCurrentUserMessages : undefined,
     ...(swarmCollectorContext
       ? {
           swarmCollector: true,
@@ -495,7 +500,23 @@ export async function resolveGatewayScopedTools(
     nodeExecSurface &&
     execDefaults?.canRequestNode === true &&
     params.nodeExecAvailable?.(execDefaults.node) === true
-      ? execDefaults
+      ? {
+          ...execDefaults,
+          // Prepared defaults already include session overrides and host floors.
+          // Bind the turn model last without replaying those policy layers.
+          ...projectAgentToolsExecPolicy({
+            options: { config: params.cfg },
+            execConfig: {
+              ...execDefaults,
+              mode:
+                resolveExactExecModeFromPolicy(execDefaults) === null
+                  ? undefined
+                  : execDefaults.mode,
+            },
+            agentId: policyAgentId,
+            model: { provider: params.modelProvider, id: params.modelId },
+          }),
+        }
       : undefined;
   const includeNodeExecTool = nodeExecDefaults !== undefined;
   const execConfig = includeNodeExecTool
@@ -508,6 +529,7 @@ export async function resolveGatewayScopedTools(
     surface === "loopback" && (includeMediatedBaseCodingTools || includeMediatedShellTools)
       ? await createOpenClawCodingToolsInternalAsync({
           ...commonToolOptions(),
+          skillsSnapshot: sandboxed ? undefined : params.skillsSnapshot,
           sessionEventSourcePolicy: params.sessionEventSourcePolicy,
           agentId: policyAgentId,
           sessionKey: runtimePolicySessionKey,

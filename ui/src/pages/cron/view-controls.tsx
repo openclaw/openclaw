@@ -11,10 +11,13 @@ import { t } from "../../lib/reactive/i18n.ts";
 import type { CronJobActionProps, CronProps } from "./view-types.ts";
 
 registerCronEnglish();
-export function ErrorBanner(props: { error: string | null; reads?: CronProps["reads"] }) {
+export function ErrorBanner(props: Pick<CronProps, "error" | "statusError" | "reads">) {
   const modelRequest = createMemo(() => props.reads?.modelRequest());
   return (
     <>
+      <Show when={props.statusError}>
+        {(message) => <InlineAlert tone="danger">{message()}</InlineAlert>}
+      </Show>
       {props.error ? (
         <InlineAlert tone="danger">{props.error}</InlineAlert>
       ) : props.reads ? (

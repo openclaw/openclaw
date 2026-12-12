@@ -129,6 +129,8 @@ export type Row = Pick<GatewaySessionRow, "hasMessages"> & {
   hasBoard?: boolean;
   membership: ReadonlySet<string>;
   parents: Set<string>;
+  /** Last published live controller for this entry; never used to grant access. */
+  disclosureControllerKey?: string;
   generation: string | symbol;
   /** Exact private reads retain their session claim only for the consuming frame. */
   privateSource?: { identity: SessionActorVersion["epoch"]; assertCurrent(): void };
@@ -202,9 +204,7 @@ export type Query = {
 export type Inputs = Parameters<typeof rowProjection.readSessionRowInputs>[0];
 export type SnapshotOptions = Pick<Inputs, "now" | "excludedChildKeys"> & {
   childActivity?: SessionChildActivity;
-  backgroundProcessActivity?: Parameters<
-    typeof rowProjection.presentSessionRow
-  >[1]["backgroundProcessActivity"];
+  yieldWait?: Parameters<typeof rowProjection.presentSessionRow>[1]["yieldWait"];
   includeDerivedTitles?: boolean;
   includeLastMessage?: boolean;
   active?: boolean;
@@ -395,6 +395,14 @@ export type MaterializedRow = EntryRow & Required<Pick<Row, "materialized">>;
 export function hasEntry(row: Row | undefined): row is EntryRow {
   return Boolean(row?.entry);
 }
+export function hasPendingSessionRowMetadata(row: Row) {
+  return (
+    row.unresolvedDatabaseFacts ||
+    row.entryAcquisitionPending ||
+    row.sharingEntry !== row.storedEntry
+  );
+}
+
 export function ready(row: Row | undefined): row is MaterializedRow {
   // Acquisition can advance metadata before rendering, including after pending facts expire.
   return Boolean(
@@ -505,7 +513,7 @@ export function present(
     activeModel: active ? (live ?? undefined) : record.fallbackModel,
     excludedChildKeys: options.excludedChildKeys,
     childActivity: options.childActivity,
-    backgroundProcessActivity: options.backgroundProcessActivity,
+    yieldWait: options.yieldWait,
     preparedRunState: options.preparedRunState,
   });
   Object.assign(row, options.preparedFacts ?? record.facts?.present());
@@ -666,6 +674,7 @@ export function readSessionRowLineage(
     parents,
     // Agent and cron classification depend only on the unchanged row key.
     selection:
+      selection.pinnedAt === previous.pinnedAt &&
       selection.isDock === previous.isDock &&
       selection.isSystem === previous.isSystem &&
       selection.isSubagent === previous.isSubagent &&

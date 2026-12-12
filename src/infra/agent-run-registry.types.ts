@@ -17,6 +17,7 @@ export type { AutomationResult } from "../../packages/gateway-protocol/src/schem
 
 /** Per-run metadata used to stamp events and gate Control UI visibility. */
 export type AgentRunContext = {
+  execSourceRunId?: string;
   onRestartResumeSaved?: RestartResumeNotice;
   /** Trusted refusal fact consumed only by this run's existing terminal mutation. */
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
@@ -45,7 +46,8 @@ export type AgentRunContext = {
    * Set when a candidate handed its settled, replay-unsafe turn to model fallback.
    * Later candidates of this run continue the transcript instead of resubmitting input.
    */
-  transcriptContinuation?: { unsettledTail: boolean };
+  transcriptContinuation?: { unsettledTail: boolean; includeToolFailureInstruction?: boolean };
+  reactivelyRefreshedAccounts?: Set<string>;
   /** Active provider-owned local wait; cleared on first response or call settlement. */
   localModelWait?: { requestId: string };
   activeModel?: AgentRunModel;

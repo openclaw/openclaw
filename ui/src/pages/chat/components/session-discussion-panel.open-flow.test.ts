@@ -181,7 +181,7 @@ describe("session discussion panel", () => {
     });
 
     await vi.waitFor(async () => {
-      expect(emptyStateText(panel)).toContain("cannot be embedded");
+      expect(emptyStateText(panel)).toContain("OpenClaw can’t show this discussion here.");
     });
     expect(panel.querySelector("iframe")).toBeNull();
     expect(panel.querySelector("a")).toBeNull();

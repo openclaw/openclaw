@@ -337,6 +337,7 @@ export async function captureGatewayServiceDefinitionBackup(
   backupPaths.push(receiptPath(receipt));
   await hooks.beforeWrite();
   return {
+    receipt,
     backupPaths,
     hooks,
     finish: async () => {

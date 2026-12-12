@@ -62,10 +62,7 @@ import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 import { readUpdateChannelConfig } from "./update-command-config.js";
 import type { UpdateCommandExecutor } from "./update-command-executor.js";
 import { admitUpdatePackageRoot } from "./update-command-package-activation.js";
-import {
-  inspectCheckoutLinkPackageSwitch,
-  inspectNpmGlobalDestination,
-} from "./update-command-package-destination.js";
+import { inspectNpmGlobalDestination } from "./update-command-package-destination.js";
 import { UnreportedUpdateAdmissionOutcome, type RefuseUpdate } from "./update-command-result.js";
 import { recordUpdateCommandTarget, type prepareUpdateCommand } from "./update-command-run.js";
 import { resolvePackageRuntimePreflight } from "./update-command-runtime-preflight.js";
@@ -336,7 +333,7 @@ export async function resolveUpdateCommandTarget(
       let managedServiceNodeRunner: string | undefined;
       let packageUpdateNodeRunner: string | undefined;
 
-      if (updateInstallKind === "package") {
+      if (updateInstallKind === "package" && !switchToPackage) {
         managedServicePlan ??= await resolveManagedServicePackageUpdatePlan({
           root,
           pkgOwnership,
@@ -378,89 +375,94 @@ export async function resolveUpdateCommandTarget(
           );
         }
         const ownerRoot = previewFrontend ?? root;
-        const manager = await (malformedConfig ? assertGlobalUpdateOwner : resolveGlobalManager)({
-          root: ownerRoot,
-          installKind,
-          timeoutMs: updateStepTimeoutMs,
-          pkgOwnership,
-          serviceUnitTarget: managedServicePlan?.serviceUnitTarget,
-        }).catch(async (error: unknown) => {
-          if (hasCommandProcessCleanupError(error) || !(error instanceof UpdatePreMutationError)) {
-            throw error;
-          }
-          const report = {
-            root,
-            before: { version: currentVersion },
-            serviceRoot: managedServiceRoot,
-            installKind,
-            reason: error.reason,
-            message: error.message,
-            failureFacts: error.failureFacts,
-            ...reportOptions,
-            controlPlaneUpdateSentinelMeta,
-          };
-          throw new UnreportedUpdateAdmissionOutcome(
-            report,
-            error.reason === "git-version-unsupported" ? undefined : { exitCode: 0 },
-          );
-        });
+        const manager = switchToPackage
+          ? "npm"
+          : await (malformedConfig ? assertGlobalUpdateOwner : resolveGlobalManager)({
+              root: ownerRoot,
+              installKind,
+              timeoutMs: updateStepTimeoutMs,
+              pkgOwnership,
+              serviceUnitTarget: managedServicePlan?.serviceUnitTarget,
+            }).catch(async (error: unknown) => {
+              if (
+                hasCommandProcessCleanupError(error) ||
+                !(error instanceof UpdatePreMutationError)
+              ) {
+                throw error;
+              }
+              const report = {
+                root,
+                before: { version: currentVersion },
+                serviceRoot: managedServiceRoot,
+                installKind,
+                reason: error.reason,
+                message: error.message,
+                failureFacts: error.failureFacts,
+                ...reportOptions,
+                controlPlaneUpdateSentinelMeta,
+              };
+              throw new UnreportedUpdateAdmissionOutcome(
+                report,
+                error.reason === "git-version-unsupported" ? undefined : { exitCode: 0 },
+              );
+            });
         if (manager) {
           packageManager = manager;
           recordUpdateCommandTarget(opts.run, {
             target: { kind: updateInstallKind, tag, installationMethod: `${manager}-global` },
           });
-          packageInstallTarget = await resolveGlobalInstallTarget({
-            manager:
-              manager === "bun" && packageUpdateNodeRunner && isBunRuntime(packageUpdateNodeRunner)
-                ? { manager, command: packageUpdateNodeRunner }
-                : manager,
-            runCommand: runCommandWithTimeout,
-            timeoutMs: updateStepTimeoutMs,
-            pkgRoot: ownerRoot,
-            honorPackageRoot:
-              managedServiceRootRedirect !== null ||
-              managedServiceRoot !== undefined ||
-              managedServiceNodeRunner !== undefined,
-            packageName: installedPackageName,
-            pkgOwnership,
-          });
-          packageInstallEnv = await createGlobalInstallEnv(undefined, packageInstallTarget);
-          if (packageUpdateNodeRunner) {
-            // Candidate staging runs npm lifecycle scripts before the runtime preflight rebinds PATH.
-            packageInstallEnv = withNodeRuntimePath(packageInstallEnv, packageUpdateNodeRunner);
-          }
-          if (packageInstallTarget.manager === "npm" && !previewFrontend) {
-            const destination = await inspectNpmGlobalDestination(root, packageInstallTarget, opts);
-            if (destination.kind !== "owned" && destination.kind !== "empty") {
-              await refuseUpdate(destination.reason, destination.message, destination.failureFacts);
+          if (!switchToPackage) {
+            packageInstallTarget = await resolveGlobalInstallTarget({
+              manager:
+                manager === "bun" &&
+                packageUpdateNodeRunner &&
+                isBunRuntime(packageUpdateNodeRunner)
+                  ? { manager, command: packageUpdateNodeRunner }
+                  : manager,
+              runCommand: runCommandWithTimeout,
+              timeoutMs: updateStepTimeoutMs,
+              pkgRoot: ownerRoot,
+              honorPackageRoot:
+                managedServiceRootRedirect !== null ||
+                managedServiceRoot !== undefined ||
+                managedServiceNodeRunner !== undefined,
+              packageName: installedPackageName,
+              pkgOwnership,
+            });
+            packageInstallEnv = await createGlobalInstallEnv(undefined, packageInstallTarget);
+            if (packageUpdateNodeRunner) {
+              // Candidate staging runs npm lifecycle scripts before the runtime preflight rebinds PATH.
+              packageInstallEnv = withNodeRuntimePath(packageInstallEnv, packageUpdateNodeRunner);
+            }
+            if (packageInstallTarget.manager === "npm" && !previewFrontend) {
+              const destination = await inspectNpmGlobalDestination(
+                root,
+                packageInstallTarget,
+                opts,
+              );
+              if (destination.kind !== "owned" && destination.kind !== "empty") {
+                await refuseUpdate(
+                  destination.reason,
+                  destination.message,
+                  destination.failureFacts,
+                );
+                return undefined;
+              }
+              if (destination.kind === "owned" && destination.interruptedLink) {
+                warn(
+                  `${opts.dryRun ? "Would restore" : "Restored"} the npm package link an interrupted update left at ${destination.interruptedLink}.`,
+                );
+              }
+              if (destination.kind === "owned" && destination.releaseBoundService) {
+                warn(destination.releaseBoundService.warning);
+                packageInstallTarget = destination.releaseBoundService.installTarget;
+              }
+            }
+            const npmLifecycleGate = resolveNpmLifecyclePolicyGate(packageInstallTarget);
+            if (npmLifecycleGate.error) {
+              await refuseUpdate("npm lifecycle policy preflight", npmLifecycleGate.error);
               return undefined;
             }
-            if (destination.kind === "owned" && destination.interruptedLink) {
-              warn(
-                `${opts.dryRun ? "Would restore" : "Restored"} the npm package link an interrupted update left at ${destination.interruptedLink}.`,
-              );
-            }
-            if (destination.kind === "owned" && destination.releaseBoundService) {
-              warn(destination.releaseBoundService.warning);
-              packageInstallTarget = destination.releaseBoundService.installTarget;
-            }
-          }
-          if (switchToPackage && packageInstallTarget.packageRoot) {
-            // The retained dry-run route previews the package destination.
-            if (
-              packageInstallTarget.manager === "npm" &&
-              managedServicePlan?.service &&
-              prepared.shouldRestart &&
-              process.platform !== "win32"
-            ) {
-              managedServiceRoot ??= discoveredRoot;
-            }
-            root = packageInstallTarget.packageRoot;
-          }
-          const npmLifecycleGate = resolveNpmLifecyclePolicyGate(packageInstallTarget);
-          if (npmLifecycleGate.error) {
-            await refuseUpdate("npm lifecycle policy preflight", npmLifecycleGate.error);
-            return undefined;
           }
           recordUpdateCommandTarget(opts.run, {
             step: { step: "installation-inspection", status: "completed", endedAtMs: Date.now() },
@@ -585,26 +587,6 @@ export async function resolveUpdateCommandTarget(
             if (canResolveRegistryVersionForPackageTarget(tag)) {
               packageInstallSpec = packageSpec(targetVersion);
             }
-          }
-          const unsafeSwitch =
-            switchToPackage &&
-            (await inspectCheckoutLinkPackageSwitch({
-              checkoutRoot: discoveredRoot,
-              installTarget: packageInstallTarget,
-              // The plan records a service only when it runs this same installation.
-              serviceRunsCheckout: Boolean(managedServicePlan?.service) && !managedServiceRoot,
-              targetSpec: packageInstallSpec,
-              storedChannel,
-              requestedChannel: channel,
-            }));
-          if (unsafeSwitch) {
-            await refuseUpdate(
-              unsafeSwitch.reason,
-              unsafeSwitch.message,
-              unsafeSwitch.failureFacts,
-              unsafeSwitch.recoverySteps,
-            );
-            return undefined;
           }
         }
       }

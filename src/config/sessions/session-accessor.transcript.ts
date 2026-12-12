@@ -31,7 +31,6 @@ export { readTranscriptMutationAtSync } from "./session-accessor.sqlite-transcri
 export {
   inspectTranscriptEventsSync,
   loadLatestAssistantText as readLatestTranscriptAssistantText,
-  loadTranscriptEventRowsAfterSeqSync,
   loadTranscriptEventsSync,
   loadTranscriptHeaderSync,
   readTranscriptStatsSync,

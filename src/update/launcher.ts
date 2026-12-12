@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { ROOT_VALUE_FLAGS } from "../../cli-root-options.mjs";
 import { GATEWAY_RUN_VALUE_FLAGS } from "../../gateway-run-argv.mjs";
+import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../../gateway-shutdown-budget.mjs";
 import { hasErrnoCode } from "../infra/errno.js";
 import { LAUNCHER_CONFIG_URL } from "./launcher-config.generated.js";
 import { LEGACY_ROLLBACK_SOURCE } from "./legacy-rollback-source.js";
@@ -140,7 +141,8 @@ function startRule(trial) {
 if (!gatewayRun) {
   finishSwitch();
   process.argv[1] = path.join(slot, "dist", "entry.js");
-  await import(pathToFileURL(process.argv[1]).href);
+  // Before activation the slot can still select the entry currently awaiting this launcher.
+  await import(pathToFileURL(process.argv[1]).href + "?release-launcher");
 } else {
   let child;
   let stopping = false;
@@ -161,16 +163,16 @@ if (!gatewayRun) {
       try { process.kill(-child.pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
     }
   }
-  function stopChild() {
+  function stopChild(timeoutMs) {
     if (!child) return;
     if (child.connected) child.send({ type: "openclaw.stop" }, () => {});
-    killTimer ??= setTimeout(forceKill, 15000);
+    killTimer ??= setTimeout(forceKill, timeoutMs);
   }
   function shutdown() {
     if (stopping) return;
     stopping = true;
     clearTimeout(restartTimer);
-    if (child) stopChild();
+    if (child) stopChild(${GATEWAY_SERVICE_STOP_TIMEOUT_MS});
     else process.exit(0);
   }
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, shutdown);
@@ -230,7 +232,7 @@ if (!gatewayRun) {
     let budgetReason = "new build did not become ready in " + budget / 60000 + " min";
     let budgetExpired = false;
     let usageExitCode;
-    const expireBudget = () => { budgetExpired = true; stopChild(); };
+    const expireBudget = () => { budgetExpired = true; stopChild(15000); };
     child = fork(path.join(slot, "dist", "index.js"), childArgs, {
       stdio: ["inherit", "inherit", "pipe", "ipc"],
       env: { ...process.env, OPENCLAW_LAUNCHER_IPC: "1", OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" },
@@ -249,7 +251,7 @@ if (!gatewayRun) {
       if (!attempt) return;
       // Keep only the phase identifier, even if later output displaces it from the tail.
       const text = attempt.stderrTail.subarray(-192).toString("utf8") + chunk.toString("utf8");
-      for (const match of text.matchAll(/\[gateway\] startup (?:phase|trace): ([a-z][a-z0-9.-]{0,95}) (?:starting|\d+(?:\.\d+)?ms) total=/g)) attempt.phase = match[1];
+      for (const match of text.matchAll(/\[gateway\] startup (?:phase|trace): ([a-z][a-z0-9.-]{0,95}) (?:starting|\d+(?:\.\d+)?ms) total=(?:[\d.]+ms; stopped before ready; (failing: [^;\n"]{0,200}))?/g)) attempt.phase = match[2] ? match[1] + " (" + match[2] + ")" : match[1];
       attempt.stderrTail = chunk.length >= 8192
         ? Buffer.from(chunk.subarray(-8192))
         : Buffer.concat([attempt.stderrTail.subarray(Math.max(0, attempt.stderrTail.length + chunk.length - 8192)), chunk]);
@@ -326,9 +328,42 @@ if (!gatewayRun) {
 }
 `;
 
+const publishedLauncherDigests = Object.values({
+  "2026.12.1-beta.1": "f7ebf0b1c3e2c10fa39ab3330b087be685e1a89aafa77b66ce231fe2e0c9a5c1",
+  "2026.12.1-beta.3": "bf65e99a0576f2ebbe41e2ba386fc0ae7dc47ace265c7312b425f5183642128a",
+  "2026.12.1": "d83342e437d373eb3aca49c6f36db8b8d9351983c31397d0db6632f70d65c2cd",
+  "2026.12.6-beta.2": "154b78d4b8f5d279b2d18d6bbd57a0e40b34cec48e6d0332ec78433d708ed6b7",
+  "2026.12.9": "20a167a5e1308dccbc32fc53f832f784059a7a4ff9f37572d2f351f529a82530",
+});
+
+function resolveLauncherPath(prefix: string): string {
+  return path.resolve(prefix, "openclaw-launcher.mjs");
+}
+
+export async function isManagedReleaseLauncher(
+  entry: string,
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  const { hasReleaseUpdateOwner, resolvePrefix } = await import("./store.js");
+  if (entry !== resolveLauncherPath(resolvePrefix(env)) || !(await hasReleaseUpdateOwner(env))) {
+    return false;
+  }
+  const { readRegularFile } = await import("@openclaw/fs-safe/advanced");
+  const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
+  const file = await readRegularFile({
+    filePath: entry,
+    maxBytes: Math.max(Buffer.byteLength(LAUNCHER_SOURCE), 128 * 1024),
+  }).catch(() => null);
+  return (
+    file !== null &&
+    (file.buffer.equals(Buffer.from(LAUNCHER_SOURCE)) ||
+      publishedLauncherDigests.includes(sha256Hex(file.buffer)))
+  );
+}
+
 export async function writeLauncher(prefix: string): Promise<string> {
   await fs.mkdir(prefix, { recursive: true });
-  const launcher = path.resolve(prefix, "openclaw-launcher.mjs");
+  const launcher = resolveLauncherPath(prefix);
   const current = await fs.readFile(launcher, "utf8").catch((error: unknown) => {
     if (!hasErrnoCode(error, "ENOENT")) {
       throw error;

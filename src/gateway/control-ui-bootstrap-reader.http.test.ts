@@ -14,7 +14,7 @@ import { startControlUiFixture } from "./control-ui-fixture.test-support.js";
 
 afterEach(() => resetPluginRuntimeStateForTest());
 
-it("serves configured viewer policy without granting plugin or config access", () =>
+it("serves viewer policy and plugin UI without granting config access", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const root = state.workspaceDir;
     await fs.writeFile(path.join(root, "index.html"), "<html><head></head><body></body></html>");
@@ -57,6 +57,7 @@ it("serves configured viewer policy without granting plugin or config access", (
       root: { kind: "resolved", path: root },
     });
     const origin = `${server.origin}/control`;
+    const pluginPath = "/control/__openclaw__/plugins/control-ui/private-panel/";
     const read = (route: string, scopes?: string, method = "GET") =>
       fetch(`${origin}${route}`, {
         method,
@@ -79,25 +80,31 @@ it("serves configured viewer policy without granting plugin or config access", (
         basePath: "/control",
         embedSandbox,
         pluginAssetsRequireAuth: true,
-        pluginControlUiModules: [],
-        pluginFrameGrants: [],
+        pluginControlUiModules: [
+          { pluginId: "private-panel", entryUrl: expect.stringContaining(pluginPath) },
+        ],
+        pluginFrameGrants: [{ pluginId: "private-panel", path: pluginPath, match: "prefix" }],
       });
       expect(bootstrap.preferences.config).toBeUndefined();
       expect(JSON.stringify(bootstrap)).not.toContain("private-command");
-      expect(response.headers.get("set-cookie")).toBeNull();
+      expect(
+        response.headers.getSetCookie().some((cookie) => cookie.includes(`Path=${pluginPath}`)),
+      ).toBe(true);
       const document = await read("/", "operator.sessions.read");
       expect(document.status).toBe(200);
       const html = await document.text();
       expect(html).toContain(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE);
       expect(html).toContain(`&quot;embedSandbox&quot;:&quot;${embedSandbox}&quot;`);
-      expect(html).not.toMatch(/private-panel|private-command/);
+      expect(html).toContain(pluginPath);
+      expect(html).not.toContain("private-command");
     }
     const admin = await read("/control-ui-config.json", "operator.admin");
     expect(admin.status).toBe(200);
     const full = await admin.json();
     expect(full.pluginControlUiModules).toHaveLength(1);
     expect(full.pluginFrameGrants).toHaveLength(1);
-    expect(full.preferences.config.mcp.servers.privateServer.command).toBe("private-command");
+    expect(full.preferences.config).toBeUndefined();
+    expect(JSON.stringify(full)).not.toContain("private-command");
     const head = await read("/control-ui-config.json", "operator.sessions.read", "HEAD");
     expect(head.status).toBe(200);
     expect(await head.text()).toBe("");
