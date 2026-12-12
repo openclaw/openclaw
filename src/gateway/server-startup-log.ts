@@ -23,6 +23,7 @@ import {
 } from "../infra/bun-sqlite-library.js";
 import { resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { getTrackedWorkerLifecycleSnapshot } from "../infra/worker-cpu.js";
 import { getWorkerComputeCapacity } from "../infra/worker-task-capacity.js";
@@ -77,9 +78,13 @@ export async function logGatewayStartup(params: {
       { useCache: false },
     );
     if (cliPath) {
+      // PATH usually holds a link named `openclaw` (npm's bin link, a converted install's shim).
+      // Node runs the file it points at, so its `openclaw.mjs` forwards through a launcher
+      // marker; read that target, or the link's own name hides the forward.
+      const cliEntry = await realpathOrResolve(cliPath);
       const [gatewayRoot, cli] = await Promise.all([
         resolveOpenClawPackageRoot({ moduleUrl: import.meta.url }),
-        summarizeGatewayServiceLayout({ programArguments: [cliPath, "gateway"] }),
+        summarizeGatewayServiceLayout({ programArguments: [cliEntry, "gateway"] }),
       ]);
       if (
         gatewayRoot &&
