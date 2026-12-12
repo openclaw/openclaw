@@ -21,6 +21,7 @@ import {
   clearRuntimeAuthProfileStoreSnapshots,
   type AuthProfileStore,
 } from "../../auth-profiles.js";
+import { setRuntimeAuthProfileStoreSnapshot } from "../../auth-profiles/runtime-snapshots.js";
 import { registerAgentHarness, getRegisteredAgentHarness } from "../../harness/registry.js";
 import {
   runAgentHarnessAttempt,
@@ -147,6 +148,90 @@ describe("selected route thinking metadata at runtime preparation", () => {
     clearRuntimeAuthProfileStoreSnapshots();
     await state.cleanup();
   });
+
+  const blockedUntil = Date.now() + 5 * 24 * 60 * 60_000;
+  it.each([
+    {
+      name: "a rate-limit cooldown",
+      usage: {
+        cooldownUntil: Date.now() + 60 * 60_000,
+        cooldownReason: "rate_limit",
+        lastRateLimitAt: Date.now(),
+      },
+      rateLimitResetAt: undefined,
+    },
+    {
+      name: "a Codex usage-limit block",
+      usage: {
+        blockedUntil,
+        blockedReason: "subscription_limit",
+        blockedSource: "codex_rate_limits",
+        lastRateLimitAt: Date.now(),
+      },
+      rateLimitResetAt: blockedUntil,
+    },
+  ] satisfies Array<{
+    name: string;
+    usage: NonNullable<AuthProfileStore["usageStats"]>[string];
+    rateLimitResetAt: number | undefined;
+  }>)(
+    "reports $name on the only harness profile as rate_limit with its reset (#206434)",
+    async ({ usage, rateLimitResetAt }) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => {
+          throw new Error("unexpected network request");
+        }),
+      );
+      setRuntimeAuthProfileStoreSnapshot(
+        {
+          version: 1,
+          profiles: {
+            "openai:subscription": { type: "token", provider: "openai", token: "fixture-token" },
+          },
+          usageStats: { "openai:subscription": usage },
+        } satisfies AuthProfileStore,
+        preparedModelRuntime.agentDir,
+      );
+      const runId = "cooldown-rate-limit";
+      const preparing = withPluginRuntimeGenerationScope(preparedModelRuntime, () =>
+        prepareEmbeddedRunRuntime({
+          assertCurrent: () => {},
+          runParams: {
+            runId,
+            admittedRunContext: createTestAdmittedRunContext(runId),
+            sessionId: "cooldown-session",
+            sessionKey: "agent:main:cooldown-session",
+            agentId: "main",
+            prompt: "Reply briefly.",
+            workspaceDir: root,
+            timeoutMs: 5_000,
+            config: preparedModelRuntime.config,
+            thinkLevel: "off",
+            authProfileId: "openai:subscription",
+            authProfileIdSource: "user",
+            allowTransientCooldownProbe: true,
+          },
+          provider: "openai",
+          modelId: MODEL_ID,
+          agentDir: preparedModelRuntime.agentDir,
+          workspaceDir: root,
+          globalLane: "test",
+          hookRunner: undefined,
+          hookContext: { sessionId: "cooldown-session", workspaceDir: root },
+          markStartupStage: () => {},
+          notifyExecutionPhase: () => {},
+          fallbackConfigured: false,
+          preparedModelRuntime,
+        }),
+      );
+      await expect(preparing).rejects.toMatchObject({
+        name: "FailoverError",
+        reason: "rate_limit",
+        rateLimitResetAt,
+      });
+    },
+  );
 
   it.each([
     ["platform", "off"],
