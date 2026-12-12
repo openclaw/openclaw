@@ -372,7 +372,10 @@ may have expired sends nothing.
 When a session whose last settled reply had a prompt of at least 50,000 tokens
 is ruled out by one of these reasons, the Gateway logs
 `Prompt cache keep-warm skipped` at info with the reason and a hash of the
-session key, once per session until the reason changes: `route changed`,
+session key. Each session logs a reason once until it changes; the Gateway
+remembers the last 256 skipped sessions in memory, so with more, or after a
+restart or keep-warm is turned off and on, the same reason can log again:
+`route changed`,
 `fast mode auto`, `model unavailable`, `near context limit`,
 `no known warmable lifetime`, `prewarm unsupported on the ultrafast tier` or
 `not interactive`. No settled reply (including a tool call still running), a
