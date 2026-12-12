@@ -4,7 +4,7 @@ import type {
   SessionTranscriptCorpusEntry,
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import {
-  isCronRunSessionKey,
+  isCronSessionKey,
   isDreamingNarrativeSessionStoreKey,
 } from "openclaw/plugin-sdk/session-key-runtime";
 import { isActiveMemoryRecallSession } from "../active-memory-recall-session.js";
@@ -13,6 +13,13 @@ import type { MemorySourceFileStateRow } from "./manager-source-state.js";
 export type MemorySessionStartupFileState =
   | SessionFileState
   | Pick<SessionFileState, "absPath" | "path">;
+
+export function isMemorySessionCorpusIndexable(entry: SessionTranscriptCorpusEntry): boolean {
+  return isMemorySessionIndexable(
+    entry,
+    entry.artifactKind === "archive-artifact" ? entry.sessionKey : undefined,
+  );
+}
 
 export function isMemorySessionIndexable(
   entry: Pick<
@@ -36,7 +43,7 @@ export function isMemorySessionIndexable(
     entry.sessionKind === "heartbeat" ||
     (archivedSessionKey !== undefined &&
       (isDreamingNarrativeSessionStoreKey(archivedSessionKey) ||
-        isCronRunSessionKey(archivedSessionKey) ||
+        isCronSessionKey(archivedSessionKey) ||
         archivedSessionKey.endsWith(":heartbeat"))) ||
     (entry.lineOriginClasses !== undefined &&
       entry.lineOriginClasses.length > 0 &&
