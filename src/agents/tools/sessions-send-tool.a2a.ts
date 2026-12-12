@@ -6,7 +6,7 @@ import {
   blockReplyMessageRuns,
   blockReplySourceTextKey,
 } from "../../infra/outbound/reply-payload-parts.js";
-import { shouldSkipReplyPart } from "../../infra/outbound/source-delivery-plan.js";
+import { sourceDeliveryTargetsMatch } from "../../infra/outbound/source-delivery-plan.js";
 import type { SourceDeliveryTarget } from "../../infra/outbound/source-delivery-plan.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
@@ -16,7 +16,7 @@ import { normalizeAgentId } from "../../routing/session-key.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { formatSessionsSendDeliveryFailureNotice } from "../../sessions/sessions-send-failure-notice.js";
-import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import type { DeliveryContext, FinalDelivery } from "../../utils/delivery-context.types.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isTerminalAgentWaitTimeout, waitForAgentRunReply } from "../run-wait.js";
 import type {
@@ -37,6 +37,32 @@ import {
 import type { AgentStepSession } from "./sessions-send-tool.types.js";
 
 const log = createSubsystemLogger("agents/sessions-send");
+
+function shouldSkipReplyPart(
+  delivery: FinalDelivery | undefined,
+  target: SourceDeliveryTarget,
+  index?: number,
+): boolean {
+  if (!delivery) {
+    return false;
+  }
+  if (delivery.status === "rejected") {
+    return true;
+  }
+  const route =
+    index !== undefined && delivery.mediaRoutes ? delivery.mediaRoutes[index] : delivery.route;
+  return (
+    route === "rejected" ||
+    Boolean(
+      route &&
+      route.accountId === target.accountId &&
+      sourceDeliveryTargetsMatch(
+        { provider: route.channel, to: route.to, threadId: stringifyRouteThreadId(route.threadId) },
+        target,
+      ),
+    )
+  );
+}
 
 function resolveSelfReplyParts(
   text: string,

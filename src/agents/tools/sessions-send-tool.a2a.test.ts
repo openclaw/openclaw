@@ -135,6 +135,44 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     });
   });
 
+  it.each(["refused file", "missing caption"])(
+    "sends only the outstanding part after a grouped send (%s)",
+    async (mode) => {
+      const route = { channel: "telegram", to: "-100123", threadId: 554 };
+      const files = [
+        "https://example.invalid/a",
+        "https://example.invalid/b",
+        "https://example.invalid/c",
+      ];
+      const caption = mode === "missing caption";
+      await runFlow({
+        ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),
+        reply: {
+          ...visibleReply("Report"),
+          finalParts: [
+            {
+              text: "Report",
+              mediaUrls: caption ? files.slice(0, 2) : files,
+              delivery: {
+                status: "pending",
+                route: caption ? undefined : route,
+                mediaRoutes: caption ? [route, route] : [route, "rejected", undefined],
+              },
+            },
+          ],
+        },
+      });
+      expect(gatewayCalls.filter((call) => call.method === "send")).toHaveLength(1);
+      const send = requireGatewayCall("send");
+      expect(send.params).toMatchObject({ message: caption ? "Report" : "" });
+      if (caption) {
+        expect(send.params).not.toHaveProperty("mediaUrls");
+      } else {
+        expect(send.params).toMatchObject({ mediaUrls: [files[2]] });
+      }
+    },
+  );
+
   it.each([
     { start: 0, topics: [554, 554], sentMedia: false, expected: "" },
     { start: 2, topics: [554, 554], sentMedia: false, expected: "Command finished" },
