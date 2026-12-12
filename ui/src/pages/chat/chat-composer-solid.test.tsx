@@ -248,6 +248,7 @@ it.each(["mention", "recall", "reopen"])(
     const { state, view } = mountOwnedComposer({
       currentSessionId: "session",
       selectedSession: { key: "agent:main:draft-source", kind: "direct", updatedAt: 1, goal },
+      onAttachmentsChange: vi.fn(),
       onGoalAction: vi.fn(),
       onGoalSubmit: vi.fn(async () => true),
     });

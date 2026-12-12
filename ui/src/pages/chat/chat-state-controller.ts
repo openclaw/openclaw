@@ -113,7 +113,7 @@ export function createChatState<TState extends ChatPageHost>(
     composerPersistence,
     composerDraft,
 
-    setGoalDraftMode(mode: ChatGoalDraftMode | null) {
+    setGoalDraftMode(this: void, mode: ChatGoalDraftMode | null) {
       const state = stateValue;
       if (!state) {
         return;
