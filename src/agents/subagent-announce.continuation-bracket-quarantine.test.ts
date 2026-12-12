@@ -1,9 +1,10 @@
 // Spawn admission verifies model account facts. Provision them through the
 // shared spawn-model fixture so the chain never depends on an ambient account.
 import "./subagents/spawn/subagent-spawn-model.mocks.shared.js";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type GatewayRequest = {
@@ -194,6 +195,7 @@ import { resetDelegateDispatchHedgesForTests } from "../auto-reply/continuation/
 import {
   continuationBracketDelegateRecordId,
   enqueuePendingDelegate,
+  findContinuationBracketDelegateFlow,
   resetDelegateStoreForTests,
 } from "../auto-reply/continuation/delegate-store.js";
 import { resetContinueDelegateTurnAdmissionForTests } from "../auto-reply/continuation/delegate-turn-admission.js";
@@ -809,6 +811,67 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
     },
   );
 
+  it("holds a bare legacy bracket row written in the same millisecond as runEndedAt without a second dispatch", async () => {
+    const run = await spawnRun();
+    const task = "QR-EQUAL-MS";
+    const runEndedAt = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(runEndedAt);
+    const earlier = await writeEarlierBuildToolRow(run, task);
+    now.mockRestore();
+    expect(earlier.createdAt).toBe(runEndedAt);
+
+    expect(
+      await findContinuationBracketDelegateFlow(run.childSessionKey, {
+        originRunId: run.runId,
+        task,
+        runEndedAt,
+      }),
+    ).toMatchObject({
+      kind: "quarantined",
+      ambiguous: [{ recordId: earlier.recordId }],
+    });
+
+    const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
+    endRun(run, runEndedAt, findings);
+    await waitQuietly(() => dispatchesOf(task) > 0);
+    await settle(200);
+
+    expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+      kind: "delegate",
+      status: "failed",
+    });
+    expect(dispatchesOf(task)).toBe(1);
+    expect(await receiptRows(run)).toHaveLength(1);
+
+    await expect(replayElection(run, findings)).resolves.toMatchObject({
+      originDelegateFlowStatus: "failed",
+    });
+    await settle(200);
+    expect(dispatchesOf(task)).toBe(1);
+  });
+
+  it("still elects the bracket when a bare legacy row carrying its task was recorded before runEndedAt", async () => {
+    const run = await spawnRun();
+    const task = "QR-BEFORE-END";
+    const runEndedAt = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(runEndedAt - 1);
+    const earlier = await writeEarlierBuildToolRow(run, task);
+    now.mockRestore();
+    expect(earlier.createdAt).toBe(runEndedAt - 1);
+
+    const findings = `R done [[CONTINUE_DELEGATE: ${task}]]`;
+    endRun(run, runEndedAt, findings);
+    await waitQuietly(() => dispatchesOf(task) >= 2);
+    await settle(200);
+
+    expect(await readCustodyRecordForTest(run.bracketRecordId)).toMatchObject({
+      kind: "delegate",
+      status: "succeeded",
+    });
+    expect(dispatchesOf(task)).toBe(2);
+    expect(await receiptRows(run)).toEqual([]);
+  });
+
   it.for<{ order: string; rows: (run: Run) => Promise<ContinuationRecord[]> }>([
     {
       order: "a new-writer tool row ahead of a later bare row",
@@ -829,7 +892,7 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       ],
     },
   ])(
-    "dispatches $order first when both share a creation time and one slot is free",
+    "within one process, dispatches $order first when both share a creation time and one slot is free",
     async ({ rows }) => {
       const run = await spawnRun();
       const createdAt = Date.now();
@@ -852,6 +915,118 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       );
       expect(first?.recordId).toMatch(
         /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-continuation-tool$/,
+      );
+    },
+  );
+
+  // Documented cross-process / cross-build equal-millisecond FIFO residual:
+  // `uuidv7()` is monotonic only within one process, so separate processes at the
+  // same millisecond draw independent random sequences and may reverse under
+  // `ORDER BY created_at, record_id`. Advancing `created_at` on the new writer
+  // alone (`T + 1`) makes rollback ordering strictly worse (a rolled-back old
+  // writer at wall-clock `T` always sorts before `T + 1`).
+  it.for<{
+    label: string;
+    seed: number;
+    tsOffsetA: number;
+    expectedDispatches: [number, number];
+  }>([
+    {
+      label: "equal-ms old-after-new reversal when separate processes draw idB < idA (seed 2)",
+      seed: 2,
+      tsOffsetA: 0,
+      expectedDispatches: [0, 1],
+    },
+    {
+      label:
+        "advanced-new counterexample where bumping new A to T+1 reverses a seed that preserved FIFO at equal T (seed 1)",
+      seed: 1,
+      tsOffsetA: 1,
+      expectedDispatches: [0, 1],
+    },
+  ])(
+    "documents the separate-process equal-millisecond FIFO residual: $label",
+    async ({ seed, tsOffsetA, expectedDispatches }) => {
+      const uuidModulePath = resolve(
+        process.cwd(),
+        "packages/agent-core/src/harness/session/uuid.ts",
+      );
+      const generateInSeparateProcess = (
+        role: "new" | "old",
+        timestamp: number,
+        procSeed: number,
+      ) =>
+        execFileSync(
+          process.execPath,
+          [
+            "--input-type=module",
+            "-e",
+            `
+            import fs from "node:fs";
+            import { stripTypeScriptTypes } from "node:module";
+            const [uuidPath, role, tsStr, seedStr] = process.argv.slice(1);
+            Date.now = () => Number(tsStr);
+            let state = (Number(seedStr) >>> 0) || 1;
+            const nextU32 = () => {
+              state = (state + 0x6d2b79f5) >>> 0;
+              let t = Math.imul(state ^ (state >>> 15), 1 | state);
+              t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+              return (t ^ (t >>> 14)) >>> 0;
+            };
+            Object.defineProperty(globalThis, "crypto", {
+              configurable: true,
+              value: {
+                getRandomValues(arr) {
+                  for (let i = 0; i < arr.length; i++) arr[i] = nextU32() & 0xff;
+                  return arr;
+                },
+              },
+            });
+            const src = stripTypeScriptTypes(fs.readFileSync(uuidPath, "utf8"));
+            const { uuidv7 } = await import("data:text/javascript," + encodeURIComponent(src));
+            const base = uuidv7();
+            process.stdout.write(role === "new" ? base + "-continuation-tool" : base);
+            `,
+            uuidModulePath,
+            role,
+            String(timestamp),
+            String(procSeed),
+          ],
+          { encoding: "utf8" },
+        ).trim();
+
+      const run = await spawnRun();
+      const baseMs = Date.now() - 10;
+      const seedA = (seed * 2654435761 + 101) >>> 0;
+      const seedB = (seed * 2654435761 + 202) >>> 0;
+      const idA = generateInSeparateProcess("new", baseMs + tsOffsetA, seedA);
+      const idB = generateInSeparateProcess("old", baseMs, seedB);
+
+      const now = vi.spyOn(Date, "now");
+      now.mockReturnValue(baseMs + tsOffsetA);
+      await enqueuePendingDelegate(
+        run.childSessionKey,
+        { task: "QR-RESIDUAL-A", originRunId: run.runId },
+        { recordId: idA },
+      );
+      now.mockReturnValue(baseMs);
+      await enqueuePendingDelegate(
+        run.childSessionKey,
+        { task: "QR-RESIDUAL-B", originRunId: run.runId },
+        { recordId: idB },
+      );
+      now.mockRestore();
+
+      setRuntimeConfigSnapshot(makeConfig({ maxDelegatesPerTurn: 1 }));
+      await recoverPendingContinuationDelegates({
+        queuedCreatedAtOrBefore: Date.now(),
+        includeRunningUpdatedAtOrBefore: Date.now(),
+      });
+      await waitQuietly(() => dispatchesOf("QR-RESIDUAL-A") + dispatchesOf("QR-RESIDUAL-B") > 0);
+      await settle(200);
+
+      expect([dispatchesOf("QR-RESIDUAL-A"), dispatchesOf("QR-RESIDUAL-B")]).toEqual(
+        expectedDispatches,
       );
     },
   );
