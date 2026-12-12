@@ -279,11 +279,9 @@
   white-space: nowrap;
 }
 
-.chat-workspace-mobile__occurrence {
+.workspace-occurrence {
   flex: none;
   color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 .chat-workspace-mobile__extension {

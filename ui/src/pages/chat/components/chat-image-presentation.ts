@@ -32,8 +32,7 @@ export function openResolvedImage(
   openExternalUrlSafe(safeSrc, { allowDataImage: true });
 }
 
-const OPAQUE_FILE_STEM =
-  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})$/i;
+const OPAQUE_FILE_STEM = /^[\da-f-]{16,}$/i;
 
 function sourceName(image: ImageBlock): string | undefined {
   const source = image.url?.trim();

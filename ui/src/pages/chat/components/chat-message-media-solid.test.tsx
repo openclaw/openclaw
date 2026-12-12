@@ -249,7 +249,7 @@ it("retries a standalone native image after a failed preview", async () => {
   await waitForSolid(() => expect(view.container.querySelector("img")).not.toBeNull());
   view.container.querySelector("img")!.dispatchEvent(new Event("error"));
   flush();
-  view.getByRole("button", { name: /^Retry$/ }).click();
+  view.getByRole("button", { name: /^Retry standalone-preview-.+\.png$/ }).click();
   await waitForSolid(() => expect(fetchMock).toHaveBeenCalledTimes(2));
   expect(view.container.querySelector("img")).toBeNull();
   retry.resolve(Response.json({ available: true }));

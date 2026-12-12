@@ -271,14 +271,7 @@ export function TranscriptAttachmentRow(props: {
                 </span>
                 <Show when={position()}>
                   {(label) => (
-                    <span
-                      class={
-                        mobile()
-                          ? "chat-workspace-mobile__occurrence"
-                          : "workspace-desktop__occurrence"
-                      }
-                      aria-hidden="true"
-                    >
+                    <span class="workspace-occurrence" aria-hidden="true">
                       {label()}
                     </span>
                   )}

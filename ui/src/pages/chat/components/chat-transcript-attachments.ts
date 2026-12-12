@@ -120,19 +120,16 @@ export function projectTranscriptAttachments(
     }
   }
   // Repeated names keep their real text; default list order tells the rows apart.
-  const nameKey = (entry: TranscriptAttachmentEntry) => entry.label.normalize("NFC");
-  const counts = new Map<string, number>();
+  const groups = new Map<string, TranscriptAttachmentEntry[]>();
   for (const entry of entries) {
-    counts.set(nameKey(entry), (counts.get(nameKey(entry)) ?? 0) + 1);
+    const key = entry.label.normalize("NFC");
+    groups.set(key, [...(groups.get(key) ?? []), entry]);
   }
-  const seen = new Map<string, number>();
-  for (const entry of entries) {
-    const key = nameKey(entry);
-    const count = counts.get(key) ?? 0;
-    if (count > 1) {
-      const index = (seen.get(key) ?? 0) + 1;
-      seen.set(key, index);
-      entry.occurrence = { index, count };
+  for (const group of groups.values()) {
+    if (group.length > 1) {
+      for (const [index, entry] of group.entries()) {
+        entry.occurrence = { index: index + 1, count: group.length };
+      }
     }
   }
   return {
