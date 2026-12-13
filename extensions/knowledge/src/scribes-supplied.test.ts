@@ -522,7 +522,8 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
 
 it("fits a large source into the assessment contract and grants only the reviewed tools", async () => {
   const names = Array.from({ length: 9 }, (_, index) => `notes-${index}`);
-  const { page, render, calls, preflight, request } = fixture({
+  const { page, render, calls, preflight } = fixture({
+    skillContent: '🌊"\n'.repeat(20000),
     plugins: [{ id: "notes", name: "Notes", enabled: true, origin: "global" }],
     components: { notes: { skills: names, mcpServers: ["notes"] } },
     skills: names.map((name) => ({
@@ -540,14 +541,6 @@ it("fits a large source into the assessment contract and grants only the reviewe
       description: "x".repeat(4001),
     })),
     assess: () => ({ worth: true, reason: "Notes", recipe: "Read notes." }),
-  });
-  const read = request.getMockImplementation()!;
-  request.mockImplementation(async (method, params) => {
-    if (method === "skills.files.get") {
-      const answer = await read(method, params);
-      return { ...answer, content: '🌊"\n'.repeat(20000) };
-    }
-    return read(method, params);
   });
   buttonNamed(rows(await render(), "Learn from Notes")[0]!, "Set up…").click();
   await flush();

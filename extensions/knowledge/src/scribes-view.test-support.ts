@@ -46,6 +46,7 @@ export function fixture(world: {
   plugins?: unknown[];
   components?: Record<string, unknown>;
   skills?: unknown[];
+  skillContent?: string;
   effective?: unknown[];
   assess?: (input: {
     source: string;
@@ -111,7 +112,11 @@ export function fixture(world: {
         if (typeof params?.path !== "string") {
           throw new Error("Expected a skill file path");
         }
-        return { path: params.path, name: "skill", content: `Notes kept in ${params.path}` };
+        return {
+          path: params.path,
+          name: "skill",
+          content: world.skillContent ?? `Notes kept in ${params.path}`,
+        };
       case "plugins.inspect": {
         if (world.components) {
           return { components: world.components[params?.pluginId as string] };
