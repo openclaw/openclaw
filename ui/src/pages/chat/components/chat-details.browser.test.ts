@@ -179,7 +179,6 @@ describe("chat Details presentation", () => {
 
       await expect.poll(() => panel.classList.contains("chat-details--docked")).toBe(true);
       if (section === "machine") {
-        // Wait for the shared lazy import rather than charging cold compilation to the DOM assertion.
         await loadChatDetailsEnvironmentBody();
       }
       const selector =
@@ -412,7 +411,6 @@ describe("chat Details presentation", () => {
   it.each(["transcript paint", "explicit open"] as const)(
     "keeps automatic Details quiet until %s and retains it through later hydration",
     async (release) => {
-      // A cold lazy import must not accidentally satisfy the initial hold assertion.
       await import("./chat-details-session.tsx");
       await page.viewport(1700, 900);
       const { update, open, conversation, trigger, panel } = await fixture(
@@ -473,7 +471,6 @@ describe("chat Details presentation", () => {
       1320,
     );
     await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
-    // The first docked view also resolves the lazy session module.
     await expect
       .poll(() => panel.querySelector(".chat-details-session"), { timeout: 5_000 })
       .not.toBeNull();
@@ -495,7 +492,6 @@ describe("chat Details presentation", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     const metadata = session.querySelector(".chat-details-session")!;
-    // A side panel consumes pane width even when the desktop stays wide.
     frame.style.width = "900px";
     await expect
       .poll(() => trigger.getAttribute("aria-expanded"), { timeout: 5_000 })
@@ -519,7 +515,6 @@ describe("chat Details presentation", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     trigger.click();
     await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("true");
-    // ResizeObserver and the native popover settle on the browser's rendering turn.
     const shown = new Promise<void>((resolve) => {
       panel.addEventListener("toggle", () => resolve(), { once: true });
     });
@@ -594,7 +589,6 @@ describe("chat Details presentation", () => {
           }),
         { container: panel },
       );
-    // Load the public boundary, then measure a fresh scroll owner before its first layout turn.
     const prepared = mountContent();
     await expect
       .poll(() => panel.querySelector(".chat-environment__branch-controls button.chat-pr__diff"))
@@ -609,7 +603,6 @@ describe("chat Details presentation", () => {
       expect(headingBounds.left - panelBounds.left).toBeCloseTo(17);
       expect(panelBounds.right - headingBounds.right).toBeCloseTo(17);
     };
-    // Measure both widths before the scroll owner's first scheduled layout read.
     for (const width of [600, 300]) {
       panel.style.width = width + "px";
       expectHeadingInsets();
@@ -818,7 +811,7 @@ describe("chat Details presentation", () => {
       "desktop",
     );
     const togglePanel = () => {
-      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      trigger.click();
       flush();
     };
     togglePanel();
@@ -831,7 +824,6 @@ describe("chat Details presentation", () => {
     togglePanel();
     await expect.poll(() => getComputedStyle(panel).display).toBe("none");
     togglePanel();
-    // Read the first painted layout, not the synchronous layout inside the click handler.
     await new Promise(requestAnimationFrame);
     expect(heights()).toEqual(initial);
   });

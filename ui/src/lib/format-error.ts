@@ -16,7 +16,6 @@ import { isArchivedSessionLabelInUseError } from "./gateway-errors.ts";
 
 export { UserFacingError } from "./connection-error.ts";
 
-/** Formats a failure for display; programming errors are diagnostics, not UI text. */
 export function formatUiError(error: unknown, fallback = ""): string {
   if (isArchivedSessionLabelInUseError(error)) {
     return t("sessionsView.archivedSessionNameInUse");
@@ -25,7 +24,6 @@ export function formatUiError(error: unknown, fallback = ""): string {
   if (override !== undefined) {
     return override;
   }
-  // A wrapper keeps its own message and its other causes.
   let message = formatErrorMessage(error);
   for (const cause of collectErrorGraphCandidates(error, readErrorCauses)) {
     if (isProgrammingError(cause)) {
@@ -38,7 +36,6 @@ export function formatUiError(error: unknown, fallback = ""): string {
   return redactToolDetail(message) || fallback;
 }
 
-/** Technical details are opt-in and redacted, never replaced by recovery copy. */
 export function formatUiErrorDetails(error: unknown): string {
   const message = formatErrorMessage(error);
   const details = asNullableRecord(error)?.details;

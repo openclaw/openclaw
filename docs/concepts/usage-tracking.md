@@ -103,6 +103,17 @@ lineage includes retained earlier instances of a session; the date range still
 controls which activity appears in the chart. Totals and daily charts come from
 the same session report, including sessions beyond the visible list limit.
 
+Session rows in `sessions.usage`, including the Usage page and exports, preserve
+stored `modelProvider` and `model` values. Missing fields come from the measured
+`usage.modelUsage` entry with the most total tokens; ties keep the first entry.
+When one field is stored, only entries matching that provider or model are
+eligible, so the filled field stays consistent with the stored one. If both
+fields are missing, they come from the same entry. Missing fields stay empty
+when there is no consistent measured entry.
+For mixed-provider sessions, these fields are representative metadata, not an
+attribution of every token or cost. Provider breakdowns, totals, and filters
+continue to use the measured usage independently.
+
 On agent databases stored in SQLite, usage totals count provider-reported tokens
 and estimated costs as each turn is committed, including aborted, rewound or
 abandoned branches, so totals reflect actual spend rather than only the active
@@ -122,21 +133,23 @@ a draft or its visibility was never recorded; invited viewers do not see it, bec
 Roles that see every shared session do not see other operators' draft sessions in
 Usage.
 
-On SQLite agent databases, the report's turn latency p95 (`aggregates.latency.p95Ms`
-in the `sessions.usage` reply) is the p95 of 10,000 timed turns from the most recently
-active sessions in the range: sessions newest first, each session's newest turns first.
-When the range has 10,000 or fewer timed turns, it is exact. A session selection narrows
-it to the selected sessions; other filters do not. With more than one agent, the report
-shows the highest per-agent p95. Each session row's p95 is exact for its turns in the range.
-Like spend, p95 leaves out history a fork copied from its source session and rewritten
-copies of a turn.
+On SQLite agent databases, the detail report's turn latency p95 (`aggregates.latency.p95Ms`
+in a `sessions.usage` reply without `projection: "overview"`) is the p95 of 10,000 timed
+turns from the most recently active sessions in the range: sessions newest first, each
+session's newest turns first. When the range has 10,000 or fewer timed turns, it is exact.
+A session selection narrows it to the selected sessions; other filters do not. With more
+than one agent, the report shows the highest per-agent p95. Each session row's p95 is
+exact for its turns in the range. Like spend, p95 leaves out history a fork copied from
+its source session and rewritten copies of a turn.
 Turns of deleted or cold-stored sessions have no transcript to read and are outside p95;
 the count, average, minimum and maximum still include them. When none of a range's (or
 a session row's) timed turns has a transcript, the p95 is the largest stored
 per-quarter p95, as before. Turns recorded as each turn is saved store no p95, so a
 range whose timed turns are all cold-stored and were recorded that way reports 0.
-Daily latency entries no longer carry `p95Ms`. Agent databases on PostgreSQL keep the
-stored per-quarter value.
+The Usage overview (`projection: "overview"`) reads only the usage tables, never a
+transcript: its p95, for the report and for each row, is the largest stored per-quarter
+p95. Daily latency entries no longer carry `p95Ms`. Agent databases on PostgreSQL keep
+the stored per-quarter value.
 
 A recorded zero-dollar cost is valid cost data. If the selected usage has no
 known price, the cost total and the cost per minute under **Throughput** show

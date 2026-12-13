@@ -29,8 +29,6 @@ import {
   type WorkboardStatus,
 } from "./types.ts";
 
-// The exported z alias retains unused APIs and locales; the direct namespace tree-shakes.
-
 const optionalStringSchema = z.string().optional().catch(undefined);
 const optionalNumberSchema = z.number().optional().catch(undefined);
 const trimmedRequiredStringSchema = z

@@ -31,7 +31,6 @@ async function withStdin(chunks: Buffer[], run: () => Promise<void>, mockDestroy
       yield* chunks;
       return undefined;
     });
-  // Overflow must not destroy the runner's actual stdin.
   const destroy = mockDestroy
     ? vi.spyOn(process.stdin, "destroy").mockReturnValue(process.stdin)
     : undefined;
@@ -93,7 +92,6 @@ it.skipIf(process.platform === "win32").each([
     if (symlink) {
       await fs.symlink(fifoPath, `${fifoPath}.link`);
     }
-    // A writer lets a regressed reader finish instead of stranding the test runner.
     const writer = spawn(
       process.execPath,
       ["-e", "require('node:fs').writeFileSync(process.argv[1], '[]')", fifoPath],

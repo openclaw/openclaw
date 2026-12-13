@@ -186,7 +186,6 @@ it.each([
   "marks a parent listed alone for a child's open page only when it stands for its section (%s)",
   async (section, current) => {
     const registration = registrations({
-      // Each board has its own path, as Workboard's boards do.
       pageHref: ({ id, params }) => `/${id}${params?.board ? `/${params.board}` : ""}`,
     });
     const entries = [

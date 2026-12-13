@@ -164,7 +164,6 @@ describe("RealtimeAudioPacer", () => {
       pacer.sendAudio(createSequencedAudio(30), { itemId: "item-a" });
       const mark = sentMarkAt(sent, 160);
 
-      // The carrier plays the sent lead while the pump has no new clock tick.
       await vi.advanceTimersByTimeAsync(160);
       expect(sent.filter((message) => !message.startsWith("mark:"))).toHaveLength(8);
       pacer.acknowledgeMark(mark);

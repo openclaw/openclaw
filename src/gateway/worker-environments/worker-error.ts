@@ -16,23 +16,19 @@ function boundWorkerErrorText(text: string, maxChars: number): string {
   if (message.length <= limit || limit <= marker.length) {
     return truncateUtf16Safe(message, limit);
   }
-  // Keep the operation context and terminal diagnosis when a provider's output is bounded again.
   const headChars = Math.floor((limit - marker.length) / 2);
   const tailChars = limit - marker.length - headChars;
   return `${sliceUtf16Safe(message, 0, headChars).trimEnd()}${marker}${sliceUtf16Safe(message, -tailChars).trimStart()}`.trim();
 }
 
-/** Formats a redacted worker error graph within a fixed display bound. */
 export function boundedWorkerError(error: unknown, maxChars = 1_024): string {
   return boundWorkerErrorText(formatErrorMessage(error), maxChars);
 }
 
-/** Includes the outer error code while preserving the standard worker diagnostic bound. */
 export function boundedWorkerErrorWithCode(error: unknown, maxChars = 1_024): string {
   return boundWorkerErrorText(formatErrorMessageWithCode(error), maxChars);
 }
 
-/** Preserve provider retry facts before bounding the display-only error text. */
 export function projectWorkerInferenceError(error: unknown): {
   message: string;
   retryAfterMs?: number | null;
@@ -64,8 +60,6 @@ export function projectWorkerInferenceError(error: unknown): {
   );
   const body =
     record?.errorBody ?? record?.body ?? response?.body ?? response?.data ?? record?.error;
-  // The display projection clips bodies; extract classification from the complete
-  // redacted snapshot so a long body cannot turn billing or context errors into retries.
   const info =
     parseApiErrorInfo(projected.errorMessage) ??
     parseApiErrorInfo(typeof body === "string" ? body : stableStringify(body)) ??
@@ -88,8 +82,6 @@ export function projectWorkerInferenceError(error: unknown): {
   const prefix = status === undefined ? "" : `${status}: `;
   const encode = () => `${prefix}${JSON.stringify({ error: details })}`;
   let encoded = encode();
-  // Clip text before JSON encoding so escaping cannot break the terminal schema
-  // or destroy the code/type needed by both failover and chat history.
   for (const field of ["message", "type", "code"] as const) {
     const value = details[field];
     if (encoded.length > 256 && value) {

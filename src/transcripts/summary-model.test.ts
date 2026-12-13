@@ -214,7 +214,6 @@ describe("model-backed transcript summaries", () => {
       session,
     };
     let newer: { stop(): Promise<void> } | undefined;
-    // Isolated completion re-checks its caller after resolving the model.
     runIsolatedCompletion.mockImplementation(async (request) => {
       request.assertCurrent?.();
       newer ??= await createTranscriptSummaryUpdates({ ...capture, logger: { warn() {} } });

@@ -168,7 +168,6 @@ describe("AppSidebar agent roster pins", () => {
     expect(sessionKeys(sidebar)).toEqual(pinned);
     expect(dom.query("[data-agent-collapse]")).toBeNull();
     await mode(sidebar, "chip");
-    // Other agents' pins resolve through descriptors; the loaded row is listed once, first.
     const chipPins = pinnedKeys(sidebar);
     expect(chipPins).toContain("agent:main:pinned");
     expect(sessionKeys(sidebar)).toEqual([...chipPins, "agent:main:recent"]);

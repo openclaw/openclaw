@@ -5,7 +5,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import pMap from "p-map";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
-import { listAgentIds, withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
+import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionCache } from "../infra/gateway-work-metrics.js";
@@ -17,6 +17,7 @@ import {
   SESSIONS_LIST_TRANSCRIPT_LIMIT,
 } from "../shared/session-list-limits.js";
 import { isUnfinishedSubagent } from "../shared/session-run-state.js";
+import { sessionToolListPages } from "../shared/session-tool-list-page.js";
 import { resolveAssistantIdentityName } from "./assistant-identity.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
@@ -90,8 +91,6 @@ export function selectSessionEntries(
       : 0;
   const pageEnd =
     limit === undefined ? undefined : Math.min(offset + limit, Number.MAX_SAFE_INTEGER);
-  // Person-reference resolution and people truncation require the whole visible roster.
-  // Temporal queries are not retained by the presentation owner.
   const incremental =
     params.partitions &&
     params.retained &&
@@ -203,10 +202,6 @@ function buildSessionsListResult(
   client?: GatewayClient | null,
 ): SessionsListResult {
   const { cfg, opts, modelCatalog } = params;
-  // The defaults projection uses the same agent identity as getSessionDefaults:
-  // the requested agent when scoped, otherwise the legacy compatibility agent.
-  // Legacy plain-array catalogs (direct list callers) pass through
-  // unchanged; per-agent maps resolve by the same identity.
   const defaultsAgentId = normalizeAgentId(
     opts.agentId || (tryResolveLegacyCompatibilityAgentId(cfg) ?? LEGACY_IMPLICIT_AGENT_ID),
   );
@@ -264,7 +259,6 @@ function buildSessionsListResult(
 
 const sentinel = (key: string) => key === "global" || key === "unknown";
 
-/** Preserve federation before caller visibility and activity filters. */
 export function prepareSessionRowSelection(
   projection: SessionRowProjection,
   opts: SessionsListParams,
@@ -275,6 +269,7 @@ export function prepareSessionRowSelection(
     ordered?: boolean;
     candidateSessionIdsOrKeys?: ReadonlySet<string>;
     candidateKeys?: ReadonlySet<string>;
+    ignoreSharedPins?: boolean;
   },
 ) {
   const { cfg, modelCatalog, scope, rowContext: residentContext } = projection.state;
@@ -288,14 +283,12 @@ export function prepareSessionRowSelection(
     prepared?.key !== undefined ||
     prepared?.sessionIdOrKey !== undefined ||
     prepared?.candidateKeys !== undefined;
-  // Person references resolve against the full visible roster before child filtering.
   const parentSessionKey = !keyed && !opts.involvingProfileId ? opts.spawnedBy : undefined;
   const broad = !keyed && !parentSessionKey;
   const activeOnly = opts.activeOnly === true;
   const scopes = sessionRowSelectionScopes(projection);
   const retained = broad && selectedScope.paths.size > 0;
   let selection = retained ? scopes.get(selectedScope)?.get(activeOnly) : undefined;
-  // Unordered readers keep the resident owner's order, including replacement and federation.
   const rows =
     !selection || !prepared?.ordered
       ? (prepared?.candidateKeys
@@ -340,6 +333,7 @@ export function prepareSessionRowSelection(
     prepared?.ordered ? (opts.sortBy ?? "updatedAt") : undefined,
     candidates,
     prepared?.ordered ? undefined : rows,
+    prepared?.ignoreSharedPins,
   );
   const { entries } = selected;
   let runtimeResolution: ReturnType<typeof createSessionRuntimeResolution> | undefined;
@@ -383,36 +377,26 @@ export function filterAndSortSessionEntries(params: SessionListFilterParams): Se
   ).entries;
 }
 
-/** Acquire mutable workspace names before entering synchronous visibility and selection. */
 export async function prepareSessionSearchIdentityNames(
   projection: SessionRowProjection,
   opts: SessionsListParams,
-  metadataPrepared = false,
 ) {
-  const prepared = prepareSessionRowSelection(projection, opts, {
-    metadataPrepared,
-    ordered: true,
-  });
-  const scope = projection.state.scope(opts);
-  const agentIds = new Set(scope.agentId ? [scope.agentId] : listAgentIds(prepared.cfg));
-  for (const [key] of prepared.entries("all")) {
-    const agentId = prepared.getTarget(key)?.agentId;
-    if (agentId) {
-      agentIds.add(agentId);
-    }
-  }
+  const { cfg, scope } = projection.state;
+  const { agentId: scopedAgentId, ownerAgentIds } = scope(opts);
+  const agentIds = scopedAgentId
+    ? [scopedAgentId]
+    : new Set([...ownerAgentIds, ...projection.residentAgentIds()]);
   const identities = await pMap(
-    [...agentIds],
-    (agentId) => resolveAssistantIdentityName({ cfg: prepared.cfg, agentId }),
+    agentIds,
+    (agentId) => resolveAssistantIdentityName({ cfg, agentId }),
     { concurrency: 4 },
   );
   return {
-    cfg: prepared.cfg,
+    cfg,
     names: new Map(identities.map(({ agentId, name }) => [agentId, name])),
   };
 }
 
-/** Shared synchronous membership policy for list pages and full-roster transcript search. */
 export function prepareProjectedSessionList(params: {
   projection: SessionRowProjection;
   opts: SessionsListParams;
@@ -424,8 +408,8 @@ export function prepareProjectedSessionList(params: {
   metadataPrepared?: boolean;
   searchIdentities?: Awaited<ReturnType<typeof prepareSessionSearchIdentityNames>>;
   personalPins?: ReadonlyMap<string, number> | null;
-  /** Reused only within one admitted caller/configuration/profile authority epoch. */
   visibility?: WeakMap<object, boolean>;
+  pageOnly?: boolean;
 }) {
   const { projection, opts, key: exactKey, context, client, now } = params;
   if (params.searchIdentities && params.searchIdentities.cfg !== projection.state.cfg) {
@@ -444,6 +428,11 @@ export function prepareProjectedSessionList(params: {
     client,
     projectRun,
   ).getPresentation();
+  const ignoreSharedPins =
+    params.pageOnly &&
+    params.personalPins !== undefined &&
+    (!opts.activeOnly || !params.personalPins?.size) &&
+    (opts.sortBy ?? "updatedAt") === "updatedAt";
   const prepared = prepareSessionRowSelection(projection, opts, {
     key: exactKey,
     candidateKeys: params.candidateKeys,
@@ -451,6 +440,7 @@ export function prepareProjectedSessionList(params: {
     rowContext: presentation.rowContext,
     metadataPrepared: params.metadataPrepared,
     ordered: true,
+    ignoreSharedPins,
     candidateSessionIdsOrKeys: opts.activeOnly
       ? projectRun?.candidateSessionIdsOrKeys()
       : undefined,
@@ -460,8 +450,41 @@ export function prepareProjectedSessionList(params: {
   const invited = presentation.sharing.sessionCap === "invited";
   const invitee = invited ? presentation.sharing.identity?.id : undefined;
   const visibility = disclose && !invited ? params.visibility : undefined;
+  const { personalPins } = params;
+  const personalPinRank = createPersonalSessionPinRank(personalPins, now);
+  const entriesSorted =
+    ignoreSharedPins || personalPins === undefined || (opts.sortBy ?? "updatedAt") !== "updatedAt";
   const filters: SessionListFilterParams = {
     ...prepared,
+    entries:
+      ignoreSharedPins && personalPinRank && personalPins?.size
+        ? function* (archived) {
+            const pinned = new Map<string, SessionEntryPair>();
+            if (archived !== true) {
+              for (const key of personalPins.keys()) {
+                const target = prepared.getTarget(key);
+                if (target) {
+                  const pair: SessionEntryPair = [key, target.entry];
+                  if (personalPinRank(pair) > 0) {
+                    pinned.set(key, pair);
+                  }
+                }
+              }
+              yield* sortAndLimitSessionEntries(
+                [...pinned.values()],
+                undefined,
+                "updatedAt",
+                personalPinRank,
+              );
+            }
+            for (const pair of prepared.entries(archived)) {
+              if (!pinned.has(pair[0])) {
+                yield pair;
+              }
+            }
+          }
+        : prepared.entries,
+    pageOnly: params.pageOnly && entriesSorted,
     subagentViewFor: opts.subagentView
       ? (key, includeDisplayDeadline) => {
           const target = prepared.getTarget(key)!;
@@ -481,7 +504,6 @@ export function prepareProjectedSessionList(params: {
           };
           const working = state.status === "queued" || isUnfinishedSubagent(state);
           if (working && (!includeDisplayDeadline || directActive)) {
-            // Until this worker's own state changes, descendant deadlines cannot change its group.
             return {
               view: "working",
               expiresAt: presentation.rowContext.subagentRuns.nextChangeAt(target.key, true),
@@ -498,11 +520,9 @@ export function prepareProjectedSessionList(params: {
         }
       : undefined,
     identityNames: params.searchIdentities?.names,
-    entriesSorted:
-      params.personalPins === undefined || (opts.sortBy ?? "updatedAt") !== "updatedAt",
-    // Undefined preserves historical ordering; null has neither a shared rank nor a personal fact.
+    entriesSorted,
     personalPins: params.personalPins ?? undefined,
-    personalPinRank: createPersonalSessionPinRank(params.personalPins, now),
+    personalPinRank,
     involvingActorId: opts.involvingMe ? identity : undefined,
     ownerFirstActorId: opts.ownerFirst ? identity : undefined,
     restrictProfileReferences: client !== undefined,
@@ -557,7 +577,6 @@ export function prepareProjectedSessionList(params: {
   };
 }
 
-/** Prepare selected rows, then authorize and present them in one synchronous boundary. */
 export async function listProjectedSessions(params: {
   projection: SessionRowProjection;
   opts: SessionsListParams;
@@ -571,10 +590,21 @@ export async function listProjectedSessions(params: {
 }): Promise<SessionsListResult> {
   const { projection, opts, key: exactKey, context, client, diagnostics } = params;
   const search = opts.search?.trim();
-  // Search and Board filters inspect full row facts; ordinary paging selects from metadata.
+  const pageOnly =
+    Boolean(search) && !params.acceptsSerializedJson && sessionToolListPages.has(opts);
+  const metadataOnly = !search && opts.hasBoard === undefined;
   const selectionPreparation = {
-    metadataOnly: !search && opts.hasBoard === undefined,
+    metadataOnly,
     includeCatalog: true,
+    scope:
+      metadataOnly &&
+      opts.rowMode === "sidebar" &&
+      (opts.agentId || opts.configuredAgentsOnly) &&
+      !opts.includeOwnerSessionCounts &&
+      !opts.activeOnly &&
+      !opts.subagentView
+        ? { agentId: opts.agentId, configuredAgentsOnly: opts.configuredAgentsOnly }
+        : undefined,
   };
   return projection.withSelectionPreparation(async () => {
     const dirtyRowCount = projection.dirtyRowCount;
@@ -583,8 +613,6 @@ export async function listProjectedSessions(params: {
     const waitStarted = performance.now();
     let yieldCount = 0;
     let searchIdentities: Awaited<ReturnType<typeof prepareSessionSearchIdentityNames>> | undefined;
-    // Join the in-flight preparation, then at most one covering this request's start, and
-    // serve what is published; writes made meanwhile reach the next request.
     do {
       yieldCount++;
       await awaitSessionProjectionPreparation(
@@ -592,7 +620,7 @@ export async function listProjectedSessions(params: {
         () => !projection.membershipPublished,
       );
       if (search && !opts.searchTitlesOnly) {
-        searchIdentities = await prepareSessionSearchIdentityNames(projection, opts, true);
+        searchIdentities = await prepareSessionSearchIdentityNames(projection, opts);
       }
     } while (
       yieldCount < 2 &&
@@ -617,6 +645,7 @@ export async function listProjectedSessions(params: {
             searchIdentities,
             personalPins: params.personalPins,
             metadataPrepared: true,
+            pageOnly,
           },
         );
         diagnostics?.mark("filterSetup");
@@ -727,7 +756,6 @@ export async function listProjectedSessions(params: {
                 sharedRow.status === "queued" ||
                 sharedRow.hasActiveRun)
             ) {
-              // This displayed row can stay Working while its visible descendant activity expires.
               activityExpiresAt = Math.min(
                 activityExpiresAt,
                 page.filters.subagentViewFor?.(key, true)?.expiresAt ?? Infinity,
@@ -760,7 +788,6 @@ export async function listProjectedSessions(params: {
             client,
           );
           if (!params.acceptsSerializedJson) {
-            // Object readers own response containers and person counts, not the frozen selection.
             result.owners = result.owners?.slice();
             if (result.ownerSessionCounts) {
               result.ownerSessionCounts = result.ownerSessionCounts.map((count) => ({ ...count }));

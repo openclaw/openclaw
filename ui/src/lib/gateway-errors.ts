@@ -25,7 +25,6 @@ function hasGatewayErrorDetail(err: unknown, expectedCode: string, detailCode: s
   return code === expectedCode && asRecord(error.details)?.code === detailCode;
 }
 
-/** Identifies an expired process-local wizard session without parsing public copy. */
 export function isWizardNotFoundError(err: unknown): boolean {
   return hasGatewayErrorDetail(err, ErrorCodes.INVALID_REQUEST, WIZARD_NOT_FOUND_ERROR_CODE);
 }
@@ -42,7 +41,6 @@ export function isArchivedSessionLabelInUseError(error: unknown): boolean {
   );
 }
 
-/** A typed permission rejection is terminal until connection authority changes. */
 export function isGatewayAccessDeniedError(error: unknown): boolean {
   return (
     Boolean(readMissingScopeError(error)) ||
@@ -68,7 +66,6 @@ export async function formatMissingOperatorReadScopeMessage(
     const errors = await import("./permission-error.ts");
     return errors.formatMissingOperatorReadScopeMessage(feature);
   } catch {
-    // Keep the Gateway denial visible if the optional error catalog cannot load.
     return fallback;
   }
 }
@@ -85,7 +82,6 @@ export function isGatewaySessionTargetChangedError(
   );
 }
 
-/** Retry only a typed deadline or an explicitly retryable rejection of this read. */
 export function isRetryableGatewayReadError(
   error: unknown,
   method: string,

@@ -78,13 +78,11 @@ export function UpdatesPage(props: {
         return confirmAndStartUpdate({
           isCurrentTarget: context.overlays.captureUpdateTarget(),
           startGatewayUpdate: () => void context.overlays.runUpdate(),
-          // The dialog outlives this page, so read live snapshots after each change.
           watchUpdateProgress: createUpdateProgressWatcher(context),
           onCheckStatus: () => context.overlays.refreshUpdateStatus(),
           onAcknowledge: () => context.overlays.acknowledgeUpdateRun(),
           updateAvailable: update.updateAvailable,
           updateSchedule: update.updateSchedule,
-          // Keep Gateway routing: this row has no native-decline listener.
           viaNativeApp: false,
         });
       }}

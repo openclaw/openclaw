@@ -110,7 +110,6 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     ({ bot, mediaDir, photoPath } = fixture);
     resetTelegramAccountThrottlersForTest();
     const { botToken } = cfg.channels.telegram;
-    // Conformance keeps real scheduling without Telegram's wall-clock pacing.
     for (const token of [botToken, "654321:host-media", "654321:topic-owner"]) {
       getOrCreateAccountThrottler(token, () =>
         apiThrottler({ global: {}, group: { maxConcurrent: 1 }, out: { maxConcurrent: 1 } }),
@@ -727,7 +726,6 @@ describe("Telegram registered adapter conformance over HTTP", () => {
           presentation: buttonPresentation(staging),
         });
         await sendPayload({ text: "Choose", presentation }, { cfg: actionCfg });
-        // An all-disabled keyboard still retires the previous buttons on plain accounts.
         expect(inertEdit.details).toMatchObject({ ok: true });
         expect(asNullableRecord(inertEdit.details)?.degradedDelivery).toEqual(
           richMessages
@@ -738,7 +736,6 @@ describe("Telegram registered adapter conformance over HTTP", () => {
               }),
         );
         const deploy = { text: "Deploy", callback_data: "env|prod" };
-        // Native disabled buttons follow the rich-message opt-in; plain accounts keep the label as text.
         const inert: Array<Record<string, unknown>> = richMessages
           ? [{ text: "✓ Staging", disabled: {} }]
           : [];

@@ -1,7 +1,6 @@
 import type { SessionProjectionEntry } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** Pairing media is delivered live; transcript and browser storage omit its setup secret. */
 export function readPairingQrContent(message: unknown): Record<string, unknown>[] {
   const content = asNullableRecord(message)?.content;
   return Array.isArray(content)
@@ -34,7 +33,6 @@ export function removePairingQrContent(message: unknown): unknown {
   return result ?? message;
 }
 
-/** Enrich only admitted rows; canonical history still owns text, identity, and removal. */
 export function retainPairingQrEntries(
   previous: readonly SessionProjectionEntry[],
   incoming: readonly SessionProjectionEntry[],

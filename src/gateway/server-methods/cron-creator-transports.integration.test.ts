@@ -69,7 +69,6 @@ import {
   type RequesterRun,
 } from "./requester-cron-authority.test-support.js";
 
-// Attached-node inventory is unrelated to these original-caller and Cron commit boundaries.
 vi.mock("../../agents/node-exec-availability.js", () => ({
   loadNodeExecAvailability: async () => ({ cacheKey: "no-nodes", isAvailable: () => false }),
 }));
@@ -358,8 +357,6 @@ it("edits the requester’s personal automations from any conversation without b
     ).rejects.toThrow(/not found/i);
   });
   expect(await fixture.read()).toEqual(saved);
-  // Same exact chat and account, different verified speaker. Neither the session
-  // owner nor the original conversation supplies Alice’s automation rights.
   await turn(alice, byBob, async (tools) => {
     await tools.invoke(AUTOMATIONS_TOOL_NAME, {
       action: "update",
@@ -438,7 +435,6 @@ it("edits the requester’s personal automations from any conversation without b
     description: "Edited by a human in watch history",
     owner: original.owner,
   });
-  // A pre-existing UI job has an independent human owner and may lack a conversation owner.
   const uiJob = await cronService.add(
     {
       name: "Dashboard watch",
@@ -479,7 +475,6 @@ it("edits the requester’s personal automations from any conversation without b
     scheduledToolPolicy: { mode: "account", ownerSessionKey: `agent:main:cron:${uiJob.id}` },
     payload: { message: "Edited dashboard watch" },
   });
-  // A transfer does not erase the creator or lend the new owner's credentials.
   await cronService.update(original.id, { ownerProfileId: bob });
   await turn(bob, byBob, async (tools) => {
     await tools.invoke(AUTOMATIONS_TOOL_NAME, {
@@ -628,6 +623,27 @@ it.each([
                 expect(jobs[0]?.payload).not.toHaveProperty("toolsAllowIsDefault");
               }
               expect(jobs[0]?.operatorSource?.source.snapshot.scopes).toEqual([scope]);
+              if (!ocid) {
+                await addJob(tools, "Converted reminder", {
+                  sessionTarget: "main",
+                  payload: { kind: "systemEvent", text: "Reminder" },
+                });
+                const reminder = expectDefined(
+                  (await fixture.read()).find((job) => job.name === "Converted reminder"),
+                  "saved reminder",
+                );
+                await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+                  action: "update",
+                  jobId: reminder.id,
+                  job: { sessionTarget: "isolated", payload: { ...timedPayload } },
+                });
+                const converted = expectDefined(
+                  (await fixture.read()).find((job) => job.id === reminder.id),
+                  "converted reminder",
+                );
+                expect(converted.sourceConversation?.sessionKey).toBe(SESSION);
+                expect(converted.operatorSource?.source.snapshot.scopes).toEqual([scope]);
+              }
               if (ocid) {
                 expect(jobs[0]?.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(
                   principal,
@@ -726,7 +742,6 @@ it.each(["operator.cron", "operator.write"])(
             ).rejects.toThrow(`Automation not found: ${foreign.id}.`);
             expect(await fixture.read()).toEqual(before);
           }
-          // Admission checked the device once; revoking it mid-run does not refuse this run.
           invalidateGatewayDeviceRevocation(fixture.context, "scoped-creator-device", "operator");
           await request("cron.add", { ...job, name: "After device revocation" });
           expect((await fixture.read()).map((entry) => entry.name)).toContain(
@@ -852,10 +867,8 @@ it.each([
           expect(before[0]?.payload).not.toHaveProperty("toolsAllowIsDefault");
           expect(before[0]?.runtimeAuthority).toBeUndefined();
           if (reason === "device") {
-            // A started run keeps its admitted creator after the issuing device is revoked.
             invalidateGatewayDeviceRevocation(fixture.context, "creator-device", "operator");
             await invoke("After device revocation");
-            // A template declaration converges onto its existing job instead of adding one.
             expect((await fixture.read()).map((entry) => entry.name)).toContain(
               origin === "template-setup" ? "Live creator" : "After device revocation",
             );

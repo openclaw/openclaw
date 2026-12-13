@@ -13,7 +13,6 @@ export function CredentialProviderPicker(props: {
 }) {
   let input: HTMLInputElement | undefined;
   const source = createMemo(() => props.source);
-  // A source change closes custom entry without replacing the operator's provider value.
   const [custom, setCustom] = createSignal(() => {
     source();
     return false;

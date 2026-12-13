@@ -99,7 +99,6 @@ describe("probeLineBot", () => {
       webhookResponse(true),
     );
     const completed: Array<LineMessageQuota | undefined> = [];
-    // Identity leaves a two-second quota budget; renewing it for consumption would take 2.4s.
     const reading = probeLineBot("token", 4000).then((result) => {
       completed.push(result.quota);
       return result;

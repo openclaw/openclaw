@@ -280,7 +280,6 @@ describe("guardSessionManager integration", () => {
     const carrier = getSteeringRuntimeContext(runtimeMessage);
     const onUserMessagePersistenceSuppressed = vi.fn();
     const { sm, appendMessage } = createGuard({
-      // Spread copies carry the enumerable steering symbol into the durable envelope.
       preparedUserTurnMessage: { ...runtimeMessage },
       suppressNextUserMessagePersistence: true,
       onUserMessagePersistenceSuppressed,
@@ -335,8 +334,6 @@ describe("guardSessionManager integration", () => {
           ? { role, content: "redacted", timestamp: 2, __openclaw: { hookOwned: true } }
           : makeAgentAssistantMessage({ content: text("rewritten") });
       installWriteHook(() => ({ message: replacement }));
-      // Generic harness hooks only constrain sender provenance; runtime preparation
-      // separately protects operational fields, not editable reply/media display.
       expect(runAgentHarnessBeforeMessageWriteHook({ message: prepared })).toEqual(replacement);
       const { sm, appendMessage } = createGuard({ preparedUserTurnMessage: prepared });
       appendMessage(makeUserMessage("runtime", 3));

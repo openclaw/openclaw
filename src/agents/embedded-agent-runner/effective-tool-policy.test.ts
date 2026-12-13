@@ -31,7 +31,7 @@ async function applyFinalPolicy(
     fixedListing?: boolean;
   } & Pick<
     ConversationCapabilityProfileParams,
-    "sessionKey" | "messageProvider" | "senderId" | "groupId" | "groupChannel"
+    "sessionKey" | "messageProvider" | "senderId" | "groupId" | "requesterOrigin"
   >,
 ): Promise<AnyAgentTool[]> {
   const { bundledTools, config, warn, fixedListing, ...profileParams } = params;
@@ -129,18 +129,32 @@ describe("applyFinalEffectiveToolPolicy", () => {
     expect(filtered).toStrictEqual([]);
   });
 
-  it.each(["agent:alice:discord:group:111", "agent:alice:main"])(
-    "drops caller-provided group metadata absent from session %s (fail-closed)",
+  it.each(["agent:alice:whatsapp:group:111", "agent:alice:main"])(
+    "applies group policy from the requester origin, not a loose group id, in %s",
     async (sessionKey) => {
-      const warnings = await warningsFor({
+      const params = {
+        bundledTools: [pluginTool()],
+        config: {
+          channels: {
+            whatsapp: { groups: { "admin-group": { tools: { deny: ["bundle-mcp"] } } } },
+          },
+        } satisfies OpenClawConfig,
         sessionKey,
-        groupId: "admin-group",
-        groupChannel: "#admin",
-      });
+        messageProvider: "whatsapp",
+      };
+      const loose = await applyFinalPolicy({ ...params, groupId: "admin-group" });
+      expect(loose.map((tool) => tool.name)).toEqual(["bundleProbe__bundle_probe"]);
 
-      expect(warnings).toContain(
-        "effective tool policy: dropping caller-provided groupId that does not match session-derived group context",
-      );
+      const admitted = await applyFinalPolicy({
+        ...params,
+        requesterOrigin: {
+          sessionKey,
+          messageProvider: "whatsapp",
+          chatType: "group",
+          groupId: "admin-group",
+        },
+      });
+      expect(admitted).toEqual([]);
     },
   );
 

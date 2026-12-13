@@ -1,4 +1,3 @@
-// Fixture HTTP server for browser CDP snapshot E2E scenarios.
 import http from "node:http";
 import { readTcpPortEnv } from "../env-limits.mjs";
 

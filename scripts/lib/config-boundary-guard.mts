@@ -1,4 +1,3 @@
-// Scans source files for deprecated config API and runtime config-loading boundary violations.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,7 +6,6 @@ const DEFAULT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../.
 type SourceFile = { filePath: string; relPath: string };
 
 const COMPAT_CONFIG_API_FILES = new Set([
-  // Offline database port switches `database.engine` through the canonical config writer under custody and the config write lock.
   "src/commands/doctor-database-port.ts",
   "src/config/config.ts",
   "src/config/io.runtime.ts",
@@ -15,7 +13,6 @@ const COMPAT_CONFIG_API_FILES = new Set([
   "src/config/mutate.ts",
   "src/memory-host-sdk/runtime-core.ts",
   "src/plugin-sdk/memory-core-host-runtime-core.ts",
-  // Released cold getter stays synchronous; migrate to readRuntimeConfig after async preparation.
   "src/plugin-sdk/runtime-config-legacy.ts",
   "src/plugins/compat/registry.ts",
   "src/plugins/registry.runtime-config.test.ts",
@@ -35,16 +32,9 @@ const AMBIENT_RUNTIME_LOAD_CONFIG_COMPAT_FILES = new Set([
 
 const PROCESS_BOUNDARY_DIRECT_CONFIG_LOAD_FILES = new Set([
   "src/cli/daemon-cli/status.gather.ts",
-  // `agent exec --config <path>` must load one specific file. `getRuntimeConfig()`
-  // reads the ambient location and resolves from an already published runtime
-  // snapshot, so it cannot express a pinned run; the file-scoped loader is the
-  // point. Ambient resolution in the same command does use `getRuntimeConfig()`.
   "src/commands/agent-exec-input.ts",
-  // Offline CLI custody defers config loading until the domain has admitted the operation.
   "src/cli/local-state-owner.ts",
-  // Doctor's one-shot maintenance runner resolves this synchronous config helper under its lock.
   "src/commands/doctor-session-sqlite-targets.ts",
-  // One-shot migration plan/apply/import contexts retain their immediate object contract.
   "src/commands/migrate/context.ts",
 ]);
 
@@ -172,8 +162,6 @@ const DEPRECATED_RUNTIME_API_GUARDS = [
   },
 ];
 
-// Brace bodies must not cross statements: named imports stop at `}`; destructuring
-// allows one nested `{...}` level for defaults such as `x = () => {}`.
 const staticImportPattern =
   /\b(?:import|export)\s+(?:type\s+)?\{[^}]*\}\s+from\s+["']openclaw\/plugin-sdk\/config-runtime["']/g;
 const dynamicImportPattern =
@@ -191,7 +179,6 @@ const BROAD_CONFIG_RUNTIME_GUARDS = [
     "use narrow plugin-sdk config subpaths instead of openclaw/plugin-sdk/config-runtime",
 }));
 
-/** Collect config-boundary violations for deprecated internal config APIs. */
 export function collectDeprecatedInternalConfigApiViolations({
   repoRoot = DEFAULT_REPO_ROOT,
 }: { repoRoot?: string } = {}) {
@@ -439,7 +426,6 @@ function isRuntimeActionLoadConfigCandidate(relPath: string) {
   return RUNTIME_HELPER_BASENAME_PATTERNS.some((pattern) => pattern.test(basename));
 }
 
-/** Collect extension runtime-action files that still load config through forbidden helpers. */
 export function collectRuntimeActionLoadConfigViolations({
   repoRoot = DEFAULT_REPO_ROOT,
 }: { repoRoot?: string } = {}) {

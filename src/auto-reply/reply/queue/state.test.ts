@@ -29,7 +29,6 @@ import type { FollowupRun, InternalFollowupRun } from "./types.js";
 const QUEUE_KEY = "agent:main:dm:test";
 
 async function clearOwnedQueues() {
-  // Capture owners before cleanup can mutate the registry or publish a successor.
   const queues = [...sessionControllerMailboxes()].filter((queue) =>
     queue.owner.aliases.has(QUEUE_KEY),
   );
@@ -38,7 +37,6 @@ async function clearOwnedQueues() {
       ...queue.entries.flatMap((input) => (input.source ? [input.source] : [])),
       ...queue.summarySources,
     ];
-    // Bind synthetic summaries to their exact owner before retiring them.
     for (const source of sources.filter((candidate) => !candidate.controllerInput)) {
       const input = reserveSessionControllerSource(queue.key, {
         target: queue.owner.target,
@@ -119,7 +117,6 @@ it.each(["session", "thinking", "model", "runtime"] as const)(
     if (change === "session") {
       refresh({ previousSessionId: "session-1", nextSessionId: "session-2" });
     } else if (change === "model") {
-      // Fallback accounting can retarget without supplying thinking metadata.
       refresh({ nextProvider: "anthropic", nextModel: "claude-sonnet-4-6" });
     } else {
       refresh({

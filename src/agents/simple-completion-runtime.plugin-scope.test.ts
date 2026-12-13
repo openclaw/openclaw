@@ -267,7 +267,6 @@ module.exports = {
             modelRef: `${selected.providerId}/selected-model`,
             modelResolver: (async (...args) => {
               const result = await resolveModelAsync(...args);
-              // Leave model discovery real; poison only the subsequent credential-planning phase.
               const spy = vi
                 .spyOn(authProfileStoreRuntime, "ensureAuthProfileStoreAsync")
                 .mockImplementation(readAgentStore);
@@ -314,7 +313,6 @@ module.exports = {
               dnsRevoked = true;
               return resolved;
             });
-            // Source and loaded plugin SDK transports share the native DNS boundary.
             syncBuiltinESMExports();
             restoreDns = () => {
               spy.mockRestore();
@@ -612,7 +610,6 @@ it.each([
             await repeatedPreparation[Symbol.asyncDispose]();
           }
         }
-        // Callers use the logical API before dispatch, including CLI system-prompt selection.
         expect(prepared.model.api).toBe("openai-completions");
         expect(isColdPluginRuntimeLoaded(ambient)).toBe(true);
         const owner = mode === "empty" ? "none" : "A";

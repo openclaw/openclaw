@@ -16,7 +16,6 @@ type PolicyScopedValueEvidence<
   readonly explicit?: boolean;
 };
 
-/** Mutable during construction; collectors publish the readonly evidence contract. */
 export type PolicyEvidenceBuilder<T> = { -readonly [Key in keyof T]: T[Key] };
 
 export type PolicyAttestation = {

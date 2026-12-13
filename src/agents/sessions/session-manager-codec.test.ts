@@ -76,8 +76,6 @@ describe("session manager codec compatibility", () => {
       try {
         const prepared = prepareSessionManagerEntries(snapshot.events);
         expect(prepared.fileEntries).toHaveLength(65);
-        // Bun's JavaScriptCore scans every index per call: a per-entry probe of a
-        // 36K-event root blocked the Gateway's main thread for about five minutes.
         expect(probe.mock.calls.filter(([value]) => value === snapshot.events)).toHaveLength(1);
       } finally {
         probe.mockRestore();
@@ -101,7 +99,6 @@ describe("session manager codec compatibility", () => {
       Object.freeze(snapshot.events);
     }
     const before = JSON.stringify(snapshot);
-    // Other sessions rotate the generic memo; the transcript owner's proof must survive.
     freezeTrustedJsonSnapshot(Array.from({ length: 262_145 }, () => ({})));
     const inspect = vi.spyOn(Reflect, "ownKeys");
     let first: SessionManagerCore;
@@ -293,7 +290,6 @@ class BoundedEntryMap extends Map<string, SessionEntry> {
   private readsRemaining = 100;
 
   override get(key: string): SessionEntry | undefined {
-    // Fail a cyclic regression before an unbounded walk exhausts the test worker.
     if (this.readsRemaining-- === 0) {
       throw new Error("Session ancestry traversal exceeded its read budget");
     }

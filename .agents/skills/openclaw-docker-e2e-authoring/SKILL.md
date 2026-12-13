@@ -5,17 +5,10 @@ description: "Author OpenClaw Docker E2E and live provider Docker lanes."
 
 # OpenClaw Docker E2E Authoring
 
-Use this when adding or changing Docker E2E lanes, release-path Docker tests,
-or live-provider Docker proof.
-
 ## Lane Choice
 
-- Deterministic Docker: fake the dependency/server and assert the exact runtime
-  contract crossing the boundary.
-- Live Docker: use real provider credentials/model only when user-visible
-  behavior needs the real service.
-- Prefer both when they prove different risks: deterministic for byte/payload
-  routing, live for actual provider behavior.
+- Use a fake server for deterministic byte and payload routing checks.
+- Use real credentials and models only for behavior that needs the provider. Run both lanes when they cover different risks.
 
 ## Authoring Rules
 
@@ -61,4 +54,4 @@ pnpm test:docker:<lane>
 ```
 
 For real-provider lanes, run the matching live Docker script after deterministic
-Docker is green. Finish with `$autoreview` before commit/PR.
+Docker is green. For publication, follow the [local review route](../../../docs/reference/pull-request-review-flow.md#local-review-before-a-pr).

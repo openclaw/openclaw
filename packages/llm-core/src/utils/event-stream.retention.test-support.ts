@@ -34,7 +34,6 @@ async function consumeFirst(completed: boolean) {
 }
 
 const held = [await consumeFirst(false), await consumeFirst(true)];
-// Dereferencing during collection would keep the target alive for that job.
 for (let pass = 0; pass < 8; pass += 1) {
   gc();
   await setImmediate();

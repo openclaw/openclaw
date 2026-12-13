@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
 
-/** Retain the agent connection, but release its writer queue between staging batches. */
 export async function withPostgresMemoryReindex<T>(
   published: MemoryIndexDatabase,
   run: (stage: MemoryIndexDatabase) => Promise<T>,
