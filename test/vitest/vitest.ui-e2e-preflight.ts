@@ -11,7 +11,6 @@ type PreflightOptions = {
   timeoutMs?: number;
 };
 
-/** Prove transport before a project acquires a Gateway or UI build. */
 export async function assertUiE2ePreflight({
   fetchImpl = fetch,
   timeoutMs = 5_000,
@@ -54,7 +53,6 @@ export async function assertUiE2ePreflight({
       : status === undefined
         ? "transport failed"
         : "received HTTP " + status + " instead of the owned response";
-    // Transport failures can contain proxy credentials or arbitrary remote bodies.
     throw new Error("UI E2E loopback HTTP preflight " + detail + ". " + isolationGuidance);
   } finally {
     clearTimeout(timer);

@@ -34,6 +34,7 @@ import { PluginsHubHeader } from "../plugins/plugins-hub-header.tsx";
 import { pluginsHubPanel } from "../plugins/plugins-hub.ts";
 import { preloadTemplateArtwork, TemplateArtwork } from "./template-artwork.tsx";
 import { TemplateUpload } from "./template-upload.tsx";
+import type { TemplateAddFailure } from "./templates-add-agent.ts";
 import "../../styles/templates-catalog.css";
 import "../../styles/carapace-control-ui.css";
 import "../../styles/plugins.css";
@@ -47,7 +48,6 @@ registerEnglishCatalog(registerTemplatesEnglish);
 
 const SECTION_SIZE = 4;
 const OVERVIEW_FRESH_MS = 30_000;
-// Enough placeholders and decoded artwork to cover a tall first screen.
 const SKELETON_SECTIONS = 6;
 const FIRST_SCREEN_SIZE = 24;
 type TemplateCategory = (typeof templateCategories)[number];
@@ -63,7 +63,6 @@ type TemplateCatalog = {
   readAt?: number;
 };
 
-/** A single handoff when returning from a card, never a response cache for another visit. */
 export type TemplateOverviewHandoff = { take?: () => TemplateCatalog | undefined };
 export const TemplateOverviewReturn = createContext<TemplateOverviewHandoff | null>(null);
 
@@ -77,20 +76,18 @@ function firstScreenArtwork(catalog: TemplateCatalog): string[] {
   return [...urls].slice(0, FIRST_SCREEN_SIZE);
 }
 
-/** The search and category a visitor is browsing; the page retains it across a Template detail. */
 export type TemplatesExploreSelection = { query: string; category: string };
 
 type TemplateAddProps = {
-  onAdd: (entry: TemplateCatalogEntry) => void;
   addingPackageName: string | null;
   addDisabled: boolean;
-  /** The last Add that left nothing behind, shown on that Template's card. */
-  addFailure?: { entry: Pick<TemplateCatalogEntry, "packageName">; message: string } | null;
 };
 
 function TemplateCard(
   props: TemplateAddProps & {
     entry: TemplateCatalogEntry;
+    addError?: string;
+    onAdd: (entry: TemplateCatalogEntry) => void;
     onSelect?: (entry: TemplateCatalogEntry) => void;
   },
 ) {
@@ -122,7 +119,7 @@ function TemplateCard(
               </div>
               <span class="plugin-card-author">{`@${props.entry.ownerHandle}`}</span>
             </div>
-            {/* Reserve the line even when a Template has no summary. */}
+            {}
             <p class="installed-plugins-card__summary">{props.entry.summary}</p>
           </div>
           <div class="plugin-catalog-card__action">
@@ -148,9 +145,9 @@ function TemplateCard(
             </button>
           </div>
         </div>
-        <Show when={props.addFailure?.entry.packageName === props.entry.packageName}>
+        <Show when={props.addError}>
           <p class="agents-home__template-error" role="alert">
-            {props.addFailure?.message}
+            {props.addError}
           </p>
         </Show>
       </div>
@@ -158,12 +155,10 @@ function TemplateCard(
   );
 }
 
-// Placeholder bars are drawn inline: the Control UI stylesheet is at its size ceiling.
 const placeholderBar = (width: string) => ({
   background: `linear-gradient(var(--bg-accent), var(--bg-accent)) 0 / ${width} 12px no-repeat`,
 });
 
-/** Mirrors the loaded sections and cards so content arrives in place. */
 function TemplateCatalogSkeleton(props: { overview: boolean }) {
   return (
     <div
@@ -216,6 +211,8 @@ function TemplateCatalogSkeleton(props: { overview: boolean }) {
 
 export function TemplatesExplore(
   props: TemplateAddProps & {
+    onAdd: (entry: TemplateCatalogEntry, shelf: string) => void;
+    addFailure?: Pick<TemplateAddFailure, "entry" | "message" | "catalogShelf"> | null;
     onSelect?: (entry: TemplateCatalogEntry) => void;
     selection: Readonly<TemplatesExploreSelection>;
     onSelectionChange: (change: Partial<TemplatesExploreSelection>) => void;
@@ -348,7 +345,6 @@ export function TemplatesExplore(
               <Show when={request()} keyed>
                 {(current) => {
                   const overview = !current.query.trim() && !current.category;
-                  // Count read and artwork time too; a delayed response does not renew the shelf.
                   const startedAt = Date.now();
                   const previous = overview ? back?.take?.() : undefined;
                   if (back) {
@@ -433,9 +429,6 @@ export function TemplatesExplore(
                       return { entries: current.expandedEntries, featured: [], sections: [] };
                     }
                     const fresh = readCatalog().then(async (catalog) => {
-                      // Category cards reserve their icon space. Reveal the complete list as soon
-                      // as it arrives; the browser loads the visible icons rather than blocking
-                      // every card on a second batch of up to 24 artwork decodes.
                       if (!current.category || current.query.trim()) {
                         const urls = firstScreenArtwork(catalog);
                         const sameArtwork =
@@ -448,8 +441,6 @@ export function TemplatesExplore(
                     if (!previous || !restoredReady) {
                       return fresh;
                     }
-                    // Restore the prior shelf while the normal no-store read reconciles it.
-                    // A faster fresh shelf must not wait behind the previous artwork.
                     return (async function* () {
                       const first = await Promise.race([fresh, restoredReady.then(() => previous)]);
                       yield first;
@@ -458,6 +449,45 @@ export function TemplatesExplore(
                       }
                     })();
                   });
+                  const failureShelf = createMemo(
+                    () => {
+                      const failure = props.addFailure;
+                      if (!failure) {
+                        return undefined;
+                      }
+                      if (!overview) {
+                        return "results";
+                      }
+                      const matches = (entry: TemplateCatalogEntry) =>
+                        entry.packageName === failure.entry.packageName;
+                      const catalog = result();
+                      let first = catalog.featured.some(matches) ? "featured" : undefined;
+                      if (first && failure.catalogShelf === first) {
+                        return first;
+                      }
+                      for (const {
+                        category: [shelf],
+                        entries,
+                      } of catalog.sections) {
+                        if (entries.some(matches)) {
+                          if (shelf === failure.catalogShelf) {
+                            return shelf;
+                          }
+                          first ??= shelf;
+                        }
+                      }
+                      return first;
+                    },
+                    { lazy: true },
+                  );
+                  const addError = (entry: TemplateCatalogEntry, shelf: string) => {
+                    const failure = props.addFailure;
+                    return failure &&
+                      entry.packageName === failure.entry.packageName &&
+                      shelf === failureShelf()
+                      ? failure.message
+                      : undefined;
+                  };
                   return (
                     <Errored
                       fallback={(error) => (
@@ -498,10 +528,10 @@ export function TemplatesExplore(
                                   <TemplateCard
                                     entry={entry()}
                                     onSelect={openOverviewCard}
-                                    onAdd={props.onAdd}
+                                    onAdd={(item) => props.onAdd(item, "featured")}
                                     addingPackageName={props.addingPackageName}
                                     addDisabled={props.addDisabled}
-                                    addFailure={props.addFailure}
+                                    addError={addError(entry(), "featured")}
                                   />
                                 )}
                               </For>
@@ -541,10 +571,10 @@ export function TemplatesExplore(
                                       <TemplateCard
                                         entry={entry()}
                                         onSelect={openOverviewCard}
-                                        onAdd={props.onAdd}
+                                        onAdd={(item) => props.onAdd(item, section().category[0])}
                                         addingPackageName={props.addingPackageName}
                                         addDisabled={props.addDisabled}
-                                        addFailure={props.addFailure}
+                                        addError={addError(entry(), section().category[0])}
                                       />
                                     )}
                                   </For>
@@ -572,10 +602,10 @@ export function TemplatesExplore(
                                   <TemplateCard
                                     entry={entry()}
                                     onSelect={props.onSelect}
-                                    onAdd={props.onAdd}
+                                    onAdd={(item) => props.onAdd(item, "results")}
                                     addingPackageName={props.addingPackageName}
                                     addDisabled={props.addDisabled}
-                                    addFailure={props.addFailure}
+                                    addError={addError(entry(), "results")}
                                   />
                                 )}
                               </For>

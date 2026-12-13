@@ -1,23 +1,3 @@
-/**
- * Real broadcast fanout, with byte-for-byte decoded output verification.
- * node --import ./scripts/tsx.mjs scripts/perf/ws-compression-measure.ts \
- *   --clients 60 --profiles 1 --batches 3000 --size 16384 --port 41649
- * Repeat at 1/10/60 clients, alternating base/candidate order. --codec loads an
- * alternate codec module; --transport loads an alternate transport module.
- * --allocations runs a separate sampled-allocation pass including collected
- * objects. Timing/GC gates use untraced passes only.
- * Accept reduced allocation/send CPU per broadcast with identical wire bytes;
- * unique profiles (--profiles 60) bound the no-whole-frame-sharing overhead.
- * --streaming --clients 20 --audiences 17,1,2 grows assistant text through
- * --size bytes across 32 updates. --cpu-profile <file> captures only measurement.
- * --windows 15,10 alternates negotiated windows independently of audiences.
- * --heap-mib 2560 --expose-gc (Node flag) retains a pointer-rich synthetic heap.
- * --heap-objects uses distinct message objects instead of repeated references.
- * --buffers counts native buffer requests and correlates slow allocations with GC;
- * unlike --allocations it does not enable the sampled V8 allocation profiler.
- * --sizes 512,16384,262144,4194304 interleaves payload sizes in one resident heap.
- * --burst 32 queues multiple broadcasts before yielding to socket completions.
- */
 import assert from "node:assert/strict";
 import { fork, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -49,8 +29,6 @@ import { createGatewayWebSocketTransport } from "../../src/gateway/server/ws-tra
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 import type { CompressionPeerReport } from "./ws-compression-peers.js";
 
-// Real broadcaster/transport, synthetic admitted recipients. Receivers run in a
-// separate process so their inflated buffers cannot trigger GC in the sender.
 const { values } = parseArgs({
   options: {
     batches: { type: "string" },
@@ -117,7 +95,6 @@ const windows = values.windows.split(",").map(Number);
 assert(
   windows.length > 0 && windows.every((bits) => Number.isInteger(bits) && bits >= 9 && bits <= 15),
 );
-// Model resident references, not disk size: the compression owner performs no I/O.
 const resident: { sessionKey: string }[][] = Array.from(
   { length: values["heap-objects"] ? 0 : heapMiB * 2 },
   (_, session) => {
@@ -145,7 +122,6 @@ if (heapMiB) {
 const event = values.event ?? (values.streaming ? "session.message" : "tick");
 const fixtureSizes: number[] = [];
 const fixtures = Array.from({ length: 32 }, (_, index) => {
-  // Streaming grows a stable transcript prefix; the default corpus mixes sizes.
   const size = sizes
     ? sizes[index % sizes.length]!
     : values.streaming
@@ -257,8 +233,6 @@ const handle = Object.getPrototypeOf(Reflect.get(probe, "_handle")) as {
 };
 const writeSync = handle.writeSync;
 probe.close();
-// Count explicit backing requests only during synchronous broadcast work.
-// This complements V8 sampling, which does not include native Buffer storage.
 if (countBuffers) {
   handle.writeSync = function (...args) {
     if (measuring && sending) {
@@ -286,7 +260,6 @@ if (countBuffers) {
   };
   Buffer.allocUnsafe = count(allocUnsafe, false);
   Buffer.allocUnsafeSlow = count(allocUnsafeSlow, true);
-  // Supported Node versions allocate concat results internally, bypassing these hooks.
   Buffer.concat = (list, length) => {
     const start = performance.now();
     const result = concat(list, length);
@@ -326,7 +299,6 @@ async function run(count: number, offset: number, latencies?: number[]) {
         const before = process.threadCpuUsage();
         const beforeBytes = explicitBufferBytes;
         const beforeCalls = explicitBufferCalls;
-        // Production serialization creates a fresh frame for every publication.
         sending = true;
         const start = performance.now();
         broadcaster.broadcastToConnIds(event, fixtures[fixtureIndex], connIds);
@@ -509,8 +481,6 @@ try {
   const completed = once(receiver, "message", { signal: AbortSignal.timeout(30_000) });
   receiver.send("finish");
   const [report] = (await completed) as [CompressionPeerReport];
-  // Verify every decoded byte, sequence and recipient after timing. No parsing
-  // or large expected-output generation is included in the measured work.
   const expectedHashes = Array.from({ length: profiles }, (_, profile) => {
     const hash = createHash("sha256");
     for (let batch = 0; batch < batches; batch++) {

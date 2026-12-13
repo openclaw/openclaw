@@ -364,7 +364,6 @@ it("retains exact cleanup across benign refresh, removal, and connector config r
       delivery: { ...subscription.delivery, url: "https://callback.example/events/other" },
     }),
   ).rejects.toThrow("another webhook");
-  // Object order is not subscription identity.
   const callerArguments = { nested: { a: 1, b: 2 }, calendar: "work" };
   const subscribing = prepared.subscribe({ arguments: callerArguments });
   callerArguments.nested.a = 99;

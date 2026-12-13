@@ -12,7 +12,6 @@ export type AgentLifecycleStoreFacts = {
   provenance: AgentProvenance | null;
 };
 
-/** Seed one lifecycle snapshot; committed owner receipts maintain its in-process projection. */
 export function readAgentLifecycleStoreFacts(
   database: EngineConnection,
   agentId: string,

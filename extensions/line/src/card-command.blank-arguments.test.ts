@@ -9,7 +9,6 @@ async function runCardCommand(args: string): Promise<LineChannelData> {
   return payload.channelData.line;
 }
 
-// Styled spans can replace a Flex component's text; other text fields must be nonempty.
 function requiredTextFields(value: unknown): string[] {
   if (Array.isArray(value)) {
     return value.flatMap(requiredTextFields);
@@ -32,7 +31,6 @@ async function renderedMessage(args: string) {
 }
 
 describe("/card with blank arguments", () => {
-  // LINE rejects the entire push if any required field is blank.
   it.each([
     "info",
     'info "" ""',

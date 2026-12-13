@@ -28,7 +28,6 @@ vi.mock("./compact.runtime.js", () => ({
   compactEmbeddedAgentSessionOnDemand: physicalCompaction,
 }));
 
-// Only provider work is synthetic; deadlines, recovery and both watchdogs are real.
 describe("overflow recovery deadline ownership through the public runner", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   let runEmbeddedAgent: TestRunEmbeddedAgent;

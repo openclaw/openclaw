@@ -5,7 +5,7 @@ description: Run, watch, debug, extend, or explain OpenClaw qa-lab and qa-channe
 
 # OpenClaw QA Testing
 
-Use this skill for `qa-lab` / `qa-channel` work. Repo-local QA only.
+Repo-local QA only.
 
 ## Select the task
 
@@ -74,8 +74,6 @@ and credential material out of the repository and proof artifacts.
 
 For style, persona, or vibe comparisons, read [character evals](references/character-evals.md)
 in full before choosing models, building the QA lane, or writing scenarios.
-The reference owns candidate/judge defaults, source-build requirements, scenario
-format, and persona setup.
 
 ## Codex CLI model lane
 
@@ -95,12 +93,7 @@ the reference also covers live versus mock environment handling and auth triage.
 
 ## What “done” looks like
 
-- For execution, report the outcome of the requested scenario or suite. Claim full-lane success only if that whole lane ran and passed.
-- User gets:
-  - watch URL if applicable
-  - pass/fail counts
-  - artifact paths
-  - concise note on what was fixed
+Report requested scope, pass/fail counts, artifact paths, watch URL if applicable and any fixes. Claim full-lane success only when the entire lane ran and passed.
 
 ## Common failure patterns
 

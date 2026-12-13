@@ -1,13 +1,3 @@
-/**
- * Native Code Mode eviction probe; synthetic sessions, no Gateway or external tools.
- * Run five interleaved pairs against base/candidate owners with identical built workers:
- * node --import ./scripts/tsx.mjs scripts/perf/code-mode-worker-burst-measure.ts \
- *   <built-root> [executor-module=src/agents/code-mode-node.ts] [rounds=125] [width=8]
- * The built root must contain dist/agents/code-mode-node.worker.js from the tested source.
- * Each burst parks all sessions at a mock tool before releasing them; three tool calls
- * exercise the real worker bridge. GC reclaimed bytes are not total allocation, since
- * terminating a worker can discard an uncollected heap. No forced GC is performed.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -35,7 +25,6 @@ const sourceEntrypoints = new URL(
 const builtEntrypoints = pathToFileURL(
   path.join(builtRoot, "dist/infra/runtime-process-entrypoints.js"),
 );
-// Use the build's declaration module, just as the native-worker test harness does.
 registerHooks({
   resolve(specifier, context, nextResolve) {
     const resolved = nextResolve(specifier, context);
@@ -179,7 +168,6 @@ try {
     });
     await Promise.all(tasks);
     sampleTrackedWorkerMemory({ refresh: true });
-    // Observe idle heaps after the native memory-port replies have had a turn.
     await setTimeout(20);
     await setImmediate();
     const memory = sampleTrackedWorkerMemory({ refresh: false });

@@ -97,6 +97,7 @@ async function invokePatchSession(
 ) {
   const responses: Parameters<RespondFn>[] = [];
   await sessionMutationHandlers[method]?.({
+    req: { type: "req", id: method, method, params },
     params,
     client: requestClient,
     context: {
@@ -194,7 +195,6 @@ it.each([
     expect(operation.abortSignal.aborted).toBe(false);
     expect(readSession(key)).toEqual(before);
 
-    // Advance metadata after archive preview but before ingress closure and cancellation.
     await replaceSessionEntry(scopeFor(key), entry);
     let racedEntry: Awaited<ReturnType<typeof upsertSessionEntryCore>> = null;
     drain.mockImplementationOnce(async (params) => {

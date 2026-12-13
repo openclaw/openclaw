@@ -100,7 +100,6 @@ process.exitCode = 1;
 });
 
 it("keeps the version change but flags inspections a missing post-swap module left unrun", async () => {
-  // The replaced package no longer has a chunk this run expected.
   const observed = await inspectFixture(
     "doctor-missing-module-",
     `process.stderr.write("Error [ERR_MODULE_NOT_FOUND]: Cannot find module 'dist/doctor-health-contributions-old.mjs'\\n");

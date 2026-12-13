@@ -1,4 +1,3 @@
-// Optional bundled plugin cluster policy used by build and package scripts.
 const optionalBundledClusters = [
   "acpx",
   "diagnostics-otel",
@@ -28,8 +27,6 @@ function isOptionalBundledCluster(cluster) {
 }
 
 function shouldIncludeOptionalBundledClusters(env = process.env) {
-  // Release artifacts should preserve the last shipped upgrade surface by
-  // default. Specific size-sensitive lanes can still opt out explicitly.
   return env[OPTIONAL_BUNDLED_BUILD_ENV] !== "0";
 }
 
@@ -40,7 +37,6 @@ function hasReleasedBundledInstall(packageJson) {
   );
 }
 
-/** Decide whether a bundled plugin cluster should be included in the current build. */
 export function shouldBuildBundledCluster(cluster, env = process.env, options = {}) {
   if (hasReleasedBundledInstall(options.packageJson)) {
     return true;

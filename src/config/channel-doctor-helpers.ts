@@ -57,7 +57,6 @@ function stripRetiredKeys(params: {
   return { value: changed ? value : params.value, changed };
 }
 
-/** Removes retired keys recursively or from a channel root and its accounts. */
 export function stripRetiredChannelKeys(params: {
   cfg: OpenClawConfig;
   channelId: string;
@@ -106,7 +105,6 @@ export function stripRetiredChannelKeys(params: {
   return { config: normalized.config, changed: normalized.config !== params.cfg };
 }
 
-/** Materializes root/default-account inheritance after aliases create streaming. */
 export function materializeInheritedAccountStreaming(params: {
   cfg: OpenClawConfig;
   channelId: string;

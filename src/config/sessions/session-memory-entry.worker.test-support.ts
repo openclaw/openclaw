@@ -21,7 +21,6 @@ type Collected =
 type Request = Omit<SessionEntriesWorkerInput["entries"][number], "pages" | "messages"> &
   Partial<Pick<SessionEntriesWorkerInput["entries"][number], "pages" | "messages">>;
 
-/** Collect the production worker's acknowledged deliveries without starting another thread. */
 export async function collectSessionMemoryEntries(
   entries: readonly Request[],
   publish?: (index: number, value: Collected) => Promise<void>,

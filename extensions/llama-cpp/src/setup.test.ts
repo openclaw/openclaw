@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
+import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
 import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
@@ -139,7 +140,7 @@ function expectPrepared(properties: Record<string, unknown>) {
   expect(mocks.prepareServer).toHaveBeenCalledWith(expect.objectContaining(properties));
 }
 async function expectSkipped(ctx: ProviderAuthContext, reason: string | RegExp) {
-  await expect(runLlamaCppSetup(ctx)).resolves.toEqual({ profiles: [] });
+  await expect(runLlamaCppSetup(ctx)).rejects.toThrow(WizardCancelledError);
   expect(ctx.prompter.note).toHaveBeenCalledWith(
     typeof reason === "string" ? expect.stringContaining(reason) : expect.stringMatching(reason),
     "Setup skipped",
@@ -155,7 +156,7 @@ async function getSetupError(): Promise<Error> {
 describe("llama.cpp managed setup", () => {
   it("selects the downloaded embedding model only after accepting first managed setup", async () => {
     const declined = authContext(false);
-    expect(await runLlamaCppSetup(declined)).toEqual({ profiles: [] });
+    await expect(runLlamaCppSetup(declined)).rejects.toThrow(WizardCancelledError);
     expect(declined.config.memory).toBeUndefined();
 
     const accepted = authContext(true);
@@ -267,7 +268,7 @@ describe("llama.cpp managed setup", () => {
       },
     });
     const ctx = authContext(false);
-    await expect(runLlamaCppSetup(ctx)).resolves.toEqual({ profiles: [] });
+    await expect(runLlamaCppSetup(ctx)).rejects.toThrow(WizardCancelledError);
     expectConfirmation(ctx, "so models will run on the CPU");
     expectConfirmation(ctx, "verified CPU runtime");
     expect(mocks.prepareServer).not.toHaveBeenCalled();
@@ -448,7 +449,7 @@ describe("llama.cpp managed setup", () => {
     vi.mocked(os.totalmem).mockReturnValue(4 * GIB);
     const ctx = authContext(false);
     requestUnconfiguredLocalMemory(ctx);
-    await expect(runLlamaCppSetup(ctx)).resolves.toEqual({ profiles: [] });
+    await expect(runLlamaCppSetup(ctx)).rejects.toThrow(WizardCancelledError);
     expectConfirmation(ctx, "only the local embedding model");
     expectNoDownload();
   });
@@ -501,7 +502,7 @@ describe("llama.cpp managed setup", () => {
 
   it("requires consent before installing and downloading", async () => {
     const ctx = authContext(false);
-    await expect(runLlamaCppSetup(ctx)).resolves.toEqual({ profiles: [] });
+    await expect(runLlamaCppSetup(ctx)).rejects.toThrow(WizardCancelledError);
     expectConfirmation(ctx, "verified METAL runtime");
     expectNoDownload();
   });

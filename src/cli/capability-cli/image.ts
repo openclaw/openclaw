@@ -160,7 +160,6 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
             inputImages,
             signal,
           });
-          // Providers may return a result after cancellation; do not publish it late.
           signal?.throwIfAborted();
           const outputs = await Promise.all(
             result.images.map(async (image, index) => {

@@ -1,9 +1,5 @@
 export type CronToolDefaultsMode = "exact";
 
-/**
- * Resolve a new tool selection before creator-policy intersection and approval.
- * This is request construction, never permission or a persisted-job migration.
- */
 export function resolveCronToolDefaults(params: {
   toolsAllow: readonly string[] | null | undefined;
   defaultTools?: readonly string[];

@@ -21,8 +21,6 @@ const mocks = vi.hoisted(() => ({
     >(),
 }));
 
-// Only external package installation is replaced; selection, Doctor's caller,
-// metadata handling and the canonical config writer are the real owners.
 vi.mock("./missing-configured-plugin-install.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./missing-configured-plugin-install.js")>()),
   repairMissingPluginInstallsForIds: mocks.repair,
@@ -36,7 +34,6 @@ const updateEnv = {
 };
 
 beforeEach(() => {
-  // Backfill fixtures must not inherit provider credentials from the test host.
   vi.stubEnv("ZAI_API_KEY", "synthetic-doctor-backfill-key");
   mocks.repair.mockReset().mockResolvedValue({ changes: [], warnings: [], records: {} });
 });
@@ -156,7 +153,6 @@ it("has pending work only for configured integrations that the release step woul
     await state.writeConfig(configured);
 
     await expect(pending({ meta: { lastTouchedVersion: VERSION } })).resolves.toBe("none");
-    // Before the release gate, a completed step stamps the config's touched version.
     await expect(
       pending({ ...configured, meta: { lastTouchedVersion: "2026.5.1" } }),
     ).resolves.toBe("work");

@@ -93,82 +93,76 @@ describe("chat pane retained presentation lifecycle", () => {
     },
   );
 
-  it("hands native drafts and typing to the focused region without changing the work session", async () => {
+  it("shows model fallback only in full chat, not in the Home dock", async () => {
+    const key = "agent:main:main";
+    const fixture = createMountedPanes([{ key, agentId: "main", kind: "direct", updatedAt: 1 }]);
+    const page = fixture.mount(key);
+    const dock = fixture.mount(key);
+    dock.inputRegion = "dock";
+    await Promise.all([page.updateComplete, dock.updateComplete]);
+    for (const pane of [page, dock]) {
+      pane.state.fallbackStatus = {
+        selected: "example/primary",
+        active: "example/backup",
+        attempts: [],
+        occurredAt: Date.now(),
+      };
+    }
+    await Promise.all([page.updateComplete, dock.updateComplete]);
+    expect(page.element.querySelector(".compaction-indicator--fallback")).not.toBeNull();
+    expect(dock.element.querySelector(".agent-chat__composer-shell")).not.toBeNull();
+    expect(dock.element.querySelector(".compaction-indicator--fallback")).toBeNull();
+  });
+
+  it("hands native drafts and typing to the focused region without changing the work session", async ({
+    onTestFinished,
+  }) => {
     vi.stubGlobal("localStorage", createStorageMock());
-    const client = { request: vi.fn(async () => ({})) } as unknown as GatewayBrowserClient;
-    const page = createTestChatPane({
-      client,
-      sessions: createSessionCapabilityFixture(),
-    });
-    const dock = createTestChatPane({
-      client,
-      sessions: createSessionCapabilityFixture(),
-    });
+    const work = "agent:work:task";
+    const home = "agent:main:main";
+    patchSettings({ sessionKey: work, lastActiveSessionKey: work });
+    const { context, mount } = createMountedPanes([
+      { key: work, agentId: "work", kind: "direct", updatedAt: 1 },
+      { key: home, agentId: "main", kind: "direct", updatedAt: 1 },
+    ]);
     const listeners = new Set<(draft: string) => void>();
-    page.pane.context.nativeChatDrafts.subscribe = (listener) => {
+    context.nativeChatDrafts.subscribe = (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     };
-    dock.pane.context = page.pane.context;
-    const panes = [page, dock].map(({ pane, state }, index) => {
-      const mounted = pane as TestChatPane & {
-        inputRegion: "page" | "dock";
-      };
-      mounted.inputRegion = index === 0 ? "page" : "dock";
-      mounted.presentationId = `native-drafts-${mounted.inputRegion}`;
-      mounted.sessionKey = index === 0 ? "agent:work:task" : "agent:main:main";
-      state.sessionKey = mounted.sessionKey;
-      state.settings = {
-        sessionKey: "agent:work:task",
-        lastActiveSessionKey: "agent:work:task",
-      } as ChatPageHost["settings"];
-      state.handleChatDraftChange = vi.fn();
-      state.loadAssistantIdentity = vi.fn(async () => undefined);
-      mounted.render = () => ({
-        layout: null,
-        capabilityDialogs: undefined,
-        providerReviewSource: undefined,
-      });
-      mounted.active = true;
-      const composer = document.createElement("div");
-      composer.className = "agent-chat__composer-combobox";
-      const textarea = composer.appendChild(document.createElement("textarea"));
-      getChatComposerState(mounted.presentationId).composerTextarea = textarea;
-      mounted.append(composer);
-      const focus = vi.spyOn(textarea, "focus");
-      connectPaneTestView(mounted);
-      return { mounted, focus, state };
-    });
-    try {
-      await Promise.all(panes.map(({ mounted }) => mounted.updateComplete));
-      const owner = chatInputOwnerForContext(page.pane.context);
-      for (const region of ["dock", "page"] as const) {
-        owner.claim(region);
-        expect(listeners.size).toBe(1);
-        for (const listener of listeners) {
-          listener(region);
-        }
-        const key = new KeyboardEvent("keydown", { key: "x", cancelable: true });
-        for (const { mounted } of panes) {
-          mounted.handleDocumentKeydown(key);
-        }
-      }
-      expect(page.state.handleChatDraftChange).toHaveBeenCalledExactlyOnceWith("page", []);
-      expect(dock.state.handleChatDraftChange).toHaveBeenCalledExactlyOnceWith("dock", []);
-      for (const { focus } of panes) {
-        expect(focus).toHaveBeenCalledOnce();
-      }
-      expect(page.pane.context.gateway.setSessionKey).not.toHaveBeenCalled();
-      expect(page.pane.context.agentSelection.state.selectedId).toBe("main");
-    } finally {
-      for (const { mounted } of panes) {
-        mounted.active = false;
-        Object.defineProperty(mounted, "isConnected", { configurable: true, value: false });
-        mounted.disconnectedCallback();
-      }
-      vi.unstubAllGlobals();
+    const page = mount(work, "work");
+    const dock = mount(home);
+    dock.inputRegion = "dock";
+    page.active = true;
+    dock.active = true;
+    await Promise.all([page.updateComplete, dock.updateComplete]);
+    const panes = [page, dock];
+    onTestFinished(() => {
       vi.restoreAllMocks();
+    });
+    const focuses = panes.map((pane) => {
+      vi.spyOn(pane.state, "handleChatDraftChange");
+      return vi.spyOn(getChatComposerState(pane.presentationId).composerTextarea!, "focus");
+    });
+    const owner = chatInputOwnerForContext(context);
+    for (const region of ["dock", "page"] as const) {
+      owner.claim(region);
+      expect(listeners.size).toBe(1);
+      for (const listener of listeners) {
+        listener(region);
+      }
+      const key = new KeyboardEvent("keydown", { key: "x", cancelable: true });
+      for (const pane of panes) {
+        pane.handleDocumentKeydown(key);
+      }
     }
+    expect(page.state.handleChatDraftChange).toHaveBeenCalledExactlyOnceWith("page", []);
+    expect(dock.state.handleChatDraftChange).toHaveBeenCalledExactlyOnceWith("dock", []);
+    for (const focus of focuses) {
+      expect(focus).toHaveBeenCalledOnce();
+    }
+    expect(context.gateway.setSessionKey).not.toHaveBeenCalled();
+    expect(context.agentSelection.state.selectedId).toBe("main");
   });
 
   it("restores draft attachments and memory fallbacks after LRU eviction", () => {
@@ -322,8 +316,6 @@ describe("chat pane retained presentation lifecycle", () => {
         pane.presented = false;
         pane.presented = true;
       }
-      // Committed hide releases the old presentation reader. The adopted send
-      // joins its successor, so wait for that admission rather than the retired load.
       const resumed = getChatHistoryLoadState(state);
       if (outcome === "history failure") {
         history.reject(new Error("Catalog transcript unavailable"));

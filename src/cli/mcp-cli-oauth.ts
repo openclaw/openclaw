@@ -33,7 +33,6 @@ type McpOAuthCommandDeps = {
   fail: (message: string) => never;
 };
 
-/** A running Gateway owns shared sign-in; the local flows serve only a stopped Gateway. */
 export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: McpOAuthCommandDeps) {
   mcp
     .command("login")
@@ -197,8 +196,6 @@ async function loginMcpServer(
     }
     defaultRuntime.log(`Open this URL to authorize "${name}":`);
     defaultRuntime.log(session.authorizationUrl);
-    // A terminal can take the address the browser ended on, racing the local callback; a
-    // script without one completes with a second command.
     const interactive = process.stdin.isTTY;
     if (!interactive) {
       if (callbackServer) {

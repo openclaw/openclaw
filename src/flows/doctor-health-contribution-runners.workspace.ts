@@ -20,7 +20,6 @@ export async function runMemorySearchHealthContribution(
   await noteMemoryRecallHealth(cfg, ctx.options.deep === true);
 }
 
-/** Role repairs stage config; the registry and image repairs answer for themselves. */
 export async function checkSandboxContributionPending(
   ctx: DoctorHealthFlowContext,
 ): Promise<DoctorMaintenancePending> {
