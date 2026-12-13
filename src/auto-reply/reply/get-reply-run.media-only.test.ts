@@ -23,6 +23,7 @@ import {
   withGatewayToolCallerIdentity,
 } from "../../agents/tools/gateway-caller-context.js";
 import * as gatewayModule from "../../agents/tools/gateway.js";
+import { formatMediaPlaceholderText } from "../../channels/inbound-event/media.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -1064,7 +1065,10 @@ describe("runPreparedReply media-only handling", () => {
         ChatType: chatType,
         ThreadHistoryBody: undefined,
       });
-      params.opts = { onApprovedChannelInput };
+      params.opts = {
+        onApprovedChannelInput,
+        formatApprovedChannelMedia: chatType === "direct" ? formatMediaPlaceholderText : undefined,
+      };
       await runPreparedReply(params);
       const recorder = expectDefined(
         requireRunReplyAgentCall().followupRun.userTurnTranscriptRecorder,
@@ -1087,6 +1091,30 @@ describe("runPreparedReply media-only handling", () => {
         expect.objectContaining({ text: "<media:image>" }),
       );
       expect(JSON.stringify(onApprovedChannelInput.mock.calls)).not.toContain("private-photo.png");
+    });
+
+    it("formats every approved attachment while excluding empty and quoted facts", async () => {
+      const { recorder, message, mediaMetadata, onApprovedChannelInput } = await prepareMediaTurn();
+      expect(onApprovedChannelInput).not.toHaveBeenCalled();
+      recorder.markRuntimePersisted({
+        ...message,
+        __openclaw: {
+          ...mediaMetadata,
+          media: [
+            { path: "/tmp/private-one.png" },
+            {},
+            { path: "/tmp/quoted.mov", contentType: "video/mp4", source: "quote" },
+            { path: "/tmp/private-two.png", contentType: "image/png" },
+          ],
+        },
+      });
+      expect(onApprovedChannelInput).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ text: "<media:image> (2 images)" }),
+      );
+      const delivered = JSON.stringify(onApprovedChannelInput.mock.calls);
+      expect(delivered).not.toContain("/tmp/private-one.png");
+      expect(delivered).not.toContain("/tmp/private-two.png");
+      expect(delivered).not.toContain("/tmp/quoted.mov");
     });
 
     it("uses the committed media type and never passes its path", async () => {

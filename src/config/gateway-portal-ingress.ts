@@ -1,6 +1,5 @@
 import { isIP } from "node:net";
 
-/** Validate a bare DNS suffix with room for a random per-portal hostname label. */
 export function isValidPortalIngressDomain(domain: string): boolean {
   try {
     if (new URL(`https://portal.${domain}`).hostname !== `portal.${domain.toLowerCase()}`) {
@@ -17,7 +16,6 @@ export function isValidPortalIngressDomain(domain: string): boolean {
   );
 }
 
-/** Reject a portal namespace containing a known Gateway/Control UI hostname. */
 export function portalIngressConflictsWithOrigin(domain: string, origin: string): boolean {
   try {
     const hostname = new URL(origin).hostname.toLowerCase();

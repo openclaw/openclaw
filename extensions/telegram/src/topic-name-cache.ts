@@ -154,12 +154,12 @@ export async function updateTopicName(
   await writeTopicName(chatId, threadId, patch, scope);
 }
 
-/** Only the owner of the observed name revision may commit an automatic update. */
+/** Only the owner of the observed revision, or an observed absence (null), may commit. */
 export async function updateTopicNameIfRevision(
   chatId: number | string,
   threadId: number | string,
   patch: Partial<Omit<TopicEntry, "updatedAt">>,
-  expectedRevision: number,
+  expectedRevision: number | null,
   scope?: string,
 ): Promise<boolean> {
   return await writeTopicName(chatId, threadId, patch, scope, expectedRevision);
@@ -170,15 +170,16 @@ async function writeTopicName(
   threadId: number | string,
   patch: Partial<Omit<TopicEntry, "updatedAt">>,
   scope?: string,
-  expectedRevision?: number,
+  expectedRevision?: number | null,
 ): Promise<boolean> {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
   const existing = state.store.get(key);
   if (
-    expectedRevision !== undefined &&
-    (!existing || (existing.nameRevision ?? 0) !== expectedRevision)
+    (expectedRevision === null && existing !== undefined) ||
+    (typeof expectedRevision === "number" &&
+      (!existing || (existing.nameRevision ?? 0) !== expectedRevision))
   ) {
     return false;
   }

@@ -10,6 +10,7 @@ import type {
   DictationDraftResult,
 } from "./composer-dictation-recovery.ts";
 import {
+  draftMetadata,
   loadChatComposerState,
   loadCapturedChatComposerState,
   markChatComposerEdit,
@@ -41,10 +42,6 @@ import { chatDraftForPersistence, resetChatInputHistoryNavigation } from "./inpu
 
 const CHAT_COMPOSER_DRAFT_PERSIST_DELAY_MS = 200;
 
-function sameMentions(a: ChatComposerPersistenceState["chatMentions"], b: typeof a) {
-  return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
-}
-
 function matchesStoredMetadata(
   stored: StoredChatComposerSnapshot | null,
   mentions: ChatComposerPersistenceState["chatMentions"],
@@ -52,9 +49,8 @@ function matchesStoredMetadata(
   replyTarget: ChatComposerPersistenceState["chatReplyTarget"],
 ) {
   return (
-    sameMentions(stored?.mentions, mentions) &&
-    JSON.stringify(stored?.goalMode ?? null) === JSON.stringify(goalMode ?? null) &&
-    JSON.stringify(stored?.replyTarget ?? null) === JSON.stringify(replyTarget ?? null)
+    draftMetadata(stored?.mentions, stored?.goalMode, stored?.replyTarget) ===
+    draftMetadata(mentions, goalMode, replyTarget)
   );
 }
 
@@ -711,7 +707,7 @@ export class ChatComposerPersistence {
             current === state ||
             forceOwnerRestore ||
             normalizeChatComposerDraft(current.chatMessage) !== text ||
-            !sameMentions(current.chatMentions, draft.mentions)
+            draftMetadata(current.chatMentions) !== draftMetadata(draft.mentions)
           ) {
             resetChatInputHistoryNavigation(state);
             state.chatMessage = text;

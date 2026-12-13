@@ -7,7 +7,7 @@ import {
 } from "./bot-topic-label-refinement-state.js";
 
 const skillCommands = [{ name: "review", skillName: "review", description: "Review" }];
-const task = (userMessage: string, messageId: string) => ({
+const task = (userMessage: string, messageId: string, commandSource?: "text" | "native") => ({
   sessionId: "s1",
   lifecycleRevision: "v1",
   currentName: "Original",
@@ -15,6 +15,7 @@ const task = (userMessage: string, messageId: string) => ({
   messageId,
   userMessage,
   skillCommands,
+  commandSource,
 });
 const initial = (): ConversationLabelRefinementState => ({
   sessionId: "s1",
@@ -28,13 +29,15 @@ const initial = (): ConversationLabelRefinementState => ({
 describe("Telegram topic label refinement", () => {
   it("counts six unique tasks once and ignores controls and unavailable skills", () => {
     let state = initial();
-    expect(advanceConversationLabelRefinement({ ...task("/status", "c"), state })).toBeUndefined();
     expect(
-      advanceConversationLabelRefinement({ ...task("/missing test", "c"), state }),
+      advanceConversationLabelRefinement({ ...task("/status", "c", "text"), state }),
+    ).toBeUndefined();
+    expect(
+      advanceConversationLabelRefinement({ ...task("/missing test", "c", "native"), state }),
     ).toBeUndefined();
     expect(
       advanceConversationLabelRefinement({
-        ...task("/review test", "c"),
+        ...task("/review test", "c", "native"),
         state,
         skillCommands: [],
       }),
@@ -48,7 +51,7 @@ describe("Telegram topic label refinement", () => {
       ).toBeUndefined();
     }
     expect(advanceConversationLabelRefinement({ ...task("Extra", "7"), state })).toBeUndefined();
-    expect(resolveConversationLabelTaskSource("/review /tmp/file", skillCommands)).toBe(
+    expect(resolveConversationLabelTaskSource("/review /tmp/file", skillCommands, "native")).toBe(
       "/tmp/file",
     );
     expect(resolveConversationLabelTaskSource("/tmp/file summarize", [])).toBe(
@@ -57,8 +60,10 @@ describe("Telegram topic label refinement", () => {
   });
 
   it("keeps task filtering and UTF-16 limits from the shared source selector", () => {
-    expect(resolveConversationLabelTaskSource("/status", [])).toBeNull();
-    expect(resolveConversationLabelTaskSource("/review audit", skillCommands)).toBe("audit");
+    expect(resolveConversationLabelTaskSource("/status", [], "text")).toBeNull();
+    expect(resolveConversationLabelTaskSource("/review audit", skillCommands, "native")).toBe(
+      "audit",
+    );
     const source = resolveConversationLabelTaskSource("x".repeat(999) + "😀", []);
     expect(source).toBe("x".repeat(999));
     const prompt = buildConversationLabelRefinementSource(
@@ -66,6 +71,30 @@ describe("Telegram topic label refinement", () => {
       "b".repeat(149) + "😀",
     );
     expect(prompt).toBe("a".repeat(149) + "😀\n" + "b".repeat(149));
+  });
+
+  it("uses Telegram command classification for slash-prefixed tasks", () => {
+    for (const text of ["/report.csv summarize", "/report summarize", "/tmp/file summarize"]) {
+      expect(resolveConversationLabelTaskSource(text, skillCommands)).toBe(text);
+      const next = advanceConversationLabelRefinement({ ...task(text, text), state: initial() });
+      expect(next?.remainingMessages).toBe(5);
+      expect(next?.approvedTasks).toEqual([text]);
+    }
+    expect(resolveConversationLabelTaskSource("/status", skillCommands, "text")).toBeNull();
+    expect(resolveConversationLabelTaskSource("/review audit", skillCommands, "native")).toBe(
+      "audit",
+    );
+    expect(
+      advanceConversationLabelRefinement({
+        ...task("/status", "control", "text"),
+        state: initial(),
+      }),
+    ).toBeUndefined();
+    const skill = advanceConversationLabelRefinement({
+      ...task("/review audit", "skill", "native"),
+      state: initial(),
+    });
+    expect(skill?.approvedTasks).toEqual(["audit"]);
   });
 
   it("does not count a changed name, same-name edit, reset or another session", () => {

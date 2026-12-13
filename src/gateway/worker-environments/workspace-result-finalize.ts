@@ -375,6 +375,9 @@ export async function reconcileWorkspaceAfterTurn(params: {
     await createWorkerWorkspaceConflictTranscriptHandlers(transcriptTarget, assertResultCurrent)
       .reportFailure(workspaceError(error))
       .catch(() => undefined);
+    if (params.beforeTurn) {
+      throw error;
+    }
     throw new WorkerWorkspaceReconciliationError(
       `Cloud worker finished, but its workspace result could not be reconciled: ${workspaceError(error)}`,
       { cause: error },

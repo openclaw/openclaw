@@ -22,9 +22,10 @@ export type ConversationLabelRefinementState = {
 export function resolveConversationLabelTaskSource(
   message: string,
   skillCommands: SessionTitleSkillCommands,
+  commandSource?: "text" | "native",
 ): string | null {
   const trimmed = message.trim();
-  if (/^\/[^\s/]+\/\S*/u.test(trimmed)) {
+  if (!commandSource && trimmed.startsWith("/")) {
     return truncateUtf16Safe(trimmed, SESSION_TITLE_SOURCE_MAX_CHARS);
   }
   return resolveSessionTitleSource(message, skillCommands);
@@ -40,6 +41,7 @@ export function advanceConversationLabelRefinement(params: {
   messageId?: string;
   userMessage: string;
   skillCommands: SessionTitleSkillCommands;
+  commandSource?: "text" | "native";
 }): ConversationLabelRefinementState | undefined {
   const { state } = params;
   if (
@@ -50,11 +52,19 @@ export function advanceConversationLabelRefinement(params: {
     state.generatedNameRevision !== params.currentNameRevision ||
     state.remainingMessages <= 0 ||
     (params.messageId !== undefined && state.seenMessageIds?.includes(params.messageId)) ||
-    !resolveConversationLabelTaskSource(params.userMessage, params.skillCommands)
+    !resolveConversationLabelTaskSource(
+      params.userMessage,
+      params.skillCommands,
+      params.commandSource,
+    )
   ) {
     return undefined;
   }
-  const source = resolveConversationLabelTaskSource(params.userMessage, params.skillCommands)!;
+  const source = resolveConversationLabelTaskSource(
+    params.userMessage,
+    params.skillCommands,
+    params.commandSource,
+  )!;
   const remainingMessages = state.remainingMessages - 1;
   return {
     ...state,

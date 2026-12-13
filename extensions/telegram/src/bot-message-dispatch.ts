@@ -1,5 +1,8 @@
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
-import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  formatMediaPlaceholderText,
+  isChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { resolveChannelMessageSourceReplyDeliveryMode } from "openclaw/plugin-sdk/channel-outbound";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
@@ -363,7 +366,11 @@ export const dispatchTelegramMessage = async (
     initialLifecycleRevision,
   });
   try {
-    turnDispatched = await runTelegramDispatchTurn(turn, onApprovedChannelInput);
+    turnDispatched = await runTelegramDispatchTurn(
+      turn,
+      onApprovedChannelInput,
+      isDmTopic ? formatMediaPlaceholderText : undefined,
+    );
   } catch (err) {
     turn.previewLifecycle.observeFailure(
       isChannelPartialDeliveryError(err) ? err.deliveryResult : undefined,

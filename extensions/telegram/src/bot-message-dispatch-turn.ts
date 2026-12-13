@@ -55,6 +55,7 @@ const TELEGRAM_MAX_CONSECUTIVE_TYPING_FAILURES = 5;
 export async function runTelegramDispatchTurn(
   turn: Turn,
   onApprovedChannelInput?: DispatchReplyOptions["onApprovedChannelInput"],
+  formatApprovedChannelMedia?: DispatchReplyOptions["formatApprovedChannelMedia"],
 ) {
   const { context } = turn;
   const hasRepliedRef = { value: false };
@@ -164,6 +165,7 @@ export async function runTelegramDispatchTurn(
           },
           replyOptions: {
             onApprovedChannelInput,
+            formatApprovedChannelMedia,
             ...createTelegramDispatchReplyOptions(turn, {
               hasRepliedRef,
               isRoomEvent,

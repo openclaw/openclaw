@@ -109,6 +109,59 @@ describeTelegramDispatch("DM topic label recovery", () => {
     expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" });
     expect(await getTopicName(123, 777, scope)).toBe("Invoice review");
   });
+  it("uses unclassified slash-prefixed tasks for the opener and refinement", async () => {
+    const scope = resolveTelegramDirectTopicNameCacheScope(
+      createContext().turn.storePath,
+      "default",
+    );
+    await updateTopicName(123, 777, { name: "New Thread", isNameImplicit: true }, scope);
+    const waitForJob = captureTopicLabelJobs(scope);
+    const identity = { sessionId: "s1", lifecycleRevision: "r1", displayName: "New Thread" };
+    mockDefaultSessionEntry({ ...identity, topicName: "New Thread" });
+    replyWith("Done");
+    generateTopicLabel
+      .mockResolvedValueOnce("Invoice review")
+      .mockResolvedValueOnce("Invoice details");
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    const send = async (text: string, id: number, commandSource?: "text" | "native") => {
+      const name = id === 1 ? "New Thread" : "Invoice review";
+      const context = topicContext(text, name, "default", {
+        MessageSid: String(id),
+        ...(commandSource ? { CommandSource: commandSource } : {}),
+      });
+      vi.mocked(context.turn.recordInboundSession).mockImplementation(async (params) => {
+        if (params.expectedTitle) {
+          mockDefaultSessionEntry({ ...identity, topicName: params.ctx.ThreadLabel });
+        }
+      });
+      await dispatchWithContext({ context, bot, streamMode: "off" });
+      await waitForJob(id - 1);
+    };
+
+    await send("/report.csv summarize", 1);
+    expect(generateTopicLabel).toHaveBeenCalledWith(
+      expect.objectContaining({ userMessage: "/report.csv summarize" }),
+    );
+    expect((await getTopicLabelMetadata(123, 777, scope))?.refinement?.remainingMessages).toBe(6);
+    await send("/report.csv reconcile", 2);
+    expect((await getTopicLabelMetadata(123, 777, scope))?.refinement).toMatchObject({
+      remainingMessages: 5,
+      approvedTasks: ["/report.csv reconcile"],
+    });
+    expect(skillRuntime.prepareSkillCommandsForWorkspace).not.toHaveBeenCalled();
+    await send("/model", 3, "text");
+    expect((await getTopicLabelMetadata(123, 777, scope))?.refinement?.remainingMessages).toBe(5);
+    for (let id = 4; id <= 8; id++) {
+      await send(`Task ${id}`, id);
+    }
+    expect(generateTopicLabel).toHaveBeenCalledTimes(2);
+    expect(generateTopicLabel).toHaveBeenLastCalledWith(
+      expect.objectContaining({ userMessage: expect.stringContaining("/report.csv reconcile") }),
+    );
+    expect(edit).toHaveBeenNthCalledWith(1, 123, 777, { name: "Invoice review" });
+    expect(edit).toHaveBeenNthCalledWith(2, 123, 777, { name: "Invoice details" });
+  });
   it("uses an approved captionless media seed for an implicit DM topic", async () => {
     const scope = resolveTelegramDirectTopicNameCacheScope(
       createContext().turn.storePath,
@@ -118,10 +171,12 @@ describeTelegramDispatch("DM topic label recovery", () => {
     const waitForJob = captureTopicLabelJobs(scope);
     dispatchReplyWithBufferedBlockDispatcher.mockImplementation(
       async ({ ctx, dispatcherOptions, replyOptions }) => {
+        const approved = [{ kind: "image" as const }, { kind: "image" as const }];
+        expect(replyOptions?.formatApprovedChannelMedia).toBeDefined();
         replyOptions?.onApprovedChannelInput?.({
           sessionKey: ctx.SessionKey!,
           sessionId: "s1",
-          text: "<media:image>",
+          text: replyOptions!.formatApprovedChannelMedia!(approved),
         });
         await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
         return { queuedFinal: true };
@@ -133,7 +188,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
     await dispatchWithContext({ context: topicContext("", "New Thread"), bot, streamMode: "off" });
     await waitForJob(0);
     expect(generateTopicLabel).toHaveBeenCalledWith(
-      expect.objectContaining({ userMessage: "<media:image>" }),
+      expect.objectContaining({ userMessage: "<media:image> (2 images)" }),
     );
     expect(edit).toHaveBeenCalledWith(123, 777, { name: "Photo review" });
     expect(await getTopicName(123, 777, scope)).toBe("Photo review");
@@ -266,6 +321,93 @@ describeTelegramDispatch("DM topic label recovery", () => {
       await waitForJob(2);
       expect(generateTopicLabel).toHaveBeenCalledTimes(2);
       expect((await getTopicLabelMetadata(123, 777, scope))?.refinement).toBeUndefined();
+    },
+  );
+
+  it("recovers a stored New Thread after its cache row is absent without refinement", async () => {
+    const scope = resolveTelegramDirectTopicNameCacheScope(
+      createContext().turn.storePath,
+      "default",
+    );
+    expect(await getTopicLabelMetadata(123, 777, scope)).toBeUndefined();
+    const entry = {
+      sessionId: "s1",
+      lifecycleRevision: "r1",
+      systemSent: true,
+      topicName: "New Thread",
+      displayName: "New Thread",
+    };
+    mockDefaultSessionEntry(entry);
+    replyWith("Done");
+    generateTopicLabel.mockResolvedValueOnce(null).mockResolvedValue("Invoice review");
+    const waitForJob = captureTopicLabelJobs(scope);
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    await dispatchWithContext({
+      context: topicContext("First task", "New Thread"),
+      bot,
+      streamMode: "off",
+    });
+    await waitForJob(0);
+    expect(await getTopicLabelMetadata(123, 777, scope)).toBeUndefined();
+    const next = topicContext("Second task", "New Thread");
+    await dispatchWithContext({ context: next, bot, streamMode: "off" });
+    await waitForJob(1);
+    expect(generateTopicLabel).toHaveBeenCalledTimes(2);
+    expect(edit).toHaveBeenCalledExactlyOnceWith(123, 777, { name: "Invoice review" });
+    expect(await getTopicLabelMetadata(123, 777, scope)).toEqual({
+      name: "Invoice review",
+      nameRevision: 1,
+      isNameImplicit: undefined,
+    });
+    expect(vi.mocked(next.turn.recordInboundSession)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedTitle: expect.objectContaining({ sessionId: "s1", lifecycleRevision: "r1" }),
+        ctx: expect.objectContaining({ ThreadLabel: "Invoice review" }),
+      }),
+    );
+    mockDefaultSessionEntry({ ...entry, topicName: "Invoice review" });
+    await dispatchWithContext({
+      context: topicContext("Later task", "Invoice review"),
+      bot,
+      streamMode: "off",
+    });
+    await waitForJob(2);
+    expect(generateTopicLabel).toHaveBeenCalledTimes(2);
+    expect((await getTopicLabelMetadata(123, 777, scope))?.refinement).toBeUndefined();
+  });
+
+  it.each(["New Thread", "Manual Telegram title"])(
+    "preserves an observed %s while recovering an absent cache row",
+    async (manualName) => {
+      const scope = resolveTelegramDirectTopicNameCacheScope(
+        createContext().turn.storePath,
+        "default",
+      );
+      expect(await getTopicLabelMetadata(123, 777, scope)).toBeUndefined();
+      mockDefaultSessionEntry({
+        sessionId: "s1",
+        systemSent: true,
+        topicName: "New Thread",
+        displayName: "New Thread",
+      });
+      replyWith("Done");
+      generateTopicLabel.mockImplementation(async () => {
+        await updateTopicName(123, 777, { name: manualName }, scope);
+        return "Generated title";
+      });
+      const waitForJob = captureTopicLabelJobs(scope);
+      const bot = createBot();
+      const edit = vi.spyOn(bot.api, "editForumTopic");
+      await dispatchWithContext({
+        context: topicContext("Next task", "New Thread"),
+        bot,
+        streamMode: "off",
+      });
+      await waitForJob(0);
+      expect(generateTopicLabel).toHaveBeenCalledOnce();
+      expect(edit).not.toHaveBeenCalled();
+      expect(await getTopicName(123, 777, scope)).toBe(manualName);
     },
   );
 

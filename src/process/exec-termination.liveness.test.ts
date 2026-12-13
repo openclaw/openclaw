@@ -22,7 +22,6 @@ beforeAll(async () => {
     format: "esm",
   }).code;
   await fs.writeFile(path.join(directory, "retry.mjs"), retry);
-  // Keep the real timer owner so an unref regression still lets the child exit early.
   const sleep = stripNodeTypeScriptTypes(await read("src/utils/sleep.ts")).replace(
     /from "([^"\n]+)"/g,
     (_match, specifier: string) =>

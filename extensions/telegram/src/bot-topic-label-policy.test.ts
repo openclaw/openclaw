@@ -84,7 +84,21 @@ describe("Telegram automatic topic label priority", () => {
       false,
     );
     expect(canRecoverLegacyTelegramTopicLabel(entry, { ...legacy, name: "Manual" })).toBe(false);
-    expect(canRecoverLegacyTelegramTopicLabel(entry, undefined)).toBe(false);
+    expect(canRecoverLegacyTelegramTopicLabel(entry, undefined)).toBe(true);
+    expect(hasSafeTelegramTopicDisplayName(entry, undefined)).toBe(true);
+    expect(canGenerateTelegramTopicLabel(entry, entry.topicName, undefined, false)).toBe(false);
+    expect(canRecoverLegacyTelegramTopicLabel({ ...entry, topicName: undefined }, undefined)).toBe(
+      false,
+    );
+    expect(canRecoverLegacyTelegramTopicLabel({ ...entry, systemSent: false }, undefined)).toBe(
+      false,
+    );
+    expect(canRecoverLegacyTelegramTopicLabel({ ...entry, label: "Manual" }, undefined)).toBe(
+      false,
+    );
+    expect(canRecoverLegacyTelegramTopicLabel({ ...entry, displayName: "Manual" }, undefined)).toBe(
+      false,
+    );
   });
 
   it("only accepts generated display mirrors with matching topic, session, lifecycle and name revision", () => {

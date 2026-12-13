@@ -89,26 +89,6 @@ import {
   shouldMintChannelSourceTurnId,
 } from "./source-turn-id.js";
 
-// Only the approved persisted input may supply the type; never return file metadata.
-function describeCommittedChannelMedia(message: object): string | undefined {
-  const fact = readPersistedMediaFacts(message)?.find(
-    (media) => media.source !== "quote" && isMeaningfulMediaFact(media),
-  );
-  if (!fact) {
-    return undefined;
-  }
-  switch (fact.kind) {
-    case "image":
-    case "audio":
-    case "video":
-    case "document":
-    case "sticker":
-      return `<media:${fact.kind}>`;
-    default:
-      return "<media:attachment>";
-  }
-}
-
 export async function executePreparedReplyRun(
   state: PreparedReplyRunAdmission,
   readAdmissionConfig: () => OpenClawConfig,
@@ -427,13 +407,19 @@ export async function executePreparedReplyRun(
                   ) {
                     return;
                   }
+                  const approvedText = extractTextFromChatContent(message.content, {
+                    joinWith: "\n",
+                    normalizeText: (value) => value,
+                  })?.trim();
+                  const approvedMedia = approvedText
+                    ? []
+                    : (readPersistedMediaFacts(message) ?? []).filter(
+                        (media) => media.source !== "quote" && isMeaningfulMediaFact(media),
+                      );
                   const text =
-                    extractTextFromChatContent(message.content, {
-                      joinWith: "\n",
-                      normalizeText: (value) => value,
-                    })?.trim() ||
-                    (messageProvider === "telegram" && replyRoute.chatType === "direct"
-                      ? describeCommittedChannelMedia(message)
+                    approvedText ||
+                    (approvedMedia.length > 0
+                      ? opts.formatApprovedChannelMedia?.(approvedMedia)
                       : undefined);
                   if (text) {
                     opts.onApprovedChannelInput?.({

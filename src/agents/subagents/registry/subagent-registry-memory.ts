@@ -1,5 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  registerTurnObjectOwner,
+  settleTurnObjectOwner,
+} from "../../../infra/turn-object-census.js";
 import { prepareGatewayContextBindingOwner } from "../../../plugins/runtime/gateway-context-binding-owner.js";
 import {
   bindGatewayContextResolver,
@@ -675,7 +679,28 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
   override set(runId: string, entry: SubagentRunRecord): this {
     const prev = this.get(runId);
     retainSubagentRunRuntimeOwner(prev, entry);
-    if (prev && prev !== entry && isSameSubagentRunOwner(prev, entry)) {
+    const sameRun = prev && isSameSubagentRunOwner(prev, entry);
+    if (prev !== entry) {
+      registerTurnObjectOwner(
+        "subagent_run_record",
+        entry,
+        entry.nativePluginOwner?.pluginId === "codex" ? "codex" : undefined,
+        "subagent",
+        sameRun ? prev : undefined,
+      );
+    }
+    if (entry.execution.status === "terminal" && !isSubagentPausedByYield(entry)) {
+      const status = entry.execution.outcome?.status;
+      settleTurnObjectOwner(
+        entry,
+        status === "timeout"
+          ? "aborted"
+          : status === "ok" || status === "error"
+            ? status
+            : undefined,
+      );
+    }
+    if (prev && prev !== entry && sameRun) {
       this.publishRuntimeOwner(prev, entry);
     }
     super.set(runId, entry);

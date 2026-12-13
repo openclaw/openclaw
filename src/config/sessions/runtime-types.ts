@@ -13,16 +13,12 @@ export type ExpectedInboundSessionTitle = {
 };
 
 export type RecordInboundSessionMetaParams = {
-  /** Set false to only patch existing entries; missing sessions stay absent. */
   createIfMissing?: boolean;
   expectedTitle?: ExpectedInboundSessionTitle;
   ctx: MsgContext;
   groupResolution?: GroupKeyResolution | null;
-  /** Canonical or alias session key for the inbound conversation. */
   sessionKey: string;
-  /** Explicit store target for file-backed stores and SQLite migration adapters. */
   storePath: string;
-  /** Live caller authority checked by the existing write admission owner. */
   assertCommitAllowed?: () => void;
 };
 
@@ -32,9 +28,7 @@ export type UpdateSessionLastRouteParams = Omit<
 > & {
   accountId?: string;
   channel?: string;
-  /** Optional inbound context whose session metadata is derived alongside the route. */
   ctx?: MsgContext;
-  /** Explicit delivery context merged over the persisted session fallback. */
   deliveryContext?: DeliveryContext;
   route?: ChannelRouteRef;
   threadId?: string | number;

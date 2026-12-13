@@ -43,6 +43,7 @@ type TopicLabelSchedulerParams = Pick<
 
 export function createTelegramTopicLabelScheduler(params: TopicLabelSchedulerParams) {
   const { context, cfg, bot, telegramCfg, dispatchContext, loadFreshSessionEntry } = params;
+  const commandSource = dispatchContext.ctxPayload.CommandSource;
   return (input: ApprovedChannelInput): void => {
     const scope = params.topicNameScope;
     const threadId = dispatchContext.threadSpec.id;
@@ -87,17 +88,18 @@ export function createTelegramTopicLabelScheduler(params: TopicLabelSchedulerPar
           logVerbose("auto-topic-label: session changed or has a manual name, skipping");
           return;
         }
-        const skillCommands = input.text.trimStart().startsWith("/")
-          ? await prepareSkillCommandsForWorkspace({
-              cfg,
-              agentId: dispatchContext.route.agentId,
-              workspaceDir: resolveAgentWorkspaceDir(cfg, dispatchContext.route.agentId),
-              sessionEntry: before.entry,
-              sessionKey: input.sessionKey,
-              skillFilter: context.skillFilter,
-            })
-          : [];
-        const source = resolveConversationLabelTaskSource(input.text, skillCommands);
+        const skillCommands =
+          commandSource && input.text.trimStart().startsWith("/")
+            ? await prepareSkillCommandsForWorkspace({
+                cfg,
+                agentId: dispatchContext.route.agentId,
+                workspaceDir: resolveAgentWorkspaceDir(cfg, dispatchContext.route.agentId),
+                sessionEntry: before.entry,
+                sessionKey: input.sessionKey,
+                skillFilter: context.skillFilter,
+              })
+            : [];
+        const source = resolveConversationLabelTaskSource(input.text, skillCommands, commandSource);
         if (!source) {
           return;
         }
@@ -109,7 +111,13 @@ export function createTelegramTopicLabelScheduler(params: TopicLabelSchedulerPar
         const state = metadata?.refinement;
         const legacyRecovery = canRecoverLegacyTelegramTopicLabel(before.entry, metadata);
         if (
-          (before.entry.topicName?.trim() && before.entry.topicName !== metadata?.name) ||
+          (metadata &&
+            before.entry.topicName?.trim() &&
+            before.entry.topicName !== metadata.name) ||
+          (!metadata &&
+            legacyRecovery &&
+            params.topicNameBeforeLabel?.trim() &&
+            params.topicNameBeforeLabel !== "New Thread") ||
           (!state &&
             metadata &&
             params.topicNameBeforeLabel?.trim() &&
@@ -118,7 +126,7 @@ export function createTelegramTopicLabelScheduler(params: TopicLabelSchedulerPar
           return;
         }
         let currentName: string | undefined;
-        let currentRevision: number | undefined;
+        let currentRevision: number | null;
         let nextState = state;
         if (state && metadata) {
           currentName = metadata.name;
@@ -132,6 +140,7 @@ export function createTelegramTopicLabelScheduler(params: TopicLabelSchedulerPar
             messageId: sourceMessageId,
             userMessage: input.text,
             skillCommands,
+            commandSource,
           });
           if (!nextState) {
             return;
@@ -167,7 +176,7 @@ export function createTelegramTopicLabelScheduler(params: TopicLabelSchedulerPar
             logVerbose("auto-topic-label: topic name or session changed, skipping rename");
             return;
           }
-          currentRevision = metadata?.nameRevision;
+          currentRevision = metadata?.nameRevision ?? null;
         }
 
         const namingSource = state ? buildConversationLabelRefinementSource(state, source) : source;
@@ -191,13 +200,10 @@ export function createTelegramTopicLabelScheduler(params: TopicLabelSchedulerPar
         if (
           params.isDispatchSuperseded() ||
           !isCurrentTelegramTopicLabelSession(before.entry, current.entry) ||
-          observed?.nameRevision !== currentRevision ||
+          (observed?.nameRevision ?? null) !== currentRevision ||
           (observed && observed.name !== currentName)
         ) {
           logVerbose("auto-topic-label: session or topic changed, skipping rename");
-          return;
-        }
-        if (currentRevision === undefined) {
           return;
         }
         const nativeEdited = label !== currentName;
@@ -209,7 +215,7 @@ export function createTelegramTopicLabelScheduler(params: TopicLabelSchedulerPar
         }
         const afterEdit = await getTopicLabelMetadata(dispatchContext.chatId, threadId, scope);
         if (
-          afterEdit?.nameRevision !== currentRevision ||
+          (afterEdit?.nameRevision ?? null) !== currentRevision ||
           (afterEdit && afterEdit.name !== currentName)
         ) {
           return;
@@ -244,7 +250,7 @@ export function createTelegramTopicLabelScheduler(params: TopicLabelSchedulerPar
                         ? { lifecycleRevision: before.entry.lifecycleRevision }
                         : {}),
                       generatedName: label,
-                      generatedNameRevision: currentRevision + 1,
+                      generatedNameRevision: (currentRevision ?? 0) + 1,
                       ...(state?.implicitDisplayName
                         ? { implicitDisplayName: state.implicitDisplayName }
                         : metadata?.isNameImplicit && before.entry.displayName === metadata.name

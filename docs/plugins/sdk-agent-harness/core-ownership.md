@@ -39,6 +39,15 @@ applies it when building the surface; harnesses do not need to forward that fact
 and plugin-supplied options cannot replace it. Tool profiles still filter the
 catalog, and each executable remains bound to the host's live authority.
 
+`params.hostCapabilities.openToolLoopback(options)` serves the turn's OpenClaw
+tools to an MCP-capable native agent. `toolNames` lists the names the agent can
+call on that server. With [Tool Search](/tools/tool-search) on, these are the
+Tool Search controls plus tools that stay direct, and the optional
+`targetToolNames` lists the authorized tools the controls reach. Check tool
+restrictions and tool availability, such as whether `message` exists, against
+`targetToolNames` when present. Match native permission titles against
+`toolNames`.
+
 Core also passes optional `params.preparedWebSearchPolicy` to attempts and V2
 side questions with `allowed`, `persistentAllowed`, the `modelRef` provider/model
 tuple, and `requesterFacts` containing the session-policy and lineage reads

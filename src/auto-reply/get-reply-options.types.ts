@@ -248,6 +248,8 @@ export type GetReplyOptions = {
   onPreparedAgentRunStart?: (start: PreparedAgentRunStart) => unknown;
   /** An approved, visible channel input after transcript persistence. */
   onApprovedChannelInput?: (input: { sessionKey: string; sessionId: string; text: string }) => void;
+  /** Channel-owned text fallback for committed media when the approved input has no text. */
+  formatApprovedChannelMedia?: (media: readonly MediaFact[]) => string;
   onRestartResumeSaved?: RestartResumeNotice;
   /**
    * @deprecated Use onPreparedAgentRunStart with a prepared transcript boundary. Supported through 2026-12-31. Removal in the first January 2027 stable release.
@@ -503,10 +505,14 @@ export type GetReplyOptions = {
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   /** Starts delivery tracking when this turn later drains as a queued followup. */
   queuedDeliveryCorrelations?: QueuedReplyDeliveryCorrelation[];
+  onReplyPending?: () => void;
   /** Called after a queued followup owns the reply lane, before its model run starts. */
   onQueuedFollowupAdmitted?: () => Promise<void> | void;
   /** Called after an admitted queued followup finishes, including failed attempts. */
-  onQueuedFollowupSettled?: (outcome?: RecordedAgentRunTerminalOutcome) => Promise<void> | void;
+  onQueuedFollowupSettled?: (
+    outcome?: RecordedAgentRunTerminalOutcome,
+    delivered?: boolean,
+  ) => Promise<void> | void;
   adoptQueuedFollowupProgressDraft?: (
     payload: ReplyPayload,
     adopt: ProgressContinuationCapability["adopt"],

@@ -108,6 +108,13 @@ describe("topic-name-cache", () => {
     });
   });
 
+  it("only commits an absent-row recovery while the row is still absent", async () => {
+    expect(await updateTopicNameIfRevision(123, 42, { name: "Recovered" }, null)).toBe(true);
+    await updateTopicName(123, 43, { name: "Manual" });
+    expect(await updateTopicNameIfRevision(123, 43, { name: "Recovered" }, null)).toBe(false);
+    expect(await getTopicName(123, 43)).toBe("Manual");
+  });
+
   it("drops approved excerpts when an observed manual name replaces the generated name", async () => {
     await updateTopicName(123, 42, {
       name: "Generated",

@@ -21,7 +21,7 @@ type TopicLabelMetadata = {
   };
 };
 
-/** The old cache could not record implicit provenance; recover only its unnamed retry. */
+/** Retry legacy unnamed topics without treating them as implicit-name provenance. */
 export function canRecoverLegacyTelegramTopicLabel(
   entry: TopicLabelSession | undefined,
   metadata: TopicLabelMetadata | undefined,
@@ -30,13 +30,15 @@ export function canRecoverLegacyTelegramTopicLabel(
   return Boolean(
     entry?.systemSent === true &&
     !entry.label?.trim() &&
-    metadata?.legacyUnnamed === true &&
-    metadata.name === "New Thread" &&
-    metadata.nameRevision === 0 &&
-    !metadata.isNameImplicit &&
-    !metadata.refinement &&
-    (!entry.topicName || entry.topicName === metadata.name) &&
-    (!display || display === metadata.name),
+    (metadata
+      ? metadata.legacyUnnamed === true &&
+        metadata.name === "New Thread" &&
+        metadata.nameRevision === 0 &&
+        !metadata.isNameImplicit &&
+        !metadata.refinement &&
+        (!entry.topicName || entry.topicName === metadata.name)
+      : entry.topicName === "New Thread") &&
+    (!display || display === "New Thread"),
   );
 }
 
@@ -49,11 +51,11 @@ export function hasSafeTelegramTopicDisplayName(
   if (!display) {
     return true;
   }
-  if (!metadata) {
-    return false;
-  }
   if (canRecoverLegacyTelegramTopicLabel(entry, metadata)) {
     return true;
+  }
+  if (!metadata) {
+    return false;
   }
   if (entry.topicName !== metadata.name) {
     return false;
