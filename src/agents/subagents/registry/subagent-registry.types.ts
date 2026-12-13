@@ -241,6 +241,8 @@ export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "colle
    * decision (elected/quarantined/staged/admitted), surviving the 7-day continuation_records prune.
    */
   continuationBracketResolvedAt?: number;
+  /** Durable restart-safe scan timestamp so capped late-bracket scans advance across restarts. */
+  continuationLateBracketScanAt?: number;
   suppressAnnounceReason?: "steer-restart" | "killed";
   /** Accepted child awaiting exact termination before failed spawn ownership can retire. */
   acceptedSpawnRollback?: SubagentAcceptedSpawnRollback;

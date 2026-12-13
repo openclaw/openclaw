@@ -12,7 +12,7 @@ import {
   prepareTranscriptMessageAppend,
   prepareTranscriptMessageAppendForWorker,
 } from "../../config/sessions/session-accessor.sqlite-transcript-message-append.js";
-import { assertLateSubagentBracketAppendAllowed } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { withLateSubagentBracketStateFence } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { transcriptEventContextEligibility } from "../../config/sessions/session-transcript-projection-append.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
@@ -220,9 +220,6 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
   ): { entry: T; anchor?: TranscriptEntryAnchor; lifecycleRevision?: string; appended: boolean } {
     this.assertTranscriptViewAvailable();
     const canonicalEntry = canonicalizeSessionEntry(entry);
-    if (!this.persistenceTarget) {
-      assertLateSubagentBracketAppendAllowed(canonicalEntry);
-    }
     const activeBranchAppend =
       !preserveParent &&
       !this.pendingDeliberateAppend &&
@@ -494,7 +491,13 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       ) {
         this.logicalParentsById.set(canonicalEntry.id, this.leafId);
       }
-      this.fileEntries.push(canonicalEntry);
+      if (!this.persistenceTarget) {
+        withLateSubagentBracketStateFence([canonicalEntry], () => {
+          this.fileEntries.push(canonicalEntry);
+        });
+      } else {
+        this.fileEntries.push(canonicalEntry);
+      }
       // Reloaded views already include the committed boundary; count only local adoption.
       if (
         this.persistedBoundaryCount !== undefined &&

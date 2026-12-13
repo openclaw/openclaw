@@ -23,6 +23,7 @@ import {
   touchTranscriptMutationInTransaction,
   touchTranscriptWindowRecency,
 } from "./session-accessor.sqlite-transcript-state.js";
+import { withLateSubagentBracketRunIdsStateFence } from "./session-accessor.sqlite-transcript-store.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { publishIndeterminateTranscriptAppend } from "./session-transcript-authority.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
@@ -48,6 +49,7 @@ export function createTranscriptAppendBatch(
     identities: new Map(),
     knownEventIds: new Set(),
     keyOwners: new Map(),
+    lateBracketRunIds: new Set(),
     preparedArray: Array.isArray(events),
     bytes: 0,
   };
@@ -74,30 +76,33 @@ export function createTranscriptAppendBatch(
   }
   const cursor: TranscriptAppendCursor & { batch: typeof batch } = { deferWrites: true, batch };
   const flushRows = (flushProjectionRows: boolean) =>
-    withSqliteDatabaseWriteScope(
-      database.db,
-      [scope.sessionKey, sqliteSessionIdWriteScope(scope.sessionId)],
-      () =>
-        preserveSessionEntryCacheAcrossWrite(database, () => {
-          // PG uses the payload CTE's accepted sequences; SQLite keeps its two writes.
-          const identities = [...batch.identities.values()];
-          if (cursor.insertEvent?.batchWithIdentities) {
-            cursor.insertEvent.batchWithIdentities(batch.events, identities);
-          } else {
-            cursor.insertEvent?.batch(batch.events);
-            cursor.insertIdentity?.batch(identities);
-          }
-          if (flushProjectionRows) {
-            cursor.appendToIndex?.flushRows();
-          }
-          batch.events.length = 0;
-          batch.identities.clear();
-          batch.bytes = 0;
-          if (!batch.preparedArray) {
-            batch.knownEventIds.clear();
-            batch.keyOwners.clear();
-          }
-        }),
+    withLateSubagentBracketRunIdsStateFence(batch.lateBracketRunIds ?? [], () =>
+      withSqliteDatabaseWriteScope(
+        database.db,
+        [scope.sessionKey, sqliteSessionIdWriteScope(scope.sessionId)],
+        () =>
+          preserveSessionEntryCacheAcrossWrite(database, () => {
+            // PG uses the payload CTE's accepted sequences; SQLite keeps its two writes.
+            const identities = [...batch.identities.values()];
+            if (cursor.insertEvent?.batchWithIdentities) {
+              cursor.insertEvent.batchWithIdentities(batch.events, identities);
+            } else {
+              cursor.insertEvent?.batch(batch.events);
+              cursor.insertIdentity?.batch(identities);
+            }
+            if (flushProjectionRows) {
+              cursor.appendToIndex?.flushRows();
+            }
+            batch.events.length = 0;
+            batch.identities.clear();
+            batch.lateBracketRunIds?.clear();
+            batch.bytes = 0;
+            if (!batch.preparedArray) {
+              batch.knownEventIds.clear();
+              batch.keyOwners.clear();
+            }
+          }),
+      ),
     );
   return {
     cursor,
