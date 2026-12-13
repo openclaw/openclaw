@@ -229,7 +229,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
     (ContinuationChainSource & { inputTokens?: number; outputTokens?: number }) | undefined
   >;
   invalidateSessionEntry: (sessionKey: string) => void;
-  onBracketElectionUnresolved?: () => void;
+  onBracketElectionUnresolved?: () => MaybePromise<void>;
 }): Promise<{
   findings: string;
   skipAnnounceDelivery: boolean;
@@ -416,7 +416,7 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
         bracketElectionResolved = true;
       } else {
         bracketElectionUnresolved = true;
-        params.onBracketElectionUnresolved?.();
+        await params.onBracketElectionUnresolved?.();
       }
       // A pending ambiguous row may be this bracket: hold the completion as for an elected one.
       originDelegateFlowStatus = (
