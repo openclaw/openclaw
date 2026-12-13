@@ -179,12 +179,15 @@ const isRunMessage = (sent: unknown) =>
     messageText(sent).trimStart(),
   );
 
-const lastSent = (messages: readonly unknown[]) =>
-  messages.findLastIndex((message) => isRecord(message) && message.role === "user");
+const isUser = (message: unknown) => isRecord(message) && message.role === "user";
+const lastSent = (messages: readonly unknown[]) => messages.findLastIndex(isUser);
 
 type ScribeHistory = {
   olderCursor?: string;
   messages?: unknown[];
+  pendingInputs?: {
+    items: { runId?: string; state: string; endCause?: string; acceptedAt: number }[];
+  };
   inFlightRun?: { runId: string; startedAt?: number };
 };
 
@@ -371,24 +374,30 @@ async function memoryReport(
   };
   const untagged =
     !history.olderCursor && messages.every((message) => isImport(message) === undefined);
+  const first = untagged ? messages.find(isUser) : undefined;
+  const retry =
+    untagged && !session.activeRunIds?.length && session.lastRunId?.startsWith(key)
+      ? messages[lastSent(messages)]
+      : undefined;
+  const isPrompt = (sent: unknown) =>
+    untagged ? sent === first || sent === retry : isImport(sent);
   const answer = parseScribeResult(
     messages,
-    (sent, reply) => isImport(reply) ?? isImport(sent) ?? (sent === undefined || untagged),
+    (sent, reply) => isImport(reply) ?? (sent === undefined || Boolean(isPrompt(sent))),
   );
   const { index, result } = answer;
   if (!result) {
     return { ...answer, current: undefined };
   }
-  const latest = messages.findLastIndex(
-    (message) => isRecord(message) && message.role === "user" && isImport(message),
-  );
+  const latest = messages.findLastIndex((message) => isUser(message) && isPrompt(message));
   if (
     isImport(messages[index]) === undefined &&
     lastSent(messages.slice(0, index)) < 0 &&
     history.olderCursor
   ) {
+    const affectsCount = result.state === "failed" || result.state === "needs-attention";
     const older =
-      visible && latest < 0
+      (visible || affectsCount) && latest < 0
         ? await readHistory(host, session, agentId, history.olderCursor)
         : undefined;
     const previous = older?.messages ?? [];
@@ -396,10 +405,16 @@ async function memoryReport(
       return { result: undefined, index: -1, current: undefined };
     }
   }
-  return {
-    ...answer,
-    current: index > (untagged ? lastSent(messages) : latest) ? result : undefined,
-  };
+  const at = messageTime(messages[index]);
+  const stoppedRetry = history.pendingInputs?.items.some(
+    (item) =>
+      item.state === "cancelled" &&
+      (!item.endCause || item.endCause === "user-stop") &&
+      item.runId?.startsWith(key) &&
+      at !== undefined &&
+      item.acceptedAt > at,
+  );
+  return { ...answer, current: index > latest && !stoppedRetry ? result : undefined };
 }
 
 const messageTime = (message: unknown) =>

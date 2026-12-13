@@ -36,6 +36,7 @@ export function fixture(world: {
   recoveryStorage?: Storage;
   history?: Record<string, unknown[]>;
   olderHistory?: unknown[];
+  pendingInputs?: unknown[];
   inFlightRun?: { runId: string; startedAt: number };
   runs?: unknown[];
   missingTools?: string[];
@@ -68,6 +69,7 @@ export function fixture(world: {
         }
         return {
           olderCursor: world.olderHistory ? "older" : undefined,
+          pendingInputs: { items: world.pendingInputs ?? [] },
           inFlightRun: world.inFlightRun,
           messages:
             typeof params?.sessionKey === "string"
