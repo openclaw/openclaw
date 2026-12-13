@@ -326,19 +326,27 @@ export function createTelegramInboundPipeline({
             return { kind: "retry", error: mediaErr };
           }
           if (isMediaSizeLimitError(mediaErr)) {
-            const botApiRefused = mediaErr instanceof TelegramBotApiFileTooLargeError;
-            const limit = formatByteSize(mediaLimit.maxBytes, {
-              style: "legacy-binary",
-              maxUnit: "mega",
-              separator: "",
-              fractionDigits: (value) => (Number.isInteger(value) ? 0 : 2),
-            });
-            unavailable = { reason: "oversize", limit: botApiRefused ? "20MB" : limit };
+            // A lower configured cap still decides when getFile refuses the file.
+            const botApiRefusal =
+              mediaErr instanceof TelegramBotApiFileTooLargeError &&
+              mediaErr.limitMb * 1024 * 1024 <= mediaLimit.maxBytes
+                ? mediaErr
+                : undefined;
+            const limit = formatByteSize(
+              botApiRefusal ? botApiRefusal.limitMb * 1024 * 1024 : mediaLimit.maxBytes,
+              {
+                style: "legacy-binary",
+                maxUnit: "mega",
+                separator: "",
+                fractionDigits: (value) => (Number.isInteger(value) ? 0 : 2),
+              },
+            );
+            unavailable = { reason: "oversize", limit };
             if (!isChannelPost && mediaDisposition !== "silent-ingest") {
               await sendMediaWarning(
                 mediaInput,
-                botApiRefused
-                  ? `⚠️ ${mediaErr.message}. Send a smaller file or share it another way.`
+                botApiRefusal
+                  ? `⚠️ ${botApiRefusal.message}. Send a smaller file or share it another way.`
                   : `⚠️ File is ${formatChannelMediaLimitExceeded(mediaLimit)}.`,
               );
             }

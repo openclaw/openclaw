@@ -320,6 +320,8 @@ describe("createTelegramBot channel_post media", () => {
 
   it.each([
     ["Bot API cap", 100021, 100, "20MB", true],
+    ["fractional cap below the Bot API cap", 100024, 0.5, "512KB", true],
+    ["non-binary-exact cap below the Bot API cap", 100025, 0.3, "307.20KB", true],
     ["fractional configured cap", 100022, 0.5, "512KB", false],
     ["non-binary-exact configured cap", 100023, 0.3, "307.20KB", false],
     ["permanent oversized media", 98077, undefined, "20MB", false],
@@ -336,15 +338,16 @@ describe("createTelegramBot channel_post media", () => {
               cause: Object.assign(new Error("aborted"), { name: "AbortError" }),
             }),
       );
-      const warning = botApiCap
-        ? "⚠️ Telegram Bot API cannot download files larger than 20 MB. Send a smaller file or share it another way."
-        : reportedLimit
-          ? expect.stringContaining(
-              limit === undefined
-                ? "20MB file limit of telegram"
-                : "operator can raise channels.telegram.mediaMaxMb",
-            )
-          : "⚠️ Failed to download media. Please try again.";
+      const warning =
+        botApiCap && reportedLimit === "20MB"
+          ? "⚠️ Telegram Bot API cannot download files larger than 20 MB. Send a smaller file or share it another way."
+          : reportedLimit
+            ? expect.stringContaining(
+                limit === undefined
+                  ? "20MB file limit of telegram"
+                  : "operator can raise channels.telegram.mediaMaxMb",
+              )
+            : "⚠️ Failed to download media. Please try again.";
       await createTelegramBot();
       const update = { update_id: messageId };
       const ctx = createTelegramPrivateMediaContext({
