@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { listDirectoryTreeStrictSync } from "openclaw/plugin-sdk/file-access-runtime";
 import { Check } from "typebox/value";
@@ -176,6 +177,30 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   const checkpoint = (await f.record(checkpointId)).record!.body;
   expect(checkpoint).toContain(input.sessionKey);
   expect(checkpoint).toContain("agent:main:quiet");
+});
+
+it("retries an unpublished conversation without overwriting an edited excerpt", async () => {
+  const f = await fixture();
+  const text = "The harbor office opens on Monday.";
+  const input = {
+    sessionKey: "agent:main:harbor",
+    through: 1_800_000_000_000,
+    lessons: [{ kind: "fact" as const, text, excerpt: text }],
+  };
+  await expect(
+    f.stopAt("attachment-after-receipt").finishConversation(input, accessFor(f.owner, true)),
+  ).rejects.toThrow("interrupted");
+  const file = path.join(
+    f.root,
+    "private",
+    "artifacts",
+    f.files().find((p) => p.endsWith("excerpt.txt"))!,
+  );
+  await writeFile(file, "external edit");
+  const saved = await f.service.finish_conversation(input, f.owner);
+  const claim = await f.record(saved.items![1]!.id);
+  expect(claim.evidence?.[0]).toMatchObject({ verified: true, excerpt: text });
+  expect(await readFile(file, "utf8")).toBe("external edit");
 });
 
 it("remember links a claim to a uniquely matching page and cites the retained excerpt", async () => {

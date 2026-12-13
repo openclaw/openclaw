@@ -8,6 +8,7 @@ import { AttachInput, ATTACHMENT_CHUNK_BYTES, type AttachOutput } from "./attach
 import { inspectEvidence } from "./evidence-files.js";
 import type { Evidence } from "./model.js";
 import { type FileChange, PublicationFiles } from "./publication-files.js";
+import { publicationRequestId } from "./publication-request-id.js";
 import { describeSource, expandEvidence } from "./source-descriptors.js";
 import { readSourceDescriptor } from "./source-records.js";
 
@@ -25,10 +26,37 @@ function chunkIntent(input: AttachInput, bytes: Buffer) {
   };
 }
 
-export function findUpload(db: DatabaseSync, scope: string, requestId: string) {
+function findUpload(db: DatabaseSync, scope: string, requestId: string) {
   return db
     .prepare("SELECT * FROM attachment_uploads WHERE scope=? AND request=?")
     .get(scope, requestId);
+}
+
+function verifyOriginal(directory: string, evidence: Evidence) {
+  expandEvidence(evidence, (p) => readSourceDescriptor(directory, p));
+  inspectEvidence(directory, evidence);
+}
+
+export function resolveExcerptUpload(
+  db: DatabaseSync,
+  root: string,
+  scope: string,
+  initialId: string,
+) {
+  let id = initialId;
+  for (;;) {
+    const upload = findUpload(db, scope, id);
+    if (!upload?.receipt) {
+      return { id, pending: upload?.receipt === null };
+    }
+    const receipt: AttachOutput = JSON.parse(String(upload.receipt));
+    try {
+      verifyOriginal(path.join(root, scope), receipt.evidence!);
+      return { id, pending: false };
+    } catch {
+      id = publicationRequestId(id);
+    }
+  }
 }
 
 function checkedChunk(
@@ -278,8 +306,7 @@ export function attachChunks(
   for (const receipt of results) {
     if (receipt.state === "complete") {
       current();
-      expandEvidence(receipt.evidence!, (p) => readSourceDescriptor(directory, p));
-      inspectEvidence(directory, receipt.evidence!);
+      verifyOriginal(directory, receipt.evidence!);
     }
   }
   const completed = results.flatMap((receipt, index) =>

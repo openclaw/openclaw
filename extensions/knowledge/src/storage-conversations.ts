@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
-import { findUpload } from "./attachments.js";
+import { resolveExcerptUpload } from "./attachments.js";
 import type { BatchInput } from "./ingestion-contract.js";
 import { requestId as requestIdSchema, type Receipt } from "./mutation-contract.js";
 import { publicationRequestId } from "./publication-request-id.js";
@@ -248,11 +248,14 @@ export class StorageConversations extends StorageIngestion {
               withdrawn,
             );
         const pendingExcerpts = plan.flatMap((item, n) => {
-          const id = publicationRequestId(
-            canonical(["conversation-excerpt", requestId, intent, n]),
+          const { id, pending } = resolveExcerptUpload(
+            db,
+            this.config.root,
+            scope,
+            publicationRequestId(canonical(["conversation-excerpt", requestId, intent, n])),
           );
           const duplicate = item.duplicateOf || item.sameAs !== undefined;
-          if (duplicate && findUpload(db, scope, id)?.receipt !== null) {
+          if (duplicate && !pending) {
             return [];
           }
           return [{ id, lesson: input.lessons[n]!, item: duplicate ? undefined : item, n }];
