@@ -401,6 +401,7 @@ export function handleAgentEnd(
       provider: lastAssistant.provider,
       providerOwner: ctx.params.providerOwner,
       code: lastAssistant.errorCode,
+      type: lastAssistant.errorType,
     });
     const safeErrorText =
       buildTextObservationFields(errorText, {
