@@ -81,7 +81,7 @@ export async function runCronSessionTurn(
   }
   const notices =
     params.sessionPreparation?.notices ??
-    (await prepareAutomationSystemEvents(queueKey, job.id, job.state.runningAtMs, job.schedule));
+    (await prepareAutomationSystemEvents(queueKey, job, job.state.runningAtMs));
   let noticesStarted = false;
   let operator: Awaited<
     ReturnType<typeof import("../gateway/cron-operator-source.js").restoreCronOperatorSource>

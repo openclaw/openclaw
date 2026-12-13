@@ -199,9 +199,8 @@ export async function executeJobCore(
           sessionKey: target.sessionKey,
           notices: await prepareAutomationSystemEvents(
             resolveSystemEventQueueKey(target.sessionKey, target.agentId),
-            job.id,
+            job,
             runningAtMs,
-            job.schedule,
           ),
         };
         const { overflowIds } = sessionPreparation.notices;

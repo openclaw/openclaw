@@ -8,7 +8,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntryCreationOperation } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
-import type { CronSchedule } from "../cron/types.js";
+import type { CronJob } from "../cron/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -547,17 +547,17 @@ export function withdrawAutomationSystemEvents(field: "durableKey" | "receiverKe
 
 export async function prepareAutomationSystemEvents(
   sessionKey: string,
-  jobId: string,
+  job: Pick<CronJob, "id" | "schedule" | "trigger">,
   runAtMs?: number,
-  schedule?: CronSchedule,
 ) {
+  const endsAfterSuccess = job.schedule.kind === "at" || job.trigger?.once === true;
   let selected: SystemEvent[] = [];
   let overflowIds: Set<string> | undefined;
   let promptChars = 0;
   for (const event of getSessionQueue(sessionKey)?.queue ?? []) {
     const owner = turnOwners.get(event)?.automation;
     if (
-      owner?.jobId !== jobId ||
+      owner?.jobId !== job.id ||
       owner.separateTurn ||
       (owner.notBeforeRunAtMs !== undefined &&
         (runAtMs === undefined || runAtMs < owner.notBeforeRunAtMs))
@@ -566,7 +566,7 @@ export async function prepareAutomationSystemEvents(
     }
     const nextChars = promptChars + (selected.length ? 1 : 0) + estimateStringChars(event.text);
     if (overflowIds || nextChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
-      if (selected.length === 0 || schedule?.kind === "at") {
+      if (selected.length === 0 || endsAfterSuccess) {
         throw new Error(AUTOMATION_NOTICE_PROMPT_LIMIT_ERROR);
       }
       overflowIds ??= new Set();

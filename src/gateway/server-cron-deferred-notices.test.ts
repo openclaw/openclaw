@@ -51,6 +51,7 @@ async function occurrenceNotices(
     cronTestDeps({
       storePath: "unused",
       ...adapter,
+      evaluateCronTrigger: async () => ({ kind: "evaluated", fire: true }),
       resolveSessionEventTarget: adapter.resolveCronTarget,
       runSessionEvent: async ({ sessionPreparation }) => {
         const notices = sessionPreparation!.notices;
@@ -197,10 +198,15 @@ it("drains accepted notices in order when their combined text no longer fits one
   await adapter.deferSessionEvent(newer, job, undefined, () => {}, 100);
   await adapter.rescheduleDeferredSessionEvents(job.id, 100, 200);
   resetSystemEventsForTest();
-  await expect(
-    occurrenceNotices({ ...job, schedule: { kind: "at", at: new Date(200).toISOString() } }, 200),
-  ).rejects.toThrow("prompt limit");
-  resetSystemEventsForTest();
+  const trigger = { script: "return { fire: true };", once: true };
+  for (const receiverJob of [
+    { ...job, schedule: { kind: "at", at: new Date(200).toISOString() } },
+    { ...job, trigger },
+    { ...job, schedule: { kind: "cron", expr: "0 9 * * *" }, trigger },
+  ] as const) {
+    await expect(occurrenceNotices(receiverJob, 200)).rejects.toThrow("prompt limit");
+    resetSystemEventsForTest();
+  }
   expect(await occurrenceNotices(job, 200)).toEqual([older]);
   expect(await occurrenceNotices(job, 300)).toEqual([newer]);
   expect(await occurrenceNotices(job, 400)).toEqual([]);
