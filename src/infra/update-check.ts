@@ -8,6 +8,7 @@ import { createGitCommandError, executeGitCommand } from "./git-exec.js";
 import { readInstallOwner, type InstallOwner } from "./install-owner.js";
 import { isExactRegistryVersion } from "./npm-registry-spec.js";
 import { readPackageName } from "./package-json.js";
+import { isNpmPackageReleaseRootSync } from "./package-release-slot-path.js";
 import { canAccess } from "./path-existence.js";
 import {
   channelToNpmTag,
@@ -258,15 +259,17 @@ async function resolveUpdateInstallOwnership(
     }
     return { installKind: "immutable", immutable };
   }
-  // An exact checkout root needs a marker unless Git ownership is supplied
-  // explicitly. Avoid spawning Git for packages nested inside another checkout.
+  // Sealed npm release metadata outranks Git discovery: an enclosing repository or an
+  // exported GIT_DIR must not reclassify it. Git installs keep their linked worktree
+  // marker, which the predicate reads to leave them checkouts.
   const probeGit =
-    process.env.GIT_DIR ||
-    process.env.GIT_WORK_TREE ||
-    (await fs.lstat(path.join(root, ".git")).then(
-      () => true,
-      (error: unknown) => !isMissingPathError(error),
-    ));
+    !isNpmPackageReleaseRootSync(root) &&
+    (process.env.GIT_DIR ||
+      process.env.GIT_WORK_TREE ||
+      (await fs.lstat(path.join(root, ".git")).then(
+        () => true,
+        (error: unknown) => !isMissingPathError(error),
+      )));
   const gitOptions = {
     ...options,
     cwd: root,

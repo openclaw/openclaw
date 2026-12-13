@@ -90,6 +90,37 @@ export function readPackageReleaseSlotSync(packagePath: string): PackageReleaseS
   }
 }
 
+/**
+ * The root is an npm package release, not a Git checkout. Two layouts select one:
+ * npm's global `<prefix>/lib/node_modules/<name>`, and the resident launcher's
+ * `<prefix>/<name>` to a release published by `preparePackage`. The resident layout
+ * shares its outer shape with a Git install, whose release is a linked worktree and
+ * therefore carries a `.git` entry; that entry is what keeps it a checkout.
+ */
+export function isNpmPackageReleaseRootSync(root: string): boolean {
+  const direct = readPackageReleaseSlotSync(root);
+  const slotPath = direct?.slot ?? resolvePackageReleaseSlotForRootSync(root);
+  const slot = direct ?? (slotPath === null ? null : readPackageReleaseSlotSync(slotPath));
+  if (!slot) {
+    return false;
+  }
+  // npm's global layout keeps the slot below `lib/node_modules`.
+  if (prefixOfGlobalRoot(path.dirname(slot.slot)) !== null) {
+    return true;
+  }
+  return !hasGitEntrySync(slot.releaseRoot);
+}
+
+/** A linked worktree records its checkout in `.git`; a published package has no such entry. */
+function hasGitEntrySync(root: string): boolean {
+  try {
+    fs.lstatSync(path.join(root, ".git"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The stable package path of a root running from a release, while the link still names it. */
 export function resolvePackageReleaseSlotForRootSync(root: string): string | null {
   const resolved = path.resolve(root);

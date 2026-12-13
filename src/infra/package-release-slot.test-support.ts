@@ -56,3 +56,43 @@ export function createPackageReleasePrefixFixture(dir: string) {
       writePackage(slot, version, build),
   };
 }
+
+/**
+ * The resident-launcher layout the npm update store publishes: `preparePackage` writes
+ * `releases/<id>/openclaw`, and `switchLink` selects it through `<prefix>/openclaw`, the
+ * same outer shape a Git install uses for its linked worktrees.
+ */
+export function createResidentPackageReleasePrefixFixture(dir: string) {
+  fs.mkdirSync(path.join(dir, "prefix"), { recursive: true });
+  const prefix = fs.realpathSync.native(path.join(dir, "prefix"));
+  const slot = path.join(prefix, "openclaw");
+  const launcher = path.join(prefix, "openclaw-launcher.mjs");
+  fs.writeFileSync(launcher, "// fixture release launcher\n");
+
+  const writePackage = (root: string, version: string, build: string) => {
+    fs.mkdirSync(path.join(root, "dist"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "openclaw", version }),
+    );
+    fs.writeFileSync(
+      path.join(root, "openclaw.mjs"),
+      `export const version = ${JSON.stringify(version)};\n`,
+    );
+    fs.writeFileSync(
+      path.join(root, "dist", "build-info.json"),
+      JSON.stringify({ buildId: build }),
+    );
+  };
+  const releaseRoot = (id: string) => path.join(prefix, "releases", id, "openclaw");
+  const addRelease = (id: string, version: string, build = `build-${id}`) => {
+    const root = releaseRoot(id);
+    writePackage(root, version, build);
+    return root;
+  };
+  const linkTo = (id: string) => {
+    fs.rmSync(slot, { force: true });
+    fs.symlinkSync(path.relative(prefix, releaseRoot(id)), slot);
+  };
+  return { prefix, slot, launcher, releaseRoot, addRelease, linkTo };
+}

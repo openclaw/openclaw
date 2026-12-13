@@ -6,6 +6,10 @@ import * as processExec from "../process/exec.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
+  createPackageReleasePrefixFixture,
+  createResidentPackageReleasePrefixFixture,
+} from "./package-release-slot.test-support.js";
+import {
   checkUpdateStatus as checkStatus,
   resolveUpdateInstallIdentity as resolveIdentity,
   resolveUpdateInstallKind as resolveKind,
@@ -115,6 +119,63 @@ it("honors GIT_DIR and GIT_WORK_TREE without a marker", async () => {
   await withEnvAsync({ GIT_DIR: gitDir, GIT_WORK_TREE: root }, async () => {
     await expect(resolveKind(root)).resolves.toBe("git");
   });
+});
+
+it("prefers sealed npm release metadata over Git ownership", async () => {
+  const base = makeRoot();
+  const state = path.join(base, "state");
+  await fs.mkdir(state, { recursive: true });
+  await git("init", state);
+  const fixture = createPackageReleasePrefixFixture(path.join(state, "git-install"));
+  const release = fixture.addRelease("r1", "2026.12.2");
+  fixture.linkTo("r1");
+
+  await withEnvAsync({ GIT_DIR: path.join(state, ".git") }, async () => {
+    await expect(resolveKind(release)).resolves.toBe("package");
+    await expect(resolveKind(fixture.slot)).resolves.toBe("package");
+  });
+
+  const marked = fixture.addRelease("r2", "2026.12.3");
+  await fs.writeFile(path.join(marked, ".git"), "gitdir: /elsewhere\n");
+  fixture.linkTo("r2");
+  await expect(resolveKind(marked)).resolves.toBe("package");
+});
+
+it("prefers a resident npm release over the state repository", async () => {
+  const base = makeRoot();
+  const state = path.join(base, "state");
+  await fs.mkdir(state, { recursive: true });
+  await git("init", state);
+  const fixture = createResidentPackageReleasePrefixFixture(path.join(state, "git-install"));
+  const release = fixture.addRelease("r1", "2026.12.2");
+  fixture.linkTo("r1");
+
+  await withEnvAsync({ GIT_DIR: path.join(state, ".git") }, async () => {
+    await expect(resolveKind(release)).resolves.toBe("package");
+    await expect(resolveKind(fixture.slot)).resolves.toBe("package");
+  });
+});
+
+it("keeps a Git release worktree classified as Git", async () => {
+  const base = makeRoot();
+  const state = path.join(base, "state");
+  await git("init", state);
+  await git("-C", state, "config", "user.email", "fixture@example.invalid");
+  await git("-C", state, "config", "user.name", "Fixture");
+  await fs.writeFile(
+    path.join(state, "package.json"),
+    JSON.stringify({ name: "openclaw", version: "2026.12.2" }),
+  );
+  await git("-C", state, "add", ".");
+  await git("-C", state, "commit", "-m", "fixture");
+  const prefix = path.join(state, "git-install");
+  const release = path.join(prefix, "releases", "r1", "openclaw");
+  await fs.mkdir(path.dirname(release), { recursive: true });
+  await git("-C", state, "worktree", "add", "--detach", release, "HEAD");
+  await fs.symlink(path.relative(prefix, release), path.join(prefix, "openclaw"));
+
+  await expect(resolveKind(release)).resolves.toBe("git");
+  await expect(resolveKind(path.join(prefix, "openclaw"))).resolves.toBe("git");
 });
 
 it("leaves unavailable and undiscovered roots unclassified", async () => {
