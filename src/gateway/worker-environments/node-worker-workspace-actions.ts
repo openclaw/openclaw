@@ -53,6 +53,7 @@ export function createNodeWorkerWorkspaceActions(params: {
   restoredWorkspace?: NodeWorkerWorkspaceBinding;
   supportsNativeQuiescence?: () => Promise<boolean>;
   supportsGitResults?: () => Promise<boolean>;
+  supportsGitInspection?: () => Promise<boolean>;
   workspaceTransfer: NodeWorkspaceTransferService;
   runWorkspaceCommand: (
     command: WorkerWorkspaceCommand & {
@@ -444,7 +445,8 @@ export function createNodeWorkerWorkspaceActions(params: {
         if (
           uploaded.gitHistory &&
           !uploaded.gitHistory.unavailableReason &&
-          uploaded.gitHistory.headCommit !== uploaded.gitHistory.baseCommit
+          (uploaded.gitHistory.headCommit !== uploaded.gitHistory.baseCommit ||
+            (await params.supportsGitInspection?.()) !== false)
         ) {
           const head = await exec({
             argv: workerGitInspectionArgv(

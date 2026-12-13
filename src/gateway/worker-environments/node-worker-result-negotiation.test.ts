@@ -18,13 +18,15 @@ import { captureWorkspaceManifest } from "./workspace-manifest-worker.js";
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 
 it.each([
-  { supported: false, failUpload: true, workerCommit: false },
-  { supported: true, failUpload: true, workerCommit: false },
-  { supported: true, failUpload: false, workerCommit: false },
-  { supported: true, failUpload: false, workerCommit: true },
+  { supported: false, failUpload: true, workerCommit: false, inspection: true, headMoved: false },
+  { supported: true, failUpload: true, workerCommit: false, inspection: true, headMoved: false },
+  { supported: true, failUpload: false, workerCommit: false, inspection: true, headMoved: false },
+  { supported: true, failUpload: false, workerCommit: false, inspection: true, headMoved: true },
+  { supported: true, failUpload: false, workerCommit: false, inspection: false, headMoved: false },
+  { supported: true, failUpload: false, workerCommit: true, inspection: true, headMoved: false },
 ])(
   "negotiates Git results and fences HEAD changes: %j",
-  async ({ supported, failUpload, workerCommit }) => {
+  async ({ supported, failUpload, workerCommit, inspection, headMoved }) => {
     const localPath = temporary.make("node-result-local-");
     const remotePath = path.join(temporary.make("node-result-remote-"), "workspace");
     await fs.writeFile(path.join(localPath, "tracked.txt"), "same tree\n");
@@ -47,6 +49,7 @@ it.each([
     const revoke = vi.fn(async () => {});
     const actions = workspaceActions({
       supportsGitResults: async () => supported,
+      supportsGitInspection: async () => inspection,
       restoredWorkspace: { ...workspace, manifestRef: baseManifestRef },
       workspaceTransfer: workspaceTransfer({
         prepareUpload: () => "upload-token",
@@ -71,9 +74,13 @@ it.each([
         return workspaceCommandResult(remotePath, {
           stdout: command.transfer
             ? baseManifestRef
-            : command.argv[0] === "git"
-              ? "b".repeat(40)
-              : manifestCaptureOutput(baseManifestRef),
+            : isWorkerGitInspectionCommand(command.argv)
+              ? headMoved
+                ? "b".repeat(40)
+                : baseCommit
+              : command.argv[0] === "git"
+                ? "b".repeat(40)
+                : manifestCaptureOutput(baseManifestRef),
         });
       },
     });
@@ -84,8 +91,14 @@ it.each([
     } else {
       const result = await actions.reconcileWorkspace(workspace);
       const before = commands.length;
-      await expect(result.verifyStable()).resolves.toBeUndefined();
-      expect(commands.slice(before).some((argv) => isWorkerGitInspectionCommand(argv))).toBe(false);
+      if (headMoved) {
+        await expect(result.verifyStable()).rejects.toThrow("Git HEAD changed");
+      } else {
+        await expect(result.verifyStable()).resolves.toBeUndefined();
+      }
+      expect(commands.slice(before).some((argv) => isWorkerGitInspectionCommand(argv))).toBe(
+        inspection,
+      );
       await result.discardPreparedStagedResult?.();
     }
     expect(revoke).toHaveBeenCalledExactlyOnceWith("environment-1", "upload-token");
