@@ -157,13 +157,19 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   #renderPreviousRows: (() => HTMLDivElement) | null = null;
   readonly #announcement = new TranscriptAnnouncementState();
   readonly #mcpAppUnmountGate: ReturnType<typeof createMcpAppUnmountGate>;
+  #publishedPositionSettled = false;
+  private readonly invalidate = () => {
+    this.#publishedPositionSettled = this.isPositionSettled;
+    this.notify();
+  };
 
   constructor(
-    private readonly invalidate: () => void,
+    private readonly notify: () => void,
     initialOffset: number | null = null,
     onInitialOffsetSettled?: (position: ChatSessionScrollPosition) => void,
     private readonly callbacks: TranscriptCallbacks = {},
   ) {
+    const invalidate = this.invalidate;
     this.initialRange = new TranscriptInitialRange(
       initialOffset,
       () => this.virtualizer,
@@ -389,6 +395,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#queueLayout();
     this.initialRange.didCommit();
     this.layout.persistRows(this.virtualizer, this.initialRange.pending);
+    if (this.isPositionSettled !== this.#publishedPositionSettled) {
+      this.invalidate();
+    }
   };
 
   disconnect(): void {
