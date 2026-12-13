@@ -194,7 +194,6 @@ it("redacts repeatedly encoded sensitive query parameter names", () => {
 function expectFastRedaction(redact: (value: string) => string, value: string, expected = value) {
   const started = performance.now();
   expect(redact(value)).toBe(expected);
-  // Repeating the scan per occurrence takes seconds here; one pass takes milliseconds.
   expect(performance.now() - started).toBeLessThan(1_000);
 }
 

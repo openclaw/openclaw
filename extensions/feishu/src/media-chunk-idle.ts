@@ -19,16 +19,11 @@ export async function saveMediaStreamWithIdleTimeout(
       if (typeof s.destroy === "function") {
         s.destroy();
       }
-    } catch {
-      // Teardown must not replace the storage or timeout error.
-    }
+    } catch {}
   };
   try {
     return await saveMediaStream(
       {
-        // Bound each AsyncIterable `next()` so a stalled Lark download cannot hang
-        // inbound dispatch. Destroying the source on timeout releases the SDK's
-        // underlying Node Readable and HTTP connection.
         async *[Symbol.asyncIterator]() {
           const iterator = stream[Symbol.asyncIterator]();
           let exhausted = false;
@@ -46,7 +41,6 @@ export async function saveMediaStreamWithIdleTimeout(
                   );
                 });
               } catch (error) {
-                // Settle the timeout before teardown can synchronously finish next().
                 teardownSource();
                 throw error;
               }
@@ -58,8 +52,6 @@ export async function saveMediaStreamWithIdleTimeout(
             }
           } finally {
             if (!exhausted && typeof iterator.return === "function") {
-              // A stalled Node Readable can keep return() pending. Source teardown
-              // already owns cleanup, so observe the promise without awaiting it.
               iterator.return().catch(() => undefined);
             }
           }

@@ -33,8 +33,6 @@ export async function generateReportPeriods(params: {
   const statuses: Record<string, SourceStatus> = {};
   const rejectedDays: PeriodDescriptor[] = [];
   for (const period of params.periods) {
-    // runPeriods orders days before rollups. A rejected acquisition must also
-    // preserve its parents during this generation, even if an older day exists.
     if (
       period.period !== "day" &&
       rejectedDays.some((day) => day.sinceMs < period.untilMs && day.untilMs > period.sinceMs)
@@ -105,13 +103,10 @@ export async function generateReportPeriods(params: {
     if (report.sources.discord) {
       statuses[`${period.period}/${period.key}/discord`] = report.sources.discord;
     }
-    // Failed recollection is diagnostic evidence, not a replacement activity
-    // snapshot. Keep accepted counts/prose; the run still records these failures.
     if (period.period === "day" && Object.values(report.sources).some((source) => !source.ok)) {
       rejectedDays.push(period);
       continue;
     }
-    // Publish deterministic text before making the optional model call.
     for (const options of [
       { enabled: false },
       ...(config.summaries.enabled ? [config.summaries] : []),

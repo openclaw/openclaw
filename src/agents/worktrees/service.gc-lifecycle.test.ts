@@ -148,7 +148,6 @@ it("releases session mutation admission during Git while the registry claim fenc
         await expect(restoreSessionWorktree({ entry, scope })).rejects.toMatchObject({
           reason: "busy",
         });
-        // A session delete cannot hold this fence while waiting on the remover's checkout lease.
         await expect(service.remove({ id: record.id, reason: "session-delete" })).rejects.toThrow(
           /removal is in progress/i,
         );
@@ -344,8 +343,6 @@ it(
       const result = await execute(cwd, args, options);
       if (options?.operation === "worktree.maintenance" && args[1] === "--git-common-dir") {
         let active = 0;
-        // Fill the budget after maintenance's metadata read. Snapshot workers also
-        // hold a content slot while publishing through the real shared ref queue.
         writers = refs.map((ref) =>
           withSlot(async () => {
             if (++active === refs.length) {

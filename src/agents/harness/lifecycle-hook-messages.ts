@@ -9,7 +9,6 @@ const hookMessageLoaders = resolveGlobalSingleton(
   () => new WeakMap<object, () => Promise<unknown[]>>(),
 );
 
-/** Internal evidence belongs to this one event, without expanding the plugin hook contract. */
 export function bindAgentHarnessHookMessages<
   Event extends PluginHookAgentEndEvent | PluginHookBeforeAgentFinalizeEvent,
 >(event: Event, loadMessages: () => Promise<unknown[]>): Event {

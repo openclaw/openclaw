@@ -159,12 +159,6 @@ export function createWhatsAppPluginBase() {
         },
       },
     },
-    // Root/account `enabled` flips must restart the channel so a disabled
-    // provider is torn down;
-    // the broad `channels.whatsapp` noop prefix below otherwise swallows it as a
-    // hot no-op and leaves the account connected until a full restart.
-    // Allowlists are read per message, so an account's list changes in place like the root one;
-    // linking a personal phone writes it right after the channel starts.
     reload: {
       configPrefixes: [
         "channels.whatsapp.enabled",

@@ -56,7 +56,7 @@ vi.mock("./followup-delivery.js", () => ({
 type Observers = Required<NonNullable<FollowupRun["runObservers"]>>;
 
 // mock-isolation: Preparation returns synthetic operations; real lifecycle custody
-// is covered by followup-runner.queue-custody.test.ts.
+
 vi.mock("./reply-turn-admission-lifecycle.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./reply-turn-admission-lifecycle.js")>()),
   runWithReplyOperationLifecycleAdmission: async (

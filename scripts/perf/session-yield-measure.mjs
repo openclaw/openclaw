@@ -1,9 +1,3 @@
-/** Synthetic fixture only; run with --expose-gc --import ./scripts/tsx.mjs.
- * Five alternating pairs after warmup. --control uses baseline in both arms.
- * --allocation samples host allocations separately from uninstrumented timing.
- * --baseline-sweep accepts the historical sweep source from git show. When omitted,
- * the baseline predates the generic sweep and has no idle work.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";

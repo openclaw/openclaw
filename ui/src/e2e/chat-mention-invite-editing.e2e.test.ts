@@ -109,15 +109,12 @@ suite.define(() => {
           await expect
             .poll(() => editor.evaluate((node) => document.activeElement === node))
             .toBe(true);
-          // Space activates a focused button; it must be typed into the retained editor instead.
           await page.keyboard.type(" after level");
           await expect.poll(() => raw.inputValue()).toBe("@Casey Vale after mention after level");
           expect(await editor.evaluate((node) => document.activeElement === node)).toBe(true);
           expect(await trigger.textContent()).toBe("Can suggest");
           expect(await editor.evaluate(() => document.getSelection()?.isCollapsed)).toBe(true);
 
-          // Only successful selection returns to editing. Escape returns to the trigger,
-          // and clicking the composer remains an outside dismissal of this menu.
           await trigger.click();
           await page.keyboard.press("Escape");
           expect(await trigger.evaluate((node) => document.activeElement === node)).toBe(true);

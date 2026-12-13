@@ -382,7 +382,6 @@ describe("native plugin alias preparation", () => {
     const runRegistration = async () => {
       const f = fixture();
       const pluginDir = path.dirname(f.entry);
-      // Use the supported entrypoint metadata fallback, including nested CLI descriptors.
       fs.unlinkSync(f.entry);
       const observed = path.join(f.root, "action.json");
       const entry = writeFile(
@@ -475,8 +474,6 @@ describe("native plugin alias preparation", () => {
           return;
         }
         const name = nested ? "nodes" : registration === "pairing-before" ? "pairing" : "plugins";
-        // Eager traversal forwards the active invocation to every core registrar. Memory's
-        // plugin-loading policy exercises both before/after branches without changing policy.
         const argv = nested
           ? ["node", "openclaw", "nodes", "late"]
           : ["node", "openclaw", "memory", "status"];
@@ -492,7 +489,6 @@ describe("native plugin alias preparation", () => {
       expect(JSON.parse(fs.readFileSync(observed, "utf8"))).toEqual(["source", "unused"]);
     };
     if (registration === "explicit") {
-      // Caller-owned programs retain the session without executable registry custody.
       await runRegistration();
       return;
     }

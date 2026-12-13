@@ -2,7 +2,6 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it } from "vitest";
 import { resolveSkillWorkshopConfig } from "./config.js";
 
-/** Workshop settings at the plugin's own config path. */
 const workshopPluginConfig = (settings: Record<string, unknown>): OpenClawConfig => ({
   plugins: { entries: { "skill-workshop": { config: settings } } },
 });

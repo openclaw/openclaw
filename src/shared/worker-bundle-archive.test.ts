@@ -131,7 +131,6 @@ describe("worker bundle archive", () => {
       );
       const bytes = Buffer.concat([...chunks, tailHeader, tail, Buffer.alloc(1024)]);
       const scenarioLimits = { maxEntries: 10, maxExpandedBytes: bytes.length, ...overrides };
-      // Callback exceptions used to escape the promise and terminate the process.
       const archiveUrl = resolveRuntimeWorkerUrl(workerBundleArchiveEntrypoint);
       const probe = `
       import assert from "node:assert/strict";

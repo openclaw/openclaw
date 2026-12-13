@@ -231,10 +231,10 @@ path is under the Gateway's `plugin-captures` directory:
 [gateway] [plugins] plugin failed during register: runtime dependencies are missing for externally distributed plugin discord; reinstall or update the plugin package, then restart the Gateway. (Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'mdast-util-to-string' imported from ~/.openclaw/tmp/plugin-captures/<id>/captures/<build>/package-0/node_modules/@openclaw/discord/node_modules/mdast-util-from-markdown/lib/index.js)
 ```
 
-Before it loads a plugin, the Gateway copies each package into its own capture
-directory and connects them with symlinks. A nested dependency's own
-dependencies are linked next to its captured copy. Node normally follows the
-symlink to that copy and finds them there. With `--preserve-symlinks`, Node
+When the Gateway captures a plugin, packages from the same `node_modules`
+directory stay together. The Gateway uses symlinks to connect packages across
+directories. Node normally follows each symlink and looks for dependencies
+next to the captured package. With `--preserve-symlinks`, Node
 resolves from the symlink's location inside the plugin's directory instead,
 where those packages are not linked. Reinstalling or updating the plugin does
 not help, because the installed package already has every file.

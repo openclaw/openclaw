@@ -57,13 +57,11 @@ async function connectCall(
   const fixture = makeHandler({ ...options, call, createBridge });
   const connection = await openCall(call, fixture.handler);
   const request = await created.promise;
-  // Admission pauses socket reads; pong also proves its finally block resumed them.
   await flushCarrier(connection.ws);
   vi.useFakeTimers();
   return { ...fixture, ...connection, call, request, triggerGreeting };
 }
 async function flushCarrier(ws: WebSocket) {
-  // Media handlers are synchronous after admission; the following pong is a FIFO barrier.
   const pong = once(ws, "pong");
   ws.ping();
   await pong;
@@ -309,7 +307,6 @@ it("keeps an answering caller connected and asks again at every later silence", 
     bridge: { sendAudio },
   });
   request.onTranscript?.("user", "Please wait", true);
-  // There is no limit per call: every answered check-in earns another at the next silence.
   for (let round = 0; round < 6; round += 1) {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(triggerGreeting).toHaveBeenCalledTimes(round + 1);
@@ -320,7 +317,6 @@ it("keeps an answering caller connected and asks again at every later silence", 
     request.onTranscript?.("user", "Yes, I am still here", true);
     expect(endCall).not.toHaveBeenCalled();
   }
-  // Only a check-in that goes unanswered ends the call.
   await vi.advanceTimersByTimeAsync(1_000);
   expect(triggerGreeting).toHaveBeenCalledTimes(7);
   expect(endCall).not.toHaveBeenCalled();
@@ -495,7 +491,6 @@ it.each([
     const closed = waitForClose(ws);
     await vi.advanceTimersByTimeAsync(1);
     expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
-    // Nobody answered, so there is no one to ask whether they are still there.
     expect(triggerGreeting).not.toHaveBeenCalledWith(CHECK_IN);
     await closed;
     expect(close).toHaveBeenCalledOnce();

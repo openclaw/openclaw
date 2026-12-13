@@ -28,7 +28,6 @@ export type AgentRunClientContext = Pick<
   QueuedAgentRunParams,
   "clientCaps" | "bootstrapUserProfileId" | "sessionUserProfileId" | "gatewayUiCommandTarget"
 > & {
-  /** Host-admitted dashboard authoring without an originating inline renderer. */
   pinnedWidgetAuthoring?: boolean;
 };
 
@@ -41,26 +40,14 @@ export type AgentRunMessageContext = Pick<
   | "sourceReplyDeliveryMode"
   | "taskSuggestionDeliveryMode"
 > & {
-  /** Opaque host-issued capability for current-turn channel message actions. */
   messageActionTurnCapability?: string;
-  /** Current channel ID for auto-threading (Slack). */
   currentChannelId?: string;
-  /** Current thread timestamp for auto-threading (Slack). */
   currentThreadTs?: string;
-  /** Authentication-derived provenance for MCP conversation fields. */
   currentConversationOrigin?: import("../../gateway/mcp-grant-store.js").McpCurrentConversationOrigin;
-  /** Current inbound message id for action fallbacks (e.g. Telegram react). */
   currentMessageId?: string | number;
   currentInboundAudio?: boolean;
-  /** Reply-to mode for Slack auto-threading. */
   replyToMode?: ReplyToMode;
-  /** Require explicit message tool targets (no implicit last-route sends). */
   requireExplicitMessageTarget?: boolean;
-  /**
-   * Whether a delivered source send that omits `final` ends the turn. Absent means yes:
-   * a send answers the inbound message. Runs that only deliver to a configured target
-   * set false, so post-send work still runs.
-   */
   messageToolFinalByDefault?: boolean;
 };
 
@@ -70,21 +57,15 @@ export type AgentRunChannelContext = Pick<
 > & {
   requesterOrigin?: RequesterOrigin;
   operatorProfileId?: string;
-  /** Original authenticated conversation, independent of destination routing. */
   conversationId?: string | null;
-  /** Canonical transport channel when it differs from the tool-policy provider. */
   messageChannel?: string;
   senderId?: string | null;
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;
-  /** Group id for channel-level tool policy resolution. */
   groupId?: string | null;
-  /** Group channel label (e.g. #general) for channel-level tool policy resolution. */
   groupChannel?: string | null;
-  /** Group space label (e.g. guild/team id) for channel-level tool policy resolution. */
   groupSpace?: string | null;
-  /** Parent session key for subagent policy inheritance. */
   spawnedBy?: string | null;
 };
 
@@ -97,16 +78,11 @@ type AgentRunModelOptions = Pick<
   | "fastModeAutoOnSeconds"
   | "cyberAccessProgram"
 > & {
-  /** Vision capability resolved by the run owner from its prepared model catalog. */
   modelHasVision?: boolean;
-  /** Session-selected context-window option id carried by the run owner. */
   contextWindow?: string;
   model?: string;
-  /** Outer model-fallback owner facts for this admitted attempt. */
   modelRoutingProvenance?: ModelFallbackAttemptProvenance;
-  /** Stable outer-run start time for auto fast-mode cutoff across retries/fallbacks. */
   fastModeStartedAtMs?: number;
-  /** Shared notification state for nested harnesses that can observe the same tool boundary. */
   fastModeAutoProgressState?: FastModeAutoProgressState;
   isFinalFallbackAttempt?: boolean;
 };
@@ -122,25 +98,15 @@ type AgentRunInputContext = Pick<
   | "extraSystemPrompt"
   | "extraSystemPromptTurnContext"
 > & {
-  /** Canonical agent workspace used for bootstrap files when execution runs elsewhere. */
   bootstrapWorkspaceDir?: string;
   agentDir?: string;
-  /**
-   * Run config consumed by core paths (model selection, tools, plugin
-   * activation). Plugin harnesses resolve `plugins.entries.<id>.config` from
-   * the live global config, NOT from this object — per-run plugin-config
-   * overrides are unsupported; use an explicit run param instead.
-   */
   config?: OpenClawConfig;
   prompt: string;
-  /** User-visible prompt body to submit and persist; runtime context travels separately. */
   transcriptPrompt?: string;
   currentInboundEventKind?: InboundEventKind;
   images?: ImageContent[];
   imageOrder?: PromptImageOrderEntry[];
-  /** Ordered facts represented by attachment text in the current prompt. */
   media?: MediaFact[];
-  /** Seen bootstrap truncation warning signatures for this session (once mode dedupe). */
   bootstrapPromptWarningSignaturesSeen?: string[];
   bootstrapPromptWarningSignature?: string;
   bootstrapContextRunKind?: BootstrapContextRunKind;
@@ -150,15 +116,11 @@ export type AgentRunTranscriptContext = Pick<
   QueuedAgentRunParams,
   "sessionId" | "sessionKey" | "suppressNextUserMessagePersistence"
 > & {
-  /** Host-admitted private completion; retain its transcript without user-facing projection. */
   privateCompletion?: true;
-  /** Caller-owned in-memory transcript for ephemeral helper runs. */
   sessionManager?: SessionManager;
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
-  /** Context engine resolved once by the outer logical-turn owner. */
   contextEngineLogicalTurnLease?: ContextEngineLogicalTurnLease;
-  /** Emits immutable attempt facts for selection by the outer logical-turn owner. */
   onContextEngineTurnCandidate?: (facts: ContextEngineTurnAttemptFacts) => void;
   onUserMessagePersisted?: (message: Extract<AgentMessage, { role: "user" }>) => void;
 };
@@ -167,33 +129,21 @@ type AgentRunLifecycle = Pick<
   QueuedAgentRunParams,
   "providerReviewAcknowledgment" | "timeoutMs" | "runTimeoutOverrideMs" | "scheduledToolPolicy"
 > & {
-  /** Already-admitted internal execution; mutually exclusive with preparedRunAdmission. */
   admittedRunContext?: AdmittedRunContext;
-  /** Host-only post-prepare continuation, removed before plugin invocation. */
   preparedRunAdmission?: PreparedAgentRunAdmission;
   agentId?: string;
   runId: string;
-  /** Exact attempt authority attached to the active steering backend. */
   toolAuthorityFingerprint?: string;
-  /** Immutable gateway lifecycle ownership captured when this execution was admitted. */
   lifecycleGeneration?: string;
   lane?: string;
   swarmExecutionLane?: CommandLaneConfiguration;
-  /** Stable cron job identifier populated for cron-triggered runs. */
   jobId?: string;
-  /** Disable built-in tools for this run (LLM-only mode). */
   disableTools?: boolean;
   abortSignal?: AbortSignal;
   onPartialReply?: (payload: PartialReplyPayload) => boolean | void | Promise<boolean | void>;
   onBlockReply?: (payload: BlockReplyPayload, context?: BlockReplyContext) => void | Promise<void>;
   replyOperation?: ReplyOperation;
-  /**
-   * Dispose bundled MCP runtimes when the overall run ends instead of preserving
-   * the session-scoped cache. Intended for one-shot local CLI runs that must
-   * exit promptly after emitting the final JSON result.
-   */
   cleanupBundleMcpOnRunEnd?: boolean;
-  /** Mark explicit one-shot local CLI runs so plugin tools can release resources promptly. */
   oneShotCliRun?: boolean;
 };
 

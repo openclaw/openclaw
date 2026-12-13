@@ -21,11 +21,6 @@ const runtime = z.strictObject({
   buildId: exactText.nullable(),
 });
 
-/** Observed readiness facts only. The producer must preserve its original recovery
- * claim/revision across awaited health and HTTP probes. No serialized authority.
- * Deliberately no legacy transform: transcript receipts cannot establish readiness,
- * and rewriting them during read would also invalidate publication commitments.
- */
 const UpdateRecoveryReadinessReceiptSchema = z.strictObject({
   kind: z.literal("readiness", {
     error:
@@ -68,7 +63,6 @@ const UpdateRecoveryEffectSchema = z
     state: z.enum(["intent", "observed", "cancelled"]),
     cancelledByNativeEffectId: z.uuid().optional(),
     package: RecoveryPackageEffectSchema.optional(),
-    // Revalidated resource/lifecycle identity from its owner, never phase alone.
     observedIdentity: exactText.nullable(),
   })
   .refine(
@@ -95,9 +89,6 @@ const UpdateRecoveryRestoreProgressSchema = z
   })
   .refine((progress) => progress.phase === "preparing" || progress.planSha256 !== null);
 
-/** Exact storage projection of the checkpoint owner's ref and manifest binding.
- * Retained locators are inspection data only; these facts grant no restoration authority.
- */
 const checkpointRef = z.strictObject({
   checkpointId: z.uuid(),
   manifestPath: absolutePath,
@@ -105,7 +96,6 @@ const checkpointRef = z.strictObject({
 });
 const checkpoint = z.strictObject({
   ref: checkpointRef,
-  // Full checkpoints assembled from separately bound early files retain their locator.
   preimageRef: checkpointRef.optional(),
   binding: z.strictObject({
     runId: z.uuid(),
@@ -122,9 +112,6 @@ const afterImage = z.strictObject({
   boundAtRevision: counter,
 });
 
-// Decode-only compatibility for receipts persisted before readiness replaced model
-// probes. This is the exact retired storage shape, not an inference producer or a
-// conversion to current evidence. Keep it private to the inspection schema.
 const legacyIdentifier = z.string().min(1).max(256);
 const legacyAnchor = z.strictObject({ entryId: legacyIdentifier, seq: counter });
 const legacyServingReceipt = z
@@ -151,7 +138,6 @@ const legacyServingReceipt = z
   );
 const inspectionReceipt = z.union([UpdateRecoveryReadinessReceiptSchema, legacyServingReceipt]);
 
-/** Private operational state, never passed through the redacted history codec. */
 const recoveryInspectionRecordSchema = z
   .strictObject({
     runId: z.uuid(),
@@ -165,8 +151,6 @@ const recoveryInspectionRecordSchema = z
         state: z.enum(["prepared", "accepted"]),
       })
       .nullable(),
-    // Captured at admission, before config/service mutation. Missing legacy facts
-    // cannot be inferred from a later checkpoint reference.
     source: z
       .strictObject({
         stateDir: absolutePath,
@@ -179,19 +163,14 @@ const recoveryInspectionRecordSchema = z
     createdAtMs: counter,
     updatedAtMs: counter,
     effects: z.array(UpdateRecoveryEffectSchema).max(4096),
-    // File-only original bytes/absence; never a substitute for the post-stop checkpoint.
     preimages: checkpoint
       .omit({ preimageRef: true })
       .extend({ boundAtRevision: counter })
       .optional(),
     nativeManager: RecoveryNativeManagerSchema.optional(),
     checkpoint: checkpoint.optional(),
-    // Append-only owner-reopened after-images. No defaults: preserve existing
-    // publication commitments for records written before this facility existed.
     afterImages: z.array(afterImage).max(4096).optional(),
     restore: UpdateRecoveryRestoreProgressSchema.nullable().default(null),
-    // Sealed in BOTH copies before publication; later live-only writes preserve it.
-    // Hash of the canonical publication row except this self-referential field.
     publication: z
       .strictObject({
         revision: counter,
@@ -215,8 +194,6 @@ const recoveryInspectionRecordSchema = z
         pairId: z.uuid().nullable(),
       })
       .optional(),
-    // Historical pre-package settlement (native state may have been restored),
-    // not a serving or database rollback receipt.
     preparationAborted: z
       .strictObject({
         reason: z.literal("interrupted-preparation"),
@@ -428,8 +405,6 @@ const recoveryInspectionRecordSchema = z
       const receipt = record.terminal.receipt;
       const role = record.terminal.status === "succeeded" ? "candidate" : "previous";
       const identity = role === "candidate" ? record.to : record.from;
-      // Legacy receipts have no effect/claim fields. Validate against the stored
-      // final restart, without manufacturing the missing readiness bindings.
       const restart =
         "kind" in receipt
           ? record.effects.find((effect) => effect.effectId === receipt.effectId)
@@ -515,8 +490,6 @@ const recoveryInspectionRecordSchema = z
       refs.push(image.afterUpdate.ref);
     }
   });
-/** Execution/mutation decoding remains readiness-only. The inspection shape is
- * intentionally wider, so an inspected legacy row is not a mutation input. */
 const UpdateRecoveryRecordSchema = recoveryInspectionRecordSchema.safeExtend({
   verification: recoveryInspectionRecordSchema.shape.verification
     .unwrap()
@@ -534,13 +507,10 @@ const UpdateRecoveryRecordSchema = recoveryInspectionRecordSchema.safeExtend({
 export type UpdateRecoveryRecord = z.infer<typeof UpdateRecoveryRecordSchema>;
 export type UpdateRecoveryInspection = {
   readonly format: "current" | "legacy-serving";
-  /** Exact retained bytes; never serialize the parsed view back over the source. */
   readonly raw: string;
   readonly record: z.infer<typeof recoveryInspectionRecordSchema>;
 };
 
-/** Read-only historical inspection. Unknown/corrupt rows fail, never disappear.
- * No migration, receipt upgrade, claim acquisition, or mutation eligibility. */
 export function inspectUpdateRecovery(raw: string, runId: string): UpdateRecoveryInspection {
   if (Buffer.byteLength(raw) > MAX_RECOVERY_BYTES) {
     throw new Error("Update recovery record exceeds its storage limit");
@@ -580,8 +550,6 @@ export function decodeUpdateRecovery(raw: string, runId: string): UpdateRecovery
   return record;
 }
 
-/** Only validated inspection/execution records qualify. Historical completion
- * permits admission, never restart, cleanup, or another recovery claim. */
 export function isUpdateRecoveryPending(
   record: Pick<
     UpdateRecoveryInspection["record"],
@@ -595,8 +563,6 @@ export function isUpdateRecoveryPending(
       record.effects.some(
         (effect) =>
           effect.state === "intent" &&
-          // Only typed obsolete-package retirement is cleanup. A missing or
-          // contradictory action must not hide an unfinished live mutation.
           !(effect.kind === "retirement" && effect.package?.intent.action === "retire"),
       ))
   );

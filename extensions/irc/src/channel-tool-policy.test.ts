@@ -1,4 +1,3 @@
-// Irc tests cover the plugin group tool policy hook that core consults before its generic fallback.
 import { describe, expect, it } from "vitest";
 import { ircPlugin } from "./channel.js";
 

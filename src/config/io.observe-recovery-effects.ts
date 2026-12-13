@@ -24,7 +24,6 @@ export async function commitConfigRecoveryFile(params: {
   });
 }
 
-/** Recheck original external bytes at mutation, not process-local observation order. */
 export function createConfigRecoverySourceGuard(
   deps: Pick<NormalizedConfigIoDeps, "fs">,
   sources: ReadonlyArray<readonly [pathname: string, raw: string, stat: fs.Stats | null]>,

@@ -1,9 +1,7 @@
-// Synthetic Linux process tree: both descendants are spawned by nonleader threads.
 const { spawn } = require("node:child_process");
 const { Worker, isMainThread, parentPort } = require("node:worker_threads");
 
 if (isMainThread && process.argv[2] === "forest") {
-  // Keep the same background processes across crossover arms. The container owns cleanup.
   const fs = require("node:fs");
   const roots = [];
   const unrelated = [];
@@ -26,7 +24,6 @@ if (isMainThread && process.argv[2] === "forest") {
   process.on("SIGINT", cleanup);
   void (async () => {
     try {
-      // Optional host noise is outside every watched tree: forest <roots> <children> <file> <noise>.
       for (let index = 0; index < Number(process.argv[6] ?? 0); index++) {
         const child = spawn("sleep", ["infinity"], { stdio: "ignore" });
         unrelated.push(child);

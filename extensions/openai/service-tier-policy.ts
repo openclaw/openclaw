@@ -1,19 +1,28 @@
 import { classifyOpenAIBaseUrl } from "./base-url.js";
 import { OPENAI_DAYBREAK_MODEL_IDS } from "./model-route-contract.js";
 
-/** Alias capabilities are independent of the snapshot behind each Daybreak name. */
-export function resolveOpenAIModelServiceTiers(params: {
+export function resolveOpenAIServiceTierPolicy(params: {
   modelId: string;
+  supportedServiceTiers?: readonly string[];
   api?: string;
   baseUrl?: string;
-}): readonly string[] | undefined {
+}): { tiers: readonly string[]; enforceDeclaredTiers: boolean } | undefined {
   if (params.api !== "openai-responses" || classifyOpenAIBaseUrl(params.baseUrl) !== "platform") {
     return undefined;
   }
   const [blue, red] = OPENAI_DAYBREAK_MODEL_IDS;
-  return params.modelId === blue
-    ? ["default", "priority"]
-    : params.modelId === red
-      ? ["default"]
-      : undefined;
+  const aliasTiers =
+    params.modelId === blue
+      ? ["default", "priority"]
+      : params.modelId === red
+        ? ["default"]
+        : undefined;
+  const declared = params.supportedServiceTiers;
+  if (declared !== undefined) {
+    return {
+      tiers: aliasTiers ? declared.filter((tier) => aliasTiers.includes(tier)) : declared,
+      enforceDeclaredTiers: true,
+    };
+  }
+  return aliasTiers ? { tiers: aliasTiers, enforceDeclaredTiers: false } : undefined;
 }

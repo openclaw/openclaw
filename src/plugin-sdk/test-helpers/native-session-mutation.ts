@@ -17,7 +17,6 @@ import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 type Hook = "withSessionDeletion" | "withSessionContextReset";
 type HostTarget = Parameters<NonNullable<AgentHarnessV2["withSessionContextReset"]>>[0];
 
-/** Exercise plugin cleanup around a real host worker commit or compensated refusal. */
 export async function withNativeSessionMutationForTest(params: {
   pluginId: string;
   harness: AgentHarnessV2;

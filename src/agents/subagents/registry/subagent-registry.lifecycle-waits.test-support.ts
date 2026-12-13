@@ -28,7 +28,6 @@ export function createLifecycleAgentCallWaits(
           await agentCallObserved.promise;
         }
       };
-      // Retain serial producer joins for teardown even when RPC entry wins.
       pendingRootWork = pendingRootWork.then(() => settleRootWork(true));
       await Promise.race([entered(), pendingRootWork]);
       if (getAgentCallCount() >= expectedCount) {
@@ -37,7 +36,6 @@ export function createLifecycleAgentCallWaits(
       throw new Error(`expected ${expectedCount} agent call(s), got ${getAgentCallCount()}`);
     },
     async waitForCleanupHandledFalse(runId: string) {
-      // RPC entry may precede persistence; join without advancing retry time.
       await pendingRootWork;
       const run = findRun(requesterSessionKey, runId);
       expect(run).toMatchObject({ cleanupHandled: false, delivery: { status: "pending" } });
@@ -58,7 +56,6 @@ export function createLifecycleAgentCallWaits(
 }
 
 export function createLifecycleWaits(requesterSessionKey: string) {
-  // Await publication, not a polling deadline that races native worker writes.
   const waitForRun = async (runId: string, matches: (run: SubagentRunRecord) => boolean) => {
     const reached = createDeferred<SubagentRunRecord>();
     const observe = () => {

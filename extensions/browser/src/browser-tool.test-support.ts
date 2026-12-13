@@ -25,7 +25,6 @@ function routeBrowserClientMocks(
   actual: Record<string, (...args: never[]) => unknown>,
   mocks: Record<string, (...args: never[]) => unknown>,
 ) {
-  // Delegated requests retain the production client projection before the mocked Gateway.
   return Object.fromEntries(
     Object.entries(mocks).map(([name, local]) => [
       name,

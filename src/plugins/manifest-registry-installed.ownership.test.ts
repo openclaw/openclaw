@@ -1,4 +1,3 @@
-// Covers persisted installed package ownership and phase-local path validation.
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";

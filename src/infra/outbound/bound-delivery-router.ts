@@ -1,5 +1,3 @@
-// Bound delivery router maps task-completion delivery back to active
-// conversation bindings, failing closed when requester context is ambiguous.
 import { normalizeConversationRef } from "./session-binding-normalization.js";
 import {
   listSessionBindingsBySessionAsync,
@@ -7,7 +5,6 @@ import {
   type SessionBindingRecord,
 } from "./session-binding-service.js";
 
-/** Resolves task-completion delivery only within the requester's conversation scope. */
 export async function resolveBoundDeliveryDestination(input: {
   targetSessionKey: string;
   requester?: ConversationRef;

@@ -250,9 +250,7 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
 
   it.each([
     ["event", "internal_system", "cron", true],
-    // The agent RPC can assert provenance but never the host-derived trigger.
     ["user", "internal_system", "cron", false],
-    // Every host event turn takes the same rule, whatever its source label.
     ["event", "internal_system", "exec", true],
     ["event", "internal_system", "cron_failure_repair", true],
     ["event", "inter_session", "cron", false],
@@ -557,7 +555,6 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
   ])(
     "applies wildcard sender policy to a senderless capped grant: nodeExecAllowed=$nodeExecAllowed",
     async ({ nodeExecAllowed, available }) => {
-      // A capped CLI grant drops node exec; its run's sender policy must still apply.
       const result = await resolveTools({
         cfg: { tools: { toolsBySender: { "*": { deny: ["sessions_spawn"] } } } },
         sessionKey: "agent:main:voice:15550001234",
@@ -582,6 +579,60 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     expect(readCreateToolsArgs().cronCreatorToolAllowlist).not.toContainEqual(
       expect.objectContaining({ name: "exec" }),
     );
+  });
+
+  it.each([
+    ["allows", undefined, ["sessions_spawn", "read", "edit", "exec"]],
+    ["denies", ["exec"], ["sessions_spawn", "read", "edit"]],
+  ])(
+    "lets children inherit native coding authority the parent policy %s",
+    async (_label, deny, inherited) => {
+      mockTools("sessions_spawn");
+      await resolveTools({
+        cfg: { tools: { allow: ["sessions_spawn", "read", "edit", "exec"], deny } },
+        senderIsOwner: true,
+        nativeCronCreatorToolAllowlist: ["read", "edit", "exec", "write"],
+      });
+
+      const args = readCreateToolsArgs();
+      expect(args.inheritedToolAllowlist).toEqual(inherited);
+      expect(args.inheritedToolDenylist).toEqual(deny ?? []);
+    },
+  );
+
+  it.each([
+    ["with", ["read", "exec"], ["sessions_spawn", "read", "exec"]],
+    ["without", undefined, ["sessions_spawn"]],
+  ])(
+    "caps children to a finite grant %s native authority",
+    async (_label, nativeCronCreatorToolAllowlist, inherited) => {
+      mockTools("sessions_spawn", "automations");
+      const result = await resolveTools({
+        toolsAllow: ["sessions_spawn"],
+        nativeCronCreatorToolAllowlist,
+      });
+      result.captureFinalToolAllowlists?.(new Set(["sessions_spawn"]));
+
+      expect(readCreateToolsArgs().inheritedToolAllowlist).toEqual(inherited);
+    },
+  );
+
+  it("lets children, not cron jobs, inherit a harness parent's allowed native tools", async () => {
+    mockTools("sessions_spawn", "automations");
+    const result = await resolveTools({
+      cfg: { tools: { deny: ["exec"] } },
+      senderIsOwner: true,
+      toolsAllow: ["sessions_spawn", "automations"],
+      nativeSpawnToolAllowlist: ["ls", "read", "exec"],
+    });
+    result.captureFinalToolAllowlists?.(new Set(["sessions_spawn", "automations"]));
+
+    const args = readCreateToolsArgs();
+    expect(args.inheritedToolAllowlist).toEqual(["sessions_spawn", "automations", "ls", "read"]);
+    expect(args.cronCreatorToolAllowlist).toEqual([
+      { name: "sessions_spawn" },
+      { name: "automations" },
+    ]);
   });
 
   it("captures report-only authority after removing delegation launchers", async () => {

@@ -1,6 +1,5 @@
 import { expect, it, vi } from "vitest";
 
-// Importing optional-feature entrypoints and using an empty session must not need the SDK.
 // mock-isolation: optional SDK initialization must fail this import-boundary proof.
 vi.mock("@modelcontextprotocol/client", () => {
   throw new Error("MCP client loaded before a server was used");

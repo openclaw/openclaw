@@ -35,7 +35,6 @@ export function useCompactHooksSessionFixture(sessionKey: string) {
   return {
     async prepare() {
       state = await createOpenClawTestState({ label: "compact-hooks" });
-      // A neutral custom store retains the suite's cross-agent target coverage.
       storePath = join(state.root, "sessions.json");
       return storePath;
     },
@@ -43,7 +42,6 @@ export function useCompactHooksSessionFixture(sessionKey: string) {
       const workspaceDir = tempDirs.make("openclaw-compact-hooks-", state.root);
       const sessionId = `session-${++sessionSequence}`;
       resetCompactHooksHarnessMocks(workspaceDir, sessionId);
-      // Fresh transcript identities and metadata isolate cases while workers stay warm.
       await replaceSessionEntry(
         { agentId: "main", sessionKey, storePath },
         { sessionId, updatedAt: 1 },

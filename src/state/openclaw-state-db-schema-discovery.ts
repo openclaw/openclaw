@@ -14,7 +14,6 @@ import {
 import { detectOpenClawStateDatabaseSchemaMigrationsFromDatabase } from "./openclaw-state-db-schema-repair.js";
 import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
 
-/** Doctor prepares its private source before entering synchronous schema inspection. */
 export async function detectOpenClawStateDatabaseSchemaMigrationsAsync(
   options: OpenClawStateDatabaseOptions = {},
 ): Promise<OpenClawStateDatabaseSchemaMigration[]> {
@@ -47,7 +46,6 @@ export function detectOpenClawStateDatabaseSchemaMigrations(
       withExistingOpenClawStateDatabaseArtifactPreservingReadOnly(
         ({ db }) => {
           if (isPostgresSqlConnection(db)) {
-            // PostgreSQL's engine owner admits its migrations; these inspect legacy SQLite layouts.
             return [];
           }
           return detectOpenClawStateDatabaseSchemaMigrationsFromDatabase(db, pathname);
