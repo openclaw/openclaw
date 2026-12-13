@@ -408,6 +408,7 @@ it.each(["before", "after"] as const)(
 async function exhaustRosterRetries(
   bus: Awaited<ReturnType<typeof startBus>>,
   snapshot: ReturnType<BuzzRelayFixture["pauseNextMembershipQuery"]>,
+  result: "empty" | "rate-limited" = "empty",
 ) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   snapshot.release();
@@ -417,7 +418,11 @@ async function exhaustRosterRetries(
     const retry = fixture.pauseNextMembershipQuery();
     await vi.advanceTimersByTimeAsync(delay);
     await retry.started;
-    retry.release();
+    if (result === "rate-limited") {
+      retry.close("rate-limited: retry after 250ms");
+    } else {
+      retry.release();
+    }
     await bus.refreshDirectory();
   }
   vi.useRealTimers();
@@ -486,7 +491,24 @@ it.each(["delayed grant", "sender removal"] as const)(
   },
 );
 
-it.each(["metadata", "roster", "subscription"] as const)(
+it("keeps other rooms connected when the Bot rejoin check stays rate limited", async () => {
+  const { roomId, botPublicKey } = fixture;
+  const unavailable = vi.fn<(error: Error) => void>();
+  const healthy = randomUUID();
+  publishBotRole(healthy, "bot", skipped.createdAt);
+  const bus = await startBus({ channelIds: [healthy, roomId], onRoomUnavailable: unavailable });
+  publishArchive(roomId);
+  await bus.refreshDirectory();
+  memberChange("member_joined", 2, botPublicKey);
+  await exhaustRosterRetries(bus, await restoreToReconciliation(bus), "rate-limited");
+  expect(fatal).toEqual([]);
+  expect(unavailable).toHaveBeenCalledOnce();
+  await bus.sendText({ channelId: healthy, text: "still online" });
+  expect(fixture.hasSubscription(roomSubscriptionIds(roomId).at(-1)!)).toBe(false);
+  expect(fixture.authenticatedSessions()).toBe(1);
+});
+
+it.each(["metadata", "roster", "rejoin", "subscription"] as const)(
   "honors a %s rate limit without disconnecting other rooms",
   async (step) => {
     const { roomId } = fixture;
@@ -499,23 +521,35 @@ it.each(["metadata", "roster", "subscription"] as const)(
     const pause = {
       metadata: fixture.pauseNextRoomMetadata,
       roster: fixture.pauseNextMembershipQuery,
+      rejoin: fixture.pauseNextMembershipQuery,
       subscription: fixture.pauseNextRoomHistory,
     }[step];
-    const snapshot = step === "roster" ? await restoreToReconciliation(bus) : pause();
-    if (step === "metadata") {
+    let snapshot: ReturnType<typeof pause>;
+    if (step === "rejoin") {
+      memberChange("member_joined", 2);
+      const confirmation = await restoreToReconciliation(bus);
+      snapshot = pause();
+      confirmation.release();
+      await snapshot.started;
+      fixture.events.push(roomRoster(roomId, "bot", skipped.createdAt + 3));
+    } else if (step === "roster") {
+      snapshot = await restoreToReconciliation(bus);
+    } else if (step === "metadata") {
+      snapshot = pause();
       notifyBotMembership(roomId, 44100, skipped.createdAt + 2);
       await snapshot.started;
       stageRestoredRoom(roomId);
-    } else if (step === "subscription") {
+    } else {
+      snapshot = pause();
       await restoreDirectoryRoom(bus, roomId);
       await snapshot.started;
     }
     const retry = pause();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    snapshot.close("rate-limited: retry after 250ms");
+    snapshot.close("rate-limited: retry after 750ms");
     await bus.sendText({ channelId: healthy, text: "waiting for retry" });
     expect(fatal).toEqual([]);
-    await vi.advanceTimersByTimeAsync(249);
+    await vi.advanceTimersByTimeAsync(749);
     await bus.sendText({ channelId: healthy, text: "still online" });
     expect(await Promise.race([retry.started, Promise.resolve("waiting")])).toBe("waiting");
     await vi.advanceTimersByTimeAsync(1);

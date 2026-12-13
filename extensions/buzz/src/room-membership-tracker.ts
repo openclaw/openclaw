@@ -197,10 +197,12 @@ export async function createBuzzRoomMembershipTracker(params: {
 
   const refreshMembership = async (room: Room, state: RefreshState): Promise<void> => {
     const { channelId, signal } = room;
+    let limit: BuzzRelayRateLimitError | undefined;
     for (const delayMs of MEMBERSHIP_REFRESH_DELAYS_MS) {
       const generation = state.generation;
       state.lastAttemptedGeneration = generation;
-      await sleepWithAbort(delayMs, signal);
+      await sleepWithAbort(limit?.retryAfterMs ?? delayMs, signal);
+      limit = undefined;
       if (state.generation !== generation) {
         continue;
       }
@@ -211,6 +213,9 @@ export async function createBuzzRoomMembershipTracker(params: {
       } catch (error) {
         if (signal.aborted) {
           throw error;
+        }
+        if (room.restoring && error instanceof BuzzRelayRateLimitError) {
+          limit = error;
         }
         continue;
       }
@@ -227,6 +232,10 @@ export async function createBuzzRoomMembershipTracker(params: {
       }
     }
     if (state.generation !== state.lastAttemptedGeneration) {
+      return;
+    }
+    if (limit && room.restoring?.phase === "confirming") {
+      stopRestoration(channelId, limit);
       return;
     }
     const pending = pendingMemberships.get(channelId);
@@ -755,19 +764,10 @@ export async function createBuzzRoomMembershipTracker(params: {
     params.onMembershipsChanged?.(effectiveMemberships());
   };
 
-  const waitForRetry = async (
-    channelId: string,
-    attempt: number,
-    limit?: BuzzRelayRateLimitError,
-  ) => {
+  const stopRestoration = (channelId: string, limit?: BuzzRelayRateLimitError) => {
     const room = rooms.get(channelId);
-    const delayMs = MEMBERSHIP_REFRESH_DELAYS_MS[attempt];
-    if (delayMs !== undefined) {
-      await sleepWithAbort(limit?.retryAfterMs ?? delayMs, room?.signal ?? params.signal);
-      return true;
-    }
     if (!room && !limit) {
-      return false;
+      return;
     }
     const error = new Error(
       limit
@@ -779,6 +779,20 @@ export async function createBuzzRoomMembershipTracker(params: {
       trackRoom(channelId);
     }
     params.onRoomUnavailable?.(error);
+  };
+
+  const waitForRetry = async (
+    channelId: string,
+    attempt: number,
+    limit?: BuzzRelayRateLimitError,
+  ) => {
+    const delayMs = MEMBERSHIP_REFRESH_DELAYS_MS[attempt];
+    if (delayMs !== undefined) {
+      const signal = rooms.get(channelId)?.signal ?? params.signal;
+      await sleepWithAbort(limit?.retryAfterMs ?? delayMs, signal);
+      return true;
+    }
+    stopRestoration(channelId, limit);
     return false;
   };
 
