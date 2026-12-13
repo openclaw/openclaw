@@ -322,7 +322,7 @@ describe("message-normalizer", () => {
     expect(result.content).toStrictEqual(content);
   });
 
-  it.each([undefined, "101"])(
+  it.each([undefined, "101", "transport-only"])(
     "keeps the selected text apart from a Telegram reply ID (%s)",
     (replyToId) => {
       const replyToPreview = { text: " dropped to 5%\n", senderLabel: "Morgan", isQuote: true };

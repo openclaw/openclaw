@@ -23,7 +23,10 @@ import {
 import { resolvePromptHistoryLimit } from "./history-limit.js";
 import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import { markInboundContextLabel } from "./inbound-context-marker.js";
-import { formatTelegramCurrentMessageContext } from "./inbound-meta.current-message.js";
+import {
+  formatTelegramCurrentMessageContext,
+  isTelegramInboundContext,
+} from "./inbound-meta.current-message.js";
 import {
   MAX_UNTRUSTED_TRANSCRIPT_FIELD_CHARS,
   normalizePromptMetadataString,
@@ -487,25 +490,17 @@ export function buildInboundUserContext(
     appendJsonContext("Thread starter:", { body: threadStarterBody });
   }
 
-  const partialQuote = ctx.ReplyToIsQuote === true;
-  const rawReplyToBody = sanitizePromptBody(
-    partialQuote ? (ctx.ReplyToQuoteText ?? ctx.ReplyToBody) : ctx.ReplyToBody,
-  );
+  const rawReplyToBody = sanitizePromptBody(ctx.ReplyToBody);
   const replyToBody = rawReplyToBody ? truncateBodyHeadTail(rawReplyToBody) : rawReplyToBody;
   const replyToSender = normalizePromptMetadataString(ctx.ReplyToSender);
   const hasReplyTargetMetadata = Boolean(replyToId || replyToSender || replyToBody);
-  const includeReplyContext = !chatWindowCoversReplyContext && !currentMessageContext;
-  if (includeReplyContext && replyChainPayload.length > 0) {
+  if (replyChainPayload.length > 0 && !chatWindowCoversReplyContext && !currentMessageContext) {
     appendJsonContext("Reply chain of current user message (nearest first):", replyChainPayload);
-  }
-  if (
-    hasReplyTargetMetadata &&
-    (partialQuote || (includeReplyContext && replyChainPayload.length === 0))
-  ) {
+  } else if (hasReplyTargetMetadata && !chatWindowCoversReplyContext && !currentMessageContext) {
     appendJsonContext("Reply target of current user message:", {
       message_id: replyToId,
       sender_label: replyToSender,
-      is_quote: partialQuote || undefined,
+      is_quote: ctx.ReplyToIsQuote === true && !isTelegramInboundContext(ctx) ? true : undefined,
       body: replyToBody || undefined,
     });
   }

@@ -139,7 +139,7 @@ export function resolveMessageReplyLine(
 ): ReplyLine {
   const target = message.replyTarget;
   const snapshot = message.replyPreview;
-  if (message.role === "user" && snapshot?.text && (snapshot.isQuote || !target)) {
+  if (message.role === "user" && snapshot?.text && !target) {
     return { state: "named", name: snapshot.senderLabel ?? undefined, text: snapshot.text };
   }
   // A bare reply_to_current names no origin outside its turn context.
@@ -152,6 +152,9 @@ export function resolveMessageReplyLine(
     lookup,
     shared ? { replyShared: true } : undefined,
   );
+  if (message.role === "user" && snapshot?.isQuote && line.state === "named") {
+    line.text = snapshot.text;
+  }
   const identity = line.sender?.identity;
   if (identity?.type === "profile" && identity.id === userId) {
     line.name = resolveLocalUserName();

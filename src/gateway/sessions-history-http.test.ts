@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import quotedRow from "../../test/fixtures/telegram-quote-v2026.12.10.json" with { type: "json" };
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { commitMemory } from "../config/sessions/session-actor-memory-publication.test-support.js";
@@ -11,6 +12,7 @@ import type { SessionActorStorageWrites } from "../config/sessions/session-actor
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
+import { persistUserTurnTranscript } from "../sessions/user-turn-transcript.persistence.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
@@ -194,6 +196,30 @@ describe("session history HTTP endpoints", () => {
       } finally {
         memorySessionActorOwners.closeDatabase(location);
       }
+    });
+  });
+
+  test("streams the exact Telegram quote in history and live message events", async () => {
+    const sessionId = "quote-history";
+    const { storePath } = await seedSession({ sessionId });
+    await replaceHistory(storePath, [quotedRow], sessionId);
+    const { replyToPreview, transport } = quotedRow.message["__openclaw"];
+    const expected = { role: "user", __openclaw: { replyToPreview, transport } };
+    await withGatewayHistoryStream(async (stream) => {
+      expect((await stream.next("history")).messages).toMatchObject([expected]);
+      await persistUserTurnTranscript({
+        storePath,
+        sessionKey: SESSION_KEY,
+        sessionId,
+        agentId: AGENT_ID,
+        sessionEntry: undefined,
+        input: {
+          text: "And last week?",
+          replyToPreview: { ...replyToPreview, isQuote: true },
+          transport,
+        },
+      });
+      expect(await stream.next("message")).toMatchObject({ message: expected });
     });
   });
 

@@ -3,10 +3,12 @@
 import { createComponent } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
+import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { AgentRunFrame } from "./chat-agent-run-frame.tsx";
 import { MessageGroup as NativeMessageGroup } from "./chat-message-group-view.tsx";
 import { createMessageGroupHarness } from "./chat-message-native.test-support.tsx";
+import { resolveMessageReplyLine } from "./chat-reply-attribution.ts";
 import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 
 const alice = { id: "alice", name: "Alice" };
@@ -677,5 +679,27 @@ it.each(ownReplyCases)(
     );
     expect(strip?.querySelector(".chat-reply-attribution__name")?.textContent).toBe(name);
     expect(container.querySelector(".chat-reply-attribution--pending")).toBeNull();
+  },
+);
+
+it.each([undefined, "transcript-target"])(
+  "resolves selected text without losing a real jump target (%s)",
+  (replyToId) => {
+    const message = normalizeMessage({
+      role: "user",
+      content: "Why?",
+      __openclaw: { replyToId, replyToPreview: { text: "dropped to 5%", isQuote: true } },
+    });
+    const lookup = vi.fn(() => ({
+      messageId: "transcript-target",
+      sourceMessageId: "transcript-target",
+      senderLabel: "Morgan",
+      text: "Clicks from search dropped to 5%",
+    }));
+    const line = resolveMessageReplyLine(message, lookup, undefined, false);
+    expect(line.state).toBe("named");
+    expect(line.text).toBe("dropped to 5%");
+    expect(line.openId).toBe(replyToId);
+    expect(lookup).toHaveBeenCalledTimes(replyToId ? 1 : 0);
   },
 );

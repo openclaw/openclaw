@@ -708,6 +708,28 @@ describe("persistUserTurnTranscript", () => {
     await expect(readMessages()).resolves.toEqual([expect.objectContaining(expected)]);
   });
 
+  it("does not split an emoji at the persisted reply preview limit", async () => {
+    const prefix = "x".repeat(1999);
+    await writeInput({ text: "Why?", replyToPreview: { text: prefix + "🦞", isQuote: true } });
+    await expect(readMessages()).resolves.toMatchObject([
+      { __openclaw: { replyToPreview: { text: prefix, isQuote: true } } },
+    ]);
+  });
+
+  it("round-trips an exact Telegram selection without forbidden controls across a write hook", async () => {
+    installWriteHook((message) => castAgentMessage({ role: "user", content: message.content }));
+    await writeInput(
+      {
+        text: "Please explain",
+        replyToPreview: { text: " \tJune\u0000: \u0007sales\r\n", isQuote: true },
+      },
+      { beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook },
+    );
+    await expect(readMessages()).resolves.toMatchObject([
+      { __openclaw: { replyToPreview: { text: " \tJune: sales\n", isQuote: true } } },
+    ]);
+  });
+
   it("preserves transcript metadata when before_message_write replaces a user turn", async () => {
     let hookCalls = 0;
     const provenance = {
@@ -717,7 +739,7 @@ describe("persistUserTurnTranscript", () => {
     };
     const metadata = {
       replyToId: "transcript-reply-1",
-      replyToPreview: { text: " dropped to 5%\n", senderLabel: "Morgan", isQuote: true },
+      replyToPreview: { text: "Original reply", senderLabel: "Molty" },
       transport: {
         channel: "reef",
         conversationRef: "conv_0123456789abcdef0123456789abcdef",

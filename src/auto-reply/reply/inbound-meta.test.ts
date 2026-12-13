@@ -328,6 +328,26 @@ describe("buildInboundUserContext", () => {
     );
   });
 
+  it("renders a non-Telegram quoted reply chain without a duplicate reply target", () => {
+    const text = buildInboundUserContext({
+      Provider: "signal",
+      ReplyToIsQuote: true,
+      ReplyToBody: "Report",
+      ReplyChain: [{ body: "Report", sender: "Morgan", messageId: "101", isQuote: true }],
+    }).text;
+    expect(text).toContain("Reply chain of current user message");
+    expect(text).not.toContain("Reply target of current user message:");
+  });
+
+  it("does not mark an ID-only Telegram reply as a selected excerpt", () => {
+    const text = buildInboundUserContext({
+      Provider: "telegram",
+      ReplyToIsQuote: true,
+      ReplyToId: "101",
+    }).text;
+    expect(parseReplyPayload(text)).toEqual({ message_id: "101" });
+  });
+
   it("keeps the Telegram selection in the native prompt and its separate carrier", async () => {
     const body = "Why did that change?";
     const ctx = finalizeInboundContext({ ...telegramPartialQuote, Body: body });
@@ -340,17 +360,15 @@ describe("buildInboundUserContext", () => {
     const envelope = prepared.buildPromptBodies({ prefixedBody: prepared.prefixedBodyBase });
     const context = envelope.currentInboundContext;
     const prompt = buildCurrentInboundPrompt({ context, prompt: envelope.prefixedCommandBody });
-    expect(parseReplyPayload(prompt)).toMatchObject({
-      message_id: "101",
-      sender_label: "Morgan",
-      is_quote: true,
-      body: "dropped to 5%",
-    });
     for (const projection of [
       prompt,
       context?.fragments?.find((f) => f.kind === "conversation-data")?.text,
     ]) {
-      expect(projection).toContain('[Quoted excerpt from "Morgan" (#101): "dropped to 5%"]');
+      expect(projection).not.toContain("Reply target of current user message:");
+      expect(projection?.match(/\[Quoted excerpt:/g)).toHaveLength(1);
+      expect(projection).toContain('"text":"dropped to 5%"');
+      expect(projection).toContain('"sender_label":"Morgan"');
+      expect(projection).toContain('"message_id":"101"');
       expect(projection).toContain(body);
     }
     expect(envelope.transcriptCommandBody).toBe(body);

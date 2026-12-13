@@ -31,6 +31,7 @@ import {
   QuestionAnswerUnconfirmedError,
 } from "../../agents/harness/gateway-question-dispatch.js";
 import { claimPreparedPendingAgentQuestionAnswer } from "../../agents/harness/gateway-question.js";
+import { projectRuntimeContextFragments } from "../../agents/internal-runtime-context.js";
 import { recordRuntimeActionDecision } from "../../audit/runtime-action-decision.js";
 import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -39,6 +40,7 @@ import { logVerbose } from "../../globals.js";
 import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { generateSecureUuid } from "../../infra/secure-random.js";
+import { labelRuntimeContextText } from "../../llm/types.js";
 import { markDiagnosticSessionProgress } from "../../logging/diagnostic.js";
 import { stripExtractedFileImageMetadata } from "../../media-understanding/extracted-file-images.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
@@ -74,10 +76,7 @@ import { finalizeAcpTurnOutput } from "./dispatch-acp-finalize.js";
 import { resolveAcpTurnText } from "./dispatch-acp-prompt.js";
 import { appendRecentHistoryImageContext } from "./history-media.js";
 import { hasInboundMediaForUnderstanding } from "./inbound-media.js";
-import {
-  formatTelegramCurrentMessageContext,
-  telegramReplyPreview,
-} from "./inbound-meta.current-message.js";
+import { formatTelegramCurrentMessageContext } from "./inbound-meta.current-message.js";
 import { inboundRequesterRestrictsTools } from "./reply-tool-authority-inbound.js";
 import { assertPreparedConversationBindingRouteCurrent } from "./session-conversation-binding.js";
 
@@ -415,7 +414,7 @@ export async function tryDispatchAcpReplyCore(
       agentId: acpAgentId,
       expectedSessionId: transcriptSessionId,
       promptText: transcriptPromptText,
-      replyToPreview: telegramReplyPreview(params.ctx),
+      ctx: params.ctx,
       finalText,
       terminalOutcome,
       meta: acpResolution.kind === "ready" ? acpResolution.meta : undefined,
@@ -627,10 +626,7 @@ export async function tryDispatchAcpReplyCore(
       logVerbose(`dispatch-acp: start reply lifecycle failed: ${formatErrorMessage(error)}`);
     }
     await assertPreparedConversationBindingRouteCurrent(params.ctx);
-    const quoteContext =
-      params.ctx.ReplyToIsQuote === true
-        ? formatTelegramCurrentMessageContext(params.ctx)
-        : undefined;
+    const replyContext = formatTelegramCurrentMessageContext(params.ctx);
     const turnInput: Parameters<typeof acpManager.runTurn>[0] = {
       admittedRunContext,
       cfg: params.cfg,
@@ -641,7 +637,16 @@ export async function tryDispatchAcpReplyCore(
         sessionEffects: params.ctx.InboundEventKind === "room_event" ? "internal" : "visible",
       }).actorType,
       text: resolveAcpTurnText({
-        promptText: quoteContext ? `${quoteContext} ${turnPromptText}` : turnPromptText,
+        promptText: replyContext
+          ? [
+              labelRuntimeContextText(
+                projectRuntimeContextFragments([{ kind: "conversation-data", text: replyContext }]),
+              ),
+              turnPromptText,
+            ]
+              .filter(Boolean)
+              .join("\n\n")
+          : turnPromptText,
         sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
       }),
       attachments: attachments.length > 0 ? attachments : undefined,

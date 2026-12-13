@@ -612,10 +612,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
   const openClawMeta = asOptionalRecord(m["__openclaw"]);
   const structuredReplyToId = readStringField(openClawMeta, "replyToId")?.trim() ?? "";
   const transport = asOptionalRecord(openClawMeta?.transport);
-  const isTelegramReplyId =
-    role === "user" &&
-    transport?.channel === "telegram" &&
-    transport.replyToId === structuredReplyToId;
+  const isTelegramReplyId = role === "user" && transport?.channel === "telegram";
   if (structuredReplyToId && !isTelegramReplyId) {
     replyTarget = { kind: "id", id: structuredReplyToId };
   }

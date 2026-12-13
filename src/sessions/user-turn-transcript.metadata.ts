@@ -1,17 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { captureRequesterOrigin } from "../agents/requester-origin.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { normalizeInputProvenance } from "./input-provenance.js";
+import { readReplyToPreview } from "./reply-preview.js";
 import type { PersistedUserTurnMessage, UserTurnInput } from "./user-turn-input.types.js";
 import type { UserTurnMessagePersistenceParams } from "./user-turn-transcript.types.js";
 
-const REPLY_PREVIEW_TEXT_MAX_CHARS = 2000;
-const REPLY_PREVIEW_SENDER_MAX_CHARS = 200;
 const STEER_TARGET_RUN_ID_MAX_CHARS = 512;
 
 export function buildRunUserTurnIdempotencyKey(runId: string): string {
@@ -50,21 +48,6 @@ export function readSuggestedBy(value: unknown): UserTurnInput["suggestedBy"] {
   const id = normalizeOptionalString(record?.id);
   const name = normalizeOptionalString(record?.name);
   return id ? { id, ...(name ? { name } : {}) } : undefined;
-}
-
-function readReplyToPreview(value: unknown): UserTurnInput["replyToPreview"] {
-  const preview = asOptionalRecord(value);
-  const text = preview?.text;
-  if (typeof text !== "string" || !text.trim()) {
-    return undefined;
-  }
-  const isQuote = preview?.isQuote === true;
-  const sender = normalizeOptionalString(preview?.senderLabel);
-  return {
-    text: truncateUtf16Safe(isQuote ? text : text.trim(), REPLY_PREVIEW_TEXT_MAX_CHARS),
-    ...(isQuote ? { isQuote: true } : {}),
-    ...(sender ? { senderLabel: truncateUtf16Safe(sender, REPLY_PREVIEW_SENDER_MAX_CHARS) } : {}),
-  };
 }
 
 export function buildPersistedUserTurnMetadata(

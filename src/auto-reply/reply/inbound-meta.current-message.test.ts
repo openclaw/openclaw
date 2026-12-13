@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { TemplateContext } from "../templating.js";
-import { projectTelegramCurrentMessageCarrier } from "./inbound-meta.current-message.js";
+import {
+  formatTelegramCurrentMessageContext,
+  telegramReplyPreview,
+  projectTelegramCurrentMessageCarrier,
+} from "./inbound-meta.current-message.js";
 import { buildInboundUserContext } from "./inbound-meta.js";
 
 // The carrier projection of the inbound user-context prefix, as reply preparation
@@ -13,6 +17,38 @@ function buildCarrierContext(ctx: TemplateContext): string {
 }
 
 describe("projectTelegramCurrentMessageCarrier — Telegram current-message carrier", () => {
+  it.each([undefined, "", "  \n\t", "\0"])(
+    "falls back to an ordinary Telegram reply without selected text (%j)",
+    (selected) => {
+      const ctx = {
+        Provider: "telegram",
+        ReplyToIsQuote: true,
+        ReplyToQuoteText: selected,
+        ReplyToBody: "Original message",
+      };
+      expect(telegramReplyPreview(ctx)).toMatchObject({ text: "Original message" });
+      expect(telegramReplyPreview(ctx)).not.toHaveProperty("isQuote");
+      expect(formatTelegramCurrentMessageContext(ctx)).toContain(
+        '[Replying to: "Original message"]',
+      );
+    },
+  );
+
+  it("bounds a quoted selection on Unicode boundaries and represents anonymous replies without a sender", () => {
+    const text = "🦞".repeat(1500) + "end";
+    const block = formatTelegramCurrentMessageContext({
+      Provider: "telegram",
+      ReplyToIsQuote: true,
+      ReplyToQuoteText: text,
+      ReplyToId: "section ]\nB",
+    });
+    const data = JSON.parse(block!.split("\n")[1]!.slice("[Quoted excerpt: ".length, -1));
+    expect(data).toMatchObject({ message_id: "section ]\nB" });
+    expect(data).not.toHaveProperty("sender_label");
+    expect(data.text.length).toBeLessThanOrEqual(2000);
+    expect(data.text.isWellFormed()).toBe(true);
+    expect(data.text.endsWith("end")).toBe(true);
+  });
   it("states the current message body inside the Telegram current-message block", () => {
     const body = "What's the end result?";
     const text = buildCarrierContext({
