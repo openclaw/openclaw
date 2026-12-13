@@ -431,9 +431,11 @@ export async function prepareAgentRunDispatch(
     }
   };
   let onRoomInputRefused: (() => void) | undefined;
-  const rejectPreaccept = createAgentPreacceptRefusal(params, cleanupPreaccept, () =>
-    onRoomInputRefused?.(),
-  );
+  const rejectPreaccept = createAgentPreacceptRefusal(params, cleanupPreaccept, (failure) => {
+    if (!(failure instanceof AgentRunUserTurnCleanupError)) {
+      onRoomInputRefused?.();
+    }
+  });
   const revalidateAdmission = createAgentRunAdmissionRevalidator({
     source: params,
     onStoppedBeforeAcceptance: () => onRoomInputRefused?.(),
@@ -683,7 +685,7 @@ export async function prepareAgentRunDispatch(
         return failedAdmission;
       }
     }
-    return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.UNAVAILABLE, failure));
+    return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.UNAVAILABLE, failure), failure);
   }
   const inputAdmission = revalidateAdmission(userTurn);
   if (inputAdmission !== true) {
@@ -724,7 +726,7 @@ export async function prepareAgentRunDispatch(
       error,
       activeRunAbort.controller.signal,
     );
-    return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.UNAVAILABLE, failure));
+    return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.UNAVAILABLE, failure), failure);
   }
   try {
     const trustedInternalHandoff = consumeGatewaySubagentCompletionToolHandoff(
@@ -753,7 +755,10 @@ export async function prepareAgentRunDispatch(
           err,
           activeRunAbort.controller.signal,
         );
-        return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.UNAVAILABLE, failure));
+        return rejectPreaccept(
+          resolveAgentRunAdmissionError(ErrorCodes.UNAVAILABLE, failure),
+          failure,
+        );
       }
     }
     cronCreatorAuthority = prepareGatewayCronCreatorAuthorityAdmission(

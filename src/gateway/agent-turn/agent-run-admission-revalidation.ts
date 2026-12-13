@@ -72,7 +72,7 @@ export function createAgentRunAdmissionRevalidator(options: {
   };
   activeRunAbort: ReturnType<typeof registerChatAbortController>;
   parentResume: ReturnType<typeof readInProcessSubagentResume>;
-  rejectPreaccept: (error: ErrorShape) => Promise<undefined>;
+  rejectPreaccept: (error: ErrorShape, inputFailure?: unknown) => Promise<undefined>;
   onStoppedBeforeAcceptance?: () => void;
   cleanupPreaccept: (admissionReleased?: boolean) => Promise<void>;
 }) {
@@ -121,7 +121,10 @@ export function createAgentRunAdmissionRevalidator(options: {
         if (failure === err) {
           publishAborted();
         }
-        return rejectPreaccept(resolveAgentRunAdmissionError(ErrorCodes.INVALID_REQUEST, failure));
+        return rejectPreaccept(
+          resolveAgentRunAdmissionError(ErrorCodes.INVALID_REQUEST, failure),
+          failure,
+        );
       })();
     }
     if (!activeRunAbort.controller.signal.aborted && !params.hasGatewayAdmissionOutcome()) {

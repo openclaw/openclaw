@@ -29,6 +29,7 @@ import { PlatformMessageNotDispatchedError } from "../infra/outbound/deliver-typ
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
+import { createAgentPreacceptRefusal } from "./agent-turn/agent-admission-refusal.js";
 import { waitForAgentJob } from "./agent-turn/agent-job.js";
 import {
   mintMessageActionTurnCapability,
@@ -389,4 +390,21 @@ it("completes a claimed handoff across a neutral config reload and source capabi
     revokeMessageActionTurnCapability(token);
     releaseAgentRunDelegatedAuthority(grant);
   }
+});
+
+it("does not publish a room refusal when preaccept cleanup fails", async () => {
+  const refused = vi.fn();
+  const emitAcceptance = vi.fn();
+  const reject = createAgentPreacceptRefusal(
+    { releaseUnacceptedReservation: () => false, io: { emitAcceptance } },
+    async () => {
+      throw new Error("cleanup failed");
+    },
+    refused,
+  );
+  await expect(
+    reject({ code: "UNAVAILABLE", message: "unavailable" }, new Error("input failure")),
+  ).rejects.toThrow("cleanup failed");
+  expect(refused).not.toHaveBeenCalled();
+  expect(emitAcceptance).toHaveBeenCalledOnce();
 });

@@ -528,6 +528,7 @@ function* resolveMessageToolActionSchemaActionsSteps(
   const channel = normalizeMessageChannel(params.currentChannelProvider);
   if (
     channel &&
+    params.currentChatType !== "direct" &&
     !params.isScheduledRun &&
     allow.has("send") &&
     allow.has("send_and_run") &&

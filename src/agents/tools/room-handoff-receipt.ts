@@ -104,9 +104,6 @@ export async function observeRoomHandoff(params: {
       ...(post === "unknown" ? { nextStep: uncertainPostNextStep } : {}),
     };
   }
-  if (params.context.dedupe.get(refusalKey(params.runId))?.payload === "admission_refused") {
-    return refusedRoomInput(params.requestId);
-  }
   const input = await readSessionSubmittedInput(
     params.scope,
     buildRunUserTurnIdempotencyKey(params.runId),
@@ -116,6 +113,9 @@ export async function observeRoomHandoff(params: {
     },
   );
   if (!input) {
+    if (params.context.dedupe.get(refusalKey(params.runId))?.payload === "admission_refused") {
+      return refusedRoomInput(params.requestId);
+    }
     return {
       ...base,
       turn: "unknown",
