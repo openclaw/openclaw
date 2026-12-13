@@ -321,10 +321,14 @@ export function collectSyncedFolderFindings(params: {
   stateDir: string;
   configPath: string;
   env?: NodeJS.ProcessEnv;
+  macAccountHome?: string;
 }): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
-  const { stateDir, configPath, env = process.env } = params;
-  if (isProbablyCloudSyncedPath(stateDir, env) || isProbablyCloudSyncedPath(configPath, env)) {
+  const { stateDir, configPath, env = process.env, macAccountHome } = params;
+  if (
+    isProbablyCloudSyncedPath(stateDir, env, macAccountHome) ||
+    isProbablyCloudSyncedPath(configPath, env, macAccountHome)
+  ) {
     findings.push({
       checkId: "fs.synced_dir",
       severity: "warn",

@@ -34,7 +34,7 @@ export function isNamedProfile(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(profile && profile.toLowerCase() !== "default");
 }
 
-function resolveSystemAccountHomeDir(): string {
+export function resolveSystemAccountHomeDir(): string {
   return os.userInfo().homedir;
 }
 
