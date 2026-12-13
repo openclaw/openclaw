@@ -486,7 +486,6 @@ describe("canonical model-reference migration", () => {
     };
     const seeded = applyLegacyDoctorMigrations(raw, {
       sourceConfigBeforeMigrations: raw,
-      pluginCompatibility: createPluginDoctorConfigContractsFixture(),
     });
     const result = await normalizeCompatibilityConfigValues(seeded.next ?? raw);
 
