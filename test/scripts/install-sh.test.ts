@@ -3316,6 +3316,72 @@ esac
     expect(existsSync(`${openclawBin}.diagnostic-only`)).toBe(false);
   });
 
+  it("updates a running Git release to the rebuilt commit and checks the serving build", () => {
+    const result = runInstallShell(`
+      source "${SCRIPT_PATH}"
+      export OPENCLAW_STATE_DIR="$(cd "$HOME" && pwd -P)/state"
+      prefix="$OPENCLAW_STATE_DIR/git-install"
+      export release="$prefix/releases/selected/openclaw"
+      launcher="$(node --import tsx --input-type=module -e 'import { writeLauncher } from "./src/update/launcher.ts"; console.log(await writeLauncher(process.argv[1]))' "$prefix")"
+      repo="$HOME/checkout"
+      git init -q "$repo"
+      git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit --allow-empty -qm base
+      git -C "$repo" worktree add -q --detach "$release"
+      git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit --allow-empty -qm target
+      OPENCLAW_VERSION="$(git -C "$repo" rev-parse HEAD)"
+      ln -s "$release" "$prefix/openclaw"
+      trial() { printf '{"v":2,"phase":"committed","target":"releases/selected/openclaw","previous":"%s"}' "$1" > "$prefix/releases/.trial"; }
+      trial "$repo"
+      mkdir -p "$release/dist" "$HOME/.local/bin"
+      ln -s "$PWD"/{node_modules,src,packages,tsconfig.json} "$release/"
+      printf '{"commit":"%s","buildId":"old"}' "$(git -C "$release" rev-parse HEAD)" > "$release/dist/build-info.json"
+      cat > "$release/dist/entry.js" <<'JS'
+const root = process.env.release, fs = require("node:fs");
+const [command, flag, commit] = process.argv.slice(2);
+if (command === "update" && flag === "--sha") {
+  fs.writeFileSync(root + "/dist/build-info.json", JSON.stringify({commit, buildId:"selected"}));
+} else {
+  const service = {loaded:true, runtime:{status:"running"}, layout:{packageRootReal:root},
+    command:{programArguments:[process.execPath, process.env.OPENCLAW_STATE_DIR+"/git-install/openclaw-launcher.mjs", "gateway"]}};
+  console.log(JSON.stringify({service, rpc:{ok:true,server:{buildId:process.env.serving || "selected"}}}));
+}
+JS
+      ln -s "$(type -P node)" "$HOME/pinned node"
+      printf '#!/usr/bin/env bash\\nset -euo pipefail\\nexec %q %q "$@"\\n' "$HOME/pinned node" "$launcher" > "$HOME/.local/bin/openclaw"
+      chmod +x "$HOME/.local/bin/openclaw"
+      node() { echo "Node unavailable before selection" >&2; return 127; }
+      ensure_node() { unset -f node; }; run_pnpm() { :; }
+      ensure_pnpm() { mkdir "$repo/dist"; touch "$repo/dist/entry.js"; }
+      OS=macos
+      (
+        checkout_git_openclaw_ref() { echo "Unexpected checkout $2"; exit 92; }
+        (bounded_probe_output() { return 124; }; install_openclaw_from_git "$repo") && exit 1
+        npm() { return 1; }
+        (OPENCLAW_VERSION=latest install_openclaw_from_git "$repo") && exit 1
+        exit 0
+      )
+      install_openclaw_from_git "$repo"
+      grep -F "$OPENCLAW_VERSION" "$release/dist/build-info.json" || { echo "Still serving the old revision"; exit 1; }
+      serving=old verify_gateway_release "$launcher" "{\\"commit\\":\\"$OPENCLAW_VERSION\\"}" && exit 1
+      plan() { macos_gateway_runtime_from_status node "$(cd "$1" && pwd -P)" git < "$gateway_status_before"; }
+      git -C "$repo" worktree add -q --detach "$prefix/releases/older/openclaw"
+      trial releases/older/openclaw
+      plan "$repo"
+      git -C "$repo" worktree add -q --detach "$HOME/sibling"
+      trial "$HOME/sibling"
+      plan "$repo"
+      trial "$repo"
+      plan "$HOME/sibling"
+    `);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toContain("Unexpected checkout");
+    expect(result.stdout.trim().split("\n").slice(-3)).toEqual([
+      "blocked-release",
+      "blocked-release",
+      "blocked-release",
+    ]);
+  });
+
   it("keeps a stopped Gateway idle across Git release and checkout bindings", () => {
     const result = runInstallShell(`
       source "${SCRIPT_PATH}"

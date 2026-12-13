@@ -3100,7 +3100,7 @@ publish_executable_wrapper() {
 }
 
 install_openclaw_from_git() {
-    local repo_dir="$1"
+    local repo_dir="$1" wrapper_node="" wrapper_entry="" ref_bin="" launcher=""
     local repo_url="https://github.com/openclaw/openclaw.git"
 
     mkdir -p "$(dirname "$repo_dir")"
@@ -3127,16 +3127,36 @@ install_openclaw_from_git() {
 
 
         clone_git_checkout_transactionally "$repo_url" "$repo_dir" --filter=blob:none
-    elif [[ "${OS:-}" == macos && -x "$HOME/.local/bin/openclaw" ]] && is_installer_git_wrapper; then
+    elif [[ "${OS:-}" == macos && -x "$HOME/.local/bin/openclaw" ]] && is_installer_git_wrapper "$HOME/.local/bin/openclaw" wrapper_node wrapper_entry; then
         capture_gateway_status_before_install "$HOME/.local/bin/openclaw" "$repo_dir"
+        if [[ -s "$gateway_status_before" ]]; then
+            gateway_before_install="$(macos_gateway_runtime_from_status "$wrapper_node" "$repo_dir" git < "$gateway_status_before")" || return 1
+        elif [[ "$wrapper_entry" == */git-install/openclaw-launcher.mjs || -f "$repo_dir/.git/openclaw-launcher" || -f "$repo_dir/.openclaw-launcher" ]]; then
+            ui_error "Could not check the Gateway. Run openclaw gateway status --deep before reinstalling."
+            return 1
+        fi
+        if [[ "${gateway_before_install:-}" == blocked-release ]]; then
+            ui_error "Could not safely update the running Gateway. Check openclaw update status before reinstalling."
+            return 1
+        elif [[ "${gateway_before_install:-}" == "running-release "* ]]; then
+            if ! launcher="$(resolve_running_git_launcher "$wrapper_node" "${gateway_before_install#running-release }" < "$gateway_status_before")"; then
+                ui_error "Could not verify how the running Gateway starts. Check openclaw gateway status --deep."
+                return 1
+            fi
+            gateway_before_install=running-release
+            if [[ "$wrapper_node" == /* ]]; then ref_bin="${wrapper_node%/*}:"; fi
+        fi
     fi
 
     local git_ref
-    git_ref="$(resolve_git_openclaw_ref)"
+    git_ref="$(PATH="$ref_bin$PATH" resolve_git_openclaw_ref "${gateway_before_install:-}")" || return 1
     classify_git_install_checkout "$repo_dir" "$git_ref" || return 1
     if [[ -z "$GIT_REF_KIND" ]]; then
         ui_info "Using git ref: ${git_ref}"
         checkout_git_openclaw_ref "$repo_dir" "$git_ref"
+    elif [[ "${gateway_before_install:-}" == running-release ]]; then
+        ui_error "The checkout has local changes. Save them before reinstalling the running Gateway."
+        return 1
     else
         ui_info "Repo has local changes; skipping git checkout/update"
     fi
@@ -3177,7 +3197,7 @@ install_openclaw_from_git() {
         ui_error "Node.js runtime not found after build"
         return 1
     fi
-    activate_git_checkout_cli "$node_bin" "$repo_dir"
+    activate_git_checkout_cli "$node_bin" "$repo_dir" "$launcher" || return 1
     printf -v node_bin_quoted "%q" "$node_bin"
     printf -v entry_path_quoted "%q" "${repo_dir}/dist/entry.js"
 
@@ -3188,6 +3208,27 @@ exec ${node_bin_quoted} ${entry_path_quoted} "\$@"
 EOF
     ui_success "OpenClaw wrapper installed to \$HOME/.local/bin/openclaw"
     ui_info "Manual builds need the checkout-pinned pnpm launcher; installer bootstrap is temporary: https://docs.openclaw.ai/install/installer#source-build-toolchain"
+}
+
+resolve_running_git_launcher() {
+    cd "$2" || return 1
+    "$1" --import tsx --input-type=module -e '
+import fs from "node:fs";
+import { resolveServiceEntrypointIndex } from "./src/daemon/service-layout.ts";
+import { isManagedReleaseLauncher } from "./src/update/launcher.ts";
+const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
+const args = service.command.programArguments;
+const entry = args[resolveServiceEntrypointIndex(args)];
+if (!entry || !(await isManagedReleaseLauncher(entry, process.env))) process.exit(1);
+process.stdout.write(entry);
+'
+}
+
+update_running_git_gateway() {
+    local node_bin="$1" repo_dir="$2" launcher="$3" commit
+    commit="$(git -C "$repo_dir" rev-parse HEAD)" || return 1
+    run_quiet_step "Updating the running Gateway" "$node_bin" "$launcher" update --sha "$commit" --yes || return 1
+    run_quiet_step "Checking the running Gateway" verify_gateway_release "$HOME/.local/bin/openclaw" "{\"commit\":\"$commit\"}"
 }
 
 
@@ -3573,7 +3614,13 @@ function servingLegacyRelease() {
 }
 let matches = false;
 try {
-  matches = rpc?.ok && service?.targetRole !== "diagnostic-only" && (expected.buildId ? rpc.server?.buildId === expected.buildId : servingLegacyRelease());
+  if (expected.commit) {
+    const build = require(service.layout.packageRootReal + "/dist/build-info.json");
+    matches = rpc?.ok && service.targetRole !== "diagnostic-only" && service.runtime?.status === "running" &&
+      build.commit === expected.commit && build.buildId && rpc.server?.buildId === build.buildId;
+  } else {
+    matches = rpc?.ok && service?.targetRole !== "diagnostic-only" && (expected.buildId ? rpc.server?.buildId === expected.buildId : servingLegacyRelease());
+  }
 } catch {}
 if (!matches) {
   console.error("Could not verify that the Gateway is running the installed OpenClaw release.");
@@ -3706,9 +3753,13 @@ is_installer_git_wrapper() {
     [[ "$first" == "#!/usr/bin/env bash" && "$second" == "set -euo pipefail" && -z "$fourth" ]] || return 1
 
     case "$third" in
-        "exec "*"/dist/entry.js \"\$@\"" | "exec "*"/git-install/openclaw-launcher.mjs \"\$@\"") return 0 ;;
+        "exec "*"/dist/entry.js \"\$@\"" | "exec "*"/git-install/openclaw-launcher.mjs \"\$@\"") ;;
         *) return 1 ;;
     esac
+    if [[ -n "${2:-}" ]]; then
+        # shellcheck disable=SC2162
+        IFS=" " read _ "$2" "$3" _ <<< "$third"
+    fi
 }
 
 prepare_git_wrapper_backup_for_npm() {
@@ -3970,17 +4021,31 @@ macos_gateway_runtime_from_status() {
     "$1" -e '
 function runtime() {
   const fs = require("node:fs");
-  const { service } = JSON.parse(fs.readFileSync(0, "utf8"));
+  const { service, config } = JSON.parse(fs.readFileSync(0, "utf8"));
   const [installRoot, method] = process.argv.slice(1);
   const state = service?.loaded === false ? "stopped" : service?.loaded === true ? service.runtime?.status ?? "unknown" : "unknown";
   if (!installRoot) return state;
   if (service?.targetRole === "diagnostic-only") return "unknown";
   const root = service?.layout?.packageRootReal;
-  if (root === installRoot) return state;
-  if (method !== "git" || !service?.loaded || state !== "stopped" || !/\/git-install\/releases\/[^/]+\/openclaw$/.test(root)) return "unknown";
   const commonDir = dir => fs.realpathSync(require("node:child_process").execFileSync("git",
     ["--git-dir", dir + "/.git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
     {encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]}).trimEnd());
+  const release = /\/git-install\/releases\/[^/]+\/openclaw$/;
+  if (method === "git" && state === "running" &&
+      service.command?.programArguments?.some(arg => arg.endsWith("/openclaw-launcher.mjs"))) {
+    const path = require("node:path");
+    try {
+      if (!release.test(root) || release.test(installRoot) || config?.mismatch) return "blocked-release";
+      const prefix = path.resolve(root, "../../..");
+      const trial = JSON.parse(fs.readFileSync(path.join(prefix, "releases", ".trial"), "utf8"));
+      return trial.phase === "committed" && fs.realpathSync(path.resolve(prefix, trial.previous)) === installRoot &&
+        fs.realpathSync(path.resolve(prefix, trial.target)) === root && fs.realpathSync(path.join(prefix, "openclaw")) === root &&
+        commonDir(root) === commonDir(installRoot)
+        ? "running-release " + root : "blocked-release";
+    } catch { return "blocked-release"; }
+  }
+  if (root === installRoot) return state;
+  if (method !== "git" || !service?.loaded || state !== "stopped" || !release.test(root)) return "unknown";
   return commonDir(root) === commonDir(installRoot) ? "stopped " + root : "unknown";
 }
 try { console.log(runtime()); } catch { console.log("unknown"); }
@@ -4376,8 +4441,14 @@ main() {
     OPENCLAW_BIN="$(resolve_installed_openclaw_bin || true)"
     warn_duplicate_openclaw_global_installs || true
 
+    if [[ "$gateway_before_install" == running-release ]]; then
+        ui_success "The Gateway is running the requested Git revision"
+        return 0
+    fi
     if [[ -n "$gateway_install_root" && -s "$gateway_status_before" ]]; then
-        gateway_before_install="$(macos_gateway_runtime_from_status node "$gateway_install_root" "$INSTALL_METHOD" < "$gateway_status_before")"
+        if [[ -z "$gateway_before_install" ]]; then
+            gateway_before_install="$(macos_gateway_runtime_from_status node "$gateway_install_root" "$INSTALL_METHOD" < "$gateway_status_before")"
+        fi
         if [[ "$gateway_before_install" == running || "${gateway_before_install%% *}" == stopped ]]; then
             is_upgrade=true
             VERIFY_INSTALL=1

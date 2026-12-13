@@ -340,6 +340,9 @@ resolve_git_openclaw_ref() {
             resolved_version="$(installer_npm_view "openclaw" "dist-tags.${requested:-latest}" 2>/dev/null || true)"
             if is_published_npm_version "$resolved_version"; then
                 echo "v${resolved_version}"
+            elif [[ "${1:-}" == running-release ]]; then
+                installer_error "Could not find the requested OpenClaw release. Check your connection or specify a Git commit with --version." >&2
+                return 1
             elif [[ -z "$requested" || "$requested" == "latest" ]]; then
                 echo "main"
             else
@@ -536,6 +539,9 @@ activate_git_checkout_cli() {
     if ! OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 "$node_bin" "$repo_dir/dist/entry.js" --version >/dev/null 2>&1; then
         installer_error "Git replacement failed CLI verification"
         return 1
+    fi
+    if [[ -n "${3:-}" ]]; then
+        update_running_git_gateway "$node_bin" "$repo_dir" "$3" || return 1
     fi
     rm -f "$repo_dir/.openclaw-launcher" || return $?
     if [[ -d "$repo_dir/.git" ]]; then

@@ -39,6 +39,18 @@ keep the marker; the resident launcher and retained releases are left intact.
 The next `openclaw update` reattaches the source checkout to that launcher before
 publishing its trial, while preserving the selected release as the rollback target.
 
+On macOS, when the last successful update switched the running Gateway from
+this checkout to a Git release, `install.sh` asks the release updater to serve
+the exact commit it rebuilt. The previous release remains available for
+rollback. The installer checks the running build before replacing the terminal
+command. The update needs a Git upstream. If the last update switched between
+two releases, the installer cannot verify which checkout owns the Gateway.
+It leaves the service alone. Run `openclaw update status` from the active
+installation and use `openclaw update` there.
+
+For a running Git release, the installer stops before checkout if it cannot
+resolve the requested npm tag. You can retry with a full Git commit SHA.
+
 | Script                             | Platform                      | What it does                                                                                                                   |
 | ---------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | [`install.sh`](#installsh)         | macOS / Linux / WSL           | Installs Node if needed, installs OpenClaw via npm (default) or git, can run onboarding.                                       |
