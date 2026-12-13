@@ -174,6 +174,7 @@ function requestToolNames(payload: Record<string, unknown>): Set<unknown> {
 export type SessionForkPin = {
   prefix: string;
   tools: SessionToolDefinition[];
+  unresolvedToolNames?: string[];
   personalProfile?: string;
   sessionId?: string;
 };
@@ -194,6 +195,7 @@ export function listSessionForkTools(
 ): AnyAgentTool[] {
   const tools = cachePrewarm ? [] : builtTools;
   const built = indexSessionTools(tools);
+  const unresolved = pin.unresolvedToolNames && new Set(pin.unresolvedToolNames);
   const pinned = new Set(pin.tools.flatMap(({ name, mcpIdentity }) => [name, mcpIdentity ?? name]));
   return [
     ...pin.tools.map(({ mcpIdentity, ...definition }) => {
@@ -217,9 +219,13 @@ export function listSessionForkTools(
           ? tool
           : copyAgentToolMetadata(tool, { ...tool, name: definition.name });
     }),
-    ...tools.filter(
-      (tool) => !pinned.has(tool.name) && !pinned.has(sessionToolMcpIdentity(tool) ?? tool.name),
-    ),
+    ...tools.filter((tool) => {
+      if (pinned.has(tool.name)) {
+        return false;
+      }
+      const identity = sessionToolMcpIdentity(tool);
+      return identity === null || (!pinned.has(identity) && !unresolved?.has(tool.name));
+    }),
   ];
 }
 

@@ -59,7 +59,12 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
   const target = attempt.memoryFlushWritePath;
   const instructions = [attempt.extraSystemPrompt, attempt.prompt].filter(Boolean).join("\n\n");
   return {
-    memoryFlushPin: { prefix: pin.prefix, tools: pin.tools, dispatcher },
+    memoryFlushPin: {
+      prefix: pin.prefix,
+      tools: pin.tools,
+      unresolvedToolNames: pin.unresolvedToolNames,
+      dispatcher,
+    },
     prompt:
       target && !instructions.includes(target)
         ? `${instructions}\n\nAppend to ${target}.`

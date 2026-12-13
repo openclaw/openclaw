@@ -11,12 +11,14 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { modelConfig } from "./context-config.test-support.js";
+import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
 import * as embeddedAgent from "./embedded-agent.js";
 import { registerAgentHarness } from "./harness/registry.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
 import { prepareSessionFork, runSessionFork } from "./session-fork-run.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
+import { createMcpStubTool, createStubTool } from "./test-helpers/agent-tool-stubs.js";
 
 let state: OpenClawTestState;
 const model = { provider: "openai", model: "gpt-test" };
@@ -146,6 +148,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
     label: string;
     fastMode?: boolean;
     boundaryCount: number;
+    unresolvedToolNames?: string[];
     tools?: string[];
   }) {
     let capturedCall: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
@@ -165,6 +168,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
         historyId: null,
         boundaryCount: params.boundaryCount,
         prefix: "Pinned system prompt",
+        unresolvedToolNames: params.unresolvedToolNames,
         tools: [
           { name: "history_tool", description: "Recorded tool", parameters: { type: "object" } },
         ],
@@ -223,6 +227,21 @@ describe("settled fork cache identity and fastMode propagation", () => {
     });
     return { capturedCall, sourceSessionId };
   }
+
+  it("keeps unresolved MCP names out of an executing fork without blocking ordinary tools", async () => {
+    const replacement = createMcpStubTool("weather", "weather-probe");
+    const ordinary = createStubTool("read");
+    const { capturedCall } = await runSettledForkFixture({
+      label: "unresolved-execution",
+      boundaryCount: 0,
+      tools: ["read"],
+      unresolvedToolNames: [replacement.name, ordinary.name],
+    });
+    const pin = capturedCall!.sessionForkRequest!.pin!;
+    const listed = listSessionForkTools(pin, [replacement, ordinary]);
+    expect(listed.map((entry) => entry.name)).toEqual(["history_tool", "read"]);
+    expect(listed[1]?.execute).toBe(ordinary.execute);
+  });
 
   it("retains a legacy tool listing for an executing fork", async () => {
     const { capturedCall } = await runSettledForkFixture({

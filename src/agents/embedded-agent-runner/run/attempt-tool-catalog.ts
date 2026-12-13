@@ -71,8 +71,8 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
   const restorePinPlacement = (tools: AnyAgentTool[]) => {
     const definitions = catalogRef?.current ? readToolPin?.() : undefined;
     let names: Set<string> | undefined;
-    let aliases = definitions ? undefined : readReservations?.(tools);
-    legacyRefusalAliases = aliases;
+    legacyRefusalAliases = readReservations?.(tools);
+    let aliases = legacyRefusalAliases && new Set(legacyRefusalAliases);
     if (definitions) {
       names = new Set();
       let available: ReturnType<typeof indexSessionTools> | undefined;

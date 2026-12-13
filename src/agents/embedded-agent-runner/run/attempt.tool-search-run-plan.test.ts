@@ -452,6 +452,63 @@ it.each(mcpPinModes)("keeps saved MCP calls stable: %s", async (mode) => {
   }
 });
 
+it("requires the exact ID when an offline alias returns to a valid pin", async () => {
+  const calls: string[] = [];
+  const replacement = buildBundleMcpToolsFromCatalog({
+    catalog: fixtureCatalog("weather", [{ toolName: "weather-probe" }]),
+    createExecute:
+      ({ toolName }) =>
+      async () => {
+        calls.push(toolName);
+        return jsonResult(toolName);
+      },
+  });
+  const alias = replacement[0]!.name;
+  const manager = SessionManager.inMemory();
+  const scope = { routeKey: "weather", toolPolicy: "active" };
+  await manager.appendCustomEntryAsync("openclaw.system-prompt", {
+    ...scope,
+    prefix: "Saved",
+    historyId: null,
+    tools: [],
+    unresolvedToolNames: [alias],
+  });
+  const pin = {
+    ...scope,
+    entries: manager.getBranch(),
+    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+  };
+  expect(readSessionPinnedTools(pin)).toEqual([]);
+  await plan({
+    allow: null,
+    clientTools: [],
+    uncompactedTools: replacement,
+    exerciseLiveCatalog: async (catalog) => {
+      await catalog.installToolListingPin(
+        (listing) => listing,
+        () => readSessionPinnedTools(pin),
+        (inventory) => readSessionToolReservations(pin, inventory),
+      );
+      const dispatch = (id: string) => ({
+        ...makeCall("dispatch_action", id),
+        arguments: { id, args: {} },
+      });
+      const { agent } = captureAgent(catalog.effectiveTools, {
+        streamFn: createTurnSequenceStream([
+          [dispatch(alias)],
+          [dispatch("mcp:weather:" + alias)],
+          [{ type: "text", text: "done" }],
+        ]),
+      });
+      await agent.prompt("Check the weather");
+      const results = agent.state.messages.filter((entry) => entry.role === "toolResult");
+      expect(JSON.stringify(results[0]?.content)).toContain("Ambiguous tool name");
+      expect(results[1]).toMatchObject({ toolName: "dispatch_action", isError: false });
+      expect(calls).toEqual(["weather-probe"]);
+    },
+  });
+});
+
 it("defers a pinned MCP tool when its server starts advertising instructions", async () => {
   const calls: string[] = [];
   const source = fixtureCatalog("guided", [{ toolName: "query" }]);

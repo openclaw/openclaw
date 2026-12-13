@@ -300,17 +300,15 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               historyBoundaryCount: sessionManager.getBoundaryCount(),
               requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
             }),
-      forkPin
-        ? undefined
-        : (tools) =>
-            readSessionToolReservations(
-              {
-                state: sessionPromptState,
-                entries: sessionManager[sessionManagerReadTranscriptBranch](),
-                historyBoundaryCount: sessionManager.getBoundaryCount(),
-              },
-              tools,
-            ),
+      (tools) =>
+        readSessionToolReservations(
+          forkPin ?? {
+            state: sessionPromptState,
+            entries: sessionManager[sessionManagerReadTranscriptBranch](),
+            historyBoundaryCount: sessionManager.getBoundaryCount(),
+          },
+          tools,
+        ),
     );
     if (changed) {
       const prepare = systemPrompt.prepareToolPrompt;

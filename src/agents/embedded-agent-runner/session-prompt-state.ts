@@ -305,10 +305,15 @@ function unresolvedSessionToolNames(
 }
 
 export function readSessionToolReservations(
-  params: Pick<ToolSurfaceInput, "entries" | "historyBoundaryCount" | "state">,
+  params:
+    | Pick<ToolSurfaceInput, "entries" | "historyBoundaryCount" | "state">
+    | Pick<ToolSurface, "unresolvedToolNames">,
   tools: readonly AnyAgentTool[],
 ): Set<string> | undefined {
-  const unverified = unresolvedSessionToolNames(params);
+  const unverified =
+    "entries" in params
+      ? unresolvedSessionToolNames(params)
+      : params.unresolvedToolNames && new Set(params.unresolvedToolNames);
   let reserved: Set<string> | undefined;
   if (unverified) {
     for (const tool of tools) {

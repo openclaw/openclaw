@@ -31,7 +31,10 @@ export function readToolSurfaceCheckpoint(entries: SessionEntry[]) {
     entries,
     (candidate) => candidate.type === "custom" && candidate.customType === "openclaw.system-prompt",
   );
-  const data = entry?.type === "custom" ? entry.data : undefined;
+  return parseToolSurfaceCheckpoint(entry?.type === "custom" ? entry.data : undefined);
+}
+
+export function parseToolSurfaceCheckpoint(data: unknown) {
   return isRecord(data) && Array.isArray(data.tools)
     ? {
         prefix: data.prefix,
