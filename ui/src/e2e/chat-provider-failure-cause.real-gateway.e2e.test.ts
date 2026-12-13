@@ -86,7 +86,6 @@ const suite = createControlUiE2eSuite({
       config: {
         update: { checkOnStart: false },
         browser: { enabled: false },
-        // Without a name a provider shows its id; with one, the name the user gave it.
         models: {
           catalogRefresh: { enabled: false },
           providers: {
@@ -115,7 +114,6 @@ const suite = createControlUiE2eSuite({
 });
 
 async function open(route: string) {
-  // A fresh Gateway answers "assets are still preparing" until it has published the UI.
   let handoff = await instance.cli(["dashboard", "--json"]);
   await expect
     .poll(
@@ -201,11 +199,9 @@ suite.define(() => {
         if (shot) {
           await page.screenshot({ path: shot });
         }
-        // The cause is on the line itself, without opening the details.
         expect(await failure.locator(".chat-run-failure__title").textContent()).toBe(
           "fixture didn’t accept the saved credentials",
         );
-        // Reloading reads the same cause back from the stored transcript.
         await page.reload();
         await waitForControlUiGatewayReady(page);
         const stored = failures.last();
@@ -239,7 +235,6 @@ suite.define(() => {
         await selectChatModelOption(page, "rtx-pro-workstation/current");
         await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill("Hello");
         await page.getByRole("button", { name: "Send message", exact: true }).click();
-        // The newest failure is this send's; an earlier case may have left one above it.
         const failure = page.locator(".chat-run-failure__title").last();
         await expect
           .poll(() => failure.textContent(), { timeout: 60_000 })
@@ -275,10 +270,21 @@ suite.define(() => {
         { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
         async ({ page }) => {
           const observations: unknown[] = [];
+          let runId: string | undefined;
           page.on("websocket", (socket) => {
+            socket.on("framesent", ({ payload }) => {
+              const request = JSON.parse(payload.toString());
+              if (request.method === "chat.send") {
+                runId = request.params.idempotencyKey;
+              }
+            });
             socket.on("framereceived", ({ payload }) => {
               const event = JSON.parse(payload.toString());
-              if (event.event === "chat" && event.payload?.state === "error") {
+              if (
+                event.event === "chat" &&
+                event.payload?.state === "error" &&
+                event.payload.runId === runId
+              ) {
                 observations.push(event.payload.errorDetail);
               }
             });
@@ -299,9 +305,9 @@ suite.define(() => {
           await page.reload();
           await waitForControlUiGatewayReady(page);
           await page.getByText(prompt, { exact: true }).waitFor();
-          const failure = page.locator(".chat-run-failure").last();
+          const failure = page.locator(`[data-run-failure="${runId}"] .chat-run-failure`);
           await failure.locator(".chat-run-failure__toggle").click();
-          const detail = page.locator(".chat-run-failure__log:visible");
+          const detail = failure.locator(".chat-run-failure__log:visible");
           await detail.waitFor();
           const shot = process.env.OPENCLAW_E2E_SHOT;
           if (shot) {

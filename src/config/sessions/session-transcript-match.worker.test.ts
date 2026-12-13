@@ -221,7 +221,6 @@ it("keeps match filters and active anchors authoritative across worker payload e
         padding: compressed ? "compressible payload ".repeat(256) : "",
       });
       const answer = encodedAssistant("answer", "completed-run", { display: true });
-      // These answers must not bypass silence through explicit delivery facts.
       const progressRows: Array<[string, Record<string, unknown>]> = [
         ["interim-run", { content: "NO_REPLY", endTurn: false }],
         ["commentary-run", { content: "NO_REPLY", phase: "commentary" }],
@@ -336,7 +335,6 @@ it("keeps match filters and active anchors authoritative across worker payload e
         leaf,
       ];
       await replaceTranscriptEvents(scope, events);
-      // Prepare the projection before observing the worker-only match reads.
       await expect(readSessionMessageByIdAsync(scope, "active")).resolves.toMatchObject({
         found: true,
       });

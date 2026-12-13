@@ -1,6 +1,5 @@
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
 
-/** Exercise the registered V2 contract, not a separately constructed tool. */
 export function registeredCodexTools(
   register: { mock: { calls: Parameters<OpenClawPluginApi["registerTool"]>[] } },
   name?: string,

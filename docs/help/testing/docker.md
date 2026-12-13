@@ -63,14 +63,20 @@ without mutating the host auth store:
   search provider. Each update moves upstream `main` to a new commit with a
   changed tree (a commit with the running tree is already current).
 
-  `OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA` selects the checkout's starting
-  point: `7db69bedeab6` (default; main reporting `2026.11.5` with the
-  `lib/node_modules` release layout), `v2026.11.5` (in-place updater), or
-  `main` (`origin/main`). A baseline off the candidate's history is checked out
-  detached with local `main` at the shared base. The baseline's own updater
-  takes the install to the candidate; for `7db69bedeab6` the lane first
-  reproduces the web-search type-stripping failure. Baseline-driven steps are
-  recorded, not asserted. The candidate then runs every remaining update: a
+  The starting point defaults to the tag for `OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC`
+  (normally `v2026.11.12`). Set `OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA`
+  to a tag, a full commit ID, or `main` (`origin/main`) to override it.
+  The host fetches missing baseline history and removes shallow boundaries
+  before mounting the objects read-only. Full checkouts stay full. Partial
+  checkouts fetch missing file contents for the baseline, merge base and
+  update candidates together.
+
+  If the baseline is outside the candidate's history, the lane checks it out
+  detached with local `main` at the shared base. The baseline's updater takes
+  the install to the candidate. For `7db69bedeab6` the lane first reproduces
+  the web-search type-stripping failure in the `lib/node_modules` layout.
+  Use `v2026.11.5` to exercise the in-place updater.
+  The candidate then runs every remaining update, including a
   first update, one run by the release itself
   (`<state>/git-install/openclaw/openclaw.mjs update`), one through the
   Gateway's `update.run`, and one to a crash release whose Gateway exits before

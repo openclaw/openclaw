@@ -11,7 +11,6 @@ import { createOperationalRunInstanceRef } from "./operational-run-instance.js";
 
 const diagnosticFixtureContexts = new WeakSet<AdmittedRunContext>();
 
-/** Fixtures below the identity owner issue opaque grants unless they bind a real profile. */
 export function createTestOperatorAuthority(
   source: Omit<AdmittedRunOperatorAuthority, "canonicalIdentity" | "grant"> &
     Partial<Pick<AdmittedRunOperatorAuthority, "canonicalIdentity" | "grant">>,
@@ -23,7 +22,6 @@ export function createTestOperatorAuthority(
   });
 }
 
-/** Explicit no-audit carrier for fixtures that enter below the admission owner. */
 export function createTestAdmittedRunContext(runId: string): AdmittedRunContext {
   const context = Object.freeze(
     prepareGatewayContextBindingOwner({
@@ -34,7 +32,6 @@ export function createTestAdmittedRunContext(runId: string): AdmittedRunContext 
   return context;
 }
 
-/** Owns real admission for diagnostic fixtures, never renewing supplied or revoked authority. */
 export async function withTestRunAdmission<T>(
   params: {
     admittedRunContext: AdmittedRunContext;
@@ -61,7 +58,6 @@ export async function withTestRunAdmission<T>(
   }
 }
 
-/** Explicit prepared-owner seam for tests that exercise post-selection admission. */
 export function createTestPreparedRunAdmission(runId: string): PreparedAgentRunAdmission {
   const admitted = createTestAdmittedRunContext(runId);
   return Object.freeze({
@@ -82,13 +78,10 @@ export function withTestAdmittedRunContext<T extends { runId: string }>(
   };
 }
 
-/** Exercises the real post-selection admission boundary without enabling audit collection. */
 export function wrapRunWithTestPreparedAdmission<P extends { runId: string; agentId?: string }, R>(
   run: (params: P) => Promise<R>,
 ): (params: Omit<P, "admittedRunContext" | "preparedRunAdmission">) => Promise<R> {
   return async (params) => {
-    // Fixtures reset modules before loading runners; authority must use that same
-    // module instance and remain owned until the complete runner call settles.
     const { prepareSystemAgentRunAdmission } = await import("./admitted-run-context.js");
     const admission = prepareSystemAgentRunAdmission(
       {},

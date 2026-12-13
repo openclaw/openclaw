@@ -92,7 +92,6 @@ function isEphemeralCommandTranscript(commandText: string): boolean {
   return /^\/(?:btw|side)(?:@\S+)?(?:\s|$)/i.test(commandText);
 }
 
-/** The stored, redacted form of a command input; undefined for ephemeral commands. */
 export async function prepareCommandTranscriptInput(
   rawCommandText: string,
 ): Promise<string | undefined> {
@@ -103,7 +102,6 @@ export async function prepareCommandTranscriptInput(
   return redactCommandTranscriptText(commandText, await redactConfigCommandInput(commandText));
 }
 
-/** The shared, stored form of delivered command output. */
 export function prepareCommandTranscriptReply(rawCommandText: string, replyText: string): string {
   return redactCommandTranscriptText(normalizeCommandTranscriptText(rawCommandText), replyText);
 }
@@ -125,28 +123,18 @@ type CommandExchangeParams = Pick<
   replyText: string;
   commandId: string;
   replyId: string;
-  /** The command already committed its input as a user turn; record only the reply. */
   commandInputCommitted?: boolean;
 };
 
-/** A local effect committed; this records its outcome, not delivery of the reply. */
 export function recordCommittedCommandExchange(params: CommandExchangeParams) {
   return recordCommandExchange(params);
 }
 
-/** Bounds how often a deferred exchange re-waits when follow-up turns keep the session busy. */
 const MAX_DEFERRED_COMMAND_EXCHANGE_WAITS = 8;
 
-/**
- * A started turn owns the session's model-context fence until it commits. A context-bearing
- * exchange appended inside that window invalidates the turn's prepared answer, so it waits
- * until no turn is executing. Rows coordinated with a writer run or kept out of context
- * cannot move the fence.
- */
 function resolveExchangeTarget(params: CommandExchangeParams): SessionTarget | undefined {
   const sessionKey = params.sessionKey.trim();
   try {
-    // Same physical owner the recorder writes to; a logical key can span several stores.
     const agentId =
       params.agentId?.trim() ||
       resolveAgentIdFromSessionKey(
@@ -175,9 +163,7 @@ function shouldDeferUntilActiveTurnSettles(
         resolveActiveSessionRunId(sessionKey, target, { executionStartedOnly: true }) !== undefined
       );
     }
-  } catch {
-    // Unresolvable ownership must not fail a delivered command; fall through.
-  }
+  } catch {}
   return isSessionRunActiveForKey(sessionKey);
 }
 
@@ -185,7 +171,6 @@ async function recordDeliveredCommandExchangeNow(params: CommandExchangeParams) 
   try {
     return await recordCommandExchange(params);
   } catch {
-    // Delivery has already succeeded. A transcript failure must not trigger a resend.
     logVerbose("Command transcript recording failed after delivery");
     return { ok: false as const, reason: "transcript recording failed" };
   }
@@ -196,7 +181,6 @@ async function recordAfterActiveTurnSettles(
   target: SessionTarget | undefined,
 ) {
   for (let attempt = 0; attempt < MAX_DEFERRED_COMMAND_EXCHANGE_WAITS; attempt += 1) {
-    // Only the receiving physical session's turn gates this write.
     await waitForSessionRunIdle(params.sessionKey, undefined, target ? { target } : undefined);
     if (!shouldDeferUntilActiveTurnSettles(params, target)) {
       return await recordDeliveredCommandExchangeNow(params);
@@ -206,11 +190,6 @@ async function recordAfterActiveTurnSettles(
   return { ok: false as const, reason: "session stayed busy" };
 }
 
-/**
- * Records only settled command output; callers must first confirm delivery. During an active
- * turn the exchange is recorded after that turn settles, so it still enters later model context
- * without cancelling the running answer.
- */
 export async function recordDeliveredCommandExchange(params: CommandExchangeParams) {
   const target = resolveExchangeTarget(params);
   if (shouldDeferUntilActiveTurnSettles(params, target)) {

@@ -1,7 +1,6 @@
 import { expect } from "vitest";
 import type { ExecResult } from "./exec-file.js";
 
-// Sanitized Debian 12 / systemd 252.39 operator replies (2026-09-12).
 export const systemdOperatorBusFixtures = {
   stale: {
     address: "unix:path=/tmp/dbus-stale",
@@ -17,7 +16,6 @@ export async function systemdManagerVersionProbe(
   command: string,
   args: string[],
 ): Promise<ExecResult> {
-  // Staging a unit reloads the manager so the next start uses it.
   if (command === "systemctl" && args.join(" ") === "--user daemon-reload") {
     return { code: 0, termination: "exit", stdout: "", stderr: "" };
   }

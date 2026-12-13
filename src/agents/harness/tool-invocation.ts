@@ -19,7 +19,6 @@ import { resolveToolResultFailureKind } from "../tool-result-error.js";
 import { createAgentHarnessToolExecutionBoundaryRegistry } from "./tool-execution.js";
 import { resolveAgentHarnessToolResultPresentation } from "./tool-result-facts.js";
 
-/** Owns host execution and presentation; adapters retain their native terminal owner. */
 export async function runAgentHarnessToolInvocation<TResult>(params: {
   tool?: AnyAgentTool;
   unavailableToolMessage?: string;
@@ -40,10 +39,6 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
   ) => void;
   snapshotResult?: (result: AgentToolResult<unknown>) => unknown;
   applyMiddleware: (event: AgentToolResultMiddlewareEvent) => Promise<AgentToolResult<unknown>>;
-  /**
-   * Inputs of the one tool-result bound applied after middleware; `spill: false` when the reader
-   * cannot open a Gateway file; `reservedChars` for the text the route's serialization adds.
-   */
   resultBound?: {
     contextWindowTokens?: number;
     spill?: PrivateTempFileOptions | false;
@@ -63,7 +58,6 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
   });
   let rawResult: AgentToolResult<unknown> | undefined;
   try {
-    // Compatibility preparation receives native bytes before record coercion.
     const tool = params.tool;
     if (!tool) {
       throw new Error(
@@ -82,12 +76,10 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
         const prepared = params.prepareArguments(toolArgs, Boolean(prepare));
         preparedArgs = isPromiseLike(prepared) ? await prepared : prepared;
       }
-      // MCP servers own their schemas; forward their arguments as the model sent them.
       if (params.validateArguments && classifyAgentToolSource(tool).source === "openclaw") {
         preparedArgs = coerceToolExecutionArguments(tool, tool.parameters, preparedArgs);
       }
       const executionArguments = isRecord(preparedArgs) ? preparedArgs : initialArguments;
-      // Preparation can mutate in place; otherwise the initial capture is already exact.
       if (prepare || params.prepareArguments || executionArguments !== initialArguments) {
         boundary.setArguments(executionArguments);
       }
@@ -156,9 +148,7 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
     });
     return isPromiseLike(response) ? await response : response;
   } catch (error) {
-    // Presentation can fail after dispatch; execution evidence remains monotonic.
     boundary.capture({ noStart: consumeTrustedToolNoStartError(error) });
-    // The error text reaches the model like a result does, so it gets the same one bound.
     const failureText = await boundToolResult(
       {
         content: [
@@ -210,7 +200,6 @@ type AgentHarnessToolPresentation = AgentHarnessToolExecution & {
 
 type AgentHarnessToolInvocationFailure = {
   error: unknown;
-  /** The error text the model sees, already bounded. */
   message: string;
   boundary: AgentHarnessToolExecution["boundary"];
   startedAt: number;

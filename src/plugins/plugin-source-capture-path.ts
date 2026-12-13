@@ -9,7 +9,6 @@ import {
 import { normalizeWindowsPathPreservingCase } from "../infra/path-guards.js";
 import { createPluginSourceValidationError } from "./plugin-instance-error.js";
 
-// Captures must remain recognizable to the native source loader in every scratch location.
 export const PLUGIN_SOURCE_CAPTURE_PREFIX = "openclaw-plugin-build-";
 export const PLUGIN_SOURCE_SNAPSHOT_PREFIX = "snapshot-v1-";
 export const PLUGIN_SOURCE_SNAPSHOT_STAGING_PREFIX = `${PLUGIN_SOURCE_SNAPSHOT_PREFIX}staging-`;
@@ -36,7 +35,6 @@ export function isLegacyPluginSourceCaptureName(name: string): boolean {
   );
 }
 
-/** Refuse new payloads without turning an unavailable statfs into a startup failure. */
 export function assertPluginSourceCaptureDiskSpace(target: string): void {
   const disk = tryReadDiskSpace(target);
   if (disk && disk.availableBytes < 512 * 1024 * 1024) {
@@ -46,10 +44,6 @@ export function assertPluginSourceCaptureDiskSpace(target: string): void {
   }
 }
 
-/**
- * Node extends Windows paths past MAX_PATH for mkdir and file I/O, but not for mkdtemp.
- * Update rehearsal roots are deep, so captures beneath them need the same extension.
- */
 export function mkdtempPluginCaptureSync(prefix: string): string {
   assertPluginSourceCaptureDiskSpace(path.dirname(prefix));
   if (process.platform !== "win32") {

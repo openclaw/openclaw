@@ -241,9 +241,11 @@ find the native conversation or rejects the saved checkpoint, the fork can retry
 in a fresh CLI session on the same account using its copy of the conversation
 through the requested reply, within the original timeout.
 When a native fork is unavailable at startup, the CLI starts a fresh session
-with the conversation as context. On the Gateway host, a Claude CLI fork through
-a user message includes its saved images when the source session's
-[history account boundary](/gateway/cli-backends#history-account-boundaries) permits replay.
+with the conversation as context. On the Gateway host, a fresh fork through an
+assistant reply or tool result can include screenshots from user messages in the
+recovered history. A fork through a user message includes that message’s saved
+images. Replay follows the source session’s
+[history account boundary](/gateway/cli-backends#history-account-boundaries).
 If the current account cannot read that history, the plugin receives the reason
 in a failed `onSettled` outcome before Claude runs.
 The usual [CLI image limits](/gateway/cli-backends#images) apply.

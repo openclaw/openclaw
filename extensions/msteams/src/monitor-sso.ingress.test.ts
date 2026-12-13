@@ -26,8 +26,6 @@ import { useMSTeamsStateTempDirs } from "./test-support/state.js";
 
 const fixture = vi.hoisted(() => ({ origin: "", botToken: "" }));
 
-// Substitute identity infrastructure, preserving the real loader, Express adapter on a Gateway route,
-// signature validation, process dispatch, sender policy, and SQLite token store.
 vi.mock("@microsoft/teams.apps", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@microsoft/teams.apps")>();
   const { PUBLIC, withOverrides } = await import("@microsoft/teams.api");
@@ -176,7 +174,6 @@ it("authenticates SSO webhooks before real sender authorization, token I/O, and 
       }),
     },
   });
-  // createPluginRuntimeMock retains the production stable ingress policy resolver.
   const policy = vi.spyOn(runtime.channel.inbound.ingress, "resolveStable");
   setMSTeamsRuntime(runtime);
   const store = createMSTeamsSsoTokenStoreFs();

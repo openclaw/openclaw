@@ -10,7 +10,6 @@ import { withBrowserPage } from "../test-helpers/browser-page.ts";
 import { readStyles, styleFixture } from "./style-fixture.test-support.ts";
 
 const fixture = styleFixture("cursor-policy-", { ignoreCloseErrors: true });
-// Expectations live beside the fixture, not in a second selector inventory.
 const samples = (cursor: string | null, decoration: string | null, ...html: string[]) =>
   html
     .map((markup) =>
@@ -130,7 +129,6 @@ beforeAll(async () => {
   fixtureDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-policy-"));
   fixtureFile = path.join(fixtureDirectory, "fixture.html");
   fs.writeFileSync(fixtureFile, fixtureDocument(), "utf8");
-  // Only a real app window, not media emulation, proves standalone display mode.
   appContext = await chromium.launchPersistentContext(path.join(fixtureDirectory, "profile"), {
     args: [`--app=file://${fixtureFile}`],
     executablePath: fixture.executablePath,

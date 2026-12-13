@@ -30,7 +30,6 @@ import { updateExecutorNativeEntrypoints } from "./update-command-executor-nativ
 import { legacyFinalizeEntrypoint } from "./update-command-legacy-finalize-entrypoint.test-support.js";
 import { finishParams, updateResult } from "./update-command-maintenance-fixtures.test-support.js";
 
-// Cancellation ends Vitest's wrapper before the body joins; retain its inputs.
 const fixture = createFixtureLifetime();
 const testNodeExecPath = resolveTestNodeExecPath();
 type LegacyCommand = ReturnType<typeof commandRunner.runUtf8CommandWithTimeout>;
@@ -186,7 +185,6 @@ function runLegacyFinalizationScenario(scenario: (typeof scenarios)[number], sig
     if (scratchTemp) {
       fs.mkdirSync(normalTemp);
       fs.mkdirSync(workerTemp);
-      // Force POSIX fallback without touching /tmp/openclaw; Windows skips preferredDir.
       fs.writeFileSync(unsafePreferred, "not a directory");
     }
     const env: NodeJS.ProcessEnv = {
@@ -228,7 +226,6 @@ function runLegacyFinalizationScenario(scenario: (typeof scenarios)[number], sig
       assert(acquired.kind === "acquired", "Missing original owner");
       let parentLease = acquired.lease;
       releaseParent = () => store.release(parentLease);
-      // v2026.9.4 (3a9d69db) predates lineage/database pins: use its exact producer format.
       const child = store.acquire(`${parentRoot}/.openclaw-update-child-${randomUUID()}`, runId, {
         kind: "update",
       });
@@ -250,7 +247,6 @@ function runLegacyFinalizationScenario(scenario: (typeof scenarios)[number], sig
         ? pathToFileURL(path.join(candidateRoot, `native-receiver${path.extname(owner.pathname)}`))
         : owner;
       if (movedRoot) {
-        // Retain the relocated package-root check while sharing the authority scope.
         fs.copyFileSync(fileURLToPath(owner), fileURLToPath(receiverUrl));
       }
       fs.writeFileSync(
@@ -289,7 +285,6 @@ function runLegacyFinalizationScenario(scenario: (typeof scenarios)[number], sig
       );
       const grantless = scenario.startsWith("grantless");
       if (legacyParent) {
-        // v2026.9.3 awaits result.json under its root lease, without a child grant.
         if (!endsWith("-registered-child")) {
           expect(store.release(bound)).toBe(true);
         }
@@ -406,7 +401,6 @@ function runLegacyFinalizationScenario(scenario: (typeof scenarios)[number], sig
         expect(store.read(candidateRoot).kind).toBe("absent");
       }
       if (scratchTemp) {
-        // Completion and refusal must both avoid a worker-private authority DB.
         const workerLeasePath = path.join(
           workerTemp,
           typeof process.getuid === "function" ? `openclaw-${process.getuid()}` : "openclaw",
@@ -427,7 +421,6 @@ it.for(["joined", "uncertain"] as const)(
   "joins legacy finalization before releasing inputs (cleanup=%s)",
   async (cleanup, { signal: contextSignal }) => {
     contextSignal.throwIfAborted();
-    // Isolate the expected retained claim from the surrounding suite's owner.
     const namespace = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "legacy-cleanup-owner-")),
     );
@@ -473,7 +466,6 @@ it.for(["joined", "uncertain"] as const)(
       scratch = fixtureEnv.OPENCLAW_STATE_DIR!;
       childKey = (JSON.parse(String(options.input)) as { executor: { childKey: string } }).executor
         .childKey;
-      // Substitute the payload, retaining real runner/admission/cancellation ownership.
       command = run(
         [
           process.execPath,
@@ -532,7 +524,6 @@ it.for(["joined", "uncertain"] as const)(
       expect(identity).toBeDefined();
       expect(inspectNodeWorkerProcessIdentity(identity!)).toBe("live");
       cancellation.abort(reason);
-      // Outside fixture.run: teardown must join the body, not itself or only the child.
       drain = fixture.cleanup().then(() => {
         drained = true;
       });
@@ -566,7 +557,6 @@ it.for(["joined", "uncertain"] as const)(
         assertLegacyCommandJoined(await command);
         await outcome;
         await (drain ?? fixture.cleanup()).catch(() => {});
-        // Rescue only injected uncertainty after the real command has joined.
         if (scratch && fs.existsSync(scratch)) {
           for (const key of [childKey, root]) {
             const row = leaseStore().read(key);

@@ -477,8 +477,6 @@ export async function provisionMatrixQaRoom(params: {
     };
   }
   const topology = await provisionMatrixQaTopology();
-  // A /sync cursor acknowledges device messages even when a room-only reader
-  // ignores them. Passive readers must never share the encrypted actor's device.
   const createObservationAccount = (account: MatrixQaRegisteredAccount) =>
     anonClient.loginWithPassword({
       deviceName: "OpenClaw Matrix QA Room Observation",

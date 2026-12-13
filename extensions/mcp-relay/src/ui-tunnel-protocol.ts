@@ -178,8 +178,6 @@ export function tunnelHeaders(
     filtered.push([name, value]);
   }
   if (direction === "response") {
-    // Compressed bodies and the Gateway's cache policy pass through; the relay keeps
-    // every tunneled response out of shared caches (private) and owns that policy.
     filtered.push(["referrer-policy", "no-referrer"], ["origin-agent-cluster", "?1"]);
   }
   return filtered;

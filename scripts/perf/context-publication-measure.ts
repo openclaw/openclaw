@@ -1,18 +1,3 @@
-/**
- * Indexed provider-bound context publication against a canonical synthetic fixture.
- * Seed with team-shape-fixture.ts --state-dir <new-dir> --sessions 5000
- * --runs 0 --approvals 0 --cron 0 --projects 1 --transcript-mib <pilot-scaled-mib>
- * --worktree-files 62000 --worktree-file-bytes 19000.
- * Inspect physical DB bytes: transcript indexes make logical MiB a poor size proxy.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/context-publication-measure.ts
- *   --state-dir <fixture> --iterations 100 --mode timing|allocation
- * Each operation awaits the real publisher/writer; records main-thread and total
- * process CPU, main-thread allocation, and wall time. Five A/A pairs detect noise.
- * Baseline had no per-request write: this reports the added owner cost, not a
- * claimed storage speedup. Existing maintenance settings retain the seeded age
- * and size; before/after inventory counts stay outside the measured operation.
- * No transcript payload or workspace files are traversed.
- */
 import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
 import { readFileSync } from "node:fs";
@@ -49,7 +34,6 @@ const env = {
   OPENCLAW_STATE_DIR: root,
   TMPDIR: path.join(root, "tmp"),
 };
-// Bind fixture scope before importing owners whose resolvers capture environment.
 process.env = env;
 const { publishEmbeddedRequestContext } =
   await import("../../src/agents/embedded-agent-runner/run/attempt-context-accounting.js");

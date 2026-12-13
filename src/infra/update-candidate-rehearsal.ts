@@ -62,8 +62,6 @@ function isolatedConfig(
 ): OpenClawConfigWithLegacyRoster {
   const copied = structuredClone(config);
   if (Object.values(resolveDatabaseFamilyEngines(copied)).includes("postgres")) {
-    // Provider exports are private SQLite images, never live PostgreSQL anchors.
-    // Candidates repeat this for older drivers (projectUpdateRehearsalDatabaseConfig).
     copied.database = { engine: "sqlite" };
   }
   const projectPluginPath = (value: string) => {
@@ -92,7 +90,6 @@ function isolatedConfig(
       : Object.fromEntries((copied.agents?.list ?? []).map(({ id, ...agent }) => [id, agent])));
   const isolateAgent = (id: string, agent: AgentEntryConfig): AgentEntryConfig => ({
     ...agent,
-    // Pre-Doctor input can be malformed; validation reports non-string avatars.
     ...(typeof agent.identity?.avatar === "string"
       ? {
           identity: {
@@ -131,10 +128,8 @@ function isolatedConfig(
   if (migrationPolicy !== "startup-only") {
     delete copied.agents.list;
   }
-  // Copy effective config, never its include graph or ambient shell overrides.
   delete copied.env;
   delete copied.session?.store;
-  // Attest deployment posture and SecretRef provenance without persisting resolved credentials.
   const auth = copied.gateway?.auth;
   for (const key of ["token", "password"] as const) {
     if (auth?.[key] !== undefined && !coerceSecretRef(auth[key], copied.secrets?.defaults)) {
@@ -151,7 +146,6 @@ function isolatedConfig(
   return copied;
 }
 
-/** Apply runtime-only isolation after deployment config checks have finished. */
 function isolatedRuntimeConfig(
   config: OpenClawConfigWithLegacyRoster,
   port: number,
@@ -183,7 +177,6 @@ function isolatedRuntimeConfig(
   return config;
 }
 
-/** Prepare one disposable generation for candidate diagnostics. */
 export async function prepareUpdateCandidateRehearsal(params: {
   config: OpenClawConfigWithLegacyRoster;
   candidateRoot: string;
@@ -211,7 +204,6 @@ export async function prepareUpdateCandidateRehearsal(params: {
     const env: NodeJS.ProcessEnv = {
       ...sourceEnv,
       ...buildUpdateRehearsalPathEnv(tempDir),
-      // Validation must resolve the candidate SDK, not the source launcher's checkout.
       OPENCLAW_DEV_SOURCE_ROOT: params.candidateRoot,
       OPENCLAW_AGENT_DIR: copiedAgentDir(sourceEnv.OPENCLAW_AGENT_DIR),
       PI_CODING_AGENT_DIR: copiedAgentDir(sourceEnv.PI_CODING_AGENT_DIR),
@@ -232,8 +224,6 @@ export async function prepareUpdateCandidateRehearsal(params: {
         deferConfiguredPluginInstallRepair: true,
       }),
     };
-    // These selectors name the serving owner's service or files outside copied
-    // state. Rehearsal must never inherit its update continuation authority.
     for (const key of [
       ...SUPERVISOR_HINT_ENV_VARS,
       CONTROL_PLANE_UPDATE_SENTINEL_META_ENV,
@@ -273,10 +263,8 @@ export async function prepareUpdateCandidateRehearsal(params: {
     const { closeOpenClawStateDatabaseByPathAsync } =
       await import("../state/openclaw-state-db-cache.js");
     assertDirectoryCurrent?.(tempDir);
-    // Read-only inventory can retain a worker actor after its native reader closes.
     await closeOpenClawStateDatabaseByPathAsync(databasePath);
     for (const directory of cleanupDirectories) {
-      // Revalidate physical custody after worker drainage and before removal.
       assertDirectoryCurrent?.(directory);
       await fs.rm(directory, { recursive: true, force: true });
     }

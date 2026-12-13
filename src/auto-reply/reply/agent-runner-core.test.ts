@@ -5,7 +5,6 @@ import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
-import { createReplyOperation } from "../../sessions/session-controller.js";
 import { resolveFallbackTransition } from "../fallback-state.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
@@ -14,16 +13,16 @@ import {
   handleReplyAgentRunError,
   resolveReplyRunDeliveryContext,
 } from "./agent-runner-core.js";
+import { createTestReplyOperation } from "./reply-run-registry.test-helpers.js";
 
 function runError(
   error: unknown,
   overrides: Partial<Parameters<typeof handleReplyAgentRunError>[1]> = {},
   restart = false,
 ) {
-  const replyOperation = createReplyOperation({
+  const replyOperation = createTestReplyOperation({
     sessionKey: "agent:main:core-error",
     sessionId: "core-error",
-    resetTriggered: false,
   });
   if (restart) {
     replyOperation.abortForRestart();

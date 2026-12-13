@@ -13,7 +13,6 @@ import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.
 
 const parentPrompt = "Ask the child to explain p95, then quote its answer verbatim.";
 const childTask = "Explain why p95 returns 9 for latencies 1 through 20.";
-// Preserve arrows, addresses, comparisons, literal entities, ampersands and tabs.
 const childAnswer = [
   "1. `events.map((e) => e.ms).sort()` orders 1..20 as [1,10,11,...] so index 18 is 9.",
   "Every commit is by `fixture <fixture@example.test>`; 2 < 3 && 3 > 2.",
@@ -57,7 +56,6 @@ async function startModelServer(childReply: string) {
           return;
         }
         if (!calls.includes("sessions_yield")) {
-          // Yield for the result: the settled batch returns as one requester completion.
           writeToolCall(response, "sessions_yield", {});
           return;
         }
@@ -93,7 +91,6 @@ async function relayChildAnswer(childReply: string) {
     configPath: state.configPath,
     token: "verbatim-result-token",
   });
-  // Read history like the TUI: a retryable "run changed" refusal is read again, not a failure.
   const history = new GatewayChatRequests(gateway.client);
   try {
     await gateway.server.startupSettled;
