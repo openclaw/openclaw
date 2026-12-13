@@ -159,7 +159,9 @@ export function selectCronRunHistoryPage(
       if (statuses && (!entry.status || !statuses.includes(entry.status))) {
         return false;
       }
-      if (deliveryStatuses && !deliveryStatuses.includes(entry.deliveryStatus ?? "not-requested")) {
+      const deliveryStatus =
+        entry.deliveryStatus ?? (entry.delivered === true ? "delivered" : "not-requested");
+      if (deliveryStatuses && !deliveryStatuses.includes(deliveryStatus)) {
         return false;
       }
       return (
