@@ -6,15 +6,8 @@ import type {
   AgentDatabaseDeletionWorkerSnapshot,
   AgentDeletionJournalPurpose,
 } from "./agent-deletion-journal.types.js";
-import {
-  hasUnavailableMissingSqlitePath,
-  readRegisteredAgentDatabaseRows,
-} from "./openclaw-agent-db-registry.read.js";
-import {
-  isAuthProbeOwnedAgentDatabasePath,
-  isMissingAuthProbeRegistryPath,
-  resolveActiveAuthProbeTempRoot,
-} from "./openclaw-agent-db.paths.js";
+import { readRegisteredAgentDatabaseRows } from "./openclaw-agent-db-registry.read.js";
+import { resolveActiveAuthProbeTempRoot } from "./openclaw-agent-db.paths.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 
@@ -50,16 +43,9 @@ export function readAgentDatabaseDeletionWorkerSnapshot(
           purpose,
           deletedAgents,
         ),
-        registeredAgentDatabases: readRegisteredAgentDatabaseRows(
-          database,
-          statePath,
-          false,
-        ).filter(
-          (entry) =>
-            !isAuthProbeOwnedAgentDatabasePath(entry.path) &&
-            (hasUnavailableMissingSqlitePath(entry.path) ||
-              !isMissingAuthProbeRegistryPath(entry.path, activeTempRoot)),
-        ),
+        registeredAgentDatabases: readRegisteredAgentDatabaseRows(database, statePath, false, {
+          authProbeTempRoot: activeTempRoot,
+        }),
         deletedAgents,
       };
     },

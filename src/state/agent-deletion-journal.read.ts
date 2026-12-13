@@ -36,15 +36,8 @@ import {
   isOpenClawAgentDatabaseRegistryChange,
   prepareOpenClawAgentDatabaseRegistrySnapshotRead,
 } from "./openclaw-agent-db-registry-listing.js";
-import {
-  hasUnavailableMissingSqlitePath,
-  readRegisteredAgentDatabaseRows,
-} from "./openclaw-agent-db-registry.read.js";
-import {
-  isAuthProbeOwnedAgentDatabasePath,
-  isMissingAuthProbeRegistryPath,
-  resolveActiveAuthProbeTempRoot,
-} from "./openclaw-agent-db.paths.js";
+import { readRegisteredAgentDatabaseRows } from "./openclaw-agent-db-registry.read.js";
+import { resolveActiveAuthProbeTempRoot } from "./openclaw-agent-db.paths.js";
 import type { OpenClawStateDatabaseOptions } from "./openclaw-state-db-contract.js";
 import {
   executeExistingOpenClawStateRead,
@@ -250,12 +243,9 @@ export function readAgentDatabaseDeletionSnapshot(
         db,
         () => ({
           retainedDeletions: readRetainedAgentDeletionsFromDatabase(db, statePath, purpose),
-          registeredAgentDatabases: readRegisteredAgentDatabaseRows(db, statePath, false).filter(
-            (entry) =>
-              !isAuthProbeOwnedAgentDatabasePath(entry.path) &&
-              (hasUnavailableMissingSqlitePath(entry.path) ||
-                !isMissingAuthProbeRegistryPath(entry.path, resolveActiveAuthProbeTempRoot(env))),
-          ),
+          registeredAgentDatabases: readRegisteredAgentDatabaseRows(db, statePath, false, {
+            authProbeTempRoot: resolveActiveAuthProbeTempRoot(env),
+          }),
         }),
         { operationLabel: "agentDeletionJournal.snapshot" },
       ),

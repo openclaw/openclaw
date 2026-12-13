@@ -368,6 +368,10 @@ function hasAuthProbeParentPrefix(lexicalPath: string): boolean {
   );
 }
 
+export function hasAuthProbeDatabasePathCandidate(pathname: string): boolean {
+  return hasAuthProbeParentPrefix(path.resolve(pathname));
+}
+
 export function resolveActiveAuthProbeTempRoot(env: NodeJS.ProcessEnv = process.env): string {
   const keys =
     process.platform === "win32"

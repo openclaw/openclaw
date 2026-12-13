@@ -4,6 +4,8 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withUserPathBaseDirectory } from "../infra/home-dir.js";
+import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
+import { filterDiscoveryRegisteredAgentDatabases } from "./openclaw-agent-db-registry.read.js";
 import {
   AUTH_PROBE_MARKER_FILENAME,
   AUTH_PROBE_TEMP_DIR_PREFIX,
@@ -80,9 +82,10 @@ it("distinguishes probe-owned stores from durable probe-named stores and ignores
   const outsideRoot = tempDirs.make("openclaw-custom-agent-root-");
   const invalidUnusedTmp = path.join(outsideRoot, "not-a-dir", "temp");
   fs.writeFileSync(path.join(outsideRoot, "not-a-dir"), "file");
+  const activeTempEnvKey = process.platform === "win32" ? "TEMP" : "TMPDIR";
   const env = {
     OPENCLAW_STATE_DIR: path.join(outsideRoot, "state"),
-    TMPDIR: customTmp,
+    [activeTempEnvKey]: customTmp,
     TMP: invalidUnusedTmp,
   };
 
@@ -116,13 +119,84 @@ it("distinguishes probe-owned stores from durable probe-named stores and ignores
   expect(isPersistentOpenClawAgentDatabasePath(durableProbeNamedDb, env)).toBe(true);
   expect(isPersistentOpenClawAgentDatabasePath(normalAgentDb, env)).toBe(true);
 
-  if (process.platform !== "win32") {
-    expect(resolveActiveAuthProbeTempRoot(env)).toBe(path.resolve(customTmp));
-  }
+  expect(resolveActiveAuthProbeTempRoot(env)).toBe(path.resolve(customTmp));
   expect(isMissingAuthProbeRegistryPath(missingStaleProbeDb, customTmp)).toBe(true);
   expect(isMissingAuthProbeRegistryPath(missingStaleProbeDb, invalidUnusedTmp)).toBe(false);
   expect(isMissingAuthProbeRegistryPath(normalAgentDb, invalidUnusedTmp)).toBe(false);
   expect(
     isMissingAuthProbeRegistryPath(path.join(os.tmpdir(), "other", "openclaw-agent.sqlite")),
   ).toBe(false);
+});
+
+it("returns ordinary registry rows before any filesystem inspection during discovery filtering", () => {
+  const customTmp = tempDirs.make("openclaw-custom-tmp-");
+  const outsideRoot = tempDirs.make("openclaw-custom-agent-root-");
+  const ordinaryExistingDb = path.join(
+    outsideRoot,
+    "state",
+    "agents",
+    "main",
+    "agent",
+    "openclaw-agent.sqlite",
+  );
+  const ordinaryMissingDb = path.join(
+    outsideRoot,
+    "state",
+    "agents",
+    "dormant",
+    "agent",
+    "openclaw-agent.sqlite",
+  );
+  const durableProbeNamedDir = path.join(customTmp, `${AUTH_PROBE_TEMP_DIR_PREFIX}team`);
+  fs.mkdirSync(durableProbeNamedDir, { recursive: true });
+  const durableProbeNamedDb = path.join(durableProbeNamedDir, "openclaw-agent.sqlite");
+  fs.writeFileSync(durableProbeNamedDb, "");
+  const staleMissingProbeDb = path.join(
+    customTmp,
+    `${AUTH_PROBE_TEMP_DIR_PREFIX}stale1`,
+    "openclaw-agent.sqlite",
+  );
+
+  const ordinaryRows = [
+    {
+      agentId: "main",
+      path: ordinaryExistingDb,
+      schemaVersion: 1,
+      lastSeenAt: 1,
+      sizeBytes: null,
+    },
+    {
+      agentId: "dormant",
+      path: ordinaryMissingDb,
+      schemaVersion: 1,
+      lastSeenAt: 1,
+      sizeBytes: null,
+    },
+  ];
+  const candidateRows = [
+    {
+      agentId: "custom-durable",
+      path: durableProbeNamedDb,
+      schemaVersion: 1,
+      lastSeenAt: 1,
+      sizeBytes: null,
+    },
+    {
+      agentId: "custom-stale",
+      path: staleMissingProbeDb,
+      schemaVersion: 1,
+      lastSeenAt: 1,
+      sizeBytes: null,
+    },
+  ];
+
+  using ordinaryFs = observeMainThreadFs();
+  expect(filterDiscoveryRegisteredAgentDatabases(ordinaryRows, customTmp)).toEqual(ordinaryRows);
+  expect(ordinaryFs.count()).toBe(0);
+
+  using candidateFs = observeMainThreadFs();
+  expect(filterDiscoveryRegisteredAgentDatabases(candidateRows, customTmp)).toEqual([
+    candidateRows[0],
+  ]);
+  expect(candidateFs.count()).toBeGreaterThan(0);
 });

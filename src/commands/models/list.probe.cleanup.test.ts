@@ -182,9 +182,10 @@ it("keeps ephemeral auth-probe databases out of discovery while preserving durab
   const customTmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), "openclaw-probe-tmproot-"));
   const invalidUnusedTmpFile = path.join(state.workspaceDir, "unused-tmp-file");
   await fs.promises.writeFile(invalidUnusedTmpFile, "not-a-directory");
+  const activeTempEnvKey = process.platform === "win32" ? "TEMP" : "TMPDIR";
   const envWithUnusedTmp: NodeJS.ProcessEnv = {
     ...state.env,
-    TMPDIR: customTmp,
+    [activeTempEnvKey]: customTmp,
     TMP: path.join(invalidUnusedTmpFile, "nested"),
   };
 
@@ -220,9 +221,9 @@ it("keeps ephemeral auth-probe databases out of discovery while preserving durab
     "openclaw-auth-probe-stale1",
     "openclaw-agent.sqlite",
   );
-  const previousTmpdir = process.env.TMPDIR;
+  const previousActiveTemp = process.env[activeTempEnvKey];
   const previousTmp = process.env.TMP;
-  process.env.TMPDIR = customTmp;
+  process.env[activeTempEnvKey] = customTmp;
   process.env.TMP = envWithUnusedTmp.TMP;
   try {
     await upsertAuthProfileWithLock({
@@ -267,10 +268,10 @@ it("keeps ephemeral auth-probe databases out of discovery while preserving durab
       ),
     ).rejects.toThrow("Agent database resources are closing");
   } finally {
-    if (previousTmpdir === undefined) {
-      delete process.env.TMPDIR;
+    if (previousActiveTemp === undefined) {
+      delete process.env[activeTempEnvKey];
     } else {
-      process.env.TMPDIR = previousTmpdir;
+      process.env[activeTempEnvKey] = previousActiveTemp;
     }
     if (previousTmp === undefined) {
       delete process.env.TMP;
