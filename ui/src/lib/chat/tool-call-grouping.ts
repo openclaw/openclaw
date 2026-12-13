@@ -63,6 +63,17 @@ export function describeToolGroup(
         .map((item) => [item.toolCallId ?? item.itemId, item]),
     ).values(),
   ];
+  if (all.length && all.every((item) => item.kind === "subagent-delivery")) {
+    return {
+      total: all.length,
+      label: t(
+        all.length === 1
+          ? "chat.toolCards.subagentResultDeliveryFailed"
+          : "chat.toolCards.subagentResultsDeliveryFailed",
+      ),
+      outcomes: [],
+    };
+  }
   const summary = summarizeAgentActivity(all, options);
   const groups = new Map<string, AgentActivityItem[]>(
     [
@@ -76,6 +87,7 @@ export function describeToolGroup(
       "waits",
       "questions",
       "cancellations",
+      "compactions",
       "other",
       "subagents",
       "interrupted",
@@ -88,6 +100,10 @@ export function describeToolGroup(
       continue;
     }
     if (item.hideFromChannelProgress) {
+      continue;
+    }
+    if (item.kind === "compaction") {
+      groups.get("compactions")!.push(item);
       continue;
     }
     const name = item.name?.trim().toLowerCase() ?? "";

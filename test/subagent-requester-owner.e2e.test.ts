@@ -15,7 +15,10 @@ import { withOpenClawAgentDatabaseReadOnly } from "../src/state/openclaw-agent-d
 import { closeOpenClawStateDatabaseForTest } from "../src/state/openclaw-state-db.js";
 import { readRequestText } from "./helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "./helpers/openai-responses-model-fixture.js";
-import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
+import {
+  isCompletionCheckRequest,
+  writeOpenAiResponsesText,
+} from "./helpers/openai-responses-sse.js";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
@@ -324,6 +327,10 @@ async function startProofModelServer(options?: {
       if (options?.yieldAfterSpawn && parentCheckedChildren && !parentYielded) {
         parentYielded = true;
         return respondWithTool("sessions_yield", {});
+      }
+      // A completion check after a final reply is not another completion; nothing advances.
+      if (isCompletionCheckRequest(body)) {
+        return respondWithText("NO_REPLY");
       }
       if (body.includes(CHILD_MARKER)) {
         completionResponses += 1;

@@ -31,7 +31,6 @@ type QueueAckFixture = {
   createMatrixMessageSendResult: (messageId: string) => ChannelMessageSendResult;
 };
 
-// Register inside the owning suite so its hoisted mocks and reset order remain authoritative.
 export function registerOutboundQueueAckTests({
   queueMocks,
   hookMocks,

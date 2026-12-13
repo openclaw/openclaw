@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { foldSearchCase } from "../../../src/shared/search-case.js";
 import {
   deviceSettingsGroupLabelKey,
   titleForRoute,
@@ -100,27 +101,29 @@ function settingsSearchHasWordPrefix(value: string, query: string): boolean {
   return false;
 }
 
-/** Lower ranks first: exact title, title prefix, title match, then no title match. */
+function normalizeSettingsSearchText(value: string): string {
+  return foldSearchCase(normalizeLowercaseStringOrEmpty(value)).normalize("NFC");
+}
+
 export function settingsSearchTitleRank(titles: readonly string[], query: string): number {
-  const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
-  const candidates = titles.map((title) => normalizeLowercaseStringOrEmpty(title).normalize("NFC"));
+  const normalizedQuery = normalizeSettingsSearchText(query);
+  const candidates = titles.map(normalizeSettingsSearchText);
   if (candidates.includes(normalizedQuery)) {
     return 0;
   }
   if (candidates.some((title) => title.startsWith(normalizedQuery))) {
     return 1;
   }
-  return titles.some((title) => settingsSearchTextMatches(title, query)) ? 2 : 3;
+  return candidates.some((title) => matchesNormalizedText(title, normalizedQuery)) ? 2 : 3;
 }
 
-export function settingsSearchTextMatches(value: string, query: string): boolean {
-  const candidate = normalizeLowercaseStringOrEmpty(value).normalize("NFC");
-  const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
-  if (!normalizedQuery) {
-    return false;
-  }
-  if (normalizedQuery.length > 2) {
-    return candidate.includes(normalizedQuery);
-  }
-  return settingsSearchHasWordPrefix(candidate, normalizedQuery);
+export function createSettingsSearchTextMatcher(query: string): (value: string) => boolean {
+  const normalizedQuery = normalizeSettingsSearchText(query);
+  return (value) => matchesNormalizedText(normalizeSettingsSearchText(value), normalizedQuery);
+}
+
+function matchesNormalizedText(candidate: string, query: string): boolean {
+  return query.length > 2
+    ? candidate.includes(query)
+    : Boolean(query) && settingsSearchHasWordPrefix(candidate, query);
 }

@@ -1,4 +1,5 @@
 import { GATEWAY_CLIENT_IDS } from "../../packages/gateway-protocol/src/client-info.js";
+import { WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { availableWorkerSlots } from "../../packages/gateway-protocol/src/worker-capacity.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
@@ -8,6 +9,7 @@ import {
   NODE_WORKER_STATUS_WAIT_VERSION,
   NODE_WORKER_PREPARED_WORKSPACE_VERSION,
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
+  NODE_WORKSPACE_GIT_INSPECTION_VERSION,
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
   resolveNodeWorkerExecutionIssue,
   type NodeRunnerInventoryIssue,
@@ -22,7 +24,6 @@ type NodeWorkerHostClientId =
   | typeof GATEWAY_CLIENT_IDS.NODE_HOST
   | typeof GATEWAY_CLIENT_IDS.MACOS_APP;
 
-/** Both first-party hosts run the shared node runtime without changing client identity. */
 export function isNodeWorkerHostClientId(
   clientId: string | undefined,
 ): clientId is NodeWorkerHostClientId {
@@ -31,6 +32,7 @@ export function isNodeWorkerHostClientId(
 
 export type NodeWorkerBundleStatusObservation = {
   bundleHash: string;
+  protocolFeatures?: readonly string[];
   status: NodeWorkerBundleStatus;
 };
 
@@ -93,7 +95,6 @@ export function createNodeRunnerStatePublisher(
   getNode: (nodeId: string) => NodeRunnerRegistrySession | undefined,
   runnerInventoryByConn: ReadonlyMap<string, NodeRunnerInventoryRecord>,
 ) {
-  // Availability is an edge over the last published proof, not an inventory mutation alias.
   const availableNodeIds = new Set<string>();
   const observers = new Map<string, Set<() => void>>();
   let listener = (_nodeId: string, _change: NodeRunnerStateChange) => {};
@@ -141,7 +142,6 @@ export function createNodeRunnerStatePublisher(
 
 export type NodeRunnerStatePublisher = ReturnType<typeof createNodeRunnerStatePublisher>;
 
-/** Availability wakes admission; only a freshly read pairing-bound proof completes the wait. */
 export async function waitForNodeRunnerAvailability(
   publisher: NodeRunnerStatePublisher,
   transport: {
@@ -150,7 +150,7 @@ export async function waitForNodeRunnerAvailability(
     getIssue?: (nodeId: string) => NodeRunnerInventoryIssue | undefined;
   },
   nodeId: string,
-  options: { signal: AbortSignal; assertCurrent: () => void },
+  options: { signal: AbortSignal; assertCurrent: () => void; afterConnId?: string },
 ): Promise<void> {
   let changed = createDeferredCore();
   const unsubscribe = publisher.subscribe(nodeId, () => changed.resolve());
@@ -166,7 +166,7 @@ export async function waitForNodeRunnerAvailability(
         options.signal,
       );
       assertCurrent();
-      if (node && transport.isCurrent(node)) {
+      if (node && node.connId !== options.afterConnId && transport.isCurrent(node)) {
         return;
       }
       const issue = transport.getIssue?.(nodeId);
@@ -181,7 +181,6 @@ export async function waitForNodeRunnerAvailability(
   }
 }
 
-/** Project current connection facts without pairing reads, publications, or execution admission. */
 export function collectNodeRunnerCatalogState(params: {
   connectedNodes: ReadonlyArray<
     Pick<NodeRunnerRegistrySession, "nodeId" | "connId" | "pairingGeneration">
@@ -195,6 +194,7 @@ export function collectNodeRunnerCatalogState(params: {
 }) {
   const sessionHostNodeIds = new Set<string>();
   const deviceFolderNodeIds = new Set<string>();
+  const requesterProcessStopByNodeId = new Map<string, boolean>();
   const issuesByNodeId = new Map<string, NodeRunnerInventoryIssue[]>();
   const workerSlotsByNodeId = new Map<string, NodeWorkerCapacitySnapshot>();
   const workerBundleByNodeId = new Map<string, NodeWorkerBundleStatus>();
@@ -207,6 +207,14 @@ export function collectNodeRunnerCatalogState(params: {
     const proof = resolveNodeWorkerSupervisorState(current, state.runnerInventoryByConn);
     if (proof && proof.pairingGeneration === node.pairingGeneration) {
       sessionHostNodeIds.add(node.nodeId);
+      const installed = state.bundleStatusByConn.get(node.connId);
+      requesterProcessStopByNodeId.set(
+        node.nodeId,
+        proof.workerHost.requesterProcessStop === 1 &&
+          installed?.status.status === "installed" &&
+          installed.protocolFeatures?.includes(WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE) ===
+            true,
+      );
       if (proof.workerHost.deviceFolders === true) {
         deviceFolderNodeIds.add(node.nodeId);
       }
@@ -230,6 +238,7 @@ export function collectNodeRunnerCatalogState(params: {
   return {
     sessionHostNodeIds,
     deviceFolderNodeIds,
+    requesterProcessStopByNodeId,
     issuesByNodeId,
     workerSlotsByNodeId,
     workerBundleByNodeId,
@@ -250,7 +259,6 @@ export function resolveNodeWorkerSupervisorProof(
     : undefined;
 }
 
-// Synchronous registry reads borrow admitted facts; only escaping proofs need a snapshot.
 function resolveNodeWorkerSupervisorState(
   node: NodeRunnerRegistrySession,
   runnerInventoryByConn: ReadonlyMap<string, NodeRunnerInventoryRecord>,
@@ -325,6 +333,7 @@ export function isNodeWorkerSupervisorProofCurrent(
     preparedWorkspace?: boolean;
     capturedExecPolicy?: boolean;
     workspaceQuiescence?: boolean;
+    workspaceGitInspection?: boolean;
   } = {},
 ): boolean {
   if (!node || node.client.invalidated === true || node.connId !== proof.connId) {
@@ -347,6 +356,8 @@ export function isNodeWorkerSupervisorProofCurrent(
     (!requirements.capturedExecPolicy || !resolveNodeWorkerExecutionIssue(current.workerHost)) &&
     (!requirements.workspaceQuiescence ||
       current.workerHost.workspaceQuiescence === NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION) &&
+    (!requirements.workspaceGitInspection ||
+      current.workerHost.workspaceGitInspection === NODE_WORKSPACE_GIT_INSPECTION_VERSION) &&
     (requirements.commands ?? []).every((command) => current.commands.includes(command))
   );
 }

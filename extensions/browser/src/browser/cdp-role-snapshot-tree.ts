@@ -34,6 +34,15 @@ export type RoleTreeNode = {
   transparent?: boolean;
 };
 
+function isWrapperNode(raw: RawAXNode, role: string, name: string): boolean {
+  const normalizedRole = role.toLowerCase();
+  return (
+    raw.ignored === true ||
+    ["none", "presentation", "fragment"].includes(normalizedRole) ||
+    (normalizedRole === "generic" && !name)
+  );
+}
+
 export function buildRoleTree(
   nodes: RawAXNode[],
   rootBackendNodeId?: number,
@@ -47,7 +56,6 @@ export function buildRoleTree(
     }
     const role = axValue(raw.role) || "unknown";
     const name = axValue(raw.name);
-    const normalizedRole = role.toLowerCase();
     byId.set(nodeId, tree.length);
     tree.push({
       raw,
@@ -59,14 +67,7 @@ export function buildRoleTree(
           ? Math.floor(raw.backendDOMNodeId)
           : undefined,
       children: [],
-      ...(rootBackendNodeId !== undefined
-        ? {
-            transparent:
-              raw.ignored === true ||
-              ["none", "presentation", "fragment"].includes(normalizedRole) ||
-              (normalizedRole === "generic" && !name),
-          }
-        : {}),
+      ...(rootBackendNodeId !== undefined ? { transparent: isWrapperNode(raw, role, name) } : {}),
     });
   }
 
@@ -153,31 +154,33 @@ export function renderRoleTree(
   options: RoleSnapshotOptions,
   state: { truncated: boolean; recordIframePositions?: boolean; flattenInteractive?: boolean },
   depth = 0,
+  level = 0,
 ): void {
   const node = tree[index]!;
   if (options.maxDepth !== undefined && depth > options.maxDepth) {
     return;
   }
-  if (depth > ROLE_SNAPSHOT_MAX_DEPTH) {
+  if (level > ROLE_SNAPSHOT_MAX_DEPTH) {
     state.truncated = true;
     return;
   }
   if (shouldIncludeRoleNode(node, options)) {
-    const indent = "  ".repeat(state.flattenInteractive && options.interactive ? 0 : depth);
+    const indent = "  ".repeat(state.flattenInteractive && options.interactive ? 0 : level);
     const name = node.name ? ` ${JSON.stringify(node.name)}` : "";
     const ref = node.ref ? ` [ref=${node.ref}]` : "";
     const nth = node.nth !== undefined && node.nth > 0 ? ` [nth=${node.nth}]` : "";
     const value = node.value ? ` value=${JSON.stringify(node.value)}` : "";
     const url = node.url ? ` [url=${node.url}]` : "";
     if (state.recordIframePositions && node.ref && node.frameId) {
-      // A repeated AX child still expands after its first rendered occurrence.
       node.iframeLineIndex ??= output.length;
     }
     output.push(
       `${indent}- ${node.role}${name}${ref}${nth}${roleStateSuffix(node.raw)}${value}${url}${cursorSuffix(node.cursorInfo)}`,
     );
   }
+  const childDepth = depth + (isWrapperNode(node.raw, node.role, node.name) ? 0 : 1);
+  const childLevel = level + (node.transparent ? 0 : 1);
   for (const child of node.children) {
-    renderRoleTree(tree, child, output, options, state, depth + (node.transparent ? 0 : 1));
+    renderRoleTree(tree, child, output, options, state, childDepth, childLevel);
   }
 }

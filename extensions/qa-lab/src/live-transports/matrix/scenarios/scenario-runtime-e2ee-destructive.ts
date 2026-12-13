@@ -764,23 +764,11 @@ export async function runMatrixQaE2eeSyncStateLossCryptoIntactScenario(
     startupVerification: "off",
     userId: account.userId,
   };
+  const setupStartedAt = Date.now() - 1;
+  await replaceMatrixQaGatewayMatrixAccount({ accountConfig, accountId, configPath });
   let driver: MatrixQaE2eeScenarioClient | undefined;
-  let gatewayAccountReplaced = false;
   try {
-    await context.restartGatewayAfterStateMutation(
-      async () => {
-        await replaceMatrixQaGatewayMatrixAccount({
-          accountConfig,
-          accountId,
-          configPath,
-        });
-        gatewayAccountReplaced = true;
-      },
-      {
-        timeoutMs: context.timeoutMs,
-        waitAccountId: accountId,
-      },
-    );
+    await context.waitGatewayAccountReady(accountId, { afterStartAt: setupStartedAt });
     const syncStore = await waitForMatrixSyncStoreWithCursor({
       accountId,
       context,
@@ -802,7 +790,6 @@ export async function runMatrixQaE2eeSyncStateLossCryptoIntactScenario(
       "matrix-e2ee-sync-state-loss-crypto-intact",
       "driver",
     );
-    // Cached client readiness does not imply that this newly created room has synced.
     await driver.waitForJoinedMember({
       roomId,
       timeoutMs: context.timeoutMs,
@@ -850,21 +837,13 @@ export async function runMatrixQaE2eeSyncStateLossCryptoIntactScenario(
     };
   } finally {
     await driver?.stop().catch(() => undefined);
-    if (gatewayAccountReplaced) {
-      await context.restartGatewayAfterStateMutation(
-        async () => {
-          await replaceMatrixQaGatewayMatrixAccount({
-            accountConfig: originalAccountConfig,
-            accountId: restoreAccountId,
-            configPath,
-          });
-        },
-        {
-          timeoutMs: context.timeoutMs,
-          waitAccountId: restoreAccountId,
-        },
-      );
-    }
+    const restoreStartedAt = Date.now() - 1;
+    await replaceMatrixQaGatewayMatrixAccount({
+      accountConfig: originalAccountConfig,
+      accountId: restoreAccountId,
+      configPath,
+    });
+    await context.waitGatewayAccountReady(restoreAccountId, { afterStartAt: restoreStartedAt });
   }
 }
 
@@ -963,5 +942,3 @@ export async function runMatrixQaE2eeHistoryExistsBackupEmptyScenario(
     },
   );
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -37,7 +37,6 @@ export type ChannelIngressLegacyImport = {
   sources: readonly { sourcePath: string; sha256: string; size: number }[];
 };
 
-/** Offline Doctor import: failure tombstones must never pass through pending state. */
 export function importLegacyChannelIngressEntries(params: {
   channelId: string;
   accountId: string;
@@ -155,7 +154,6 @@ export function importLegacyChannelIngressEntries(params: {
           }
           return true;
         });
-        // Source receipts survive queue consumption, operator deletion, and tombstone pruning.
         if (prior.length) {
           if (prior.length !== receipts.length) {
             result.conflicts.push(entry.id);

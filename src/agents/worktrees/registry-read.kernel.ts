@@ -15,7 +15,7 @@ import type {
 } from "./types.js";
 
 type WorktreeRow = Selectable<OpenClawStateKyselyDatabase["worktrees"]>;
-const WORKTREE_RECORD_COLUMNS = [
+export const WORKTREE_RECORD_COLUMNS = [
   "id",
   "repo_fingerprint",
   "repo_root",
@@ -31,7 +31,7 @@ const WORKTREE_RECORD_COLUMNS = [
   "run_end_cleanup_json",
   "gc_protection_json",
 ] as const satisfies readonly (keyof WorktreeRow)[];
-type WorktreeRecordRow = Pick<WorktreeRow, (typeof WORKTREE_RECORD_COLUMNS)[number]>;
+export type WorktreeRecordRow = Pick<WorktreeRow, (typeof WORKTREE_RECORD_COLUMNS)[number]>;
 export type WorktreeRegistryListOptions = { liveOnly?: boolean };
 
 function parseRunEndCleanup(
@@ -118,7 +118,6 @@ export function rowToRecord(row: WorktreeRecordRow): ManagedWorktreeRecord {
   return record;
 }
 
-/** Checkout/owner mutations invalidate deferrals; recording the failed outcome must not. */
 export function worktreeGcRevision(record: ManagedWorktreeRecord): string {
   return JSON.stringify([
     record.path,
@@ -205,7 +204,6 @@ function listLiveRegistryWorktreeIdsInDatabase(db: EngineConnection): string[] {
 }
 
 function listExistingLiveWorktreePathsInDatabase(db: EngineConnection): string[] {
-  // Backups run before Doctor: older stores can lack worktrees or newer record columns.
   if (!tableExists(db, "worktrees")) {
     return [];
   }

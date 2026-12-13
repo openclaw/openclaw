@@ -244,8 +244,11 @@ const config = {
 };
 setRuntimeConfigSnapshot(config, config);
 const { resolveSandboxConfigForAgent } = await import("../../src/agents/sandbox/config.js");
-const { cloneLocalWorkspaceTemplate } =
+const templateOwner =
   await import("../../src/gateway/worker-environments/local-workspace-template.js");
+const baselineClone: unknown = values["baseline-dir"]
+  ? Reflect.get(templateOwner, "cloneLocalWorkspaceTemplate")
+  : undefined;
 const { withWorktreePreparationTiming } =
   await import("../../src/agents/worktrees/preparation-timing.js");
 const { listTemplatesAsync } =
@@ -309,20 +312,44 @@ async function clone(label: string, ref: string, verify = true) {
         };
       },
       () =>
-        withWorktreePreparationTiming("managed", () =>
-          cloneLocalWorkspaceTemplate({
+        withWorktreePreparationTiming("managed", async () => {
+          const inputs = {
             source: repo,
             repoRoot: repo,
             baseCommit,
-            destination,
-            branch: `openclaw/${label}`,
             temporaryRoot: path.join(output, "tmp"),
             templateRoot,
             env: process.env,
             sandbox,
             guard,
-          }),
-        ),
+          };
+          const target = { ...inputs, destination, branch: `openclaw/${label}` };
+          if (typeof baselineClone === "function" && baselineClone.length === 1) {
+            const cloned: unknown = await Reflect.apply(baselineClone, undefined, [target]);
+            return Boolean(cloned);
+          }
+          const selected = await templateOwner.prepareLocalWorkspaceTemplate({
+            ...inputs,
+            buildCacheInputs: [],
+          });
+          assert(selected, "Dependency template is required for the measurement");
+          let outcome: unknown;
+          try {
+            if (typeof baselineClone === "function") {
+              const cloned: unknown = await Reflect.apply(baselineClone, undefined, [
+                selected,
+                target,
+              ]);
+              return Boolean(cloned);
+            }
+            return await selected.clone(target);
+          } catch (error) {
+            outcome = error;
+            throw error;
+          } finally {
+            await selected.record.release(outcome);
+          }
+        }),
     ),
   );
   const elapsedMs = performance.now() - started;

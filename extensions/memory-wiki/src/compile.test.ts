@@ -185,7 +185,7 @@ describe("compileMemoryWikiVault", () => {
   });
 
   it("writes agent directory, relationship, provenance, and privacy reports", async () => {
-    const { config, page: writePage, read } = await createVault();
+    const { rootDir, config, page: writePage, read } = await createVault();
     await writePage("entities/brad.md", {
       pageType: "entity",
       id: "entity.brad",
@@ -245,6 +245,27 @@ describe("compileMemoryWikiVault", () => {
       await expect(read(`reports/${name}.md`)).resolves.toContain(content);
     }
 
+    const privacyReportPath = path.join(rootDir, "reports/privacy-review.md");
+    const generatedReport = await fs.readFile(privacyReportPath, "utf8");
+    const annotatedReport = generatedReport.replace(
+      "---\npageType: report",
+      [
+        "---",
+        "# reviewed by ops on 2026-12-03, do not drop this note",
+        "reviewBy: 4827193056123043861",
+        "reviewVersion: 1.10",
+        "reviewTicket: 007",
+        "pageType: report",
+      ].join("\n"),
+    );
+    expect(annotatedReport).not.toBe(generatedReport);
+    await fs.writeFile(privacyReportPath, annotatedReport, "utf8");
+
+    const recompile = await compileMemoryWikiVault(config);
+
+    await expect(fs.readFile(privacyReportPath, "utf8")).resolves.toBe(annotatedReport);
+    expect(recompile.updatedFiles).not.toContain(privacyReportPath);
+
     const { digest: agentDigest, claims } = expectDefined(
       await loadMemoryWikiCompiledCache(config),
       "compiled cache",
@@ -285,7 +306,6 @@ describe("compileMemoryWikiVault", () => {
         name: "WikiPageNotUtf8Error",
         message: expect.stringContaining(relativePath),
       });
-      // The rewrite never happened: the undecodable byte survived untouched.
       expect(await fs.readFile(pagePath)).toEqual(malformed);
     },
   );

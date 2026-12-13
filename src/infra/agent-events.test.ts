@@ -40,7 +40,6 @@ import {
   sweepStaleRunContexts,
 } from "./agent-run-registry.js";
 import type { AgentRunContext } from "./agent-run-registry.types.js";
-import { emitAgentRunStatusEvent } from "./agent-run-status-events.js";
 
 type AgentEventsModule = {
   events: typeof import("./agent-events.js");
@@ -81,22 +80,6 @@ beforeEach(() => resetAgentEventsForTest());
 afterEach(() => {
   vi.restoreAllMocks();
   resetAgentEventsForTest();
-});
-
-test("emits typed run startup status with run context", () => {
-  registerRun("run", { sessionKey: "session", agentId: "main" });
-  const events = captureEvents();
-  emitAgentRunStatusEvent({ runId: "run", phase: "preparing_workspace" });
-  expect(events).toEqual([
-    expect.objectContaining({
-      runId: "run",
-      seq: 1,
-      stream: "run_status",
-      sessionKey: "session",
-      agentId: "main",
-      data: { phase: "preparing_workspace" },
-    }),
-  ]);
 });
 
 test("publishes only projection-relevant run context changes", () => {
@@ -305,6 +288,44 @@ test("stamps lifecycle session identity and refreshes it after rotation (#88538)
   ]);
 });
 
+test("stamps only the owning exec continuation start with a read-only in-process source", () => {
+  const seen = captureEvents();
+  const context = {
+    agentId: "main",
+    sessionKey: "agent:main:continuation",
+    sessionId: "conversation",
+    execSourceRunId: "launch-A",
+  };
+  registerRun("continuation-B", context);
+  registerRun("ordinary", { ...context, execSourceRunId: undefined });
+  const start = {
+    runId: "continuation-B",
+    stream: "lifecycle",
+    data: { phase: "start", startedAt: 1_234 },
+    execSourceRunId: "forged",
+  };
+  emitAgentEvent(start);
+  emitAgentEvent({ ...start, sessionKey: "agent:main:unrelated" });
+  emitAgentEvent({ ...start, sessionId: "replaced-conversation" });
+  emitAgentEvent({ ...start, runId: "ordinary" });
+  emitAgentEvent({ ...start, data: { phase: "end" } });
+  emitAgentEvent({ ...start, stream: "tool" });
+
+  expect(seen[0]?.runId).toBe("continuation-B");
+  expect(Object.getOwnPropertyDescriptor(seen[0]!, "execSourceRunId")).toEqual({
+    value: "launch-A",
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  });
+  expect(Reflect.set(seen[0]!, "execSourceRunId", "replacement")).toBe(false);
+  expect(JSON.stringify(seen[0])).not.toContain('"execSourceRunId"');
+  expect({ ...seen[0] }).not.toHaveProperty("execSourceRunId");
+  for (const event of seen.slice(1)) {
+    expect(event).not.toHaveProperty("execSourceRunId");
+  }
+});
+
 test("rejects lifecycle starts without a finite producer timestamp", () => {
   const seen = captureEvents();
   sendEvent("missing", "lifecycle", { phase: "start" });
@@ -378,7 +399,6 @@ test("keeps hidden routing private while preserving lifecycle persistence identi
   for (const key of ["lifecycleGeneration", ...Object.keys(privateRouting)]) {
     expect(Object.keys(event)).not.toContain(key);
   }
-  // Fixed metadata must not allocate an intermediate descriptor collection per delta.
   expect(
     collectDescriptors.mock.calls.filter(([target]) => received.some((entry) => entry === target)),
   ).toHaveLength(0);
@@ -601,7 +621,6 @@ test("captures runtime delivery before listeners and independently for nested em
 test("skips a removed registration while its replacement starts with the next event", () => {
   const seen: number[] = [];
   const listener = (event: AgentEventPayload) => seen.push(event.seq);
-  // Keep the bucket alive when the original registration is removed.
   onAgentEventForRun("run", () => {});
   const remove = onAgentEventForRun("run", listener);
   onAgentRuntimeEvent(
@@ -669,7 +688,6 @@ describe("agent event routing after cancellation", () => {
             }
           }),
         );
-        // Cancellation publishes in another scope sharing the same registration.
         await withGeneration(generation, async () => {
           expect(emit({ phase, aborted: true, stopReason: "aborted" })).toBe(true);
         });
@@ -777,7 +795,6 @@ describe("agent event routing after cancellation", () => {
         projectSessionMessages: messages,
         projectSessionLifecycle: false,
       });
-      // Registration follows admission; compaction can rebind before the first event.
       await Promise.resolve();
       registerRun(runId, { sessionId: "compacted-session" });
       const lifecycle = createAgentCommandLifecycle({
@@ -854,7 +871,6 @@ describe("agent event routing after cancellation", () => {
         });
         expect(emit()).toBe(true);
       });
-      // The old execution cannot stamp an event with its replacement's live identity.
       expect(emit()).toBe(false);
       clearRun("shared");
     });
@@ -870,7 +886,6 @@ describe("agent event routing after cancellation", () => {
 
   it("extends a retained v2026.9.4 scope without replacing its execution owner", async () => {
     const lifecycleGeneration = readGeneration();
-    // Released updaters can retain this exact shape while loading current runtime aliases.
     const storage = resolveGlobalSingleton(
       Symbol.for("openclaw.agentEvents.executionContext"),
       () =>

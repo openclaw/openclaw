@@ -118,7 +118,6 @@ export function resolveProbeBudgetMs(
   return overallMs;
 }
 
-/** Normalizes user-entered SSH targets, accepting both raw targets and `ssh host` input. */
 export function sanitizeSshTarget(value: unknown): string | null {
   return normalizeOptionalString(value)?.replace(/^ssh\s+/, "") ?? null;
 }
@@ -209,7 +208,6 @@ export function extractConfigSummary(snapshotUnknown: unknown) {
   };
 }
 
-/** Returns true when auth succeeded enough to connect but lacks the read scope. */
 export function isScopeLimitedProbeFailure(probe: GatewayProbeResult): boolean {
   if (probe.ok || !probe.gatewayReached) {
     return false;
@@ -220,17 +218,14 @@ export function isScopeLimitedProbeFailure(probe: GatewayProbeResult): boolean {
   return LEGACY_MISSING_SCOPE_PATTERN.test(probe.error ?? "");
 }
 
-/** Returns true when the gateway connection was established but a later probe failed. */
 export function isPostConnectProbeFailure(probe: GatewayProbeResult): boolean {
   return !probe.ok && probe.gatewayReached === true;
 }
 
-/** Returns true when the probe established any gateway connection. */
 export function isProbeReachable(probe: GatewayProbeResult): boolean {
   return probe.ok || probe.gatewayReached === true;
 }
 
-// Strongest capability first; the same vocabulary owns probe selection and display.
 const gatewayProbeCapabilities = [
   { capability: "admin_capable", label: "admin-capable", color: "info" },
   { capability: "write_capable", label: "write-capable", color: "info" },

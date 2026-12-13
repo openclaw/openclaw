@@ -26,6 +26,7 @@ import {
 import type { createUsageAccumulator } from "../usage-accumulator.js";
 import {
   mergeAttemptRunStatsIntoAccumulator,
+  mergeAttemptToolSummaryIntoAccumulator,
   mergeUsageIntoAccumulator,
 } from "../usage-accumulator.js";
 import { resolveCurrentAttemptAssistant } from "./attempt-terminal-evidence.js";
@@ -47,6 +48,7 @@ import { resolveReplayInvalidFlag } from "./incomplete-turn-resolution.js";
 import { handleRetryLimitExhaustion } from "./retry-limit.js";
 import type { prepareAndDispatchEmbeddedRunAttempt } from "./run-attempt-dispatch.js";
 import {
+  buildTraceToolSummary,
   hasCompletedModelProgressForIdleBreaker,
   normalizeEmbeddedRunAttemptResult,
 } from "./run-attempt-result.js";
@@ -95,7 +97,6 @@ export async function normalizeEmbeddedRunAttempt(input: {
     try {
       runInput.laneController.throwIfAborted();
     } catch (error) {
-      // Preserve positive execution evidence when cancellation discards the result.
       if (
         error instanceof Error &&
         isAbortError(error) &&
@@ -107,7 +108,6 @@ export async function normalizeEmbeddedRunAttempt(input: {
       throw error;
     }
   };
-  // Completed attempt facts must survive cancellation while user persistence settles.
   const attemptCompactionCount = Math.max(0, attempt.compactionCount ?? 0);
   const recordedCompactionCount = input.recordedCompactionCount ?? 0;
   input.contextRecoveryState.autoCompactionCount += Math.max(
@@ -115,7 +115,6 @@ export async function normalizeEmbeddedRunAttempt(input: {
     attemptCompactionCount - recordedCompactionCount,
   );
   if (attemptCompactionCount > recordedCompactionCount) {
-    // Returned counts carry no ordering relative to model observations.
     input.contextRecoveryState.currentContextSnapshot = { tokens: undefined };
   }
   if (
@@ -130,12 +129,9 @@ export async function normalizeEmbeddedRunAttempt(input: {
   }
   await sessionPromptState.waitForCurrentUserMessagePersistence();
   sessionPromptState.suppressNextUserMessagePersistence = sessionPromptState.activePrompt.persisted;
-  // Parent Stop can revoke attempt callbacks before they run. The lane signal,
-  // not a callback-derived latch, owns cancellation after persistence settles.
   assertNotAborted();
   const {
     terminal,
-    preflightRecovery,
     sessionIdUsed,
     sessionFileUsed,
     lastAssistant: sessionLastAssistant,
@@ -149,7 +145,7 @@ export async function normalizeEmbeddedRunAttempt(input: {
     assistant: attemptAssistant,
     abortSignal: params.abortSignal,
   });
-  const { outcome: terminalOutcome, signalOwnedInterruption } = terminalState;
+  const { outcome: terminalOutcome } = terminalState;
   const terminalAborted = isEmbeddedRunTerminalAbort(terminalOutcome);
   const terminalTimedOut = isEmbeddedRunTerminalTimeout(terminalOutcome);
   const terminalInterrupted = isEmbeddedRunTerminalInterrupted(terminalOutcome);
@@ -162,7 +158,6 @@ export async function normalizeEmbeddedRunAttempt(input: {
       aborted: terminalAborted,
     });
   };
-  // Detached runs may fork a foreground transcript whose id they must never adopt.
   if (params.sessionPersistence !== "detached") {
     const previousSessionId = sessionPromptState.sessionId;
     const previousSessionFile = sessionPromptState.sessionFile;
@@ -194,14 +189,17 @@ export async function normalizeEmbeddedRunAttempt(input: {
       const marker = parseSqliteSessionFileMarker(sessionFileUsed);
       if (marker) {
         const retainedSessionKey = sessionPromptState.sessionTarget?.sessionKey;
-        const entries = await readSessionEntrySummariesInWorker({
-          agentId: marker.agentId,
-          storePath: marker.storePath,
-        });
-        assertCurrent();
         const retainedLookupKey = retainedSessionKey
           ? resolveSqliteSessionKey(retainedSessionKey, marker.agentId)
           : undefined;
+        const entries = await readSessionEntrySummariesInWorker({
+          agentId: marker.agentId,
+          storePath: marker.storePath,
+          sessionId: marker.sessionId,
+          sessionKeys: retainedLookupKey ? [retainedLookupKey] : [],
+          fields: [],
+        });
+        assertCurrent();
         const successorSessionKey = resolveLegacyCompactionSessionKey(
           entries,
           marker.sessionId,
@@ -299,8 +297,6 @@ export async function normalizeEmbeddedRunAttempt(input: {
   const lastAssistantUsage = normalizeAssistantUsageForContext(sessionLastAssistant);
   const currentAttemptAssistantUsage = normalizeAssistantUsageForContext(currentAttemptAssistant);
   const promptCacheLastCallUsage = normalizeUsage(attempt.promptCache?.lastCallUsage as UsageLike);
-  // Current-attempt evidence is newest. The session assistant is only a transcript fallback
-  // and can predate a carried attempt snapshot after transcript rewrites or compaction.
   const callUsage = resolveLatestCallUsage({
     currentAttemptCandidates: [
       attempt.attemptUsage?.contextUsage ? attempt.attemptUsage : undefined,
@@ -313,31 +309,18 @@ export async function normalizeEmbeddedRunAttempt(input: {
   const attemptUsage = attempt.attemptUsage ?? callUsage.currentAttempt;
   mergeUsageIntoAccumulator(input.usageAccumulator, attemptUsage);
   mergeAttemptRunStatsIntoAccumulator(input.usageAccumulator, attempt);
+  mergeAttemptToolSummaryIntoAccumulator(input.usageAccumulator, buildTraceToolSummary(attempt));
   if (isSqliteTranscriptMutationConflict(promptError)) {
-    // Never rebase this answer onto a newer user turn. The completion owner may
-    // readmit its original input only when the entire failed run had no effects.
     if (promptError instanceof Error && isEmbeddedRunReplaySafe(input.replayState, attempt)) {
       throw new ReplaySafeTranscriptConflictError(promptError);
     }
     throw promptError;
   }
-  // A real mid-turn truncation rewrites the context after earlier usage observations.
-  // Keep billing accumulated, but do not carry that pre-mutation context into the retry.
-  const contextMutatedByMidTurnTruncation =
-    preflightRecovery?.handled === true &&
-    preflightRecovery.source === "mid-turn" &&
-    (preflightRecovery.truncatedCount ?? 0) > 0;
-  const lastRunPromptUsage = contextMutatedByMidTurnTruncation
-    ? { contextUsage: { state: "unavailable" as const } }
-    : callUsage.latest;
+  const lastRunPromptUsage = callUsage.latest;
   const nativeContext = attempt.attemptUsage?.contextUsage;
   if (runtime.pluginHarnessOwnsTransport && nativeContext) {
-    // The native producer orders its final context observation against its own compactions.
     input.contextRecoveryState.currentContextSnapshot = {
-      tokens:
-        !contextMutatedByMidTurnTruncation && nativeContext.state === "available"
-          ? nativeContext.totalTokens
-          : undefined,
+      tokens: nativeContext.state === "available" ? nativeContext.totalTokens : undefined,
     };
   }
   const breakerStep = stepIdleTimeoutBreaker(input.idleTimeoutBreakerState, {
@@ -377,7 +360,6 @@ export async function normalizeEmbeddedRunAttempt(input: {
       }),
       replayInvalid: input.replayState.replayInvalid ? true : undefined,
     });
-    // Escalating provider failures throw above; only returned results carry a terminal stop.
     result.meta.modelFallbackStopReason = "idle_timeout_circuit_breaker";
     return { action: "complete" as const, result };
   }
@@ -413,26 +395,6 @@ export async function normalizeEmbeddedRunAttempt(input: {
     attemptAssistant?.stopReason === "error"
       ? attemptAssistant.errorMessage?.trim() || formattedAssistantErrorText
       : undefined;
-  if (!signalOwnedInterruption && !preparedRuntime.nativeModelOwned && preflightRecovery?.handled) {
-    const retryingFromTranscript = preflightRecovery.source === "mid-turn";
-    log.info(
-      `[context-overflow-precheck] early recovery route=${preflightRecovery.route} completed for ${provider}/${modelId}; ` +
-        (retryingFromTranscript ? "retrying from current transcript" : "retrying prompt"),
-    );
-    if (retryingFromTranscript) {
-      if ((preflightRecovery.truncatedCount ?? 0) > 0) {
-        sessionPromptState.markOwnedTranscriptRetry();
-      }
-      sessionPromptState.continueFromCurrentTranscript({ replayCurrentUserTurn: true });
-    }
-    return {
-      action: "retry" as const,
-      retryKind: "recovery" as const,
-      bootstrapPromptWarningSignaturesSeen,
-      lastRunPromptUsage,
-      replayState,
-    };
-  }
   return {
     action: "proceed" as const,
     bootstrapPromptWarningSignaturesSeen,

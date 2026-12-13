@@ -1,4 +1,3 @@
-// Discord tests cover channel.conversation plugin behavior.
 import { describe, expect, it, vi } from "vitest";
 import { resolveDiscordInboundConversation } from "./channel.conversation.js";
 

@@ -17,7 +17,6 @@ type WorkerOwnedPendingPlacement = Extract<
   { state: "active" | "draining" }
 >;
 
-/** Carry the prepared Move's authority across the caller's final teardown await. */
 export function createPendingGatewayMovePreparation(deps: PlacementRecoveryDeps) {
   const { placements } = deps;
   return async (
@@ -50,7 +49,6 @@ export function createPendingGatewayMovePreparation(deps: PlacementRecoveryDeps)
   };
 }
 
-/** Caller holds the session/result fence and existing workspace command queue. */
 export async function settleRepositoryDiskGatewayMove(params: {
   deps: Pick<PlacementRecoveryDeps, "placements" | "environments" | "prepareGatewayMove">;
   placement: WorkerOwnedPendingPlacement;
@@ -148,8 +146,6 @@ export async function settleRepositoryDiskGatewayMove(params: {
       await placements.closeWorkerTurnToolState(turnClaim);
     }
     assertCurrent();
-    // Custody retirement is committed. The original environment owner now settles
-    // exact-receipt cleanup; a lost reply retains this result for the next sweep.
     await environments.reclaim(placement.environmentId);
     return await completeWorkerWorkspaceTeardown({
       placements,

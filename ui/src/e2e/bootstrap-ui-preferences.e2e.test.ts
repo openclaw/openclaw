@@ -15,6 +15,88 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
+  it.each(["confirmed", "failed"] as const)(
+    "keeps the document profile's theme while the Gateway confirms the viewer (%s)",
+    async (outcome) => {
+      await suite.withPage(
+        { colorScheme: "dark", viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
+        async ({ page }) => {
+          const profileId = "synthetic-pending-viewer";
+          const config = { ui: { prefs: { sidebarEntries: ["route:cron"] } } };
+          // Operator config read after hello; it must apply whether or not identity resolves.
+          const liveConfig = { ui: { prefs: { ...config.ui.prefs, locale: "de" } } };
+          const entries = { "ui.theme": "phosphor", "ui.themeMode": "dark" };
+          // Presence omits the viewer, so its identity arrives only through users.self.
+          const scenario = {
+            authMethod: "trusted-proxy" as const,
+            authMode: "trusted-proxy" as const,
+            awaitInitialRoster: false,
+            deferredMethods: ["users.self"],
+            historyMessages: [{ role: "assistant", content: "Pending viewer ready." }],
+            featureMethods: [...defaultControlUiFeatureMethods, "config.get"],
+            methodResponses: {
+              "config.get": {
+                config: liveConfig,
+                runtimeConfig: liveConfig,
+                hash: "pending-viewer",
+              },
+              "users.prefs.get": { status: "ok", entries },
+            },
+          };
+          const gateway = await installMockGateway(page, scenario);
+          const bootstrap = {
+            ...createControlUiMockBootstrapConfig(scenario),
+            preferences: { profileId, config, entries },
+          };
+          await page.route("**/control-ui-config.json", (route) =>
+            route.fulfill({ json: bootstrap }),
+          );
+          await installControlUiMockBootstrapDocument(page, bootstrap);
+          await page.addInitScript(() => {
+            // A returning browser already mirrors the profile theme for first paint.
+            const gatewayUrl = `ws://${location.host}`;
+            localStorage.setItem(
+              `openclaw.control.settings.v1:${gatewayUrl}`,
+              JSON.stringify({ gatewayUrl, theme: "phosphor", themeMode: "dark" }),
+            );
+            const frames: string[] = [];
+            Reflect.set(window, "pendingViewerThemes", frames);
+            const sample = () => {
+              const theme = document.documentElement.dataset.theme;
+              if (theme && frames.at(-1) !== theme) {
+                frames.push(theme);
+              }
+              requestAnimationFrame(sample);
+            };
+            requestAnimationFrame(sample);
+          });
+          await page.goto(`${suite.server.baseUrl}chat/main/dashboard/synthetic-pending-viewer`);
+          await page.getByText("Pending viewer ready.", { exact: true }).waitFor();
+          await gateway.waitForRequest("users.self");
+          // Leave the connected shell time to reconcile before the viewer is confirmed.
+          await gateway.waitForRequest("config.get");
+          await page.waitForTimeout(300);
+          if (outcome === "confirmed") {
+            await gateway.resolveDeferred("users.self", {
+              profile: { id: profileId, displayName: "Pending Viewer", emails: [], updatedAt: 1 },
+            });
+            await gateway.waitForRequest("users.prefs.get");
+          } else {
+            await gateway.rejectDeferred("users.self", {
+              code: "UNAVAILABLE",
+              message: "Synthetic identity read failure",
+            });
+          }
+          await page.locator("html[lang='de']").waitFor();
+          await page.waitForTimeout(300);
+          expect(await page.evaluate(() => Reflect.get(window, "pendingViewerThemes"))).toEqual(
+            outcome === "confirmed" ? ["phosphor"] : expect.arrayContaining(["phosphor"]),
+          );
+        },
+      );
+    },
+  );
+
   it("paints document preferences before hello, skips boot reads, and refreshes a sibling-tab change", async () => {
     await suite.withPage(
       { viewport: { width: 1440, height: 900 }, serviceWorkers: "block" },

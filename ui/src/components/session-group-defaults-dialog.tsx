@@ -54,7 +54,7 @@ export function showSessionGroupDefaultsDialog(options: Options): Promise<void> 
   return withPromiseModalHost<void>({ signal: options.signal, value: undefined }, (modal) => {
     const { finish, render } = modal;
     const [cwd, setCwd] = createSignal(options.defaults.cwd);
-    const [worktree, setWorktree] = createSignal(false);
+    const [worktree, setWorktree] = createSignal(options.defaults.worktree);
     let repositoryStatus: RepositoryStatus = "checking";
     const [inspection, setInspection] = createSignal<Promise<RepositoryStatus>>();
     let repositoryRequestToken = 0;
@@ -108,16 +108,18 @@ export function showSessionGroupDefaultsDialog(options: Options): Promise<void> 
 
     const applyFolder = (path: string) => {
       const nextCwd = path.trim();
+      if (nextCwd !== cwd().trim()) {
+        setWorktree(false);
+      }
       setCwd(nextCwd);
       showPickerRoot();
       closePicker();
-      void inspectRepository(false, nextCwd);
+      void inspectRepository(nextCwd);
     };
 
-    const inspectRepository = (restoreSavedWorktree: boolean, path: string) => {
+    const inspectRepository = (path: string) => {
       const requestToken = ++repositoryRequestToken;
       repositoryStatus = "checking";
-      setWorktree(false);
       setAttempt(undefined);
       const result = (async () => {
         let status: RepositoryStatus;
@@ -131,7 +133,6 @@ export function showSessionGroupDefaultsDialog(options: Options): Promise<void> 
         }
         if (requestToken === repositoryRequestToken) {
           repositoryStatus = status;
-          setWorktree(status === "git" && restoreSavedWorktree && options.defaults.worktree);
         }
         return status;
       })();
@@ -360,7 +361,7 @@ export function showSessionGroupDefaultsDialog(options: Options): Promise<void> 
                 class="btn"
                 disabled={saving()}
                 onClick={() => {
-                  void inspectRepository(cwd().trim() === options.defaults.cwd.trim(), cwd());
+                  void inspectRepository(cwd());
                   props.onRetry?.();
                 }}
               >
@@ -500,7 +501,7 @@ export function showSessionGroupDefaultsDialog(options: Options): Promise<void> 
       );
     }
     render(() => <Dialog />);
-    void inspectRepository(true, options.defaults.cwd);
+    void inspectRepository(options.defaults.cwd);
   }).finally(() => {
     active = false;
   });

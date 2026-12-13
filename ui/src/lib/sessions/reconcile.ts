@@ -10,7 +10,7 @@ import {
 import {
   isPersistedSessionRow,
   isSessionRowOutsideResultScope,
-  matchesExistingSession,
+  createExistingSessionMatcher,
   parseSessionChangedEvent,
   preserveRosterPresentationMetadata,
   reconcileParsedSessionChangedRow,
@@ -149,9 +149,7 @@ function reconcileSessionChangedSnapshot(
   const [info] = parsed;
   const selectedGlobalAgentId = info?.agentId ?? options.selectedGlobalAgentId ?? null;
   const existing = info
-    ? result?.sessions.find((candidate) =>
-        matchesExistingSession(candidate, info.key, selectedGlobalAgentId),
-      )
+    ? result?.sessions.find(createExistingSessionMatcher(info.key, selectedGlobalAgentId))
     : undefined;
   const { row, admittedRow, reconciled, eventTs, ownershipChanged, disposition, ...eventResult } =
     reconcileParsedSessionChangedRow(existing, parsed, options, project);
@@ -193,17 +191,14 @@ export function reconcileSessionChanged(
   for (const snapshot of sessionChangedSnapshots(payload)) {
     const parsed = parseSessionChangedEvent(snapshot);
     const info = parsed?.[0];
-    if (
-      info &&
-      (!accepts(info) ||
-        (snapshot !== payload &&
-          nextResult?.sessions.some(
-            (row) =>
-              matchesExistingSession(row, info.key, info.agentId) &&
-              row.sessionId !== info.sessionId,
-          )))
-    ) {
+    if (info && !accepts(info)) {
       continue;
+    }
+    if (info && snapshot !== payload) {
+      const matches = createExistingSessionMatcher(info.key, info.agentId);
+      if (nextResult?.sessions.some((row) => row.sessionId !== info.sessionId && matches(row))) {
+        continue;
+      }
     }
     const changed = reconcileSessionChangedSnapshot(nextResult, parsed, options, project);
     primary ??= changed;
@@ -249,12 +244,8 @@ export function reconcileSessionHistory(
       sessions,
     };
   }
-  const matching = result.sessions.find((candidate) =>
-    matchesExistingSession(
-      candidate,
-      row.key,
-      row.agentId ?? options.selectedGlobalAgentId ?? null,
-    ),
+  const matching = result.sessions.find(
+    createExistingSessionMatcher(row.key, row.agentId ?? options.selectedGlobalAgentId ?? null),
   );
   const nextDefaults = defaults
     ? preserveOmittedThinkingMetadata(defaults, result.defaults)

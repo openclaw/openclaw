@@ -37,15 +37,12 @@ import { resolveCodexToolAbortTerminalReason } from "./tool-abort-terminal-reaso
 
 const CODEX_DYNAMIC_TOOL_TIMEOUT_MS = 90_000;
 const CODEX_DYNAMIC_TOOL_MAX_TIMEOUT_MS = 600_000;
-// timeoutSeconds is an inner tool budget. Keep enough outer-watchdog headroom
-// for bounded setup RPCs and the tool's structured timeout result to complete.
 const CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS = 30_000;
 const CODEX_DYNAMIC_IMAGE_GENERATION_TOOL_TIMEOUT_MS = 120_000;
 const CODEX_DYNAMIC_COMPUTER_GATEWAY_TIMEOUT_MS = 30_000;
 const CODEX_DYNAMIC_COMPUTER_COMPLETION_GRACE_MS = 30_000;
 const CODEX_DYNAMIC_IMAGE_TOOL_TIMEOUT_MS = 60_000;
 const CODEX_DYNAMIC_MESSAGE_TOOL_TIMEOUT_MS = 600_000;
-/** Outer default for collector waits: full swarm budget plus completion grace. */
 const CODEX_DYNAMIC_AGENTS_WAIT_TOOL_TIMEOUT_MS =
   CODEX_DYNAMIC_TOOL_MAX_TIMEOUT_MS + CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS;
 const LOG_FIELD_MAX_LENGTH = 160;
@@ -137,16 +134,11 @@ function formatDynamicToolTimeoutDetails(params: {
   };
 }
 
-/**
- * Runs a dynamic tool call with run-abort and the budget prepared by
- * resolveDynamicToolCallTimeoutMs, preserving tool-specific completion grace.
- */
 type DynamicToolCallExecutionParams = {
   call: CodexDynamicToolCallParams;
   toolBridge: Pick<CodexDynamicToolBridge, "handleToolCall" | "consumeToolExecutionSnapshot"> &
     Partial<Pick<CodexDynamicToolBridge, "sideEffectOwnerKeyForTool">>;
   signal: AbortSignal;
-  /** Null retains an admitted unlimited parent wait, still subject to cancellation. */
   timeoutMs: number | null;
   toolMeta?: string;
   toolCallOrdinal?: number;
@@ -160,8 +152,6 @@ export async function handleDynamicToolCallWithTimeout(
   params: DynamicToolCallExecutionParams,
 ): Promise<CodexDynamicToolRuntimeResponse> {
   return await runWithAsyncWorkResources(async (onAcquired) => {
-    // Timeout or run abort can win while a tool ignores cancellation. Keep the
-    // private observer terminal result exactly once across those competing paths.
     let didNotifyAgentToolResult = false;
     const conservativeRaceResponses = new WeakSet<CodexDynamicToolRuntimeResponse>();
     const finalizeTerminal = (response: CodexDynamicToolRuntimeResponse) => {
@@ -169,8 +159,6 @@ export async function handleDynamicToolCallWithTimeout(
         params.call.callId,
       );
       const ownerKey = params.toolBridge.sideEffectOwnerKeyForTool?.(params.call.tool);
-      // The host observer owns active wrapper state. A bridge snapshot is only needed
-      // after that wrapper settles while result post-processing remains pending.
       const observedExecutionStarted =
         executionSnapshot?.executionStarted ??
         (conservativeRaceResponses.has(response) ? undefined : response.executionStarted);
@@ -210,8 +198,6 @@ export async function handleDynamicToolCallWithTimeout(
       }
       return response;
     };
-    // The host observer replaces these conservative facts with exact boundary evidence.
-    // Direct/older callers without one must still treat a raced terminal as dispatched.
     const createFailedAfterPossibleDispatch = (
       message: string,
       terminalReason: CodexDynamicToolDiagnosticTerminalReason,
@@ -274,8 +260,6 @@ export async function handleDynamicToolCallWithTimeout(
       const message = "OpenClaw dynamic tool call aborted.";
       const terminalReason = resolveCodexToolAbortTerminalReason(params.signal);
       controller.abort(params.signal.reason ?? new Error(message));
-      // Accepted queued admission can retain cancellation after the tool result;
-      // cancellation must not publish a second outcome for that completed call.
       if (toolCallSettled) {
         return;
       }
@@ -290,11 +274,13 @@ export async function handleDynamicToolCallWithTimeout(
       operationReleased = true;
       params.signal.removeEventListener("abort", abortFromRun);
       if (!controller.signal.aborted) {
-        controller.abort(new Error("OpenClaw dynamic tool call finished."));
+        const stackTraceLimit = Error.stackTraceLimit;
+        Error.stackTraceLimit = 0;
+        const reason = new Error("OpenClaw dynamic tool call finished.");
+        Error.stackTraceLimit = stackTraceLimit;
+        controller.abort(reason);
       }
     };
-    // The same signal stays live only through host-owned tracked admission work.
-    // No permission is transferred: run/scope/expiry guards still revalidate it.
     onAcquired({ release: releaseOperation, releaseBeforeResultWhenIdle: true });
     const { timeoutMs } = params;
     if (timeoutMs !== null) {
@@ -350,8 +336,6 @@ export async function handleDynamicToolCallWithTimeout(
       clearTimeout(timeout);
       toolCallSettled = true;
       if (!completedSuccessfully || timedOut || controller.signal.aborted) {
-        // Failure/cancellation does not retain an operation merely because its
-        // accepted continuation has not observed the authority failure yet.
         releaseOperation();
       }
     }
@@ -368,7 +352,6 @@ function readDynamicToolResponseText(response: CodexDynamicToolCallResponse): st
   return text || "OpenClaw dynamic tool call failed.";
 }
 
-/** Strips OpenClaw-only metadata before sending a dynamic tool response to Codex. */
 export function toCodexDynamicToolProtocolResponse(
   response: CodexDynamicToolRuntimeResponse,
 ): CodexDynamicToolCallResponse {
@@ -413,8 +396,6 @@ export function resolveDynamicToolCallTimeoutMs(params: {
   parentTimeoutMs?: number;
 }): number | null {
   if (params.call.tool === "autoreview" && params.parentTimeoutMs !== undefined) {
-    // The canonical helper plans passes after preparation. The admitted parent
-    // owns their total lifetime; its original deadline and abort signal stay live.
     return params.parentTimeoutMs >= MAX_TIMER_TIMEOUT_MS
       ? null
       : addSafeTimeoutDelayGraceMs(
@@ -423,17 +404,14 @@ export function resolveDynamicToolCallTimeoutMs(params: {
         );
   }
   const args = isJsonObject(params.call.arguments) ? params.call.arguments : undefined;
-  if (params.call.tool === "node_exec") {
-    const executionTimeoutMs = params.toolBridge?.availableTools
-      .find((tool) => tool.name === params.call.tool)
-      ?.getExecutionTimeoutMs?.(params.call.arguments);
-    if (executionTimeoutMs !== undefined) {
-      // Foreground node execution owns its command and transport budgets.
-      return addSafeTimeoutDelayGraceMs(
-        executionTimeoutMs,
-        CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
-      );
-    }
+  const executionTimeoutMs = params.toolBridge?.availableTools
+    .find((tool) => tool.name === params.call.tool)
+    ?.getExecutionTimeoutMs?.(params.call.arguments);
+  if (executionTimeoutMs !== undefined) {
+    return addSafeTimeoutDelayGraceMs(
+      executionTimeoutMs,
+      CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
+    );
   }
   if (
     params.call.tool === "openclaw" ||
@@ -441,28 +419,28 @@ export function resolveDynamicToolCallTimeoutMs(params: {
     (params.call.tool === "secrets" && args?.action === "request")
   ) {
     try {
-      // Human entry owns a validated wait longer than ordinary tool execution.
-      // OpenClaw delegation uses that default for its ten-minute approval plus
-      // staging/application; it has no model-authored timeout override.
       const timeoutSeconds = params.call.tool === "openclaw" ? undefined : args?.timeoutSeconds;
       return (
         normalizeQuestionTimeoutSeconds(timeoutSeconds) * 1_000 +
         CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS
       );
     } catch {
-      // Invalid input still reaches the tool's validation under the ordinary watchdog.
       return CODEX_DYNAMIC_TOOL_TIMEOUT_MS;
     }
   }
   if (params.call.tool === "computer") {
     return clampDynamicToolTimeoutMs(readComputerToolTimeoutMs(params.call.arguments));
   }
-  // The message tool's `timeoutMs` is a Gateway transport budget. Its outer
-  // watchdog must also cover bounded same-key reconciliation after that timer.
+  const browserTimeoutMs =
+    params.call.tool === "browser" ? readPositiveFiniteTimeoutMs(args?.timeoutMs) : undefined;
+  if (browserTimeoutMs !== undefined) {
+    return clampDynamicToolTimeoutMs(
+      browserTimeoutMs + CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
+    );
+  }
   if (params.call.tool === "message") {
     return CODEX_DYNAMIC_MESSAGE_TOOL_TIMEOUT_MS;
   }
-  // Collector waits need the full swarm budget plus grace for their structured timeout.
   const isCollectorWait = params.call.tool === "agents_wait";
   return clampDynamicToolTimeoutMs(
     readDynamicToolCallTimeoutMs(params.call.arguments) ??
@@ -472,7 +450,6 @@ export function resolveDynamicToolCallTimeoutMs(params: {
   );
 }
 
-/** Transport guard stays outside the handler's bounded tool wait and completion grace. */
 export function resolveDynamicToolServerRequestTimeoutMs(
   call?: CodexDynamicToolCallParams,
 ): number {
@@ -489,15 +466,11 @@ function readComputerToolTimeoutMs(value: JsonValue | undefined): number {
   const action = typeof args?.action === "string" ? args.action : undefined;
   const gatewayTimeoutMs =
     readPositiveFiniteTimeoutMs(args?.timeoutMs) ?? CODEX_DYNAMIC_COMPUTER_GATEWAY_TIMEOUT_MS;
-  // Node discovery can make two calls when it falls back from node.list to the
-  // legacy pairing list. Screenshot/wait then capture once; input also acts.
   const gatewayCallCount = action === "screenshot" || action === "wait" ? 3 : 4;
   const durationMs =
     action === "wait" || action === "hold_key"
       ? Math.max(0, Number(args?.duration) || 0) * 1000
       : 0;
-  // `timeoutMs` is a per-Gateway-call transport budget, not the whole dynamic
-  // tool deadline. Computer use can resolve a node, perform/wait, then capture.
   return (
     durationMs + gatewayCallCount * gatewayTimeoutMs + CODEX_DYNAMIC_COMPUTER_COMPLETION_GRACE_MS
   );
@@ -557,8 +530,6 @@ function readTimeoutSecondsAsMs(value: unknown): number | undefined {
 }
 
 function readDynamicToolTimeoutSecondsAsMs(value: unknown): number | undefined {
-  // Model-facing timeoutSeconds schemas use integers. Reject malformed
-  // fractions instead of silently shortening the caller's budget.
   const seconds = asFiniteNumberInRange(value, { min: 1 });
   return seconds !== undefined && Number.isInteger(seconds) ? seconds * 1000 : undefined;
 }

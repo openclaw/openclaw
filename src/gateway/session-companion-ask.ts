@@ -7,7 +7,7 @@ import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-contex
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { isTimeoutError, isFailoverError } from "../agents/failover/error.js";
 import type { SessionEntryCreateWithTranscriptOptions } from "../config/sessions/session-accessor.js";
-import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
@@ -146,6 +146,7 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
     selectionContext?: string;
     attachments?: ChatAttachment[];
     selection?: SessionCompanionAskSelection;
+    entry?: SessionEntry;
     connId: string;
     ownerId: string;
     operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -160,12 +161,7 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
     if (!sessionKey || !agentId || !question || params.isDisposed() || request.signal?.aborted) {
       throw new SessionCompanionAskError("unavailable", "Side chat is unavailable.");
     }
-    const assertSourceCurrent = request.operatorAuthority
-      ? composeSessionSourceAssertion([
-          request.assertSourceCurrent,
-          request.operatorAuthority.assertCurrent,
-        ])
-      : request.assertSourceCurrent;
+    const assertSourceCurrent = request.assertSourceCurrent;
     assertSourceCurrent?.();
     const requestSignal = request.operatorAuthority?.signal
       ? request.signal
@@ -229,8 +225,6 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
     } else {
       requestSignal?.addEventListener("abort", abortRequest, { once: true });
     }
-    // Once execution starts, the runner owns provider/CLI inactivity. Its watchdog
-    // follows actual work; a second wall clock here would kill healthy streams.
     const preparationTimeout = setTimeout(() => abort("timeout"), SESSION_COMPANION_SLOW_MS);
     const timeout = setTimeout(() => abort("timeout"), SESSION_COMPANION_MAX_MS);
     const aborted = createDeferredCore<never>();
@@ -244,8 +238,6 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
         params.threads.delete(threadKey);
       }
     };
-    // Preparation shares the model's cancellation race. Late completions must
-    // still pass the ownership checks before dispatching or committing an answer.
     const execute = async () => {
       const thread = await prepareThread(
         threadKey,
@@ -267,11 +259,16 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
       assertSourceCurrent?.();
       request.assertInputCurrent?.();
       const cfg = params.getConfig();
-      const { modelRef, fallbacks } = resolveSessionCompanionRoute(cfg, agentId, request.selection);
+      const { modelRef, fallbacks, cliPrimary } = resolveSessionCompanionRoute(
+        cfg,
+        agentId,
+        request.entry,
+        request.selection,
+      );
       if (!modelRef) {
         throw new SessionCompanionAskError(
           "utility-model-unavailable",
-          "No utility model is configured for this session.",
+          "No model is available for Side chat. Set agents.defaults.utilityModel or choose a model in the Side chat model picker.",
         );
       }
       const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
@@ -313,6 +310,7 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
         cfg,
         agentId,
         modelRef,
+        cliPrimary,
         ...(request.selection?.controls ? { controls: request.selection.controls } : {}),
         sessionKey,
         workspaceDir,
@@ -329,7 +327,6 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
       let rawAnswer: string;
       mustSettleExecution = true;
       if (fallbacks.length) {
-        // The fallback owner filters the whole chain before choosing a permitted route.
         const selection = resolveSessionCompanionModel({
           ...runParams,
           operatorAuthority: undefined,
@@ -348,7 +345,6 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
         };
         const modelPolicy = request.operatorAuthority?.modelPolicy;
         if (modelPolicy && !resolveModelCandidateChain(candidateParams).some(modelPolicy.allows)) {
-          // Preserve Side chat's permitted-model recovery when the entire utility chain is denied.
           rawAnswer = await runSessionCompanionModel(runParams);
         } else {
           const result = await runWithModelFallback({
@@ -361,16 +357,16 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
               controller.signal.throwIfAborted();
               assertSourceCurrent?.();
               request.assertInputCurrent?.();
+              if (options?.modelRoutingProvenance.stage !== "fallback") {
+                return runSessionCompanionModel(runParams);
+              }
+              const profile =
+                options.configuredFallbackProfileId ??
+                (provider === selection.provider ? selection.profileId : undefined);
               return runSessionCompanionModel({
                 ...runParams,
-                modelRef:
-                  options?.modelRoutingProvenance.stage === "fallback"
-                    ? `${provider}/${model}${
-                        provider === selection.provider && selection.profileId
-                          ? `@${selection.profileId}`
-                          : ""
-                      }`
-                    : modelRef,
+                cliPrimary: undefined,
+                modelRef: `${provider}/${model}${profile ? `@${profile}` : ""}`,
               });
             },
           });
@@ -437,8 +433,6 @@ export function createSessionCompanionAskRuntime(params: SessionCompanionAskRunt
             : "Side chat could not answer right now.",
       );
     } finally {
-      // Keep RPC source facts and the busy slot until internal-session writes and cleanup
-      // settle. Ordinary context reads still time out without waiting for a model run.
       if (mustSettleExecution) {
         await execution.catch(() => undefined);
       }

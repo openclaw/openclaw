@@ -1,22 +1,22 @@
 import type { OperatorAdmissionContext } from "../../../gateway/operator-admission.js";
-import { decodeGatewayOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
-import { restoreGatewayQueuedOperatorRecovery } from "../../../gateway/operator-run-recovery.js";
+import {
+  restoreGatewayQueuedOperatorRecovery,
+  restoreScheduledAutomationOperator,
+  restoreTalkConsultOperator,
+} from "../../../gateway/operator-run-recovery.js";
 import {
   GatewayOperatorAccessUnavailableError,
   isOperatorAuthorityUnavailable,
 } from "../../../infra/operator-authority-error.js";
-import {
-  GatewayDispatchUnavailableError,
-  GatewayOperatorRecoveryAuthorizationError,
-} from "../../../infra/restart-recovery-errors.js";
+import { GatewayDispatchUnavailableError } from "../../../infra/restart-recovery-errors.js";
 import { defaultRuntime } from "../../../runtime.js";
 import { completeSessionControllerSourceLifecycle } from "../../../sessions/session-controller.mailbox-source.js";
 import {
   retireSessionControllerInput,
   submitSessionControllerInput,
 } from "../../../sessions/session-controller.mailbox.js";
-import { operatorScopeSatisfied } from "../../../shared/operator-scope-compat.js";
+import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../talk/agent-consult-tool.js";
 import type { FollowupQueueDisposition } from "../../get-reply-options.types.js";
 import { replyCallbackCustody } from "../reply-callback-custody.js";
 import type { ReplyOperationRunState } from "../reply-operation-run-state.js";
@@ -45,7 +45,6 @@ function custody(run: FollowupRun | FollowupLifecycleSource) {
   return input.custody;
 }
 
-// Native consumption can finish without adoption; disposal alone cannot infer that outcome.
 const abandonedDeliveryCorrelations = new WeakMap<ReturnType<typeof custody>, () => void>();
 
 function retainQueuedDeliveryCorrelations(
@@ -83,7 +82,6 @@ function retainQueuedDeliveryCorrelations(
           return end;
         }
         return (settlement: Parameters<typeof end>[0]) => {
-          // A retry hands ownership back; a final delivery outcome must not be repeated by Stop.
           pending = settlement === undefined;
           end(settlement);
         };
@@ -127,9 +125,7 @@ export function markFollowupRunEnqueued(run: FollowupRun): boolean {
   const state = custody(run);
   const authority = run.operatorAuthority;
   authority?.signal?.throwIfAborted();
-  authority?.assertCurrent();
   if (!state.enqueued) {
-    // Deferral publishes the source and can synchronously wake its RPC waiters.
     state.enqueued = true;
     try {
       state.releaseCallbacks = run[replyCallbackCustody]?.retain();
@@ -158,27 +154,33 @@ export function retireFollowupRunCancellation(run: FollowupRun): void {
   state.cancellationRetired = true;
   run.turnAdoptionLifecycle?.onCancellationRetired?.();
 }
-/** Restore a selected queued requester before execution preparation captures its caps. */
 export async function prepareFollowupRunOperatorAuthority(
   run: FollowupRun,
   context: OperatorAdmissionContext,
 ): Promise<void> {
   const state = run.controllerClaim?.custody ?? run.controllerInput?.custody;
-  if (!state?.enqueued || state.adopted || !run.operatorAuthority) {
+  const recoveredWrite =
+    run.run.inputProvenance?.sourceTool === "restart" &&
+    run.run.internalEventExecution?.requiredQueuedStartScope === "operator.write";
+  if (!state || (!state.enqueued && !recoveredWrite) || state.adopted || !run.operatorAuthority) {
     return;
   }
   if (state.completed) {
     throw new Error("Input completed before source adoption");
   }
   try {
-    const operatorSource = run.run.scheduledAutomation?.job.operatorSource;
-    const channelSender = Boolean(run.operatorAuthority.channelRecoverySource);
-    const restored = await restoreGatewayQueuedOperatorRecovery({
+    const automation = run.run.scheduledAutomation;
+    const restore = automation
+      ? restoreScheduledAutomationOperator
+      : run.run.inputProvenance?.sourceTool === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
+        ? restoreTalkConsultOperator
+        : restoreGatewayQueuedOperatorRecovery;
+    const restored = await restore({
       context,
+      requiredQueuedStartScope: run.run.internalEventExecution?.requiredQueuedStartScope,
       agentId: run.run.agentId,
-      source: captureQueuedOperatorRecoverySource(run.operatorAuthority),
+      source: captureQueuedOperatorRecoverySource(run.operatorAuthority) ?? { kind: "unavailable" },
       liveAuthority: run.operatorAuthority,
-      operatorSource: operatorSource && decodeGatewayOperatorRecoverySource(operatorSource.source),
       assertCurrent: () => {
         if (context.resolveGatewayContext && !context.resolveGatewayContext()) {
           throw new GatewayOperatorAccessUnavailableError();
@@ -188,17 +190,6 @@ export async function prepareFollowupRunOperatorAuthority(
         }
       },
     });
-    // A Gateway turn starts only with a write grant, queued or live (chat.send needs
-    // operator.write or own-session operator.sessions.write). Channel senders chat without one.
-    if (
-      !channelSender &&
-      !operatorScopeSatisfied("operator.sessions.write", restored.authority.scopes)
-    ) {
-      restored.release();
-      throw new GatewayOperatorRecoveryAuthorizationError(
-        "Your operator role no longer allows sending messages; ask an administrator to restore access.",
-      );
-    }
     const release = state.releaseAuthority;
     run.operatorAuthority = restored.authority;
     state.releaseAuthority = restored.release;
@@ -206,6 +197,7 @@ export async function prepareFollowupRunOperatorAuthority(
     state.failure = undefined;
   } catch (error) {
     state.failure = error;
+    run.run.internalEventExecution?.onFailed?.(error);
     const input = run.controllerInput;
     if (
       input &&
@@ -229,7 +221,6 @@ export async function admitFollowupRunLifecycle(
   run: FollowupRun | FollowupLifecycleSource,
 ): Promise<void> {
   const state = custody(run);
-  run.operatorAuthority?.assertCurrent();
   if (state.adopted) {
     return;
   }
@@ -241,11 +232,9 @@ export async function admitFollowupRunLifecycle(
   }
   const admission = Promise.resolve().then(async () => {
     await run.turnAdoptionLifecycle?.onAdopted();
-    // A successful custody callback commits before the post-await authority check.
     state.adopted = true;
     state.failure = undefined;
     state.stopHeartbeat?.();
-    run.operatorAuthority?.assertCurrent();
   });
   state.adopting = admission;
   try {
@@ -258,7 +247,6 @@ export async function admitFollowupRunLifecycle(
   }
 }
 
-/** Adapter registers source identity before the canonical custody owner settles it. */
 export function completeFollowupRunLifecycle(
   run: FollowupRun | FollowupLifecycleSource,
   disposition?: "consumed" | { kind: "dropped"; reason: FollowupQueueDisposition },
@@ -270,7 +258,6 @@ export function completeFollowupRunLifecycle(
   completeSessionControllerSourceLifecycle(run, state, disposition);
 }
 
-/** A policy refusal consumes transport custody without granting execution custody. */
 export async function refuseCollaborativeSteering(
   run: FollowupRun | FollowupLifecycleSource,
   state: ReplyOperationRunState | undefined,
@@ -286,7 +273,6 @@ export async function refuseCollaborativeSteering(
     await recorder?.waitForPendingInputSettlement?.();
     await admitFollowupRunLifecycle(run);
   } finally {
-    // Abandonment reopens ingress for replay; this input has a terminal policy decision.
     if (consumeParked) {
       consumeParked();
     } else {

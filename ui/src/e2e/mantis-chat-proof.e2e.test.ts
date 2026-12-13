@@ -77,6 +77,7 @@ suite.define(() => {
     try {
       await page.goto(`${suite.server.baseUrl}chat`);
       await page.getByText("Mantis web UI proof is ready.").waitFor({ timeout: 10_000 });
+      await page.getByText("Compacted context", { exact: true }).click();
       await page.locator(".agent-chat__composer-combobox textarea").fill(prompt);
       // The working timer starts at the send click; pause first so the elapsed
       // reading is exactly the virtual duration below, not inflated by real time.

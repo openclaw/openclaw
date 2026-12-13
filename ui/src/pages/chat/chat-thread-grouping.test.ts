@@ -103,7 +103,10 @@ it("folds only recorded OpenAI work as consecutive turns and the selected model 
   ].map(({ progress, response, fold }, i) => {
     const start = 1_000 * (i + 1);
     const prompt = message("user", `Check file ${i}`, start);
-    const update = message("assistant", `Inspecting file ${i}`, start + 1, progress);
+    const update = message("assistant", `Inspecting file ${i}`, start + 1, {
+      ...progress,
+      phase: "commentary",
+    });
     const read = tool(`read-${i}`, start + 2);
     const answer = message("assistant", `Verified file ${i}`, start + 3, {
       ...response,
@@ -275,7 +278,7 @@ it("keeps media visible and folds commentary after replacement", () => {
     openAIMessage("Done", 4),
   ];
   expectHistory(messages, [0, 1, 3], [2]);
-  const replacement = { ...preview, content: [{ type: "text", text: "Preparing a diagram" }] };
+  const replacement = { ...preview, content: [signed("Preparing a diagram", "commentary")] };
   expectHistory(
     messages.map((entry) => (entry === preview ? replacement : entry)),
     [0, 3],
@@ -318,8 +321,8 @@ it.each([true, false])(
 it.each<[string, object, boolean, boolean?]>([
   ["settled terminal", {}, true],
   ["explicit commentary", { phase: "commentary" }, false],
-  ["interrupted text", { openclawAbort: { aborted: true } }, false],
-  ["legacy unphased reply", {}, false, true],
+  ["interrupted text", { openclawAbort: { aborted: true } }, true],
+  ["legacy unphased reply", {}, true, true],
 ])("preserves %s through history reload", (_name, extra, preserved, legacy) => {
   const run = { runId: "completed-run" };
   const messages = [
@@ -430,8 +433,6 @@ it("retains prepared tool outcomes without content blocks as activity", () => {
   ]);
 });
 
-// One completed turn folds its preamble, narration and tool work into a single
-// rollup above the answer; the transcript itself keeps every envelope intact.
 describe("completed-turn rollup", () => {
   const run = { runId: "rollup-run" };
   const ask = message("user", "Inspect the layout", 1, run);
@@ -443,13 +444,13 @@ describe("completed-turn rollup", () => {
   const call = (id: string, timestamp: number, narration?: string, name = "read") =>
     openAIMessage(
       [
-        ...(narration ? [{ type: "text", text: narration }] : []),
+        ...(narration ? [signed(narration, "commentary")] : []),
         { type: "toolCall", id, name, arguments: { path: `${id}.ts` } },
       ],
       timestamp,
       run,
     );
-  function expectOneRollup(messages: unknown[], ordered: string[] = []) {
+  function expectOneRollup(messages: unknown[], ordered: string[]) {
     for (const history of [messages, structuredClone(messages)]) {
       const items = projected(history);
       expect(items.map((item) => item.kind)).toEqual(["group", "work-group", "group"]);
@@ -464,9 +465,9 @@ describe("completed-turn rollup", () => {
   it("keeps Markdown and plain narration in one ordered rollup", () => {
     const markdown = openAIMessage(
       [
-        { type: "text", text: "Checking `layout.ts`:" },
+        signed("Checking `layout.ts`:", "commentary"),
         { type: "toolCall", id: "first", name: "read", arguments: {} },
-        { type: "text", text: "Found **two** issues:\n- spacing\n- radius" },
+        signed("Found **two** issues:\n- spacing\n- radius", "commentary"),
         { type: "toolCall", id: "second", name: "read", arguments: {} },
       ],
       2,
@@ -484,6 +485,27 @@ describe("completed-turn rollup", () => {
       ],
       ["Checking", "first", "Found **two**", "second", "Now the stylesheet.", "third"],
     );
+  });
+
+  it("keeps unlabeled pre-tool text visible while labeled commentary folds", () => {
+    const unlabeled = openAIMessage("Let me check the notes.", 2, {
+      ...run,
+      stopReason: "toolUse",
+    });
+    const messages = [
+      ask,
+      unlabeled,
+      tool("first", 3, run),
+      { ...call("second", 4, "Now the stylesheet."), stopReason: "toolUse" },
+      tool("second", 5, run),
+      answer,
+    ];
+    for (const history of [messages, structuredClone(messages)]) {
+      const items = projected(history);
+      expect(items.map((item) => item.kind)).toEqual(["group", "work-group", "group", "group"]);
+      expect(visible(items)).toEqual([ask, history[1], answer]);
+      expect(JSON.stringify(work(items))).toContain("Now the stylesheet.");
+    }
   });
 
   it("keeps tool-result images inside completed work without hiding the answer", () => {
@@ -609,7 +631,7 @@ it("keeps each run's reply visible when completions answer without new user inpu
   const run = (runId: string) => ({ __openclaw: { runId } });
   const items = collapse([
     message("user", "Start two subagents", 1_000),
-    openAIMessage("Spawning both.", 1_500, run("run-user")),
+    openAIMessage("Spawning both.", 1_500, { ...run("run-user"), phase: "commentary" }),
     { ...toolResult("spawn", "bash", "ok", 2_000), ...run("run-user") },
     openAIMessage("Both started.", 3_000, run("run-user")),
     openAIMessage("Child A finished.", 4_000, run("announce:v1:child-a")),
@@ -641,7 +663,6 @@ it.each([
 ] as const)(
   "frames completed work by its run when earlier runs keep replies: %s",
   (_name, tagged, laterWork, frameRunIds) => {
-    // CLI runtimes import tool rows without a run id; only the persisted reply carries one.
     const meta = (runId: string) =>
       tagged ? { __openclaw: { runId } } : { __openclaw: { importedFrom: "claude-cli" } };
     const items = coalesceAgentRunFrames(
@@ -661,7 +682,6 @@ it.each([
     );
     const frames = items.filter((item) => item.kind === "agent-run-frame");
     if (frameRunIds) {
-      // The rollup stays in the frame of the run that did the work.
       expect(items.map((item) => item.kind)).toEqual([
         "group",
         "agent-run-frame",
@@ -670,7 +690,6 @@ it.each([
       expect(frames.map((frame) => frame.runId)).toEqual(frameRunIds);
       expect(frames[0]?.parts.map((part) => part.kind)).toEqual(["work-group", "group"]);
     } else {
-      // Work across runs has no single owner, with or without run ids.
       expect(items.map((item) => item.kind)).toEqual([
         "group",
         "work-group",
@@ -700,7 +719,6 @@ it("times completed work only against the run that owns it", () => {
       runWorking: false,
       session: { key: sessionKey, lastRunId, status: "done", runtimeMs: 7_000 },
     }).find((item) => item.kind === "work-group")?.durationMs;
-  // The rollup belongs to the user's run; a later completion run's runtime is not its time.
   expect(durationFor("run-user")).toBe(7_000);
   expect(durationFor("announce:v1:child-a")).toBe(7_000);
 });

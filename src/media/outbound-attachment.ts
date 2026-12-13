@@ -10,6 +10,8 @@ export async function resolveOutboundAttachmentFromUrl(
     mediaAccess?: OutboundMediaAccess;
     localRoots?: readonly string[];
     readFile?: (filePath: string) => Promise<Buffer>;
+    /** Additional native-read confinement selected by the source owner. */
+    sourceRoot?: string;
     /** Host-selected publication intent; does not grant file-read or delivery authority. */
     htmlPublication?: "explicit";
   },
@@ -23,6 +25,7 @@ export async function resolveOutboundAttachmentFromUrl(
       mediaReadFile: options?.readFile,
     }),
     htmlPublication: options?.htmlPublication,
+    sourceRoot: options?.sourceRoot,
   });
   // Preserve source file names so outbound attachments keep useful names after UUID staging.
   const saved = await saveMediaBuffer(

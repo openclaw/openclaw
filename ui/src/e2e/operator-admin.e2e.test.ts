@@ -244,7 +244,7 @@ suite.define(() => {
       expect(await page.locator(".skill-discovery").getByRole("switch").count()).toBe(0);
       await page.getByRole("button", { name: "Skill settings", exact: true }).click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/skills");
-      await page.getByRole("button", { name: "Open Deploy Helper details" }).click();
+      await page.getByRole("link", { name: "Open Deploy Helper details" }).click();
       const skillPage = page.locator(".skill-page", { hasText: "Deploy Helper" });
       const globalSkillToggle = skillPage.getByRole("switch");
       await expectDenied(globalSkillToggle, gateway, "skills.update");
@@ -311,7 +311,7 @@ suite.define(() => {
         .locator(".skill-discovery")
         .getByRole("button", { name: "Installed", exact: true })
         .click();
-      await page.getByRole("button", { name: "Open Deploy Helper details" }).click();
+      await page.getByRole("link", { name: "Open Deploy Helper details" }).click();
       const install = page
         .locator(".skill-page", { hasText: "Deploy Helper" })
         .getByRole("button", { name: "Install Deploy Helper" });

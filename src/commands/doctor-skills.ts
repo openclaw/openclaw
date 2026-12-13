@@ -29,7 +29,6 @@ function describeGhConfigDirHint(skills: SkillStatusEntry[]): string[] {
   const appData = env.APPDATA?.trim();
   const profile = env.USERPROFILE?.trim();
   const processHome = env.HOME?.trim();
-  // Match gh's config-dir precedence before searching alternate operator homes.
   const effective = xdg
     ? paths.join(xdg, "gh")
     : platform === "win32" && appData
@@ -43,7 +42,6 @@ function describeGhConfigDirHint(skills: SkillStatusEntry[]): string[] {
     return [];
   }
 
-  // Redirected Gateway homes can hide the operator's existing gh login (#78063).
   const homes = new Set<string>();
   if (platform !== "win32") {
     homes.add("/root");
@@ -81,7 +79,6 @@ function describeGhConfigDirHint(skills: SkillStatusEntry[]): string[] {
   return [];
 }
 
-/** Checks every agent's skill readiness without disabling skills for missing local binaries. */
 export async function maybeRepairSkillReadiness(params: {
   cfg: OpenClawConfig;
   prompter: DoctorPrompter;
@@ -104,7 +101,6 @@ export async function maybeRepairSkillReadiness(params: {
       ? params.runWithPluginMetadataSnapshot({ config: params.cfg, workspaceDir }, buildReport)
       : buildReport();
   });
-  // A locally missing binary may be provided by a paired node for this agent.
   const preservedKeys = new Set(
     reports.flatMap(({ skills }) =>
       skills
@@ -167,7 +163,6 @@ export async function maybeRepairSkillReadiness(params: {
     return params.cfg;
   }
 
-  // Updating may migrate required state, but must not disable optional skills for this environment.
   const shouldDisable = await params.prompter.confirmRuntimeRepair({
     message:
       agentIds.length === 1

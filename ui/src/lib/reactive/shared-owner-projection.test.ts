@@ -1,18 +1,16 @@
 /* @vitest-environment jsdom */
 import { createEffect, createRoot, flush } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { beforeEach, onTestFinished, expect, it, vi } from "vitest";
 import { createSessionOwnerMenuHarness } from "../../test-helpers/session-owner-menu.ts";
 import { ValueSignal } from "../board/provider-signals.ts";
 import { projectAgentRowContext } from "./agent-row-context.ts";
 import { createSharedOwnerProjection } from "./shared-owner-projection.ts";
 
-const disposals: Array<() => void> = [];
-afterEach(() => {
-  for (const dispose of disposals.splice(0).toReversed()) {
-    dispose();
-  }
-  flush();
-  vi.restoreAllMocks();
+beforeEach(() => {
+  onTestFinished(() => {
+    flush();
+    vi.restoreAllMocks();
+  });
 });
 
 function counter(value: number) {
@@ -37,7 +35,7 @@ function observe<T>(read: () => T) {
     });
     return stop;
   });
-  disposals.push(dispose);
+  onTestFinished(dispose);
   flush();
   return { values, dispose };
 }
@@ -53,7 +51,7 @@ it("shares the fixed projection across independent consumers, owners, and read c
   );
   // The first caller can retire before the consumers that observe its shared projection.
   const creator = createRoot((dispose) => ({ projection: shared(first.owner), dispose }));
-  disposals.push(creator.dispose);
+  onTestFinished(creator.dispose);
   const firstProjection = creator.projection;
   const secondProjection = shared(second.owner);
   expect(shared(first.owner)).toBe(firstProjection);

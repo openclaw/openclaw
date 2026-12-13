@@ -1,8 +1,8 @@
 import type { BrowserContext, Page } from "playwright";
 import { expect, it } from "vitest";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import * as setup from "./model-setup-fixtures.test-support.ts";
+import { installSetupGateway, openModelSetup } from "./model-setup.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI browser sign-in with an unresponsive Gateway",
@@ -17,7 +17,7 @@ const detection = setup.makeDetection({
 });
 
 async function startSignIn(page: Page, context: BrowserContext, held: string) {
-  const gateway = await installMockGateway(page, {
+  const gateway = await installSetupGateway(page, {
     featureMethods: ["openclaw.setup.detect", "openclaw.setup.auth.start", "wizard.next"],
     heldMethods: [held],
     methodResponses: {
@@ -26,6 +26,7 @@ async function startSignIn(page: Page, context: BrowserContext, held: string) {
     },
   });
   await page.goto(`${suite.server.baseUrl}settings/model-setup?firstRun=1`);
+  await openModelSetup(page);
   const [reserved] = await Promise.all([
     context.waitForEvent("page"),
     page.locator('[data-auth-choice="openrouter-oauth"] button').click(),
@@ -40,12 +41,23 @@ suite.define(() => {
   it("closes the sign-in tab and explains a start the Gateway never answers", async () => {
     await withPage(async ({ page, context }) => {
       await page.clock.install();
-      const { closed, dialog } = await startSignIn(page, context, "openclaw.setup.auth.start");
+      const { gateway, closed, dialog } = await startSignIn(
+        page,
+        context,
+        "openclaw.setup.auth.start",
+      );
       await page.clock.runFor(30_000);
       await closed;
-      const error = "Couldn’t finish setup. Check that the Gateway is running, then try again.";
-      await dialog.getByRole("alert").getByText(error, { exact: true }).waitFor();
+      const error =
+        "OpenClaw couldn’t confirm within 30 seconds whether setup started. Close this dialog and choose Check again before starting over.";
+      await dialog.getByRole("alert").getByText(error, { exact: true }).waitFor({ timeout: 5_000 });
       expect(await dialog.locator("details").count()).toBe(0);
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      await page
+        .locator(".model-setup__recovery")
+        .getByRole("button", { name: "Check again", exact: true })
+        .click();
+      await gateway.waitForRequest("openclaw.setup.detect", { after: 1 });
     });
   });
 

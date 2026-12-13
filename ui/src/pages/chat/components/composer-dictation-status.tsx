@@ -4,9 +4,6 @@ import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { MicrophoneMeterStatus } from "../talk/microphone-meter.ts";
 import { MicrophoneActivity } from "./chat-voice-activity.tsx";
 
-// Dictation feedback starts on the click itself: pulsing bars while the microphone
-// opens, then the live input level while listening. The permission hint only
-// appears when opening takes long enough that a browser prompt is the likely cause.
 const DICTATION_PERMISSION_HINT_DELAY_MS = 1_000;
 
 function DictationStartingLabel() {
@@ -36,7 +33,7 @@ export function ActiveDictationStatus(props: {
         ? "thinking"
         : "listening";
   });
-  const recovery = () => !props.readDictation()?.active && props.readDictation()?.recovery;
+  const recovery = () => !props.readDictation()?.active && props.readDictation()?.failedRecording;
   return (
     <Show when={phase() || recovery()}>
       <div
@@ -54,7 +51,7 @@ export function ActiveDictationStatus(props: {
           ]}
           style={{ "--text-shimmer-duration": "4s" }}
         >
-          {props.readDictation()?.recovery?.retrying ? (
+          {props.readDictation()?.failedRecording?.retrying ? (
             t("chat.dictation.retrying")
           ) : phase() === "connecting" ? (
             <DictationStartingLabel />
@@ -78,7 +75,7 @@ export function ActiveDictationStatus(props: {
           <button
             type="button"
             class="btn btn--sm"
-            disabled={props.readDictation()?.recovery?.retrying}
+            disabled={props.readDictation()?.failedRecording?.retrying}
             onClick={() => void props.readDictation()?.retry()}
           >
             {t("chat.dictation.retry")}

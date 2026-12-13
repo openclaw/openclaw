@@ -4,7 +4,7 @@ import { performance } from "node:perf_hooks";
 import { readBoundedRegularFile } from "./actions-artifact-archive.mjs";
 import {
   collectTestObservations,
-  isObservationPath,
+  isObservationDependencyPath,
   observationFileId,
 } from "./ci-test-observations.mjs";
 
@@ -108,10 +108,9 @@ export function captureAdaptiveModelRanking(options: {
       const id = observationFileId(file);
       const entries = history.get(id) ?? [];
       entries.push(
-        invocation.complete === true &&
-          file.complete === true &&
+        file.complete === true &&
           Array.isArray(file.dependencies) &&
-          file.dependencies.every(isObservationPath)
+          file.dependencies.every(isObservationDependencyPath)
           ? file.dependencies
           : null,
       );
@@ -173,25 +172,34 @@ export function captureAdaptiveModelRanking(options: {
     assert(bytes.length <= 64 * 1024, "Model exceeds byte budget");
     result.modelSha256 = createHash("sha256").update(bytes).digest("hex");
     const { tree, used } = modelTree(JSON.parse(bytes.toString("utf8")));
-    const changedTokens = changedFiles.map(tokens);
+    const changedTokens = used.has(1) ? changedFiles.map(tokens) : [];
     for (const [index, input] of inputs.entries()) {
       const row = rows[index]!;
       if (used.has(3) && input.dependencies == null) {
         row.unknownReasons.push("missing-prior-dependencies");
         continue;
       }
-      const target = tokens(input.file);
-      const overlap = changedTokens.map(
-        (parts) =>
-          [...target].filter((part) => parts.has(part)).length /
-          Math.max(1, new Set([...target, ...parts]).size),
-      );
+      let overlap = 0;
+      if (used.has(1)) {
+        const target = tokens(input.file);
+        for (const parts of changedTokens) {
+          overlap = Math.max(
+            overlap,
+            [...target].filter((part) => parts.has(part)).length /
+              Math.max(1, new Set([...target, ...parts]).size),
+          );
+        }
+      }
+      // Only referenced features can affect the score. Dependency scans are
+      // especially costly for broad histories, even when the model ignores them.
       const features = [
-        Number(changedFiles.some((file) => stem(file) === stem(input.file))),
-        overlap.reduce((maximum, value) => Math.max(maximum, value), 0),
-        Number(changedFiles.some((file) => directory(file) === directory(input.file))),
-        Number(changedFiles.some((file) => input.dependencies?.includes(file))),
-        Math.log1p(changedFiles.length),
+        used.has(0) ? Number(changedFiles.some((file) => stem(file) === stem(input.file))) : 0,
+        overlap,
+        used.has(2)
+          ? Number(changedFiles.some((file) => directory(file) === directory(input.file)))
+          : 0,
+        used.has(3) ? Number(changedFiles.some((file) => input.dependencies?.includes(file))) : 0,
+        used.has(4) ? Math.log1p(changedFiles.length) : 0,
       ];
       let node = tree;
       while (!("score" in node)) {

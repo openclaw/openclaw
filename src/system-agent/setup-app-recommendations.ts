@@ -121,15 +121,23 @@ function entrySearchText(entry: OfficialExternalPluginCatalogEntry): string {
     .toLocaleLowerCase("en-US");
 }
 
-function entryMatchesApp(entry: OfficialExternalPluginCatalogEntry, appLabel: string): boolean {
-  const appTokens = inventoryTokens(appLabel);
+function entryMatch(
+  entry: OfficialExternalPluginCatalogEntry,
+  appTokens: string[],
+): "whole" | "partial" | undefined {
   const searchText = entrySearchText(entry);
   const entryTokens = inventoryTokens(searchText);
-  return appTokens.some(
-    (appToken) =>
-      searchText.includes(appToken) ||
-      entryTokens.some((entryToken) => appToken.includes(entryToken)),
-  );
+  if (appTokens.some((token) => entryTokens.includes(token))) {
+    return "whole";
+  }
+  if (
+    appTokens.some(
+      (token) => searchText.includes(token) || entryTokens.some((name) => token.includes(name)),
+    )
+  ) {
+    return "partial";
+  }
+  return undefined;
 }
 
 function officialCandidate(
@@ -194,13 +202,25 @@ async function gatherSetupAppCandidates(
 
   return await Promise.all(
     apps.map(async (app): Promise<SetupAppCandidateGroup> => {
-      const official = officialEntries.flatMap(({ entry, source }) => {
-        if (!entryMatchesApp(entry, app.label)) {
-          return [];
+      const tokens = inventoryTokens(app.label);
+      const whole: SetupAppCandidate[] = [];
+      const partial: SetupAppCandidate[] = [];
+      for (const { entry, source } of officialEntries) {
+        const match = entryMatch(entry, tokens);
+        const candidate = match && officialCandidate(entry, source);
+        if (candidate) {
+          (match === "whole" ? whole : partial).push(candidate);
         }
-        const candidate = officialCandidate(entry, source);
-        return candidate ? [candidate] : [];
-      });
+      }
+      // Only a whole app name establishes identity. An incidental shared word
+      // must not hide a renamed app from the matcher.
+      const appName = app.label.toLocaleLowerCase("en-US");
+      const hasExactName = whole.some(
+        ({ id, displayName }) =>
+          id.toLocaleLowerCase("en-US") === appName ||
+          displayName.toLocaleLowerCase("en-US") === appName,
+      );
+      const official = hasExactName ? whole : [...whole, ...partial];
       const skills = await searchLimit(async () => {
         if (monotonicNow() >= searchDeadline) {
           return [];

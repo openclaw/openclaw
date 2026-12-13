@@ -5,6 +5,7 @@ import {
   type DiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
 import { getCurrentSessionControllerOwner } from "../../../sessions/session-controller.context.js";
+import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import type { EmbeddedRunTrigger } from "../../run-trigger.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
@@ -12,6 +13,8 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type AttemptToolRunFacts = Pick<
   RunEmbeddedAgentParams,
+  | "admittedRunContext"
+  | "preparedRunAdmission"
   | "clientCaps"
   | "gatewayUiCommandTarget"
   | "pinnedWidgetAuthoring"
@@ -49,14 +52,11 @@ type AttemptToolRunFacts = Pick<
   | "taskSuggestionDeliveryMode"
 >;
 
-/**
- * Builds the shared tool-run context for embedded and plugin harness attempts.
- * Pass per-run overrides separately to avoid copying the complete attempt.
- */
 export function buildEmbeddedAttemptToolRunContext(
   params: AttemptToolRunFacts & {
     model?: Pick<EmbeddedRunAttemptParams["model"], "provider" | "id">;
     thinkLevel?: ThinkLevel;
+    fastMode?: EmbeddedRunAttemptParams["fastMode"];
     thinkingExplicit?: boolean;
     trigger?: EmbeddedRunTrigger;
     jobId?: string;
@@ -82,7 +82,6 @@ export function buildEmbeddedAttemptToolRunContext(
     (currentOwner?.sessionId === params.sessionId && currentOwner?.key === params.sessionKey
       ? currentOwner
       : undefined);
-  // Collector output is mandatory result transport, even on a narrowed tool surface.
   const runtimeToolAllowlist = mergeForcedEmbeddedAttemptToolsAllow(params.toolsAllow, {
     forceMessageTool: overrides.forceMessageTool,
     forceToolNames:
@@ -114,6 +113,7 @@ export function buildEmbeddedAttemptToolRunContext(
     operatorProfileId: params.operatorProfileId,
     conversationId: params.conversationId,
     scheduledToolPolicy: params.scheduledToolPolicy,
+    pluginExecutionAuthority: readRunOperatorAuthority(params),
     approvalReviewerDeviceId: params.approvalReviewerDeviceId,
     currentChannelId: params.currentChannelId,
     currentMessagingTarget: params.currentMessagingTarget,
@@ -125,8 +125,8 @@ export function buildEmbeddedAttemptToolRunContext(
     messageToolFinalByDefault: params.messageToolFinalByDefault,
     taskSuggestionDeliveryMode: params.taskSuggestionDeliveryMode,
     requesterThinkingLevel: params.thinkLevel,
+    requesterFastMode: params.fastMode,
     requesterThinkingExplicit: params.thinkingExplicit,
-    // modelId may still be a configured alias; children need the prepared identity.
     requesterModel: params.model
       ? { provider: params.model.provider, model: params.model.id }
       : undefined,
@@ -137,15 +137,12 @@ export function buildEmbeddedAttemptToolRunContext(
     swarmCollector: params.swarmCollector,
     swarmOutputSchema: params.swarmOutputSchema,
     currentInboundAudio,
-    // Read accepted steering from the captured owner when the tool executes.
     hasCurrentInboundAudio: () =>
       currentInboundAudio === true || replyOperation?.acceptedSteeredInboundAudio === true,
     ...(runtimeToolAllowlist ? { runtimeToolAllowlist } : {}),
     ...(params.conversationToolPolicy
       ? { conversationToolPolicy: params.conversationToolPolicy }
       : {}),
-    // Freeze trace metadata at the attempt boundary so later mutable diagnostic updates do not
-    // rewrite the facts attached to tool calls already in flight.
     ...(overrides.trace ? { trace: freezeDiagnosticTraceContext(overrides.trace) } : {}),
   };
 }

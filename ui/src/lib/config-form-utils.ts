@@ -104,16 +104,10 @@ function resolveHintForPath(
   const segments = path.map(String);
   let wildcardHints = wildcardHintCache.get(hints);
   if (!wildcardHints) {
-    wildcardHints = new Map();
-    for (const [hintKey, hint] of Object.entries(hints)) {
-      if (!hintKey.includes("*")) {
-        continue;
-      }
-      const parts = hintKey.split(".");
-      const bucket = wildcardHints.get(parts.length) ?? [];
-      bucket.push([parts, hint]);
-      wildcardHints.set(parts.length, bucket);
-    }
+    const entries: Array<[string[], ConfigUiHint]> = Object.entries(hints)
+      .filter(([hintKey]) => hintKey.includes("*"))
+      .map(([hintKey, hint]) => [hintKey.split("."), hint]);
+    wildcardHints = Map.groupBy(entries, ([parts]) => parts.length);
     wildcardHintCache.set(hints, wildcardHints);
   }
   for (const [hintSegments, hint] of wildcardHints.get(segments.length) ?? []) {

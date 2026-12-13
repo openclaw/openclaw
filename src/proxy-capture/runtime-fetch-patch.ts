@@ -68,6 +68,7 @@ export function installDebugProxyGlobalFetchPatch(
         void capture(current, {
           url,
           method,
+          requestHeaders,
           error,
           meta: { captureOrigin: "global-fetch" },
         });

@@ -1,4 +1,4 @@
-import { action, createMemo, createOptimistic, createSignal } from "solid-js";
+import { action, createMemo, createOptimistic, createSignal, onSettled } from "solid-js";
 import { resolveEditableSnapshotConfig } from "../../lib/config/config-state-model.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -6,7 +6,7 @@ import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts"
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { CloudWorkerConfigSave } from "./cloud-worker-config-save.ts";
 
-export function useCloudWorkerConfig(reset: () => void) {
+export function useCloudWorkerConfig(reset: () => void, onSnapshot?: () => void) {
   const context = useApplication();
   const runtime = projectRuntimeConfig(context.runtimeConfig);
   const [revision, setRevision] = createSignal(0, { ownedWrite: true });
@@ -18,28 +18,43 @@ export function useCloudWorkerConfig(reset: () => void) {
   }
   const gateway = useGatewayPage({
     getGateway: () => context.gateway,
-    onIdentityChange: reset,
+    onIdentityChange: () => {
+      save.update({ error: null, notice: null });
+      reset();
+    },
     onSnapshot: ({ snapshot }) => {
       if (
         snapshot.phase === "connected" &&
         !canCallGatewayMethod(snapshot, "config.patch", "operator.admin")
       ) {
+        gateway.invalidate();
         retirePresentation();
+        save.update({ busy: false, error: null, notice: null });
         reset();
       }
+      onSnapshot?.();
     },
     invalidateRequests: () => {
       retirePresentation();
-      save.update({ busy: false, error: null, notice: null });
+      save.update({ busy: false });
     },
   });
   const state = () => {
     revision();
     return save.state;
   };
+  onSettled(() => {
+    const stop = context.router.subscribe(() => {
+      retirePresentation();
+      setRevision((value) => value + 1);
+    });
+    return () => {
+      stop();
+      lifetime.resolve();
+    };
+  });
   const presentationLifetime = createMemo(() => {
     revision();
-    // Capability changes retire presentation even without a transport epoch change.
     void gateway.snapshot;
     return lifetime;
   });
@@ -64,6 +79,8 @@ export function useCloudWorkerConfig(reset: () => void) {
     !runtime.read().state.configSaving &&
     !busy();
   return {
+    gateway,
+    runtime,
     state,
     busy,
     editable,
@@ -84,7 +101,6 @@ export function useCloudWorkerConfig(reset: () => void) {
         canDispatch: () =>
           isCurrent() && canCallGatewayMethod(gateway.snapshot, "config.patch", "operator.admin"),
       });
-      // Keep synchronous write admission ahead of its optimistic presentation.
       await Promise.resolve();
       return presentSave(current, pending);
     },

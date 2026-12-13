@@ -13,12 +13,12 @@ import {
   type ResolvedAssistantTranscriptScope,
 } from "./chat-transcript-persistence.js";
 
-/** Enrich the committed occurrence even when input preparation changed the turn watermark. */
 export async function rewriteAssistantTranscriptMessageById(params: {
   messageId: string;
   runId: string;
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  responseUsageLine?: string;
   mediaUrls: readonly string[];
   expectedLifecycleRevision: SessionLifecycleRevisionExpectation;
   scope: ResolvedAssistantTranscriptScope;
@@ -46,6 +46,7 @@ export async function rewriteAssistantTranscriptMessageById(params: {
         message,
         displayContent: params.content,
         mediaBySource: params.mediaBySource,
+        responseUsageLine: params.responseUsageLine,
         managedMediaUrls: params.mediaUrls,
         retainOriginalText: true,
       });

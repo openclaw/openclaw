@@ -9,7 +9,7 @@ const LONG_HELP =
 
 let container: HTMLElement;
 
-function render(properties: Record<string, JsonSchema>, value: Record<string, unknown> = {}) {
+function render(properties: Record<string, JsonSchema>) {
   container = document.createElement("div");
   document.body.append(container);
   const onPatch = vi.fn();
@@ -19,7 +19,7 @@ function render(properties: Record<string, JsonSchema>, value: Record<string, un
       type: "object",
       properties: { lab: { type: "object", properties } },
     }),
-    { value: { lab: value }, onPatch },
+    { value: { lab: {} }, onPatch },
   );
   return onPatch;
 }

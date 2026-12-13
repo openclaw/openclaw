@@ -287,7 +287,6 @@ describe("plugin-owned CLI execution host boundary", () => {
     const older = await owner("older");
     const busy = await owner("busy");
     const recent = await owner("recent");
-    // A later turn on the oldest process makes it the most recently used.
     older.capability.activate(older.handle);
     const { context } = await createExecution({ runId: "memory-new" });
     context.params.sessionId = "memory-new";
@@ -331,7 +330,7 @@ describe("plugin-owned CLI execution host boundary", () => {
     const error = await runPlugin(context, execute, { liveSession: true }).catch(
       (failure: unknown) => failure,
     );
-    expect(error).toMatchObject({ reason: "rate_limit", code: "cli_live_session_host_memory" });
+    expect(error).toMatchObject({ reason: "overloaded", code: "cli_live_session_host_memory" });
     expect(execute).not.toHaveBeenCalled();
     expect(busy.close).not.toHaveBeenCalled();
     expect(
@@ -494,8 +493,6 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
-  // Claude's own tools follow Claude's own permission controls; OpenClaw's exec policy no
-  // longer gates them or asks for an exec approval.
   it("allows an available native tool without an OpenClaw exec approval", async () => {
     const { context } = await createExecution({
       config: { tools: { exec: { security: "allowlist", ask: "off" } } },

@@ -52,7 +52,6 @@ function isRichConsoleEnv(): boolean {
   return term.length > 0 && term !== "dumb";
 }
 
-// Chalk caches style builders per instance; select between fixed levels on each message.
 const consoleColors: [ChalkInstance?, ChalkInstance?] = [];
 
 const SUBSYSTEM_COLORS = ["cyan", "green", "yellow", "blue", "magenta", "red"] as const;
@@ -200,10 +199,6 @@ function writeConsoleLine(level: LogLevel, line: string, opts: { redacted?: bool
     process.platform === "win32" && process.env.GITHUB_ACTIONS === "true"
       ? line.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "?").replace(/[\uD800-\uDFFF]/g, "?")
       : line;
-  // Subsystem console output bypasses the patched console.* capture handler in
-  // ./console.ts to avoid recursion. Normal formatted messages are redacted
-  // before colorization; keep this exit guard for raw writes and structured
-  // lines that reach the sink already serialized (#73284).
   const redacted = opts.redacted ? sanitized : redactSensitiveText(sanitized);
   const sink = loggingState.rawConsole ?? console;
   if (loggingState.forceConsoleToStderr || level === "error" || level === "fatal") {
@@ -258,12 +253,9 @@ function formatConsoleMetaValue(value: unknown): string | undefined {
   if (value === null || typeof value === "number" || typeof value === "boolean") {
     return String(value);
   }
-  // Redaction returned parsed JSON, so anything left is a plain array or object.
   return stringifyConsoleMetaValue(value);
 }
 
-// JSON leaves DEL/C1 and Unicode line separators literal; escape those too so
-// peer-supplied fields cannot split console entries or drive the terminal.
 function stringifyConsoleMetaValue(value: unknown): string {
   return JSON.stringify(value).replace(
     /[\u007f-\u009f\u2028\u2029]/gu,
@@ -271,7 +263,6 @@ function stringifyConsoleMetaValue(value: unknown): string {
   );
 }
 
-/** Preserve native error diagnostics before any sink reduces non-enumerable fields to `{}`. */
 function prepareLogMetaRecord(
   meta: Record<string, unknown>,
   stackHeadOnly = false,
@@ -291,25 +282,11 @@ function prepareLogMetaRecord(
   return prepared ?? meta;
 }
 
-/**
- * Renders structured fields as one compact `key=value` tail so warn/error/fatal
- * records keep their diagnostics in plain-text sinks such as journald, which only
- * see the console line. The JSON console style and the file sink carry the same
- * fields natively, so only plain styles call this.
- *
- * Fields pass through the shared console transport redactor before flattening, so
- * key-aware protection such as `apiToken` survives the loss of structure and the
- * length cap can only clip text that is already masked. That redactor also owns
- * circular references, bigints, and values with no JSON form, and returns parsed
- * data, so rendering a value here cannot re-enter a stateful `toJSON`.
- */
 function formatConsoleMeta(meta: Record<string, unknown>): string {
   let redacted: Record<string, unknown>;
   try {
     redacted = redactLogRecordForTransport(meta);
   } catch {
-    // A record this sink cannot serialize must not cost the console its message.
-    // The file log and `openclaw logs --json` remain the full-fidelity record.
     return "";
   }
   const parts: string[] = [];
@@ -343,7 +320,6 @@ function logToFile(
 
 export function createSubsystemLogger(subsystem: string): SubsystemLogger {
   const resolvedSubsystem = normalizeOptionalString(subsystem) ?? "unknown";
-  // Namespace membership is fixed; verbosity and sink settings remain per-message.
   const suppressProbeMessages =
     resolvedSubsystem === "agent/embedded" ||
     resolvedSubsystem.startsWith("agent/embedded/") ||
@@ -366,7 +342,6 @@ export function createSubsystemLogger(subsystem: string): SubsystemLogger {
     }
     if (!fileChildWithoutStack) {
       fileChildWithoutStack = fileChild.getSubLogger({ stack: { capture: "off" } });
-      // Preserve the subsystem's logger ancestry across capture variants.
       fileChildWithoutStack.settings.parentNames = fileChild.settings.parentNames;
     }
     return fileChildWithoutStack;
@@ -399,9 +374,6 @@ export function createSubsystemLogger(subsystem: string): SubsystemLogger {
     if (!consoleEnabled) {
       return;
     }
-    // An explicit consoleMessage is the owner's chosen console text; only default
-    // warn/error/fatal console lines carry the structured fields. The JSON style
-    // serializes the same fields itself, so it must not also flatten them here.
     const consoleMeta =
       consoleSettings.style !== "json" &&
       consoleMessageOverride === undefined &&

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -6,6 +7,7 @@ import {
   readFileHandleBounded,
   sanitizeUntrustedFileName,
 } from "@openclaw/fs-safe/advanced";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { fileStore, type FileStorePruneOptions } from "@openclaw/fs-safe/store";
 import {
   basenameFromAnyPath,
@@ -16,17 +18,25 @@ import {
   detectMime,
   extensionForMime,
   getFileExtension,
+  isZipContainerMime,
   normalizeMimeType,
 } from "@openclaw/media-core/mime";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { runFsSafeStoreOperation } from "../infra/fs-safe-filesystem-worker.js";
+import { DEFAULT_WORKER_PENDING_BYTES, WorkerTaskError } from "@openclaw/worker-runtime";
+import {
+  assertFsSafeFilesystemSuccess,
+  runFsSafeFilesystemTask,
+  runFsSafeStoreOperation,
+} from "../infra/fs-safe-filesystem-worker.js";
 import { FsSafeError, isPathInside, type OpenResult } from "../infra/fs-safe.js";
 import { writeSiblingTempFile } from "../infra/sibling-temp-file.js";
+import { createWorkerMutationAuthority } from "../infra/worker-mutation-authority.js";
 import { captureChannelReadScope } from "../shared/channel-read-authority.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { pruneGeneratedHtmlProvenance } from "./generated-html-provenance.js";
 import { getMediaDir } from "./store-path.js";
+import { deleteInboundImageDerivatives } from "./store.image-derivatives.js";
 import { MEDIA_FILE_MODE, SaveMediaSourceError } from "./store.shared.js";
 
 // Keep the public media-runtime SDK export on its existing store path.
@@ -98,6 +108,7 @@ function resolveMediaRelativePath(id: string, subdir: string, caller: string): s
 
 function openMediaStore(maxBytes = MEDIA_MAX_BYTES, rootDir = getMediaDir()) {
   return fileStore({
+    allowDrvfsRenameRecovery: true,
     rootDir,
     dirMode: 0o700,
     maxBytes,
@@ -364,8 +375,12 @@ function extensionForAuthoritativeHeaderMime(contentType?: string): string | und
   return extensionForMime(mime);
 }
 
-function isGenericContainerMime(mime?: string): boolean {
-  return mime === "application/zip" || mime === "application/octet-stream";
+function isContainerMime(mime?: string): boolean {
+  return (
+    mime === "application/zip" ||
+    mime === "application/octet-stream" ||
+    (mime !== undefined && isZipContainerMime(mime))
+  );
 }
 
 function isImageHeaderMime(contentType?: string): boolean {
@@ -381,7 +396,7 @@ function resolveSavedMediaExtension(params: {
 }): string {
   const trustedHeaderExt =
     params.headerExt &&
-    isGenericContainerMime(params.detectedMime) &&
+    isContainerMime(params.detectedMime) &&
     isImageHeaderMime(params.contentType)
       ? undefined
       : params.headerExt;
@@ -529,21 +544,48 @@ export async function saveMediaBuffer(
   const readScope = captureChannelReadScope();
   readScope?.assertCurrent();
   const relativePath = resolveMediaRelativePath(id, subdir, "writeSavedMediaBuffer");
-  if (readScope || assertCommitAllowed) {
-    const { writeReadScopeMedia } = await import("./store.read-scope.js");
-    await writeReadScopeMedia({
+  if (readScope || (assertCommitAllowed && buffer.byteLength > DEFAULT_WORKER_PENDING_BYTES)) {
+    const { writeReadScopeMediaBuffer } = await import("./store.read-scope.js");
+    await writeReadScopeMediaBuffer({
       dir,
-      tempPrefix: `.${id}`,
+      id,
+      bytes: buffer,
       scope: readScope,
       assertCommitAllowed,
-      durable: true,
-      write: async (handle) => {
-        readScope?.assertCurrent();
-        assertCommitAllowed?.();
-        await handle.writeFile(buffer);
-        return { id };
-      },
     }).catch(rethrowMediaWriteError);
+  } else if (assertCommitAllowed) {
+    const authority = createWorkerMutationAuthority(AsyncLocalStorage.bind(assertCommitAllowed));
+    try {
+      const command = {
+        type: "publish-guarded-media-buffer" as const,
+        dir,
+        id,
+        bytes: buffer.byteLength === buffer.buffer.byteLength ? buffer : Uint8Array.from(buffer),
+        decision: authority.buffer,
+        nativeMode: getFsSafeNativeConfig().mode,
+      };
+      for (;;) {
+        try {
+          const reply = await runFsSafeFilesystemTask(command, {
+            inputBytes: buffer.byteLength,
+            onNotification: authority.onNotification,
+          });
+          assertFsSafeFilesystemSuccess(reply);
+          break;
+        } catch (error) {
+          if (!(error instanceof WorkerTaskError) || !error.capacityAvailable) {
+            throw error;
+          }
+          await error.capacityAvailable;
+          assertCommitAllowed();
+        }
+      }
+    } catch (error) {
+      authority.throwIfRefused();
+      rethrowMediaWriteError(error);
+    } finally {
+      authority.dispose();
+    }
   } else {
     await openMediaStore(buffer.byteLength)
       .write(relativePath, buffer, { tempPrefix: `.${id}` })
@@ -562,6 +604,40 @@ export async function saveMediaStream(
   detectionFilePathHint?: string,
   options?: { assertCommitAllowed?: () => void; durable?: boolean },
 ): Promise<SavedMedia> {
+  // Pull from entry: a hot source (a decrypt stream, for example) can fail while the temp file is
+  // still being prepared, and that failure must reject this save instead of escaping uncaught.
+  const source = stream[Symbol.asyncIterator]();
+  const first = source.next();
+  // The read loop awaits this pull; until then, keep an early failure from going unhandled.
+  first.catch(() => undefined);
+  try {
+    return await writeMediaStream(
+      source,
+      first,
+      contentType,
+      subdir,
+      maxBytes,
+      originalFilename,
+      detectionFilePathHint,
+      options,
+    );
+  } catch (error) {
+    // Close the source as for-await does on an abrupt exit, including failures before reading.
+    void source.return?.().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function writeMediaStream(
+  source: AsyncIterator<unknown>,
+  first: Promise<IteratorResult<unknown>>,
+  contentType: string | undefined,
+  subdir: string,
+  maxBytes: number,
+  originalFilename: string | undefined,
+  detectionFilePathHint: string | undefined,
+  options: { assertCommitAllowed?: () => void; durable?: boolean } | undefined,
+): Promise<SavedMedia> {
   options?.assertCommitAllowed?.();
   const readScope = captureChannelReadScope();
   readScope?.assertCurrent();
@@ -575,7 +651,8 @@ export async function saveMediaStream(
     const sniffBuffer = Buffer.allocUnsafe(16384);
     let sniffLen = 0;
     let size = 0;
-    for await (const chunk of stream) {
+    for (let step = await first; !step.done; step = await source.next()) {
+      const chunk = step.value;
       readScope?.assertCurrent();
       options?.assertCommitAllowed?.();
       const chunkBuffer = Buffer.isBuffer(chunk)
@@ -706,7 +783,7 @@ export async function readMediaBuffer(
 }
 
 /**
- * Deletes a stored attachment through the pinned media root.
+ * Deletes a stored attachment and its image derivatives through the pinned media root.
  * Errors propagate so the caller owns best-effort cleanup policy.
  */
 export async function deleteMediaBuffer(id: string, subdir = "inbound"): Promise<void> {
@@ -716,4 +793,7 @@ export async function deleteMediaBuffer(id: string, subdir = "inbound"): Promise
     rootDir: getMediaDir(),
     relativePath,
   });
+  if (subdir === "inbound") {
+    await deleteInboundImageDerivatives(id);
+  }
 }

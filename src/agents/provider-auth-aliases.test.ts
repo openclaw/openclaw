@@ -95,8 +95,6 @@ async function prepareAliasSnapshot(plugins: PluginManifestRecord[]) {
     );
     return { metadata, snapshot };
   } finally {
-    // importActual retains this fixture's mocked dependencies. Its readers must
-    // not outlive the fixture or replace another file's provider metadata.
     for (const key of Reflect.ownKeys(snapshotReaderSlot)) {
       Reflect.deleteProperty(snapshotReaderSlot, key);
     }
@@ -355,9 +353,9 @@ function endpointAlias(baseUrls = ["https://openrouter.ai/api/v1"]) {
 }
 
 function installAuthFixture(
-  config: Parameters<typeof createProviderAuthResolver>[2] = {},
-  env: NodeJS.ProcessEnv = {},
-  profiles: AuthProfileStore["profiles"] = {},
+  config: Parameters<typeof createProviderAuthResolver>[2],
+  env: NodeJS.ProcessEnv,
+  profiles: AuthProfileStore["profiles"],
   plugins = [createFixtureProviderManifest()],
 ) {
   setCurrentPluginMetadataSnapshot(createPluginMetadataSnapshot({ config, plugins }), {

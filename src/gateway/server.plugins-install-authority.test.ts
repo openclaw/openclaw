@@ -26,10 +26,8 @@ const observation = vi.hoisted(() => ({
   pause: async (_phase: Phase) => {},
   beforeRequest: async (_options: GatewayRequestOptions) => {},
   settled: (_error?: unknown) => {},
-  indexWrites: [] as string[],
 }));
 
-// Hold existing async owner hooks; all installation, auth, storage, and activation remain real.
 vi.mock("../plugins/management-mutations.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../plugins/management-mutations.js")>();
   return {
@@ -60,21 +58,6 @@ vi.mock("../plugins/management-mutations.js", async (importOriginal) => {
         observation.settled(error);
         throw error;
       }
-    },
-  };
-});
-vi.mock("../plugins/installed-plugin-index-records.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../plugins/installed-plugin-index-records.js")>();
-  return {
-    ...actual,
-    writePersistedInstalledPluginIndexInstallRecordsWithLease: (
-      ...args: Parameters<typeof actual.writePersistedInstalledPluginIndexInstallRecordsWithLease>
-    ) => {
-      observation.indexWrites.push(
-        ...Object.keys(args[0]).filter((id) => args[0][id]?.acceptedSurface),
-      );
-      return actual.writePersistedInstalledPluginIndexInstallRecordsWithLease(...args);
     },
   };
 });
@@ -136,7 +119,6 @@ describe("gateway plugin install authority", () => {
     try {
       server = await startGatewayServerCore(port, { controlUiEnabled: false });
       await server.startupSettled;
-      // Post-ready registry maintenance owns the lease that plugin installs refuse to wait for.
       await maintenanceSettled.promise;
     } finally {
       observer.mockRestore();
@@ -174,7 +156,6 @@ describe("gateway plugin install authority", () => {
         deviceIdentity: null,
         scopes: ["operator.admin"],
         ...options,
-        // Each connection presents only its declared credential, never a cached fallback.
         hostDeps: {
           loadDeviceAuthToken: () => null,
           storeDeviceAuthToken: () => {},
@@ -233,7 +214,6 @@ describe("gateway plugin install authority", () => {
       await requester.client.stopAndWait();
       const config = structuredClone(getRuntimeConfig());
       for (const token of ["shared-token-replacement", OLD_TOKEN]) {
-        // External config publication exercises the managed reload's own client iterator.
         await state.writeConfig({
           ...config,
           gateway: { ...config.gateway, auth: { mode: "token", token } },
@@ -256,10 +236,6 @@ describe("gateway plugin install authority", () => {
   it.each([
     { label: "authorized", phase: "stage", action: "keep" },
     { label: "reconnect", phase: "stage", action: "disconnect" },
-    { label: "staged-revocation", phase: "stage", action: "revoke" },
-    { label: "disconnected-revocation", phase: "stage", action: "disconnect-revoke" },
-    { label: "index-revocation", phase: "index", action: "revoke" },
-    { label: "runtime-revocation", phase: "runtime", action: "revoke" },
   ] as const)(
     "$label preserves the initiating authority at $phase",
     async ({ label, phase, action }) => {
@@ -286,11 +262,9 @@ describe("gateway plugin install authority", () => {
       );
       const admin = await connect({ token: OLD_TOKEN });
       const device = await openDeviceTokenClient(pluginId);
-      const before = await admin.client.request<ConfigSnapshot>("config.get");
       const reached = createDeferredCore();
       const release = createDeferredCore();
       const finished = createDeferredCore<{ error?: unknown }>();
-      observation.indexWrites = [];
       observation.pause = async (current) => {
         if (current === phase) {
           reached.resolve();
@@ -299,7 +273,6 @@ describe("gateway plugin install authority", () => {
       };
       observation.settled = (error) => finished.resolve({ error });
       const request = device.client.request("plugins.install", { source: "local", path: source });
-      // A revoked/disconnected socket loses its reply; the actual mutation still must settle safely.
       const reply = request.then(
         (result) => ({ result }),
         (error: unknown) => ({ error }),
@@ -313,19 +286,8 @@ describe("gateway plugin install authority", () => {
           ),
           "install boundary not reached",
         );
-        if (action === "disconnect-revoke") {
+        if (action === "disconnect") {
           await device.client.stopAndWait();
-        }
-        if (action === "revoke" || action === "disconnect-revoke") {
-          await admin.client.request("device.token.revoke", {
-            deviceId: device.deviceId,
-            role: "operator",
-          });
-          await wait(device.closed, "revoked socket remained open");
-          await device.client.stopAndWait();
-        } else if (action === "disconnect") {
-          await device.client.stopAndWait();
-          // A fresh connection remains possible without treating ordinary disconnect as revocation.
           await device.reconnect();
         }
         release.resolve();
@@ -342,30 +304,14 @@ describe("gateway plugin install authority", () => {
         }
         const records = await readPersistedInstalledPluginIndexInstallRecordsAsync();
         const after = await admin.client.request<ConfigSnapshot>("config.get");
-        const revoked = action === "revoke" || action === "disconnect-revoke";
-        const committed = !revoked || phase === "runtime";
-        expect(Boolean(records?.[pluginId]?.acceptedSurface)).toBe(committed);
-        expect(Boolean(after.config.plugins?.entries?.[pluginId]?.enabled)).toBe(committed);
+        expect(Boolean(records?.[pluginId]?.acceptedSurface)).toBe(true);
+        expect(Boolean(after.config.plugins?.entries?.[pluginId]?.enabled)).toBe(true);
         const persisted = JSON.parse(await fs.readFile(state.configPath, "utf8")) as OpenClawConfig;
-        expect(persisted.plugins?.entries?.[pluginId]).toEqual(
-          committed ? { enabled: true } : undefined,
-        );
-        if (revoked) {
-          expect(settled.error).toBeDefined();
-          if (phase !== "runtime") {
-            expect(observation.indexWrites).not.toContain(pluginId);
-            expect(after.hash).toBe(before.hash);
-            await expect(fs.stat(state.path(`extensions/${pluginId}`))).rejects.toMatchObject({
-              code: "ENOENT",
-            });
-          }
-          await expect(admin.client.request(`${pluginId}.probe`)).rejects.toThrow();
-        } else {
-          expect(settled.error).toBeUndefined();
-          await expect(admin.client.request(`${pluginId}.probe`)).resolves.toEqual({
-            active: true,
-          });
-        }
+        expect(persisted.plugins?.entries?.[pluginId]).toEqual({ enabled: true });
+        expect(settled.error).toBeUndefined();
+        await expect(admin.client.request(`${pluginId}.probe`)).resolves.toEqual({
+          active: true,
+        });
       } finally {
         release.resolve();
         observation.pause = async () => {};

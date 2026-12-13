@@ -13,6 +13,7 @@ import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { parseCatalogSessionKey } from "./catalog-key.ts";
 import {
   isUiGlobalSessionKey,
+  isDashboardSessionKey,
   isSessionKeyTiedToAgent,
   isSubagentSessionKey,
   normalizeAgentId,
@@ -38,6 +39,10 @@ type SessionNavigationInput = {
   showSystem?: boolean;
   archivedFilter?: SessionArchivedFilter;
   compareSessions?: (a: GatewaySessionRow, b: GatewaySessionRow) => number;
+  projectRows?: (
+    rows: readonly GatewaySessionRow[],
+    options: VisibleSessionRowOptions,
+  ) => GatewaySessionRow[];
 };
 
 export type SessionScopeHost = {
@@ -199,7 +204,7 @@ export function filterVisibleSessionRows(
     ) {
       return true;
     }
-    return sessionMatchesVisibleSessionScope(row, options) && !isSubagentSessionKey(row.key);
+    return !isSubagentSessionKey(row.key) && sessionMatchesVisibleSessionScope(row, options);
   });
 }
 
@@ -262,9 +267,17 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
     currentSessionKey &&
     currentSessionKey.toLowerCase() !== "unknown" &&
     !parseCatalogSessionKey(currentSessionKey)
-      ? { ...(selectedSession ?? { kind: "direct", updatedAt: null }), key: currentSessionKey }
+      ? {
+          ...(selectedSession ?? {
+            kind: "direct",
+            updatedAt: null,
+            // A route-only dashboard row has no title facts yet. Do not paint a made-up name.
+            titlePending: isDashboardSessionKey(currentSessionKey),
+          }),
+          key: currentSessionKey,
+        }
       : undefined;
-  const sortedSessions = filterVisibleSessionRows(input.result?.sessions ?? [], {
+  const visibilityOptions: VisibleSessionRowOptions = {
     currentSessionKey: currentSessionKey || undefined,
     agentId: selectedAgentId,
     defaultAgentId,
@@ -272,7 +285,20 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
     showCron: input.showCron,
     showSystem: input.showSystem,
     archivedFilter: input.archivedFilter,
-  }).toSorted(input.compareSessions ?? compareSessionRowsByUpdatedAt);
+  };
+  // A listed visible row needs no selection exception. Its roster projection
+  // can be shared while the selected identity and presentation stay current.
+  if (
+    selectedSession?.key === currentSessionKey &&
+    !isSubagentSessionKey(currentSessionKey) &&
+    sessionMatchesVisibleSessionScope(selectedSession, visibilityOptions)
+  ) {
+    visibilityOptions.currentSessionKey = undefined;
+  }
+  const sortedSessions = (input.projectRows ?? filterVisibleSessionRows)(
+    input.result?.sessions ?? [],
+    visibilityOptions,
+  ).toSorted(input.compareSessions ?? compareSessionRowsByUpdatedAt);
   // The sidebar is the session list, not a recent-session preview. Keep every
   // active row in its sorted slot so selecting a session never reshuffles or
   // hides another one behind a separate route.
@@ -293,6 +319,7 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
     selectedAgentId,
     defaultAgentId,
     selectedSession: activeSession,
+    routeOnlyRow: selectedSession ? undefined : activeSession,
     visibleSessions,
     activeRowKey: activeRow?.key ?? null,
   };

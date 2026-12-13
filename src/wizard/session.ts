@@ -249,7 +249,10 @@ export class WizardSession {
   private configuredAccounts: Array<{ channel: string; accountId: string }> | undefined;
   private preparedModelRef: string | undefined;
   private modelActivation: ProtocolWizardNextResult["modelActivation"];
-  private activationRejection: ProtocolWizardNextResult["activationRejection"];
+  private activationFailure?: Pick<
+    ProtocolWizardNextResult,
+    "activationRejection" | "activationRecovery"
+  >;
 
   constructor(
     private runner: (
@@ -317,9 +320,7 @@ export class WizardSession {
       ...(this.status === "done" && this.modelActivation
         ? { modelActivation: this.modelActivation }
         : {}),
-      ...(this.status === "error" && this.activationRejection
-        ? { activationRejection: this.activationRejection }
-        : {}),
+      ...(this.status === "error" ? this.activationFailure : {}),
     };
   }
 
@@ -339,8 +340,14 @@ export class WizardSession {
   }
 
   /** Only the activation owner can distinguish rejection from possibly committed failure. */
-  setActivationRejection(rejection: NonNullable<ProtocolWizardNextResult["activationRejection"]>) {
-    this.activationRejection = rejection;
+  setActivationRejection(
+    rejection: NonNullable<ProtocolWizardNextResult["activationRejection"]>,
+    recovery?: ProtocolWizardNextResult["activationRecovery"],
+  ) {
+    this.activationFailure = {
+      activationRejection: rejection,
+      ...(recovery ? { activationRecovery: recovery } : {}),
+    };
   }
 
   async answer(stepId: string, value: unknown): Promise<string | undefined> {

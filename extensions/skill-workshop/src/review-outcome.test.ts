@@ -12,9 +12,6 @@ import {
 import { setWorkshopRuntime } from "./runtime.js";
 import { workshopPluginConfig } from "./test-support.js";
 
-// The plugin owns what the notice says and how undo reverts; the host's postSessionNotice owns
-// generation fencing, channel delivery, the transcript row and the system event. Those are pinned
-// in src/plugins/runtime/runtime-session-notice.e2e.test.ts.
 const mocks = vi.hoisted(() => ({
   postSessionNotice: vi.fn(),
   enqueueSystemEvent: vi.fn(() => true),
@@ -158,7 +155,6 @@ describe("postWorkshopChangeNotice", () => {
         data: noticeData(true),
       },
       idempotencyKey: `skill-workshop-notice:${runId}`,
-      // Slack never gets a channel message.
       deliver: { skipChannels: ["slack"] },
     });
     expect(request.systemEvent).toContain("skill_workshop action=restore name=budget version=v1;");
@@ -174,7 +170,6 @@ describe("postWorkshopChangeNotice", () => {
       text: expect.stringContaining("💾 Learned: updated `budget`"),
       data: noticeData(true),
     });
-    // The creation is kept over the later edit, so undo archives the created skill.
     expect(request.systemEvent).toContain('skill_workshop action=archive name=notes reason="undo"');
   });
 
@@ -230,15 +225,14 @@ describe("undoWorkshopReview", () => {
   it("restores edited skills, archives created ones, and tells the reviewed session", async () => {
     const result = await undo();
     const undoCtx = { ...user, runId: "skill-workshop-undo:review" };
-    expect(library.restoreWorkshopSkill).toHaveBeenCalledExactlyOnceWith(undoCtx, {
-      name: "deploy",
-      versionId: "v-before-review",
-      summary: "undid background review",
-    });
-    expect(library.archiveWorkshopSkill).toHaveBeenCalledExactlyOnceWith(undoCtx, {
-      name: "release",
-      reason: "undo",
-    });
+    expect(library.restoreWorkshopSkill).toHaveBeenCalledExactlyOnceWith(
+      { ...undoCtx, undoReviewChange: { id: "c1", runId: REVIEW_RUN_ID } },
+      { name: "deploy", versionId: "v-before-review", summary: "undid background review" },
+    );
+    expect(library.archiveWorkshopSkill).toHaveBeenCalledExactlyOnceWith(
+      { ...undoCtx, undoReviewChange: { id: "c2", runId: REVIEW_RUN_ID } },
+      { name: "release", reason: "undo" },
+    );
     expect(result).toMatchObject({
       status: "undone",
       changes: [
@@ -247,6 +241,16 @@ describe("undoWorkshopReview", () => {
       ],
     });
     expectNotice("do not revert it again");
+  });
+  it("still restores the edited sibling when the created skill was replaced", async () => {
+    record(user, { skillName: "release", action: "archive", versionId: "v-original" });
+    record(user, { skillName: "release", action: "create" });
+    expect(await undo()).toMatchObject({
+      status: "undone",
+      changes: [{ skillName: "deploy", action: "restore" }],
+    });
+    expect(library.archiveWorkshopSkill).not.toHaveBeenCalled();
+    expectNotice("restored `deploy`");
   });
   it("lets a concurrent second press find the review already undone", async () => {
     const [first, second] = await Promise.all([undo(), undo()]);

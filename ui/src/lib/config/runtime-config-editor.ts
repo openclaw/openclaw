@@ -2,6 +2,7 @@ import { registerListener } from "../../../../src/shared/listeners.js";
 import { registerControlUiReloadGuard } from "../../app/document-reload-guard.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
+import { registerSettingsSidebarEnglish } from "../../i18n/locales/en-settings-sidebar.ts";
 import { listen } from "../reactive/listener.ts";
 import { showToast } from "../toast.ts";
 import { createAppliedConfigRefreshOwner } from "./applied-refresh.ts";
@@ -12,6 +13,7 @@ import {
   lookupConfigSchemaPath,
   openConfigFile,
   type ConfigWriteCoordinator,
+  type ConfigWriteCoordinatorContext,
   type ConfigMethod,
 } from "./config-gateway-operations.ts";
 import { canEnsureConfigRead } from "./config-gateway-read.ts";
@@ -26,6 +28,8 @@ import {
   type RuntimeConfigState,
 } from "./config-state-model.ts";
 import { createConfigWriteCoordinator } from "./config-write-coordinator.ts";
+
+registerSettingsSidebarEnglish();
 
 export function createRuntimeConfigEditor(
   state: ReturnType<typeof createInitialConfigState>,
@@ -138,22 +142,13 @@ export function createRuntimeConfigEditor(
     refresh: (isCurrent) =>
       loadConfigOnce(() => loadConfig(state, { background: true, draftWrites: writes }, isCurrent)),
   });
-  const refreshConnectionState = (
-    beforeApplySnapshot?: () => void,
-    preservePendingChanges = false,
+  const refreshConnectionState: ConfigWriteCoordinatorContext["refreshConnectionState"] = (
+    options,
   ) => {
     const epoch = currentConfigConnectionEpoch(state);
     const pendingSchema = loads.get("schema");
     const previousSchema = schemaRead;
-    const config = run(
-      () =>
-        loadConfig(state, {
-          beforeApplySnapshot,
-          preservePendingChanges,
-          draftWrites: writes,
-        }),
-      "config",
-    );
+    const config = run(() => loadConfig(state, { ...options, draftWrites: writes }), "config");
     if ((state.configSchemaVersion !== null || pendingSchema) && canLoadConfigSchema()) {
       // Refresh schema after this config replacement unless an independent read supersedes it.
       void config.then(async () => {
@@ -262,6 +257,9 @@ export function createRuntimeConfigEditor(
     waitForPendingWrites: writes.waitForPendingWrites,
     flushFormChanges: writes.flushFormChanges,
     save: writes.save,
+    get retryBlockedByGateway() {
+      return writes.retryBlockedByGateway;
+    },
     retry: writes.retry,
     apply: writes.apply,
     openFile: () =>

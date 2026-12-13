@@ -11,11 +11,11 @@ import {
   quoteSqliteIdentifier,
 } from "../infra/sqlite-schema-sql.js";
 import { AGENT_COLD_NAVIGATION_SCHEMA_VERSION as target } from "./openclaw-agent-db-contract.js";
+import { agentDatabaseIntegrityBeforeMutationSteps } from "./openclaw-agent-db-schema-admission.js";
 import {
   assertOpenClawAgentSchemaContains,
   getOpenClawAgentMigrationSchema,
 } from "./openclaw-agent-db-schema-helpers.js";
-import { agentDatabaseIntegrityBeforeMutationSteps } from "./openclaw-agent-db-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { assertOpenClawMigrationWitnessPreserved } from "./openclaw-migration-witness.js";
 import {
@@ -157,7 +157,6 @@ it("converges with the original rebuild catalog and schema-39 admission", async 
   const columns = [...parseSqliteTableDefinition(source, "transcript_events").columns.keys()]
     .map(quoteSqliteIdentifier)
     .join(", ");
-  // Frozen schema-39 rebuild sequence from #188397, including SQLite's RENAME quoting.
   rebuilt.exec(`PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE;
     ${normalizeSqlWhitespace(source)
       .replace(
@@ -238,14 +237,19 @@ it("checks pending-input mutation integrity before crossing from v38 to the curr
           /^PRAGMA (?:quick_check|integrity_check|foreign_key_check)/u.test(sql),
         ),
       ).toEqual([
-        "PRAGMA quick_check;",
-        "PRAGMA integrity_check('schema_meta');",
-        "PRAGMA integrity_check('session_conversations');",
-        "PRAGMA integrity_check('session_nodes');",
-        "PRAGMA integrity_check('session_pending_inputs');",
-        "PRAGMA integrity_check('session_transcript_active_events');",
-        "PRAGMA integrity_check('session_windows');",
-        "PRAGMA foreign_key_check;",
+        "PRAGMA integrity_check('sqlite_schema');",
+        ...[
+          "schema_meta",
+          "session_conversations",
+          "session_members",
+          "session_nodes",
+          "session_pending_inputs",
+          "session_transcript_active_events",
+          "session_windows",
+        ].flatMap((table) => [
+          `PRAGMA integrity_check('${table}');`,
+          `PRAGMA foreign_key_check('${table}');`,
+        ]),
       ]);
       expect(
         resolveSchemaMigrationIntegrityCheck(

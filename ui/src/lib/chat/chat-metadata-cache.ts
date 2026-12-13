@@ -116,7 +116,7 @@ export function invalidateChatMetadataStore(
       sessionDefaults,
     );
   } else if (catalogInvalidation === "refresh") {
-    invalidateModelCatalogCache(client, scope, sessionDefaults);
+    invalidateModelCatalogCache(client, { ...scope, catalogChanged: true }, sessionDefaults);
   }
   chatMetadataCache.get(client)?.invalidate(scope, sessionDefaults, {
     commandsChanged,
@@ -133,9 +133,11 @@ export function invalidateChatMetadataForSessionEvent(
 ): void {
   const source = asNullableRecord(payload);
   const changed = readSessionChangedEvent(source);
-  // Deletion publishes its exact key first. The following broad notice refreshes
-  // roster membership and ancestors, not model choices in unrelated chats.
-  if (!changed && source?.reason === "delete") {
+  if (
+    !changed &&
+    (source?.reason === "delete" ||
+      (source?.reason === "cron-bindings-loaded" && source.catalogChanged !== true))
+  ) {
     return;
   }
   const session = asNullableRecord(source?.session);

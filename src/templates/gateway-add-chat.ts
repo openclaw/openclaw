@@ -12,14 +12,14 @@ import {
 } from "../state/openclaw-state-lease.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { selectNextTemplateAgentId } from "./add-agent-id.js";
-import { isRetainedTemplateInitialization } from "./add-checkpoint.js";
+import { isRetainedTemplateInitialization, readTemplateMainSession } from "./add-checkpoint.js";
 import {
   applyTemplateAddPlanStateless,
   type StatelessTemplateAddOptions,
 } from "./add-stateless.js";
 import { TemplateAddMutationError } from "./add.js";
 import { withResolvedClawHubSource, type PrefetchedClawHubSource } from "./clawhub-source.js";
-import type { TemplateSetupReport } from "./conversation.js";
+import { readTemplateSetupDeclarations, type TemplateSetupReport } from "./conversation.js";
 import {
   templateInitializationCheckpoints,
   type AdmittedTemplateAgent,
@@ -111,7 +111,15 @@ export async function selectChatTemplateAgentId(
   if (input.resume && !retained) {
     throw new Error("The Template creation checkpoint changed; Retry cannot create another agent.");
   }
-  return retained ? preferredId : selectNextTemplateAgentId(preferredId, listAgentIds(config));
+  if (retained) {
+    return preferredId;
+  }
+  let candidate = selectNextTemplateAgentId(preferredId, listAgentIds(config));
+  while (await readTemplateMainSession(config, candidate, input.assertCurrent)) {
+    input.assertCurrent();
+    candidate = selectNextTemplateAgentId(preferredId, [candidate]);
+  }
+  return candidate;
 }
 
 /**
@@ -292,11 +300,16 @@ export async function createTemplateAgentFromChat(
             );
             preparedSource = source;
             configured = true;
+            const declared = readTemplateSetupDeclarations(source.manifest);
             await measureTemplateAddStage(
               "session.finalize",
               async () =>
                 await admitted.chat.complete?.({
                   source: input.source,
+                  requiredAutomationIds: source.manifest.automations.map(({ id }) => id),
+                  // The first turn acts on these; handing them over saves it a manifest read.
+                  ...(declared ? { declared } : {}),
+                  ...(admitted.deviceTimeZone ? { deviceTimeZone: admitted.deviceTimeZone } : {}),
                   report,
                   dependenciesPending: true,
                 }),

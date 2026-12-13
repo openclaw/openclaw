@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { createEnteredGate as gate } from "../agents/entered-gate.test-support.js";
+import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import { runExclusiveSqliteSessionWrite as writeSession } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -197,7 +198,11 @@ it.each(["agent", "session"] as const)(
     try {
       const drain =
         scope === "agent"
-          ? interruptAgent({ ...target, assertCurrent })
+          ? interruptAgent({
+              ...target,
+              reason: createAgentRunDirectAbortError("agent-delete"),
+              assertCurrent,
+            })
           : interruptSession({ ...target, assertCurrent });
       const settled = vi.fn();
       void drain.released.then(settled, settled);

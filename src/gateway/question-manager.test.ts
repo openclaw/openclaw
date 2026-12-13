@@ -272,6 +272,7 @@ describe("QuestionManager", () => {
       id: record.id,
       status: "answered",
       answers,
+      resolvedBy: "plain-text",
     });
     expect(() =>
       manager.resolve(record.id, answers, "other", { resolutionId: "other-resolution" }),
@@ -279,7 +280,6 @@ describe("QuestionManager", () => {
     await manager.drain();
     await clock.advanceBy(QUESTION_RESOLVED_ENTRY_GRACE_MS);
     expect(manager.get(record.id)).toBeNull();
-    // Already-delivered proof survives terminal-record cleanup, without a later lookup.
     await expect(tracked).resolves.toEqual({ status: "answered", answers, resolutionId });
   });
 
@@ -562,7 +562,6 @@ describe("QuestionManager", () => {
         answers,
       });
     } finally {
-      // Owner retirement is post-observer cleanup, not the cancellation mechanism being tested.
       manager.close();
       await Promise.all([closingObserver, otherObserver]);
       await observer.drain();
@@ -641,7 +640,7 @@ describe("QuestionManager", () => {
     active = false;
     manager.cancelClosedAuthorities({ instanceId: "other-instance", runId: "other-run" });
     expect(resolved).toHaveBeenCalledWith(
-      { id: record.id, status: "cancelled" },
+      { id: record.id, status: "cancelled", resolvedBy: "requester-inactive" },
       expect.objectContaining({ record: manager.get(record.id) }),
     );
   });

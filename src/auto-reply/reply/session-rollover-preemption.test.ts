@@ -123,7 +123,7 @@ it("preempts a running turn and cancels two queued follow-ups before /new resets
     expect(getFollowupQueueDepth(sessionKey)).toBe(0);
     expect(await fs.stat(transcriptPath).catch(() => null)).not.toBeNull();
   } finally {
-    clearSessionQueues([sessionKey, sessionId]);
+    clearSessionQueues([sessionKey, sessionId], "reset");
     await Promise.allSettled([initialization, activeRun]);
   }
 });
@@ -172,7 +172,6 @@ it("rejects /new before interrupting a session whose saved Access is forbidden",
   const operatorAuthority = createTestOperatorAuthority({
     profileId: "limited-operator",
     scopes: ["operator.write"],
-    assertCurrent() {},
     rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents: "*" },
     modelPolicy: prepareOperatorModelPolicy({ cfg, policy: { allow: ["openai/fixture"] } }),
   });

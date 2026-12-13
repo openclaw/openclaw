@@ -12,6 +12,7 @@ import {
 } from "../../bootstrap-routing.js";
 import { buildBootstrapContextForFiles } from "../../embedded-agent-helpers/bootstrap.js";
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
+import { admittedWorkspaceMemoryPath } from "../../project-memory-bootstrap.js";
 import { isUnreadableWorkspaceBootstrapFile } from "../../workspace-bootstrap-read.js";
 import { resolveRunBootstrapWorkspaceDir } from "../../workspace-run.js";
 import {
@@ -26,7 +27,7 @@ import type { EmbeddedRunAttemptBase, EmbeddedRunAttemptParams } from "./types.j
 
 export async function prepareEmbeddedAttemptBootstrap(params: {
   attempt: Omit<EmbeddedRunAttemptBase, "workspaceDir" | "prompt" | "timeoutMs" | "runId"> &
-    Pick<EmbeddedRunAttemptParams, "operation">;
+    Pick<EmbeddedRunAttemptParams, "operation" | "preparedModelRuntime">;
   setup: Pick<
     EmbeddedAttemptSetup,
     "effectiveWorkspace" | "resolvedWorkspace" | "sessionAgentId"
@@ -106,8 +107,6 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
   }
   bootstrapRouting ??= await resolveBootstrapRouting(preloadedBootstrapFiles);
   const bootstrapMode = bootstrapRouting.bootstrapMode;
-  // Raw probes and isolated finalization must not load AGENTS/BOOTSTRAP
-  // context even though finalization preserves the settled transcript.
   const effectiveContextInjectionMode = suppressAmbientContext ? "never" : contextInjectionMode;
   const bootstrapContextMode = attempt.bootstrapContextMode;
   const bootstrapContextRunKind = attempt.bootstrapContextRunKind ?? "default";
@@ -129,7 +128,6 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
       warn: bootstrapWarn,
     });
   }
-  // Check both workspace layers after loading: an unreadable file must be retried next turn.
   const shouldRecordCompletedBootstrapTurn =
     !shouldSkipBootstrapInjection &&
     bootstrapContextMode !== "lightweight" &&
@@ -141,8 +139,6 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
   const injectedContextFiles = bootstrapRouting.includeBootstrapInSystemContext
     ? resolvedContextFiles
     : resolvedContextFiles.filter((file) => !/(^|[\\/])BOOTSTRAP\.md$/iu.test(file.path.trim()));
-  // Injection accounting keys on the source path the bootstrap file was loaded
-  // from, so it runs before the remap rewrites paths onto the prompt workspace.
   const bootstrapInjectionStats = buildBootstrapInjectionStats({
     bootstrapFiles: hookAdjustedBootstrapFiles,
     injectedFiles: injectedContextFiles,
@@ -152,7 +148,6 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     sourceWorkspaceDir: bootstrapWorkspaceDir,
     targetWorkspaceDir: bootstrapPromptWorkspaceDir,
   });
-  // Stats retain input order. Reports include suppressed BOOTSTRAP rows; budgets do not.
   const bootstrapBudgetFiles = bootstrapRouting.includeBootstrapInSystemContext
     ? bootstrapInjectionStats
     : bootstrapInjectionStats.filter(
@@ -172,8 +167,15 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     );
   }
 
+  const workspaceMemoryPath = admittedWorkspaceMemoryPath(
+    bootstrapWorkspaceDir,
+    hookAdjustedBootstrapFiles,
+    injectedContextFiles,
+    attempt.preparedModelRuntime?.activeProjectKeys,
+  );
   return {
     ...bootstrapBudget,
+    ...(workspaceMemoryPath && { workspaceMemoryPath }),
     bootstrapMode,
     bootstrapCompleted: bootstrapRouting.bootstrapCompleted,
     contextFiles,

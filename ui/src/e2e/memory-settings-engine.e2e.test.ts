@@ -103,6 +103,9 @@ suite.define(() => {
         const engine = surface.getByRole("combobox", { name: "Memory engine", exact: true });
         await expect.poll(() => engine.inputValue()).toBe("memory-lancedb");
         expect(await advice.count()).toBe(0);
+        expect(await surface.getByRole("link", { name: "All plugins" }).getAttribute("href")).toBe(
+          "/plugins?category=memory",
+        );
         await gateway.setOnline(false);
         await advice.waitFor();
         expect(await engine.count()).toBe(0);

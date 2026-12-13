@@ -29,10 +29,6 @@ export function projectTranscriptActivity(
     chatItems,
     [generation, activityRunId, props.runActive],
     () => {
-      // A steer does not finish the operation it addresses. A later narrative,
-      // question, or notice still closes the activity segment.
-      // The working indicator is status for the run, not another transcript action.
-      // Queued inputs after it belong to later work and cannot settle this action.
       const workingIndex = workingIndicator ? chatItems.indexOf(workingIndicator) : -1;
       const group =
         props.runActive && activityRunId
@@ -52,6 +48,9 @@ export function projectTranscriptActivity(
       if (group?.kind !== "group") {
         return undefined;
       }
+      if (group.compaction) {
+        return { key: group.key, running: group.compaction.phase === "active" };
+      }
       const messages = group.messages.filter(
         ({ message }) => transcriptRunId(message) === activityRunId,
       );
@@ -65,8 +64,6 @@ export function projectTranscriptActivity(
       const visible = [...calls.values()].filter(
         (item) => !item.hideFromChannelProgress && !item.suppressChannelProgress,
       );
-      // A raw call precedes its prepared activity. Keep its owner eligible while
-      // facts hydrate; an explicit empty projection still means hidden work.
       const rawCards = messages.flatMap(({ message }) =>
         Array.isArray(asNullableRecord(message)?.activity) ? [] : extractToolCardsCached(message),
       );
@@ -81,8 +78,6 @@ export function projectTranscriptActivity(
       };
     },
   );
-  // A run that resumed a handoff counts on from the runs before it. Its own
-  // run id and first usage report may not have arrived yet.
   const earlierRunIds = workingIndicator?.request?.runIds ?? [];
   const runOutputTokens =
     sumRunOutputTokens(
@@ -98,7 +93,6 @@ export function projectTranscriptActivity(
   };
 }
 
-/** Invalidate only the transcript rows that display changing run status. */
 export function createLiveStatusSignature(
   workingUsageKey: string,
   runDurations: ReadonlyMap<string, number>,
@@ -127,7 +121,6 @@ export function createLiveStatusSignature(
       return `${hasWorkingIndicator ? workingUsageKey : ""}|${statusKey}`;
     }
     const continuation = continuations.get(item.key);
-    // Continuation options already participate in the shared render context.
     const continuationKey = continuation
       ? `${continuation.map((part) => part.key).join(" ")}${workingUsageKey}`
       : "";

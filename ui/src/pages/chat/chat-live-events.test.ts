@@ -185,7 +185,6 @@ it("preserves live ordering across one shared import and retires superseded pane
     expect(pane.state.chatRunId, `before ${reason}`).toBeNull();
     pane.send("sessions.changed", { key: pane.state.sessionKey, reason });
   }
-  // Wait until history joins the held tool import before retiring its connection.
   await pendingImport.started;
   expect(history.state.chatMessages).toEqual([]);
   expect(history.state.chatRunId).toBeNull();

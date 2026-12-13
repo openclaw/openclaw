@@ -34,6 +34,17 @@ const expectText = async (file: string, text: string) =>
   expect(await fs.readFile(file, "utf8")).toBe(text);
 const run = (backend: Awaited<ReturnType<typeof createRemoteShellSandboxBackend>>) =>
   backend.runShellCommand({ script: "true" });
+function waitForUpload(
+  gate: ReturnType<typeof createEnteredGate>,
+  operation: ReturnType<typeof run>,
+) {
+  return Promise.race([
+    gate.entered,
+    operation.then(() => {
+      throw new Error("Workspace initialization finished before reaching the upload gate");
+    }),
+  ]);
+}
 async function writeFile(file: string, text: string) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, text);
@@ -193,7 +204,6 @@ describe("remote skills refresh", () => {
     const following = await createCommandCancellationFixture(workspaceDir);
     const upload = createEnteredGate();
     active.session.uploadDirectory.mockImplementationOnce(upload.wait);
-    // Hold any premature clear so it cannot finish before the abort assertion.
     waiting.session.runCommand.mockImplementationOnce(async () => {
       await upload.wait();
       return emptyResult();
@@ -365,7 +375,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
         const one = run(first);
         const two = run(second);
         try {
-          await Promise.all([firstGate.entered, secondGate.entered]);
+          await Promise.all([waitForUpload(firstGate, one), waitForUpload(secondGate, two)]);
           firstGate.release();
           await one;
           const runtimeRoot = path.dirname(first.workdir);
@@ -419,6 +429,67 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
       await expect(
         fs.stat(path.join(path.dirname(backend.workdir), "agent")),
       ).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
+    it("creates a private workspace root and repairs writable roots it owns", async () => {
+      const fixture = await createFixture();
+      const backend = await fixture.createBackend("first");
+      await run(backend);
+      const runtimeRoot = path.dirname(backend.workdir);
+      expect((await fs.stat(fixture.remoteRoot)).mode & 0o777).toBe(0o700);
+      await fs.chmod(fixture.remoteRoot, 0o777);
+      await fs.chmod(runtimeRoot, 0o775);
+      await fs.writeFile(path.join(backend.workdir, "full.txt"), "remote edit");
+      await run(await fixture.createBackend("second"));
+      expect((await fs.stat(fixture.remoteRoot)).mode & 0o777).toBe(0o755);
+      expect((await fs.stat(runtimeRoot)).mode & 0o777).toBe(0o755);
+      await expectText(path.join(backend.workdir, "full.txt"), "remote edit");
+    });
+
+    it.each(["writable ancestor", "linked runtime"])(
+      "refuses a remote workspace with a %s",
+      async (unsafe) => {
+        const fixture = await createFixture();
+        const backend = await fixture.createBackend("source");
+        const ancestor = path.dirname(fixture.remoteRoot);
+        if (unsafe === "writable ancestor") {
+          await fs.chmod(ancestor, 0o777);
+        } else {
+          const target = path.join(ancestor, "elsewhere");
+          await writeFile(path.join(target, "workspace", "full.txt"), "preplanted");
+          await fs.mkdir(fixture.remoteRoot);
+          await fs.symlink(target, path.dirname(backend.workdir));
+        }
+        try {
+          await expect(run(backend)).rejects.toThrow("unsafe remote sandbox workspace path");
+          expect(await fs.readdir(fixture.remoteRoot).catch(() => [])).toHaveLength(
+            unsafe === "writable ancestor" ? 0 : 1,
+          );
+        } finally {
+          await fs.chmod(ancestor, 0o700);
+        }
+      },
+    );
+
+    it("checks a concurrent publication winner before adopting it", async () => {
+      const fixture = await createFixture();
+      const publish = createEnteredGate();
+      const backend = await fixture.pausedBackend("source", publish);
+      const pending = run(backend);
+      try {
+        await waitForUpload(publish, pending);
+        const runtimeRoot = path.dirname(backend.workdir);
+        await writeFile(path.join(backend.workdir, "full.txt"), "concurrent edit");
+        await fs.chmod(runtimeRoot, 0o777);
+        publish.release();
+        await pending;
+        expect((await fs.stat(runtimeRoot)).mode & 0o777).toBe(0o755);
+        await expectText(path.join(backend.workdir, "full.txt"), "concurrent edit");
+        expect(await fs.readdir(fixture.remoteRoot)).toEqual([path.basename(runtimeRoot)]);
+      } finally {
+        publish.release();
+        await pending;
+      }
     });
   },
 );
@@ -500,6 +571,27 @@ describe.runIf(process.platform !== "win32")("provider-owned remote shell transp
     }
   });
 
+  it("drains archive padding after the remote extractor finishes", async () => {
+    const upload = await uploadFixture("remote-shell-padding-", "payload");
+    const bin = path.join(upload.root, "bin");
+    await fs.mkdir(bin);
+    await fs.writeFile(
+      path.join(bin, "tar"),
+      '#!/bin/sh\nPATH="${PATH#*:}" tar "$@" && head -c 1048576 /dev/zero\n',
+      { mode: 0o700 },
+    );
+    const originalPath = process.env.PATH ?? "";
+    const session = sessionFor(upload.root, undefined, { ...process.env });
+    vi.stubEnv("PATH", [bin, originalPath].join(path.delimiter));
+    try {
+      await session.uploadDirectory(upload);
+      await expectText(path.join(upload.remoteDir, "payload"), "payload");
+    } finally {
+      vi.unstubAllEnvs();
+      await session.dispose();
+    }
+  });
+
   it("rejects an upload when the remote shell dies from a signal without a status", async () => {
     const upload = await uploadFixture("remote-shell-signal-", "payload-bytes");
     const session = sessionFor(upload.root, () => [
@@ -512,4 +604,14 @@ describe.runIf(process.platform !== "win32")("provider-owned remote shell transp
     );
     await session.dispose();
   });
+
+  it("settles an upload aborted while the remote side is not reading", async () => {
+    const upload = await uploadFixture("remote-shell-abort-", Buffer.alloc(1024 * 1024, 0x61));
+    const session = sessionFor(upload.root, () => ["/bin/sh", "-c", "exec sleep 30"]);
+    const controller = new AbortController();
+    const uploaded = session.uploadDirectory({ ...upload, signal: controller.signal });
+    setTimeout(() => controller.abort(), 300);
+    await expect(uploaded).rejects.toThrow();
+    await session.dispose();
+  }, 5000);
 });

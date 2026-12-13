@@ -40,9 +40,9 @@ vi.mock("../../plugins/runtime/gateway-request-scope.js", () => ({
 vi.mock("../../state/user-channel-identity-operations.js", () => ({
   prepareUserProfileRoleAuthority: mocks.profile,
 }));
+// mock-isolation: a fixed requester caller with no admitted run, so no tool-caller session source applies.
 vi.mock("./gateway-caller-context.js", () => ({
   getGatewayToolCallerIdentity: () => ({ agentId: "main", sessionKey: "agent:main:requester" }),
-  captureGatewayToolCallerAssertion: () => () => {},
   resolveGatewayToolOperatorSelection: () => ({
     operatorAuthority: undefined,
     assertCurrent: () => {},
@@ -159,7 +159,6 @@ describe("followup retained session authorization", () => {
       request,
       {
         cfg: mocks.config(),
-        admissionConfig: mocks.config(),
         callGateway,
         runId,
         sessionKey: input.targetSessionKey,
@@ -209,7 +208,6 @@ describe("followup retained session authorization", () => {
       const inputs = await (async () => {
         const params: Parameters<typeof dispatchSessionsSendFollowup>[0] = {
           cfg: mocks.config(),
-          admissionConfig: mocks.config(),
           callGateway: async () => {
             throw new Error("Unexpected transport call");
           },
@@ -237,7 +235,6 @@ describe("followup retained session authorization", () => {
             message: "followup",
             ownChild: true,
             nativeChild: true,
-            watch: false,
             requesterSessionKey: input.requesterSessionKey,
             requesterAgentId: "main",
             requesterTurnRunId: "requester-turn",

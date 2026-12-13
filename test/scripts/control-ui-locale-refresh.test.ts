@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import {
   packControlUiLocaleArtifact,
@@ -11,6 +12,7 @@ import { CONTROL_UI_LOCALE_ENTRIES } from "../../scripts/lib/control-ui-i18n-con
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   acceptsWorkflowPaths,
+  evaluateWorkflow,
   readWorkflow,
   runGit,
   type WorkflowStep,
@@ -182,6 +184,32 @@ it("rejects a replacement history before importing matching artifact envelopes",
   expect(runGit(f.root, ["status", "--porcelain"])).toBe("");
 });
 
+it("invalidates a moved generator without fetching historical blobs", async () => {
+  const f = await createFixture();
+  const oldPath = "scripts/control-ui-i18n.ts";
+  const oldBlob = runGit(f.root, ["rev-parse", "HEAD:" + oldPath]);
+  runGit(f.root, ["mv", oldPath, "scripts/moved.ts"]);
+  put(f.root, "scripts/moved.ts", "generator policy\nnow\n");
+  const sourceCommit = commit(f.root, "move generator");
+  runGit(f.root, ["config", "uploadpack.allowFilter", "true"]);
+
+  const root = tempDirs.make("locale-filtered-");
+  runGit(root, ["init", "--quiet", "--initial-branch=main"]);
+  runGit(root, ["remote", "add", "origin", pathToFileURL(f.root).href]);
+  runGit(root, ["fetch", "--quiet", "--filter=blob:none", "origin", "main"]);
+  runGit(root, ["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
+  runGit(root, ["config", "diff.renames", "true"]);
+  runGit(root, ["remote", "set-url", "origin", path.join(root, "offline")]);
+  const missing = () => runGit(root, ["rev-list", "--objects", "HEAD", "--missing=print"]);
+  expect(missing()).toContain("?" + oldBlob);
+  await expect(restoreControlUiLocaleArtifacts({ ...f, root, locales })).resolves.toEqual({
+    sourceCommit,
+    invalidated: locales,
+  });
+  expect(missing()).toContain("?" + oldBlob);
+  expect(runGit(root, ["status", "--porcelain"])).toBe("");
+});
+
 it.each(["canonical", "metadata", "policy", "ownership"])(
   "discards worker memory when %s changes without overwriting canonical inputs",
   async (change) => {
@@ -239,6 +267,27 @@ it("refuses producer fallbacks and a checkout outside the bound source", async (
     }),
   ).rejects.toThrow("checkout differs");
 });
+
+it("serializes push reconciliation with scheduled publication", () => {
+  const group = workflow.concurrency.group;
+  expect(evaluateWorkflow(group, { eventName: "push" })).toBe(
+    evaluateWorkflow(group, { eventName: "schedule" }),
+  );
+  expect(workflow.concurrency).toMatchObject({ queue: "max", "cancel-in-progress": false });
+});
+
+it.each(["control-ui", "native-app"])(
+  "keeps commit ancestry without historical blob downloads in the %s finalizer",
+  (owner) => {
+    const steps: WorkflowStep[] = readWorkflow(`.github/workflows/${owner}-locale-refresh.yml`).jobs
+      .finalize.steps;
+    const checkouts = steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
+    expect(checkouts.length).toBeGreaterThan(0);
+    for (const checkout of checkouts) {
+      expect(checkout.with).toMatchObject({ "fetch-depth": 0, filter: "blob:none" });
+    }
+  },
+);
 
 it("uses only same-run transport and the unchanged terminal publisher", () => {
   expect(workflow.permissions).toEqual({ contents: "read" });

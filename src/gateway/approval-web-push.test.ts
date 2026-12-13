@@ -323,7 +323,7 @@ it("sends a generic approval link only to currently authorized visible bindings"
     subscriptions: [allowed],
     payload: {
       ...notificationPayload(record.id),
-      title: "OpenClaw approval requested",
+      title: "Approval requested",
       body: "Open OpenClaw to review this request.",
       url: "approve/exec%3Aapproval.1#gatewayUrl=wss%3A%2F%2Fgateway.example.test%2Foperator",
     },
@@ -349,8 +349,8 @@ it("sanitizes identified approval labels without changing agent filters", async 
 
   expectSend({
     payload: expect.objectContaining({
-      title: "Phone\\u{202E} · OpenClaw approval requested",
-      body: "Open OpenClaw to review an approval for agent\\u{A}\\u{202E}.",
+      title: "Phone\\u{202E} · agent\\u{A}\\u{202E}",
+      body: "Needs your approval.",
     }),
   });
   expect(record.request.agentId).toBe(agentId);
@@ -475,7 +475,7 @@ it.each(["ambiguous", "successful"] as const)(
       subscriptions: [retained],
       payload: {
         ...notificationPayload(record.id),
-        title: "OpenClaw approval updated",
+        title: "Approval updated",
         body: "This approval is no longer pending.",
       },
       deliveryOptions: { ...deliveryOptions(300), topic },
@@ -553,7 +553,7 @@ it.each([
         expect.objectContaining({
           subscriptions: [delivered],
           payload: expect.objectContaining({
-            title: "OpenClaw approval updated",
+            title: "Approval updated",
             tag: `openclaw-approval-${record.id}`,
           }),
         }),

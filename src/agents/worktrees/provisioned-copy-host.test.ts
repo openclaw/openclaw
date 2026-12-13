@@ -8,7 +8,6 @@ const { run, poolOptions, log, event } = vi.hoisted(() => ({
   log: vi.fn(),
   event: vi.fn(),
 }));
-// Only the worker transport is simulated; timing and host authority are the production owners.
 vi.mock("../../infra/worker-task-pool.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/worker-task-pool.js")>()),
   WorkerTaskPool: class {
@@ -68,7 +67,6 @@ it.each(["returned", "skipped", "waiting-failure", "copy-failure"] as const)(
       }
       options.onNotification();
       expect(Atomics.load(new Int32Array(input.decision), 0)).toBe(1);
-      // Later file mutations recheck authority without restarting the copy span.
       clock = 50;
       Atomics.store(new Int32Array(input.decision), 0, 0);
       options.onNotification();

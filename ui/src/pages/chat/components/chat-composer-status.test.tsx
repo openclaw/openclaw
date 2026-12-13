@@ -44,4 +44,42 @@ describe("chat composer status localization", () => {
       ].join(" • "),
     );
   });
+
+  it("keeps the requested speed after the selected and active models", async () => {
+    await i18n.setLocale("en");
+    const view = mountSolid(() =>
+      renderFallbackIndicatorSolid({
+        selected: "provider/selected",
+        active: "provider/active",
+        requestedFastMode: "auto",
+        attempts: [],
+        occurredAt: 900,
+      }),
+    );
+    const status = view.container.querySelector('[role="status"]');
+    expect(status?.textContent?.trim()).toBe("Fallback active: provider/active · Speed: Auto");
+    expect(status?.getAttribute("aria-label")).toBe(
+      "Selected: provider/selected · Active: provider/active · Speed: Auto",
+    );
+  });
+
+  it("uses the active locale for automatic speed before opening preferences", async () => {
+    await i18n.setLocale("th");
+    const view = mountSolid(() => (
+      <>
+        {renderFallbackIndicatorSolid({
+          selected: "provider/selected",
+          active: "provider/active",
+          requestedFastMode: "auto",
+          attempts: [],
+          occurredAt: 900,
+        })}
+      </>
+    ));
+    await vi.waitFor(() => {
+      const status = view.container.querySelector('[role="status"]');
+      expect(status?.textContent).toContain("อัตโนมัติ");
+      expect(status?.getAttribute("aria-label")).toContain("อัตโนมัติ");
+    });
+  });
 });

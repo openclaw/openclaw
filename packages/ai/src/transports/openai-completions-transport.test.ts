@@ -128,6 +128,9 @@ describe("openai completions transport", () => {
         if (testCase.terminal === "error") {
           expect(result.errorMessage).toContain("reasoning: true");
           expect(result.errorMessage).toContain("local/qwen3:4b");
+          expect(result.errorCode).toBe(
+            testCase.finish === "stop" ? "reasoning_disabled" : undefined,
+          );
         }
       }
     },

@@ -60,7 +60,7 @@ import {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const templateDirs = useAutoCleanupTempDirTracker(afterAll);
-const fixtureTemplates = new Map<string, ReturnType<typeof createMismatchedWrapperTemplate>>();
+const fixtureTemplates = new Map<string, ReturnType<typeof initializeWrapperRepo>>();
 const outcomeOid = "a".repeat(40);
 const selectedHead = "b".repeat(40);
 const otherHead = "c".repeat(40);
@@ -243,16 +243,18 @@ function unanchoredWrapperFixture(prefix: string) {
   return { repo, linked, git, run };
 }
 
-function createMismatchedWrapperTemplate({
-  realModules,
-  dispatchBody,
-  toolingOnly,
-}: {
-  realModules: boolean;
-  dispatchBody: string;
-  toolingOnly: boolean;
-}) {
-  const root = templateDirs.make("openclaw-pr-dev-wrapper-template-");
+function initializeWrapperRepo(
+  root: string,
+  {
+    realModules,
+    dispatchBody,
+    toolingOnly,
+  }: {
+    realModules: boolean;
+    dispatchBody: string;
+    toolingOnly: boolean;
+  },
+) {
   const bin = join(root, "bin");
   const canonicalPath = join(root, "canonical");
   const originPath = join(root, "origin.git");
@@ -308,9 +310,11 @@ function createMismatchedWrapperTemplate({
   git(canonical, ["commit", "-m", "test: local wrapper"]);
   const localRevision = git(canonical, ["rev-parse", "HEAD"]).stdout.trim();
   git(canonical, ["checkout", "main"]);
-  // Pack once so private fixture copies do not repeat thousands of loose files.
-  git(canonical, ["repack", "-ad"]);
-  git(origin, ["repack", "-ad"]);
+  if (toolingOnly) {
+    // Pack shared templates once, not single-use application repositories.
+    git(canonical, ["repack", "-ad"]);
+    git(origin, ["repack", "-ad"]);
+  }
   return { canonical, origin, bin, localRevision };
 }
 
@@ -320,12 +324,6 @@ function makeMismatchedWrapperRepo({
   toolingOnly = false,
 } = {}) {
   const options = { realModules, dispatchBody, toolingOnly };
-  const key = JSON.stringify(options);
-  let template = fixtureTemplates.get(key);
-  if (!template) {
-    template = createMismatchedWrapperTemplate(options);
-    fixtureTemplates.set(key, template);
-  }
   const root = tempDirs.make("openclaw-pr-dev-wrapper-");
   const bin = join(root, "bin");
   const canonical = join(root, "canonical");
@@ -333,13 +331,27 @@ function makeMismatchedWrapperRepo({
   const linkedPath = join(root, "linked");
   const fixtureEnv = isolatedWrapperEnv(root);
   const git = createWrapperGit(fixtureEnv);
-  // Copy private object stores before creating worktrees, whose absolute
-  // back-links must refer to this fixture. No refs or mutable files are shared.
-  // PATH stubs and canonical scripts/pr are executed directly.
-  copyTreeCloseOnExec(template.bin, bin);
-  copyTreeCloseOnExec(template.canonical, canonical);
-  cpSync(template.origin, origin, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
-  git(canonical, ["remote", "set-url", "origin", origin]);
+  let localRevision: string;
+  if (toolingOnly) {
+    const key = JSON.stringify(options);
+    let template = fixtureTemplates.get(key);
+    if (!template) {
+      template = initializeWrapperRepo(
+        templateDirs.make("openclaw-pr-dev-wrapper-template-"),
+        options,
+      );
+      fixtureTemplates.set(key, template);
+    }
+    // Worktree back-links, refs and mutable files must belong to this copy.
+    copyTreeCloseOnExec(template.bin, bin);
+    copyTreeCloseOnExec(template.canonical, canonical);
+    cpSync(template.origin, origin, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
+    git(canonical, ["remote", "set-url", "origin", origin]);
+    localRevision = template.localRevision;
+  } else {
+    // Each full application closure has a different dispatch body and a single borrower.
+    localRevision = initializeWrapperRepo(root, options).localRevision;
+  }
   git(canonical, ["worktree", "add", linkedPath, "feature"]);
 
   const linked = realpathSync(linkedPath);
@@ -351,7 +363,7 @@ function makeMismatchedWrapperRepo({
     env: fixtureEnv,
     git,
     linked,
-    localRevision: template.localRevision,
+    localRevision,
     root,
     gitText(args: string[], cwd = canonical) {
       return git(cwd, args).stdout.trim();
@@ -881,6 +893,7 @@ exit "$status"
     confirmed: "false",
     merged: "",
     observed: "",
+    retain: "false",
   };
   function expectedDispatch(fields: Partial<typeof dispatchFields>) {
     return Object.values({ ...dispatchFields, ...fields })
@@ -906,6 +919,21 @@ exit "$status"
     main?: boolean;
     nested?: boolean;
   }>([
+    {
+      name: "resource retention",
+      args: ["merge-run", "123", "--retain-resources"],
+      fields: { retain: "true" },
+    },
+    {
+      name: "omitted retention flag during recovery",
+      args: recoveryArgs,
+      fields: { outcome: outcomeOid },
+    },
+    {
+      name: "explicit retention during recovery",
+      args: [...recoveryArgs, "--retain-resources"],
+      fields: { outcome: outcomeOid, retain: "true" },
+    },
     {
       name: "body relative to caller",
       args: ["merge-run", "123", "--body-file", "operator body.md"],
@@ -960,6 +988,39 @@ exit "$status"
   });
 
   itPosix(
+    "runs retention recovery and contradictory-option guards through the anchored CLI",
+    () => {
+      const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
+      fixture.write("gh", baseBranchGhStub("main"), fixture.bin);
+      // Isolate the parser/owner boundary: real bootstrap, supervisor and merge_run;
+      // real-Git lifecycle tests separately own receipt validation and remote reconciliation.
+      fixture.write(
+        "scripts/pr-lib/merge.sh",
+        `${readScript("scripts/pr-lib/merge.sh")}\nmerge_outcome_init() { MERGE_OUTCOME_OID=${outcomeOid}; MERGE_OUTCOME_RECORD='{"version":2,"retention":{}}'; }\nmerge_outcome_resume() { echo retained-reconciliation; }\n`,
+      );
+      fixture.commit(["scripts/pr-lib/merge.sh"], true);
+      const inherited = runWrapper(fixture, recoveryArgs, "canonical");
+      expect(inherited, inherited.stderr).toMatchObject({
+        status: 0,
+        stdout: "retained-reconciliation\n",
+      });
+      for (const flags of [
+        ["--auto-merge"],
+        ["--admin-evidence", "unused.json", "--confirmed-operator-admin"],
+      ]) {
+        const refused = runWrapper(
+          fixture,
+          ["merge-run", "123", "--retain-resources", ...flags],
+          "canonical",
+        );
+        expect(refused.status, refused.stdout + refused.stderr).toBe(1);
+        expect(refused.stderr).toContain("retention requires ordinary immediate exact-head squash");
+        expect(refused.stdout).not.toContain("retained-reconciliation");
+      }
+    },
+  );
+
+  itPosix(
     "requires an exact receipt and explicit confirmation for completion-only dispatch",
     () => {
       const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
@@ -998,6 +1059,7 @@ exit "$status"
       ["merge-run", "123", "--body-file", ""],
       ["merge-run", "123", "--body-file", "one", "--body-file", "two"],
       ["merge-run", "123", "--auto-merge", "--auto-merge"],
+      ["merge-run", "123", "--retain-resources", "--retain-resources"],
       ["merge-recover", "123", outcomeOid, "--body-file", "one"],
       ...[
         ["--admin-evidence", "proof.json"],
@@ -1770,18 +1832,27 @@ if (targeted) {
 if (output) writeFileSync(1, output);
 `,
     );
-    writeExecutable(
-      join(fixture.bin, "git"),
-      `#!/bin/sh
-# Only export verification needs Node; other prefixes retain its Git parser.
-# Restore the backend PATH for direct calls so policy Git cannot select this stub again.
-case "$1:\${3-}" in
-  -C:|-C:-*|-C:ls-tree|-C:hash-object) ;;
-  --version:|-C:*) PATH="$OPENCLAW_TEST_BACKEND_PATH" exec "$OPENCLAW_TEST_GIT" "$@" ;;
-esac
-exec "$OPENCLAW_TEST_NODE" "$OPENCLAW_TEST_FAULT_HELPER" git "$@"
+    const gitFault = ["hash producer failure", "incomplete hash output"].includes(failure)
+      ? "hash-object"
+      : [
+            "listing producer failure",
+            "unterminated listing",
+            "omitted required inventory component",
+          ].includes(failure)
+        ? "ls-tree"
+        : undefined;
+    if (gitFault) {
+      writeExecutable(
+        join(fixture.bin, "git"),
+        `#!/bin/sh
+# Let the helper parse prefixes and decide the phase only for possible fault calls.
+for arg do
+  if [ "$arg" = "${gitFault}" ]; then exec "$OPENCLAW_TEST_NODE" "$OPENCLAW_TEST_FAULT_HELPER" git "$@"; fi
+done
+PATH="$OPENCLAW_TEST_BACKEND_PATH" exec "$OPENCLAW_TEST_GIT" "$@"
 `,
-    );
+      );
+    }
     writeExecutable(
       join(fixture.bin, "python3"),
       `#!/bin/sh\ncase "\${3-}" in */export-tree.py) exec "$OPENCLAW_TEST_NODE" "$OPENCLAW_TEST_FAULT_HELPER" export "$@" ;; esac\nexec '${resolveCommand("python3")}' "$@"\n`,
@@ -3169,7 +3240,10 @@ if (process.env.PR_TEST_INTERRUPT !== "1") process.exit(Number(process.env.PR_TE
     parkCanonicalOffAnchor(fixture);
     writeExecutable(
       join(fixture.bin, "python3"),
-      `#!/bin/sh\n'${resolveCommand("python3")}' "$@" || exit\ncase "\${3-}" in */export-tree.py) chmod -x "$7/scripts/pr" ;; esac\n`,
+      `#!/bin/sh
+'${resolveCommand("python3")}' "$@" || exit
+case "\${3##*/}:\${7##*/}" in export-tree.py:${ANCHOR_PREFIX}*) chmod a-x "$7/scripts/pr" ;; esac
+`,
     );
     const result = runWrapper(fixture, ["unknown-command"], "linked", {
       env: fixture.env,

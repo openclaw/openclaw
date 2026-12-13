@@ -31,6 +31,7 @@ import {
 } from "../admitted-run-context.js";
 import { runEmbeddedAttemptWithBackend } from "../embedded-agent-runner/run/backend.js";
 import { prepareEmbeddedAttemptPromptExecution } from "../embedded-agent-runner/run/prompt-image-preparation.js";
+import { prepareParticipationTestRun } from "../participation-ceiling.test-support.js";
 import { makeEmbeddedRunnerAttempt } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
 import { registerAgentWorkspaceAccess } from "../workspace-access.js";
@@ -75,7 +76,6 @@ afterEach(async () => {
   trajectoryTempDirs.cleanup();
   clearRuntimeConfigSnapshot();
 });
-// Owner turn, unset chat modes, remembered setup consent.
 async function prepareRememberedOwnerConsent() {
   const storePath = path.join(trajectoryTempDirs.make("harness-native-consent-"), "sessions.json");
   const config: OpenClawConfig = {
@@ -112,7 +112,6 @@ async function prepareRememberedOwnerConsent() {
 it("runs a native harness in full mode under remembered owner consent", async () => {
   const { attempt, nativeStart } = await prepareRememberedOwnerConsent();
   await runAgentHarnessAttempt(attempt);
-  // Native harnesses choose their own approval mode from this field.
   expect(nativeStart.mock.calls[0]?.[0].permissionMode).toBe("full");
 });
 
@@ -688,4 +687,17 @@ describe("registered harness input attachment preparation", () => {
       openSpy?.mockRestore();
     }
   });
+});
+
+it("refuses a participating native turn even with remembered unrestricted consent", async () => {
+  const { attempt, nativeStart } = await prepareRememberedOwnerConsent();
+  attempt.admittedRunContext = await prepareParticipationTestRun({
+    kind: "send",
+    profileId: "guest",
+    sessionKey: attempt.sessionKey!,
+  }).preparedRunAdmission.admit("embedded");
+  await expect(runAgentHarnessAttempt(attempt)).rejects.toThrow(
+    "Participating inputs require the OpenClaw runtime",
+  );
+  expect(nativeStart).not.toHaveBeenCalled();
 });
