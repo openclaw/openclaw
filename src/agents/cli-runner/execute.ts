@@ -528,6 +528,37 @@ export async function executePreparedCliRun(
           });
         }
       }
+      const prepareUserSettingsAttempt = context.preparedBackend.prepareUserSettingsAttempt;
+      if (
+        prepareUserSettingsAttempt &&
+        !nodePlacement &&
+        params.cliToolAvailability === undefined &&
+        params.isolatedCompletion !== true
+      ) {
+        const userSettingsAttempt = await prepareUserSettingsAttempt({
+          backendPreparedEnv: context.preparedBackend.backendPreparedEnv,
+          resolvePackageVersion: async () => {
+            const identity = await resolveCliExecutableIdentity({
+              command: backend.command,
+              cwd: context.cwd ?? context.workspaceDir,
+              env,
+              ...(context.backendResolved.runtimeArtifact
+                ? { runtimeArtifact: context.backendResolved.runtimeArtifact }
+                : {}),
+            });
+            const artifact = identity?.runtimeArtifact;
+            return artifact?.kind === "package-tree" ? artifact.packageVersion : undefined;
+          },
+          ...(initialGatewayCaptureKey ? { captureKey: initialGatewayCaptureKey } : {}),
+        });
+        if (userSettingsAttempt) {
+          const cleanupCaptureFiles = cleanupMcpCaptureAttempt;
+          cleanupMcpCaptureAttempt = async () => {
+            await Promise.all([cleanupCaptureFiles?.(), userSettingsAttempt.cleanup()]);
+          };
+          Object.assign(env, userSettingsAttempt.env);
+        }
+      }
       if (!nodePlacement && context.backendResolved.validateExecution) {
         const cwd = context.cwd ?? context.workspaceDir;
         const invocation = resolveCliExecutionInvocation({ command: executionCommand, cwd, env });
