@@ -1530,6 +1530,41 @@ describe("plugin wiring", () => {
     expect(guardedFetch).not.toHaveBeenCalled();
   });
 
+  it("rejects a provider-qualified alias organization header before consent", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      config: {
+        agents: {
+          defaults: {
+            model: { primary: "kilocode/TeamKilo" },
+            models: { "kilocode/team-model": { alias: "TeamKilo" } },
+          },
+        },
+        models: {
+          providers: {
+            kilocode: {
+              models: [
+                {
+                  ...CATALOG_MODEL_ROW,
+                  id: "team-model",
+                  headers: { "X-KiloCode-OrganizationId": "org-123" },
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const error = await method.run(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
+    expect((error as ProviderAuthFailure).providerDetail).toMatch(
+      /selected model.*OrganizationId.*open Models/u,
+    );
+    expect(guardedFetch).not.toHaveBeenCalled();
+  });
+
   it("does not match an Organization credential to a Personal credential with the same subject", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     const method = provider.auth!.find((entry) => entry.id === "oauth")!;

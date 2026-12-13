@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { splitTrailingAuthProfile } from "openclaw/plugin-sdk/model-ref-parse";
+import { buildModelAliasIndex, resolveModelRefFromString } from "openclaw/plugin-sdk/agent-runtime";
 import {
   MAX_TIMER_TIMEOUT_MS,
   positiveSecondsToSafeMilliseconds,
@@ -1023,21 +1023,18 @@ export function assertCompatibleKilocodeOAuthConfig(
   const configuredModel = config.agents?.defaults?.model;
   const primaryRef =
     typeof configuredModel === "string" ? configuredModel : configuredModel?.primary;
-  let resolvedRef = primaryRef ? splitTrailingAuthProfile(primaryRef).model : undefined;
-  if (resolvedRef && !resolvedRef.includes("/")) {
-    const aliasNeedle = resolvedRef.toLowerCase();
-    const aliasRef = Object.entries(config.agents?.defaults?.models ?? {}).find(
-      ([, entry]) =>
-        entry.alias !== undefined &&
-        splitTrailingAuthProfile(entry.alias).model.toLowerCase() === aliasNeedle,
-    )?.[0];
-    if (aliasRef !== undefined) {
-      resolvedRef = splitTrailingAuthProfile(aliasRef).model;
+  let selectedModelId = resolveKilocodeOAuthDefaultModelId(config, provider);
+  if (primaryRef?.trim()) {
+    const resolved = resolveModelRefFromString({
+      raw: primaryRef,
+      cfg: config,
+      defaultProvider: "kilocode",
+      aliasIndex: buildModelAliasIndex({ cfg: config, defaultProvider: "kilocode" }),
+    });
+    if (resolved && resolved.ref.provider.toLowerCase() === "kilocode") {
+      selectedModelId = resolved.ref.model;
     }
   }
-  const selectedModelId = resolvedRef?.toLowerCase().startsWith("kilocode/")
-    ? resolvedRef.slice(resolvedRef.indexOf("/") + 1)
-    : resolveKilocodeOAuthDefaultModelId(config, provider);
   const selectedModel = provider.models?.find((model) => model.id === selectedModelId);
   if (selectedModel?.baseUrl) {
     try {
