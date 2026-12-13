@@ -14,7 +14,9 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
 import { resolveSandboxConfigForAgent } from "../sandbox/config.js";
+import { translateSandboxMountSources } from "../sandbox/docker-mount-source.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../sandbox/shared.js";
+import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import { createWorktreeGitMaintenance } from "./git-maintenance.js";
 import { runBoundedPackGit } from "./git-pack-consolidation.js";
@@ -393,6 +395,56 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   expect(requested.result.issues).toEqual([]);
   expect(await packs(writable)).toBeLessThan(before.writable);
   expect(await packs(bound)).toBeLessThan(before.bound);
+});
+
+it("uses configured nested read-only mounts but not inherited Gateway binds for background eligibility", async () => {
+  const workspace = await fs.realpath(tempDirs.make("worktree-sandbox-nested-ro-"));
+  const configured = await initRepo(path.join(workspace, "configured"));
+  const inherited = await initRepo(path.join(workspace, "inherited"));
+  const sibling = await initRepo(path.join(workspace, "sibling"));
+  const config = {
+    agents: {
+      entries: {
+        main: {
+          workspace,
+          sandbox: {
+            mode: "all" as const,
+            workspaceAccess: "rw" as const,
+            docker: { binds: [`${path.join(workspace, "configured")}:/workspace/configured:ro`] },
+          },
+        },
+      },
+    },
+  };
+  const writable = (repoRoot: string) => isSandboxWritableWorktreeSource({ repoRoot }, config, env);
+
+  expect(await writable(configured)).toBe(false);
+  expect(await writable(sibling)).toBe(true);
+  expect(await writable(inherited)).toBe(true);
+  expect(await isSandboxWritableWorktreeSource({ repoRoot: inherited }, {}, env)).toBe(false);
+
+  // Pure launch projection with a fixture Gateway mount table, not a live Docker daemon.
+  expect(
+    translateSandboxMountSources({
+      source: workspace,
+      containerPath: "/workspace",
+      allowedRoots: [workspace],
+      mounts: [
+        { type: "bind", source: "/host/projects", destination: workspace, writable: true },
+        {
+          type: "bind",
+          source: "/host/reference",
+          destination: path.join(workspace, "inherited"),
+          writable: false,
+        },
+      ],
+      readOnly: false,
+      shadowedTargets: [],
+    }),
+  ).toEqual([
+    { hostPath: "/host/projects", containerPath: "/workspace", readOnly: false },
+    { hostPath: "/host/reference", containerPath: "/workspace/inherited", readOnly: true },
+  ]);
 });
 
 it("preserves shared packs across local clones and stops rewriting private packs", async () => {
