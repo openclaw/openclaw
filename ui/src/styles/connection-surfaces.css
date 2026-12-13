@@ -34,7 +34,11 @@
 }
 
 .login-gate__brand picture {
-  display: contents;
+  display: block;
+}
+
+.login-gate__brand picture img {
+  display: block;
 }
 
 .login-gate__logo {

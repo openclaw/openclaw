@@ -469,6 +469,20 @@ suite.define(() => {
     await expect.poll(logoPath).toMatch(/\/favicon\.svg$/);
     await page.emulateMedia({ reducedMotion: "reduce" });
     await expect.poll(logoPath).toMatch(/\/favicon-still\.svg$/);
+
+    const logoInset = await page.evaluate(() => {
+      const brand = document.querySelector(".login-gate__brand");
+      const img = document.querySelector("img.login-gate__logo");
+      if (!(brand instanceof HTMLElement) || !(img instanceof HTMLElement)) {
+        return null;
+      }
+      const brandRect = brand.getBoundingClientRect();
+      const imgRect = img.getBoundingClientRect();
+      const padLeft = Number.parseFloat(getComputedStyle(brand).paddingLeft) || 0;
+      return imgRect.left - (brandRect.left + padLeft);
+    });
+    expect(logoInset).not.toBeNull();
+    expect(Math.abs(logoInset)).toBeLessThanOrEqual(1);
   });
 
   it("keeps the animated sign-in logo when no motion preference is set", async () => {
