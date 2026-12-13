@@ -5,12 +5,15 @@ import {
   type ConversationDeliveryRecord,
 } from "./conversation-delivery-store.types.js";
 
-export function normalizeConversationDeliveryOperationId(value: string): string {
+export function normalizeConversationDeliveryOperationId(
+  value: string,
+  roomHandoff?: true,
+): string {
   const operationId = value.trim();
   if (!operationId) {
     throw new Error("Conversation delivery operation id is required");
   }
-  return operationId;
+  return roomHandoff ? "\t" + operationId : operationId;
 }
 
 export function assertConversationDeliveryInput(

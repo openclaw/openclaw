@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { normalizeConversationDeliveryOperationId } from "./conversation-delivery-policy.js";
 import {
   conversationIdentityFromSessionEntry,
   type ConversationIdentity,
@@ -275,7 +276,12 @@ export function readSessionActorMemoryConversation(
   }
   const operation =
     "operationId" in query.input
-      ? context.conversations.deliveries.get(query.input.operationId.trim())
+      ? context.conversations.deliveries.get(
+          normalizeConversationDeliveryOperationId(
+            query.input.operationId,
+            query.input.roomHandoff,
+          ),
+        )
       : undefined;
   const ref =
     "conversationRef" in query.input ? query.input.conversationRef : operation?.conversationRef;

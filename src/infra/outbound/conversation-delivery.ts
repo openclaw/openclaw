@@ -41,12 +41,18 @@ export class ConversationDeliveryRejectedError extends Error {
   }
 }
 
-function buildConversationDeliveryIntentId(agentId: string, operationId: string): string {
+function buildConversationDeliveryIntentId(
+  agentId: string,
+  operationId: string,
+  roomHandoff?: true,
+): string {
   // Operation ids are agent-scoped, while the delivery queue is process-global.
   // Bind both owners so equal tool-call ids cannot suppress another agent's send.
   const digest = crypto
     .createHash("sha256")
-    .update(JSON.stringify([agentId, operationId]))
+    .update(
+      JSON.stringify(roomHandoff ? [agentId, operationId, "room-handoff"] : [agentId, operationId]),
+    )
     .digest("hex")
     .slice(0, 32);
   return `convq_${digest}`;
@@ -99,7 +105,7 @@ export function resultFromExistingOperation(
  * A retry with the same operation id observes prior state instead of re-sending.
  */
 export async function sendGatewayConversationMessage(params: {
-  scope: PreparedConversationRegistryScope;
+  scope: PreparedConversationRegistryScope & { roomHandoff?: true };
   context: ConversationDeliveryContext;
   conversation: ConversationRecord;
   message: string;
@@ -165,9 +171,11 @@ export async function sendGatewayConversationMessage(params: {
       deliveryIntentId: buildConversationDeliveryIntentId(
         params.context.agentId,
         record.operationId,
+        scope.roomHandoff,
       ),
       deliveryCompletion: {
         kind: "conversation",
+        ...(scope.roomHandoff ? { roomHandoff: true as const } : {}),
         agentId: scope.agentId,
         operationId: record.operationId,
         storePath: scope.storePath,

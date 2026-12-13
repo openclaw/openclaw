@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
 import { createOperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import { deliverAgentCommandResult } from "../agents/command/delivery.js";
@@ -8,6 +9,11 @@ import { createMessageTool } from "../agents/tools/message-tool-execution.js";
 import { registerMessageChannel } from "../agents/tools/message-tool-execution.test-support.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { captureRuntimeConfigAsyncReader, writeConfigFile } from "../config/config.js";
+import {
+  beginConversationDeliveryOperation,
+  getConversationDeliveryOperation,
+  markConversationDeliverySent,
+} from "../config/sessions/conversation-delivery-store.js";
 import {
   prepareConversationRegistryScope,
   resolveCurrentConversationByDelivery,
@@ -130,6 +136,16 @@ it("completes an admitted handoff when its message capability expires at the pos
     initialBinding.ambiguous ? undefined : initialBinding.conversation,
     "expected one unambiguous initial Talk room",
   );
+  const operationId =
+    "room-post-" + sha256Hex(JSON.stringify([agentId, sourceKey, sourceId, "agenda-1"]));
+  await beginConversationDeliveryOperation(scope, {
+    operationId,
+    operationKind: "send",
+    conversationRef: initialRoom.conversationRef,
+    sourceSessionKey: sourceKey,
+    message: question,
+  });
+  await markConversationDeliverySent(scope, operationId, "ordinary");
   let targetRunId: string | undefined;
   agentCommandMock.mockReset();
   agentCommandMock.mockImplementationOnce(async (input) => {
@@ -234,6 +250,10 @@ it("completes an admitted handoff when its message capability expires at the pos
       post: "confirmed",
       turn: "accepted",
       final: "delivered",
+    });
+    expect(await getConversationDeliveryOperation(scope, operationId)).toMatchObject({
+      status: "sent",
+      platformMessageId: "ordinary",
     });
     const rejected = { post: "rejected", turn: "not_started", final: "not_started" };
     expect(await invoke(rejectedText, "rejected")).toMatchObject({

@@ -309,6 +309,7 @@ function startPendingOutboundDeliveryRecovery(params: {
                 },
                 {
                   agentId: attemptAuthority.agentId,
+                  ...(attemptAuthority.roomHandoff ? { roomHandoff: true as const } : {}),
                   ...(attemptAuthority.storePath ? { storePath: attemptAuthority.storePath } : {}),
                   env: resolveDeliveryQueueStateEnv(
                     deliveryParams.deliveryQueueStateDir,

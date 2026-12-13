@@ -39,7 +39,10 @@ export async function runGatewayConversationSend(params: {
   signal?: AbortSignal;
   fence?: RoomPostFence & { assertBeforeClaim: () => void };
 }): Promise<ConversationSendResult> {
-  const scope = await prepareConversationRegistryScope(params);
+  const scope = {
+    ...(await prepareConversationRegistryScope(params)),
+    ...(params.fence ? { roomHandoff: true as const } : {}),
+  };
   params.signal?.throwIfAborted();
   let routeAuthority:
     | Awaited<ReturnType<typeof prepareConversationDeliveryRouteAuthorization>>

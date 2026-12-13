@@ -167,7 +167,10 @@ export async function executeRoomHandoff(params: {
     }
     phase = "turn_permission_denied";
     caller.assertToolAllowed("sessions_send");
-    const scope = await prepareConversationRegistryScope({ agentId, config });
+    const scope = {
+      ...(await prepareConversationRegistryScope({ agentId, config })),
+      roomHandoff: true as const,
+    };
     const resolved = await resolveCurrentConversationByDelivery(scope, {
       channel,
       accountId,

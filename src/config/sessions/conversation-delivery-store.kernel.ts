@@ -65,7 +65,7 @@ function mapRow(row: ConversationDeliveryRow): ConversationDeliveryRecord {
         }
       : undefined;
   return {
-    operationId: row.operation_id,
+    operationId: row.operation_id.trimStart(),
     operationKind: normalizeOperationKind(row.operation_kind),
     conversationRef: row.conversation_id,
     channel: row.channel,
@@ -121,7 +121,10 @@ export function readConversationDeliveryInDatabase(
     return findConversationTurnDeliveryInDatabase(database, lookup);
   }
   const { operationId, expectedInput } = lookup;
-  const record = selectOperation(database, normalizeConversationDeliveryOperationId(operationId));
+  const record = selectOperation(
+    database,
+    normalizeConversationDeliveryOperationId(operationId, lookup.roomHandoff),
+  );
   if (record && expectedInput) {
     assertConversationDeliveryInput(record, expectedInput);
   }
@@ -138,7 +141,10 @@ export function beginConversationDeliveryInDatabase(
       params.authority,
     );
   }
-  const operationId = normalizeConversationDeliveryOperationId(params.operationId);
+  const operationId = normalizeConversationDeliveryOperationId(
+    params.operationId,
+    params.roomHandoff,
+  );
   const sourceSessionKey = params.sourceSessionKey?.trim() || undefined;
   const messageHash = sha256Hex(params.message);
   const existing = selectOperation(database, operationId);
@@ -188,7 +194,10 @@ export function transitionConversationDeliveryInDatabase(
       throw new Error(`session changed before captured reply persistence: ${sessionKey}`);
     }
   }
-  const operationId = normalizeConversationDeliveryOperationId(params.operationId);
+  const operationId = normalizeConversationDeliveryOperationId(
+    params.operationId,
+    params.roomHandoff,
+  );
   const current = selectOperation(database, operationId);
   if (!current) {
     throw new ConversationDeliveryMissingError(
