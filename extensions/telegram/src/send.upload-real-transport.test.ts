@@ -1,4 +1,3 @@
-// Telegram tests cover upload deadlines through the real undici transport.
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { InputFile } from "grammy";
@@ -7,10 +6,8 @@ import { recordTelegramUploadBytes } from "./request-timeouts.js";
 import { withTelegramApiContext } from "./send-context.js";
 import { resetTelegramClientOptionsCacheForTests } from "./send.js";
 
-// The 893.1 MiB incident file: ceil(bytes / 2 MiB/s) + 15 s is a 462 s guard.
 const INCIDENT_UPLOAD_BYTES = 936_445_710;
 
-// setImmediate stays real so socket I/O runs between fake-clock steps.
 const flushIo = () =>
   new Promise<void>((resolve) => {
     setImmediate(resolve);
@@ -59,8 +56,6 @@ describe("Telegram upload through the real transport", () => {
 
   it("holds a self-hosted Bot API upload past undici's 300 s header wait", async () => {
     const seen: { bodyEndAt?: number; settledAt?: number; failure?: unknown } = {};
-    // A self-hosted Bot API server reads the whole upload, then answers only
-    // after it has relayed the file to Telegram.
     relay = http.createServer((req) => {
       req.resume();
       req.on("end", () => {

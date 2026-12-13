@@ -41,7 +41,6 @@ it("drains owned agent resources before removing preparation directories and pre
   const removal = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
     const owned = ownedState.find(({ dir }) => dir === target);
     if (owned) {
-      // Refuse unsafe unlink on the original bug so finally can drain before deleting.
       expect(resourceClosed, "agent resources must settle before directory removal").toBe(true);
       expect(owned.database.db.isOpen, "state handle must close before directory removal").toBe(
         false,

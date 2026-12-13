@@ -1,4 +1,3 @@
-// Openai tests cover realtime voice provider plugin behavior.
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "openclaw/plugin-sdk/realtime-voice";
 import type { InternalRealtimeVoiceBrowserSessionCreateRequest } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -186,10 +185,6 @@ describe("OpenAI realtime voice browser authentication", () => {
       model: "gpt-realtime-2.1",
       expiresAt: 1_765_000_000_000,
     });
-    // originator, version, and User-Agent are server-side attribution headers; they
-    // must not be forwarded to the browser so that the browser's direct SDP POST to
-    // api.openai.com passes the CORS preflight (only authorization,content-type
-    // allowed). All three are filtered, leaving no browser offer headers.
     expect((session as { offerHeaders?: Record<string, string> }).offerHeaders).toBeUndefined();
   });
 

@@ -179,7 +179,6 @@ if (mode === "import") {
     assert.equal(locks.checkSync(file), true, "a vetoed exit must not release a live owner's lock");
   }
   process.kill(process.pid, signal);
-  // Keep the fixture alive if a passive observer accidentally swallows termination.
   setTimeout(() => process.exit(99), 5000);
 } else if (mode === "copies") {
   const copy = path.join(directory, "copy");

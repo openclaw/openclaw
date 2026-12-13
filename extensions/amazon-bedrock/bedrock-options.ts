@@ -1,7 +1,3 @@
-/**
- * Stream option extensions and prompt-cache policy for Amazon Bedrock models.
- * Provider registration and runtime streaming share these contracts.
- */
 import type { CachePointBlock } from "@aws-sdk/client-bedrock-runtime";
 import type {
   CacheRetention,
@@ -14,7 +10,6 @@ import { resolveClaudeModelIdentity } from "openclaw/plugin-sdk/provider-model-s
 
 export type BedrockPromptCachePolicy = "nova" | "claude" | "claude-short";
 
-/** Nova requires explicit opt-in; other models retain the existing env/default policy. */
 export function resolveBedrockCacheRetention(
   policy: BedrockPromptCachePolicy | undefined,
   cacheRetention?: CacheRetention,
@@ -34,8 +29,6 @@ export function resolveBedrockCacheRetention(
 export function resolveBedrockPromptCachePolicy(
   model: Pick<Model, "id" | "params"> & { name?: string },
 ): BedrockPromptCachePolicy | undefined {
-  // AWS Nova model cards allow system/messages checkpoints with a five-minute TTL.
-  // Only unwrap foundation models and system profiles; application profiles stay opaque.
   const modelId = model.id
     .trim()
     .toLowerCase()

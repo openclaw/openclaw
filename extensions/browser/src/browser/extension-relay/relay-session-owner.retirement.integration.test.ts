@@ -68,7 +68,6 @@ it.each(["root", "child", "sole-child"])(
       settled = true;
     });
     await entered.promise;
-    // A microtask barrier, not a wall-clock delay: queued cancellation must join ACK.
     for (let i = 0; i < 20; i++) {
       await Promise.resolve();
     }

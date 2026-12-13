@@ -57,7 +57,6 @@ export function ResearchPane(props: { client: ReturnType<typeof createResearchCl
     snapshot().writable && !snapshot().offline && !snapshot().busy && Boolean(snapshot().sessionId);
   const returnToCitation = createMemo(() => {
     const origin = citationOrigin();
-    // A single byte range can render one button in each of several report blocks.
     return origin && job()?.report === origin.report
       ? blocks()[origin.blockIndex]?.segments.find(
           (segment) =>

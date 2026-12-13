@@ -1,28 +1,3 @@
-// Owner-level Team-shaped list workload; transport/tool-turn proof stays in team-shape-stress.ts.
-// Run on an approved quiet host with --expose-gc --import ./scripts/tsx.mjs.
-// --collector-presentation adds prepared event rows for an unrestricted operator.
-// --list-shape sidebar|full|search|agent|mixed isolates warm list allocation and CPU per shape.
-// Shape mode seeds --sessions rows across --agents (default 8); mixed keeps the filter/page mix.
-// --reuse-fixture reopens a completed shape run; keep sessions/agents/list-shape unchanged.
-// Reused directories are serial-only. Compare revisions with separate timing/allocation passes.
-// --list-shape default --identified-viewer uses default params with mixed sharing;
-// --plain-result exercises object consumers instead of retained serialized selection.
-// --list-shape runtime-search exercises cold runtime-label rejection; --acp-rows gives one
-// third of rows persisted ACP ownership. --source-ref pins runtime owners to a Git revision.
-// Use --source-ref working-tree for identical loader instrumentation on an uncommitted candidate.
-// --archived-sessions fixes the archive population; --row-updates-per-list publishes metadata
-// writes per logical second, with --row-update-population and --row-update-field selecting them.
-// --search-discovery measures the real sessions_search inventory sweep, excluding transcript FTS.
-// --search-fts seeds one searchable message per row and uses real transcript FTS.
-// --search-query searchwalkcommon|searchwalkrare|会 compares dense/sparse word and CJK matches;
-// --search-concurrency 4 measures a burst through the same embedded Gateway owner.
-// --active-runs 30 holds synthetic runs active; discovery also reports warm page preparation
-// at offsets 0/3600/7200/12800 after the measured sweep (outside CPU/allocation samples).
-// Reports materializations per sweep and post-GC heap outside the measured interval;
-// archive walks stay cold because their working set exceeds the bounded page cache.
-// Use --list-shape all --sessions 3500 --archived-sessions 3000 --updates-per-list 0.
-// --list-shape people --row-updates-per-list 1 --row-update-field inputTokens measures
-// selection invalidation under display-only churn. --count-visits also counts owner projections.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -102,7 +77,6 @@ assert(
   !values["count-visits"] || values.mode === "verify",
   "Work-count instrumentation is not a timing/allocation run",
 );
-// Pin only the runtime projection owners; fixture, transport, and measurement stay identical.
 const readSource = (file: string) =>
   values["source-ref"] && values["source-ref"] !== "working-tree"
     ? execFileSync("git", ["show", `${values["source-ref"]}:${file}`], { encoding: "utf8" })
@@ -665,7 +639,6 @@ try {
     const { resolveOpenClawStateSqlitePath } =
       await import("../../src/state/openclaw-state-db.paths.js");
     const databasePath = resolveOpenClawStateSqlitePath();
-    // A serving Gateway holds custody; a standalone maintenance read takes a different path.
     stateOwner = acquireGatewayStateOwner({
       databasePath,
       payload: { ...defaultPayload(databasePath), role: "gateway" },
@@ -1105,7 +1078,6 @@ try {
         }
       }
       if (values.reconciliation) {
-        // Exercise the existing incomplete-postimage reconciliation contract explicitly.
         sessionEntries.replaceSessionEntrySync(
           { agentId: "main", sessionKey: unrelated.key },
           { ...unrelated.entry!, label: `Synthetic reconciliation ${sequence % 2}` },
@@ -1345,7 +1317,6 @@ try {
       space.space_used_size - (heapSpacesBefore[index]?.space_used_size ?? 0),
     ]),
   );
-  // Owner probes allocate full result arrays; keep them out of subsequent list samples.
   if (values["search-workload"]) {
     for (let index = sequence - iterations; index < sequence; index++) {
       const query = cases[index % cases.length]!;

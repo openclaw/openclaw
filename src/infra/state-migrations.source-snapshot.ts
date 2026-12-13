@@ -10,7 +10,6 @@ import {
 } from "./state-migrations.no-replace-move.js";
 import { decodeUtf8Input } from "./utf8-input.js";
 
-/** The stable source identity every doctor-owned import verifies before cleanup. */
 export type LegacyMigrationSourceSnapshot = {
   buffer: Buffer;
   dev: bigint;
@@ -27,7 +26,6 @@ type LegacyMigrationSourceIdentity = Pick<
   "dev" | "ino" | "mtimeMs" | "sha256" | "size" | "sourcePath"
 >;
 
-/** Keep every claim operation bound to the same trusted owner root and source inode. */
 export class LegacyMigrationSourceClaim<
   TSnapshot extends LegacyMigrationSourceIdentity = LegacyMigrationSourceSnapshot,
 > {
@@ -82,7 +80,6 @@ export class LegacyMigrationSourceClaim<
     return current;
   }
 
-  /** Roll back a link publication interrupted before its source name was removed. */
   async recoverLinkedMove(): Promise<void> {
     await recoverLegacyMigrationLinkedMove(
       this.params.stateRoot,
@@ -145,7 +142,6 @@ export class LegacyMigrationSourceClaim<
     return await this.verify(params.snapshot, params.mismatchMessage, true);
   }
 
-  /** Drain both receipt-retired names through the caller's safe reader before removing them. */
   async removeRetiredSources(params: {
     readSnapshot?: (sourcePath: string) => Promise<LegacyMigrationSourceIdentity>;
     removeSource?: (sourcePath: string) => Promise<void> | void;
@@ -201,7 +197,6 @@ export class LegacyMigrationSourceClaim<
   }
 }
 
-/** Restore claimed sources in reverse order so a failed multi-file import remains atomic. */
 export async function restoreLegacyMigrationSourceClaims<
   TSnapshot extends LegacyMigrationSourceIdentity,
 >(claims: readonly LegacyMigrationSourceClaim<TSnapshot>[]): Promise<string[]> {
@@ -215,7 +210,6 @@ export async function restoreLegacyMigrationSourceClaims<
   return errors;
 }
 
-/** Claim every source before SQLite writes; restore the full batch on the first mismatch. */
 export async function claimLegacyMigrationSourceClaims<
   TSnapshot extends LegacyMigrationSourceIdentity,
 >(
@@ -246,7 +240,6 @@ export function legacyMigrationSourceOrClaimMayExist(
   return pathMayExistSync(sourcePath) || pathMayExistSync(`${sourcePath}${claimSuffix}`);
 }
 
-/** Constrain migration reads and moves to the original trusted state root. */
 export function resolveLegacyMigrationRelativePath(
   stateDir: string,
   filePath: string,
@@ -267,7 +260,6 @@ export function resolveLegacyMigrationRelativePath(
   return relativePath;
 }
 
-/** Hash the exact bounded bytes returned by the symlink/hardlink-safe root. */
 export async function readLegacyMigrationSourceSnapshot(params: {
   stateRoot: Root;
   stateDir: string;
@@ -280,7 +272,6 @@ export async function readLegacyMigrationSourceSnapshot(params: {
     resolveLegacyMigrationRelativePath(params.stateDir, params.sourcePath, params.label),
     { hardlinks: "reject", maxBytes: params.maxBytes, symlinks: "reject" },
   );
-  // Recovery compares text fingerprints before domain parsing can validate the bytes.
   const raw = params.hashDecodedText
     ? decodeUtf8Input(
         opened.buffer,
@@ -301,7 +292,6 @@ export async function readLegacyMigrationSourceSnapshot(params: {
   };
 }
 
-/** Read admitted legacy bytes; claim and cleanup owners verify the retained snapshot. */
 export function readLegacyMigrationSourceSnapshotSync(params: {
   sourcePath: string;
   label: string;
@@ -325,7 +315,6 @@ export function readLegacyMigrationSourceSnapshotSync(params: {
   };
 }
 
-/** Check source identity again before committing or deleting a verified import. */
 export function assertLegacyMigrationSourceUnchanged(params: {
   sourcePath: string;
   snapshot: LegacyMigrationSourceSnapshot;
@@ -343,7 +332,6 @@ export function assertLegacyMigrationSourceUnchanged(params: {
   }
 }
 
-/** Restore a claimed legacy source when verified cleanup cannot complete. */
 export function claimAndRemoveLegacyMigrationSource(params: {
   sourcePath: string;
   snapshot: LegacyMigrationSourceSnapshot;

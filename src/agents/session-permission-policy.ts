@@ -5,7 +5,6 @@ import { resolveExecDefaultsAsync, type ExecPolicyOverrides } from "./exec-defau
 import { SESSION_PERMISSION_BY_EXEC_MODE } from "./session-permission-exec-mode.js";
 import type { PreparedSessionPermissionPolicy } from "./tool-fs-policy.types.js";
 
-/** Native turns and compaction share the same bounded participant permission policy. */
 export async function prepareRunSessionPermissionPolicy(params: {
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
   root: string;

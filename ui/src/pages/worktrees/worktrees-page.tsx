@@ -100,7 +100,6 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
     const captured = pending();
     const retired = model.retired;
     const result = task();
-    // Admission publishes synchronously before the optimistic presentation joins.
     await Promise.resolve();
     return present(captured, operation, result, retired);
   }
@@ -215,8 +214,6 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
       await mutate("row", () =>
         record.removedAt ? model.restore(record) : model.removeWorktree(record),
       );
-      // A confirmation cannot restore its disabled invoker. Restore it
-      // after refresh only if this row remains and focus hasn't moved.
       if (
         trigger &&
         epoch === model.gateway.readEpoch() &&
@@ -484,7 +481,6 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                       placeholder={t("worktrees.namePlaceholder")}
                       value={view().createName}
                       onInput={(event) => {
-                        // The input already displays this draft; only Create needs to read it.
                         model.createName = event.currentTarget.value;
                       }}
                     />

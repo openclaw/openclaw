@@ -561,7 +561,6 @@ describe("Team Reports scheduler lifecycle", () => {
   ])("aborts at $reason and rejects late run results", async ({ reason, timeout, stop }) => {
     const { scheduler, runReports, runtimes, store, directory, context, nextRun } = await setup();
     const blocked = createDeferred<Record<string, SourceStatus>>();
-    // Model the native runner's cancellation boundary, not an inline collector's private signal.
     runReports.mockImplementationOnce(({ runtime }) => {
       runtimes.push(runtime);
       return racePromiseWithAbortSignal(blocked.promise, runtime.signal, (signal) => signal.reason);
@@ -679,7 +678,6 @@ describe("Team Reports scheduler lifecycle", () => {
     );
     expect(await store.listPeriods()).toEqual([]);
     expect(context.serviceHealth.clearFailure).not.toHaveBeenCalled();
-    // The first scheduled run recovers the failed closed day.
     await vi.advanceTimersByTimeAsync(4 * 3_600_000);
     await nextRun();
     expect(github.collect).toHaveBeenCalledTimes(3);

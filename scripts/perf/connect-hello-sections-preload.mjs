@@ -1,12 +1,3 @@
-/**
- * Synthetic dev Gateway attribution only. Pass to transcript-broadcast-measure.ts
- * --gateway-preload scripts/perf/connect-hello-sections-preload.mjs --scenario connect
- * --diagnostics --prep-trace. Writes hello-sections.jsonl in OPENCLAW_STATE_DIR.
- * Captures section byte counts and serialization times, never field contents.
- * Additional section serialization and file IO perturb connect latency: use this
- * as a separate attribution pass, not an uninstrumented performance gate. Existing
- * Gateway debug logs provide auth/attach/snapshot/descriptor/send phase durations.
- */
 import { appendFileSync } from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";

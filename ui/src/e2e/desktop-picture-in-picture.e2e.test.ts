@@ -48,12 +48,10 @@ suite.define(() => {
       await expect.poll(active).toBe(true);
       await peer.send([createRfbRawFrame()]);
       await expect.poll(pixel).toEqual([24, 180, 160, 255]);
-      // Disable Playwright's focus override to exercise background scheduling.
       const cdp = await context.newCDPSession(page);
       await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
       const otherTab = await context.newPage();
       await otherTab.bringToFront();
-      // Visible PiP can keep opener visibilityState "visible"; check focus instead.
       await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(false);
       const replacement = createRfbRawFrame();
       for (let i = 16; i < replacement.length; i += 4) {
@@ -64,7 +62,6 @@ suite.define(() => {
       expect(await gateway.getRequests("desktop.observe")).toEqual([
         expect.objectContaining({ params: expect.objectContaining({ control: false }) }),
       ]);
-      // Input events in PiP must not reach the remote desktop.
       await pipPage.locator("canvas").evaluate((canvas) => {
         canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
         canvas.dispatchEvent(new MouseEvent("click", { bubbles: true }));

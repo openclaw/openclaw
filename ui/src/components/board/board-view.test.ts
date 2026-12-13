@@ -3,8 +3,6 @@ import { createDeferred as deferred } from "../../../../test/helpers/promise.js"
 import { BOARD_GRID_GAP, BOARD_GRID_ROW_HEIGHT } from "../../lib/board/grid.ts";
 import "../../lib/toast-host.tsx";
 import "../mcp-app-view.tsx";
-// Side-effect import: registers the custom elements mount() depends on
-// without relying on transitive fixture imports.
 import "./board-view.tsx";
 import {
   createApplicationContextProvider,
@@ -170,7 +168,6 @@ describe("openclaw-board-view", () => {
     });
     const frame = view.querySelector("iframe")!;
     const source = frame.src;
-    // Browser navigation keeps the WindowProxy; jsdom replaces it when src is assigned.
     const reload = vi.spyOn(frame, "src", "set").mockImplementation(() => {});
     await vi.advanceTimersByTimeAsync(10_000);
     await settleCells(view);
@@ -650,7 +647,6 @@ describe("openclaw-board-view", () => {
     await vi.waitFor(() =>
       expectText(testId(view, "board-widget-action-error"), "approval service unavailable"),
     );
-    // Action settlement does not wait for the toast view's first lazy import.
     await toastHost.updateComplete;
     await vi.dynamicImportSettled();
     await waitForSolid(() => {
@@ -866,8 +862,6 @@ describe("openclaw-board-view", () => {
     expect(cell!.hidden).toBe(true);
     expect(sibling!.rect?.w).toBe(6);
 
-    // The old snapshot still gives the source widgets positions 1 and 2, but
-    // the Gateway compacted them after accepting the report move.
     const third = cellsOf(view).find((entry) => entry.widget?.name === "third")!;
     const thirdCard = third.querySelector<HTMLElement>(".board-widget")!;
     thirdCard.focus();
@@ -969,7 +963,6 @@ describe("openclaw-board-view", () => {
         }),
       });
       const grid = view.querySelector<HTMLElement>(".board-grid")!;
-      // jsdom has no layout: supply the viewport measurement, not the resulting placement.
       vi.spyOn(grid, "getBoundingClientRect").mockReturnValue(
         new DOMRect(0, 0, 12 * columnStep - BOARD_GRID_GAP, 600),
       );
@@ -982,14 +975,12 @@ describe("openclaw-board-view", () => {
         [`1 / span ${width}`, `1 / span ${height}`],
         [`${width + 1} / span ${neighborWidth}`, `1 / span ${neighborHeight}`],
       ];
-      // The first card grows past the free columns, so the neighbor moves below it.
       const resized = [
         [`1 / span ${width + grow}`, `1 / span ${height + growRows}`],
         [`1 / span ${neighborWidth}`, `${height + growRows + 1} / span ${neighborHeight}`],
       ];
       expect(placement()).toEqual(saved);
       const handle = grid.querySelector<HTMLElement>(".board-widget__resize-handle")!;
-      // Dispatched events do not trigger the browser’s implicit pointer capture release.
       onTestFinished(() => handle.releasePointerCapture(boardPointerId));
       const endY = 100 + growRows * (BOARD_GRID_ROW_HEIGHT + BOARD_GRID_GAP);
       const endX = 100 + grow * columnStep;
