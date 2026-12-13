@@ -10,6 +10,7 @@ import {
   disposePluginRegistryInstances,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
 import * as profiles from "../../state/user-profile-list.js";
 import {
@@ -18,8 +19,9 @@ import {
 } from "../methods/registry.js";
 import { READ_SCOPE, WRITE_SCOPE, type OperatorScope } from "../operator-scopes.js";
 import { handleGatewayRequest } from "../server-methods.js";
+import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { pluginHostHookHandlers } from "./plugin-host-hooks.js";
-import type { GatewayClient, GatewayRequestContext } from "./types.js";
+import type { GatewayClient } from "./types.js";
 
 describe("plugin host hook registry ownership", () => {
   afterEach(async () => {
@@ -35,6 +37,7 @@ describe("plugin host hook registry ownership", () => {
     "%s with %s selects the registry attached to the admitted request",
     async (method, scope) => {
       const pluginId = "local-host-hooks";
+      const getRuntimeConfig = vi.fn(() => ({ agents: { entries: { main: {} } } }));
       let shared = false,
         granted = true;
       const fixture = (label: string, requiredScope: OperatorScope) => {
@@ -50,6 +53,11 @@ describe("plugin host hook registry ownership", () => {
               requiredScopes: [requiredScope],
               // The roster changes while the action awaits; the started action stays admitted.
               handler: async ({ client }) => {
+                const target = getPluginRuntimeGatewayRequestScope()?.sessionActionModelTarget;
+                expect(target?.agentId).toBe(scope === WRITE_SCOPE ? "main" : undefined);
+                getRuntimeConfig.mockClear();
+                target?.assertCurrent();
+                expect(getRuntimeConfig).not.toHaveBeenCalled();
                 const before = client?.isSharedGateway?.();
                 client?.assertCurrent?.();
                 await Promise.resolve();
@@ -91,23 +99,25 @@ describe("plugin host hook registry ownership", () => {
         () => shared,
       );
       const respond = vi.fn();
+      const context = createContext([], getRuntimeConfig);
+      context.getGatewayMethodRegistry = () => methodRegistry;
       try {
         await handleGatewayRequest({
           req: {
             id: "local-registry",
             type: "req",
             method,
-            params: method === "plugins.sessionAction" ? { pluginId, actionId: "describe" } : {},
+            params:
+              method === "plugins.sessionAction"
+                ? { pluginId, actionId: "describe", agentId: "main", sessionKey: "agent:main:main" }
+                : {},
           },
           methodRegistry,
           client: { connect: { role: "operator", scopes: [scope] } } as GatewayClient,
           isWebchatConnect: () => false,
           hasCurrentClientAuthority: () => granted,
           respond,
-          context: {
-            getRuntimeConfig: () => ({}),
-            getGatewayMethodRegistry: () => methodRegistry,
-          } as GatewayRequestContext,
+          context,
         });
         expect(respond.mock.calls).toHaveLength(1);
         expect(respond.mock.calls[0]?.slice(0, 2)).toMatchObject([
