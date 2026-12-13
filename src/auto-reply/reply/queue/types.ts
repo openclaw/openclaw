@@ -1,5 +1,6 @@
 import type { MediaImageLayout } from "../../../agents/embedded-agent-runner/run/prompt-image-metadata.js";
 import type { PreparedCandidateModelProfile } from "../../../agents/model-profile.types.js";
+import type { PreparedLinkOutputs } from "../../../link-understanding/apply.js";
 import type {
   FollowupRun,
   ReplyOperationRunState,
@@ -72,6 +73,7 @@ export function bindQueuedGroupHistory(
 }
 
 export type InternalFollowupRun = FollowupRun & {
+  queuedLinks?: PreparedLinkOutputs;
   queuedMessageMedia?: MsgContext["MediaUnderstanding"];
   pendingGroupHistory?: QueuedGroupHistory;
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };

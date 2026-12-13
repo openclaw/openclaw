@@ -383,8 +383,16 @@ export async function prepareReplyAgentTurn<TConfigured>(
           !isFollowupRunAborted(queuedSource)
         ) {
           const replacement = render(latest);
-          const update = (body: string, offset: number) =>
-            body.slice(0, offset) + replacement + body.slice(offset + original.length);
+          const links = queuedSource.queuedLinks;
+          const retained = links?.render(latest) ?? "";
+          const update = (body: string, offset: number) => {
+            const tail = body.slice(offset + original.length);
+            const suffix =
+              links && tail.endsWith(links.suffix)
+                ? tail.slice(0, -links.suffix.length) + retained
+                : tail;
+            return body.slice(0, offset) + replacement + suffix;
+          };
           const edited = {
             summaryLine: update(sourceBody, 0),
             prompt: update(queuedSource.prompt, promptOffset),

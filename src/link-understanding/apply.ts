@@ -56,32 +56,7 @@ async function fetchLinkContent(params: {
   }
 }
 
-export async function applyLinkUnderstanding(params: {
-  ctx: MsgContext;
-  cfg: OpenClawConfig;
-  signal?: AbortSignal;
-}): Promise<void> {
-  const config = params.cfg.tools?.links;
-  if (!config || config.enabled === false) {
-    return;
-  }
-
-  const scopeDecision = resolveScopeDecision({ scope: config.scope, ctx: params.ctx });
-  if (scopeDecision === "deny") {
-    if (shouldLogVerbose()) {
-      logVerbose("Link understanding disabled by scope policy.");
-    }
-    return;
-  }
-
-  const message = (params.ctx.CommandBody ?? params.ctx.RawBody ?? params.ctx.Body ?? "").trim();
-  if (!message) {
-    return;
-  }
-  const maxLinks =
-    typeof config.maxLinks === "number" && Number.isFinite(config.maxLinks) && config.maxLinks > 0
-      ? Math.floor(config.maxLinks)
-      : DEFAULT_MAX_LINKS;
+function collectLinks(message: string, maxLinks: number) {
   // Display-only Markdown citations must not trigger link fetches.
   const chunks: string[] = [];
   let cursor = 0;
@@ -112,6 +87,42 @@ export async function applyLinkUnderstanding(params: {
       break;
     }
   }
+  return links;
+}
+
+export type PreparedLinkOutputs = {
+  suffix: string;
+  render: (message: string) => string;
+};
+
+export async function applyLinkUnderstanding(params: {
+  onPrepared?: (links: PreparedLinkOutputs) => void;
+  ctx: MsgContext;
+  cfg: OpenClawConfig;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const config = params.cfg.tools?.links;
+  if (!config || config.enabled === false) {
+    return;
+  }
+
+  const scopeDecision = resolveScopeDecision({ scope: config.scope, ctx: params.ctx });
+  if (scopeDecision === "deny") {
+    if (shouldLogVerbose()) {
+      logVerbose("Link understanding disabled by scope policy.");
+    }
+    return;
+  }
+
+  const message = (params.ctx.CommandBody ?? params.ctx.RawBody ?? params.ctx.Body ?? "").trim();
+  if (!message) {
+    return;
+  }
+  const maxLinks =
+    typeof config.maxLinks === "number" && Number.isFinite(config.maxLinks) && config.maxLinks > 0
+      ? Math.floor(config.maxLinks)
+      : DEFAULT_MAX_LINKS;
+  const links = collectLinks(message, maxLinks);
   if (links.length === 0) {
     return;
   }
@@ -122,6 +133,7 @@ export async function applyLinkUnderstanding(params: {
   }
 
   const outputs: string[] = [];
+  const byUrl = params.onPrepared ? new Map<string, string>() : undefined;
   // Fetch honors the global timeout, or the slowest configured processor.
   const timeoutMs =
     config.timeoutSeconds != null
@@ -217,7 +229,9 @@ export async function applyLinkUnderstanding(params: {
     if (params.signal?.aborted) {
       break;
     }
-    outputs.push(output || fetched.content);
+    const text = output || fetched.content;
+    outputs.push(text);
+    byUrl?.set(url, text);
   }
 
   if (outputs.length === 0 || params.signal?.aborted) {
@@ -239,4 +253,13 @@ export async function applyLinkUnderstanding(params: {
     );
   }
   finalizeInboundContext(params.ctx, { forceBodyForCommands: true });
+  if (byUrl) {
+    params.onPrepared?.({
+      suffix: `\n\n${suffix}`,
+      render: (text) => {
+        const retained = collectLinks(text, maxLinks).flatMap((url) => byUrl.get(url) ?? []);
+        return retained.length ? `\n\n${retained.join("\n")}` : "";
+      },
+    });
+  }
 }
