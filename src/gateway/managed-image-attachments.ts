@@ -317,6 +317,7 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
       : undefined;
   const forceDeleteSessionRecords = params?.forceDeleteSessionRecords === true;
   const entries = await listManagedImageRecordEntries({ stateDir });
+  let inventoriedMediaIds: Set<string> | undefined;
   let pendingPreparedAttachmentIds: Set<string> | null | undefined;
 
   const history = new Map<
@@ -329,6 +330,7 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
     }
   >();
   for (const { record, cleanupPending } of entries) {
+    (inventoriedMediaIds ??= new Set()).add(record.original.mediaId);
     const { sessionKey, agentId, messageId } = record;
     if (sessionKeyFilter && sessionKey !== sessionKeyFilter) {
       continue;
@@ -439,6 +441,7 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
   }
 
   await deleteAgedOrphanManagedImageFiles({
+    inventoriedMediaIds,
     stateDir,
     nowMs,
     minAgeMs: Math.max(transientMaxAgeMs, DEFAULT_TRANSIENT_OUTGOING_IMAGE_TTL_MS),

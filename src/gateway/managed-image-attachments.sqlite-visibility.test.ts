@@ -170,7 +170,7 @@ describe("managed attachment SQLite visibility", () => {
     savedEnv.restore();
   });
 
-  it("loads original IDs only when a regular file is old enough for orphan cleanup", async () => {
+  it("checks current ownership only for aged originals absent from the record inventory", async () => {
     const nowMs = 2_000_000;
     const originals = path.join(stateDir, "media", MANAGED_OUTGOING_ORIGINALS_SUBDIR);
     const { originalPath: kept } = await createFixture(stateDir, {
@@ -179,6 +179,8 @@ describe("managed attachment SQLite visibility", () => {
       body: Buffer.from("kept"),
       filename: "kept.png",
     });
+    const stat = vi.spyOn(fsAsync, "lstat");
+    onTestFinished(() => stat.mockRestore());
     await fsAsync.unlink(kept);
     await fsAsync.rmdir(originals);
     const reads: string[] = [];
@@ -211,11 +213,26 @@ describe("managed attachment SQLite visibility", () => {
     await fsAsync.utimes(kept, new Date(nowMs), new Date(nowMs));
     await cleanAndCountReads(1);
 
+    await fsAsync.utimes(kept, new Date(0), new Date(0));
+    await cleanAndCountReads(1);
+
+    expect(stat.mock.calls.some(([file]) => file === kept)).toBe(false);
     const orphan = path.join(originals, "orphan.png");
     await fsAsync.writeFile(orphan, "orphan");
     await fsAsync.utimes(orphan, new Date(0), new Date(0));
-    await fsAsync.utimes(kept, new Date(0), new Date(0));
+    let late = "";
+    const listing = vi.spyOn(fsAsync, "readdir").mockImplementationOnce(async () => {
+      const { originalPath } = await createFixture(stateDir, {
+        attachmentId: randomUUID(),
+        messageId: null,
+      });
+      late = originalPath;
+      await fsAsync.utimes(late, new Date(0), new Date(0));
+      return [];
+    });
+    onTestFinished(() => listing.mockRestore());
     await cleanAndCountReads(2);
+    expect(await fsAsync.readFile(late, "utf8")).toBe("original-image");
     expect(await fsAsync.readFile(kept, "utf8")).toBe("kept");
     await expect(fsAsync.stat(orphan)).rejects.toMatchObject({ code: "ENOENT" });
   });

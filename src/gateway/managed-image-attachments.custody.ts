@@ -131,6 +131,7 @@ export async function deleteAgedOrphanManagedImageFiles(params: {
   stateDir: string;
   nowMs: number;
   minAgeMs: number;
+  inventoriedMediaIds?: ReadonlySet<string>;
 }): Promise<void> {
   // Destructive migration barrier only: runtime never parses or serves legacy metadata.
   // Any legacy source may own an old file, so Doctor must retire all JSON before orphan reaping.
@@ -146,7 +147,7 @@ export async function deleteAgedOrphanManagedImageFiles(params: {
     return;
   }
   for (const name of names) {
-    if (referencedMediaIds?.has(name)) {
+    if ((referencedMediaIds ?? params.inventoriedMediaIds)?.has(name)) {
       continue;
     }
     const filePath = path.join(originalsDir, name);
