@@ -37,6 +37,7 @@ import {
 import {
   findServiceOwnershipRefusal,
   findSystemdServiceAccountMismatch,
+  ServiceOwnershipRefusalError,
   SystemdInspectionTimeout,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
@@ -226,11 +227,8 @@ export async function assertNoSystemGatewayOwnership(
     return;
   }
   const selected = resolveSystemdServiceName(env);
-  const candidates = resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE);
-  const names =
-    selected !== candidates[0] && candidates.includes(selected)
-      ? [selected, candidates[0]]
-      : [selected];
+  const [canonical, legacy] = resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE);
+  const names = selected === legacy ? [selected, canonical] : [selected];
   let unverified: Error | undefined;
   for (const name of names) {
     try {
@@ -291,7 +289,7 @@ export async function assertNoSystemGatewayOwnershipForActivation(
 async function readSystemdGatewayCommand(
   env: GatewayServiceEnv,
   target: SystemdServiceReadTarget,
-  options?: SystemdDiscoveryOptions,
+  options?: SystemdDiscoveryOptions & Pick<GatewayServiceReadOptions, "onCommandInspection">,
 ): Promise<
   | (GatewayServiceCommandConfig & {
       environment: GatewayServiceEnv;
@@ -420,67 +418,58 @@ async function systemdInstallationIdentity(env: GatewayServiceEnv): Promise<stri
   return JSON.stringify([normalizeProfileName(profile), ...paths]);
 }
 
-export async function resolveLegacySystemdGatewayUnit(
-  env: GatewayServiceEnv,
-  environment?: GatewayServiceEnv,
-): Promise<string | undefined> {
-  if (env.OPENCLAW_SERVICE_KIND?.trim() === NODE_SERVICE_KIND) {
-    return undefined;
-  }
-  const [, legacy] = resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE);
-  if (!legacy) {
-    return undefined;
-  }
-  const installed = await findSystemdGatewayScope(env, "user");
-  if (installed?.unitName !== `${legacy}.service`) {
-    return undefined;
-  }
-  await assertLegacySystemdGateway(env, installed, undefined, environment);
-  return installed.unitName;
-}
-
-async function assertLegacySystemdGateway(
+async function readLegacyGatewayTarget(
   env: GatewayServiceEnv,
   installed: SystemdServiceReadTarget,
-  options?: SystemdDiscoveryOptions,
-  environment?: GatewayServiceEnv,
-): Promise<void> {
-  const command = await readSystemdGatewayCommand(env, installed, options);
+  options: SystemdDiscoveryOptions,
+  installEnvironment?: GatewayServiceEnv,
+): Promise<SystemdServiceReadTarget | null> {
+  let absent = false;
+  const command = await readSystemdGatewayCommand(env, installed, {
+    ...options,
+    onCommandInspection: (inspection) => {
+      absent = inspection.kind === "absent";
+    },
+  });
+  if (absent) {
+    if (installEnvironment && isNamedProfile(env)) {
+      throw new ServiceOwnershipRefusalError("systemd-legacy-unit-missing");
+    }
+    return null;
+  }
   if (
     command?.primary !== "gateway" ||
     (await systemdInstallationIdentity(command.environment)) !==
-      (await systemdInstallationIdentity({ ...env, ...environment }))
+      (await systemdInstallationIdentity({ ...env, ...installEnvironment }))
   ) {
-    throw new Error(
-      `Left ${installed.unitName} unchanged because its Gateway service identity could not be verified. Retry from the profile and installation that own this service.`,
-    );
+    throw new ServiceOwnershipRefusalError("systemd-profile-mismatch");
   }
-  const wrapper = command.managedDefinition?.environment?.OPENCLAW_WRAPPER;
-  if (
-    wrapper &&
-    path.isAbsolute(wrapper) &&
-    isGatewayServiceEnv(command.environment) &&
-    command.programArguments[0] === wrapper &&
-    command.environment.OPENCLAW_WRAPPER === wrapper
-  ) {
-    return;
-  }
-  const launcher = command.runtimeScript;
-  if (
-    env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
-    command.sourcePath &&
-    isGatewayServiceEnv(command.environment) &&
-    launcher &&
-    path.isAbsolute(launcher) &&
-    (launcher.endsWith(`/${runtimeProcessExternalPackageEntrypoints.cliLauncher}`) ||
-      runtimeProcessGatewayEntrypointNames.some((name) =>
-        launcher.endsWith(`/${runtimeProcessExternalPackageEntrypoints[name]}`),
-      )) &&
-    !(await fs.stat(launcher).catch(ignoreMissingPath))
-  ) {
-    return;
+  if (command.sourcePath && isGatewayServiceEnv(command.environment)) {
+    const wrapper = command.managedDefinition?.environment?.OPENCLAW_WRAPPER;
+    if (
+      wrapper &&
+      path.isAbsolute(wrapper) &&
+      command.programArguments[0] === wrapper &&
+      command.environment.OPENCLAW_WRAPPER === wrapper
+    ) {
+      return installed;
+    }
+    const launcher = command.runtimeScript;
+    if (
+      env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
+      launcher &&
+      path.isAbsolute(launcher) &&
+      (launcher.endsWith(`/${runtimeProcessExternalPackageEntrypoints.cliLauncher}`) ||
+        runtimeProcessGatewayEntrypointNames.some((name) =>
+          launcher.endsWith(`/${runtimeProcessExternalPackageEntrypoints[name]}`),
+        )) &&
+      !(await fs.stat(launcher).catch(ignoreMissingPath))
+    ) {
+      return installed;
+    }
   }
   await inspectSystemdGatewayCommandLayout(command);
+  return installed;
 }
 
 function systemdGatewayCommandPort(command: GatewayServiceCommandConfig): number | null {
@@ -626,9 +615,15 @@ async function findMarkerOwnedSystemSystemdUnit(
 export async function findSystemdGatewayScope(
   env: GatewayServiceEnv,
   scope: "user" | "system",
-  options?: SystemdDiscoveryOptions,
+  options?: SystemdDiscoveryOptions & { installEnvironment?: GatewayServiceEnv },
   discoverCustom = true,
 ): Promise<SystemdServiceReadTarget | null> {
+  const { installEnvironment, ...inspection } = options ?? {};
+  const explicit = Boolean(env.OPENCLAW_SYSTEMD_UNIT?.trim());
+  const legacy =
+    scope === "user"
+      ? resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE)[1]
+      : undefined;
   const candidates = resolveInstalledSystemdServiceNameCandidates(env);
   const names = scope === "system" ? systemdInstalledNameProbes(candidates) : candidates;
   const directories = scope === "system" ? DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS : [undefined];
@@ -639,39 +634,32 @@ export async function findSystemdGatewayScope(
         dir === undefined
           ? resolveSystemdUnitPathForName(env, name)
           : path.posix.join(dir, unitName);
-      if (
-        scope === "user" &&
-        env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
-        name.startsWith("openclaw-node-") &&
-        name === resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE)[1]
-      ) {
-        const target = { scope, unitName, unitPath } as const;
-        await assertLegacySystemdGateway(env, target, options);
-        return target;
-      }
-      try {
-        await fs.access(unitPath);
-      } catch (error) {
-        if (!hasErrnoCode(error, "ENOENT")) {
-          throw error;
+      const target = {
+        scope,
+        unitName: scope === "system" ? resolveSystemdTemplateInstanceName(unitName, env) : unitName,
+        unitPath,
+      };
+      const sharedWithNode = name.startsWith("openclaw-node-");
+      const verifyLegacy =
+        name === legacy && (installEnvironment !== undefined || (explicit && sharedWithNode));
+      if (!explicit || !verifyLegacy) {
+        const exists = await fs.access(unitPath).then(() => true, ignoreMissingPath);
+        if (!exists) {
+          continue;
         }
-        continue;
       }
-      // A legacy Gateway for profile node-<x> shares its name with profile <x>'s node.
       if (
-        !env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
-        name.startsWith("openclaw-node-") &&
+        !explicit &&
+        sharedWithNode &&
         parseSystemdInlineEnvironment(
           await fs.readFile(unitPath, "utf8"),
         ).OPENCLAW_SERVICE_KIND?.trim() === NODE_SERVICE_KIND
       ) {
         continue;
       }
-      return {
-        scope,
-        unitName: scope === "system" ? resolveSystemdTemplateInstanceName(unitName, env) : unitName,
-        unitPath,
-      };
+      return verifyLegacy
+        ? readLegacyGatewayTarget(env, target, inspection, installEnvironment)
+        : target;
     }
   }
   if (scope === "user" || env.OPENCLAW_SERVICE_KIND?.trim() === "node") {

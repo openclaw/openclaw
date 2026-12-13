@@ -51,11 +51,7 @@ import {
   reloadSystemdUserManager,
   systemdInspectionError,
 } from "./systemd-exec.js";
-import {
-  assertNoSystemGatewayOwnership,
-  findSystemdGatewayScope,
-  resolveLegacySystemdGatewayUnit,
-} from "./systemd-scope.js";
+import { assertNoSystemGatewayOwnership, findSystemdGatewayScope } from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
@@ -225,14 +221,18 @@ async function writeSystemdUnit(
   const { env, environment } = await withGatewayServiceInstallationRecovery(
     async () => {
       await assertSystemdAvailable(invocationEnv);
-      const legacy = await resolveLegacySystemdGatewayUnit(invocationEnv, plannedEnvironment);
-      const selected = legacy ? { ...invocationEnv, OPENCLAW_SYSTEMD_UNIT: legacy } : invocationEnv;
+      const installed = await findSystemdGatewayScope(invocationEnv, "user", {
+        installEnvironment: plannedEnvironment ?? invocationEnv,
+      });
+      const override =
+        installed && installed.unitName !== `${resolveSystemdServiceName(invocationEnv)}.service`
+          ? { OPENCLAW_SYSTEMD_UNIT: installed.unitName }
+          : undefined;
+      const selected = override ? { ...invocationEnv, ...override } : invocationEnv;
       await assertNoSystemGatewayOwnership(selected);
       return {
         env: selected,
-        environment: legacy
-          ? { ...plannedEnvironment, OPENCLAW_SYSTEMD_UNIT: legacy }
-          : plannedEnvironment,
+        environment: override ? { ...plannedEnvironment, ...override } : plannedEnvironment,
       };
     },
     async () => false,

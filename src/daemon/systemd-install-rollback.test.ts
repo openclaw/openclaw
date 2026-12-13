@@ -108,9 +108,13 @@ it.each([
         OPENCLAW_SYSTEMD_UNIT: explicit ? name : undefined,
       },
     };
-    await expect(stageSystemdService(args)).rejects.toThrow("Gateway service identity");
+    await expect(stageSystemdService(args)).rejects.toMatchObject({
+      reason: "systemd-profile-mismatch",
+    });
     if (explicit) {
-      await expect(uninstallSystemdService(args)).rejects.toThrow("Gateway service identity");
+      await expect(uninstallSystemdService(args)).rejects.toMatchObject({
+        reason: "systemd-profile-mismatch",
+      });
     }
     expect(await fs.readFile(legacy, "utf8")).toBe(original);
   },

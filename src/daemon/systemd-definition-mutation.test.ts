@@ -43,6 +43,7 @@ import {
   withSystemdDefinitionMutation,
 } from "./systemd-definition-mutation.js";
 import { refreshLegacySystemdServiceMetadata, stageSystemdService } from "./systemd-install.js";
+import { findSystemdGatewayScope } from "./systemd-scope.js";
 import { readSystemdServiceExecStart } from "./systemd-service-files.js";
 import { parseSystemdInlineEnvironment } from "./systemd-unit.js";
 
@@ -286,22 +287,35 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     return legacy;
   }
 
-  it("refreshes the installed legacy profile unit in place", async () => {
-    const legacy = await legacyGateway();
-    const canonical = path.join(path.dirname(legacy), "openclaw-gateway-work.service");
-    await expect(stage()).resolves.toEqual({ unitPath: legacy });
-    expect(await read(legacy)).toContain("/srv/openclaw/dist/index.js");
-    expect(await read(`${legacy}.bak`)).toBe(previousUnit);
-    await missing(canonical);
-  });
+  it.each(["work", "node-work"])(
+    "refreshes the legacy %s unit again using its saved name",
+    async (profile) => {
+      const legacy = await legacyGateway(undefined, profile);
+      await expect(stage({ OPENCLAW_PROFILE: profile })).resolves.toEqual({ unitPath: legacy });
+      const content = await read(legacy);
+      expect(content).toContain("/srv/openclaw/dist/index.js");
+      expect(await read(`${legacy}.bak`)).toBe(previousUnit);
+      const saved = parseSystemdInlineEnvironment(content);
+      expect(saved.OPENCLAW_SYSTEMD_UNIT).toBe(path.basename(legacy));
+      expect(resolveGatewayNativeServiceIdentityConflict(saved, "linux")).toBeNull();
+      env = { ...env, ...saved };
+      await expect(stage(saved)).resolves.toEqual({ unitPath: legacy });
+      await missing(path.join(path.dirname(legacy), `openclaw-gateway-${profile}.service`));
+    },
+  );
 
-  it("keeps a refreshed node-work Gateway eligible for managed update", async () => {
-    const legacy = await legacyGateway(undefined, "node-work");
-    await stage({ OPENCLAW_PROFILE: "node-work" });
-    const saved = parseSystemdInlineEnvironment(await read(legacy));
-    expect(saved.OPENCLAW_SYSTEMD_UNIT).toBe("openclaw-node-work.service");
-    expect(resolveGatewayNativeServiceIdentityConflict(saved, "linux")).toBeNull();
-  });
+  it.each(["work", "node-work"])(
+    "reports an absent %s legacy unit without creating it",
+    async (profile) => {
+      const name = `openclaw-${profile}.service`;
+      env = { HOME: root, OPENCLAW_PROFILE: profile, OPENCLAW_SYSTEMD_UNIT: name };
+      const dir = path.join(root, ".config/systemd/user");
+      await writeFixtureFile(path.join(dir, `openclaw-gateway-${profile}.service`), previousUnit);
+      await expect(findSystemdGatewayScope(env, "user")).resolves.toBeNull();
+      await expect(stage()).rejects.toMatchObject({ reason: "systemd-legacy-unit-missing" });
+      await missing(path.join(dir, name));
+    },
+  );
 
   it.each(["OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH"])(
     "preserves a legacy service with a different %s",
@@ -310,7 +324,7 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
         ...(key === "OPENCLAW_CONFIG_PATH" ? [`OPENCLAW_STATE_DIR=${stateDir}`] : []),
         `${key}=${root}/other`,
       ]);
-      await expect(stage()).rejects.toThrow("Gateway service identity");
+      await expect(stage()).rejects.toMatchObject({ reason: "systemd-profile-mismatch" });
       expect(await read(legacy)).toBe(previousUnit);
     },
   );
