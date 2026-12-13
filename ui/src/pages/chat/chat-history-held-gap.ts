@@ -1,16 +1,16 @@
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import {
-  readTranscriptDisplayPosition,
-  type TranscriptDisplayPosition,
-} from "../../../../src/chat/transcript-display-position.ts";
+import type { TranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.ts";
 import {
   nativeHistoryMessageIdentity,
   nativeHistoryMessageSourceIdentity,
   nativeHistoryMessageSourceId,
   prependUniqueNativeMessages,
 } from "../../lib/chat/history-message-identity.ts";
-import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
+import { visibleChatHistoryMessages } from "../../lib/chat/message-visibility.ts";
+import {
+  nativeHistoryMessagePosition,
+  type ChatHistoryPagination,
+} from "./chat-history-pagination.ts";
 import {
   CHAT_HISTORY_OLDER_PAGE_LIMIT,
   requestOlderChatHistoryPage,
@@ -22,13 +22,6 @@ import {
 } from "./chat-history-snapshot.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 
-function nativeHistoryMessagePosition(message: unknown) {
-  return readTranscriptDisplayPosition(
-    asNullableRecord(asNullableRecord(message)?.["__openclaw"])?.transcriptPosition,
-  );
-}
-
-/** Display order can relocate activity; cursor coverage follows physical rows. */
 function oldestPositionedHistoryMessage(messages: unknown[]) {
   let oldest: { message: unknown; position: TranscriptDisplayPosition } | undefined;
   for (const message of messages) {
@@ -57,52 +50,15 @@ function retainedRawHistoryStart(pagination: ChatHistoryPagination): number | nu
   return asSafeIntegerInRange(start, { min: 1 }) ?? null;
 }
 
-export function reconcileHistoryTail(options: {
-  sameLeaf: boolean;
-  nextMessages: unknown[];
-  nextPagination: ChatHistoryPagination;
-  nextSessionId: string | null;
-  previousMessages: unknown[];
-  previousPagination: ChatHistoryPagination;
-  previousSessionId: string | null;
-}): { messages: unknown[]; pagination: ChatHistoryPagination } | null {
-  if (!options.previousSessionId || options.previousSessionId !== options.nextSessionId) {
-    return null;
-  }
-  // Pending/live rows without a native anchor remain owned by their reducer.
-  const previousMessages = options.sameLeaf
-    ? options.previousMessages
-    : options.previousMessages.filter(nativeHistoryMessageSourceId);
-  const previousByIdentity = new Map<string, unknown[]>();
-  for (const message of previousMessages) {
-    const identity = nativeHistoryMessageIdentity(message);
-    if (identity) {
-      const matches = previousByIdentity.get(identity) ?? [];
-      matches.push(message);
-      previousByIdentity.set(identity, matches);
-    }
-  }
-  // Identical history rows keep their render identity, including projected siblings.
-  const messages = options.nextMessages.map((message) => {
-    const identity = nativeHistoryMessageIdentity(message);
-    return (identity ? previousByIdentity.get(identity)?.shift() : undefined) ?? message;
-  });
-  const reconciled = { messages, pagination: options.nextPagination };
+function findHistoryTailEdge(messages: unknown[], previousMessages: unknown[], sameLeaf: boolean) {
   const edge = oldestPositionedHistoryMessage(messages);
   const previousEdge = oldestPositionedHistoryMessage(previousMessages);
   if (
-    !options.nextPagination.hasMore ||
-    (!options.sameLeaf && !edge) ||
+    (!sameLeaf && !edge) ||
     (edge && previousEdge && edge.position.source !== previousEdge.position.source)
   ) {
-    return reconciled;
+    return null;
   }
-  const previousTotal = options.previousPagination.totalMessages;
-  const nextTotal = options.nextPagination.totalMessages;
-  if (previousTotal !== undefined && nextTotal !== undefined && nextTotal < previousTotal) {
-    return reconciled;
-  }
-  const nextStart = retainedRawHistoryStart(options.nextPagination);
   const edgeMessage = edge?.message ?? messages[0];
   const firstSource = nativeHistoryMessageSourceIdentity(edgeMessage);
   const overlap = firstSource
@@ -115,9 +71,81 @@ export function reconcileHistoryTail(options: {
         );
       })
     : previousMessages.indexOf(edgeMessage);
-  // Matching source IDs prove overlap without interpreting native sequences as
-  // CLI ordinals. An empty visible window needs authoritative raw coverage;
-  // a hidden page still advances the admitted oldest edge.
+  return { edge, overlap };
+}
+
+export function compactOpeningOverlapsSavedHistory(state: ChatState, result: ChatHistoryResult) {
+  if (
+    result.windowReset ||
+    !state.currentSessionId ||
+    state.currentSessionId !== historySessionId(result)
+  ) {
+    return false;
+  }
+  const previousTotal = state.chatHistoryPagination.totalMessages;
+  if (
+    previousTotal !== undefined &&
+    result.totalMessages !== undefined &&
+    result.totalMessages < previousTotal
+  ) {
+    return false;
+  }
+  const sameLeaf =
+    state.chatDisplayedLeafEntryId === undefined ||
+    !Object.hasOwn(result.sessionInfo ?? {}, "activeLeafEntryId") ||
+    state.chatDisplayedLeafEntryId === (result.sessionInfo?.activeLeafEntryId?.trim() || null);
+  const previousMessages = sameLeaf
+    ? state.chatMessages
+    : state.chatMessages.filter(nativeHistoryMessageSourceId);
+  const messages = visibleChatHistoryMessages(
+    Array.isArray(result.messages) ? result.messages : [],
+  );
+  return (findHistoryTailEdge(messages, previousMessages, sameLeaf)?.overlap ?? -1) >= 0;
+}
+
+export function reconcileHistoryTail(options: {
+  sameLeaf: boolean;
+  nextMessages: unknown[];
+  nextPagination: ChatHistoryPagination;
+  nextSessionId: string | null;
+  previousMessages: unknown[];
+  previousPagination: ChatHistoryPagination;
+  previousSessionId: string | null;
+}): { messages: unknown[]; pagination: ChatHistoryPagination } | null {
+  if (!options.previousSessionId || options.previousSessionId !== options.nextSessionId) {
+    return null;
+  }
+  const previousMessages = options.sameLeaf
+    ? options.previousMessages
+    : options.previousMessages.filter(nativeHistoryMessageSourceId);
+  const previousByIdentity = new Map<string, unknown[]>();
+  for (const message of previousMessages) {
+    const identity = nativeHistoryMessageIdentity(message);
+    if (identity) {
+      const matches = previousByIdentity.get(identity) ?? [];
+      matches.push(message);
+      previousByIdentity.set(identity, matches);
+    }
+  }
+  const messages = options.nextMessages.map((message) => {
+    const identity = nativeHistoryMessageIdentity(message);
+    return (identity ? previousByIdentity.get(identity)?.shift() : undefined) ?? message;
+  });
+  const reconciled = { messages, pagination: options.nextPagination };
+  if (!options.nextPagination.hasMore) {
+    return reconciled;
+  }
+  const previousTotal = options.previousPagination.totalMessages;
+  const nextTotal = options.nextPagination.totalMessages;
+  if (previousTotal !== undefined && nextTotal !== undefined && nextTotal < previousTotal) {
+    return reconciled;
+  }
+  const matched = findHistoryTailEdge(messages, previousMessages, options.sameLeaf);
+  if (!matched) {
+    return reconciled;
+  }
+  const nextStart = retainedRawHistoryStart(options.nextPagination);
+  const { edge, overlap } = matched;
   const adjoining =
     options.sameLeaf &&
     typeof previousTotal === "number" &&
@@ -128,7 +156,6 @@ export function reconcileHistoryTail(options: {
   if (overlap < 0 && !adjoining) {
     return reconciled;
   }
-  // Shared ancestry ends at the physical anchor, not its relocated display index.
   const prefix = edge
     ? previousMessages.filter((message) => {
         const position = nativeHistoryMessagePosition(message);
@@ -141,8 +168,6 @@ export function reconcileHistoryTail(options: {
     options.previousPagination.hasMore &&
     !options.previousPagination.olderCursor &&
     !options.previousPagination.needsBoundary;
-  // A missing edge never certified traversal. A fresh edge covers this tail
-  // only; any older held prefix must reopen its own source boundary.
   if (unavailable && prefix.length === 0) {
     return reconciled;
   }
@@ -162,12 +187,6 @@ export function reconcileHistoryTail(options: {
   };
 }
 
-/**
- * Older cursor for the rows between the pane's held oldest edge
- * and a bounded tail that no longer reaches it. The older page and the tail are
- * both server rows, so filling the gap never trusts held live rows. Gaps larger
- * than one older page keep the lazy boundary.
- */
 function heldHistoryGapCursor(options: {
   result: ChatHistoryResult;
   previousMessages: unknown[];
@@ -211,18 +230,11 @@ function heldHistoryGapCursor(options: {
     : 0;
   const gap =
     omittedPrefix === undefined ? undefined : next.totalMessages - next.nextOffset - omittedPrefix;
-  // Raw counts bound one authoritative read, never certify the held ancestry.
   return gap !== undefined && gap >= 0 && gap <= CHAT_HISTORY_OLDER_PAGE_LIMIT
     ? next.olderCursor
     : null;
 }
 
-/**
- * Compaction and Stop can reset a delta cursor to a bounded tail.
- * Read the gap to the oldest edge this pane already shows before publishing,
- * so held rows never become earlier history. A failed read keeps the tail and
- * its retryable boundary.
- */
 export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
   state: ChatState,
   client: NonNullable<ChatState["client"]>,

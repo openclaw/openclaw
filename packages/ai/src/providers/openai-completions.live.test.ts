@@ -5,8 +5,6 @@ import type { Context, Model } from "../types.js";
 import { streamOpenAICompletions, streamSimpleOpenAICompletions } from "./openai-completions.js";
 import { makeProviderModel } from "./provider-model.test-support.js";
 
-// Live coverage for provider compat behavior that unit fakes cannot prove:
-// role selection and thinking parameters are validated by the real backends.
 const LIVE = process.env.OPENCLAW_LIVE_TEST === "1";
 const LIVE_TIMEOUT_MS = 120_000;
 
@@ -73,7 +71,6 @@ const OPENAI_KEY = process.env.OPENAI_API_KEY ?? "";
         maxTokens: 256,
         toolChoice: "required" as const,
         onPayload(payload: unknown) {
-          // Managed reasoning tool turns on api.openai.com reroute to Responses (#166182).
           const body = payload as { reasoning_effort?: unknown; reasoning?: { effort?: unknown } };
           sentEffort = transport === "direct" ? body.reasoning_effort : body.reasoning?.effort;
         },
@@ -83,7 +80,6 @@ const OPENAI_KEY = process.env.OPENAI_API_KEY ?? "";
         : createOpenAICompletionsTransportStreamFn()(model, toolContext, options));
       const result = await stream.result();
       expect(result.errorMessage).toBeUndefined();
-      // Managed Responses keeps the requested effort; direct Completions applies the model policy.
       expect(sentEffort).toBe(transport === "direct" ? effort : requestedReasoning);
       expect(result.stopReason).toBe("toolUse");
       expect(result.content.filter((block) => block.type === "toolCall")).toMatchObject([
@@ -107,8 +103,6 @@ const OPENROUTER_KEY = process.env.OPENROUTER_API_KEY ?? "";
   it(
     "accepts a system prompt on a model family without developer-role support",
     async () => {
-      // Non-OpenAI/Anthropic model ids reject the developer role; this proves
-      // the system-role selection end to end against the real gateway.
       await expectLiveReply(
         liveModel({
           id: process.env.OPENCLAW_LIVE_OPENROUTER_MODEL || "moonshotai/kimi-k2",

@@ -66,6 +66,8 @@ Most skills configuration lives under `skills` in
   Set to `false` to disable automatic observation. Explicit OpenClaw skill changes,
   relevant configuration changes, and Gateway startup still request an immediate
   rescan. Existing sessions use changed snapshots on their next agent turn.
+  To reload an externally installed or replaced skill immediately, open Skills
+  and choose Refresh. Wait for the refresh to finish, then retry the request.
 </ParamField>
 
 ## Install (`skills.install`)

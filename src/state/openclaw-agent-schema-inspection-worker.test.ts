@@ -9,6 +9,7 @@ import * as sqlite from "../infra/node-sqlite.js";
 import * as sqliteInspection from "../infra/sqlite-readonly-worker.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
 import { OpenClawAgentDatabaseMediaMigrationRequiredError } from "./openclaw-agent-db-migration-required.js";
 import { createAgentSchemaInspectionWorker } from "./openclaw-agent-schema-inspection-worker.js";
 import { preflightAgentDatabasesBounded } from "./openclaw-database-preflight-agent-scheduler.js";
@@ -34,6 +35,33 @@ function observeChild() {
   return { child, closed };
 }
 
+it("reads the agent floor without projecting ownership for a newer store", async () => {
+  const supportedVersion = OPENCLAW_AGENT_SCHEMA_VERSION;
+  const pathname = createSource(`CREATE TABLE schema_meta (
+    meta_key TEXT PRIMARY KEY, role TEXT, schema_version INTEGER,
+    agent_id TEXT, app_version TEXT, min_reader INTEGER);
+    INSERT INTO schema_meta VALUES ('primary', 'agent', ${supportedVersion + 1}, 'main', 'future', ${supportedVersion});
+    PRAGMA user_version = ${supportedVersion + 1};`);
+  await using reader = createAgentSchemaInspectionWorker();
+  expect(await reader.inspect({ pathname, supportedVersion, inspectOwnership: false })).toEqual({
+    version: supportedVersion + 1,
+    minReader: supportedVersion,
+    writerAppVersion: "future",
+  });
+});
+
+it("selects the standalone image for its embedded child over Bun's disk runner", async () => {
+  vi.stubGlobal("__openclawStandaloneIsEmbeddedModule", () => true);
+  vi.mocked(fork).mockClear();
+  try {
+    await using reader = createAgentSchemaInspectionWorker();
+    reader.prestart();
+    expect(vi.mocked(fork).mock.lastCall?.[2]?.env).toMatchObject({ BUN_BE_BUN: "0" });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("hands its prestarted child to the first scheduler slot without spending inspection time", async () => {
   const pathname = createSource("CREATE TABLE probe(value TEXT); PRAGMA user_version = 1;");
   await using reader = createAgentSchemaInspectionWorker();
@@ -46,7 +74,6 @@ it("hands its prestarted child to the first scheduler slot without spending insp
   try {
     reader.prestart();
     const { child, closed } = observeChild();
-    // Discovery can outlast an inspection's entire budget; only the eventual read spends it.
     await vi.advanceTimersByTimeAsync(10_000);
     expect(child.killed).toBe(false);
     let available: typeof reader | undefined = reader;
@@ -82,7 +109,6 @@ it.each([false, true])(
   "reports cold state seal admission (prior schema=%s)",
   async (priorSchema) => {
     const directory = tempDirs.make("state-schema-contract-transfer-");
-    // The ordinary test pool is an unhosted worker; only a real process owns seal custody.
     const { stdout } = await promisify(execFile)(
       process.execPath,
       [
@@ -162,7 +188,6 @@ DatabaseSync.prototype.exec = function(sql) {
           });
         }
       }
-      // An external write invalidates the real close receipt; fresh inspection must refuse it.
       using writer = new (sqlite.requireNodeSqlite().DatabaseSync)(pathname);
       writer.exec(`PRAGMA foreign_keys=OFF;
       INSERT INTO acp_replay_events
@@ -240,7 +265,6 @@ it("agentSchemaInspection carries a Proxy env across IPC and retains typed migra
   const inspection = await reader.inspect({
     pathname,
     supportedVersion: 21,
-    // Windows config environments are Proxies, which advanced IPC cannot clone.
     env: new Proxy({ OPENCLAW_STATE_DIR: path.dirname(pathname) }, {}),
     requireStartupMigrationReadiness: true,
   });

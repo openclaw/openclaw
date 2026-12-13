@@ -6,7 +6,6 @@ import type { WebSocket } from "ws";
 import { buildDeepgramRealtimeTranscriptionProvider } from "./realtime-transcription-provider-factory.js";
 import { createSocketServer } from "./websocket.test-support.js";
 
-// The saved-key store is fixture-owned; no test reads real credentials.
 const savedKey = vi.fn<(lookup: object) => Promise<string | undefined>>();
 const provider = buildDeepgramRealtimeTranscriptionProvider({
   createRealtimeTranscriptionWebSocketSession,
@@ -21,6 +20,7 @@ async function createScenario(onConnection: (ws: WebSocket) => void, endpointing
     onPartial: vi.fn(),
     onTranscript: vi.fn(),
     onSpeechStart: vi.fn(),
+    onClose: vi.fn(),
     onError: vi.fn<(error: Error) => void>(),
   };
   const session = provider.createSession({
@@ -102,7 +102,6 @@ it.each([
   savedKey.mockResolvedValue("saved-key");
   const { baseUrl, requests } = await createSocketServer(() => {}, "/deepgram/v1");
   const providerConfig = { ...keyConfig, baseUrl };
-  // Unnamed, as a candidate of automatic selection, the saved key does not count.
   expect(await provider.isConfiguredAsync?.({ cfg: {}, providerConfig })).toBe(
     authorization !== "Token saved-key",
   );
@@ -113,7 +112,6 @@ it.each([
   await session.connect();
   session.close();
   expect(requests[0]?.headers.authorization).toBe(authorization);
-  // Only a provider with no other key asks the store, and only for its own API key.
   expect(savedKey.mock.calls).toEqual(
     authorization === "Token saved-key" ? [[savedKeyLookup], [savedKeyLookup]] : [],
   );
@@ -176,7 +174,7 @@ it.each(turns)("%s", async (_name, frames, partials, transcripts, starts) => {
   expect(scenario.requests[0]?.url.searchParams.get("model")).toBe("nova-3");
 });
 
-it.each([true, false])("finalizes once with provider reply=%s", async (reply) => {
+it.each(["bye", "", undefined])("finalizes once with provider reply=%j", async (reply) => {
   const onFinalize = vi.fn();
   using scenario = await createScenario((ws) => {
     sendResult(ws, ["good", true]);
@@ -187,8 +185,8 @@ it.each([true, false])("finalizes once with provider reply=%s", async (reply) =>
         return;
       }
       onFinalize();
-      if (reply) {
-        sendResult(ws, ["bye", true, false, true]);
+      if (reply !== undefined) {
+        sendResult(ws, [reply, true, false, true]);
       }
     });
   }, 10_000);
@@ -197,13 +195,15 @@ it.each([true, false])("finalizes once with provider reply=%s", async (reply) =>
     vi.useFakeTimers();
     scenario.session.close();
     scenario.session.close();
-    await (reply
-      ? vi.waitFor(() => expect(scenario.onTranscript).toHaveBeenCalledExactlyOnceWith("good bye"))
-      : vi.advanceTimersByTimeAsync(5_000));
+    if (reply === undefined) {
+      await vi.advanceTimersByTimeAsync(4_900);
+    } else {
+      await vi.waitFor(() => expect(scenario.onClose).toHaveBeenCalledOnce());
+    }
+    expect(scenario.onClose).toHaveBeenCalledOnce();
     expect(scenario.onTranscript).toHaveBeenCalledExactlyOnceWith(reply ? "good bye" : "good");
     expect(onFinalize).toHaveBeenCalledTimes(1);
   } finally {
-    // Failed delivery observations still close with a bounded fallback clock.
     vi.useFakeTimers();
     scenario.session.close();
     await vi.advanceTimersByTimeAsync(5_000);
@@ -247,7 +247,6 @@ it.each([
     sendResult(ws, ["new", true, true]);
   }, 10_000);
   const { session, onTranscript } = scenario;
-  // Observe the real socket close before advancing the provider's retry delay.
   await vi.waitFor(() => expect(session.isConnected()).toBe(false));
   await vi.advanceTimersByTimeAsync(1000);
   await vi.waitFor(() => expect(onTranscript).toHaveBeenCalledTimes(expected.length), {

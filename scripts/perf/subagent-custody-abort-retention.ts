@@ -1,16 +1,10 @@
-// Probe retained custody reasons through the real followup completion owner.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/subagent-custody-abort-retention.ts
-//   --owner /absolute/baseline-owner.ts --mode retention --operations 16
-// Omit --owner for the candidate; baseline imports must resolve to this checkout.
-// Alternate processes AB/BA. Retention uses 7 MiB caller contexts; timing/allocation
-// use tiny contexts and default to 5,000 aborts. Add --expect-released for regression proof.
-// Allocation uses a separate inspector pass; CPU from that pass is diagnostic only.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -46,14 +40,19 @@ function createOwner(index: number): Owner {
     requesterAgentId: "main",
     targetSessionKey: "agent:main:child",
     targetAgentId: "main",
-    custody: { signal: new AbortController().signal, assertCurrent: noop, release: noop, run },
+    custody: {
+      signal: new AbortController().signal,
+      assertCurrent: noop,
+      release: noop,
+      run,
+      runWithRequester: run,
+    },
   });
 }
 
 function abortFromCallerContext(owner: Owner, bytes: number): WeakRef<number[]> {
   const payload = Array.from({ length: bytes / 8 }, () => 123);
   function assertDispatchCurrent() {
-    // The private V8 stack frame is the only surviving path to this closure.
     assert.equal(payload.length, bytes / 8);
     const reason = new Error(message);
     owner.close(reason);
@@ -74,7 +73,6 @@ function holdDispatchRequest(signal: AbortSignal): () => unknown {
       signal: AbortSignal.any([AbortSignal.any([AbortSignal.any([signal])])]),
     },
   };
-  // This retained caller captures only the request, never the transient payload.
   return function assertDispatchCurrent() {
     return request.custody.signal.reason;
   };
@@ -97,12 +95,7 @@ const held: Array<() => unknown> = [];
 const payloads: Array<WeakRef<number[]>> = [];
 const inspector = new Session();
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 1024,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 1024);
 }
 const cpuBefore = process.cpuUsage();
 const started = performance.now();

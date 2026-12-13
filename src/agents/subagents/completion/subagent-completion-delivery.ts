@@ -24,14 +24,13 @@ import {
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
 import {
   admitSubagentCompletionDelivery,
-  blockSubagentCompletionDelivery,
+  settleSubagentCompletionInHistory,
   settleSubagentCompletionDelivery,
   SubagentCompletionSourceChangedError,
 } from "./subagent-completion-admission.store.js";
 
 const CLAIM_LEASE_MS = 125_000;
 
-/** Atomically admits a queue generation and publishes process mirrors only after commit. */
 export async function admitCorrelatedSubagentSessionDelivery(params: {
   runId: string;
   payload: Extract<QueuedSessionDeliveryPayload, { kind: "agentTurn" }>;
@@ -55,7 +54,6 @@ export async function admitCorrelatedSubagentSessionDelivery(params: {
       },
       plan(current) {
         const now = Date.now();
-        // The registry freezes the source row; only delivery changes here.
         const subagent = {
           ...current,
           delivery: current.delivery && { ...current.delivery },
@@ -165,7 +163,6 @@ export async function settleCorrelatedSubagentDelivery(
   const readMatchingDeliveryOwner = () => {
     const latest = subagentRuns.get(current.runId);
     if (!latest) {
-      // A later recovery's canonical read distinguishes retirement from a cold map.
       throw new Error("Subagent completion recovery is waiting for registry restoration");
     }
     if (
@@ -177,12 +174,7 @@ export async function settleCorrelatedSubagentDelivery(
     return latest;
   };
   if (outcome !== "recovered") {
-    await blockSubagentCompletionDelivery({
-      context: queueContext,
-      subagent: current,
-      reason: queued.lastError ?? "completion delivery failed",
-      suspendedReason: "permanent_failure",
-    });
+    await settleSubagentCompletionInHistory({ context: queueContext, subagent: current });
     return;
   }
   await settleSubagentCompletionDelivery({

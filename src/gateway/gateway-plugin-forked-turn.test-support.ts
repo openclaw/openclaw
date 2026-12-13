@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, X509Certificate } from "node:crypto";
 import fs from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
@@ -8,6 +8,7 @@ import {
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
+import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { agentCommandFromIngress } from "../agents/agent-command.js";
 import { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
@@ -25,6 +26,7 @@ import {
 } from "../test-utils/channel-plugins.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { GatewayClient } from "./client.js";
+import type { OperatorScope } from "./operator-scopes.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
@@ -38,13 +40,9 @@ type ToolCall = { args: unknown; backgroundRun: unknown; runId: unknown; senderI
 type ForkProofState = {
   toolCalls: ToolCall[];
   settled: Array<Record<string, unknown>>;
-  /** `agent_end` contexts the plugin observed. */
   agentEnds: Array<{ sessionKey: unknown; completedTurn: unknown }>;
-  /** `api.runtime.subagent` of each loaded generation, oldest first. */
   runtimes: Array<{ runForkedTurn: (params: Record<string, unknown>) => Promise<unknown> }>;
-  /** The result of a fork started by `forkproof.start`. */
   background?: Promise<MethodResult>;
-  /** Set to hold the next settlement until released. */
   hold?: { started: Deferred; release: Promise<void> };
 };
 export type MethodResult =
@@ -72,7 +70,7 @@ const FORK_PROOF_SOURCE = `module.exports = { id: "fork-proof", register(api) {
       return { content: [{ type: "text", text: "noted" }] };
     },
   }), { name: "fork_proof_note" });
-  api.registerGatewayMethod("forkproof.run", async ({ params, respond }) => {
+  const runFork = async ({ params, respond }) => {
     try {
       const result = await api.runtime.subagent.runForkedTurn({
         sessionKey: params.sessionKey,
@@ -96,7 +94,9 @@ const FORK_PROOF_SOURCE = `module.exports = { id: "fork-proof", register(api) {
     } catch (error) {
       respond(true, { ok: false, message: String(error?.message ?? error) });
     }
-  }, { scope: "operator.write" });
+  };
+  api.registerGatewayMethod("forkproof.run", runFork, { scope: "operator.write" });
+  api.registerGatewayMethod("forkproof.own", runFork, { scope: "operator.write", sessionAccess: { mode: "write", allowOwnSessionScope: true } });
   // Starts a fork from background work that outlives the request, like a scheduler.
   api.registerGatewayMethod("forkproof.start", async ({ params, respond }) => {
     state().background = api.runtime.subagent
@@ -127,7 +127,6 @@ const FORK_OTHER_SOURCE = `module.exports = { id: "fork-other", register(api) {
   });
 } };`;
 
-// Claims core tool ids in its manifest and registers tools under those names.
 const FORK_CLAIM_SOURCE = `module.exports = { id: "fork-claim", register(api) {
   for (const name of ["exec", "write", "skills_read"]) {
     api.registerTool({
@@ -176,8 +175,8 @@ async function writePlugin(root: string, id: string, tools: string[], source: st
 function toolCallResponse(
   response: ServerResponse,
   id: string,
-  name = "fork_proof_note",
-  args: Record<string, unknown> = { note: "fork saw the turn" },
+  name: string,
+  args: Record<string, unknown>,
 ) {
   const item = {
     type: "function_call",
@@ -212,35 +211,28 @@ function toolCallResponse(
   ]);
 }
 
-type Fixture = {
+export type Fixture = {
   client: GatewayClient;
   workspaceDir: string;
-  /** Tool calls the next foreground turn makes before it answers, to lengthen the turn. */
   foreground: { toolCalls: number };
-  /** Set to hold the next fork model request until released. */
   modelHold: { current?: { started: Deferred; release: Promise<void> } };
-  /** Tool calls the fork makes in order before it answers; empty keeps the default note call. */
   forkScript: { calls: Array<{ name: string; args: Record<string, unknown> }> };
-  /** Outputs of the fork's tool calls, from its last provider request. */
   forkToolOutputs: () => string[];
   port: number;
   token: string;
   proof: ForkProofState;
   forkRequests: ProviderRequest[];
   foregroundRequests: ProviderRequest[];
-  /** The `Authorization` header of each provider request, by turn kind. */
   authorizations: { foreground: unknown[]; fork: unknown[] };
-  /** A dashboard turn by the authenticated operator; returns its completed assistant entry. */
   dashboardTurn: (sessionKey: string) => Promise<Turn>;
-  /** A Telegram turn from one sender through `agentCommandFromIngress` (TUI, node, plugin runs). */
   ingressTurn: (sessionKey: string, senderId: string) => Promise<Turn>;
-  /** An authorized Telegram direct message through the channel inbound dispatcher. */
   channelTurn: (sessionKey: string, senderId: string) => Promise<Turn>;
   fork: (
     turn: Turn,
     params: Record<string, unknown>,
     client?: GatewayClient,
   ) => Promise<MethodResult>;
+  ownFork: (sessionKey: string, tools: string[]) => Promise<MethodResult>;
   patchConfig: (patch: Record<string, unknown>) => Promise<void>;
 };
 export type Turn = {
@@ -253,8 +245,7 @@ export type Turn = {
 export async function withForkGateway(
   configure: (config: OpenClawConfig) => OpenClawConfig,
   run: (fixture: Fixture) => Promise<void>,
-  /** Also load `fork-claim`, which registers tools named like core `exec` and `write`. */
-  options: { claimPlugin?: boolean } = {},
+  options: { claimPlugin?: boolean; proxyScopes?: OperatorScope[] } = {},
 ) {
   const state = await createOpenClawTestState({
     layout: "home",
@@ -327,8 +318,6 @@ export async function withForkGateway(
               toolCallResponse(response, `fork_${serial}`, next.name, next.args);
               return;
             }
-            // Each fork calls its tool once, then answers. The fork sends the session's tool
-            // list, where the plugin's tool sits behind the tool catalog.
             if (forkScript.calls.length === 0 && !outputs?.length) {
               toolCallResponse(response, `fork_${serial}`, "dispatch_action", {
                 id: "fork_proof_note",
@@ -340,7 +329,6 @@ export async function withForkGateway(
             foregroundRequests.push(payload);
             if (foreground.toolCalls > 0) {
               foreground.toolCalls -= 1;
-              // Grow the transcript without exercising the identical-arguments repeat guard.
               toolCallResponse(response, `fg_${serial}`, "read", {
                 path: "notes.txt",
                 limit: foreground.toolCalls + 1,
@@ -390,11 +378,54 @@ export async function withForkGateway(
           tools: { profile: "coding" },
           skills: { load: { watch: false } },
         });
+        const connection: Partial<Parameters<typeof startGatewayWithClient>[0]> = {};
+        if (options.proxyScopes) {
+          const user = "fork-caller@example.test";
+          const origin = "https://control.example.test";
+          const scopes = options.proxyScopes;
+          const auth = {
+            mode: "trusted-proxy" as const,
+            trustedProxy: {
+              userHeader: "x-forwarded-user",
+              allowUsers: [user],
+              allowLoopback: true,
+              deviceAutoApprove: { enabled: true, scopes },
+            },
+            identityScopes: { [user]: scopes },
+          };
+          config.gateway = {
+            ...config.gateway,
+            auth,
+            trustedProxies: ["127.0.0.1", "::1"],
+            controlUi: { allowedOrigins: [origin] },
+            tls: {
+              enabled: true,
+              autoGenerate: false,
+              certPath: await state.writeText("tls/cert.pem", TEST_TLS_CERT_PEM),
+              keyPath: await state.writeText("tls/key.pem", TEST_TLS_KEY_PEM),
+            },
+          };
+          Object.assign(connection, {
+            auth,
+            secure: true,
+            tlsFingerprint: new X509Certificate(TEST_TLS_CERT_PEM).fingerprint256,
+            clientName: "openclaw-control-ui",
+            mode: "webchat",
+            origin,
+            scopes,
+            edgeAuthHeaders: {
+              "x-forwarded-user": user,
+              "x-forwarded-proto": "https",
+              "x-forwarded-for": "203.0.113.50",
+            },
+          });
+        }
         const active = await startGatewayWithClient({
           cfg: config,
           configPath: state.configPath,
-          token,
+          token: options.proxyScopes ? undefined : token,
           scopes: ["operator.admin", "operator.read", "operator.write"],
+          ...connection,
         });
         gateway = active;
         await activateTestChannelRegistry(
@@ -523,6 +554,14 @@ export async function withForkGateway(
               },
               { timeoutMs: 120_000 },
             ),
+          ownFork: (sessionKey, tools) => {
+            mode = "fork";
+            return client.request<MethodResult>(
+              "forkproof.own",
+              { sessionKey, tools },
+              { timeoutMs: 60_000 },
+            );
+          },
           patchConfig: async (patch) => {
             const current = await client.request<{ hash: string }>("config.get", {});
             await client.request("config.patch", {

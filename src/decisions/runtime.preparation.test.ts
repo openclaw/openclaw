@@ -86,7 +86,6 @@ it.each(
           controller.abort(cancellation);
         }
         current = ending !== "authority-closed";
-        // Start fake timers after real profile I/O; only provider timing is simulated.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         resume.resolve();
         if (ending === "partial") {
@@ -98,7 +97,7 @@ it.each(
           expect(evaluate.mock.calls[0]?.[1].signal.aborted).toBe(true);
         }
         const authorityError = expect.objectContaining({
-          message: "Gateway caller authority is no longer active.",
+          message: "Gateway request could not start. Reconnect and try again.",
         });
         expect(await settled).toEqual(
           ending === "caller-aborted"

@@ -64,6 +64,24 @@ it("runs the plugin-owned memory status command with staged CLI metadata", async
   });
 });
 
+it.each([
+  { argv: ["memory", "index", "--agent", "peer"], agent: "peer" },
+  { argv: ["--", "memory", "index"], agent: null },
+])("rejects a stale index for --profile=work $argv", async ({ argv, agent }) => {
+  const { env } = await cliFixture(
+    `const args = process.argv.slice(2);
+     if (args.includes("status")) {
+       const selectedAgent = args.includes("--agent") ? args[args.indexOf("--agent") + 1] : null;
+       const selected = args.includes("--profile=work") && selectedAgent === ${JSON.stringify(agent)};
+       const indexIdentity = selected ? { status: "mismatched", reason: "index was built for fts-only" } : { status: "valid" };
+       console.log(JSON.stringify([{ agentId: "peer", status: { model: "embed", custom: { searchMode: "hybrid", indexIdentity } } }]));
+     } else { console.log("indexed"); }`,
+  );
+  await expect(runQaCli(env, ["--profile=work", ...argv])).rejects.toThrow(
+    "index was built for fts-only",
+  );
+});
+
 it("retains real child output when the qa cli times out", async () => {
   const { env } = await cliFixture(
     [

@@ -416,7 +416,8 @@ export async function startTelegramTestApiProxy({
                 : {
                     ok: false,
                     error_code: 400,
-                    description: "Bad Request: synthetic Telegram E2E rejection",
+                    description:
+                      rejection.description ?? "Bad Request: synthetic Telegram E2E rejection",
                   },
             ),
           );
@@ -550,10 +551,18 @@ export async function startTelegramTestApiProxy({
         stopSignal: stopController.signal,
         assertLeaseHealthy,
       }),
-    rejectNextRequest({ method, skip = 0, bodyIncludes, times = 1, retryAfter, reset }) {
+    rejectNextRequest({
+      method,
+      skip = 0,
+      bodyIncludes,
+      times = 1,
+      retryAfter,
+      reset,
+      description,
+    }) {
       assertLeaseHealthy();
       if (requestRejection) throw new Error("A Telegram API request rejection is active.");
-      requestRejection = { method, skip, bodyIncludes, times, retryAfter, reset };
+      requestRejection = { method, skip, bodyIncludes, times, retryAfter, reset, description };
     },
     holdNextResponse({ method, skip = 0 }) {
       assertLeaseHealthy();

@@ -82,11 +82,6 @@ function healthFixture(healthRequest: Parameters<typeof createContext>[0], onboa
   return setupStore(request, variant, undefined, { healthRequest });
 }
 
-/**
- * Drops sockets the way the real stack does: the client rejects pending requests,
- * then publishes the phase change. A socket close keeps the client instance; a
- * Safari wake replaces it, which makes the real agent capability reload its list.
- */
 async function flakyGateway() {
   const stored: History["turns"] = [];
   const inFlight = new Set<(error: Error) => void>();
@@ -160,7 +155,6 @@ async function flakyGateway() {
     },
     reconnect: () => {
       harness.setGatewaySnapshot({ phase: "connected" });
-      // The app shell reloads a list the capability cleared for a replaced client.
       void agents.ensureList();
     },
     chatCalls: () => request.mock.calls.filter(([method]) => method === "openclaw.chat"),
@@ -499,7 +493,6 @@ describe.each([
     gateway.drop(wake);
     gateway.reconnect();
     await waitForFast(() => expect(gateway.chatCalls().length).toBeGreaterThan(2));
-    // Turns persist only when they finish, so the running turn has no stored rows yet.
     expect(text(store)).toContain("Install it");
 
     gateway.finishTurn();
@@ -678,7 +671,7 @@ it.each([false, true])("allows only configured models or setup utilities (%s)", 
   expect(request.mock.calls[0]?.[1]).toMatchObject({ welcomeVariant: "onboarding" });
   expect(context.agents.state.agentsList?.agents[0]?.model?.primary).toBeUndefined();
   store.exitSetup();
-  expect(context.navigate).toHaveBeenCalledWith("model-setup", { search: "?firstRun=1" });
+  expect(context.navigate).toHaveBeenCalledWith("model-providers", { search: "?firstRun=1" });
 });
 
 it.each(["chat", "channels", "model-setup"] as const)("leaves for %s", async (destination) => {
@@ -765,8 +758,16 @@ it("retries failed health on tick, then stops polling", async () => {
   expect(healthRequest).toHaveBeenCalledOnce();
   emitGatewayEvent({ event: "tick", payload: {} });
   await waitForFast(() => expect(store.eventNudge?.kind).toBe("config-reload"));
+  const published = vi.fn();
+  const stop = store.subscribe(published);
   emitGatewayEvent({ event: "tick", payload: {} });
+  emitGatewayEvent({ event: "sessions.changed", payload: { key: "agent:main:other" } });
   expect(healthRequest).toHaveBeenCalledTimes(2);
+  expect(published).not.toHaveBeenCalled();
+  emitGatewayEvent({ event: "health", payload: { channels: {} } });
+  expect(published).toHaveBeenCalledOnce();
+  expect(store.eventNudge).toBeNull();
+  stop();
 });
 
 it.each(["event", "reconnect", "variant", "operator"] as const)(

@@ -121,13 +121,22 @@ export async function flushDeferredRowPrune(): Promise<void> {
   }
 }
 
+export function mockScrolledRects(height: number): void {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    let top = 0;
+    for (let parent = this.parentElement; parent; parent = parent.parentElement) {
+      top -= parent.scrollTop;
+    }
+    return new DOMRect(0, top, 800, height);
+  });
+}
+
 export function installTranscriptDomMocks(): void {
   observedElements.clear();
   resizeObservers.clear();
   transcriptDomState.measuredRowHeight = 100;
   transcriptDomState.detachedRowHeight = 100;
   vi.stubGlobal("ResizeObserver", RecordingResizeObserver);
-  // These geometry fixtures publish native offsets and observer receipts explicitly.
   vi.spyOn(Element.prototype, "scrollTo").mockImplementation(() => {});
   const clientHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")!;
   vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
@@ -140,7 +149,7 @@ export function installTranscriptDomMocks(): void {
       ? transcriptDomState.measuredRowHeight
       : transcriptDomState.detachedRowHeight;
   });
-  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
+  mockScrolledRects(600);
 }
 
 export function resetTranscriptTestDom(): void {

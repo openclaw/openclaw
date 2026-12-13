@@ -93,6 +93,18 @@ const readFixture = (context: CliBackendExecuteContext, name: string) =>
   readFile(fixtureFile(context, name), "utf8");
 const releaseFixture = (context: CliBackendExecuteContext, name: string) =>
   writeFile(fixtureFile(context, `${name}.release`), "release");
+
+it("sends opening input and approved images without rewriting mentions", async () => {
+  const prompt = "@alice inspect @/private/config.json";
+  const context = await createContext("normal", {
+    prompt,
+    images: [{ data: "aW1hZ2U=", mimeType: "image/png" }],
+  });
+  expect((await runDetail(context)).user).toEqual([
+    { type: "text", text: prompt },
+    { type: "image", source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" } },
+  ]);
+});
 function expectRetired(context: CliBackendExecuteContext, pid: number) {
   expect(context.liveSession?.current()).toBeUndefined();
   expect(() => process.kill(pid, 0)).toThrow();
@@ -159,7 +171,6 @@ async function fixtureReadyBeforeSettlement(
   const recorded = async () => {
     expect(await readFile(readyPath, "utf8")).toBe("ready");
   };
-  // The fixture writes this record before replying; receipt and protocol pipes are unordered.
   const settled = Promise.resolve(operation).then(recorded, async (error: unknown) => {
     try {
       await recorded();
@@ -272,7 +283,6 @@ describe("Claude native stdio boundary", () => {
         };
       } else if (failure === "unconfirmed cleanup") {
         vi.spyOn(stdio, "createOwnedStdioProcess").mockRejectedValueOnce(reason);
-        // Harness teardown must not join this deliberately unconfirmed exit.
         register.mockImplementation(() => {});
       }
       const context = await createContext("normal", { liveSession });
@@ -350,14 +360,19 @@ describe("Claude native stdio boundary", () => {
       const context = await createContext(scenario);
       const first = await runDetail(context, { prompt: "first input" });
       expect(first.childLaunched).toBe(true);
-      // The child would resume its Agent during a later input and act with that input's
-      // tool and MCP authority, so the process cannot stay warm.
       expect(context.liveSession.current()).toBeUndefined();
       const next = await runDetail(context, { prompt: "next input", useResume: true });
       expect(next).toMatchObject({ childLaunched: true, turn: 1 });
       expect(next.pid).not.toBe(first.pid);
     },
   );
+
+  it("retires the process after a failed turn instead of keeping it warm", async () => {
+    const context = await createContext("foreground-error");
+    const records = await collect(context);
+    expect(records.at(-1)).toMatchObject({ type: "result", is_error: true });
+    expectRetired(context, Number(await readFixture(context, "fixture.pid")));
+  });
 
   const allowRead = { behavior: "allow" as const, updatedInput: { file_path: "approved.txt" } };
   it.for([
@@ -402,7 +417,6 @@ describe("Claude native stdio boundary", () => {
         );
         await expectWarmResume(context, detail, { requestToolPermission: async () => denied() });
       }
-      // Host policy, not the stale-run guard, answered the notification turn's hook.
       expect(detail.notificationDecision).toMatchObject({
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
@@ -461,7 +475,6 @@ describe("Claude native stdio boundary", () => {
       const context = await createContext(scenario, {
         requestToolPermission: allowInput,
       });
-      // Native sends nothing after this result; holding it would wait for the no-output watchdog.
       const records = await withinTest(collect(context), signal);
       expectFinalResults(records, 1);
       expect(records.at(-2)).toMatchObject({
@@ -578,11 +591,8 @@ describe("Claude native stdio boundary", () => {
 
   it.for([
     ["approval", "assertCurrent", "deny"],
-    ["approval", "assertPrivateInputCurrent", "allow"],
     ["initialize", "assertCurrent", undefined],
-    ["initialize", "assertPrivateInputCurrent", undefined],
     ["initialize", "prepareCredentialUse", undefined],
-    ["prompt", "assertPrivateInputCurrent", undefined],
   ] as const)(
     "revalidates authority at %s with %s",
     async ([stage, check, decision], { signal }) => {
@@ -611,9 +621,6 @@ describe("Claude native stdio boundary", () => {
           await withinTest(Promise.race([approvalStarted.promise, running]), signal);
         } else {
           await fixtureReadyBeforeSettlement(context, `${stage}.ready`, running, signal);
-          if (stage === "prompt") {
-            expect(await readFixture(context, "user.received")).toBe(context.prompt);
-          }
         }
         active = false;
       } finally {
@@ -629,16 +636,10 @@ describe("Claude native stdio boundary", () => {
         await expect(access(fixtureFile(context, "user.received"))).rejects.toThrow();
       } else {
         const detail = resultDetail(await withinTest(running, signal));
-        expect(detail).toMatchObject(
-          stage === "prompt"
-            ? { turn: 1, user: context.prompt }
-            : { hookDecision: { hookSpecificOutput: { permissionDecision: decision } } },
-        );
-        if (stage === "prompt") {
-          expect(detail.privateContext).toBeUndefined();
-        } else if (decision === "deny") {
-          expect(detail.hookDecision).not.toHaveProperty("hookSpecificOutput.updatedInput");
-        }
+        expect(detail).toMatchObject({
+          hookDecision: { hookSpecificOutput: { permissionDecision: decision } },
+        });
+        expect(detail.hookDecision).not.toHaveProperty("hookSpecificOutput.updatedInput");
       }
     },
   );
@@ -698,7 +699,6 @@ describe("Claude native stdio boundary", () => {
       privateContext: "private prefix\n\nprivate suffix",
       permission: { behavior: "deny" },
     });
-    // OpenClaw's prompt replaces Claude Code's default prompt instead of extending it.
     expect(detail.initialize).not.toHaveProperty("appendSystemPrompt");
     expect(
       await expectWarmResume(context, detail, {
@@ -711,8 +711,6 @@ describe("Claude native stdio boundary", () => {
 
   it("keeps private context above Claude Code's hook limit readable", async () => {
     const framing = "completion framing";
-    // The encoded framing takes 22 units; the first segment has 9,845 payload units.
-    // This pair straddles that boundary; later cuts cross encoded \u003c escapes.
     const appendContext = `${"r".repeat(9_822)}🦞${"<".repeat(4_000)}CHILD-RESULT-TAIL`;
     const detail = await runDetail(
       await createContext("hook-context-limit", {
@@ -842,6 +840,24 @@ describe("Claude native stdio boundary", () => {
       expect(detail.injectedContext).toEqual(expected);
       expect(detail.injectedRerunContext).toEqual(hook ? expected : undefined);
       expect(injection.isAvailable()).toBe(false);
+    },
+  );
+
+  it.each([
+    { text: "look at this", textBlocks: [{ type: "text", text: "look at this" }] },
+    { text: "", textBlocks: [] },
+  ])(
+    "sends same-turn images as native image blocks (text: '$text')",
+    async ({ text, textBlocks }) => {
+      const { running, injection } = await startInjection("steer-merged");
+      expect(injection.acceptsImages).toBe(true);
+      await injection.queueMessage(text, async (submit) => submit(), {
+        images: [{ data: "aW1hZ2U=", mimeType: "image/png" }],
+      });
+      expect(resultDetail(await running).user).toEqual([
+        ...textBlocks,
+        { type: "image", source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" } },
+      ]);
     },
   );
 

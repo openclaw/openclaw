@@ -1,3 +1,4 @@
+import AppKit
 import ConcurrencyExtras
 import Foundation
 import OpenClawKit
@@ -19,6 +20,38 @@ private actor DashboardReconnectAuthGate {
 @Suite(.serialized, .testWaitLimit)
 @MainActor
 struct DashboardReconnectTests {
+    @Test(arguments: ["/control/chat/main/~key/topic%2F%2B?draft=C%2B%2B#panel=details", "/other/chat/main"])
+    func `replacement loads a private document only for a chat in its dashboard mount`(_ route: String) async throws {
+        var requestedPath: String?
+        let server = try await DashboardHTTPFixture.start(requestHandler: { request in
+            requestedPath = request.components(separatedBy: " ").dropFirst().first
+            return nil
+        })
+        defer { server.stop() }
+        let baseURL = server.url("/control/")
+        let controller = DashboardWindowController(
+            url: baseURL,
+            auth: .browserIdentity(gatewayUrl: server.websocketURL("/control/").absoluteString),
+            websiteDataStore: .nonPersistent(),
+            windowAutosaveName: "",
+            requestBrowserProfileImportOffer: { _ in false })
+        defer { controller.closeDashboard() }
+        controller.update(url: baseURL, auth: controller.auth, restoringRoute: server.url(route))
+        try await DashboardTestWait.document(controller, "replacement document")
+        let requested = try #require(requestedPath)
+        let request = try #require(URLComponents(string: requested))
+        if route.hasPrefix("/control/chat/") {
+            #expect(request.path == "/control/__openclaw__/session-entry")
+            #expect(request.queryItems == [
+                .init(name: "path", value: "/control/chat/main/~key/topic%2F%2B?draft=C%2B%2B"),
+            ])
+            #expect(controller.webView.url?.fragment == "panel=details")
+        } else {
+            #expect(request.path == "/control/")
+            #expect(request.queryItems == nil)
+        }
+    }
+
     @Test func `primary discovery failure preserves commands owned by a pending picker`() async throws {
         let discoveryGate = DashboardWindowOwnershipPresentationGate()
         let profileGate = DashboardWindowOwnershipPresentationGate()
@@ -290,6 +323,60 @@ struct DashboardReconnectTests {
         let reconnected = try #require(manager._testController())
         #expect(reconnected.currentURL == identityURL)
         #expect(reconnected.auth == identified.auth)
+    }
+
+    @Test func `hidden dashboard follows native reconnects before returning and stops on close`() async throws {
+        try await TestIsolation.withIsolatedState {
+            let server = try await DashboardHTTPFixture.start()
+            defer { server.stop() }
+            let url = server.websocketURL()
+            let endpoint = GatewayEndpointState.ready(
+                mode: .remote, url: url, token: "synthetic-owner", password: nil, routeRevision: 0)
+            let generation = LockIsolated(0)
+            let manager = DashboardManager._testMake(
+                legacyCredentialsProvider: { _, _ in
+                    let accepted = generation.value
+                    return .init(
+                        credentials: [:],
+                        isCurrent: { generation.value == accepted },
+                        waitForInvalidation: nil)
+                })
+            let controller = DashboardWindowController(
+                url: server.url(),
+                auth: .nativeDevice(gatewayUrl: url.absoluteString, token: "synthetic-owner", password: nil),
+                websiteDataStore: .nonPersistent(),
+                windowAutosaveName: "",
+                requestBrowserProfileImportOffer: { _ in false })
+            manager._testSetController(controller)
+            defer { manager.close() }
+            controller.show()
+            await manager.handleEndpointState(endpoint)
+            let current = try #require(manager._testController())
+            let window = try #require(current.window)
+            try await DashboardTestWait.document(current, "initial dashboard")
+            _ = try await current.webView.evaluateJavaScript("window.unsentDraft = 'keep me'")
+            try #require(current.documentHost.hasCurrentNativeStartupCredentials)
+
+            window.orderOut(nil)
+            for revision in 1...2 {
+                generation.setValue(revision)
+                try #require(!current.documentHost.hasCurrentNativeStartupCredentials)
+                await manager.handleEndpointState(endpoint)
+                try #require(current.documentHost.hasCurrentNativeStartupCredentials)
+                #expect(!window.isVisible)
+                #expect(current.documentHost.isNativeAuthAvailable())
+            }
+            window.orderFront(nil)
+            #expect(manager._testController() === current)
+            #expect(try await current.webView.evaluateJavaScript("window.unsentDraft") as? String == "keep me")
+
+            current.closeDashboard()
+            generation.setValue(3)
+            await manager.handleEndpointState(endpoint)
+            #expect(!current.documentHost.hasCurrentNativeStartupCredentials)
+            #expect(!current.documentHost.isNativeAuthAvailable())
+            #expect(!window.isVisible)
+        }
     }
 
     @Test func `authenticated control reconnect recovers unchanged ready route`() async throws {

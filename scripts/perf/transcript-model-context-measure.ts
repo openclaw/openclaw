@@ -1,20 +1,7 @@
-// Real SQLite model-context owner, with synthetic user/tool turns and bounded reads.
-// node --import ./scripts/tsx.mjs scripts/perf/transcript-model-context-measure.ts \
-//   --output .local/context-candidate --mode timing --iterations 2000
-// Add --owner-file .local/context-base.ts to substitute the exact baseline owner.
-// Run timing and allocation separately, counterbalancing base/candidate order.
-// --sessions 1 measures a warm navigation cache; the default 16 rotates transcripts.
-// Compacted identity history: --compacted-prefix-turns 4000 --turns 20 --sessions 2
-//   --result-bytes 32768 --iterations 10 --warmups 2
-// Optional logical SQLite reads: --vfs-probe <compiled transcript-active-facts-vfs.c library>.
-// Probe runs clear the SQLite page cache per call; measure timing/allocation separately.
-// Acceptance: identical event bytes/counts, less allocation, no material CPU regression.
-// This is owner evidence, not a whole-Gateway load test. Fixture setup is excluded.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
-import { once } from "node:events";
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import os from "node:os";
 import path from "node:path";
@@ -23,63 +10,14 @@ import { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { isMainThread, parentPort, Worker, type MessagePort } from "node:worker_threads";
+import { isMainThread, parentPort, type MessagePort } from "node:worker_threads";
 import type { TranscriptEvent } from "../../src/config/sessions/session-accessor.sqlite-contract.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
-// Exercise dispatch's worker reader with the same host-owned SQLite write receipts.
 if (isMainThread) {
-  const worker = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2) });
-  let relay:
-    | ReturnType<
-        typeof import("../../src/infra/sqlite-worker-operation-admission.js").createSqliteDatabaseAdmissionRelay
-      >
-    | undefined;
-  try {
-    const exited = new Promise<number>((resolve, reject) => {
-      worker.once("error", reject);
-      worker.once("exit", resolve);
-    });
-    const admitted = (async () => {
-      const [storePath] = await once(worker, "message");
-      const {
-        prepareOwnedSqliteDatabaseAdmission,
-        captureSqliteDatabaseAdmissions,
-        trackSqliteDatabaseAdmissionWorker,
-      } = await import("../../src/infra/sqlite-database-admission.js");
-      const { createSqliteDatabaseAdmissionRelay } =
-        await import("../../src/infra/sqlite-worker-operation-admission.js");
-      const { readDatabaseIdentityBirthtime } =
-        await import("../../src/infra/sqlite-worker-identity.js");
-      const location = realpathSync.native(storePath);
-      const file = statSync(location, { bigint: true });
-      await prepareOwnedSqliteDatabaseAdmission({
-        location,
-        expectedIdentity: {
-          key: `file:${file.dev}:${file.ino}`,
-          birthtime: readDatabaseIdentityBirthtime(file),
-        },
-        assertCurrent() {},
-      });
-      const record = captureSqliteDatabaseAdmissions().find((entry) => entry.location === location);
-      assert(record);
-      relay = createSqliteDatabaseAdmissionRelay(() => {});
-      relay.bindDatabaseAuthority({
-        databasePath: record.location,
-        databaseIdentity: { ...record.physicalIdentity, databasePath: record.location },
-        assertAccess() {},
-        acquireSchema() {
-          throw new Error("Synthetic reader must not acquire schema custody");
-        },
-      });
-      trackSqliteDatabaseAdmissionWorker(worker);
-      worker.postMessage(relay.port, [relay.port]);
-    })();
-    const [code] = await Promise.all([exited, admitted]);
-    process.exitCode = code;
-  } finally {
-    await relay?.finish();
-  }
+  const { runPerfSqliteWorker } = await import("../lib/perf-sqlite-worker.ts");
+  await runPerfSqliteWorker(new URL(import.meta.url), process.argv.slice(2));
   process.exit(process.exitCode ?? 0);
 }
 
@@ -279,12 +217,7 @@ try {
       await setImmediate();
       observer.observe({ entryTypes: ["gc"] });
       if (values.mode === "allocation") {
-        inspector.connect();
-        await inspector.post("HeapProfiler.startSampling", {
-          samplingInterval: 32768,
-          includeObjectsCollectedByMajorGC: true,
-          includeObjectsCollectedByMinorGC: true,
-        });
+        await startCollectedHeapSampling(inspector, 32768);
       }
       const loadBefore = os.loadavg();
       statements.subscribe(observeStatement);

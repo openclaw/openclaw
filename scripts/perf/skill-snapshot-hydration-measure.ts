@@ -1,20 +1,3 @@
-/**
- * Persisted skill-snapshot hydration through the real discovery/projection owner.
- * node --import ./scripts/tsx.mjs scripts/perf/skill-snapshot-hydration-measure.ts --output .local/skills-base.json
- * Alternate baseline/candidate >=5 times; repeat separately with --allocations.
- * Each run hydrates 32 retained sessions sharing 256 synthetic skills, 3,200 times,
- * including project skills that shadow bundled skills. Reports worker completions
- * and main-thread CPU; allocation sampling runs separately from timing.
- * --baseline-dir uses the existing sparse source overlay preload; save the baseline
- * src/skills/runtime/session-snapshot.ts beneath that directory before editing.
- * Setup and first worker projection are outside the measured warm window. This
- * owner microbenchmark does not measure Gateway startup, admission, or remote I/O.
- * --fresh --sessions 1000 retains fresh sessions with 135 skills after normal eligibility
- * checks. Use --expose-gc for retained heap, and --snapshot <path> for owner attribution.
- * --fixture-dir <unused-path> gives serial A/B processes identical source paths; the
- * owned fixture is removed on completion. Digests normalize this root and the
- * process-start-based snapshot version; all other catalog bytes remain exact.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -27,6 +10,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { writeHeapSnapshot } from "node:v8";
 import type { SkillSnapshot } from "../../src/skills/types.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -107,7 +91,6 @@ try {
         },
       },
     },
-    // Exercise reply preparation's root registration; passive timers are disabled above.
     watch: true,
   };
   const initial = (await resolveReusableWorkspaceSkillSnapshot(params)).snapshot;
@@ -138,12 +121,7 @@ try {
   await collect();
   const heapBefore = global.gc ? process.memoryUsage().heapUsed : undefined;
   if (inspector) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const iterations = values.fresh ? freshSessions : 3_200;
   const retained: SkillSnapshot[] = [];

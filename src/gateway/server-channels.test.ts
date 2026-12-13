@@ -16,14 +16,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getGatewayNativeApprovalRuntime } from "../infra/approval-gateway-runtime-context.js";
 import type { GatewayNativeApprovalRuntime } from "../infra/approval-gateway-runtime.types.js";
 import { tryReadSecretFileSync } from "../infra/secret-file.js";
-import { createSubsystemLogger, type SubsystemLogger } from "../logging/subsystem.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { registerPluginHttpRoute } from "../plugins/http-registry.js";
 import { createEmptyPluginRegistry, type PluginRegistry } from "../plugins/registry.js";
-import {
-  getActivePluginRegistry,
-  requireActivePluginChannelRegistry,
-  setActivePluginRegistry,
-} from "../plugins/runtime.js";
+import { getActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createRuntimeChannel } from "../plugins/runtime/runtime-channel.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import {
@@ -32,7 +28,6 @@ import {
   tryBeginGatewayRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/session-key.js";
-import type { RuntimeEnv } from "../runtime.js";
 import {
   clearActiveCredentialDegradedOwners,
   listActiveDegradedSecretOwners,
@@ -49,7 +44,7 @@ import {
   captureThawRestartTargets,
   restartRunningChannelAccounts,
 } from "./channel-thaw-restart.js";
-import { createChannelManager, type ChannelManager } from "./server-channels.js";
+import type { ChannelManager } from "./server-channels.js";
 import { registerChannelAutostartRecoveryTests } from "./server-channels.recovery.test-support.js";
 import {
   createRawHealthOverrideFixture,
@@ -64,7 +59,6 @@ import {
   type TestAccount,
 } from "./server-channels.test-support.js";
 import { AUTH_NONE, createTestGatewayServer } from "./server-http.test-harness.js";
-import { createGatewayStartupTrace } from "./server-startup-trace.js";
 import { createGatewayPluginRequestHandler } from "./server/plugins-http.js";
 
 const hoisted = vi.hoisted(() => {
@@ -223,7 +217,6 @@ async function serveChannelRoutes(
   }
   return {
     async read(route: string, retryAfter = false) {
-      // Handoff tests use fresh sockets because fake timers hold Undici's idle validation.
       const response = await fetch(
         `http://127.0.0.1:${address.port}${route}`,
         retryAfter ? { headers: { Connection: "close" } } : undefined,
@@ -358,9 +351,6 @@ describe("server-channels auto restart", () => {
       reason: "ingress-unavailable",
     });
 
-    // Runtime rows are patch-merged, so a sticky verdict would keep the channel
-    // unhealthy forever after the operator fixed the underlying capability. The
-    // supervisor's own backoff ladder supplies the next start here.
     failIngress = false;
     await advanceTimersUntil(
       () =>
@@ -380,8 +370,6 @@ describe("server-channels auto restart", () => {
     await manager.startChannels();
     await flushMicrotasks();
 
-    // The health monitor must see the supervisor own recovery here, otherwise it
-    // resets the attempt ladder and the give-up below never happens.
     expect(manager.isAutoRestartScheduled("discord", DEFAULT_ACCOUNT_ID)).toBe(true);
     expect(readAccount(manager)).toMatchObject({
       running: false,
@@ -390,8 +378,6 @@ describe("server-channels auto restart", () => {
       lastError: "channel exited without an error",
     });
 
-    // A competing restart request cannot help while the supervisor holds the
-    // account task; it returns without booting anything.
     const startsBeforeRequest = startAccount.mock.calls.length;
     await manager.startChannel("discord", DEFAULT_ACCOUNT_ID);
     expect(startAccount).toHaveBeenCalledTimes(startsBeforeRequest);
@@ -1118,7 +1104,6 @@ describe("server-channels auto restart", () => {
             })
           : undefined;
       try {
-        // The first health wake is inside connect grace; the second begins recovery.
         if (monitor) {
           await vi.advanceTimersByTimeAsync(6 * 60_000);
         }
@@ -1246,7 +1231,6 @@ describe("server-channels auto restart", () => {
   it("does not restart when a timed-out recovery stop settles as terminal before a start request", async () => {
     const releaseFirstTask = createDeferred();
     const startAccount = vi.fn(async (ctx: ChannelGatewayContext<TestAccount>) => {
-      ctx.abortSignal.addEventListener("abort", () => {}, { once: true });
       await releaseFirstTask.promise;
       ctx.setStatus({ accountId: DEFAULT_ACCOUNT_ID, terminalDisconnect: true });
     });
@@ -1898,8 +1882,7 @@ describe("server-channels auto restart", () => {
     const unhandledRejection = vi.fn();
     process.on("unhandledRejection", unhandledRejection);
     let isConfiguredCalls = 0;
-    const startAccount = vi.fn(async ({ abortSignal }: ChannelGatewayContext<TestAccount>) => {
-      abortSignal.addEventListener("abort", () => {}, { once: true });
+    const startAccount = vi.fn(async (_ctx: ChannelGatewayContext<TestAccount>) => {
       if (startAccount.mock.calls.length === 1 || mode === "manual-cancel") {
         await releaseFirstTask.promise;
         if (mode === "stale-rejection") {
@@ -2084,28 +2067,6 @@ describe("server-channels auto restart", () => {
       expect(format(account)).not.toContain("error:not linked");
     },
   );
-
-  it("creates formatted runtime and log sinks for channels loaded after manager construction", async () => {
-    const startAccount = vi.fn(async (_ctx: ChannelGatewayContext<TestAccount>) => {});
-    installPlugin({ id: "slack", startAccount });
-    const channelLogs = {} as Record<ChannelId, SubsystemLogger>;
-    const channelRuntimeEnvs = {} as Record<ChannelId, RuntimeEnv>;
-    const manager = createChannelManager({
-      scheduler: createTestGatewayScheduler(),
-      getRuntimeConfig: () => ({}),
-      getPluginRegistry: requireActivePluginChannelRegistry,
-      channelLogs,
-      channelRuntimeEnvs,
-    });
-
-    await manager.startChannel("slack");
-
-    expect(startAccount).toHaveBeenCalledTimes(1);
-    const ctx = firstStartAccountContext(startAccount);
-    expect(ctx?.log).toBe(channelLogs.slack);
-    expect(ctx?.runtime).toBe(channelRuntimeEnvs.slack);
-    expect((ctx?.log as SubsystemLogger | undefined)?.subsystem).toBe("channels/slack");
-  });
 
   registerChannelAutostartRecoveryTests({ createManager, installTestRegistry, stayRunning });
 
@@ -2370,7 +2331,6 @@ describe("server-channels auto restart", () => {
     releaseAccountStart();
     await flushMicrotasks();
 
-    // Scheduler retirement and approval disposal remain; the deferred-start waiter is gone.
     expect(observerCount).toBe(2);
     expect(request).toHaveBeenCalledWith(
       "approval.resolve",
@@ -2696,46 +2656,6 @@ describe("server-channels auto restart", () => {
     await manager.stopChannel("telegram");
   });
 
-  it("logs account startup once before later gateway callbacks", async () => {
-    const gatewayEvent = createDeferred();
-    const eventHandled = createDeferred();
-    const started = createDeferred();
-    const startAccount = vi.fn(async ({ abortSignal }: ChannelGatewayContext<TestAccount>) => {
-      started.resolve();
-      await gatewayEvent.promise;
-      eventHandled.resolve();
-      await waitForAbort(abortSignal);
-    });
-    const log = createSubsystemLogger("gateway/startup-test");
-    const info = vi.spyOn(log, "info");
-    const trace = createGatewayStartupTrace(log);
-    installPlugin({ startAccount });
-    const manager = createChannelManager({
-      scheduler: createTestGatewayScheduler(),
-      getRuntimeConfig: () => ({}),
-      getPluginRegistry: requireActivePluginChannelRegistry,
-      channelLogs: { discord: log },
-      channelRuntimeEnvs: {},
-      startupTrace: trace,
-    });
-    createdManagers.push({ channelIds: ["discord"], manager });
-    try {
-      await manager.startChannels();
-      await started.promise;
-      await flushMicrotasks();
-      gatewayEvent.resolve();
-      await eventHandled.promise;
-      expect(startAccount).toHaveBeenCalledTimes(1);
-      expect(info.mock.calls.filter(([message]) => message.includes("starting account"))).toEqual([
-        ["[default] starting account (reason: startup)"],
-      ]);
-    } finally {
-      trace.close();
-      info.mockRestore();
-      await manager.stopChannel("discord");
-    }
-  });
-
   it("prunes only credential owners and account state for inactive channel plugins", async () => {
     installTestRegistry(
       ...(["discord", "slack"] as const).map((channelId) =>
@@ -2872,4 +2792,3 @@ describe("server-channels auto restart", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

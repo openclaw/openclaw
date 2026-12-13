@@ -6,7 +6,24 @@ import type {
 } from "../../config/sessions/transcript-entry-anchor.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../context-engine/host-compat.js";
 import { buildContextEngineRuntimeSettings } from "../../context-engine/runtime-settings.js";
-import type { ContextEngine, ContextEnginePromptCacheInfo } from "../../context-engine/types.js";
+import type {
+  ContextEngine,
+  ContextEnginePromptCacheInfo,
+  ContextEngineSessionTarget,
+} from "../../context-engine/types.js";
+import type { QueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
+
+export type ContextEngineTurnAttemptFacts = {
+  boundary: TranscriptTurnBoundary;
+  sessionIdUsed: string;
+  sessionKey?: string;
+  sessionTarget?: ContextEngineSessionTarget;
+  promptError: boolean;
+  aborted: boolean;
+  yieldAborted: boolean;
+  runtimeContext?: ContextEngineTurnRuntimeContext;
+  operatorSource?: QueuedOperatorRecoverySource;
+};
 
 type PendingContextEngineTurn = Readonly<{
   advancement_key: string;
@@ -14,13 +31,11 @@ type PendingContextEngineTurn = Readonly<{
   session_id: string;
 }>;
 
-/** Persist only resolved model facts, never live capabilities or credential-bearing config. */
 export type ContextEngineTurnRuntimeContext = Readonly<{
   provider?: string;
   modelId?: string;
   modelContextWindow?: number;
   tokenBudget?: number;
-  /** The turn's last-call usage and cache observation; plain counters only. */
   promptCache?: ContextEnginePromptCacheInfo;
 }>;
 
@@ -33,6 +48,7 @@ export type AcceptedContextEngineTurnOutboxPayload = Readonly<{
   boundary: TranscriptTurnBoundary;
   state: "accepted";
   runtimeContext?: ContextEngineTurnRuntimeContext;
+  operatorSource?: QueuedOperatorRecoverySource;
 }>;
 
 export type ReadyContextEngineTurnOutboxPayload = Readonly<{
@@ -40,6 +56,7 @@ export type ReadyContextEngineTurnOutboxPayload = Readonly<{
   messages: AgentMessage[];
   state: "ready";
   runtimeContext?: ContextEngineTurnRuntimeContext;
+  operatorSource?: QueuedOperatorRecoverySource;
 }>;
 
 export type ContextEngineTurnReadFailureKind = Exclude<
@@ -70,9 +87,7 @@ export type ContextEngineTurnOutboxFilter = Readonly<{
   ownerPluginId?: string;
 }>;
 
-/** Durable outbox rows the drain reads and settles through the agent database worker. */
 export type ContextEngineTurnOutboxStore = Readonly<{
-  /** Keep the selected owner through consumption and acknowledgment, outside its writer FIFO. */
   retain?<T>(operation: () => Promise<T>): Promise<T>;
   assertReadable?(): void;
   listPendingSessions(
@@ -86,7 +101,6 @@ export type ContextEngineTurnOutboxStore = Readonly<{
   hasPending(filter: ContextEngineTurnOutboxFilter & { sessionId?: string }): Promise<boolean>;
 }>;
 
-/** The durable context-engine turn outbox of one agent database, executed in its worker. */
 export type ContextEngineTurnOutboxWorkerStore = ContextEngineTurnOutboxStore &
   Readonly<{
     [
@@ -112,8 +126,10 @@ export async function drainContextEngineTurnOutbox(params: {
   ownerPluginId?: string;
   sessionId?: string;
   limit?: number;
-  /** Observe acknowledged turns without changing durable advancement on observer failure. */
-  onCommitted?: (turn: Parameters<NonNullable<ContextEngine["commitTurn"]>>[0]) => void;
+  onCommitted?: (
+    turn: Parameters<NonNullable<ContextEngine["commitTurn"]>>[0],
+    operatorSource?: QueuedOperatorRecoverySource,
+  ) => void;
   warn: (message: string) => void;
 }): Promise<{ pending: boolean }> {
   return params.store.retain
@@ -160,7 +176,10 @@ async function drainRetainedContextEngineTurnOutbox(
 
 async function commitPendingContextEngineTurn(params: {
   engine: ContextEngine;
-  onCommitted?: (turn: Parameters<NonNullable<ContextEngine["commitTurn"]>>[0]) => void;
+  onCommitted?: (
+    turn: Parameters<NonNullable<ContextEngine["commitTurn"]>>[0],
+    operatorSource?: QueuedOperatorRecoverySource,
+  ) => void;
   row: PendingContextEngineTurn;
   store: ContextEngineTurnOutboxStore;
   warn: (message: string) => void;
@@ -203,10 +222,9 @@ async function commitPendingContextEngineTurn(params: {
       throw new Error(`invalid commitTurn result status: ${String(result.status)}`);
     }
     await params.store.complete(row.advancement_key);
-    // Notification is best effort after acknowledgment; its failure must never requeue a commit.
     try {
       params.store.assertReadable?.();
-      params.onCommitted?.(commonParams);
+      params.onCommitted?.(commonParams, payload.operatorSource);
     } catch (error) {
       params.warn(
         `[context-engine] committed turn notification failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -255,6 +273,7 @@ export type ContextEngineTurnOutboxWorkerOperations = {
     input: ContextEngineTurnOutboxFilter & {
       boundary: TranscriptTurnBoundary;
       runtimeContext?: ContextEngineTurnRuntimeContext;
+      operatorSource?: QueuedOperatorRecoverySource;
     };
     output: undefined;
   };
@@ -264,6 +283,7 @@ export type ContextEngineTurnOutboxWorkerOperations = {
       maxBytes: number;
       maxEvents: number;
       runtimeContext?: ContextEngineTurnRuntimeContext;
+      operatorSource?: QueuedOperatorRecoverySource;
     };
     output: ClosedTranscriptTurnReadResult["kind"];
   };

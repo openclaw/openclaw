@@ -3,7 +3,7 @@ import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { isInternalSessionEffectsKey } from "./internal-session-key.js";
-import { listTranscriptArchivesFromDatabase } from "./session-accessor.sqlite-archive-read.js";
+import { listTranscriptArchivesFromDatabase } from "./session-accessor.sqlite-archive-metadata.js";
 import type {
   SessionTranscriptInstance,
   SessionTranscriptInstanceListOptions,
@@ -29,7 +29,6 @@ import type { SessionEntryProjection } from "./session-entry-snapshot-values.js"
 import type { SessionArchiveInventoryScope } from "./session-transcript-inventory.types.js";
 import type { SessionEntry } from "./types.js";
 
-/** Lists transcript-bearing SQLite sessions, including retained rows from session-id rotation. */
 export function listSessionTranscriptInstances(
   scope: Omit<SessionEntryListScope, "sessionKeys"> = {},
   options: SessionTranscriptInstanceListOptions = {},
@@ -130,7 +129,6 @@ function listTranscriptInstancesFromDatabase(params: {
       }
       const updatedAtMs = row.transcript_updated_at ?? row.updated_at;
       const current = currentEntries.get(row.session_key);
-      // Matching identities cannot classify transcript content written before provenance existed.
       const currentIsExact = current?.sessionId === row.session_id;
       const provenanceKnown = row.session_entry_provenance === 1;
       const hookExternalContentSource =
@@ -142,8 +140,6 @@ function listTranscriptInstancesFromDatabase(params: {
         row.chat_type === "direct" || row.chat_type === "group" || row.chat_type === "channel"
           ? row.chat_type
           : undefined;
-      // The legacy window class conflates email and webhook. Keep it for trust
-      // gating, but report an exact source only from its bound entry or unchanged Gmail class.
       const exactHookSource =
         (currentIsExact ? current?.hookExternalContentSource : undefined) ??
         (provenanceKnown && hookExternalContentSource === "gmail" ? "gmail" : null);

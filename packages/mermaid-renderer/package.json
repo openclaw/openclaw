@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@openclaw/normalization-core": "workspace:*",
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.0",
     "pele": "1.13.0"
   },
   "devDependencies": {

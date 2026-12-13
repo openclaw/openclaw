@@ -76,6 +76,8 @@ it.each([
       agentId: expected,
       sessionKey: `agent:${expected}:subagent:test-meeting:meeting-1`,
       spawnedBy: `agent:${expected}:main`,
+      contextMode: "fork",
+      runner: "agent-turn",
     }),
   );
   expect(submitToolResult).toHaveBeenCalledTimes(1);

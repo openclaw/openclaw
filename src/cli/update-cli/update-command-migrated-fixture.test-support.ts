@@ -32,7 +32,6 @@ replace(
      export const runtimeProcessEntrypoints = {...actual, sqliteReadOnly: ${JSON.stringify(readOnlyEntrypoint)}};`,
 );
 if (replay && process.argv[2] !== "--check") {
-  // Observe real receipt settlement and refuse only the selected native commit.
   const control = `data:text/javascript,${encodeURIComponent(`
     import {AsyncLocalStorage} from 'node:async_hooks';
     import {appendFileSync} from 'node:fs';
@@ -89,7 +88,5 @@ replace(
        ${input.serviceAbsent ? "return null;" : `throw new Error(${JSON.stringify(MIGRATED_FIXTURE_NO_SERVICE)});`}
      }`,
 );
-// Keep the candidate, executor delegation, recovery recording, and terminal ledger real.
-// This fencing fixture owns no native service; probing the host can outlive its test.
 registerUpdateFixtureModuleOverrides(overrides);
 await import("../../infra/update-migrated-finalize.worker.js");

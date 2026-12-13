@@ -16,7 +16,6 @@ import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import { applyModelOverrideToSessionEntry } from "./model-overrides.js";
 
-// Released synchronous SDK callers retain this fallback through 2026-12-31.
 function resolvePinnedAuthProfileProvider(params: {
   cfg: OpenClawConfig;
   agentDir: string;
@@ -35,14 +34,12 @@ type SessionAuthProfilePreservationParams = {
   cfg: OpenClawConfig;
   agentDir: string;
   entry: SessionEntry;
-  currentProvider: string;
+  currentProvider?: string;
   provider: string;
   metadataSnapshot?: Pick<PluginMetadataSnapshot, "plugins">;
-  /** Presence records completed preparation, including authoritative credential absence. */
   recordedProvider?: { provider: string | undefined };
 };
 
-/** Checks whether a pinned session auth profile can authenticate the selected provider. */
 export function shouldPreserveSessionAuthProfileOverride(
   params: SessionAuthProfilePreservationParams,
 ): boolean {
@@ -77,14 +74,12 @@ export function shouldPreserveSessionAuthProfileOverride(
     return resolvesToTargetProvider(recordedProvider, true);
   }
   const delimiterIndex = profileOverride.indexOf(":");
-  // Missing personal IDs carry no provider; admission must report the unavailable account, not replace it.
   if (delimiterIndex < 0 || isUserModelAuthProfileId(profileOverride)) {
     return resolvesToTargetProvider(params.currentProvider);
   }
   return resolvesToTargetProvider(profileOverride.slice(0, delimiterIndex), true);
 }
 
-/** Missing credentials preserve explicit same-provider intent until authentication reports recovery. */
 export function shouldPreserveUnavailableSessionAuthProfileOverride(
   params: SessionAuthProfilePreservationParams & { store: Pick<AuthProfileStore, "profiles"> },
 ): boolean {
@@ -97,10 +92,12 @@ export function shouldPreserveUnavailableSessionAuthProfileOverride(
   );
 }
 
-/** Applies a user model selection without dropping a compatible pinned auth profile. */
 export function applyModelOverrideWithAuthProfileCompatibility(
   params: Omit<SessionAuthProfilePreservationParams, "provider"> &
-    Omit<Parameters<typeof applyModelOverrideToSessionEntry>[0], "preserveAuthProfileOverride">,
+    Omit<
+      Parameters<typeof applyModelOverrideToSessionEntry>[0],
+      "preserveAuthProfileOverride" | "selection"
+    > & { selection: { provider: string; model: string; isDefault?: boolean } },
 ): { updated: boolean } {
   return applyModelOverrideToSessionEntry({
     entry: params.entry,

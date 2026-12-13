@@ -59,7 +59,6 @@ function resolveEnvSecretRefValue(params: {
   provider: string;
   id: string;
 }): string | undefined {
-  // Share admission with inspection while retaining strict diagnostics below.
   if (canResolveEnvSecretRefInReadOnlyPath(params)) {
     return normalizeSecretInputString(process.env[params.id]);
   }
@@ -103,7 +102,6 @@ function resolveRuntimeTokenValue(params: {
       ? { status: "available", value: envValue }
       : { status: "configured_unavailable" };
   }
-  // Runtime resolution stays strict for non-env SecretRefs.
   resolveSecretInputString({
     value: params.value,
     path: params.path,
@@ -128,14 +126,10 @@ export function resolveTelegramToken(
     requestedAccountId ?? (cfg ? resolveDefaultTelegramAccountId(cfg) : DEFAULT_ACCOUNT_ID);
   const telegramCfg = cfg?.channels?.telegram;
 
-  // Account IDs are normalized for routing (e.g. lowercased). Config keys may not
-  // be normalized, so resolve per-account config by matching normalized IDs.
   const accountCfg = Array.isArray(telegramCfg?.accounts)
     ? undefined
     : resolveNormalizedAccountEntry(telegramCfg?.accounts, accountId, normalizeAccountId);
 
-  // Unknown accounts may inherit the single-bot token, but must not select
-  // another bot's credentials in a multi-bot setup (#53876).
   if (
     accountId !== DEFAULT_ACCOUNT_ID &&
     !accountCfg &&

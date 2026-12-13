@@ -209,7 +209,7 @@ it("awaits leaf, branch, raw persistence, and static transcript operations witho
     );
     const beforeStaleLeaf = await loadTranscriptEvents(target);
     await expect(manager.appendLeafControlAsync(selectedLeaf)).rejects.toThrow(
-      "SQLite transcript changed",
+      "Transcript changed",
     );
     expect(manager.getLeafId()).toBe(seed);
     expect(manager.getAppendParentId()).toBe(tail);
@@ -250,7 +250,6 @@ it("awaits leaf, branch, raw persistence, and static transcript operations witho
 
     const raw = { ...rawEntry("raw-entry-id", root), customType: "raw-entry", data: 7 };
     expect(await manager.persistAsync(raw)).toBeUndefined();
-    // Low-level persist retains its legacy contract: reload installs the recorded entry.
     await manager.reloadPersistedTranscriptAsync();
     expect(manager.getEntry(raw.id)).toEqual(raw);
     const staticId = await SessionManager.appendMessageToTranscriptAsync(target, {
@@ -310,7 +309,6 @@ it.each(["actor", "worker"] as const)(
               capture.mockRestore();
               actorCapture.mockRestore();
             }
-            // Raw persistence never adopts the returned history; explicit reload owns that change.
             expect(manager.getEntries()).toEqual(before);
             expect(manager.getEntry(entry.id)).toBeUndefined();
             expect(entry.parentId).toBe("history-0");
@@ -418,7 +416,7 @@ it("prepares current compaction facts in one native extraction after source cust
       }
       await waitForDiagnosticEventsDrained();
       expect(requests).toEqual(["execute", "execute", "task"]);
-      expect(prepared.reads.extractedRows).toBe(prepared.eventCount + 1); // Includes the session header.
+      expect(prepared.reads.extractedRows).toBe(prepared.eventCount + 1);
       expect(sql.queries).toEqual([]);
       expect(prepared.sessionTarget).toEqual(target);
       expect(prepared.entry).toMatchObject({
@@ -449,7 +447,6 @@ it("keeps the requested entry separate from the persisted compaction window owne
       updatedAt: 2,
       label: "Alias metadata",
     });
-    // A newly created entry claims the shared window, so create its intended owner last.
     const target = sessionScope(requested.storePath, requested.sessionId);
     await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
     const manager = await SessionManager.openAsync(target, state.workspaceDir);

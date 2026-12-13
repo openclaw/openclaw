@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 
 struct ExtractedShareProviderContent {
     var payload: SharedContentPayload
+    var documents: [ShareDocument]
+    var documentTooLarge: Bool
     var imageProviders: [NSItemProvider]
     var attachmentSummary: ShareAttachmentSummary
 }
@@ -15,14 +17,17 @@ enum ShareContentExtractor {
         var attributedContentText: String?
         var providers: [NSItemProvider] = []
         for item in items {
-            if title == nil { title = item.attributedTitle?.string }
+            if title == nil, let candidate = item.attributedTitle?.string, candidate.trimmedNonEmpty != nil {
+                title = candidate
+            }
             if attributedContentText == nil { attributedContentText = item.attributedContentText?.string }
             providers.append(contentsOf: item.attachments ?? [])
         }
 
         var providersWithLoadedContent = Set<ObjectIdentifier>()
         var sharedURL: URL?
-        for provider in providers {
+        let prose = providers.filter { ShareDocument.representation(in: $0) == nil }
+        for provider in prose {
             guard let providerURL = await self.loadURL(from: provider) else { continue }
             sharedURL = providerURL
             providersWithLoadedContent.insert(ObjectIdentifier(provider))
@@ -30,7 +35,7 @@ enum ShareContentExtractor {
         }
 
         var sharedText: String?
-        for provider in providers {
+        for provider in prose {
             guard let providerText = await self.loadText(from: provider) else { continue }
             providersWithLoadedContent.insert(ObjectIdentifier(provider))
             guard let distinctText = SharePayloadNormalizer.distinctProviderText(
@@ -41,6 +46,8 @@ enum ShareContentExtractor {
             break
         }
 
+        var documents: [ShareDocument] = []
+        var documentTooLarge = false
         var imageProviders: [NSItemProvider] = []
         var attachmentSummary = ShareAttachmentSummary()
         for provider in providers {
@@ -49,8 +56,15 @@ enum ShareContentExtractor {
                 imageProviders.append(provider)
             } else if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
                 attachmentSummary.videoCount += 1
-            } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                attachmentSummary.fileCount += 1
+            } else if let id = ShareDocument.representation(in: provider) {
+                do {
+                    guard documents.isEmpty else { throw ShareDocument.Failure.unreadable }
+                    try await documents.append(ShareDocument.load(from: provider, identifier: id))
+                } catch ShareDocument.Failure.tooLarge {
+                    documentTooLarge = true
+                } catch {
+                    attachmentSummary.fileCount += 1
+                }
             } else {
                 // UTI conformance only promises a representation exists; count it as handled
                 // only after the provider successfully delivers content we can send.
@@ -65,13 +79,15 @@ enum ShareContentExtractor {
             sharedURL: sharedURL)
         return ExtractedShareProviderContent(
             payload: SharedContentPayload(title: title ?? supplementalTitle, url: sharedURL, text: sharedText),
+            documents: documents,
+            documentTooLarge: documentTooLarge,
             imageProviders: imageProviders,
             attachmentSummary: attachmentSummary)
     }
 
     private static func loadURL(from provider: NSItemProvider) async -> URL? {
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
-           let url = await self.loadURLValue(from: provider)
+           let url = await self.loadURLValue(from: provider), !url.isFileURL
         {
             return url
         }
@@ -96,7 +112,7 @@ enum ShareContentExtractor {
         }
 
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
-           let url = await self.loadURLValue(from: provider)
+           let url = await self.loadURLValue(from: provider), !url.isFileURL
         {
             return url.absoluteString
         }

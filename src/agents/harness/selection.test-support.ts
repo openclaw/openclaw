@@ -78,7 +78,6 @@ export async function withOwnedHarnessGeneration<Registered, Result>(
   }
   try {
     const registered = withPluginRuntimeGenerationScope(generation.preparedModelRuntime, register);
-    // The caller stays outside registration scope to exercise production generation binding.
     return await run(registered);
   } finally {
     await release();
@@ -93,9 +92,10 @@ export const privateHarnessParamCases = [
   },
   { field: "__openclawSourceReplyDeliveryRuntime", value: { currentMode: "automatic" } },
   { field: "compactionCountOwner", value: "caller" },
-  { field: "completionCheck", value: { unfinishedPlan: true, checked: false } },
+  { field: "completionCheck", value: { unfinishedPlan: true } },
   { field: "preparedSessionTarget", value: { target: {}, assertCurrent: () => undefined } },
   { field: "bindWatchdogAttempt", value: () => undefined },
+  { field: "onMemoryFlushModelProgress", value: () => undefined },
   { field: "onContextAccountingEvent", value: () => undefined },
   { field: "onCompactionRequestBudget", value: () => undefined },
   { field: "prepareContinuationRetryCount", value: () => undefined },

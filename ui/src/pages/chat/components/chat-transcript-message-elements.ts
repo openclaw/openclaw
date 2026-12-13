@@ -2,7 +2,6 @@ import { createContext } from "solid-js";
 
 type MessageElementRef = (element?: Element) => void;
 
-/** The transcript's bubble refs are shared by navigation and selection. */
 export function createTranscriptMessageElements(
   entryRefFor: (key: string) => MessageElementRef | undefined,
 ) {
@@ -19,7 +18,6 @@ export function createTranscriptMessageElements(
       return (element) => {
         const previous = mounted.get(key);
         const current = element instanceof HTMLElement ? element : undefined;
-        // A replacement branch can mount before the previous branch cleans up.
         if (!current && previous !== registered) {
           return;
         }

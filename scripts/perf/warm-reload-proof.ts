@@ -1,4 +1,3 @@
-// Real built Gateway + synthetic durable state; never accepts an arbitrary live URL.
 import { execFileSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
@@ -30,7 +29,6 @@ import {
 } from "./warm-reload-browser-probe.ts";
 import { launchWarmReloadBrowser, calibrateWarmReloadPaintHolding } from "./warm-reload-browser.ts";
 import { prepareWarmReloadBuild, createWarmReloadComparison } from "./warm-reload-compare.ts";
-import { seedWarmReloadFixture } from "./warm-reload-fixture.ts";
 import { analyzeReloadFrames, type ReloadFrame } from "./warm-reload-frames.ts";
 import { createWarmReloadGatewayOwner, runWarmReloadCli } from "./warm-reload-lifecycle.ts";
 import { applyWarmReloadPaintAudit } from "./warm-reload-paint-audit.ts";
@@ -169,9 +167,7 @@ async function waitForGateway(url: string, child: ChildProcess) {
         if (response.ok) {
           return;
         }
-      } catch {
-        // Startup readiness is outside the measured navigation interval.
-      }
+      } catch {}
       await delay(250);
     }
     throw new Error("Owned Gateway did not become healthy; inspect gateway.log");
@@ -264,7 +260,6 @@ async function regionBoxes(page: Page) {
 async function inspectWarmCache(page: Page, sessionKey: string, removeTarget = false) {
   return await page.evaluate(
     async ({ key, removeTarget: shouldRemoveTarget }) => {
-      // Inspect the existing disposable cache; never create or populate a database for proof.
       const name = "openclaw-chat-snapshots";
       if (!(await indexedDB.databases()).some((database) => database.name === name)) {
         return { targetSnapshots: 0, snapshots: 0, sidebarSnapshots: 0 };
@@ -333,8 +328,6 @@ async function inspectWarmCache(page: Page, sessionKey: string, removeTarget = f
           ),
         );
         if (shouldRemoveTarget && targetKeys.length) {
-          // The caller has left the app. Retain sidebar/settings while making the
-          // next document's target visit genuinely uncached, including its memory.
           await new Promise<void>((resolve, reject) => {
             const transaction = database.transaction(
               ["snapshots", "snapshotMetadata"],
@@ -661,7 +654,6 @@ async function captureReload(
     } else {
       await page.goto(url, { waitUntil: "domcontentloaded" });
     }
-    // Fixed observation windows are the measured workload, not test synchronization.
     await page.waitForFunction((duration) => performance.now() >= duration, captureMs, {
       timeout: captureMs + 60000,
     });
@@ -893,6 +885,7 @@ async function captureReload(
 }
 
 async function main(signal: AbortSignal) {
+  const { seedWarmReloadFixture } = await import("./warm-reload-fixture.ts");
   let gateway: ChildProcess | undefined;
   let gatewayOwner: Awaited<ReturnType<typeof createWarmReloadGatewayOwner>> | undefined;
   let browser: Browser | undefined;
@@ -931,7 +924,6 @@ async function main(signal: AbortSignal) {
     const stateDir = path.join(directory, "state");
     const port = await freeProofPort([], true);
     signal.throwIfAborted();
-    // HTML boards bind this second native listener lazily after the Gateway starts.
     const gatewayPorts = [port, resolveSandboxHostPort(port)];
     let baseUrl = `http://127.0.0.1:${port}`;
     const arms: Array<{
@@ -1003,9 +995,6 @@ async function main(signal: AbortSignal) {
     let activeUiRoot: string | undefined;
     const activate = async (arm: (typeof arms)[number]) => {
       signal.throwIfAborted();
-      // Configured custom roots deliberately do not retain asset bytes. Swap only
-      // this tool's copied root while browser pages are frozen. Prepare every sample
-      // equally, including A/A and consecutive reloads of the same arm.
       const stage = path.join(directory, "next-ui");
       await cp(arm.build.uiRoot, stage, { recursive: true });
       if (activeUiRoot) {
@@ -1056,7 +1045,6 @@ async function main(signal: AbortSignal) {
     signal.throwIfAborted();
     browserConfiguration = launched.configuration;
     if (admission) {
-      // Keep peers visible and running so their viewer declarations and socket heartbeats stay live.
       for (const peer of admission.peerSessions) {
         for (const [routePath, target] of [
           [fixture.chatPath, fixture.fixtureSummary.targets[0]!],
@@ -1067,7 +1055,6 @@ async function main(signal: AbortSignal) {
           const page = await context.newPage();
           await page.goto(baseUrl);
           await waitForControlUiGatewayReady(page, 60000);
-          // A rendered header can precede the viewer declaration; wait for its ack.
           const declared = page.waitForEvent("websocket").then(async (socket) => {
             const { payload: declaration } = await socket.waitForEvent("framesent", {
               predicate: ({ payload }) => {
@@ -1286,7 +1273,6 @@ async function main(signal: AbortSignal) {
                 ),
               ],
             });
-            // Persist actual disclosure choices, not hand-authored snapshot fields.
             for (const parent of fixture.fixtureSummary.sidebarParents) {
               const toggle = page.locator(
                 `[data-child-session-toggle=${JSON.stringify(parent.key)}]`,
@@ -1312,7 +1298,6 @@ async function main(signal: AbortSignal) {
             if (values["composer-controls"]) {
               const model = page.locator("[data-chat-model-select]:visible").first();
               if ((await model.count()) > 0) {
-                // The catalog is demand-loaded: warm the controls through their real picker.
                 await model.click();
                 await page.waitForFunction(() => {
                   const modelText = document.querySelector("[data-chat-model-select]")?.textContent;
@@ -1328,7 +1313,6 @@ async function main(signal: AbortSignal) {
                 throw new Error("Active composer fixture has no visible model control");
               }
             }
-            // Let existing cache owners persist the fully loaded route before warm samples.
             await page.waitForFunction(
               () =>
                 document.fonts.status === "loaded" &&
@@ -1403,7 +1387,6 @@ async function main(signal: AbortSignal) {
         for (let index = 1; index <= warmCaptures; index++) {
           const priming = index <= primeReloads;
           const measuredIndex = priming ? index : index - primeReloads;
-          // Priming does not shift the alternating order of measured pairs.
           const order = measuredIndex % 2 === 1 ? prepared : prepared.toReversed();
           for (const item of order) {
             await activate(item.arm);
@@ -1428,7 +1411,6 @@ async function main(signal: AbortSignal) {
                 },
                 { route, pathname: routePath },
               );
-              // Four seconds is the short-visit workload, not a cache-readiness wait.
               await item.page.waitForFunction(
                 (start) => performance.now() >= start + 4000,
                 visitedAtMs,
@@ -1527,7 +1509,6 @@ async function main(signal: AbortSignal) {
     failures.push(error);
     unjoined ||= hasUnjoinedWork(error);
   } finally {
-    // Start Gateway shutdown even if browser closure subsequently fails or stalls.
     const gatewayClosing = gatewayOwner?.close();
     void gatewayClosing?.catch(() => {});
     for (const close of [

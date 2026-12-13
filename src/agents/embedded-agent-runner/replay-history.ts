@@ -1,3 +1,4 @@
+import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import {
@@ -13,7 +14,7 @@ import {
   validateReplayTurnsForPolicy,
 } from "../embedded-agent-helpers/turns.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
-import { annotateInterSessionUserMessages } from "../replay-provenance.js";
+import { annotateCrossSessionMessages } from "../replay-provenance.js";
 import type { AgentMessage } from "../runtime/index.js";
 import type { SessionManager } from "../sessions/index.js";
 import { resolveTranscriptPolicy } from "../transcript-policy.js";
@@ -81,10 +82,6 @@ function createProviderReplayPluginParams(params: ProviderReplayHookParams & { p
   return { provider, config, workspaceDir, env, context };
 }
 
-/**
- * Applies the generic replay-history cleanup pipeline before provider-owned
- * replay hooks run.
- */
 export async function sanitizeSessionHistory(
   params: ProviderReplayHookParams & {
     messages: AgentMessage[];
@@ -95,19 +92,15 @@ export async function sanitizeSessionHistory(
     preserveLatestAssistantThinking?: boolean;
   },
 ): Promise<AgentMessage[]> {
-  // Keep docs/reference/transcript-hygiene.md in sync with any logic changes here.
   const policy = resolveReplayPolicy(params);
-  const withInterSessionMarkers = annotateInterSessionUserMessages(params.messages);
+  const withCrossSessionMarkers = annotateCrossSessionMessages(params.messages);
   const signedThinkingProvider = providerRequiresSignedThinking(params.provider);
   const allowProviderOwnedThinkingReplay = shouldAllowProviderOwnedThinkingReplay({
     modelApi: params.modelApi,
     provider: params.provider,
     policy,
   });
-  const isOpenAIResponsesApi =
-    params.modelApi === "openai-responses" ||
-    params.modelApi === "openai-chatgpt-responses" ||
-    params.modelApi === "azure-openai-responses";
+  const responsesApi = isOpenAIResponsesApi(params.modelApi);
   const hasSnapshot = Boolean(params.provider || params.modelApi || params.modelId);
   const snapshotState = hasSnapshot
     ? readModelSnapshotState(params.sessionManager)
@@ -128,13 +121,13 @@ export async function sanitizeSessionHistory(
     : snapshotState.latestSwitchTimestamp;
   let messages = await sanitizeGenericReplayHistory(
     {
-      messages: withInterSessionMarkers,
+      messages: withCrossSessionMarkers,
       allowedToolNames: params.allowedToolNames,
       policy,
       imageLimits: resolveImageSanitizationLimits(params.config),
       signedThinkingProvider,
       allowProviderOwnedThinkingReplay,
-      isOpenAIResponsesApi,
+      isOpenAIResponsesApi: responsesApi,
       latestModelSwitchTimestamp,
       preserveLatestAssistantThinking: params.preserveLatestAssistantThinking,
     },
@@ -167,7 +160,10 @@ export async function sanitizeSessionHistory(
       replaySession.close();
     }
   }
-  messages = sanitizeReplayHistoryAfterProviderHooks(messages, { isOpenAIResponsesApi, policy });
+  messages = sanitizeReplayHistoryAfterProviderHooks(messages, {
+    isOpenAIResponsesApi: responsesApi,
+    policy,
+  });
 
   if (currentSnapshot && (!priorSnapshot || modelChanged)) {
     try {
@@ -177,7 +173,6 @@ export async function sanitizeSessionHistory(
       );
     } catch (error) {
       rethrowIncognitoSessionError(error);
-      // ignore persistence failures
     }
   }
 
@@ -185,19 +180,9 @@ export async function sanitizeSessionHistory(
     return messages;
   }
 
-  // Strict OpenAI-compatible providers (vLLM, Gemma, etc.) also reject
-  // conversations that start with an assistant turn (e.g. delivery-mirror
-  // messages after /new). Provider hooks may already have applied a
-  // provider-owned ordering rewrite above; keep this generic fallback for the
-  // strict OpenAI-compatible path and for any provider that leaves assistant-
-  // first repair to core. See #38962.
   return sanitizeGoogleTurnOrdering(messages);
 }
 
-/**
- * Runs provider-owned replay validation before falling back to the remaining
- * generic validator pipeline.
- */
 export async function validateReplayTurns(
   params: ProviderReplayHookParams & {
     messages: AgentMessage[];

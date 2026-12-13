@@ -1,6 +1,5 @@
 import { backgroundImageOpacityLimit } from "./session-background-opacity.ts";
 
-/** Ignore preference-only refreshes; only the actual painted palette invalidates contrast. */
 export function backgroundPaletteKey(element: HTMLElement): string {
   const style = getComputedStyle(element);
   return JSON.stringify([
@@ -11,7 +10,6 @@ export function backgroundPaletteKey(element: HTMLElement): string {
   ]);
 }
 
-/** Resolve palette CSS with the browser, including color-mix/oklch imported themes. */
 export function readBackgroundOpacityLimit(element: HTMLElement): number {
   const canvas = element.ownerDocument.createElement("canvas");
   canvas.width = canvas.height = 1;

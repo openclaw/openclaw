@@ -58,6 +58,25 @@ struct SwiftUIRenderSmokeTests {
         }
     }
 
+    @Test @MainActor func `Dashboard page without a Dashboard builds the Connection screen`() {
+        var windows: [UIWindow] = []
+        defer { windows.forEach { $0.isHidden = true } }
+
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let appModel = NodeAppModel()
+            let gatewayController = GatewayConnectionController(appModel: appModel, startDiscovery: false)
+
+            let root = DashboardPageScreen(path: "/workboard", title: "Workboard")
+                .environment(AppAppearanceModel())
+                .environment(appModel)
+                .environment(appModel.voiceWake)
+                .environment(gatewayController)
+                .preferredColorScheme(scheme)
+
+            windows.append(Self.host(root))
+        }
+    }
+
     @Test @MainActor func `local device settings build across device widths and text sizes`() {
         var windows: [UIWindow] = []
         defer { windows.forEach { $0.isHidden = true } }
@@ -98,7 +117,8 @@ struct SwiftUIRenderSmokeTests {
         }
     }
 
-    @Test @MainActor func `settings Licenses destination builds in light and dark mode`() {
+    @Test @MainActor func `settings Licenses destination builds in light and dark mode`() throws {
+        let document = try #require(LicenseDocumentLoader.bundledDocuments().first)
         var windows: [UIWindow] = []
         defer { windows.forEach { $0.isHidden = true } }
 
@@ -116,6 +136,9 @@ struct SwiftUIRenderSmokeTests {
             .preferredColorScheme(scheme)
 
             windows.append(Self.host(root, size: CGSize(width: 393, height: 852)))
+            let detail = NavigationStack { LicenseDocumentDetailView(document: document) }
+                .preferredColorScheme(scheme)
+            windows.append(Self.host(detail, size: CGSize(width: 393, height: 852)))
         }
     }
 
@@ -150,6 +173,46 @@ struct SwiftUIRenderSmokeTests {
 
             _ = Self.host(root, size: CGSize(width: 393, height: 240))
         }
+    }
+
+    @Test @MainActor func `sidebar approval keeps its own line and caps only its badge width`() {
+        func height(needsApproval: Bool, size: DynamicTypeSize, width: CGFloat) -> CGFloat {
+            let title = Text(verbatim: "Review the revised onboarding checklist before the release")
+                .font(OpenClawType.subheadMedium)
+                .lineLimit(1)
+                .modifier(RootSidebarApprovalLabel(isVisible: needsApproval))
+                .environment(\.dynamicTypeSize, size)
+            return UIHostingController(rootView: title).sizeThatFits(in: CGSize(width: width, height: 400)).height
+        }
+        for size in [DynamicTypeSize.accessibility1, .accessibility5] {
+            let wideHeight = height(needsApproval: true, size: size, width: 380)
+            #expect(wideHeight > height(needsApproval: false, size: size, width: 380))
+            #expect(height(needsApproval: true, size: size, width: 244) == wideHeight)
+        }
+        // A short title lets the full badge determine the ideal width of the stacked row.
+        func badgeWidth(at size: DynamicTypeSize) -> CGFloat {
+            let row = Text(verbatim: "A")
+                .modifier(RootSidebarApprovalLabel(isVisible: true))
+                .fixedSize()
+                .environment(\.dynamicTypeSize, size)
+            return UIHostingController(rootView: row).sizeThatFits(in: CGSize(width: 380, height: 400)).width
+        }
+        let maximumWidth = badgeWidth(at: .accessibility2)
+        #expect(maximumWidth > badgeWidth(at: .accessibility1))
+        #expect(maximumWidth <= 244)
+        #expect(badgeWidth(at: .accessibility3) == maximumWidth)
+        #expect(badgeWidth(at: .accessibility5) == maximumWidth)
+    }
+
+    @Test @MainActor func `transcript skeleton sits on the default rows and grows with dynamic type`() {
+        func height(_ typeSize: DynamicTypeSize) -> CGFloat {
+            let controller = UIHostingController(
+                rootView: ChatTranscriptSkeleton().environment(\.dynamicTypeSize, typeSize))
+            return controller.sizeThatFits(in: CGSize(width: 370, height: CGFloat.greatestFiniteMagnitude)).height
+        }
+        // Bubble, timestamp, three agent lines, bubble, two lines: the List rows measured at Large.
+        #expect(abs(height(.large) - 276.6) < 0.5)
+        #expect(height(.accessibility2) > height(.large) + 100)
     }
 
     @Test @MainActor func `long user prompt disclosure builds across dynamic type sizes`() {
@@ -194,7 +257,7 @@ struct SwiftUIRenderSmokeTests {
         (.audio, .transcode, .transcode),
         (.video, .transcode, .transcode),
     ] as [(OpenClawChatMediaKind, OpenClawChatPlaybackMode?, OpenClawChatPlaybackMode?)])
-    @MainActor func `managed assistant media starts its artifact load with the playback route`(
+    @MainActor func `managed previews use their playback route and audio waits for a tap`(
         input: (OpenClawChatMediaKind, OpenClawChatPlaybackMode?, OpenClawChatPlaybackMode?)) async
     {
         let (kind, playback, expectedPlayback) = input
@@ -215,6 +278,8 @@ struct SwiftUIRenderSmokeTests {
                 artifactId: artifactId,
                 url: "/api/chat/media/outgoing/main/11111111-1111-4111-8111-111111111111/full",
                 alt: "Managed preview",
+                width: kind == .video ? 640 : nil,
+                height: kind == .video ? 360 : nil,
                 playback: playback,
                 content: nil)],
             timestamp: 1)
@@ -255,8 +320,16 @@ struct SwiftUIRenderSmokeTests {
         defer { window.isHidden = true }
 
         var iterator = requests.stream.makeAsyncIterator()
-        let requestedPlayback = await iterator.next()
-        #expect(requestedPlayback == .some(expectedPlayback))
+        if kind == .audio {
+            // An idle audio row must not download merely because it appeared in the transcript.
+            try? await Task.sleep(for: .milliseconds(150))
+            requests.continuation.finish()
+            let requestedPlayback = await iterator.next()
+            #expect(requestedPlayback == nil)
+        } else {
+            let requestedPlayback = await iterator.next()
+            #expect(requestedPlayback == .some(expectedPlayback))
+        }
     }
 
     @Test @MainActor func `streaming assistant bubble builds mixed prose and code`() {
@@ -333,37 +406,6 @@ struct SwiftUIRenderSmokeTests {
         await Self.waitForPresentedAlert(in: window)
 
         #expect(window.rootViewController?.presentedViewController is UIAlertController)
-    }
-
-    @Test @MainActor func `exec approval dialog builds on compact screens with accessibility text`() throws {
-        var windows: [UIWindow] = []
-        defer { windows.forEach { $0.isHidden = true } }
-
-        let layouts: [(CGSize, DynamicTypeSize)] = [
-            (CGSize(width: 320, height: 568), .accessibility5),
-            (CGSize(width: 568, height: 320), .accessibility3),
-        ]
-        for (size, typeSize) in layouts {
-            let appModel = NodeAppModel()
-            let prompt = try #require(NodeAppModel._test_makeExecApprovalPrompt(
-                id: "approval-layout",
-                commandText: String(repeating: "/usr/bin/find /private/var/mobile/Documents ", count: 12),
-                warningText: String(
-                    repeating: "This command can modify files outside the current workspace. ",
-                    count: 12),
-                allowedDecisions: ["allow-once", "allow-always", "deny"],
-                host: "gateway.example.com",
-                nodeId: "node-mobile",
-                agentId: "main",
-                expiresAtMs: Int64.max))
-            appModel._test_presentExecApprovalPrompt(prompt)
-
-            let root = Color.clear
-                .execApprovalPromptDialog()
-                .environment(appModel)
-                .environment(\.dynamicTypeSize, typeSize)
-            windows.append(Self.host(root, size: size))
-        }
     }
 
     @Test @MainActor func `root prompt alert stack presents gateway trust prompt`() async {

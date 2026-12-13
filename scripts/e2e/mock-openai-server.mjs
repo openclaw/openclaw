@@ -1,4 +1,3 @@
-// Mock OpenAI-compatible server for broader E2E scenarios.
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import http from "node:http";
@@ -26,12 +25,7 @@ const port =
 const bindHost = process.env.MOCK_BIND_HOST ?? "127.0.0.1";
 const successMarker = process.env.SUCCESS_MARKER ?? "OPENCLAW_E2E_OK";
 const requestLog = process.env.MOCK_REQUEST_LOG;
-// Absolute record ordinal, stamped at the producer: consumers expose a bounded
-// tail of the log, so entries must carry their own position. The server starts
-// once per run, so the counter spans the whole session.
 let requestLogSeq = 0;
-// Fixed producer counters exclude health/catalog reads. Ingress includes rejected
-// bodies; selections are later events, not response completion or the same cohort.
 const requests = {
   id: randomUUID(),
   ingress: { responses: 0, chatCompletions: 0, embeddings: 0, other: 0 },
@@ -214,7 +208,6 @@ function readResponseEntry(value, label) {
   if (value.toolCall === undefined) {
     return { text: value.text, chunkDelayMs };
   }
-  // Chat Completions only: stream this tool call first, then `text` once the tool result arrives.
   const { name, arguments: args, argumentChunkChars } = value.toolCall ?? {};
   if (
     typeof name !== "string" ||
@@ -470,13 +463,6 @@ function functionCallEvents(call) {
   ];
 }
 
-// Progress-draft proof: assistant text emitted BEFORE a tool call is tagged as
-// commentary, which channels render as the draft's status headline. Streaming
-// text and then a call in one response is the only way to exercise
-// headline-plus-tool-line composition without a live model.
-// The Responses API carries that tag as `phase` on the message item, and the
-// transport reads it straight off the item, so an untagged item produces no
-// preamble at all and the scenario silently proves nothing.
 function preambleThenToolCallEvents(preamble, name, args) {
   const item = assistantMessage(preamble, "commentary", "msg_e2e_preamble");
   const call = buildMockFunctionCall(name, args);
@@ -500,7 +486,6 @@ function hasCurrentTurnToolOutput(messages) {
   return false;
 }
 
-/** Draft scenario: preamble + shell call, then a final answer for each user turn. */
 function progressDraftEvents(body, bodyText) {
   const allText = collectText(body).join("\n");
   if (!allText.includes("OPENCLAW_E2E_DRAFTPROOF")) {
@@ -577,7 +562,6 @@ function writeChatCompletion(res, stream, text = successMarker) {
   writeChatCompletionMessage(res, message, "stop", 11, 7);
 }
 
-/** Streams assistant content, then a tool call, in one chat-completions turn. */
 function writeChatCompletionPreambleToolCall(
   res,
   stream,
@@ -602,7 +586,6 @@ function writeChatCompletionPreambleToolCall(
     );
     return;
   }
-  // Real providers stream arguments a few characters per chunk; the first chunk opens the call.
   const argumentChunks = [];
   for (let index = 0; index < serialized.length; index += argumentChunkChars) {
     argumentChunks.push(serialized.slice(index, index + argumentChunkChars));
@@ -657,7 +640,6 @@ function resolveResponseText(bodyText, body) {
       markerBody[key] = messages;
     }
   }
-  // Runtime carriers can quote older markers after the user's current request.
   const markerText = markerBody ? JSON.stringify(markerBody) : bodyText;
   const servingChecks = Array.from(
     markerText.matchAll(
@@ -746,9 +728,7 @@ function mcpCodeModeApiFileEvents(body, bodyText) {
   let toolJson;
   try {
     toolJson = JSON.parse(toolOutput);
-  } catch {
-    // Non-JSON output still follows the fixture's failure checks below.
-  }
+  } catch {}
   if (
     toolJson?.status === "waiting" &&
     typeof toolJson.runId === "string" &&
@@ -785,6 +765,23 @@ function mcpAppConformanceEvents(body, bodyText) {
   return /initial-result/.test(toolOutput)
     ? responseEvents("MCP_APP_CONFORMANCE_READY")
     : responseEvents("MCP_APP_CONFORMANCE_FAIL");
+}
+
+function cronMcpCleanupProbeEvents(body, bodyText) {
+  const allText = collectText(body).join("\n");
+  if (!/cron mcp cleanup probe check/i.test(allText)) {
+    return null;
+  }
+  const toolOutput = collectFunctionCallOutputText(body);
+  if (!toolOutput) {
+    if (!hasDeclaredTool(bodyText, "cronCleanupProbe__cleanup_probe")) {
+      return null;
+    }
+    return toolCallEvents("cronCleanupProbe__cleanup_probe", {});
+  }
+  return /cron-mcp-cleanup-ok/.test(toolOutput)
+    ? responseEvents("CRON_MCP_CLEANUP_PROBE_OK")
+    : responseEvents("CRON_MCP_CLEANUP_PROBE_FAIL");
 }
 
 function agentPluginBundleEvents(body, inferenceFacts) {
@@ -844,8 +841,6 @@ const server = http.createServer((req, res) => {
               : "other";
     requests.ingress[route] += 1;
     const scriptedRoute = route === "responses" || route === "chatCompletions";
-    // Reserve before body reads or hold waits so concurrent turns consume the script
-    // in arrival order. The explicit version survives hold-only control rewrites.
     const controlSelection = responseControl && scriptedRoute ? selectCurrentResponse() : undefined;
 
     let bodyText;
@@ -864,13 +859,8 @@ const server = http.createServer((req, res) => {
       body = bodyText ? JSON.parse(bodyText) : {};
       requestLogBody = redactRequestLogMedia(body, bodyText);
     } catch {
-      // Redaction walks the parsed JSON, so an unparseable body would bypass it
-      // and leak raw base64 media into the provider record. Log a bounded
-      // marker instead of the text.
       requestLogBody = `[unparseable request body redacted: ${Buffer.byteLength(bodyText)} bytes]`;
     }
-    // A model map does not reserve global script slots or override unmatched
-    // automatic scenarios. Capture the map at arrival, select after parsing.
     const selectedResponse = controlSelection?.models
       ? typeof body?.model === "string" && Object.hasOwn(controlSelection.models, body.model)
         ? { response: controlSelection.models[body.model] }
@@ -911,6 +901,7 @@ const server = http.createServer((req, res) => {
         const events =
           agentPluginBundleEvents(body, inferenceFacts) ??
           mcpAppConformanceEvents(body, bodyText) ??
+          cronMcpCleanupProbeEvents(body, bodyText) ??
           mcpCodeModeApiFileEvents(body, bodyText) ??
           progressDraftEvents(body, bodyText) ??
           telegramBindingEvents(body);
@@ -944,8 +935,6 @@ const server = http.createServer((req, res) => {
     }
 
     if (route === "chatCompletions") {
-      // This unphased completions fixture proves tool progress and finalization.
-      // Commentary proof uses the Responses fixture's explicit commentary phase.
       if (!selectedResponse && bodyText.includes("OPENCLAW_E2E_DRAFTPROOF")) {
         const messages = Array.isArray(body.messages) ? body.messages : [];
         const toolTurnDone = hasCurrentTurnToolOutput(messages);
@@ -960,9 +949,6 @@ const server = http.createServer((req, res) => {
           );
           return;
         }
-        // Hold the final answer so the turn outlives the progress-draft start
-        // gate. Without this the whole turn finishes in well under a second and
-        // no draft is created, which is correct behavior but proves nothing.
         requests.selections.automaticText += 1;
         await delay(readPositiveIntEnv("MOCK_DRAFTPROOF_FINAL_DELAY_MS", 6000));
         writeChatCompletion(res, body.stream !== false, "OPENCLAW_E2E_DRAFTPROOF");

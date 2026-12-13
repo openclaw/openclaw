@@ -1,20 +1,13 @@
 # Async reads and actions
 
-Use these recipes when a rendering consumer needs asynchronous data or mutation
-feedback. The installed `solid-js/CHEATSHEET.md` and installed types are the
-executable contract. The upstream design is described in the Solid 2 RFCs for
+Installed `solid-js/CHEATSHEET.md` and types govern these recipes. Solid 2 design RFCs cover
 [async data](https://github.com/solidjs/solid/blob/next/documentation/solid-2.0/05-async-data.md),
 [actions](https://github.com/solidjs/solid/blob/next/documentation/solid-2.0/06-actions-optimistic.md),
 [stores](https://github.com/solidjs/solid/blob/next/documentation/solid-2.0/04-stores.md),
 and [control flow](https://github.com/solidjs/solid/blob/next/documentation/solid-2.0/03-control-flow.md).
-The RFCs can describe newer behavior than our installed pin; check the types
-before using a new option.
+Check options against the installed pin; RFCs may be newer.
 
-The reference domain is [cron presentation](../../../../ui/src/pages/cron/cron-page-presentation.ts).
-Its existing plain TypeScript owners retain request admission, connection and
-agent scope, generations, mutation ordering, revision conflicts, and recorded
-outcomes. Solid owns readiness, keyed presentation, and temporary optimistic
-values. A projection or action must never become a second Gateway authority.
+In [cron presentation](../../../../ui/src/pages/cron/cron-page-presentation.ts), plain TypeScript owns admission, connection/agent scope, generations, mutation order, revision conflicts, and outcomes. Solid owns readiness, keyed presentation, and temporary optimistic values.
 
 Other current examples cover distinct contracts: [Config readiness](../../../../ui/src/pages/config/view.tsx)
 observes an admitted schema receipt while retaining the editor;
@@ -69,24 +62,11 @@ const result = runCronTask(loadCronJobsPage);
 setReceipt({ state, epoch, result });
 ```
 
-Capture state, connection epoch, and receipt before awaiting. Keep the read memo
-at page lifetime and capture its current scope in the tracked phase. Nesting it
-inside a replaced scope memo can hold the scope transition on the very child
-being retired, leaving unrelated model and route updates stuck too. Keep initial
-snapshots promise-shaped so first readiness uses the same async boundary.
+Capture state, epoch, and receipt before awaiting. Keep initial snapshots promise-shaped. Track scope inside the page-lifetime read memo, not the reverse: a retiring child can hold the scope transition and unrelated route/model updates.
 
-The scoped presentation memo below owns its optimistic store and saving flag.
-Replacing the owner or reconnecting creates a new presentation and disposes the old one.
-An ID-keyed optimistic store alone is insufficient: a guess for `job-1` on the
-old Gateway otherwise follows `job-1` onto its successor until the old action
-settles. The epoch also prevents a same-client reconnect from awaiting its
-retired request receipt.
+Recreate the optimistic store and saving flag on owner change or reconnect. Otherwise `job-1` on a new Gateway can inherit its predecessor’s guess. The epoch also excludes retired receipts on same-client reconnect.
 
-The underlying owner still rejects stale cache publication and handles
-transport cancellation. Async memos suppress superseded answers but do not
-abort RPCs. Do not call a publishing owner command from a pure memo: it may
-synchronously write a signal, and it can duplicate admission already owned by
-the route, reconnect handler, or event coordinator.
+Owners reject stale cache publication and cancel transport. Memos discard superseded answers without aborting RPCs. Calling a publishing command from a pure memo risks synchronous signal writes and duplicates route, reconnect, or event admission.
 
 [Runtime Config](../../../../ui/src/lib/config/runtime-config-capability.ts)
 also retains its admitted `schemaRead` completion. The
@@ -121,34 +101,11 @@ an existing route loader or shared cache merely to change the syntax.
 </Errored>
 ```
 
-`on={scope()}` re-arms fallback when the connection/agent/query identity
-changes. It takes a reactive value, never `on={() => scope()}`. Omit it when
-revalidation should retain the displayed content. It does not remount children.
-Keep surrounding chrome outside the data-dependent slot. A broad memo that
-reads `jobsRead()` before passing props into this boundary defeats that
-boundary; pass an explicitly named accessor to the slot or read it in the
-child. This applies to `isPending` too: it performs a real read, so place it
-under the same boundary.
-
-Keep an ordinary data read as well: `isPending` treats an errored expression
-as not pending, so using only that probe can hide a failure from `Errored`.
-For a retained list, `latest(jobsRead)` consumes the data/error while serving
-the last resolved value during revalidation. An uninitialized read still
-suspends into `Loading`; `latest` does not invent an initial value.
-An already-rendered sibling also needs the correct scope dependency; otherwise
-it can hold an earlier scope outside the newly re-armed slot.
-
-`latest(scope)` deliberately displays the destination of a held transition.
-Use it when the selected scope/loading affordance should advance ahead of the
-old data, for example `on={latest(scope)}`. It does not mean last-good data and
-does not establish mutation authority. Plain `scope()` is the default when
-the old content should remain associated with the old selection until commit.
-
-An owner may already record an error with a retry outcome. Keep that visible
-contract; a resolved receipt is not proof the RPC succeeded. `Errored` handles
-rejected async reads and render failures. Its `reset` recomputes errored reads;
-it does not repeat an imperative owner request, so the receipt example also
-dispatches the owner's refresh.
+- `on={scope()}` re-arms fallback on connection/agent/query changes without remounting. Pass the value, not `on={() => scope()}`. Omit `on` to retain content during revalidation.
+- Keep chrome outside. Read `jobsRead()` and `isPending` inside the slot, not in aggregate props. Pass a named accessor or read in the child. Give rendered siblings the correct scope dependency so they cannot hold the old scope.
+- `isPending` returns false on error. Also read the data so `Errored` sees failures. `latest(jobsRead)` serves resolved rows during revalidation but still suspends before the first answer.
+- `latest(scope)` exposes the held destination, not last-good data or mutation authority. Use `on={latest(scope)}` to advance selection/loading early. Default to `scope()` to keep old selection and content together until commit.
+- A resolved receipt can still carry an owner error. Preserve its retry. `Errored` catches rejected reads and rendering failures; `reset` recomputes reads but cannot repeat an imperative request. Dispatch owner refresh too.
 
 ### Loading during an error retry
 
@@ -254,49 +211,13 @@ async function toggle(job: CronJob, enabled: boolean) {
 }
 ```
 
-Start the plain owner's operation before the presentation action. Cron's
-existing synchronous scope-change paths call `retirePresentation()` before
-publishing a new owner, connection epoch, or panel/route intent; page teardown resolves the current
-lifetime too. A pending presentation races this retirement against its admitted
-operation. It may finish presenting before that retired operation settles; the
-plain owner still records the actual write outcome. `Promise.race` consumes
-late rejection as well as resolution.
+1. Start the owner command before the action. Capture the presentation and current retirement promise before yielding or scheduling a microtask. Never cache the promise by state/epoch: panel navigation can retire presentation without changing either.
+2. Call `retirePresentation()` synchronously before publishing owner, epoch, or panel/route intent changes and resolve the lifetime on teardown. Solid parks cleanup during pending actions: memo `onCleanup` comes too late to release new reads. A microtask gap alone cannot fix this. Never cancel an admitted write or force production `flush()` to release presentation.
+3. Race retirement against the admitted operation. `Promise.race` consumes late rejection or resolution; the owner still records the outcome. `isCurrentPresentation(view)` compares plain state and Gateway epoch. Recheck before optimistic writes, publishing errors, or refreshing a possibly disposed source. Refresh the captured accessor, not a scope-following wrapper like `() => presentation().jobsRead()`.
 
-Capture the current retirement promise per action, before its first yield or
-microtask. Do not cache it in the state/epoch bundle: panel navigation can retire
-presentation without replacing either, and later actions need the new lifetime.
+Native or foreign bridge roots without synchronous retirement may keep local busy publication: a pending action read can hold detach/remount or removal. Native Chrome and Board removal route settled rejections through narrow `Errored` slots instead of adding a handshake.
 
-This retirement must come from the synchronous scope owner. Solid parks old
-reactive cleanup while an action is pending, so resolving from the presentation
-memo's `onCleanup` is too late: the new scope's reads can remain held by the old
-action. A microtask between owner publication and action invocation also does
-not solve that lifecycle. Do not cancel an authoritative write or force a
-production `flush()` to release presentation.
-
-Native or foreign bridge roots without an existing synchronous retirement signal
-may retain their local busy publication instead: a pending action read can hold
-the root through detach/remount or removal. Native Chrome and Board removal
-exercise this exception; route settled rejected receipts through a narrow
-`Errored` slot without inventing a retirement handshake just to use an action.
-
-Each action captures its presentation before starting asynchronous work.
-`isCurrentPresentation(view)` compares the captured plain state and epoch with
-the owner's current state and Gateway epoch. Recheck before optimistic writes,
-error publication, and refreshing a captured source: reconnect may already
-have disposed that source. The admitted promise still needs a consumer when
-its presentation retires. A rendering accessor such as
-`() => presentation().jobsRead()` follows the current scope but is not itself
-a refresh target; refresh the captured original Solid accessor.
-
-This is a shortened version of the existing admitted cron mutation chain
-(`toggleCronJob` plus its refresh/reconciliation). `ownerJobs` is a synchronous
-memo over the owner snapshot; it avoids making the optimistic store itself an
-async reader outside the table's `Loading` boundary. Pass the stable identity
-into the owner; resolve its current plain job there rather than sending a Solid proxy as an authoritative revision.
-Editing, removing, and running still use their existing owner commands,
-including confirmation and conflict recovery. Optimism is useful for the
-predictable enabled value; it does not justify inventing a successful delete,
-save receipt, or next-run time.
+The shortened `toggleCronJob` chain includes owner reconciliation. Synchronous `ownerJobs` keeps the optimistic store from reading async data outside table `Loading`. Pass stable identity and resolve the current plain job at the owner, never a proxy revision. Predict only enabled state, not deletion, save receipts, or next-run time. Preserve edit/remove/run commands, confirmation, and conflict recovery.
 
 The APIs have different jobs:
 
@@ -319,27 +240,9 @@ or rolls back on its own completion. Rejected receipts still go through narrow
 `Errored` slots. Prove each intermediate success and rejection while a sibling
 request is pending; a correct final combined outcome is not enough.
 
-Keep that optimistic dependency live in mixed owner/presentation affordances:
-cron uses `saving() || owner.cronBusy`. Reading the plain busy fact first can
-short-circuit the optimistic read just when the mutation begins.
-Keep the flag out of aggregate props memos. Cron passes it as a separate JSX
-prop: `<CronView {...viewProps()} busy={page.saving() || viewProps().busy} />`.
-Only consumers of `busy` should join its optimistic presentation lane;
-unrelated form and route props follow the ordinary owner snapshot.
-The same applies to object-valued JSX props: pass busy flags and completion
-readers separately so a busy update cannot hold the feedback slot behind its own work.
+Read the optimistic flag first so owner busy cannot short-circuit it: `saving() || owner.cronBusy`. Pass it separately: `<CronView {...viewProps()} busy={page.saving() || viewProps().busy} />`. Keep busy and completion readers out of aggregate memos and object props so unrelated route/form fields stay live and feedback cannot hold itself.
 
-`refresh` takes the actual Solid accessor or derived-store root. A wrapper
-such as `refresh(() => jobsRead())` is not refreshable. A bare refresh asks
-the same question quietly; call `affects` when it should read pending.
-Yield its promise to keep the action alive until reconciliation settles.
-
-**Refreshing a receipt observer does not send an RPC.** In cron, the mutation
-owner already reloads the list, so refresh only reconciles presentation with
-that accepted snapshot. In a domain whose derived read calls `owner.list()`,
-refreshing that read invokes the owner's read again. Choose the existing
-contract; never add a duplicate post-mutation fetch or a revision/ack state
-machine just to hold the overlay.
+Refresh the actual accessor or derived-store root, never `refresh(() => jobsRead())`. Bare refresh is quiet; call `affects` to mark pending. Yield refresh to await reconciliation. Cron’s receipt observer sends no RPC because the owner already reloads. Refreshing a derivation that calls `owner.list()` repeats that read. Never duplicate fetches or add revision/ack machinery to hold an overlay.
 
 `action` returns a promise. Native event dispatch does not await it and
 `Errored` does not automatically catch its rejection. Consume the promise:
@@ -446,18 +349,9 @@ const completed = createMemo(() => attempt()?.result.then(() => null) ?? null);
 </Loading>;
 ```
 
-Start the owner command in the event handler, publish its receipt, and attach
-a rejection consumer for work whose view is replaced or disposed. Preserve the
-owner's cancellation and error-precedence contract. Each new attempt replaces
-the previous read, so an older failed refresh cannot overwrite a newer success.
-Re-arm this narrow error slot on retry to clear the previous error immediately;
-keep the controls outside it. Always consume the completion inside that boundary,
-even while an optimistic saving flag is true. Guarding its only read with
-`!saving()` prevents `Loading` from observing the new pending completion and can
-leave the previous `Errored` fallback visible throughout retry. Search test and
-Workboard delete feedback keep the read live; their held-retry tests verify that
-the old alert clears before the replacement operation settles. A local error string written by each completion
-would lose that ordering and require a second request-generation guard.
+Start the owner command in the handler, publish its receipt, and consume rejection even after disposal. Preserve owner cancellation and error precedence. Replacement reads supersede earlier failures; a local error string would need a second generation guard.
+
+Re-arm on retry with controls outside. Unlike the local saving gate above, this `Loading` must always read completion. Guarding it with `!saving()` hides pending work and can retain the old `Errored` fallback. Search test and Workboard delete verify that the alert clears while retry is held.
 
 For dismissible command feedback, key each outcome by its admitted completion
 promise. Message text or a shared draft identity can suppress an identical failure

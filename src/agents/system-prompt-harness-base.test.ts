@@ -5,7 +5,6 @@ import { buildAgentSystemPrompt } from "./system-prompt.js";
 
 const toolNames = ["exec", "openclaw", "sessions_spawn", "image_generate", "skill_workshop"];
 
-// The skill-workshop plugin registers the Workshop section as its tool's prompt guidance.
 let resetPlugins: (() => void) | undefined;
 beforeAll(async () => {
   resetPlugins = (await activateWorkshopPluginForTest()).reset;
@@ -34,7 +33,6 @@ describe("buildAgentHarnessBasePrompt", () => {
     ]) {
       expect(sectionBody(base, heading)).toBe(sectionBody(regular, heading));
     }
-    // These change between turns and would invalidate the pinned bytes.
     for (const turnFact of ["## Workspace", "## Runtime\n", "## Skills", "Runtime: agent="]) {
       expect(base).not.toContain(turnFact);
     }
@@ -53,10 +51,12 @@ describe("buildAgentHarnessBasePrompt", () => {
     expect(withTools).not.toContain("turn-only suffix");
 
     expect(buildAgentHarnessBasePrompt({ toolNames: [] })).not.toContain("image_generate");
-    // Minimal and none prompt modes stay lean.
     const minimal = buildAgentHarnessBasePrompt({ toolNames, promptMode: "minimal" });
     expect(minimal).not.toContain("## Execution Bias");
     expect(minimal).not.toContain("## Documentation");
+    expect(sectionBody(minimal, "## Promised Work")).toBe(
+      sectionBody(withTools, "## Promised Work"),
+    );
 
     expect(buildAgentHarnessBasePrompt({ toolNames, promptMode: "none" })).toBe(
       "You are a personal assistant running inside OpenClaw.",

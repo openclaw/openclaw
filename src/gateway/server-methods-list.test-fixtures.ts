@@ -1,5 +1,3 @@
-// Retained core method order from 8d94ab0d1e258fd0f148263fc3f75e17b4628adf.
-// Keep this prefix frozen; new RPCs append without moving existing client indices.
 export const LEGACY_ADVERTISED_GATEWAY_METHODS = `
 health diagnostics.stability doctor.memory.status doctor.memory.dreamDiary
 doctor.memory.backfillDreamDiary doctor.memory.resetDreamDiary

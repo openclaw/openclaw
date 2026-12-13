@@ -116,7 +116,6 @@ describe("prompt cache request observer", () => {
   });
 
   it("retains the input change when a request has no usage callback", async () => {
-    // Deliberate prefix drift exercises production diagnostics instead of assertion mode.
     vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
     const observer = createObserver(scopedKey("unfinished-request"));
     await requestContext(observer, "before");
@@ -194,6 +193,36 @@ describe("prompt cache request observer", () => {
     },
   );
 
+  it.each([
+    ["max_tokens", {}, "prefix-match"],
+    ["max_completion_tokens", {}, "prefix-match"],
+    ["max_output_tokens", {}, "prefix-match"],
+    ["max_completion_tokens", { temperature: 0.2 }, "parameters:temperature"],
+    ["max_completion_tokens", { instructions: "provider rewritten system" }, "system"],
+  ] as const)(
+    "does not attribute a drop to a re-clamped %s output cap (with %j: %s)",
+    async (cap, replacement, expected) => {
+      const observer = createObserver(scopedKey(`output-cap-${cap}-${expected}`));
+      const payload = {
+        instructions: "original system",
+        tools: [{ type: "function", name: "read" }],
+        input: [{ role: "user", content: "first" }],
+        temperature: 1,
+      };
+      await measure(observer, { ...payload, [cap]: 32_000 }, 22_560);
+      const observation = await measure(observer, { ...payload, ...replacement, [cap]: 31_304 }, 0);
+      expect(observation).toMatchObject({
+        broke: true,
+        changes: null,
+        providerPrefix: expected,
+        dropCause:
+          expected === "prefix-match"
+            ? "provider-cache-reuse-lost:unchanged-prefix"
+            : `provider-input-change:${expected}`,
+      });
+    },
+  );
+
   it("observes a miss and subsequent hits with per-turn request indices", async () => {
     const turns = [[10_000], [0, 10_000, 10_000]];
     const sessionId = scopedKey("request-usage");
@@ -246,9 +275,7 @@ it("bounds diagnostic retention for resident hydrated histories across requests"
     residentMessages: number;
     sessionCount: number;
   };
-  // Full diagnostic hashes fit within 1 KiB/message; revision maps do not.
   expect(measured.retainedFinal).toBeLessThan(measured.residentMessages * 1024 + 128 * 1024);
-  // Re-observing the resident window must replace, rather than accumulate, baselines.
   expect(measured.retainedFinal - measured.retainedFirst).toBeLessThan(
     measured.sessionCount * 64 * 1024,
   );

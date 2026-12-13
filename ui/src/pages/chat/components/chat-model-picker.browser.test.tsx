@@ -22,7 +22,6 @@ const getSearch = () => container.querySelector<HTMLInputElement>(modelControlSe
 const option = (value: string) =>
   container.querySelector<HTMLButtonElement>(modelControlSelector("option", value))!;
 let dispose: (() => void) | undefined;
-// Keep cold Vite compilation outside interaction readiness checks on concurrent shards.
 beforeAll(() => import("./chat-model-picker-panel.tsx"));
 afterEach(() => {
   dispose?.();
@@ -67,7 +66,6 @@ function mountPicker(optionsReady = true) {
     { container },
   );
   flush();
-  // Chat and New Session transfer typing at document capture, before picker handlers.
   const redirectTyping = (event: KeyboardEvent) =>
     focusChatComposerFromKeydown(container, event, composer);
   document.addEventListener("keydown", redirectTyping, true);
@@ -83,7 +81,6 @@ function mountPicker(optionsReady = true) {
     flush();
     await new Promise(requestAnimationFrame);
     if (picker.open) {
-      // Settle the first lazy panel import before the fast DOM-only readiness check.
       await vi.dynamicImportSettled();
       await waitForModelMenu(picker);
       if (params.modelOptions.length) {
@@ -124,10 +121,34 @@ it("keeps numeric shortcuts functional without visible keycaps", async () => {
   await open();
   trigger.focus();
   expect(picker.querySelector("kbd")).toBeNull();
-  expect(option("example/beta").getAttribute("aria-keyshortcuts")).toBe("2");
+  expect(option("example/beta").getAttribute("aria-keyshortcuts")).toBe(
+    "2 Alt+ArrowUp Alt+ArrowDown",
+  );
   await userEvent.keyboard("2");
   expect(params.onModelSelect).toHaveBeenCalledExactlyOnceWith("example/beta", "main", undefined);
   expect(composer.value).toBe("Keep this draft");
+});
+
+it("finds only the routed Opus when searching by provider and partial model name", async () => {
+  const { params, update, open } = mountPicker();
+  const id = "anthropic/claude-opus-5";
+  const routed = `clawrouter/${id}`;
+  params.modelOptions = [
+    modelOption("clawrouter", id, { label: "Claude Opus" }),
+    modelOption("anthropic", "claude-opus-5", { label: "Claude Opus" }),
+    modelOption("clawrouter", "google/gemini", { label: "Gemini" }),
+  ];
+  update();
+  await open();
+  await page.getByRole("combobox", { name: "Search models" }).fill("clawrouter opu");
+  expect(
+    Array.from(
+      container.querySelectorAll<HTMLElement>("[data-chat-model-option]"),
+      (row) => row.dataset.chatModelOption,
+    ),
+  ).toEqual([routed]);
+  await userEvent.click(option(routed));
+  expect(params.onModelSelect).toHaveBeenCalledExactlyOnceWith(routed, "main", undefined);
 });
 
 it("centers provider icons with their model labels in search results", async () => {
@@ -140,7 +161,6 @@ it("centers provider icons with their model labels in search results", async () 
   update();
   await open();
   await page.getByRole("combobox", { name: "Search models" }).fill("Example");
-  // Compare settled geometry, not two samples during the opening transform.
   const pickerSurface = picker.querySelector<HTMLElement>(".chat-picker-overlay")!;
   await Promise.all(pickerSurface.getAnimations().map((animation) => animation.finished));
   for (const value of ["openai/sol", "clawrouter/astra"]) {
@@ -151,7 +171,6 @@ it("centers provider icons with their model labels in search results", async () 
     try {
       expect(Math.abs(icon.y + icon.height / 2 - name.y - name.height / 2)).toBeLessThan(0.5);
     } catch (error) {
-      // Preserve the failing sample; collect extra layout state only after the assertion fails.
       const style = getComputedStyle(label);
       const surface = row.closest<HTMLElement>(".chat-picker-overlay")!;
       console.error(
@@ -193,7 +212,6 @@ it("leaves touch pointerdown uncancelled for native model-picker activation", ()
     pointerType: "touch",
   });
 
-  // Native tap activation needs browser proof; this guards its uncancelled first event.
   trigger.dispatchEvent(touch);
 
   expect(touch.defaultPrevented).toBe(false);
@@ -227,7 +245,6 @@ it("opens during activation and preserves filter focus and query across catalog 
   expect(search.value).toBe("beta");
   expect(composer.value).toBe("Keep this draft");
   expect(option("example/alpha")).toBeNull();
-  // Windowed results publish after the sheet's layout measurement.
   await waitForSolid(() => expect(option("example/beta")).toMatchObject({ hidden: false }));
   const beta = option("example/beta");
   expect(beta.checkVisibility()).toBe(true);
@@ -275,7 +292,7 @@ it("keeps the picker open when clicking its provider title and blank space", asy
 it("does not highlight an unselected model until keyboard navigation", async () => {
   const { picker, open, params, toggle, trigger } = mountPicker();
   await open();
-  await page.getByRole("tab", { name: "Other", exact: true }).click();
+  await page.getByRole("tab", { name: "other", exact: true }).click();
   const gamma = option("other/gamma");
   expect(gamma.getAttribute("aria-selected")).toBe("false");
   expect(gamma.hasAttribute("data-chat-model-highlighted")).toBe(false);
@@ -335,7 +352,7 @@ it("leaves digit shortcuts to a nested native menu", async () => {
   menu.remove();
   trigger.focus();
   expect(document.activeElement).toBe(trigger);
-  expect(option("example/beta").getAttribute("aria-keyshortcuts")).toBe("2");
+  expect(option("example/beta").getAttribute("aria-keyshortcuts")?.split(" ")).toContain("2");
   await userEvent.keyboard("2");
   expect(params.onModelSelect).toHaveBeenCalledWith("example/beta", "main", undefined);
 });
@@ -397,7 +414,6 @@ it("preserves composition ownership and ordinary model-search keyboard behavior"
       search.focus();
       const highlighted = search.getAttribute("aria-activedescendant");
       expect(Boolean(highlighted), label).toBe(Boolean(query));
-      // Exercise browser event ownership, not a native OS IME candidate window.
       const event = new KeyboardEvent("keydown", {
         key,
         isComposing: composition === "active",
@@ -516,7 +532,6 @@ it.each(["trigger", "Escape", "selection"])(
     await userEvent.click(selectedToggle);
     await userEvent.click(otherToggle);
     expectExpanded();
-    // Search reveals matching rows temporarily without changing group intent.
     await userEvent.click(search);
     await userEvent.keyboard("beta");
     expect(option("example/beta").hidden).toBe(false);
@@ -535,7 +550,6 @@ it.each(["trigger", "Escape", "selection"])(
     expect(search.value).toBe("");
     update();
     await toggle(() => userEvent.click(trigger));
-    // A provider tab without the selected model never survives closing.
     await vi.waitFor(() =>
       expect([
         providerToggle("example").ariaSelected,
@@ -556,7 +570,6 @@ it("windows a large catalog while keeping keyboard choices and accessible positi
   await open();
   const rows = () => [...container.querySelectorAll<HTMLButtonElement>("[data-chat-model-option]")];
   expect(rows()).toHaveLength(9);
-  // Shortcut rows are pinned before the viewport's remaining rows are measured.
   const more = await vi.waitFor(() => {
     const button = container.querySelector<HTMLButtonElement>("[data-chat-model-more-toggle]");
     expect(button?.checkVisibility()).toBe(true);
@@ -592,6 +605,25 @@ it("windows a large catalog while keeping keyboard choices and accessible positi
         ?.getAttribute("data-chat-model-option"),
     ).toBe("example/model-0"),
   );
+  search.value = "Mode";
+  search.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+  const viewport = container.querySelector<HTMLElement>("[data-chat-model-window]")!;
+  viewport.scrollTop = 800;
+  await vi.waitFor(() =>
+    expect(option("example/model-0").getBoundingClientRect().bottom).toBeLessThan(
+      viewport.getBoundingClientRect().top,
+    ),
+  );
+  search.value = "Model";
+  search.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+  await vi.waitFor(() => {
+    const bounds = option("example/model-0").getBoundingClientRect();
+    const clip = viewport.getBoundingClientRect();
+    expect(bounds.top).toBeGreaterThanOrEqual(clip.top);
+    expect(bounds.bottom).toBeLessThanOrEqual(clip.bottom);
+  });
   search.value = "Model 0999";
   search.dispatchEvent(new InputEvent("input", { bubbles: true }));
   flush();
@@ -660,7 +692,7 @@ it("keeps the desktop panel fixed above its model chip across provider and searc
     await page.getByText("Beta", { exact: true }).hover();
     await vi.waitFor(() => expect(getComputedStyle(beta).backgroundColor).not.toBe(background));
     expect(getSearch().getAttribute("aria-activedescendant")).toBe(highlighted);
-    await page.getByRole("tab", { name: "Other", exact: true }).click();
+    await page.getByRole("tab", { name: "other", exact: true }).click();
     await vi.waitFor(() => expect(option("other/gamma")?.checkVisibility()).toBe(true));
     const search = getSearch();
     search.value = "no matching model";
@@ -678,6 +710,28 @@ it("keeps the desktop panel fixed above its model chip across provider and searc
   }
 });
 
+function preserveProviderOrder() {
+  const key = "openclaw.control.modelProviderOrder.v1";
+  const savedOrder = localStorage.getItem(key);
+  onTestFinished(() => {
+    if (savedOrder === null) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, savedOrder);
+    }
+  });
+}
+
+it("moves a provider to the destination of a native drag", async () => {
+  await page.viewport(1280, 900);
+  preserveProviderOrder();
+  const { open } = mountPicker();
+  await open();
+  const tabs = page.getByRole("tab");
+  await page.getByRole("tab", { name: "other" }).dropTo(page.getByRole("tab", { name: "example" }));
+  await expect.element(tabs.first()).toHaveAccessibleName("other");
+});
+
 it.each(["cancel", "drop"])(
   "keeps the dragged provider visible and restores tabs on %s",
   async (end) => {
@@ -690,24 +744,14 @@ it.each(["cancel", "drop"])(
     expect(tabs).toHaveLength(3);
     const selected = tabs[0]!;
     const dragged = tabs[1]!;
-    const orderKey = "openclaw.control.modelProviderOrder.v1";
-    const previousOrder = localStorage.getItem(orderKey);
-    onTestFinished(() => {
-      if (previousOrder === null) {
-        localStorage.removeItem(orderKey);
-      } else {
-        localStorage.setItem(orderKey, previousOrder);
-      }
-    });
+    preserveProviderOrder();
     const bounds = dragged.getBoundingClientRect();
     const point = { clientX: Math.round(bounds.x + 18), clientY: Math.round(bounds.y + 18) };
     const destination = { ...point, clientY: point.clientY + 40 };
     dragged.dispatchEvent(new DragEvent("dragstart", { ...point, bubbles: true }));
     flush();
-    // Hit the painted destination, rather than dispatching to a preselected node.
     const target = () => document.elementFromPoint(destination.clientX, destination.clientY)!;
     target().dispatchEvent(new DragEvent("dragover", { ...destination, bubbles: true }));
-    // Native source drag events can carry zero coordinates.
     dragged.dispatchEvent(new DragEvent("drag", { bubbles: true }));
     flush();
     await vi.waitFor(() => {
@@ -727,7 +771,7 @@ it.each(["cancel", "drop"])(
       }
     });
     expect([...picker.querySelectorAll('[role="tab"]')].map((tab) => tab.ariaLabel)).toEqual(
-      end === "drop" ? ["Example", "Third", "Other"] : ["Example", "Other", "Third"],
+      end === "drop" ? ["example", "third", "other"] : ["example", "other", "third"],
     );
   },
 );
@@ -735,15 +779,7 @@ it.each(["cancel", "drop"])(
 it("reveals the selected provider on open, vertical navigation and reorder", async () => {
   await page.viewport(1280, 900);
   const { picker, params, update, toggle, trigger } = mountPicker();
-  const key = "openclaw.control.modelProviderOrder.v1";
-  const savedOrder = localStorage.getItem(key);
-  onTestFinished(() => {
-    if (savedOrder === null) {
-      localStorage.removeItem(key);
-    } else {
-      localStorage.setItem(key, savedOrder);
-    }
-  });
+  preserveProviderOrder();
   params.modelOptions = Array.from({ length: 12 }, (_, index) =>
     modelOption(`provider-${index}`, "model", { label: `Model ${index}` }),
   );

@@ -24,7 +24,6 @@ export type PreparedAgentRunModelRuntime =
       acquireWorkspaceModelRuntime?: never;
     }
   | {
-      /** Retains the dispatch generation until deferred workspace preparation selects its lease. */
       preparedModelRuntimeLease: PreparedModelRuntimeLease;
       acquireWorkspaceModelRuntime: (
         workspaceDir: string | undefined,
@@ -65,10 +64,10 @@ export type PrepareAgentRunDispatchParams = Omit<
   | "admittedSessionId"
   | "resolvedThreadId"
   | "freshChildStorePath"
+  | "senderIsOwner"
 > & {
   sourceWork: Promise<void>;
   needsImageUnderstanding?: boolean;
-  /** Consumed host-bound child creation facts, never a wire-request option. */
   freshChild?: boolean;
   assertAdmissionCurrent?: () => void;
   hasCurrentClientAuthority?: () => boolean;

@@ -1,8 +1,3 @@
-// node --expose-gc scripts/perf/provider-prompt-worker-bytes-measure.mjs OWNER.ts timing|allocation
-// Save both revisions' owners and run five alternating AB/BA pairs per mode.
-// Each arm warms 300 calls, then measures 3,000 on 512 messages + 40 tool schemas.
-// Accept identical byte estimates/eligibility and lower CPU or allocation without
-// a controlled regression. This isolates admission scanning, not whole Gateway turns.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -21,7 +16,6 @@ const source = readFileSync(file, "utf8");
 const start = source.indexOf("function providerPromptWorkerBytes(");
 const end = source.indexOf("/** Captures the final provider request identity", start);
 assert(start >= 0 && end > start, "Locate the private admission scanner");
-// Compile the exact private owner in this realm, preserving prototype checks.
 const scan = compileFunction(
   `${stripTypeScriptTypes(source.slice(start, end))}\nreturn providerPromptWorkerBytes;`,
   ["isProxy"],

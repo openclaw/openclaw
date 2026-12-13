@@ -105,6 +105,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: /.github/actions/mantis-validate-trusted-ref/action.yml
+          sparse-checkout-cone-mode: false
 
       - name: Validate candidate ref is trusted
         id: validate
@@ -276,7 +279,7 @@ jobs:
   run_request_proof:
     name: Run request-bound web chat proof
     needs: [admit_bound_request, validate_candidate]
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read

@@ -1,6 +1,9 @@
 import { sql, type Expression, type RawBuilder, type SqlBool } from "kysely";
 import { OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE } from "../../agents/internal-runtime-context.js";
-import { SOURCE_PAGE_MAX_BYTES } from "../../gateway/session-transcript-source-pages.js";
+import {
+  resolveTranscriptStandInThresholdBytes,
+  SOURCE_PAGE_MAX_BYTES,
+} from "../../gateway/session-transcript-source-pages.js";
 import { engineIndexHint } from "../../infra/database-engine/index-hint.js";
 import { jsonArrayElements } from "../../infra/database-engine/json-values.js";
 import {
@@ -23,6 +26,7 @@ import { findUnindexedActiveTranscriptEntry } from "./session-accessor.sqlite-hi
 import {
   getActiveTranscriptKysely,
   readSnapshotEventRows,
+  readSnapshotEventStandIns,
   selectActiveTranscriptIdentityRows,
   type SessionTranscriptMessageAnchorPage,
   type CurrentTranscriptProjection,
@@ -34,7 +38,6 @@ import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js"
 import { readTranscriptPayload, transcriptPredicateSql } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
 
-/** Select display slots without loading custom content or details into history metadata. */
 export function isVisibleHistoryNonMessageEventSql(
   type: Expression<string | null>,
   display: Expression<number>,
@@ -65,15 +68,13 @@ function selectHistoricalDisplayEvents(
   const active = getActiveTranscriptKysely(projection.database).selectFrom(
     "session_transcript_active_events as active",
   );
-  const identity =
-    // Without statistics, the covering event-type index can scan the session for every row.
-    getActiveTranscriptKysely(projection.database)
-      .selectFrom("transcript_event_identities")
-      .select(["session_id", "seq", "event_type"])
-      .modifyEnd(
-        engineIndexHint(projection.database.db, "idx_agent_transcript_event_identity_sequence"),
-      )
-      .as("identity");
+  const identity = getActiveTranscriptKysely(projection.database)
+    .selectFrom("transcript_event_identities")
+    .select(["session_id", "seq", "event_type"])
+    .modifyEnd(
+      engineIndexHint(projection.database.db, "idx_agent_transcript_event_identity_sequence"),
+    )
+    .as("identity");
   const withIdentity = projection.hasUnindexedPrefix
     ? active.leftJoin(identity, (join) =>
         join
@@ -260,7 +261,6 @@ function readHistoricalDisplayEventRange(
     eb(transcriptEventReadBytesSql("event"), "+", 1).as("serialized_bytes"),
   ]);
   const olderCount = Math.max(0, anchor.displayPosition - start);
-  // The anchor already identifies the physical position; visit only its selected neighbors.
   const older =
     olderCount === 0
       ? []
@@ -286,41 +286,45 @@ function readHistoricalDisplayEventRange(
     assertTranscriptNavigationValid(row.navigation_valid);
     return Object.assign(row, { displaySeq: start + index + 1 });
   });
-  // Size the contiguous anchor window before loading event bodies.
   const limit = Math.min(
     SOURCE_PAGE_MAX_BYTES,
     Math.max(1_024, Math.floor(maxBytes ?? SOURCE_PAGE_MAX_BYTES)),
   );
+  const standInAboveBytes = resolveTranscriptStandInThresholdBytes(limit);
   const selectedRange = boundHistoryAnchorPageRange(
     { readStart: 0, endExclusive: ranged.length, hasOverreadContext: false, offset: 0 },
     anchorOptions ? anchor.displayPosition - start : ranged.length - 1,
     limit,
     (position) => ranged[position]!.serialized_bytes,
-    anchorOptions !== undefined && maxBytes === undefined,
+    false,
+    standInAboveBytes,
   );
   const selected = ranged.slice(selectedRange.start, selectedRange.endExclusive);
   if (selected.length === 0) {
     return [];
   }
-  const payloads = readSnapshotEventRows(
+  const standIns = readSnapshotEventStandIns(
     projection,
-    selected.map((row) => row.event_seq),
+    selected.filter((row) => row.serialized_bytes > standInAboveBytes).map((row) => row.event_seq),
   );
+  const whole = selected.filter((row) => row.serialized_bytes <= standInAboveBytes);
+  const payloads =
+    whole.length === 0
+      ? []
+      : readSnapshotEventRows(
+          projection,
+          whole.map((row) => row.event_seq),
+        );
   const payloadBySeq = new Map(payloads.map((row) => [row.seq, readTranscriptPayload(row)]));
   return positionTranscriptDisplayEvents(
     projection,
     displaySource,
     selected.flatMap((row) => {
       const eventJson = payloadBySeq.get(row.event_seq);
-      return eventJson === undefined
-        ? []
-        : [
-            {
-              event: parseStoredTranscriptEvent(eventJson),
-              eventSeq: row.event_seq,
-              seq: row.displaySeq,
-            },
-          ];
+      const event =
+        standIns.get(row.event_seq) ??
+        (eventJson === undefined ? undefined : parseStoredTranscriptEvent(eventJson));
+      return event === undefined ? [] : [{ event, eventSeq: row.event_seq, seq: row.displaySeq }];
     }),
   );
 }

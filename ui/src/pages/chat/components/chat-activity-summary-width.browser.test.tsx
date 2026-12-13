@@ -6,7 +6,6 @@ import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { ActivityGroup, MessageGroup, MessageGroupContent } from "./chat-message-group-view.tsx";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 
-// Distinct actions keep the semantic summary long enough to exercise truncation.
 const TOOLS = [
   "exec",
   "read",
@@ -56,7 +55,6 @@ const activity = group(
 const reply = group("reply", "assistant", [{ role: "assistant", content: PROSE, timestamp: 2000 }]);
 const options = { showReasoning: false, isToolMessageExpanded: () => false };
 
-// Shared threads inset the reading column for avatars; direct threads use the whole thread.
 it.each(
   ["direct", "shared"].flatMap((thread) =>
     (["continuation", "standalone"] as const).map((presentation) => ({ thread, presentation })),
@@ -104,7 +102,6 @@ it.each(
     const summary = container.querySelector<HTMLElement>(".chat-activity-group__summary")!;
     const label = summary.querySelector<HTMLElement>(".chat-activity-group__label")!;
     const paragraph = container.querySelector<HTMLElement>(".chat-text p")!;
-    // The fixture must overflow, or the shared edge below proves nothing.
     expect(label.scrollWidth).toBeGreaterThan(label.clientWidth);
     expect(getComputedStyle(label).textOverflow).toBe("ellipsis");
     expect(summary.getBoundingClientRect().right).toBeCloseTo(
@@ -113,3 +110,62 @@ it.each(
     );
   },
 );
+
+it("truncates only the names to keep a narrow launch summary on one line", async () => {
+  const launches = group(
+    "launches",
+    "tool",
+    [1, 2, 3].map((index) => {
+      const id = String(index);
+      const label = "Recurring PR and noise audit " + id;
+      const name = "sessions_spawn";
+      return {
+        role: "assistant",
+        content: [
+          { type: "toolCall", id, name, arguments: { label, task: label } },
+          {
+            type: "tool_result",
+            id,
+            name,
+            text: JSON.stringify({
+              status: "accepted",
+              childSessionKey: "agent:main:subagent:" + id,
+            }),
+          },
+        ],
+      };
+    }),
+  );
+  const container = document.body.appendChild(document.createElement("div"));
+  container.style.width = "300px";
+  const root = mountSolid(
+    () => (
+      <ActivityGroup
+        groups={[launches]}
+        options={{ ...options, showToolCalls: true, subagents: { onOpenSession: () => {} } }}
+        presentation="standalone"
+      />
+    ),
+    { container },
+  );
+  onTestFinished(() => {
+    root.unmount();
+    container.remove();
+  });
+  await settleToolBridges(container);
+  const title = container.querySelector<HTMLElement>(".chat-tool-row__title")!;
+  const links = title.querySelectorAll("button");
+  expect(links).toHaveLength(2);
+  expect(title.textContent).toContain("1 more");
+  expect(title.scrollWidth).toBeLessThanOrEqual(title.clientWidth);
+  for (const link of links) {
+    expect(link.scrollWidth).toBeGreaterThan(link.clientWidth);
+    expect(link.clientWidth).toBeGreaterThan(0);
+    expect(getComputedStyle(link).textOverflow).toBe("ellipsis");
+  }
+  const row = title.closest(".chat-tool-row")!;
+  expect(row.getBoundingClientRect().height).toBeCloseTo(
+    links[0]!.getBoundingClientRect().height,
+    0,
+  );
+});

@@ -15,6 +15,7 @@ import {
   startNodeProcess,
   stopChild,
   waitForNode,
+  type CapturedChild,
 } from "./gateway-node-mcp.test-support.js";
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY?.trim() ?? "";
 const LIVE_ENABLED = process.env.OPENCLAW_LIVE_TEST === "1" && Boolean(OPENAI_API_KEY);
@@ -76,7 +77,7 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
   it(
     "calls one Gateway MCP tool and one node MCP tool in a real agent turn",
     { timeout: LIVE_TEST_TIMEOUT_MS },
-    async () => {
+    async ({ signal }) => {
       const repoRoot = process.cwd();
       const taskRoot = tempDirs.make("openclaw-gateway-node-mcp-live-");
       const gatewayParent = path.join(taskRoot, "gateway");
@@ -92,7 +93,7 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
       );
       const gatewayOwner = createQaGatewayChild();
       let gateway: QaGatewayChild | undefined;
-      let node: ReturnType<typeof startNodeProcess> | undefined;
+      let node: CapturedChild | undefined;
       let proofError: unknown;
       const cleanupErrors: unknown[] = [];
       try {
@@ -199,10 +200,10 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
           },
         });
         expect(nodeEnv).not.toHaveProperty("OPENAI_API_KEY");
-        node = startNodeProcess(gatewayPort, nodeEnv);
+        node = await startNodeProcess(gatewayPort, nodeEnv, signal);
         const nodeId = await approvePairing(gateway, "device");
         await stopChild(node);
-        node = startNodeProcess(gatewayPort, nodeEnv);
+        node = await startNodeProcess(gatewayPort, nodeEnv, signal);
         await approvePairing(gateway, "node", nodeId);
         const descriptors = (await waitForNode(gateway, nodeId, 1)).nodePluginTools ?? [];
         expect(descriptors.map(({ name, mcp }) => ({ name, mcp }))).toEqual([

@@ -69,16 +69,15 @@ export async function augmentModelCatalogWithAgentHarness(params: {
   workspaceDir: string;
   defaultProvider: string;
   defaultModel?: string;
-  /** Concrete runtime already selected for a turn; omitted for configured inventory reads. */
   agentRuntime?: string;
   nativeSelection?: PreparedNativeModelSelection;
   snapshot: ModelCatalogSnapshot;
-  /** Current route and donor facts stay separate from retained raw inventory. */
   preparedSnapshot?: ModelCatalogSnapshot;
-  /** Explicit inventory acquisition; ordinary thinking reads stay selected-harness-only. */
   includePickerRuntimes?: boolean;
   pluginRegistry?: PluginRegistry | null;
   observationConfig?: OpenClawConfig;
+  providerIds?: readonly string[];
+  requireProviderOwnership?: boolean;
   includesProvider?: (provider: string) => boolean;
   normalizeProvider?: (provider: string) => string;
   onDiscoveryStarted?: (provider: string) => void;
@@ -179,15 +178,17 @@ export async function augmentModelCatalogWithAgentHarness(params: {
   }
   let result = params.snapshot;
   const completedRows: ModelCatalogEntry[] = [];
+  const requestedProviderIds = params.nativeSelection
+    ? [params.nativeSelection.provider]
+    : params.providerIds;
+  const includesProvider =
+    params.includesProvider ??
+    (requestedProviderIds
+      ? (provider: string) =>
+          requestedProviderIds.some((id) => normalizeProvider(id) === normalizeProvider(provider))
+      : undefined);
   let discovered = false;
   for (const [runtime, providers] of runtimeProviders) {
-    const scopedProviders = [...providers].filter(
-      (provider) => !params.includesProvider || params.includesProvider(provider),
-    );
-    if (providers.size > 0 && scopedProviders.length === 0) {
-      continue;
-    }
-    // The scoped lookup retains transient catalog resources for executable CLI cleanup.
     const harness = withPluginRuntimeRegistryScope(
       pluginRegistry,
       () => getRegisteredAgentHarness(runtime)?.harness,
@@ -195,10 +196,23 @@ export async function augmentModelCatalogWithAgentHarness(params: {
     if (!harness?.loadModelCatalog) {
       continue;
     }
+    const discoveryProviders =
+      harness.modelCatalogProviderIds ?? (params.requireProviderOwnership ? [] : [...providers]);
+    const scopedProviders = discoveryProviders.filter(
+      (provider) => !includesProvider || includesProvider(provider),
+    );
+    if (
+      scopedProviders.length === 0 &&
+      (params.requireProviderOwnership ||
+        discoveryProviders.length > 0 ||
+        harness.modelCatalogProviderIds !== undefined ||
+        requestedProviderIds?.length === 0)
+    ) {
+      continue;
+    }
     for (const provider of scopedProviders) {
       params.onDiscoveryStarted?.(provider);
     }
-    const includesProvider = params.includesProvider;
     const outsideScope = ({ provider }: { provider: string }) =>
       includesProvider !== undefined && !includesProvider(provider);
     let listedRows: readonly ModelCatalogEntry[];
@@ -210,8 +224,8 @@ export async function augmentModelCatalogWithAgentHarness(params: {
         agentDir: params.agentDir,
         workspaceDir: params.workspaceDir,
         configuredModelRefs,
+        ...(requestedProviderIds ? { providerIds: requestedProviderIds } : {}),
       });
-      // v2026.9.5 plugins return plain rows; structured results also own discovery outcomes.
       if (isCatalogRowList(loaded)) {
         listedRows = loaded;
       } else {
@@ -275,7 +289,6 @@ export async function augmentModelCatalogWithAgentHarness(params: {
     completedRows.push(...scopedRows);
     discovered = true;
     const rows = enrichHarnessRows(scopedRows, prepared);
-    // Discovery can replace the policy owner.
     const keyOf = createModelCatalogIdentityKeyResolver();
     const configuredKeys = new Set([
       ...configuredModelRefs.map(({ provider, model }) => keyOf({ provider, id: model })),
@@ -284,8 +297,6 @@ export async function augmentModelCatalogWithAgentHarness(params: {
         workspaceDir: params.workspaceDir,
       }).map(keyOf),
     ]);
-    // Successful discovery replaces its native scope; authored membership survives an empty list.
-    // The scope predicate can change owners between rows, so retention keeps identity live.
     const retain = (entry: ModelCatalogEntry) =>
       entry.nativeRuntime !== runtime ||
       failedProviders.has(normalizeProvider(entry.provider)) ||
@@ -303,7 +314,6 @@ export async function augmentModelCatalogWithAgentHarness(params: {
     if (result === params.snapshot) {
       result = { ...params.snapshot };
     }
-    // Optional native inventory must not replace the configured base's logical row.
     result.entries = dedupeByKey(
       runtime === defaultRuntime ? [...rows, ...retainedEntries] : [...retainedEntries, ...rows],
       createModelCatalogIdentityKeyResolver(),
@@ -376,7 +386,6 @@ export function isPreparedNativeModelCatalogReady(params: {
         const entry = snapshot.entries.find(matches) ?? snapshot.routeVariants.find(matches);
         return entry !== undefined && readReady(entry);
       }
-      // These rows already belong to this snapshot; only native readiness can change.
       return snapshot.routeVariants.every(
         (entry) =>
           !entry.nativeRuntime ||
@@ -397,6 +406,8 @@ export function augmentPreparedModelCatalogWithAgentHarness(params: {
   snapshot: ModelCatalogSnapshot;
   preparedSnapshot?: ModelCatalogSnapshot;
   pluginRegistry?: PluginRegistry;
+  providerIds?: readonly string[];
+  requireProviderOwnership?: boolean;
   includesProvider?: (provider: string) => boolean;
   normalizeProvider?: (provider: string) => string;
   onDiscoveryStarted?: (provider: string) => void;

@@ -63,8 +63,9 @@ vi.mock("../plugins/tool-metadata.js", () => ({ getPluginToolMeta: mocks.metadat
 vi.mock("./mcp-app-host-files.js", () => ({ resolveMcpAppRequesterId: () => "alice" }));
 // mock-isolation: Approval delivery is external to the runtime owner's authority checks.
 vi.mock("./mcp-app-tool-approval.js", () => ({ requestMcpAppToolApproval: mocks.approval }));
-vi.mock("./operator-run-authority.js", () => ({
-  captureGatewayOperatorRunAuthority: mocks.source,
+vi.mock("./operator-run-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./operator-run-authority.js")>()),
+  prepareGatewayOperatorRunAuthority: mocks.source,
 }));
 vi.mock("./session-resource-tool-policy.js", () => ({ resolveSessionResourceToolPolicy: vi.fn() }));
 vi.mock("./session-row-projection-access.js", () => ({
@@ -283,7 +284,6 @@ describe("cold App request admission", () => {
   });
   it("keeps a retained App valid after ordinary turn observations", async () => {
     const active = await prepareMcpAppExtensionRuntime(options());
-    // Use a fresh view borrow, independent of the completed setup lifetime.
     accessController = new AbortController();
     const view = active.retainViewAuthority([]);
     entry = { ...entry, agentHarnessId: "previous-harness" };

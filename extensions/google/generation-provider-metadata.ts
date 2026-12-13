@@ -3,6 +3,7 @@ import type { MediaUnderstandingProvider } from "openclaw/plugin-sdk/media-under
 import type {
   MusicGenerationModeCapabilities,
   MusicGenerationProvider,
+  MusicGenerationRequest,
 } from "openclaw/plugin-sdk/music-generation";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import type {
@@ -10,6 +11,7 @@ import type {
   VideoGenerationProvider,
   VideoGenerationProviderConfiguredContext,
 } from "openclaw/plugin-sdk/video-generation";
+import type { GoogleGenerationCapability } from "./model-auth-policy.js";
 
 export const DEFAULT_GOOGLE_IMAGE_MODEL = "gemini-nano-banana-2.1";
 export const GOOGLE_MAX_IMAGE_RESULTS = 4;
@@ -30,8 +32,9 @@ const GOOGLE_VIDEO_MAX_DURATION_SECONDS = GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS[
 
 function isGoogleProviderConfiguredAsync(
   ctx: VideoGenerationProviderConfiguredContext,
+  capability: GoogleGenerationCapability,
 ): Promise<boolean> {
-  return isProviderApiKeyConfiguredAsync({ provider: "google", ...ctx });
+  return isProviderApiKeyConfiguredAsync({ ...ctx, provider: "google", capability });
 }
 
 function createGoogleVideoCommonCapabilities() {
@@ -49,12 +52,13 @@ function createGoogleVideoCommonCapabilities() {
 
 export function createGoogleImageGenerationProviderMetadata(): Omit<
   ImageGenerationProvider,
-  "generateImage" | "isConfigured" | "isConfiguredAsync"
+  "generateImage" | "isConfigured"
 > {
   return {
     id: "google",
     label: "Google",
     defaultModel: DEFAULT_GOOGLE_IMAGE_MODEL,
+    isConfiguredAsync: (ctx) => isGoogleProviderConfiguredAsync(ctx, "image-generation"),
     models: [DEFAULT_GOOGLE_IMAGE_MODEL, "gemini-3.1-flash-image", "gemini-3-pro-image"],
     capabilities: {
       generate: {
@@ -116,6 +120,12 @@ export function createGoogleMediaUnderstandingProviderMetadata(): Omit<
   };
 }
 
+export function resolveGoogleMusicSupportedFormats(
+  model: string,
+): NonNullable<MusicGenerationRequest["format"]>[] {
+  return model === GOOGLE_PRO_MUSIC_MODEL ? ["mp3", "wav"] : ["mp3"];
+}
+
 export function createGoogleMusicGenerationProviderMetadata(): Omit<
   MusicGenerationProvider,
   "generateMusic"
@@ -127,8 +137,8 @@ export function createGoogleMusicGenerationProviderMetadata(): Omit<
     supportsInstrumental: true,
     supportsFormat: true,
     supportedFormatsByModel: {
-      [DEFAULT_GOOGLE_MUSIC_MODEL]: ["mp3"],
-      [GOOGLE_PRO_MUSIC_MODEL]: ["mp3", "wav"],
+      [DEFAULT_GOOGLE_MUSIC_MODEL]: resolveGoogleMusicSupportedFormats(DEFAULT_GOOGLE_MUSIC_MODEL),
+      [GOOGLE_PRO_MUSIC_MODEL]: resolveGoogleMusicSupportedFormats(GOOGLE_PRO_MUSIC_MODEL),
     },
   });
   return {
@@ -136,7 +146,7 @@ export function createGoogleMusicGenerationProviderMetadata(): Omit<
     label: "Google",
     defaultModel: DEFAULT_GOOGLE_MUSIC_MODEL,
     models: [DEFAULT_GOOGLE_MUSIC_MODEL, GOOGLE_PRO_MUSIC_MODEL],
-    isConfiguredAsync: isGoogleProviderConfiguredAsync,
+    isConfiguredAsync: (ctx) => isGoogleProviderConfiguredAsync(ctx, "music-generation"),
     capabilities: {
       generate: createModeCapabilities(),
       edit: {
@@ -160,7 +170,7 @@ export function createGoogleVideoGenerationProviderMetadata(): Omit<
       "veo-3.1-generate-preview",
       "veo-3.1-lite-generate-preview",
     ],
-    isConfiguredAsync: isGoogleProviderConfiguredAsync,
+    isConfiguredAsync: (ctx) => isGoogleProviderConfiguredAsync(ctx, "video-generation"),
     capabilities: {
       generate: {
         maxVideos: 1,

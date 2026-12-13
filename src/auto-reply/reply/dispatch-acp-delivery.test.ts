@@ -1,4 +1,3 @@
-// Tests ACP dispatch delivery routing and visible reply handoff.
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, raceWithTimeoutResult } from "../../../test/helpers/promise.js";
@@ -250,6 +249,23 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
     );
   });
 
+  it.each([
+    { chunks: ["~", "\n~~note"], expected: "~\n~~note" },
+    { chunks: ["~", "~", "~lang"], expected: "~~~lang" },
+    { chunks: ["~", "~", "note"], expected: "~\n~\nnote" },
+  ])(
+    "preserves fence line boundaries in final ACP speech: $chunks",
+    async ({ chunks, expected }) => {
+      const coordinator = await createCoordinator({
+        cfg: createAcpTestConfig({ tts: { enabled: true } }),
+      });
+      for (const text of chunks) {
+        await coordinator.deliver("block", { text }, { skipTts: true });
+      }
+      expect(coordinator.getAccumulatedBlockTtsText()).toBe(expected);
+    },
+  );
+
   it("keeps status notices out of ACP block TTS accumulation", async () => {
     const dispatcher = createDispatcher();
     const coordinator = await createCoordinator({
@@ -332,12 +348,7 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
   });
 
   it("does not block delivery when reply lifecycle startup hangs", async () => {
-    const onReplyStart = vi.fn(
-      async () =>
-        await new Promise<void>(() => {
-          // Intentionally never resolve to simulate a stuck typing/reaction side effect.
-        }),
-    );
+    const onReplyStart = vi.fn(async () => await new Promise<void>(() => {}));
     const coordinator = await createCoordinator({ onReplyStart });
 
     const delivered = await raceWithTimeoutResult(
@@ -360,9 +371,6 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
       onReplyStart,
     });
 
-    // Directly invoking the lifecycle (e.g. from dispatch-acp.ts before the
-    // first deliver call) must not fire the typing indicator when delivery is
-    // suppressed by sendPolicy: "deny".
     await coordinator.startReplyLifecycle();
     const delivered = await coordinator.deliver("final", { text: "hello" });
 

@@ -11,7 +11,6 @@ type CapturedSource = {
   stage(binding: PluginSourceSnapshotBinding): ReturnType<typeof stagePluginSourceSnapshot>;
 };
 
-/** Durable cleanup custody precedes final rename, under the installation's lifecycle lease. */
 export function bindPluginSnapshotPublication(source: CapturedSource, stateDir: string) {
   return {
     contentDigest: source.contentDigest,

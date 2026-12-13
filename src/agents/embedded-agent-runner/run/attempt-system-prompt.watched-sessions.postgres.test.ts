@@ -30,7 +30,6 @@ import { prepareEmbeddedAttemptSystemPrompt } from "./attempt-system-prompt-prep
 import { createEmptyPromptBootstrap } from "./attempt-system-prompt.test-support.js";
 
 const assertEngineStoreExecutionAllowed = databaseAdmission.assertEngineStoreExecutionAllowed;
-// The Gateway guard must run on the main thread, not inside an admitted DB worker.
 expect(threadId).toBe(0);
 databaseAdmission.installDatabaseProcessRole("gateway");
 
@@ -76,7 +75,6 @@ describe.skipIf(!mixedAgentConnection)("attempt watched-session prompt refresh",
           );
         await rename("Original room", 1);
 
-        // Prompt preparation consumes the inventory published by Gateway startup.
         const workspaceDir = join(fixture.root, "workspace");
         const activateDiscovery = await prepareBundledDiscoveryMode();
         activateDiscovery();
@@ -173,7 +171,9 @@ describe.skipIf(!mixedAgentConnection)("attempt watched-session prompt refresh",
         await rename("Unaccepted room", 3);
         const late = await prepareRefresh();
         admission.close();
-        expect(() => late(systemPrompt)).toThrow("admitted run authority is no longer active");
+        expect(() => late(systemPrompt)).toThrow(
+          "This agent run is no longer active. Start a new turn to retry.",
+        );
         expect(prepared.runtimeContextFragments).toEqual(emptySnapshot);
         expect(deniedDatabaseCalls).toEqual([]);
       });

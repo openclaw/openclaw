@@ -260,7 +260,6 @@ export function normalizeActiveMemoryFastMode(fastMode: unknown): ActiveMemoryFa
   return fastMode === true || fastMode === false || fastMode === "auto" ? fastMode : undefined;
 }
 
-// The runner owns CLI eligibility; explicit timeouts and direct API runs retain their budgets.
 export function applyCliRuntimeRecallTimeoutDefault(
   config: ResolvedActiveRecallPluginConfig,
   cliDispatchEligible: boolean,

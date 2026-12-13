@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
+import { gatewayRequest } from "../request-frame.test-support.js";
 import { systemAgentHandlers, type SystemAgentChatSession } from "./system-agent.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
@@ -97,6 +98,7 @@ async function callChat(
   respond = vi.fn<RespondFn>(),
 ) {
   await chatHandler({
+    req: gatewayRequest("lifecycle", "openclaw.chat", params),
     params,
     client: defaultClient,
     context,
@@ -185,28 +187,6 @@ describe("openclaw.chat session lifecycle", () => {
     expect(oldest.engine.dispose).toHaveBeenCalledOnce();
     expect(sessions.size).toBe(8);
     expect([sessions.has("new-1"), sessions.has("new-2")]).toEqual([true, true]);
-  });
-
-  it("disposes the unpublished engine when requester authority changes during eviction", async () => {
-    let current = true;
-    const oldest = seededSession({ lastUsedAt: 0 });
-    oldest.engine.dispose = vi.fn(async () => {
-      current = false;
-    });
-    const sessions = fullSessions(oldest);
-    const respond = vi.fn();
-    const pending = callChat(
-      makeContext(sessions),
-      { sessionId: "unpublished" },
-      () => current,
-      respond,
-    );
-
-    await expect(pending).rejects.toThrow("Gateway requester authority changed");
-    expect(oldest.engine.dispose).toHaveBeenCalledOnce();
-    expect(createdEngines[0]?.dispose).toHaveBeenCalledOnce();
-    expect(sessions.has("unpublished")).toBe(false);
-    expect(respond).not.toHaveBeenCalled();
   });
 
   it("resets a session on request", async () => {

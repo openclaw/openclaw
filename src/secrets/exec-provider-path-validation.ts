@@ -3,14 +3,12 @@ import { inspectPathPermissions, safeStat } from "@openclaw/fs-safe/permissions"
 import { FsSafeError } from "../infra/fs-safe.js";
 import { resolveUserPath } from "../infra/home-dir.js";
 
-/** Checks the same command-path trust boundary before validation, writes, and execution. */
 export async function assertSecureExecCommandPath(params: {
   command: string;
   label: string;
   trustedDirs?: string[];
 }): Promise<string> {
   const commandPath = resolveUserPath(params.command);
-  // resolveUserPath expands and absolutizes nonempty input; the schema rejects relative commands.
   if (!commandPath) {
     throw new Error(`${params.label} must be an absolute path.`);
   }
@@ -43,8 +41,6 @@ export async function assertSecureExecCommandPath(params: {
   }
 
   if (process.platform === "win32" && perms.source === "unknown") {
-    // The resolver maps this typed receipt to SECRET_PROVIDER_PATH_SECURITY_UNVERIFIABLE.
-    // A plain Error would lose the Windows recovery diagnostic.
     throw new FsSafeError(
       "permission-unverified",
       `${params.label} ACL verification unavailable on Windows for ${commandPath}. Move the command to a path whose ACLs OpenClaw can verify; there is no provider-level bypass.`,
