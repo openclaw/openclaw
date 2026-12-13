@@ -72,6 +72,7 @@ import {
 import type { SourceReplyRunParams } from "./internal-params.js";
 import { resolveSuccessfulToolNames } from "./run-attempt-result.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
+import { buildEmbeddedTerminalExecutionTrace } from "./terminal-execution-trace.js";
 import {
   isEmbeddedRunTerminalAbort,
   isEmbeddedRunTerminalInterrupted,
@@ -688,29 +689,11 @@ async function completeEmbeddedRun(
                 name: call.name,
                 arguments: JSON.stringify(call.params),
               })),
-              executionTrace: {
-                winnerProvider: input.prepared.reportedModelRef.provider,
-                winnerModel: input.prepared.reportedModelRef.model,
-                attempts:
-                  input.traceAttempts.length > 0 ||
-                  input.attemptAssistant?.provider ||
-                  input.attemptAssistant?.model
-                    ? [
-                        ...input.traceAttempts,
-                        {
-                          provider: input.prepared.reportedModelRef.provider,
-                          model: input.prepared.reportedModelRef.model,
-                          result: "success",
-                          stage: "assistant",
-                        },
-                      ]
-                    : undefined,
-                fallbackUsed: input.traceAttempts.some(
-                  (attempt) =>
-                    attempt.result === "rotate_profile" || attempt.result === "fallback_model",
-                ),
-                runner: "embedded",
-              },
+              executionTrace: buildEmbeddedTerminalExecutionTrace(
+                input.prepared.reportedModelRef,
+                input.traceAttempts,
+                input.attemptAssistant,
+              ),
               requestShaping: {
                 ...(input.authProfileId ? { authMode: "auth-profile" } : {}),
                 ...(input.thinkLevel ? { thinking: input.thinkLevel } : {}),

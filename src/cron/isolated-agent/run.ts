@@ -33,11 +33,6 @@ import {
 } from "../../infra/diagnostic-trace-context.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { GatewayDispatchUnavailableError } from "../../infra/restart-recovery-errors.js";
-import {
-  logMessageDispatchCompleted,
-  logMessageDispatchStarted,
-} from "../../logging/diagnostic.js";
-import { createDiagnosticMessageLifecycle } from "../../logging/message-lifecycle.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { isCommandLaneTaskTimeoutError } from "../../process/command-queue.js";
 import { CommandLane } from "../../process/lanes.js";
@@ -68,6 +63,7 @@ import {
   resolveCronRecoveryClassification,
   resolveCronRecoveryFailureDetail,
 } from "./run-finalize.js";
+import { startCronRunMessageDiagnostics } from "./run-message-diagnostics.js";
 import type { RunCronAgentTurnParams } from "./run-prepare-runtime.js";
 import { prepareCronRunContext, type PreparedCronRunContext } from "./run-prepare.js";
 import type { MutableCronSession } from "./run-session-state.js";
@@ -339,26 +335,11 @@ async function runCronIsolatedAgentTurnInTrace(
             const diagnosticsEnabled = isDiagnosticsEnabled(params.cfg);
             const messageLifecycle = (() => {
               try {
-                const lifecycle = createDiagnosticMessageLifecycle({
-                  enabled: diagnosticsEnabled,
-                  sessionId: prepared.context.runSessionId,
-                  sessionKey: prepared.context.runSessionKey,
-                  agentId: prepared.context.agentId,
-                  channel: "cron",
-                  source: "cron-isolated",
-                  startedAtMs: turnStartedAtMs,
-                  trackSessionState: true,
-                });
-                lifecycle.markProcessing();
-                if (diagnosticsEnabled) {
-                  logMessageDispatchStarted({
-                    sessionId: prepared.context.runSessionId,
-                    sessionKey: prepared.context.runSessionKey,
-                    channel: "cron",
-                    source: "cron-isolated",
-                  });
-                }
-                return lifecycle;
+                return startCronRunMessageDiagnostics(
+                  diagnosticsEnabled,
+                  prepared.context,
+                  turnStartedAtMs,
+                );
               } catch (error) {
                 prepared.context.sessionPreparationEffect.release();
                 throw error;
@@ -702,19 +683,7 @@ async function runCronIsolatedAgentTurnInTrace(
                 sessionKey: prepared.context.runSessionKey,
               };
               try {
-                if (diagnosticsEnabled) {
-                  logMessageDispatchCompleted({
-                    ...finalSessionRef,
-                    channel: "cron",
-                    source: "cron-isolated",
-                    durationMs: Date.now() - turnStartedAtMs,
-                    outcome,
-                    error: outcomeError,
-                  });
-                }
-                messageLifecycle.markIdle(undefined, finalSessionRef);
-                messageLifecycle.markProcessed(outcome, {
-                  ...finalSessionRef,
+                messageLifecycle.finish(finalSessionRef, outcome, {
                   error: outcomeError,
                   userPrompt: prepared.context.commandBody || undefined,
                   finalResponse: finalModelResponse,
