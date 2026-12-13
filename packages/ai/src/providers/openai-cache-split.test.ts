@@ -1,6 +1,7 @@
 // Responses and Chat Completions decide the cache split the same way for the same wire facts.
 import { describe, expect, it } from "vitest";
 import { parseOpenAICompletionsUsage } from "../transports/openai-transport-shared.js";
+import type { Usage } from "../types.js";
 import { makeOpenAIProviderModel } from "./openai-provider.test-support.js";
 import {
   applyResponsesCacheWritePricing,
@@ -38,7 +39,9 @@ function completions({ prompt, read, write }: Wire, writeField = "cache_write_to
   );
 }
 
-const expectNumericBuckets = (usage: ReturnType<typeof completions> | undefined) => {
+const expectNumericBuckets = (
+  usage: Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite" | "totalTokens"> | undefined,
+) => {
   for (const key of ["input", "output", "cacheRead", "cacheWrite", "totalTokens"] as const) {
     expect(Number.isFinite(usage?.[key]) && typeof usage?.[key] === "number").toBe(true);
     expect(usage?.[key]).toBeGreaterThanOrEqual(0);
