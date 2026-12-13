@@ -167,7 +167,7 @@ function verifyForkDispatchRefusal(outcome, ...sources) {
   evidenceUnchanged(intent, outcome);
   const inherited = captures(`git:${intent}`);
   requireEvidence(
-    (inherited.size === 0 || unchanged.recovery) &&
+    (inherited.size === 0 || unchanged.recovery || unchanged.forkRefusalRecovery) &&
       !inherited.has(`merge-output.${unchanged.attempt}.log`),
     `${label} conflicts with a retained request capture`,
   );
@@ -176,25 +176,76 @@ function verifyForkDispatchRefusal(outcome, ...sources) {
     if (source !== ".local") {
       const successor = source.slice(4);
       const recovered = record(successor);
+      const proof = recovered.forkRefusalRecovery ?? recovered.recovery;
       requireEvidence(
-        recovered.recovery?.outcome === outcome,
-        "recovery did not name the exact refusal",
+        proof?.outcome === outcome &&
+          proof.attempt === unchanged.attempt &&
+          nonempty(proof.actor) &&
+          attemptId.test(recovered.attempt) &&
+          recovered.attempt !== unchanged.attempt &&
+          ["repo", "pr", "prId", "base", "head", "method", "route", "forkSource"].every((key) =>
+            isDeepStrictEqual(recovered[key], unchanged[key]),
+          ),
+        "recovery did not name the exact fork refusal, head and attempt",
       );
-      if (recovered.phase === "intent" && !recovered.accepted) {
-        const first = recovered.forkDispatchRefusal?.intent ?? successor;
+      const capture = `merge-output.${recovered.attempt}.log`;
+      const response = actual.get(capture);
+      requireEvidence(!inherited.has(capture), "reused attempt capture in fork recovery");
+      if (recovered.accepted) {
+        requireEvidence(response, "accepted fork recovery did not retain its request capture");
+      }
+      const identity = ({
+        phase: _phase,
+        accepted: _accepted,
+        landed: _landed,
+        forkDispatchRefusal: _refused,
+        ...value
+      }) => value;
+      let first = successor;
+      let state = recovered;
+      while (state.phase !== "intent" || state.accepted || state.forkDispatchRefusal) {
+        const parent = predecessor(first);
+        requireEvidence(parent !== outcome, "recovery did not start with an unaccepted intent");
+        state = record(parent);
         requireEvidence(
-          predecessor(first) === outcome,
-          "recovery did not consume the exact refusal",
+          isDeepStrictEqual(identity(state), identity(recovered)),
+          "fork recovery identity changed after admission",
         );
-        evidenceUnchanged(outcome, first);
-      } else {
-        const capture = `merge-output.${recovered.attempt}.log`;
-        requireEvidence(!inherited.has(capture), "reused attempt capture in fork recovery");
+        if (state.accepted) {
+          requireEvidence(
+            git(["rev-parse", `${parent}:${capture}`])
+              .toString()
+              .trim() === response,
+            "fork recovery response changed after acceptance",
+          );
+        }
+        first = parent;
+      }
+      requireEvidence(
+        predecessor(first) === outcome && isUnacceptedPriorCiRestSquash(state),
+        "recovery did not consume the exact refusal",
+      );
+      evidenceUnchanged(outcome, first);
+      if (recovered.phase !== "intent" || recovered.accepted) {
         actual.delete(capture);
       }
     }
     requireEvidence(isDeepStrictEqual(inherited, actual), `${label} capture set changed`);
   }
+}
+
+function verifyForkRecoveryReader(provenance) {
+  const { from, to } = JSON.parse(provenance);
+  requireEvidence(oid.test(from) && oid.test(to), "invalid fork recovery workflow sources");
+  const cleanup = (revision) =>
+    git(["show", `${revision}:scripts/pr-lib/merge-outcome.sh`])
+      .toString()
+      .match(/^merge_outcome_require_cleanup_absent\(\) \{\n[\s\S]*?^\}$/m)?.[0];
+  const current = cleanup(to);
+  requireEvidence(
+    current && cleanup(from) === current,
+    "cannot qualify the original bound workflow to complete with the contributor fork intact; refusal retained, no dispatch",
+  );
 }
 
 function qualifyProviderRejection(recordJson, outcome, source) {
@@ -1338,6 +1389,10 @@ async function verifyMode(mode, options) {
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   try {
     const [mode, ...args] = process.argv.slice(2);
+    if (mode === "fork-recovery-reader") {
+      verifyForkRecoveryReader(args[0]);
+      process.exit(0);
+    }
     if (mode === "fork-dispatch-refusal") {
       verifyForkDispatchRefusal(...args);
       process.exit(0);

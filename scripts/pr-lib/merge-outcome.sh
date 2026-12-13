@@ -295,6 +295,11 @@ merge_outcome_load_local() {
           (.forkSource | keys == ["ref","repository"] and (.ref | type == "string" and startswith("refs/heads/")) and
             (.repository | keys == ["id","nameWithOwner","url"] and fork_repository($record.repo)))
          else true end) and
+        (if has("forkRefusalRecovery") then has("forkSource") and (has("recovery") | not) and
+          (.forkRefusalRecovery | (keys - ["workflow"]) == ["actor","attempt","outcome"] and
+            (.outcome | oid) and (.attempt | attempt) and (.actor | type == "string" and length > 0) and
+            (if has("workflow") then (.workflow | keys == ["binding","from","to"] and all(.[]; oid)) else true end))
+         else true end) and
         (if has("forkDispatchRefusal") then has("forkSource") and .phase == "intent" and .accepted == false
          else true end) and
         (.accepted | type == "boolean") and
@@ -317,6 +322,10 @@ merge_outcome_load_local() {
     parents=$(GIT_NO_LAZY_FETCH=1 pr_git cat-file commit "$MERGE_OUTCOME_OID" | awk 'NF == 0 {exit} $1 == "parent" {printf "%s ", $2}') || return 1
     if jq -e 'has("forkDispatchRefusal")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
       merge_outcome_verify_fork_refusal "$MERGE_OUTCOME_OID" || return 1
+    fi
+    if jq -e 'has("forkRefusalRecovery")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+      retained=$(jq -er .forkRefusalRecovery.outcome <<< "$MERGE_OUTCOME_RECORD") || return 1
+      merge_outcome_verify_fork_refusal "$retained" "git:$MERGE_OUTCOME_OID" || return 1
     fi
     if [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .version)" = 2 ]; then
       local previous previous_record
@@ -341,15 +350,13 @@ merge_outcome_load_local() {
       case " $parents " in *" $retained "*) ;; *) merge_outcome_stop "record does not retain required commit $retained"; return 1 ;; esac
       GIT_NO_LAZY_FETCH=1 pr_git cat-file -e "$retained^{commit}" || { merge_outcome_stop "required historical commit $retained is unavailable"; return 1; }
     done
-    local workflow_kind workflow_field workflow_binding workflow_from workflow_to
-    for workflow_kind in Admission Retirement; do
-      workflow_field="workflow$workflow_kind"
-      if ! printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e --arg field "$workflow_field" 'has($field)' >/dev/null; then
-        continue
-      fi
+    local workflow_field workflow_proof workflow_binding workflow_from workflow_to
+    for workflow_field in workflowAdmission workflowRetirement forkRefusalRecovery.workflow; do
+      workflow_proof=$(jq -c --arg field "$workflow_field" 'getpath($field | split(".")) // empty' <<< "$MERGE_OUTCOME_RECORD") || return 1
+      [ -n "$workflow_proof" ] || continue
       # Older bound writers preserve unknown fields and their predecessor, but
       # do not add new provenance fields as direct parents. Ancestry retains it.
-      IFS=$'\t' read -r workflow_binding workflow_from workflow_to < <(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r --arg field "$workflow_field" '.[$field] | [.binding,.from,.to] | @tsv')
+      IFS=$'\t' read -r workflow_binding workflow_from workflow_to < <(jq -r '[.binding,.from,.to] | @tsv' <<< "$workflow_proof")
       for retained in "$workflow_binding" "$workflow_from" "$workflow_to"; do
         GIT_NO_LAZY_FETCH=1 pr_git merge-base --is-ancestor "$retained" "$MERGE_OUTCOME_OID" || {
           merge_outcome_stop "unretained $workflow_field provenance"; return 1;
@@ -526,7 +533,7 @@ merge_outcome_write() {
   fi
   mark_pr_operation_side_effects_started || return 1
   local parents=()
-  for parent in $(printf '%s\n' "$record" | jq -r '[.head,.main,.landed,.localHead,.legacyRefusal.head,.legacyRefusal.preparedBase,.priorCiAdmin.priorHead,.priorCiAdmin.testedMerge,.headDrift.mergedHead,.cancellation.observedHead,(if .version == 2 then (.retention.binding.oid,.retention.localRefs[]) else empty end),.workflowRecovery.binding,.workflowRecovery.from,.workflowRecovery.to,.workflowAdmission.binding,.workflowAdmission.from,.workflowAdmission.to,.workflowRetirement.binding,.workflowRetirement.from,.workflowRetirement.to] | unique | .[] | select(. != null)'); do
+  for parent in $(printf '%s\n' "$record" | jq -r '[.head,.main,.landed,.localHead,.legacyRefusal.head,.legacyRefusal.preparedBase,.priorCiAdmin.priorHead,.priorCiAdmin.testedMerge,.headDrift.mergedHead,.cancellation.observedHead,(if .version == 2 then (.retention.binding.oid,.retention.localRefs[]) else empty end),.workflowRecovery.binding,.workflowRecovery.from,.workflowRecovery.to,.workflowAdmission.binding,.workflowAdmission.from,.workflowAdmission.to,.workflowRetirement.binding,.workflowRetirement.from,.workflowRetirement.to,.forkRefusalRecovery.workflow.binding,.forkRefusalRecovery.workflow.from,.forkRefusalRecovery.workflow.to] | unique | .[] | select(. != null)'); do
     parents+=(-p "$parent")
   done
   [ -z "$MERGE_OUTCOME_OID" ] || parents+=(-p "$MERGE_OUTCOME_OID")
@@ -600,6 +607,9 @@ merge_outcome_write() {
                     ($prior | has("cancellation") | not) and
                     (.cancellation.observedHead | type == "string" and test("^[0-9a-f]{40}$")) and
                     .cancellation.observedHead != .head))))))) or
+          (.forkRefusalRecovery != null and .forkRefusalRecovery == $prior.forkRefusalRecovery and
+            $prior.phase == "intent" and $prior.accepted == false and .attempt == $prior.attempt and
+            (.accepted == true or .phase != "intent")) or
           (.recovery == null and $prior.recovery == null and $prior.phase == "intent" and
             .phase == "intent" and .route == "auto" and
             .cancellation.outcome == $outcome and .attempt == $prior.attempt)
@@ -706,8 +716,8 @@ merge_outcome_write() {
   next=$(printf 'Native PR merge outcome\n' | pr_git -c commit.gpgsign=false commit-tree "$tree" "${parents[@]}") || return 1
   if jq -e 'has("forkDispatchRefusal")' <<< "$record" >/dev/null; then
     merge_outcome_verify_fork_refusal "$next" .local || return 1
-  elif jq -e --arg previous "$MERGE_OUTCOME_OID" '.recovery.outcome == $previous' <<< "$record" >/dev/null &&
-    jq -e 'has("forkDispatchRefusal")' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+  elif jq -e 'has("forkDispatchRefusal")' <<< "${MERGE_OUTCOME_RECORD:-null}" >/dev/null &&
+    jq -e '.phase == "intent"' <<< "$record" >/dev/null; then
     merge_outcome_verify_fork_refusal "$MERGE_OUTCOME_OID" "git:$next" .local || return 1
   fi
   if pr_git symbolic-ref -q "$MERGE_OUTCOME_REF" >/dev/null 2>&1 ||

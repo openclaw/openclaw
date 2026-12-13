@@ -1421,12 +1421,13 @@ merge_run() {
   if [ -n "$legacy_directory" ]; then
     intent=$(printf '%s\n' "$intent" | jq -c --argjson legacy "$legacy_refusal" --arg actor "$recovery_actor" '.legacyRefusal=($legacy + {actor:$actor})') || return 1
   elif [ -n "$recovery_oid" ]; then
-    # The CAS consumes this explicit operator decision and retains the old intent.
-    # A separately qualified provider rejection never authorizes automatic retries.
     intent=$(printf '%s\n%s\n' "$intent" "$recovery_record" | jq -cse --arg outcome "$recovery_oid" \
       --arg actor "$recovery_actor" --arg replacement "$replacement_head" \
-      'select(length == 2) | .[1] as $previous | .[0] | .recovery=({outcome:$outcome,attempt:$previous.attempt,actor:$actor,reason:"explicit-operator-recovery"} +
-        if $replacement == "" then {} else {replacementHead:$replacement} end)') || return 1
+      'select(length == 2) | .[1] as $previous | .[0] |
+        if $previous | has("forkDispatchRefusal") then
+          .forkRefusalRecovery={outcome:$outcome,attempt:$previous.attempt,actor:$actor}
+        else .recovery=({outcome:$outcome,attempt:$previous.attempt,actor:$actor,reason:"explicit-operator-recovery"} +
+          if $replacement == "" then {} else {replacementHead:$replacement} end) end') || return 1
   fi
   if [ -n "$refusal" ]; then
     intent=$(printf '%s\n' "$intent" | jq -c --argjson refusal "$refusal" '.recovery.preDispatchRefusal=$refusal') || return 1
@@ -1440,11 +1441,24 @@ merge_run() {
     [ "$admission" = "$PR_WORKFLOW_ADMISSION_PROVENANCE" ] || {
       merge_outcome_stop "workflow binding changed before first admission"; return 1;
     }
+    if [ -n "$fork_source" ]; then
+      node "$script_parent_dir/pr-lib/merge-prior-ci.mjs" fork-recovery-reader "$admission" || return 1
+    fi
     intent=$(printf '%s\n' "$intent" | jq -c --argjson provenance "$admission" '.workflowAdmission=$provenance') || return 1
   fi
   if [ -n "${PR_WORKFLOW_RECOVERY_PROVENANCE:-}" ]; then
-    intent=$(printf '%s\n' "$intent" | jq -c --argjson provenance "$PR_WORKFLOW_RECOVERY_PROVENANCE" \
-      '.workflowRecovery=$provenance') || return 1
+    if [ -n "$refused_fork_source" ]; then
+      local provenance
+      provenance=$(pr_batch_wrapper_git workflow-recovery-provenance "$canonical_repo_root" "$pr" \
+        "$recovery_oid" "" "$PR_WORKFLOW_TRUST_ANCHOR" "$PR_WORKFLOW_SOURCE_REVISION") || return 1
+      [ "$provenance" = "$PR_WORKFLOW_RECOVERY_PROVENANCE" ] || {
+        merge_outcome_stop "workflow binding changed before fork refusal recovery"; return 1;
+      }
+      node "$script_parent_dir/pr-lib/merge-prior-ci.mjs" fork-recovery-reader "$provenance" || return 1
+      intent=$(jq -c --argjson workflow "$provenance" '.forkRefusalRecovery.workflow=$workflow' <<< "$intent") || return 1
+    else
+      intent=$(jq -c --argjson provenance "$PR_WORKFLOW_RECOVERY_PROVENANCE" '.workflowRecovery=$provenance' <<< "$intent") || return 1
+    fi
   fi
   if [ -n "$provider_rejection" ]; then
     intent=$(printf '%s\n' "$intent" | jq -c --argjson rejection "$provider_rejection" '.recovery.providerRejection=$rejection') || return 1

@@ -11,12 +11,28 @@ describePosix("persisted native v2 retention", () => {
     const f = fixture();
     const receipt = "18c9bf28063dc9c21c3f98b9eb9c936056ef4db9";
     const options = { cwd: f.repo, env: { ...gitEnv, GIT_NO_LAZY_FETCH: "1" } };
-    execFileSync("git", ["unpack-objects", "-q"], {
-      ...options,
-      input: readFileSync(
-        new URL("../fixtures/pr-merge-retention-compat/v2026.12.10.gitpack", import.meta.url),
-      ),
-    });
+    const archive = readFileSync(
+      new URL("../fixtures/pr-merge-retention-compat/v2026.12.10.objects", import.meta.url),
+      "utf8",
+    );
+    const ids = new Set<string>();
+    for (const record of archive.split(/(?=^@@ )/m)) {
+      const [header, type, oid] = /^@@ (blob|tree|commit) ([0-9a-f]{40})\n/.exec(record) ?? [];
+      if (!header || !type || !oid) {
+        throw new Error("Invalid archived Git object header");
+      }
+      const args =
+        type === "tree" ? ["mktree", "--missing"] : ["hash-object", "-w", "-t", type, "--stdin"];
+      const actual = execFileSync("git", args, {
+        ...options,
+        input: record.slice(header.length),
+        encoding: "utf8",
+      }).trim();
+      expect(actual).toBe(oid);
+      expect(f.git(["cat-file", "-t", oid])).toBe(type);
+      ids.add(oid);
+    }
+    expect(ids.size).toBe(16);
     f.git(["update-ref", outcomeRef, receipt, "0".repeat(40)]);
     const loaded = execFileSync(
       "bash",

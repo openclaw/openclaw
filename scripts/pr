@@ -1764,7 +1764,8 @@ Usage:
     They also permit same-head recovery for a native fork refusal recorded before dispatch, or the known prior-CI REST base-modified HTTP 405 rejection.
     This reruns current admin admission and retains the original captures; other admin failures remain fenced.
     --current-workflow explicitly selects current official main for cancelled-auto replacement,
-    same-head qualified HTTP 405 admin recovery, or --cancel-auto retirement; the retained binding remains unchanged.
+    qualified same-head admin recovery, or --cancel-auto retirement; the retained binding remains unchanged.
+    Fork admin admission and recovery must be completable by that binding without deleting the contributor branch.
     --replacement-head <SHA> --auto-merge retires an unaccepted prior-CI REST admin intent fenced by a different
     exact current head, then requests ordinary current-head auto-merge. It requires exact-head github_pending
     preparation and all normal required-check gates; it never reuses prior admin evidence.

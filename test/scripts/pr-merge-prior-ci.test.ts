@@ -1,7 +1,12 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { configureMerge, expectExit, writeLocal } from "./pr-merge-assertions.test-support.js";
+import {
+  configureMerge,
+  expectAncestors,
+  expectExit,
+  writeLocal,
+} from "./pr-merge-assertions.test-support.js";
 import { createMergeOutcomeFixtureHarness } from "./pr-merge-outcome.test-support.js";
 import { ciWorkflowTree, createPriorCiCandidateFactory } from "./pr-merge-prior-ci.test-support.js";
 
@@ -391,9 +396,10 @@ describePosix("explicit prior-CI admin landing", () => {
       phase: "complete",
       accepted: true,
       head: f.head,
-      recovery: { outcome: refusalOid },
+      forkRefusalRecovery: { outcome: refusalOid },
     });
     const complete = f.git(["rev-parse", outcomeRef]);
+    expectAncestors(f, [intentOid, refusalOid], complete);
     expectExit(f.run());
     expectExit(f.adminPriorCi(f.path, true, refusalOid), 1);
     expect(f.git(["rev-parse", outcomeRef])).toBe(complete);

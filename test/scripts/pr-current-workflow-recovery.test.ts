@@ -459,6 +459,73 @@ describePosix("current-workflow selection handoff", () => {
 });
 
 describePosix("current-main recovery of a retained workflow", () => {
+  it("completes an interrupted same-head fork admin recovery without redispatch", () => {
+    const { f, source, current, retainedDirectory } = firstAdmission();
+    const binding = f.git(["rev-parse", bindingRef]);
+    const fork = f.fork();
+    const state = f.state();
+    state.retentionForkRepository.delete_branch_on_merge = false;
+    Object.assign(state.priorCi.sourceRepository, state.retentionForkRepository);
+    state.forkMetadataAtIntent = { delete_branch_on_merge: true };
+    f.save(state);
+    expectExit(runCurrent(f, { admin: f.path }), 1);
+    const refusal = f.git(["rev-parse", outcomeRef]);
+    const refused = f.record();
+    expect(refused).toMatchObject({
+      accepted: false,
+      forkDispatchRefusal: { gate: "fork-protection" },
+    });
+    expect(f.state()).toMatchObject({ mutations: 0, posts: 0 });
+
+    const restored = f.state();
+    restored.retentionForkRepository.delete_branch_on_merge = false;
+    restored.retentionSourceRepository!.delete_branch_on_merge = false;
+    f.save(restored);
+    const interrupted = expectExit(runCurrent(f, { outcome: refusal, admin: f.path }), 1);
+    const receipt = f.git(["rev-parse", outcomeRef]);
+    const accepted = f.record();
+    expect(accepted, interrupted.output).toMatchObject({
+      phase: "commenting",
+      route: "admin",
+      accepted: true,
+      head: f.head,
+      landed: f.state().pr.mergeCommit?.oid,
+    });
+    expect(f.git(["rev-parse", bindingRef])).toBe(binding);
+    const captures = f.captures();
+    expect(captures.map(([name]) => name)).toContain(`merge-output.${accepted.attempt}.log`);
+    f.recover();
+    f.useScripts(join(retainedDirectory, "scripts"));
+    f.workflowSource(source, retainedDirectory);
+    expectExit(f.run());
+    expect(f.record()).toMatchObject({ phase: "commented", landed: accepted.landed });
+    f.git(["worktree", "remove", "--force", f.worktree]);
+    f.git(["branch", "-D", "pr-123-prep", "pr-123"]);
+    expectExit(f.complete(f.git(["rev-parse", outcomeRef])));
+    expect(f.record()).toMatchObject({
+      phase: "complete",
+      landed: accepted.landed,
+      priorCiAdmin: accepted.priorCiAdmin,
+      forkRefusalRecovery: accepted.forkRefusalRecovery,
+    });
+    expect(accepted.forkRefusalRecovery).toMatchObject({
+      outcome: refusal,
+      attempt: refused.attempt,
+      workflow: { binding, from: source, to: current },
+    });
+    expectAncestors(
+      f,
+      [refused.forkDispatchRefusal.intent, refusal, binding, source, current, receipt],
+      outcomeRef,
+    );
+    expectCapturedFiles(f, captures, outcomeRef);
+    expect(JSON.parse(f.git(["show", `${receipt}:outcome.json`]))).toEqual(accepted);
+    expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
+    for (const remote of [f.remote, fork]) {
+      expect(f.git(["--git-dir=" + remote, "rev-parse", "refs/heads/topic"])).toBe(f.head);
+    }
+  });
+
   it.each([false, true])(
     "retains current-workflow retirement through concurrent merge=%s",
     (merged) => {
