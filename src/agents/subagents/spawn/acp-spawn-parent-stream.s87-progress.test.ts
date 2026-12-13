@@ -200,7 +200,9 @@ describe("ACP relay progress coalescing (S-87)", () => {
     // Bounded by the finite progress categories: one item slot and one commentary
     // slot — far below the 20-slot cap even after 100 flushes. Assert the exact
     // expected keys so a broken fixture or a return to an unbounded key fails.
-    expect([...progressKeys].toSorted()).toEqual([
+    expect(
+      [...progressKeys].toSorted((left, right) => String(left).localeCompare(String(right))),
+    ).toEqual([
       "acp-spawn:run-bounded-kinds:progress:assistant:commentary",
       "acp-spawn:run-bounded-kinds:progress:item",
     ]);
