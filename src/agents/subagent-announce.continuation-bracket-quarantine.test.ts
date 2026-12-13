@@ -3122,6 +3122,112 @@ describe("a bracket election that an earlier build's bare row leaves unproven", 
       expect(unavailEmptyOutcome).toBe("election_unresolved");
       expect(unavailEmptyMarked).toBe(1);
       expect(coordinatorTracker.callsByRunId.get(unavailEmpty.runId) ?? 0).toBe(0);
+
+      // Silent miss on real pre-wake path: missing raw evidence on a silent reply MUST stay
+      // unknown/unavailable, block runDescendantWake, and retain custody.
+      const silentMissParent = await spawnRun();
+      const silentMissChild = await spawnRun({
+        requester: {
+          sessionKey: silentMissParent.childSessionKey,
+          agentId: silentMissParent.childAgentId,
+          queueKey: silentMissParent.childSessionKey,
+        },
+      });
+      const silentMissEndedAt = await markRunEnd();
+      await endRun(silentMissChild, silentMissEndedAt - 1, "child finished");
+      await waitFor(
+        () => getSubagentRunByRunId(silentMissChild.runId)?.cleanupHandled === true,
+        10_000,
+      );
+      await settle(200);
+      const silentMissEntry = getSubagentRunByRunId(silentMissParent.runId)!;
+      subagentRuns.set(silentMissParent.runId, {
+        ...silentMissEntry,
+        wakeOnDescendantSettle: true,
+        continuationBracketPresence: undefined,
+        continuationElectionPending: undefined,
+        execution: {
+          ...silentMissEntry.execution,
+          status: "terminal",
+          endedAt: silentMissEndedAt,
+          outcome: { status: "ok" },
+        },
+        completion: {
+          required: true,
+          resultText: null,
+          terminalReply: { disposition: "silent" },
+        },
+      });
+      let silentMissMarked = 0;
+      const silentMissOutcome = await runSubagentAnnounceFlow({
+        childSessionKey: silentMissParent.childSessionKey,
+        childAgentId: silentMissParent.childAgentId,
+        childRunId: silentMissParent.runId,
+        requesterSessionKey: rootRequester.sessionKey,
+        requesterAgentId: rootRequester.agentId,
+        requesterDisplayKey: "root",
+        task: silentMissParent.task,
+        timeoutMs: 30_000,
+        cleanup: "keep",
+        endedAt: silentMissEndedAt,
+        outcome: { status: "ok" },
+        wakeOnDescendantSettle: true,
+        terminalReply: { disposition: "silent" },
+        onContinuationElectionUnresolved: () => {
+          silentMissMarked += 1;
+        },
+      });
+      expect(silentMissOutcome).toBe("election_unresolved");
+      expect(silentMissMarked).toBe(1);
+      expect(descendantWakeStub.wokeCallsByRunId.get(silentMissParent.runId) ?? 0).toBe(0);
+      expect(getSubagentRunByRunId(silentMissParent.runId)).toBeDefined();
+      expect(coordinatorTracker.callsByRunId.get(silentMissParent.runId) ?? 0).toBe(0);
+
+      // Transient miss on a plain bracket-free reply while disabled: once the authoritative plain
+      // transcript is readable again, retry clears pending instead of looping forever.
+      const transientPlain = await spawnRun();
+      const transientPlainEndedAt = await markRunEnd();
+      const transientPlainEntry = getSubagentRunByRunId(transientPlain.runId)!;
+      subagentRuns.set(transientPlain.runId, {
+        ...transientPlainEntry,
+        continuationElectionPending: true,
+        execution: {
+          ...transientPlainEntry.execution,
+          status: "terminal",
+          endedAt: transientPlainEndedAt,
+          outcome: { status: "ok" },
+        },
+        completion: {
+          required: true,
+          resultText: "Plain answer.",
+          terminalReply: { disposition: "visible", text: "Plain answer." },
+        },
+      });
+      await writeRealRunTranscript(transientPlain, transientPlainEndedAt, ["Plain answer."]);
+      setRuntimeConfigSnapshot(makeConfig({ continuationEnabled: false }));
+      let transientPlainResolved = 0;
+      const transientPlainOutcome = await runSubagentAnnounceFlow({
+        childSessionKey: transientPlain.childSessionKey,
+        childAgentId: transientPlain.childAgentId,
+        childRunId: transientPlain.runId,
+        requesterSessionKey: rootRequester.sessionKey,
+        requesterAgentId: rootRequester.agentId,
+        requesterDisplayKey: "root",
+        task: transientPlain.task,
+        timeoutMs: 30_000,
+        cleanup: "keep",
+        endedAt: transientPlainEndedAt,
+        outcome: { status: "ok" },
+        hasPendingContinuationElection: true,
+        suppressRequesterPost: true,
+        terminalReply: { disposition: "visible", text: "Plain answer." },
+        onContinuationElectionResolved: () => {
+          transientPlainResolved += 1;
+        },
+      });
+      setRuntimeConfigSnapshot(makeConfig({ continuationEnabled: true }));
+      expect(transientPlainOutcome).toBe("delivered");
+      expect(transientPlainResolved).toBe(1);
     },
   );
 
