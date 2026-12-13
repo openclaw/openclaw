@@ -651,6 +651,10 @@ function Run(props: {
         formatDurationHuman(props.entry.durationMs, t("common.na")))
       : null;
   const error = () => formatUiExternalText(props.entry.error);
+  const distinctError = () => {
+    const text = error();
+    return text && text === summary() && text === flattenMarkdownToPlainText(text) ? "" : text;
+  };
   const deliveryError = () => {
     const text = formatUiExternalText(props.entry.deliveryError);
     return text === error() ? "" : text;
@@ -742,7 +746,7 @@ function Run(props: {
           </Show>
         )}
       </Show>
-      <Show when={error()}>
+      <Show when={distinctError()}>
         {(message) => (
           <div class="cron-run-entry__body">
             <RunError error={message()} />

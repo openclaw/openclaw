@@ -144,6 +144,51 @@ describe("cron view run history", () => {
     ).toEqual(["Show details"]);
   });
 
+  it.each(["job", "overview"])(
+    "shows a matching execution error once in %s history",
+    async (scope) => {
+      const error = "The report source is unavailable.";
+      const container = await renderView(
+        {
+          runs: [
+            createRun({ ts: 3, status: "error", summary: error, error }),
+            createRun({ ts: 2, status: "error", summary: "Report failed", error }),
+            createRun({ ts: 1, status: "error", error }),
+          ],
+        },
+        scope,
+      );
+      const entries = container.querySelectorAll(".cron-run-entry");
+      expect(entries).toHaveLength(3);
+      const check = () => {
+        for (const entry of entries) {
+          expect(entry.textContent?.split(error)).toHaveLength(2);
+        }
+        expect(entryText(entries[0], "summary")).toContain(error);
+        expect(entryText(entries[1], "summary")).toContain("Report failed");
+      };
+      check();
+      for (const entry of entries) {
+        getElement(entry, ".cron-run-entry__header", HTMLButtonElement).click();
+      }
+      await vi.waitFor(() =>
+        expect(
+          container.querySelectorAll(".cron-run-entry__header[aria-expanded=true]"),
+        ).toHaveLength(3),
+      );
+      check();
+    },
+  );
+
+  it("keeps literal diagnostics when Markdown changes the summary", async () => {
+    const error = "Missing **input**";
+    const container = await renderView({
+      runs: [createRun({ status: "error", summary: error, error })],
+    });
+    const entry = container.querySelector(".cron-run-entry");
+    expect(entry?.querySelector(".cron-run-entry__error")?.textContent).toContain(error);
+  });
+
   it("keeps distinct delivery explanations and drops copies of the run error", async () => {
     const container = await renderView({
       runs: [
