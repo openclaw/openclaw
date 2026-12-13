@@ -339,7 +339,6 @@ it("settles a budget sweep without waiting for a write-free reader pass", async 
       appendManaged(arrival);
     },
     () => append("session-1", [trigger], maxGlobalRuntimeBytes),
-    // Let a regressed sweep finish once the competing writer goes quiet.
     4,
     true,
   );
@@ -560,7 +559,6 @@ it("retains the same newest runs when eviction spans several selection pages", a
       const insert = db.prepare(`INSERT INTO trajectory_runtime_events
         (session_id, seq, run_id, event_json, created_at) VALUES ('history', ?, ?, ?, ?)`);
       for (let index = 0; index < 200; index++) {
-        // Reverse time order forces selection to replace earlier candidates.
         insert.run(index, `run-${String(index).padStart(5, "0")}`, payload, now - index - 1);
       }
     },

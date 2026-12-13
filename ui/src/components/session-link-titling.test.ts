@@ -586,7 +586,6 @@ describe("SessionLinkTitler", () => {
         "_blank",
       );
       expect(host.querySelector("code")?.parentElement?.tagName).not.toBe("A");
-      // Roster-resolved links never need a title request.
       expect(request).not.toHaveBeenCalledWith("controlUi.sessionPreview", expect.anything());
     } finally {
       observer.disconnect();

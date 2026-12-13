@@ -38,7 +38,6 @@ suite.define(() => {
             sessionRow("agent:research:first", "Research first", pageSize + 3),
             sessionRow("agent:research:second", "Research second", 2),
           ];
-          // Scheduled sessions occupy the server page while normal sidebar filters hide them.
           const scheduledRows = Array.from({ length: pageSize - 2 }, (_, index) =>
             sessionRow(
               `agent:research:cron:history-${index}`,
@@ -104,7 +103,6 @@ suite.define(() => {
           await ui.visible(rowFor(original.key));
 
           if (operation === "rename" && filter === "All") {
-            // Navigate around the pending modal through same-document browser history.
             const originalUrl = page.url();
             const connections = await ui.requestCount(gateway, "connect");
             await selectResearchAgent();
@@ -247,7 +245,6 @@ suite.define(() => {
           } else {
             await ui.visible(rowFor(original.key));
           }
-          // An older conversation discovered while away must extend even a retained page window.
           const olderRow = sessionRow("agent:research:older", "Research older conversation", 1);
           const returnedResearchRows = [newRow, ...researchInventory, olderRow];
           await gateway.setMethodResponse("sessions.list", responseFor(returnedResearchRows));

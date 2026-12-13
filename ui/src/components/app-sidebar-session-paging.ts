@@ -36,7 +36,6 @@ export async function loadMoreSidebarSessions(host: AppSidebarOwner): Promise<vo
   const previousGroups = new Map(
     host.zonedVisibleSections(rows).sections.map((group) => [group.id, group]),
   );
-  // Server pages include workers and scheduled/system sessions hidden by the projection.
   for (;;) {
     const more = await host.sessionData.loadMoreSidebarSessions();
     if (

@@ -11,7 +11,6 @@ import { workshopPluginConfig } from "./src/test-support.js";
 
 const runtime = { log() {}, error() {}, exit() {} };
 
-/** The check exactly as the core health-check bridge registers it. */
 function registeredCheck(): HealthCheck {
   const registered: HealthCheck[] = [];
   registerSkillWorkshopDoctorChecks({
@@ -24,7 +23,6 @@ function registeredCheck(): HealthCheck {
 
 describe("skill-workshop/tool-policy", () => {
   const workshopCheck = registeredCheck();
-  // Workshop defaults to auto, so an absent setting already enables learning.
   const context = (cfg: OpenClawConfig, mode: "doctor" | "lint" = "doctor") => ({
     mode,
     runtime,
@@ -45,7 +43,6 @@ describe("skill-workshop/tool-policy", () => {
     { deny: ["skill-workshop"] },
     { enabled: false },
   ])("reports nothing when %o keeps the skill-workshop plugin off", async (plugins) => {
-    // No Workshop entry: the default autonomous mode must not imply the operator wants it.
     expect(await detect({ plugins, tools: { profile: "messaging" } })).toEqual([]);
   });
 

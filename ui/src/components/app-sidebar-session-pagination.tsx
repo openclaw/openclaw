@@ -39,8 +39,6 @@ export default function SessionPagination(params: {
     if (!scroller) {
       return;
     }
-    // The viewport must scroll down across the list's end. A layout change
-    // (like Collapse) can move the end into view without crossing it by scroll.
     const viewportTop = scroller.getBoundingClientRect().top;
     const viewportBottom = viewportTop + scroller.clientHeight;
     const bounds = end.getBoundingClientRect();
@@ -99,13 +97,6 @@ export function RosterLoadMore(props: {
           ? "chat.selectors.loadMoreSessions"
           : "chat.selectors.loadMoreRosterSessions",
     );
-  // One page per entry into view: the button has to leave and come back before
-  // the next load, so a page whose rows land off-screen or a failed load never
-  // turns into a request loop. The button stays as the manual fallback.
-  // Grouped and people-sorted views place older rows inside earlier sections,
-  // so they keep the explicit button. The flat list mostly appends; when
-  // Created order or catalog sections put a page above the fold, this still
-  // loads at most one page per entry into view.
   createIntersectionObserver(
     () => {
       const target = button();

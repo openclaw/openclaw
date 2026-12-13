@@ -5,8 +5,6 @@ import { DEFAULT_OPENCLAW_BROWSER_COLOR } from "../constants.js";
 import type { ResolvedBrowserProfile } from "../profile.types.js";
 import type { BrowserEngineAdapter, BrowserEngineDescriptor, BrowserEngineId } from "./types.js";
 
-// Start with semantic browsing and rendered screenshots. Other domains may
-// acknowledge unsupported commands, so a CDP handshake is not proof of support.
 const SEMANTIC_ROUTES = new Set([
   "/",
   "/doctor",
@@ -50,7 +48,6 @@ export function createExternalCdpEngine(
         return options.screenshots === true;
       }
       if (path === "/operator/input") {
-        // The route answers from profile capabilities with the code the panel falls back on.
         return true;
       }
       if (!SEMANTIC_ROUTES.has(path)) {
@@ -75,8 +72,6 @@ export function createExternalCdpEngine(
       );
     },
     capabilities(profile) {
-      // External engines own targets within a CDP connection. Rendering
-      // does not imply Chromium visual-action compatibility.
       return {
         mode: "lightweight-cdp",
         isRemote: !profile.cdpIsLoopback,
@@ -113,8 +108,6 @@ function resolveExternalCdpProfile(
   profileName: string,
   profile: BrowserProfileConfig,
 ): ResolvedBrowserProfile {
-  // Also validate here: callers can resolve programmatic config without
-  // passing through the persisted-config schema first.
   const endpoint = profile.cdpUrl ? URL.parse(profile.cdpUrl) : null;
   if (!endpoint || !["ws:", "wss:"].includes(endpoint.protocol)) {
     throw new Error(

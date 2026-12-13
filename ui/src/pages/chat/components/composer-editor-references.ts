@@ -9,8 +9,6 @@ import {
 import { composerSessionExtension, sessionLinkDecorations } from "./composer-editor-sessions.ts";
 import { composerSkillExtension } from "./composer-editor-skills.ts";
 
-/** The lazy integration boundary composes features through native CM extensions.
- * Recipient identity remains mention-owned; skills derive from canonical text. */
 export function mountReferenceComposerEditor(
   input: HTMLTextAreaElement,
   mentions: () => readonly HumanMention[],

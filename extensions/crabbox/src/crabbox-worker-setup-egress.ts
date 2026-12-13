@@ -59,7 +59,6 @@ export function createCrabboxSetupCommandRunner(params: {
   };
 }
 
-/** The lease receives sentinels and public trust only; the upstream grant stays in the host child. */
 export async function runCrabboxSetupEgress(
   params: LeaseCommandContext & {
     secrets: Readonly<Record<string, SecretRef>>;

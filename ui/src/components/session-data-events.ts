@@ -35,7 +35,6 @@ export const loadSidebarPagination = lazyModule(async () => {
   return { loadMoreSidebarSessions, pageSidebarSessions };
 });
 
-// Chat panes announce catalog adoptions so rows bind immediately.
 export function subscribeSessionCatalogBrowserEvents(
   onContinued: EventListener,
   onPageActivation: EventListener,
@@ -68,7 +67,6 @@ export function publishScopedSessionError(
   error: unknown,
 ): void {
   if (owner.isSessionMutationScopeCurrent(scope)) {
-    // Action failures toast; dialogs read the retained message for their inline alert.
     owner.sessionMutationError = formatUiError(error);
     showToast({ severity: "error", placement: "top-right", message: owner.sessionMutationError });
   }
@@ -81,7 +79,6 @@ export function subscribeSidebarAgentSessionCaches(
 ): () => void {
   const synchronize = () => {
     const roster = agents.state.agentsList;
-    // A null roster is transient during reconnect; only a concrete list can evict agent caches.
     if (roster) {
       const agentIds = roster.agents.map((agent) => agent.id);
       const retainedAgentIds = new Set(agentIds.map(normalizeAgentId));
@@ -97,7 +94,6 @@ export function subscribeSidebarAgentSessionCaches(
     }
   };
   synchronize();
-  // Prune removed-agent caches before publishing the owner update.
   return agents.subscribe(() => {
     synchronize();
     notify();
@@ -159,7 +155,6 @@ export function subscribeFilteredSidebarSessions(
     if (!isCurrent()) {
       return;
     }
-    // Keep visible rows across reconnect until the new connection owns a fresh list.
     if (owner.context?.gateway.snapshot.phase !== "connected" && !snapshot.result) {
       return;
     }

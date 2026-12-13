@@ -11,7 +11,6 @@ export function isGatewayRequestError(error: unknown): error is Error & {
   gatewayCode: string;
   details?: unknown;
 } {
-  // Host and plugin have independent module graphs; constructor identity is not a wire contract.
   return error instanceof Error && "gatewayCode" in error && "code" in error;
 }
 

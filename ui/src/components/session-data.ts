@@ -78,7 +78,6 @@ const chipUnreadQuery = {
   backgroundOnly: true,
 } satisfies SessionListScope;
 
-/** Gateway-backed session-list and external-catalog data ownership. */
 export class SessionDataOwner implements SessionCatalogDataOwner {
   sessionCatalogs: SessionCatalog[] = [];
   pendingCatalogArchives: ReadonlySet<string> = new Set();
@@ -194,7 +193,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       this.synchronizeSessions(sessions);
       this.requestSessionDataUpdate();
     };
-    // State owners remain synchronous; only publication is coalesced to a frame.
     const stops = [gateway.subscribe(onGateway)];
     onGateway();
     stops.push(sessions.subscribe(onSessions));
@@ -281,7 +279,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
 
   resultForAgent(agentId: string): SessionsListResult | null {
     const selected = normalizeAgentId(agentId);
-    // The current window, even while empty/loading, supersedes its cached result.
     return this.sessionsAgentId === null || selected === normalizeAgentId(this.sessionsAgentId)
       ? this.sessionsResult
       : (this.sessionResultsByAgent[selected] ?? null);
@@ -289,11 +286,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
 
   connect(): () => void {
     this.disconnect(true);
-    // The Solid component owns one application context for this mount.
     this.stopSources = this.connectSources();
     this.active = true;
     this.synchronize();
-    // Initial owner facets must settle before the first attached query observes them.
     this.synchronizePresentedSessions();
     if (this.inputs.navigationVisible && this.inputs.shouldPublishSessionData()) {
       this.notify();
@@ -316,7 +311,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       this.stopRoster?.();
       this.roster?.setInvolvingMe(false);
       this.roster = roster;
-      // Adopt roster facts synchronously before frame-coalesced view publication.
       this.stopRoster = roster?.subscribe(this.requestSessionDataUpdate);
       this.updateSessions(this.context.sessions);
       this.requestSessionDataUpdate();
@@ -343,7 +337,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const scope = this.readPresentationScope();
     if (scope.some((value, index) => value !== this.presentationScope[index])) {
       this.presentationScope = scope;
-      // A changed presentation scope admits current facts before its rows render.
       this.inputs.shouldPublishSessionData();
     }
   }
@@ -372,7 +365,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     if (!this.sessionLineageVisible) {
       return;
     }
-    // Discovery can advance without changing displayed rows; admit it before the frame gate.
     if (isSessionRouteId(this.inputs.activeRouteId)) {
       void this.loadActiveSessionLineage(this.inputs.getRouteSessionKey());
     }
@@ -393,7 +385,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.stopChipUnread = undefined;
     this.roster?.setInvolvingMe(false);
     this.roster = undefined;
-    // A provider replacement releases the view while retaining its sidebar owner.
     if (retainOwner) {
       return;
     }
@@ -441,11 +432,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const foreground =
       selection === this.agentSelectionSource &&
       selection.intentRevision !== this.agentSelectionIntentRevision;
-    // Consume same-agent intent too, before a later automatic scope change can reuse it.
     this.agentSelectionSource = selection;
     this.agentSelectionIntentRevision = selection.intentRevision;
     const nextAgentId = normalizeAgentId(this.inputs.expandedAgentId());
-    // A reconnect cannot revoke ownership until its replacement hello is authoritative.
     const nextCatalogAgentId =
       resolveSessionCatalogAgentId(this) ??
       (context.gateway.snapshot.phase !== "connected" ? this.sessionCatalogAgentId : null);
@@ -478,7 +467,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.sessionCatalogRefreshStatus = createPanelRefreshStatus();
 
     if (agentChanged || catalogAgentChanged || relationChanged) {
-      // Catalog cursors and rows belong to the selected agent, not just its host.
       this.sessionCatalogs =
         relationChanged && !agentChanged && !catalogAgentChanged
           ? this.sessionCatalogs.map((catalog) =>
@@ -488,7 +476,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       this.sessionCatalogPageDepths.clear();
     }
     if (agentChanged && !ownsCurrentCanonicalList) {
-      // A replacement capability may publish its new-agent list before selection synchronizes.
       this.clearSessionCache();
     }
     this.bindSessionList();
@@ -541,15 +528,12 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const snapshot = sessions.state;
     const listError = sessions.canonicalListError;
     const listErrorChanged = listError !== this.observedCanonicalListError;
-    // Observe hidden failures too, so a later filter change cannot replay them.
     this.observedCanonicalListError = listError;
     if (sessions.presentation.resultCached) {
       return;
     }
     if (this.childSessionCanonicalListRevision !== sessions.canonicalListRevision) {
       this.childSessionCanonicalListRevision = sessions.canonicalListRevision;
-      // Observed child queries own their freshness. Only unobserved, collapsed
-      // snapshots lose their presentation lease when the canonical list refreshes.
       this.loadedChildSessionKeys = new Set(
         [...this.loadedChildSessionKeys].filter((key) => this.childSessionQueries.has(key)),
       );
@@ -610,8 +594,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const available = isGatewayAvailable(gateway.snapshot);
     const becameAvailable = available && !this.gatewayAvailable;
     this.gatewayAvailable = available;
-    // Presence updates preserve in-flight pages, but a new authority projection
-    // can revoke catalog ownership without replacing the socket client.
     if (!sourceOrClientChanged && !connectionChanged) {
       this.synchronizeSessionScope();
       this.synchronizeOwnerSessionCounts();
@@ -641,7 +623,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     }
     this.requestSessionDataUpdate();
     if (sourceOrClientChanged) {
-      // Session rows belong to the logical Gateway, not one replaceable socket client.
       if (sessionSourceChanged) {
         this.clearSessionCache();
       }
@@ -720,7 +701,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     ]);
   }
 
-  /** Gateway time crossed a saved pin's wake outside the sidebar window. */
   wakeSidebarSessions = (): void =>
     this.inputs.sidebarAgentsMode === "roster"
       ? rosterActivityStore(this.context).wake()
@@ -830,8 +810,6 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     this.retireFilteredSessions();
     this.sessionsLoading = false;
     this.visibleSessionLimits = new Map();
-    // A filter transition owns a new child/lineage generation; otherwise a
-    // pending request from the retired view can repopulate its cleared rows.
     this.resetChildSessionState();
     this.sessionResultsByAgent = {};
     if (!hasSidebarListFilter(this.inputs)) {

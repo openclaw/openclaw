@@ -1,10 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-pin-policy-measure.ts
- * [--source /absolute/path/session-pin-policy.ts] [--iterations 20] [--samples 5]
- * Compare the same workload against base and candidate, alternating launch order.
- * Each iteration checks 10k entries: 80% finished subagents, 20% pinned dashboards
- * parented to their agent main. Timing and allocation use separate passes.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
