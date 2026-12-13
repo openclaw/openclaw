@@ -3,7 +3,6 @@ import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../agents/prepared-model-runtime-generation-scope.js";
 import { getPreparedModelFactsRevision } from "../agents/prepared-model-runtime.publication-events.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
-import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
 import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -49,16 +48,14 @@ const routeKey = (agentId: string, entry: SessionSelection | undefined) =>
   ]);
 
 type PreparedSessionUtilityRoute = {
-  key: string;
   primary: SessionPrimary;
   ref: string | undefined;
-  publication: object;
-  catalog: number | undefined;
-  metadata: ReturnType<typeof getProcessGatewayPluginMetadataSnapshot>;
 };
 const routesByConfigRevision = new WeakMap<
   object,
-  Pick<PreparedSessionUtilityRoute, "catalog" | "metadata"> & {
+  {
+    catalog: number;
+    metadata: ReturnType<typeof getProcessGatewayPluginMetadataSnapshot>;
     routes: LruCache<PreparedSessionUtilityRoute>;
   }
 >();
@@ -86,12 +83,8 @@ export function prepareSessionUtilityRoute(
         ? captured.sessionPrimary
         : resolveSessionUtilityPrimary(cfg, agentId, entry);
       return {
-        key,
         primary,
         ref: resolveUtilityModelRefForAgent({ cfg, agentId, ...primary }),
-        publication: publication ?? cfg,
-        catalog: readUtilityModelSetting(cfg, agentId).kind === "auto" ? catalog : undefined,
-        metadata,
       };
     };
     if (!routes) {
@@ -117,16 +110,6 @@ export function prepareSessionUtilityRoute(
   }
   return route;
 }
-
-export const sessionUtilityRouteIsCurrent = (
-  route: PreparedSessionUtilityRoute,
-  agentId: string,
-  entry: SessionSelection,
-  original: SessionSelection,
-) =>
-  (route.catalog === undefined || route.catalog === getPreparedModelFactsRevision()) &&
-  route.metadata === getProcessGatewayPluginMetadataSnapshot() &&
-  (entry === original || routeKey(agentId, entry) === route.key);
 
 export function resolveSessionUtilityPrimary(
   cfg: OpenClawConfig,

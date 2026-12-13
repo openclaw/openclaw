@@ -12,6 +12,7 @@ import {
   prepareSandboxWorkspaceForSession,
   resolveSandboxContext,
 } from "../../agents/sandbox/context.js";
+import type { SandboxFsBridge } from "../../agents/sandbox/fs-bridge.types.js";
 import { slugifySessionKey } from "../../agents/sandbox/shared.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -27,13 +28,17 @@ import { retryAsync } from "../../infra/retry.js";
 import { normalizeScpRemoteHost, normalizeScpRemotePath } from "../../infra/scp-host.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { resolveChannelRemoteInboundAttachmentRoots } from "../../media/channel-inbound-roots.js";
-import { resolveStagedInputMaxBytes } from "../../media/configured-max-bytes.js";
+import {
+  resolveChannelMediaLimit,
+  resolveStagedInputMaxBytes,
+} from "../../media/configured-max-bytes.js";
 import { buildInboundMediaUriFromPath } from "../../media/inbound-media-path.js";
 import { normalizeMediaFacts } from "../../media/media-facts.js";
 import { parseInboundMediaUri, resolveInboundMediaReference } from "../../media/media-reference.js";
 import {
   STAGED_INPUT_GITIGNORE,
   ensureStagedInputDirectory,
+  formatRemoteStagingUnavailable,
   stagedInputDirectory,
   stagedInputFileName,
 } from "../../media/staged-inputs.js";
@@ -49,6 +54,8 @@ const SCP_STDERR_TAIL_CHARS = 16_384;
 // partial failures without matching rewritten strings back to source paths.
 export type StageSandboxMediaResult = {
   staged: ReadonlyMap<number, string>;
+  /** Inputs already above the buffered remote copy limit; each value is the prompt note. */
+  unavailable?: ReadonlyMap<number, string>;
 };
 
 const EMPTY_STAGE_RESULT: StageSandboxMediaResult = { staged: new Map() };
@@ -63,6 +70,7 @@ type StageSandboxMediaParams = {
   skillsSnapshot?: SkillSnapshot;
   /** Borrowed from the caller, which retains and disposes its live workspace ownership. */
   preparedWorkspace?: NonNullable<Awaited<ReturnType<typeof prepareSandboxWorkspaceForSession>>>;
+  preparedBridge?: SandboxFsBridge;
   remoteMediaMode?: "sandbox-or-cache" | "cache";
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
@@ -111,11 +119,22 @@ async function stageSandboxMediaIntoWorkspace(
     abortSignal?.throwIfAborted();
     params.assertCurrent?.();
   };
-  const stagingMaxBytes = resolveStagedInputMaxBytes(
-    cfg,
-    ctx.Surface ?? ctx.Provider,
-    ctx.AccountId,
-  );
+  const channel = ctx.Surface ?? ctx.Provider;
+  const resolveStagingLimits = () => {
+    const stagingMaxBytes = resolveStagedInputMaxBytes(cfg, channel, ctx.AccountId);
+    // A streamed copy may take whatever the channel admitted for download; the buffered SSH
+    // bridge copy keeps the staging cap.
+    const channelLimit = channel
+      ? resolveChannelMediaLimit({ cfg, channel, accountId: ctx.AccountId })
+      : undefined;
+    return {
+      stagingMaxBytes,
+      streamedStagingMaxBytes:
+        channelLimit && channelLimit.source !== "default"
+          ? Math.max(stagingMaxBytes, channelLimit.maxBytes)
+          : stagingMaxBytes,
+    };
+  };
   assertInputCurrent();
   const media = normalizeMediaFacts(ctx.media);
   const pathEntries = media.flatMap((fact, index) =>
@@ -148,6 +167,7 @@ async function stageSandboxMediaIntoWorkspace(
     assertCurrent: assertInputCurrent,
   };
   const sshSandbox =
+    !params.preparedBridge &&
     !forceRemoteCache &&
     resolveSandboxConfigForAgent(
       cfg,
@@ -168,7 +188,7 @@ async function stageSandboxMediaIntoWorkspace(
     preparedWorkspace?.assertCurrent();
   };
   assertCurrent();
-  const remoteBridge = sshSandbox?.fsBridge;
+  const remoteBridge = params.preparedBridge ?? sshSandbox?.fsBridge;
   if (sshSandbox && !remoteBridge) {
     throw new Error("SSH sandbox has no filesystem bridge for inbound media staging");
   }
@@ -198,6 +218,7 @@ async function stageSandboxMediaIntoWorkspace(
 
   const usedNames = new Set<string>();
   const staged = new Map<number, string>();
+  const unavailable = new Map<number, string>();
   const stagedUrls = new Map<number, string>();
   const inputDirectory = stagedInputDirectory(crypto.randomUUID());
   let stagingReady = false;
@@ -226,6 +247,7 @@ async function stageSandboxMediaIntoWorkspace(
 
   for (const entry of pathEntries) {
     assertCurrent();
+    const { stagingMaxBytes, streamedStagingMaxBytes } = resolveStagingLimits();
     const source = await resolveStageableMediaSource(entry.path);
     if (!source) {
       console.warn(`Staging skipped for ${entry.path}: unable to resolve a stageable source`);
@@ -251,10 +273,10 @@ async function stageSandboxMediaIntoWorkspace(
         let clone: "auto" | "never";
         {
           await using opened = await openLocalFileSafely({ filePath: sourcePath });
-          if (opened.stat.size > stagingMaxBytes) {
+          if (opened.stat.size > streamedStagingMaxBytes) {
             throw new FsSafeError(
               "too-large",
-              `file exceeds limit of ${stagingMaxBytes} bytes (got ${opened.stat.size})`,
+              `file exceeds limit of ${streamedStagingMaxBytes} bytes (got ${opened.stat.size})`,
             );
           }
           // Small inputs cost less to copy; reserve clone setup for bulk transfers.
@@ -263,12 +285,22 @@ async function stageSandboxMediaIntoWorkspace(
         await prepareDestination();
         await destination.root.copyIn(relativeDest, sourcePath, {
           clone,
-          maxBytes: stagingMaxBytes,
+          maxBytes: streamedStagingMaxBytes,
           mkdir: false,
           overwrite: false,
           signal: abortSignal,
         });
         return;
+      }
+      {
+        await using opened = await openLocalFileSafely({ filePath: sourcePath });
+        if (opened.stat.size > stagingMaxBytes) {
+          throw new FsSafeError(
+            "too-large",
+            `file exceeds limit of ${stagingMaxBytes} bytes (got ${opened.stat.size})`,
+            { details: { sizeBytes: opened.stat.size } },
+          );
+        }
       }
       const { buffer } = await readLocalFileSafely({
         filePath: sourcePath,
@@ -379,6 +411,17 @@ async function stageSandboxMediaIntoWorkspace(
       }
       if (err instanceof FsSafeError && err.code === "too-large") {
         console.warn(`Inbound media staging skipped for ${fileName}: ${err.message}`);
+        const sizeBytes = err.details?.sizeBytes;
+        if (destination.bridge && typeof sizeBytes === "number") {
+          unavailable.set(
+            entry.index,
+            formatRemoteStagingUnavailable(
+              path.basename(media[entry.index]?.fileName?.trim() || source),
+              sizeBytes,
+              stagingMaxBytes,
+            ),
+          );
+        }
       } else {
         console.warn(`Failed to stage inbound media path ${source}: ${String(err)}`);
       }
@@ -416,15 +459,26 @@ async function stageSandboxMediaIntoWorkspace(
       ({ index }) =>
         isManagedInboundMedia(media[index]!) &&
         !isManagedInboundPdf(media[index]!) &&
-        !staged.has(index),
+        !staged.has(index) &&
+        !unavailable.has(index),
     )
   ) {
     throw new Error(
       "Failed to prepare attachments in the agent workspace. Retry the message; if it persists, ask the gateway operator to check the workspace.",
     );
   }
+  if (unavailable.size > 0) {
+    const notes = [...unavailable.values()];
+    for (const target of new Set([ctx, sessionCtx])) {
+      const existing = target.ChannelPromptContext ?? [];
+      target.ChannelPromptContext = [
+        ...existing,
+        ...notes.filter((note) => !existing.includes(note)),
+      ];
+    }
+  }
   if (staged.size === 0) {
-    return { staged };
+    return { staged, unavailable };
   }
 
   const nextMedia = [...media];
@@ -445,7 +499,7 @@ async function stageSandboxMediaIntoWorkspace(
     sessionCtx.media = nextMedia;
   }
 
-  return { staged };
+  return { staged, unavailable };
 }
 
 async function isUrlAliasForStagedSource(params: {

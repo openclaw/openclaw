@@ -17,10 +17,14 @@ import { emitInboundMessageAuditTerminal } from "../../auto-reply/reply/dispatch
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import { hasInboundAudio } from "../../auto-reply/reply/inbound-media.js";
 import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
-import { MessageInjectionTargetUnavailableError } from "../../auto-reply/reply/message-injection-authority.js";
+import {
+  MessageInjectionPolicyMismatchError,
+  MessageInjectionTargetUnavailableError,
+} from "../../auto-reply/reply/message-injection-authority.js";
 import { emitMessageReceivedHooks } from "../../auto-reply/reply/message-received-hooks.js";
 import { refuseCollaborativeSteering } from "../../auto-reply/reply/queue/lifecycle.js";
 import { resolveQueueSettings } from "../../auto-reply/reply/queue/settings-runtime.js";
+import type { InternalFollowupRun } from "../../auto-reply/reply/queue/types.js";
 import type { ReplyOperationRunState } from "../../auto-reply/reply/reply-operation-run-state.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "../../auto-reply/reply/reply-tool-authority.js";
 import { prepareSteeringDelivery } from "../../auto-reply/reply/steering-delivery-preparation.js";
@@ -34,11 +38,12 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { logMessageProcessed, logMessageReceived } from "../../logging/diagnostic.js";
 import type { InboundDocumentContext } from "../../media-understanding/file-context.js";
 import { hasStagedMediaFacts } from "../../media/media-facts.js";
+import { finalizeRuntimePromptImages } from "../../media/runtime-prompt-image-provenance.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
+import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
 import { captureReplySessionExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
 import {
-  beginSessionControllerSteer,
   finalizeReplyMessageInjectionAttempt,
   type ReplyBackendQueueMessageOptions,
   type ReplyMessageInjectionAttempt,
@@ -50,6 +55,10 @@ import {
   getRpcSourceLifecycleGeneration,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import {
+  beginSessionControllerQueuedSteer,
+  beginSessionControllerSteer,
+} from "../../sessions/session-controller.steer.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-transcript.types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
@@ -132,18 +141,38 @@ export function createChatSendMessageInjectionStarter(params: {
   const { agentId, cfg, entry, sessionKey, storePath, clientRunId, resolvedSessionModel } =
     params.session;
   const { ctx, isInternalTextSlashCommandTurn, replyOptionImages, replyOptionMedia } = params.turn;
-  return async function start(
-    assertSendNowCurrent?: () => void,
-  ): Promise<ReplyMessageInjectionAttempt | undefined> {
+  params.sourceRef.input.steer = {
+    retry: async (target, assertCurrent) => {
+      const followup = params.sourceRef.input.source;
+      return followup ? start(assertCurrent, target, followup) : undefined;
+    },
+  };
+  return start;
+
+  function start(
+    assertRetryCurrent: () => void,
+    target: ReplyMessageInjectionTarget,
+    followup: InternalFollowupRun,
+  ): ReturnType<NonNullable<SessionControllerInput["steer"]>["retry"]>;
+  function start(
+    assertRetryCurrent?: () => void,
+    target?: ReplyMessageInjectionTarget,
+  ): Promise<ReplyMessageInjectionAttempt | undefined>;
+  async function start(
+    assertRetryCurrent?: () => void,
+    target = params.target,
+    followup?: InternalFollowupRun,
+  ): ReturnType<NonNullable<SessionControllerInput["steer"]>["retry"]> {
+    const rejected = (reason: NonNullable<SessionControllerInput["steerOutcome"]>["reason"]) =>
+      followup ? { status: "rejected" as const, reason } : undefined;
     const assertCurrent = () => {
       params.abortSignal.throwIfAborted();
       params.assertCurrent?.();
-      assertSendNowCurrent?.();
+      assertRetryCurrent?.();
     };
-    const target = params.target;
     // Without a configured model, follow-up dispatch reports the missing model.
     if (!target || isInternalTextSlashCommandTurn || !resolvedSessionModel) {
-      return undefined;
+      return rejected(target ? "incompatible" : "target_ended");
     }
     using phase = params.diagnostics?.scope("detail.run_admission.steer_authority");
     assertCurrent();
@@ -153,6 +182,7 @@ export function createChatSendMessageInjectionStarter(params: {
       storePath,
       entry,
       assertCurrent,
+      ...(followup ? { retryQueued: true as const } : {}),
     });
     let handedOff = false;
     let join: Awaited<ReturnType<typeof prepareReplyMessageContinuation>> | undefined;
@@ -168,11 +198,12 @@ export function createChatSendMessageInjectionStarter(params: {
           delivery.assertCurrent();
           return true;
         } catch (error) {
-          if (!(error instanceof MessageInjectionTargetUnavailableError)) {
+          const policyMismatch = error instanceof MessageInjectionPolicyMismatchError;
+          if (!policyMismatch && !(error instanceof MessageInjectionTargetUnavailableError)) {
             throw error;
           }
           params.logGateway.warn(rejectionMessage, {
-            reason: "terminal-delivery-unavailable",
+            reason: policyMismatch ? error.reason : "terminal-delivery-unavailable",
             runId: clientRunId,
             activeRunId: target.runId,
             sessionKey,
@@ -190,8 +221,21 @@ export function createChatSendMessageInjectionStarter(params: {
       const rendered =
         params.documentContext?.status === "rendered" ? params.documentContext : undefined;
       const documentImages = rendered?.images ?? [];
-      const injectionImages: ChatImageContent[] | undefined =
-        documentImages.length > 0
+      const imageOrder = followup ? followup.imageOrder : params.imageOrder;
+      const media = followup ? followup.media : replyOptionMedia;
+      const preparedInlineSlots = followup?.mediaImageLayout?.slots.filter(
+        (slot) => slot.kind === "inline",
+      );
+      const injectionImages: ChatImageContent[] | undefined = followup
+        ? preparedInlineSlots && followup.images
+          ? finalizeRuntimePromptImages(
+              followup.images.map((image, index) => ({
+                image,
+                factIndex: preparedInlineSlots[index]?.factIndex ?? null,
+              })),
+            ).images
+          : followup.images
+        : documentImages.length > 0
           ? [
               ...(replyOptionImages ?? []),
               // Keep the same inline-then-extracted ordering reply dispatch produces.
@@ -262,11 +306,17 @@ export function createChatSendMessageInjectionStarter(params: {
           activeRunId: target.runId,
           sessionKey,
         });
-        return undefined;
+        return rejected(
+          join.reason === "reply-owner-ended"
+            ? "target_ended"
+            : join.reason === "injection_unavailable"
+              ? "delivery_unavailable"
+              : "incompatible",
+        );
       }
       const preparedJoin = join.kind === "prepared" ? join : undefined;
       const replaceQuestion =
-        preparedJoin && preparedJoin.allowPendingUserInputAnswer !== false
+        !followup && preparedJoin && preparedJoin.allowPendingUserInputAnswer !== false
           ? params.replaceQuestion
           : undefined;
       phase?.mark("detail.run_admission.steer_delivery");
@@ -275,13 +325,16 @@ export function createChatSendMessageInjectionStarter(params: {
       } catch (error) {
         assertCurrent();
         params.logGateway.warn(rejectionMessage, {
-          reason: "terminal-delivery-unavailable",
+          reason:
+            error instanceof MessageInjectionPolicyMismatchError
+              ? error.reason
+              : "terminal-delivery-unavailable",
           runId: clientRunId,
           activeRunId: target.runId,
           sessionKey,
           error: String(error),
         });
-        return undefined;
+        return rejected("delivery_unavailable");
       }
       if (ctx.media?.some((fact) => fact.path) && !hasStagedMediaFacts(ctx.media)) {
         phase?.mark("detail.run_admission.steer_attachments");
@@ -305,28 +358,30 @@ export function createChatSendMessageInjectionStarter(params: {
       const baseText = ctx.BodyForAgent ?? ctx.Body ?? rawMessage;
       const documentContext = rendered?.text.trim();
       const text =
-        ctx.media?.length || documentContext || params.documentContext?.status === "failed"
+        followup?.prompt ??
+        (ctx.media?.length || documentContext || params.documentContext?.status === "failed"
           ? [buildInboundMediaNoteProjection(ctx).text, baseText.trim(), documentContext]
               .filter(Boolean)
               .join("\n\n")
-          : baseText;
+          : baseText);
       let admissionRefused = false;
       phase?.mark("detail.run_admission.steer_admit");
-      const attempt = await beginSessionControllerSteer({
+      const steering: Parameters<typeof beginSessionControllerQueuedSteer>[0] = {
         input: params.sourceRef.input,
-        retry: start,
-        retryWithdrawnSteer: assertSendNowCurrent !== undefined,
         target,
-        text: p.replyToId
-          ? buildChatSendReplyInjectionText({ body: text, cfg, ctx, sessionEntry: entry })
-          : text,
+        text:
+          !followup && p.replyToId
+            ? buildChatSendReplyInjectionText({ body: text, cfg, ctx, sessionEntry: entry })
+            : text,
         options: {
           // Reply-target injection already includes this prefix in its text.
-          currentInboundContext: p.replyToId
-            ? undefined
-            : {
-                text: buildInboundUserContext(ctx, resolveEnvelopeFormatOptions(cfg), entry).text,
-              },
+          currentInboundContext: followup
+            ? followup.currentInboundContext
+            : p.replyToId
+              ? undefined
+              : {
+                  text: buildInboundUserContext(ctx, resolveEnvelopeFormatOptions(cfg), entry).text,
+                },
           canAdmit: () => {
             admissionRefused = !canAdmit();
             return !admissionRefused;
@@ -385,8 +440,8 @@ export function createChatSendMessageInjectionStarter(params: {
             ? { toolAuthorityFingerprint: preparedJoin.fingerprint }
             : { toolAuthorityOverlay: overlay }),
           ...(injectionImages?.length ? { images: injectionImages } : {}),
-          ...(params.imageOrder?.length ? { imageOrder: params.imageOrder } : {}),
-          ...(replyOptionMedia?.length ? { media: replyOptionMedia } : {}),
+          ...(imageOrder?.length ? { imageOrder } : {}),
+          ...(media?.length ? { media } : {}),
           ...(activeSteer ? { debounceMs: 0 } : {}),
           waitForTranscriptCommit: true,
           abortSignal: params.abortSignal,
@@ -402,19 +457,29 @@ export function createChatSendMessageInjectionStarter(params: {
             : { taskSuggestionDeliveryMode: supportsTaskSuggestions ? "gateway" : undefined }),
           userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
         },
-      });
+      };
+      const attempt = followup
+        ? await beginSessionControllerQueuedSteer(steering)
+        : await beginSessionControllerSteer({
+            ...steering,
+            retry: (assertSendNowCurrent) => start(assertSendNowCurrent, target),
+            retryWithdrawnSteer: assertRetryCurrent !== undefined,
+          });
       if (!attempt) {
-        return undefined;
+        return rejected("busy");
       }
       void attempt.outcome.then(release, release);
       handedOff = true;
-      return admissionRefused ? undefined : attempt;
+      if (admissionRefused && followup) {
+        await attempt.outcome;
+      }
+      return admissionRefused ? rejected("delivery_unavailable") : attempt;
     } finally {
       if (!handedOff) {
         release();
       }
     }
-  };
+  }
 }
 
 /** Keep a terminal injection decision through detached preparation and reply dispatch. */

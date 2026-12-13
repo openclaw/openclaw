@@ -2,6 +2,7 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalRecord,
   asOptionalObjectRecord,
+  isStringArray,
 } from "@openclaw/normalization-core/record-coerce";
 import {
   extractAssistantPhaseText,
@@ -44,6 +45,7 @@ export type SessionRecentConversationText = {
 /** Internal channel-history evidence, not part of the Plugin SDK text projection. */
 export type SessionRecentConversationTurn = SessionRecentConversationText & {
   messageId?: string;
+  messageIds?: string[];
   isCompletedAnswer?: true;
   runId?: string;
   steerTargetRunId?: string;
@@ -144,10 +146,12 @@ function extractRecentConversationText(
     ) {
       entry.steerTargetRunId = metadata.steerTargetRunId;
     }
-    const messageId =
-      message.role === "user" ? asOptionalRecord(metadata?.transport)?.messageId : undefined;
-    if (typeof messageId === "string" && messageId) {
-      entry.messageId = messageId;
+    const transport = message.role === "user" ? asOptionalRecord(metadata?.transport) : undefined;
+    if (typeof transport?.messageId === "string" && transport.messageId) {
+      entry.messageId = transport.messageId;
+      if (isStringArray(transport.messageIds) && transport.messageIds.includes(entry.messageId)) {
+        entry.messageIds = transport.messageIds;
+      }
     }
     // Native narration can stop too; only a terminal mirror or final reply proves completion.
     if (
@@ -226,8 +230,10 @@ export function readRecentTranscriptConversationText(
         // Preserve intervening user rows: they prevent unrelated later answers
         // from suppressing an earlier unanswered candidate.
         recent.push(extracted);
-        if (extracted.entry.messageId) {
-          pending?.delete(extracted.entry.messageId);
+        if (pending && extracted.entry.messageId) {
+          for (const id of extracted.entry.messageIds ?? [extracted.entry.messageId]) {
+            pending.delete(id);
+          }
         }
         if (pending ? pending.size === 0 : recent.length >= limit) {
           break;

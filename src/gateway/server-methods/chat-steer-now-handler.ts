@@ -3,9 +3,13 @@ import {
   errorShape,
   validateChatSteerNowParams,
   type ChatSteerNowResult,
+  type ChatSteerResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
-import { sendSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
+import {
+  sendSessionControllerSteer,
+  sendSessionControllerSteerNow,
+} from "../../sessions/session-controller.steer.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { captureRuntimeSessionTarget } from "../session-runtime-scope.js";
@@ -41,7 +45,9 @@ export const chatSteerNowHandlers: GatewayRequestHandlers = {
       const projection = getSessionRowProjection(context);
       const chat = projection?.sharingTarget({ agentId: target.agentId, key: target.sessionKey });
       const source = getRpcSourceForGateway(params.runId, context.resolveGatewayContext);
-      let result: ChatSteerNowResult = { status: "settled", tools: [] };
+      let result: ChatSteerNowResult | ChatSteerResult = params.retryQueued
+        ? { status: "settled" }
+        : { status: "settled", tools: [] };
       if (source) {
         // The run's controller entry is the chat; its captured session id goes stale.
         const inChat =
@@ -54,9 +60,13 @@ export const chatSteerNowHandlers: GatewayRequestHandlers = {
               target,
             ),
           ) === source;
-        result = inChat
-          ? await sendSessionControllerSteerNow(source.input, assertCurrent)
-          : { status: "unavailable", tools: [] };
+        result = params.retryQueued
+          ? inChat
+            ? await sendSessionControllerSteer(source.input, assertCurrent)
+            : { status: "queued", reason: "unavailable" }
+          : inChat
+            ? await sendSessionControllerSteerNow(source.input, assertCurrent)
+            : { status: "unavailable", tools: [] };
       }
       respond(true, result);
     } catch (error) {

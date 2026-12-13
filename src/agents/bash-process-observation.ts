@@ -6,6 +6,7 @@ import {
   SESSION_PROCESSES_MAX_ROWS,
   type SessionProcessSummary,
 } from "../../packages/gateway-protocol/src/schema/session-processes.js";
+import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import {
   cancelBackgroundExecSession,
   isBackgroundExecCancellable,
@@ -14,13 +15,18 @@ import {
 import {
   compareProcessSessionStartOrder,
   getSession,
+  hasDeliveredExit,
+  listExecSessionsForCancellation,
   listFinishedSessions,
   listRunningSessions,
   processSessionInstanceId,
   tail,
   type ProcessSession,
 } from "./bash-process-registry.js";
-import { deriveSessionName } from "./bash-tools.shared.js";
+import { renderExecExitLabel } from "./bash-tools.exec-output.js";
+import { deriveSessionName, formatProcessListLabel } from "./bash-tools.shared.js";
+
+const MAX_ENDED_TASK_COMMANDS = 5;
 
 export type ProcessObservationScope = { scopeKeys: readonly string[]; agentId: string };
 
@@ -123,6 +129,67 @@ export function readBackgroundProcesses(scope: ProcessObservationScope): {
     processes.push(row);
   }
   return { processes, truncated: processes.length < sessions.length };
+}
+
+export function describeEndedTaskCommands(
+  scopeKeys: ReadonlySet<string>,
+  endedAt: number,
+): string | undefined {
+  const sessions = listExecSessionsForCancellation()
+    .filter(
+      (session) =>
+        session.scopeKey !== undefined &&
+        scopeKeys.has(session.scopeKey) &&
+        session.startedAt <= endedAt,
+    )
+    .toSorted((a, b) => -compareProcessSessionStartOrder(a, b));
+  const stopped = sessions.filter(
+    (session) => !session.exited || session.finalizing || (session.endedAt ?? 0) >= endedAt,
+  );
+  const unread = sessions.filter(
+    (session) =>
+      !stopped.includes(session) &&
+      session.backgrounded &&
+      !session.cancellationRequested &&
+      !session.requestCancelled &&
+      !hasDeliveredExit(session),
+  );
+  const section = (
+    heading: string,
+    rows: ProcessSession[],
+    detail: (s: ProcessSession) => string,
+  ) =>
+    rows.length === 0
+      ? []
+      : [
+          heading,
+          ...rows
+            .slice(0, MAX_ENDED_TASK_COMMANDS)
+            .map((session) => `- ${formatProcessListLabel(session.command)} (${detail(session)})`),
+          ...(rows.length > MAX_ENDED_TASK_COMMANDS
+            ? [`- ${rows.length - MAX_ENDED_TASK_COMMANDS} more not shown`]
+            : []),
+        ];
+  const lines = [
+    ...section(
+      "Commands still running when the task ended; OpenClaw stops them:",
+      stopped,
+      (session) =>
+        `ran ${formatDurationCompact(endedAt - session.startedAt) ?? "0s"}, ${
+          session.cleanupUncertain || session.finalizationFailed
+            ? "stop not confirmed"
+            : session.exited && !session.finalizing
+              ? "stopped"
+              : "stopping"
+        }`,
+    ),
+    ...section(
+      "Commands that exited before the task ended; the worker never received the result:",
+      unread,
+      renderExecExitLabel,
+    ),
+  ];
+  return lines.length > 0 ? lines.join("\n") : undefined;
 }
 
 /** The session authority is checked by the caller; this owner checks the exact process object. */

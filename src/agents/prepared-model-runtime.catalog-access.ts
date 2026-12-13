@@ -111,13 +111,14 @@ export function createPersistentModelCatalogAccess(
     providerSources,
     unretainedProviders,
     inventoryKey,
+    attemptKey,
     nativeSource,
     pluginFingerprint,
   } = prepareRetainedProviderCatalog(params, normalizeProvider, eligibleProviders, seedInventory);
   const currentAuth = { ...initialAuth, oauthRefreshProviders: retainedOAuthRefreshProviders };
   const attempt = createCatalogAttemptReporter(
     params.inventoryOwner,
-    { key: inventoryKey, pluginFingerprint, credentials: params.agentFacts.credentials },
+    { key: attemptKey, pluginFingerprint, credentials: params.agentFacts.credentials },
     params.isCurrent,
   );
   if (retainedInventory) {

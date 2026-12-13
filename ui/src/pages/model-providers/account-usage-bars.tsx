@@ -1,11 +1,8 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Loading, omit, Show } from "solid-js";
-import {
-  remainingPercent,
-  remainingTone,
-  resetText,
-} from "../../components/solid/provider-usage.tsx";
+import { remainingPercent, remainingTone } from "../../components/solid/provider-usage.tsx";
 import { moveArrayEntry } from "../../lib/array-order.ts";
+import { resetText } from "../../lib/provider-usage-format.ts";
 import { formatNumber } from "../../lib/reactive/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";

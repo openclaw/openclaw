@@ -471,21 +471,26 @@ describe("web push Gateway reconciliation", () => {
     capability.dispose();
   });
 
-  it("makes actions unavailable when the lazy runtime fails to load", async () => {
+  it("makes actions unavailable when the lazy runtime fails to load", async ({ signal }) => {
     // mock-isolation: Reject the lazy import before any real Web Push runtime can execute.
     vi.doMock("./web-push.runtime.ts", () => {
       throw new Error("Web Push runtime unavailable");
     });
 
     const capability = createWebPushCapability(gatewayHarness().gateway);
+    const unavailable = createDeferred();
+    const stop = capability.subscribe(() => {
+      if (capability.snapshot.read) {
+        unavailable.resolve();
+      }
+    });
     try {
-      await vi.waitFor(() =>
-        expect(capability.snapshot).toMatchObject({
-          supported: false,
-          permission: "unsupported",
-          subscription: "unknown",
-        }),
-      );
+      await withinTest(unavailable.promise, signal).finally(stop);
+      expect(capability.snapshot).toMatchObject({
+        supported: false,
+        permission: "unsupported",
+        subscription: "unknown",
+      });
       await expect(capability.snapshot.read).rejects.toMatchObject({
         cause: { message: "Web Push runtime unavailable" },
       });

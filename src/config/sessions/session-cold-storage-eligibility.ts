@@ -18,6 +18,7 @@ export function readSessionColdNodeProtection(
   beforeMs: number,
   liveSessionKeys: ReadonlySet<string>,
   sessionIds?: readonly string[],
+  assertCurrent?: () => void,
 ) {
   const db = getNodeSqliteKysely<DB>(database.db);
   const protectedIds = new Set<string>();
@@ -52,6 +53,7 @@ export function readSessionColdNodeProtection(
         ),
       ),
   )) {
+    assertCurrent?.();
     const entry: InternalSessionEntry | undefined =
       parseCanonicalSqliteSessionEntry(row) ?? undefined;
     if (!entry || entry.resumeAfterRestart) {
@@ -91,6 +93,7 @@ export function readSessionColdStorageProtection(
   beforeMs: number,
   liveSessionKeys: ReadonlySet<string>,
   sessionIds?: readonly string[],
+  assertCurrent?: () => void,
 ): Set<string> {
   const db = getNodeSqliteKysely<DB>(database.db);
   const { protectedIds, busyKeys } = readSessionColdNodeProtection(
@@ -98,6 +101,7 @@ export function readSessionColdStorageProtection(
     beforeMs,
     liveSessionKeys,
     sessionIds,
+    assertCurrent,
   );
   for (const row of iterateSqliteQuerySync(
     database.db,
@@ -116,6 +120,7 @@ export function readSessionColdStorageProtection(
         ]),
       ),
   )) {
+    assertCurrent?.();
     protectedIds.add(row.session_id);
   }
 

@@ -135,7 +135,6 @@ export const mergeOllamaModelShowInfo = (
           ...new Set([
             ...(model.capabilities ?? []),
             ...(info.showInspectionFailed ? [] : ["tools"]),
-            ...(isReasoningModelHeuristic(model.name) ? ["thinking"] : []),
           ]),
         ]
       : (info.capabilities ?? model.capabilities),
@@ -448,10 +447,6 @@ export function isOllamaRemoteModel(model: OllamaTagModel): boolean {
   );
 }
 
-export function isReasoningModelHeuristic(modelId: string): boolean {
-  return /r1|reasoning|think|reason/i.test(modelId);
-}
-
 export function buildOllamaModelDefinition(
   modelId: string,
   contextWindow?: number,
@@ -472,9 +467,8 @@ export function buildOllamaModelDefinition(
           Boolean(readOllamaThinkingMapValue(value)),
         )
       : supportsOllamaCloudFullThinkingEffort(modelId) ||
-        (capabilities === undefined
-          ? isReasoningModelHeuristic(modelId)
-          : capabilities.includes("thinking")),
+        (capabilities ?? (remote ? cloudModel?.capabilities : undefined))?.includes("thinking") ===
+          true,
     input: inputCapabilities?.includes("vision") ? ["text", "image"] : ["text"],
     cost: OLLAMA_DEFAULT_COST,
     contextWindow: resolvedContext,

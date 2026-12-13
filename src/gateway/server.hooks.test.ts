@@ -296,6 +296,7 @@ test("handles auth, wake, and agent flows", async ({ signal }) => {
         delivery: { accountId: "work" },
       },
     });
+    expect(call.job.deleteAfterRun).toBe(true);
     expect(call.executionIdentity).toEqual({
       ingress: { kind: "webhook", boundary: "gateway.hooks.agent", state: "present" },
     });
@@ -516,6 +517,7 @@ test("enforces templated vs static mapping session keys on /hooks/<mapping>", as
         payload: { externalContentSource: "gmail" },
       },
     });
+    expect(staticCall.job.deleteAfterRun).toBe(false);
     drainSystemEvents(resolveMainKey());
   });
 });
@@ -753,10 +755,18 @@ test.for([false, true])(
 test.each([
   {
     scope: "session-mode",
-    config: { allowRequestSessionKey: true, allowedSessionKeyPrefixes: ["hook:"] },
+    config: { allowRequestSessionKey: true, allowedSessionKeyPrefixes: ["hook:", "cron:"] },
     payload: { sessionKey: "hook:mode:42" },
-    variants: [{ sessionMode: "isolated" }, { sessionMode: "persistent" }],
-    jobs: [{ sessionTarget: "isolated" }, { sessionTarget: "session:hook:mode:42" }],
+    variants: [
+      { sessionMode: "isolated" },
+      { sessionMode: "persistent" },
+      { sessionKey: "cron:stored-job" },
+    ],
+    jobs: [
+      { sessionTarget: "isolated", deleteAfterRun: true },
+      { sessionTarget: "session:hook:mode:42", deleteAfterRun: false },
+      { sessionTarget: "isolated", deleteAfterRun: false },
+    ],
   },
   {
     scope: "account-id",
@@ -778,7 +788,7 @@ test.each([
       for (const variant of variants) {
         await post("agent", { message: "Do it", ...payload, ...variant }, { headers });
       }
-      await waitForCronIsolatedRuns(2);
+      await waitForCronIsolatedRuns(jobs.length);
       jobs.forEach((job, index) => expect(cronRunCall(index).job).toMatchObject(job));
     });
   },

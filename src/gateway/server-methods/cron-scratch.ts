@@ -63,10 +63,8 @@ export const cronScratchHandlers: GatewayRequestHandlers = {
   "cron.scratch.set": scopedCronJobHandler(
     "cron.scratch.set",
     validateCronScratchSetParams,
-    async (
-      { params, respond, context, client, sessionMutationCommitGuard, hasCurrentClientAuthority },
-      { jobId, callerScope, job },
-    ) => {
+    async (request, { jobId, callerScope, job }) => {
+      const { params, respond, context, client } = request;
       const p = params;
       const defaultAgentId = context.cron.getDefaultAgentId();
       // Scratch is appended to the run prompt, so a conversation may not write it under operator
@@ -86,14 +84,13 @@ export const cronScratchHandlers: GatewayRequestHandlers = {
         return;
       }
       try {
-        const scopeGuard = resolveCronMutationCommitGuard(
-          client,
-          context,
-          { callerScope, jobId, allowCurrentJob: true },
-          { sessionMutationCommitGuard, hasCurrentClientAuthority },
-        );
+        const scopeGuard = resolveCronMutationCommitGuard(request, {
+          callerScope,
+          jobId,
+          allowCurrentJob: true,
+        });
         const commitGuard = () => {
-          scopeGuard?.();
+          scopeGuard();
           if (operatorOnly(context.cron.getJob(jobId), readCronCallerScope(client))) {
             throw new TypeError(operatorOnlyMessage);
           }

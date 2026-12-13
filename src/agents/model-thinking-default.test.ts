@@ -1,6 +1,6 @@
 import { parseAgentProfileV2Yaml, type AgentProfileV2Resource } from "agentprofiles";
 import { assert, describe, expect, it, vi } from "vitest";
-import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
+import { isProviderThinkLevel, type ThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { Model } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
@@ -888,7 +888,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
             await options?.onPayload?.(payload, wireModel);
             return createAssistantMessageEventStream();
           };
-          assert(selection.level !== "ultra", "Qwen profiles do not select host-only Ultra");
+          assert(isProviderThinkLevel(selection.level), "Qwen profiles select provider levels");
           const wrapped = wrap({
             provider,
             modelId,
@@ -1020,7 +1020,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
         await options?.onPayload?.(payload, wireModel);
         return createAssistantMessageEventStream();
       };
-      assert(selection.level !== "ultra", "Qwen profiles do not select host-only Ultra");
+      assert(isProviderThinkLevel(selection.level), "Qwen profiles select provider levels");
       const wrapped = wrap({
         provider: "qwen",
         modelId,
@@ -1150,7 +1150,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           await options?.onPayload?.(qwen4Payload, wireModel);
           return createAssistantMessageEventStream();
         };
-        assert(qwen4Selection.level !== "ultra", "Qwen profiles do not select host-only Ultra");
+        assert(isProviderThinkLevel(qwen4Selection.level), "Qwen profiles select provider levels");
         const wrappedQwen4 = wrapQwen4({
           provider: "qwen",
           modelId: qwen4ModelId,

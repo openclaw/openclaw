@@ -38,6 +38,7 @@ import {
   formatDiscordGroupThreadReply,
 } from "./message-handler.process-reply-runtime.js";
 import { completeDiscordSessionConflict } from "./message-handler.retry.js";
+import { sendDiscordPreflightAudioTranscriptEcho } from "./preflight-audio.js";
 import {
   deliverDiscordReply,
   formatDiscordReplyDeliveryFailure,
@@ -606,7 +607,18 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       outboundEchoSourceId: resolveDiscordWebhookId(message) ?? undefined,
       route: { agentId: route.agentId, sessionKey: persistedSessionKey },
       ctxPayload,
-      afterRecord: reactions.queueInitialAckReactionAfterRecord,
+      afterRecord: async () => {
+        reactions.queueInitialAckReactionAfterRecord();
+        if (ctx.preflightAudioTranscript && !abortSignal?.aborted) {
+          await sendDiscordPreflightAudioTranscriptEcho({
+            transcript: ctx.preflightAudioTranscript,
+            cfg,
+            accountId: route.accountId,
+            originatingTo: deliverTarget,
+            messageThreadId: ctx.threadChannel?.id ?? replyPlan.autoThreadContext?.createdThreadId,
+          });
+        }
+      },
       sessionInitRetry: {
         delaysMs: [250, 1_000, 2_500],
         signal: abortSignal,

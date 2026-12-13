@@ -88,64 +88,55 @@ describe("unified skill discovery", () => {
     expect(search).toHaveBeenCalledOnce();
 
     const input = page.querySelector<HTMLInputElement>('input[name="skills-search"]')!;
+    input.value = "re";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+    );
+    await Promise.resolve();
+    expect(search).toHaveBeenCalledOnce();
     input.value = "repo";
     input.dispatchEvent(new Event("input", { bubbles: true }));
+    const submit = () =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    submit();
+    submit();
+    await Promise.resolve();
+    expect(search).toHaveBeenCalledTimes(2);
     await waitForFast(() => expect(card()?.textContent).toContain("Revised summary"));
+    submit();
+    expect(search).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["", "calendar"])(
-    "waits for an accepted library before claiming empty discovery (query=%s)",
-    (clawhubQuery) => {
-      const props = { report: createReport([]), clawhubQuery, clawhubResults: [] };
-      const container = renderDiscovery({ ...props, libraryEntries: undefined });
+  describe.each(["", "calendar"])("discovery (query=%s)", (clawhubQuery) => {
+    it.each([
+      { source: "pending library", error: null },
+      { source: "failed first report", error: "Installed skill inventory unavailable" },
+    ])("waits for known inventory with a $source", ({ error }) => {
+      const props = { clawhubQuery, clawhubResults: [], report: createReport([]), error };
+      const unknown = error ? { ...props, report: null } : { ...props, libraryEntries: undefined };
+      const container = renderDiscovery(unknown);
+      const alert = () => container.querySelector('[role="alert"]')?.textContent ?? null;
+      expect(alert()).toBe(error);
       expect(container.querySelector(".settings-empty")).toBeNull();
       expect(container.querySelector<HTMLInputElement>('input[type="search"]')?.disabled).toBe(
         false,
       );
 
-      renderDiscovery(
-        { ...props, libraryEntries: undefined, clawhubResults: [remoteSkill()] },
-        container,
-      );
-      expect(container.querySelector('[data-skill-id="remote:@alice/repo"]')).not.toBeNull();
-
-      // An accepted empty library remains known during later refreshes or failures.
-      renderDiscovery({ ...props, libraryEntries: [], readCategories: () => null }, container);
-      expect(container.querySelector(".settings-empty")?.textContent).toBe(
-        clawhubQuery ? "No skills match your search." : "No skills yet. Search ClawHub to add one.",
-      );
-    },
-  );
-
-  it.each(["", "calendar"])(
-    "does not infer empty discovery from a failed first report (query=%s)",
-    (clawhubQuery) => {
-      const error = "Installed skill inventory unavailable";
-      const container = renderDiscovery({ report: null, error, clawhubQuery, clawhubResults: [] });
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(error);
-      expect(container.querySelector(".settings-empty")).toBeNull();
-      expect(container.querySelector<HTMLInputElement>('input[type="search"]')?.disabled).toBe(
-        false,
-      );
-
-      renderDiscovery(
-        { report: null, error, clawhubQuery, clawhubResults: [remoteSkill()] },
-        container,
-      );
+      renderDiscovery({ ...unknown, clawhubResults: [remoteSkill()] }, container);
       expect(container.querySelector('[data-skill-id="remote:@alice/repo"]')).not.toBeNull();
       expect(container.querySelector(".settings-empty")).toBeNull();
 
-      // An accepted empty report remains known even if its later refresh fails.
       renderDiscovery(
-        { report: createReport([]), error, clawhubQuery, clawhubResults: [] },
+        error ? props : { ...props, libraryEntries: [], readCategories: () => null },
         container,
       );
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(error);
+      expect(alert()).toBe(error);
       expect(container.querySelector(".settings-empty")?.textContent).toBe(
         clawhubQuery ? "No skills match your search." : "No skills yet. Search ClawHub to add one.",
       );
-    },
-  );
+    });
+  });
 
   it("shows first content before installed status and adopts the route result once", async () => {
     const entry = libraryEntry();
@@ -367,6 +358,36 @@ describe("unified skill discovery", () => {
     inputs[0]!.value = "calendar";
     inputs[0]!.dispatchEvent(new Event("input", { bubbles: true }));
     expect(onClawHubQueryChange).toHaveBeenCalledWith("calendar");
+  });
+
+  it("merges a discovery page without comparing every remote row with every installation", () => {
+    let originReads = 0;
+    let sourceReads = 0;
+    const skills = Array.from({ length: 52 }, (_, i) => ({
+      ...createSkill({ name: "Installed " + i, skillKey: "installed-" + i }),
+      get source() {
+        sourceReads++;
+        return "workspace";
+      },
+      get clawhub() {
+        originReads++;
+        return undefined;
+      },
+    }));
+    const rows = Array.from({ length: 20 }, (_, i) => remoteSkill("alice", "remote-" + i));
+    const libraries = Array.from({ length: 10 }, (_, i) =>
+      libraryEntry({ skillId: "lib-" + i, name: "command-" + i }),
+    );
+    const container = renderDiscovery({
+      report: createReport(skills),
+      clawhubResults: rows,
+      libraryEntries: libraries,
+    });
+    expect(shelfText(container)).toContain("62");
+    expect(container.querySelector('[data-skill-id="remote:@alice/remote-0"]')).not.toBeNull();
+    // Registry joins may inspect each installed origin, not rescan all origins per feed row.
+    expect(originReads).toBeLessThanOrEqual(skills.length * 3);
+    expect(sourceReads).toBeLessThanOrEqual(skills.length * 3);
   });
 
   it("deduplicates verified registry identity without hiding namesakes or another publisher", () => {

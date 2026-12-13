@@ -148,7 +148,7 @@ describe("production lint suppressions", () => {
         "extensions/discord/src/markdown.ts|unicorn/no-array-sort|2",
         "extensions/discord/src/outbound-adapter.test-harness.ts|typescript/no-unnecessary-type-parameters|1",
         // Ranking sorts private intermediate arrays; shared page order still uses a copy.
-        "extensions/knowledge/src/memory-index.ts|unicorn/no-array-sort|7",
+        "extensions/knowledge/src/memory-index.ts|unicorn/no-array-sort|6",
         "extensions/memory-core/src/memory/hybrid.ts|unicorn/no-array-sort|2",
         "extensions/memory-core/src/memory/manager-embedding-ops.ts|unicorn/no-array-fill-with-reference-type|1",
         "extensions/nostr/src/nostr-profile-url-safety.ts|no-warning-comments|1",
@@ -349,8 +349,6 @@ describe("production lint suppressions", () => {
         "src/gateway/methods/read-share-keys.ts|unicorn/no-array-sort|1",
         "src/gateway/node-connection-notifications.ts|unicorn/no-array-sort|1",
         "src/gateway/node-plugin-tool-snapshot.ts|unicorn/no-array-sort|1",
-        // The crash checkpoint assertion compares the JSON-persisted completion, which omits undefined fields.
-        "src/gateway/server-database-engine-delivery-crash.test-support.ts|unicorn/prefer-structured-clone|1",
         // These handlers sort only fresh private arrays, preserving their upstream sources.
         "src/gateway/server-methods/session-files-root.ts|unicorn/no-array-sort|1",
         "src/gateway/server-methods/sessions-read.ts|unicorn/no-array-sort|1",

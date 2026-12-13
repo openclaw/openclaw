@@ -51,6 +51,7 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
   "scripts/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
   "test/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
+  "test/e2e/qa-lab/plugins/whatsapp-contact-followups.proof.mjs!",
   // The isolated live steering launcher is invoked directly by its documented command.
   "test/helpers/run-quiet-steering-live.mts!",
   // The PR artifact Vitest suite launches this standalone Node regression by path.
@@ -93,8 +94,11 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/infra/exec-host.native.test-support.ts!",
   // The authority retention test launches this isolated V8 heap proof by path.
   "src/agents/harness/tool-authority.runtime.retention.test-support.ts!",
+  "src/plugins/agent-event-observer.retention.test-support.ts!",
   // The hook retention test launches this native-ESM child through resolveRuntimeWorkerUrl.
   "src/gateway/hooks-mapping.retention.test-support.ts!",
+  // The receipt retention test launches this heap snapshot probe through resolveRuntimeWorkerUrl.
+  "src/config/sessions/session-actor-receipt.retention.test-support.ts!",
   // Spawned through resolveRuntimeWorkerUrl by installed-skill-retention.test.ts.
   "src/agents/installed-skill-retention.test-support.ts!",
   // Generated handoff preload and resolver shims import this helper by URL.

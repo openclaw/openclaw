@@ -4,7 +4,11 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
-import { getSubagentChildControllerSessionKey } from "../agents/subagents/registry/subagent-registry-read.js";
+import type { readBackgroundProcessActivity } from "../agents/bash-process-observation.js";
+import {
+  getSubagentChildControllerSessionKey,
+  type readLiveSessionSubagentYieldWait,
+} from "../agents/subagents/registry/subagent-registry-read.js";
 import { RECENT_ENDED_SUBAGENT_CHILD_SESSION_MS } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { isTerminalSessionStatus, type SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -13,6 +17,40 @@ import { estimateAggregateUsageCost } from "../utils/usage-format.js";
 import { deriveGoalSessionTitle } from "./derive-goal-session-title.js";
 import { resolveSessionStoreKey } from "./session-store-key.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
+import type { GatewaySessionRow } from "./session-utils.types.js";
+
+export type SessionActivityFields = Pick<
+  GatewaySessionRow,
+  "backgroundProcessCount" | "waitingForBackgroundProcess" | "yieldWaitReasons"
+>;
+
+export function applySessionYieldWait(
+  row: SessionActivityFields,
+  {
+    background,
+    subagent: subagentWait,
+  }: {
+    background: ReturnType<typeof readBackgroundProcessActivity>;
+    subagent: ReturnType<typeof readLiveSessionSubagentYieldWait>;
+  },
+) {
+  if (background.count > 0) {
+    row.backgroundProcessCount = background.count;
+  }
+  if (subagentWait || background.waiting) {
+    row.yieldWaitReasons = [];
+    if (subagentWait === "children") {
+      row.yieldWaitReasons.push("children");
+    }
+    if (background.waiting) {
+      row.yieldWaitReasons.push("background-command");
+      row.waitingForBackgroundProcess = true;
+    }
+    if (subagentWait === "message") {
+      row.yieldWaitReasons.push("message");
+    }
+  }
+}
 
 export function prepareGatewaySessionBackgroundProcessScope(params: {
   cfg: OpenClawConfig;

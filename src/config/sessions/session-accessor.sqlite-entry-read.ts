@@ -362,7 +362,11 @@ export function readExactSessionEntryRow(
               }
             : {}),
         },
-        entry: attachSessionEntrySnapshots(structuredClone(selected.entry), {}, projection),
+        entry: structuredClone(
+          projection === "full"
+            ? selected.entry
+            : attachSessionEntrySnapshots({ ...selected.entry }, {}, projection),
+        ),
       }
     );
   }

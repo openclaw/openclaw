@@ -2,6 +2,7 @@
 import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -24,6 +25,7 @@ import type { ReplyOperation } from "../../sessions/session-controller.contracts
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
 import { isSessionRunActive } from "../../sessions/session-controller.queries.js";
+import { ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE } from "../../shared/access-program-notice.js";
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import {
   gateAgentToolExecution,
@@ -59,6 +61,7 @@ import {
 } from "./compact.hooks.fixture.test-support.js";
 import {
   acquireAgentRunPreparedModelRuntimeMock,
+  applyExtraParamsToAgentMock,
   buildAgentRuntimePlanMock,
   buildConfiguredAgentSystemPromptMock,
   resolveBootstrapContextForRunMock,
@@ -647,6 +650,120 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     expectCall(buildAgentRuntimePlanMock, { sessionAuthProfileId: "openai:backup" });
   });
 
+  it.each([false, true])(
+    "repairs configured Access for compaction's resolved account (backup: %s)",
+    async (backup) => {
+      const modelId = "synthetic-compaction-model";
+      const selectedProfile = backup ? "openai:backup" : "openai:test";
+      const store = {
+        version: 1 as const,
+        profiles: {
+          "openai:test": { type: "api_key" as const, provider: "openai", key: "synthetic-primary" },
+          "openai:backup": {
+            type: "api_key" as const,
+            provider: "openai",
+            key: "synthetic-backup",
+          },
+        },
+      };
+      const route = openaiRoute(undefined, modelId);
+      const catalog = {
+        entries: [],
+        routeVariants: [],
+        providerOutcomes: [
+          {
+            provider: "openai",
+            profileId: selectedProfile,
+            status: "ready" as const,
+            modelAccessPrograms: [
+              {
+                runtimeId: "openclaw",
+                ...route,
+                cyber: ["standard" as const],
+              },
+            ],
+          },
+        ],
+      };
+      const { setPreparedModelFullCatalogAuth } = await import("../prepared-model-runtime-auth.js");
+      ensureAuthProfileStoreMock.mockReturnValue(store);
+      setPreparedModelFullCatalogAuth(catalog, {
+        authStore: store,
+        authModes: { openai: "api_key" },
+        providerAuthLabels: new Map(),
+      });
+      const acquire = expectDefined(
+        acquireAgentRunPreparedModelRuntimeMock.getMockImplementation(),
+        "prepared compaction runtime acquisition",
+      );
+      acquireAgentRunPreparedModelRuntimeMock.mockImplementationOnce(async (...args) => {
+        const lease = await acquire(...args);
+        const snapshot = { ...lease.snapshot, modelCatalog: catalog };
+        return { ...lease, snapshot };
+      });
+      const realPlan = await vi.importActual<typeof import("../runtime-plan/build.js")>(
+        "../runtime-plan/build.js",
+      );
+      const realExtraParams =
+        await vi.importActual<typeof import("./extra-params.js")>("./extra-params.js");
+      const extraParams = await import("./extra-params.js");
+      const resolveParams = vi.mocked(extraParams.resolvePreparedExtraParams);
+      const previous = expectDefined(
+        resolveParams.getMockImplementation(),
+        "parameter resolver fixture",
+      );
+      resolveParams.mockImplementation(realExtraParams.resolvePreparedExtraParams);
+      buildAgentRuntimePlanMock.mockImplementation(realPlan.buildAgentRuntimePlan);
+      if (backup) {
+        getApiKeyForModelMock.mockRejectedValueOnce(new Error("missing SecretRef"));
+      }
+      getApiKeyForModelMock.mockResolvedValueOnce({
+        apiKey: store.profiles[selectedProfile].key,
+        mode: "api-key",
+        source: `profile:${selectedProfile}`,
+        profileId: selectedProfile,
+      });
+      try {
+        const result = await compactDirect({
+          provider: "openai",
+          model: modelId,
+          config: defaultsConfig({
+            models: {
+              [`openai/${modelId}`]: { params: { accessPrograms: { cyber: "daybreak_blue" } } },
+            },
+          }),
+          runtimeAuthPlan: {
+            ...authPlan({}, modelId),
+            modelRoute: route,
+            forwardedAuthProfileId: backup ? "openai:missing" : selectedProfile,
+            forwardedAuthProfileSource: "auto",
+            forwardedAuthProfileCandidateIds: backup
+              ? ["openai:missing", selectedProfile]
+              : [selectedProfile],
+          },
+        });
+        expect(result, result.reason).toMatchObject({ ok: true, compacted: true });
+        expect(mockCallArg(applyExtraParamsToAgentMock, 0, 11)).toMatchObject({
+          preparedExtraParams: { accessPrograms: { cyber: "standard" } },
+        });
+        expectCall(resolveEmbeddedAgentStreamMock, { authProfileId: selectedProfile });
+        const notices = (await loadTranscriptEvents(defaultSessionTarget())).filter(
+          (event) => asOptionalRecord(event)?.customType === ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE,
+        );
+        expect(notices).toEqual([
+          expect.objectContaining({
+            type: "custom_message",
+            display: true,
+            excludeFromContext: true,
+            content: "Access level `blue` not available on this model, falling back to `standard`.",
+          }),
+        ]);
+      } finally {
+        resolveParams.mockImplementation(previous);
+      }
+    },
+  );
+
   it("isolates sandbox policy without host session reads", async () => {
     const { addSession, deleteSession } = await import("../bash-process-registry.js");
     const { resolveSandboxContext } = await import("../sandbox/context.js");
@@ -733,6 +850,31 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     sessionId: () => TEST_SESSION_ID,
     toolOptions: () => mockCallArg(createOpenClawCodingToolsMock),
   });
+
+  it.each([true, false])(
+    "uses the resolved signed thinking retention policy for standalone compaction (%s)",
+    async (preserveSignedThinkingBeforeCompaction) => {
+      const buildRuntimePlan = expectDefined(
+        buildAgentRuntimePlanMock.getMockImplementation(),
+        "runtime plan fixture",
+      );
+      buildAgentRuntimePlanMock.mockImplementation((params) => {
+        const plan = buildRuntimePlan(params);
+        plan.transcript.resolvePolicy = () => ({
+          ...plan.transcript.policy,
+          preserveSignedThinkingBeforeCompaction,
+        });
+        return plan;
+      });
+
+      const result = await compactWorkspace();
+
+      expect(result.ok).toBe(true);
+      expect(mockCallArg(createAgentSessionMock)).toMatchObject({
+        preserveSignedThinkingBeforeCompaction,
+      });
+    },
+  );
 
   it("keeps refused compaction definitions without granting replay access", async () => {
     const source = createStubTool("exec");
@@ -2114,6 +2256,29 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     expect(result).toMatchObject(compacted);
     expect(contextEngineCompactMock).toHaveBeenCalledTimes(1);
   });
+  it("compacts natively when the owning engine can't run on the chat's harness", async () => {
+    resolveAgentHarnessPolicyMock.mockReturnValue({ runtime: "acp-antigravity" });
+    mockContextEngine(true, false, {
+      info: {
+        ownsCompaction: true,
+        hostRequirements: { "agent-run": { requiredCapabilities: ["compact"] } },
+      },
+    });
+    mockNativeCompactionSuccess();
+
+    const result = await compactQueued({
+      provider: "acp-antigravity",
+      model: "gemini-4-hydrogen",
+      agentHarnessId: "acp-antigravity",
+    });
+
+    expect(result).toMatchObject({ ok: true, compacted: true, compactionKind: "native-harness" });
+    expect(contextEngineCompactMock).not.toHaveBeenCalled();
+    expect(maybeCompactAgentHarnessSessionMock.mock.calls[0]?.[1]).not.toHaveProperty(
+      "nativeCompactionRequest",
+    );
+  });
+
   it("prepares native harness auth without a host profile", async () => {
     vi.stubEnv("CODEX_API_KEY", "");
     vi.stubEnv("OPENAI_API_KEY", "");

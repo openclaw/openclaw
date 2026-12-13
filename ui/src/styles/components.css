@@ -1,5 +1,6 @@
 @import "../components/solid/connect-command.css";
 @import "../components/solid/icon-button.css";
+@import "../components/solid/middle-truncated.css";
 
 /* These providers wrap the live shell and panes, before hovercard content loads. */
 openclaw-link-reader-hovercard-provider,

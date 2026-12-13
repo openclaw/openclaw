@@ -407,6 +407,9 @@ export async function restoreDoctorGatewayService(params: {
                     },
                     serviceMaintenance: {
                       managerUid: before.serviceManagerUid,
+                      windowsTaskAutoStartSuspended:
+                        originalInstallation.requiresInstallRootRefresh &&
+                        before.windowsTaskAutoStartRecovery !== undefined,
                       assertCurrent: assertInspectionCurrent,
                       assertReadCurrent: assertInspectionCurrent,
                       beforeMutation: async () => {

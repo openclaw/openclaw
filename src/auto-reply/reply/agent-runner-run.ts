@@ -479,6 +479,7 @@ export async function runReplyAgent(
       replyOperationRunState.admission = { status: "owned" };
     }
     const turn = preparation.turn;
+    runOpts.runId = turn.runId;
     Object.assign(followupRun, turn.queued);
     activeSessionEntry = turn.session.current();
     activeSessionStore = turn.sessionStore;

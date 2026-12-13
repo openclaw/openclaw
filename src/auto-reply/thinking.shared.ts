@@ -20,8 +20,15 @@ export const ALL_THINKING_LEVELS = [
   "adaptive",
   "max",
   "ultra",
+  "persistent",
 ] as const;
 export type ThinkLevel = (typeof ALL_THINKING_LEVELS)[number];
+export type ProviderThinkLevel = Exclude<ThinkLevel, "ultra" | "persistent">;
+
+export function isProviderThinkLevel(level: ThinkLevel): level is ProviderThinkLevel {
+  return level !== "ultra" && level !== "persistent";
+}
+
 export type VerboseLevel = "off" | "on" | "full";
 export type TraceLevel = "off" | "on" | "raw";
 export type ElevatedLevel = "off" | "on" | "ask" | "full";
@@ -71,6 +78,7 @@ export const THINKING_LEVEL_RANKS: Record<ThinkLevel, number> = {
   xhigh: 60,
   max: 70,
   ultra: 80,
+  persistent: 90,
 };
 
 export function formatThinkingLevelClampNotice(params: {
@@ -98,6 +106,7 @@ export function normalizeThinkLevel(raw?: string | null): ThinkLevel | undefined
       ["adaptive", "auto"],
       ["max", "maximum"],
       ["ultra"],
+      ["persistent"],
       ["xhigh", "extrahigh"],
     ]) ??
     normalizeAliasedLevel<ThinkLevel>(key, [

@@ -37,7 +37,6 @@ function ensureRetirementsTable(database: EngineConnection): void {
   if (tableExists(database, RETIREMENTS_TABLE)) {
     return;
   }
-  // sqlite-allow-raw -- Canonical first-use DDL rolls back with the owning edit.
   database.exec(
     getOpenClawStateFeatureSchemaSql(RETIREMENTS_TABLE, {
       errorMessage: "OpenClaw cron run trigger-state retirement schema is missing.",
@@ -45,7 +44,6 @@ function ensureRetirementsTable(database: EngineConnection): void {
   );
 }
 
-/** Retires the exact pending state writer in the acknowledged edit's transaction. */
 export function retireCronRunTriggerStateInDatabase(params: {
   database: EngineConnection;
   handle: CronRunReceiptStateWriter;
@@ -61,8 +59,6 @@ export function retireCronRunTriggerStateInDatabase(params: {
   const job = loadedCronStoreFromRows(
     loadCronRows(database, handle.storeKey, new Set([handle.jobId])),
   ).store.jobs[0];
-  // Queued runs capture current state at activation. Terminal receipts can
-  // still own unreconciled facts, so the durable running marker gates retirement.
   if (
     job?.state.runningAtMs !== receipt.started_at_ms ||
     (job.state.runningReceiptId !== undefined && job.state.runningReceiptId !== receipt.receipt_id)
@@ -79,7 +75,6 @@ export function retireCronRunTriggerStateInDatabase(params: {
   );
 }
 
-/** Reads retirement after write admission without changing execution authority. */
 export function isCronRunTriggerStateRetiredInDatabase(params: {
   database: EngineConnection;
   handle: CronRunReceiptStateWriter;

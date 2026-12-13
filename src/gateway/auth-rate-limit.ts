@@ -136,7 +136,7 @@ function resolvePruneIntervalMs(value: number | undefined): number {
   return resolveTimerTimeoutMs(value, PRUNE_INTERVAL_MS);
 }
 
-function resolveAuthRateLimitPolicy(config?: GatewayAuthRateLimitConfig) {
+export function resolveAuthRateLimitPolicy(config?: GatewayAuthRateLimitConfig) {
   return {
     maxAttempts: config?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
     windowMs: resolveTimerTimeoutMs(config?.windowMs, DEFAULT_WINDOW_MS, 0),

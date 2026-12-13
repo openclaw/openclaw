@@ -1,3 +1,4 @@
+import { unlinkSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -10,6 +11,11 @@ import {
   createColdPluginConfig,
   createColdPluginFixture,
 } from "../plugins/test-helpers/cold-plugin-fixtures.js";
+import {
+  closeOpenClawStateDatabase,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createBackupArchive } from "./backup-create.js";
 import {
@@ -36,9 +42,14 @@ async function declarePluginSqliteResources(state: OpenClawTestState): Promise<v
 }
 
 describe("createBackupArchive SQLite alternative filenames", () => {
-  it.each(["cron-log.db", "cache.sqlite3", "extensionless-cache"])(
-    "snapshots plugin SQLite databases named %s instead of raw WAL families",
-    async (databaseName) => {
+  it.each([
+    { databaseName: "cron-log.db", initializeDuringCapture: false },
+    { databaseName: "cache.sqlite3", initializeDuringCapture: false },
+    { databaseName: "extensionless-cache", initializeDuringCapture: false },
+    { databaseName: "initialized-during-capture.db", initializeDuringCapture: true },
+  ])(
+    "snapshots plugin SQLite databases named $databaseName instead of raw WAL families",
+    async ({ databaseName, initializeDuringCapture }) => {
       await withOpenClawTestState(
         {
           layout: "state-only",
@@ -55,7 +66,9 @@ describe("createBackupArchive SQLite alternative filenames", () => {
           await fs.mkdir(extractDir, { recursive: true });
           const sqlite = requireNodeSqlite();
           const db = new sqlite.DatabaseSync(dbPath);
-          db.exec(`
+          const retiredPath = path.join(path.dirname(dbPath), "retired.db");
+          const seedDatabase = () =>
+            db.exec(`
             PRAGMA journal_mode = WAL;
             PRAGMA wal_autocheckpoint = 0;
             CREATE TABLE plugin_witness_rows (id INTEGER PRIMARY KEY, value TEXT NOT NULL);
@@ -66,13 +79,45 @@ describe("createBackupArchive SQLite alternative filenames", () => {
           `);
 
           try {
-            await fs.access(`${dbPath}-wal`);
-            await fs.access(`${dbPath}-shm`);
+            let seeded = false;
+            if (initializeDuringCapture) {
+              using retired = new sqlite.DatabaseSync(retiredPath);
+              retired.exec("CREATE TABLE retired (id INTEGER PRIMARY KEY)");
+              openOpenClawStateDatabase({ env: state.env });
+              closeOpenClawStateDatabase();
+              if (process.platform !== "win32") {
+                await fs.link(
+                  resolveOpenClawStateSqlitePath(state.env),
+                  state.statePath("global-alias.sqlite"),
+                );
+              }
+              expect((await fs.stat(dbPath)).size).toBe(0);
+            } else {
+              seedDatabase();
+              seeded = true;
+              await fs.access(`${dbPath}-wal`);
+              await fs.access(`${dbPath}-shm`);
+            }
+            const retries: string[] = [];
             const result = await createBackupArchive({
               output: outputDir,
               includeWorkspace: false,
               nowMs: Date.UTC(2026, 8, 15, 4, 0, 0),
+              log: (message) => {
+                if (message.includes("Retrying snapshot discovery")) {
+                  retries.push(message);
+                }
+              },
+              onProgress: ({ stage, phase }) => {
+                if (!seeded && stage === "sqlite-online-copy" && phase === "start") {
+                  unlinkSync(retiredPath);
+                  seedDatabase();
+                  seeded = true;
+                }
+              },
             });
+            expect(seeded).toBe(true);
+            expect(retries).toEqual([]);
             expect(result.warnings ?? []).toEqual([]);
             const entries = await listArchiveEntries(result.archivePath);
             const archivedDbEntries = entries.filter((entry) =>

@@ -117,6 +117,10 @@ async function createInstalledServiceCommand() {
     port: 18789,
     execPath: programArguments[0],
   });
+  return installedCommand(programArguments, environment);
+}
+
+function installedCommand(programArguments: string[], environment: NodeJS.ProcessEnv) {
   return {
     programArguments,
     // Service readers return only persisted strings, including the host's required TLS CA bundle.
@@ -230,6 +234,40 @@ describe("runDaemonInstall integration", () => {
     ).toThrow();
     expect(runtimeLogs.join("\n")).toContain("Runtime pin inspection failed");
     expect(serviceMock.install).not.toHaveBeenCalled();
+  });
+
+  it("keeps the installed Gateway port when repeating an install with a pinned runtime", async () => {
+    process.env.OPENCLAW_GATEWAY_PORT = "";
+    await writeConfig({ gateway: { mode: "local", bind: "loopback", auth: { mode: "none" } } });
+    const entry = path.join(tempHome, "dist", "index.js");
+    await fs.mkdir(path.dirname(entry), { recursive: true });
+    await fs.writeFile(entry, "");
+    process.argv = [process.execPath, entry];
+    serviceMock.isLoaded.mockResolvedValueOnce(false).mockResolvedValue(true);
+    await runDaemonInstall({ json: true, runtimePath: process.execPath, port: "29789" });
+
+    const plan = serviceMock.install.mock.calls[0]?.[0];
+    if (!plan?.runtimePinUpdate) {
+      throw new Error("Missing runtime pin update");
+    }
+    const command = installedCommand(plan.programArguments, plan.environment ?? {});
+    expect(command.programArguments).toContain("29789");
+    runtimePinState.commitDaemonRuntimePin(
+      { kind: "gateway", env: process.env },
+      plan.runtimePinUpdate,
+      command,
+    );
+    serviceMock.readCommand.mockResolvedValue(command);
+
+    await runDaemonInstall({ json: true });
+
+    expect(JSON.parse(runtimeLogs.at(-1)!), runtimeLogs.at(-1)).toMatchObject({
+      result: "already-installed",
+    });
+    expect(serviceMock.install).toHaveBeenCalledOnce();
+
+    await runDaemonInstall({ json: true, port: "29890" });
+    expect(serviceMock.install.mock.calls[1]?.[0]?.programArguments).toContain("29890");
   });
 
   it("repairs a non-executable Node in the Linux service definition", async () => {

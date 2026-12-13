@@ -1,3 +1,4 @@
+import { createAcpTurnApprovals } from "../../acp/turn-approvals.js";
 import { createLazyAcpElicitationHandler } from "../../auto-reply/reply/acp-elicitation-handler-lazy.js";
 import { resolveInlineAgentImageAttachments } from "../../auto-reply/reply/agent-turn-attachments.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
@@ -131,7 +132,7 @@ export async function runAcpAgentCommand(params: {
     const acpImageAttachments = resolveInlineAgentImageAttachments(params.opts.images);
     assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
     const admittedRunContext = await params.preparedRunAdmission.admit("acp");
-    const isElicitationActive = () => {
+    const isTurnActive = () => {
       if (
         params.opts.abortSignal?.aborted === true ||
         getAdmittedRunDelegatedAuthority(admittedRunContext) === undefined
@@ -152,8 +153,8 @@ export async function runAcpAgentCommand(params: {
       agentId: params.sessionAgentId,
       runId: params.runId,
       delivery: {
-        deliver: async (_kind, payload) => {
-          if (!isElicitationActive()) {
+        onBlockReply: async (payload) => {
+          if (!isTurnActive()) {
             throw new Error("ACP input request is no longer active.");
           }
           if (payload.text) {
@@ -162,10 +163,21 @@ export async function runAcpAgentCommand(params: {
               event: { type: "status", text: payload.text, tag: "elicitation" },
             });
           }
-          return true;
         },
       },
-      isActive: isElicitationActive,
+      isActive: isTurnActive,
+    });
+    const approvals = createAcpTurnApprovals({
+      admittedRunContext,
+      agentId: params.sessionAgentId,
+      sessionKey: params.sessionKey,
+      turnSource: {
+        channel: params.opts.runContext?.messageChannel ?? params.opts.messageChannel,
+        to: params.opts.runContext?.currentChannelId ?? params.opts.to,
+        accountId: params.opts.runContext?.accountId ?? params.opts.accountId,
+        threadId: params.opts.runContext?.currentThreadTs ?? params.opts.threadId,
+      },
+      isActive: isTurnActive,
     });
     await params.acpManager.runTurn({
       admittedRunContext,
@@ -179,6 +191,7 @@ export async function runAcpAgentCommand(params: {
       requestId: params.runId,
       signal: params.opts.abortSignal,
       onElicitation,
+      approvals,
       onBeforePrompt: async () => {
         const recorder = params.opts.userTurnTranscriptRecorder;
         if (recorder && !recorder.hasPersisted() && !(await recorder.persistApproved())) {

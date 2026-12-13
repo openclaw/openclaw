@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+import * as gitExec from "../../infra/git-exec.js";
 import { addManagedWorktree } from "./checkout.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import { createCopyWorktreeBackend } from "./filesystem-backend.test-support.js";
@@ -232,19 +233,55 @@ it("keeps cloning after a slow snapshot and refreshes changed commits", async ()
   await git(repo, "add", "unchanged.txt");
   await git(repo, "commit", "-m", "stable file");
   await fs.writeFile(path.join(repo, "private.txt"), "untracked source only\n");
+  const createSourceOnly = (name: string) =>
+    service.create({ repoRoot: repo, name, baseRef: "HEAD", provisionIgnoredFiles: false });
   for (const name of ["cold", "warm", "still-cloned"]) {
-    const created = await create(name);
+    const created = await createSourceOnly(name);
     expect(await read(created.path, "README.md")).toBe("base\n");
     expect(await git(created.path, "status", "--porcelain")).toBe("");
   }
   const original = (await listTemplatesAsync(env))[0]!;
+  const addedPath = "[literal] file.txt";
+  const hooks = path.join(root, "hooks");
+  const hookMarker = path.join(root, "hook-ran");
+  const hookCommand = `printf ran >> '${hookMarker.replaceAll("'", "'\\''")}'`;
+  await fs.mkdir(hooks);
+  await fs.writeFile(path.join(hooks, "post-index-change"), `#!/bin/sh\n${hookCommand}\n`, {
+    mode: 0o755,
+  });
+  await git(repo, "config", "core.hooksPath", hooks);
+  await git(repo, "config", "hook.index-marker.event", "post-index-change");
+  await git(repo, "config", "hook.index-marker.command", hookCommand);
+  using commands = vi.spyOn(gitExec, "executeGitCommand");
   for (const name of ["commit-b", "commit-c"]) {
     await fs.writeFile(path.join(repo, "README.md"), `${name}\n`);
+    if (name === "commit-b") {
+      await fs.writeFile(path.join(repo, addedPath), "new file\n");
+      await git(repo, "--literal-pathspecs", "add", "--", addedPath);
+    } else {
+      await git(repo, "--literal-pathspecs", "rm", "--", addedPath);
+    }
     await git(repo, "commit", "-am", name);
     const commit = await git(repo, "rev-parse", "HEAD");
-    const next = await create(name);
+    await fs.rm(hookMarker, { force: true });
+    commands.mockClear();
+    const next = await createSourceOnly(name);
+    await expect(fs.access(hookMarker)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(commands.mock.calls.filter(([, args]) => args[0] === "read-tree")).toHaveLength(
+      name === "commit-b" ? 0 : 1,
+    );
     expect(await read(next.path, "README.md")).toBe(`${name}\n`);
+    if (name === "commit-b") {
+      expect(await read(next.path, addedPath)).toBe("new file\n");
+    } else {
+      await expect(fs.access(path.join(next.path, addedPath))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }
     expect(await git(next.path, "rev-parse", "HEAD")).toBe(commit);
+    expect(await git(next.path, "write-tree")).toBe(
+      await git(repo, "rev-parse", `${commit}^{tree}`),
+    );
     expect(await git(next.path, "status", "--porcelain")).toBe("");
     await expect(fs.access(path.join(next.path, "private.txt"))).rejects.toMatchObject({
       code: "ENOENT",
@@ -270,7 +307,7 @@ it("keeps cloning after a slow snapshot and refreshes changed commits", async ()
     await clone(...args);
     throw new Error("clone settled after interruption, before Git marker replacement");
   });
-  const fallback = await create("interrupted");
+  const fallback = await createSourceOnly("interrupted");
   expect(await read(fallback.path, "README.md")).toBe("interrupted refresh\n");
   const interrupted = (await listTemplatesAsync(env)).find((record) =>
     record.cacheKey.startsWith("preparing:"),

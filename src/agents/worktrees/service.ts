@@ -908,15 +908,20 @@ export class ManagedWorktreeService {
         progress.error("templates", error);
         log.warn(`worktree template cleanup deferred: ${String(error)}`);
       }
+      // The last template removal has settled; let the caller stop before orphan cleanup.
+      await params.checkpoint?.(progress.result);
+      assertCurrent();
       const { orphansDeleted, snapshotsPruned } = await collectRetiredWorktreeArtifacts({
         env: this.env,
         getConfig: this.getConfig,
         records,
         expiresBefore: now - SNAPSHOT_RETENTION_MS,
         retryDeferred: params.retryDeferred,
+        beforeOrphanRemoval: params.beforeOrphanRemoval,
         progress,
         orphanFailures: this.orphanCleanupFailures,
         guard: params,
+        beforeRemoval: params.beforeArtifactRemoval,
       });
       try {
         await reapWorktreeRunLeases(this.env, leases.staleScopes, assertCurrent);

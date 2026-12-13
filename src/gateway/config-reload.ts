@@ -1004,9 +1004,9 @@ export function startGatewayConfigReloader(
       withPluginLifecycleLeaseAsync(
         { signal: lifecycle.signal, processBound: true },
         async (lease) => {
+          await lease.assertOwned();
           enteredReload = true;
           leaseRetryDelayMs = 0;
-          await lease.assertOwned();
           await runReload(() => lease.assertCurrent());
         },
       ),
@@ -1029,8 +1029,8 @@ export function startGatewayConfigReloader(
         opts.log.warn(`config reload retry in ${leaseRetryDelayMs}ms: ${String(error)}`);
       } else {
         if (!enteredReload) {
-          // The maximum-backoff attempt exhausts admission. Retain writer intent
-          // for a later observation, but release its waiting RPC.
+          // Admission failed before runReload took ownership of the receipt.
+          // Keep the saved intent for a later observation and release the RPC.
           settleCandidateApplications(pendingInProcessConfig, "failed");
           settleCandidateApplications(retryCandidate, "failed");
           pending = false;

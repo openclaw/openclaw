@@ -16,9 +16,9 @@ authoring mode or identity argument is required.
 
 The agent authors personal skills with the `skill_library` tool, separate from
 the Workshop `skill_workshop` tool. Human turns with library authority get
-`skill_library`. On a shared Gateway, or for a non-administrator, that is the
-only skill-authoring tool. The administrator of a single-profile Gateway also
-keeps `skill_workshop` for learned skills, so explicitly ask for a
+`skill_library`. For a non-administrator, that is the only skill-authoring
+tool. An administrator also keeps `skill_workshop` for the agent's shared
+learned skills, however many profiles the Gateway has, so explicitly ask for a
 personal-library skill when that is the intended destination. Tool policy controls `skill_library` like any `group:agents` tool.
 
 Personal create and update operations publish complete managed revisions after

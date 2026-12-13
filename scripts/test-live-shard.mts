@@ -33,6 +33,10 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
     "extensions/codex/src/app-server/thread-lifecycle.restricted-mcp.real-binary.live.test.ts",
     ["OPENCLAW_LIVE_CODEX_RESTRICTED_MCP"],
   ],
+  [
+    "extensions/codex/src/app-server/thread-lifecycle.multi-agent-version.real-binary.live.test.ts",
+    ["OPENCLAW_LIVE_CODEX_MULTI_AGENT_VERSION"],
+  ],
   ["extensions/ollama/ollama.live.test.ts", ["OPENCLAW_LIVE_OLLAMA"]],
   ["extensions/twitch/src/plugin.live.test.ts", ["TWITCH_LIVE_TEST"]],
   [
@@ -103,6 +107,7 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
     ["OPENCLAW_LIVE_CODEX_HARNESS_PERSONAL_STOP"],
   ],
   ["src/gateway/gateway-trajectory-export.live.test.ts", ["OPENCLAW_LIVE_CODEX_HARNESS"]],
+  ["src/gateway/node-plugin-tool-inventory.live.test.ts", ["OPENCLAW_LIVE_NODE_INVENTORY"]],
   ["src/infra/push-apns-http2.live.test.ts", ["OPENCLAW_LIVE_APNS_REACHABILITY"]],
   ["test/e2e/crabbox-sandbox.live.test.ts", ["OPENCLAW_E2E_CRABBOX"]],
   ["test/image-generation.infer-cli.live.test.ts", ["OPENCLAW_LIVE_INFER_CLI_TEST"]],

@@ -3008,6 +3008,78 @@ describe("startGatewayConfigReloader", () => {
     },
   );
 
+  describe("boot maintenance install record re-stamps", () => {
+    const telemetry = {
+      source: "git",
+      spec: "git:github.com/acme/telemetry@abc1234",
+      installPath: "/tmp/openclaw/git/telemetry/repo",
+      gitCommit: "a".repeat(40),
+      installedAt: "2026-04-22T00:00:00.000Z",
+      resolvedAt: "2026-04-22T00:00:00.000Z",
+      acceptedSurfaceAt: "2026-04-22T00:00:00.000Z",
+    } satisfies PluginInstallRecord;
+    const restamped = {
+      ...telemetry,
+      installedAt: "2026-04-23T00:00:00.000Z",
+      resolvedAt: "2026-04-23T00:00:00.000Z",
+      acceptedSurfaceAt: "2026-04-23T00:00:00.000Z",
+    } satisfies PluginInstallRecord;
+    const timestampPaths = [
+      "plugins.installs.telemetry.installedAt",
+      "plugins.installs.telemetry.resolvedAt",
+      "plugins.installs.telemetry.acceptedSurfaceAt",
+    ];
+
+    it("keeps an unrelated config write off the plugin reload path", async () => {
+      const initialConfig: OpenClawConfig = { gateway: { reload: {} } };
+      const nextConfig: OpenClawConfig = {
+        ...initialConfig,
+        cron: { enabled: false },
+      };
+      const harness = await createReadyReloader(async () => snapshotOf(nextConfig, "restamp"), {
+        initialConfig,
+        initialCompareConfig: initialConfig,
+        initialPluginInstallRecords: { telemetry },
+        readPluginInstallRecords: async () => ({ telemetry: restamped }),
+      });
+      harness.emitWrite(makeWrite(nextConfig, "restamp"));
+      await flushReload(harness.reloader);
+
+      const [plan] = getOnlyHotReloadCall(harness);
+      expect(plan.hotReasons).toEqual(["cron"]);
+      expect(plan.noopPaths.toSorted()).toEqual(timestampPaths.toSorted());
+      expect(plan.reloadPlugins).toBe(false);
+      await harness.reloader.stop();
+    });
+
+    it.each([
+      ["a re-stamp", restamped, []],
+      ["a new commit", { ...restamped, gitCommit: "c".repeat(40) }, ["gitCommit"]],
+    ] as const)(
+      "plans another plugin's reload with %s on a bystander record",
+      async (_label, nextRecord, changedKeys) => {
+        const config: OpenClawConfig = { gateway: { reload: {} } };
+        const harness = await createReadyReloader(async () => snapshotOf(config, "lifecycle"), {
+          initialConfig: config,
+          initialCompareConfig: config,
+          initialPluginInstallRecords: { telemetry },
+          readPluginInstallRecords: async () => ({ telemetry: nextRecord }),
+          onHotReload: commitPluginRuntime(pluginRuntime("guide-reload", 2, ["guide"])),
+        });
+        await applyPluginChange(harness, config, { pluginIds: ["guide"], reason: "reload" });
+
+        const [plan] = getOnlyHotReloadCall(harness);
+        expect(plan.reloadPlugins).toBe(true);
+        expect(plan.pluginLifecycle).toMatchObject({ pluginIds: ["guide"] });
+        expect(plan.noopPaths.toSorted()).toEqual(timestampPaths.toSorted());
+        expect(plan.hotReasons).toEqual(
+          changedKeys.map((key) => `plugins.installs.telemetry.${key}`),
+        );
+        await harness.reloader.stop();
+      },
+    );
+  });
+
   registerPluginDrainReloadTests(() => {
     refreshSkillsDiscoveryMock.mockImplementation(realSkillsRefresh.refreshSkillsDiscovery);
   });

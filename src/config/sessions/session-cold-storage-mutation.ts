@@ -1,3 +1,4 @@
+import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { retainOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import { toAgentExecutionConstraints } from "../../state/openclaw-agent-execution-scope.js";
@@ -7,6 +8,7 @@ import {
 } from "../../state/openclaw-agent-execution.js";
 import { runSqliteTranscriptArchiveWorkerOperation } from "./session-accessor.sqlite-archive.js";
 import type { SqliteSessionReclamationDiagnostics } from "./session-accessor.sqlite-contract.js";
+import { publishCommittedSessionEntryRemoval } from "./session-accessor.sqlite-identity.js";
 import { withSqliteSessionPageReclamation } from "./session-accessor.sqlite-page-reclamation.js";
 import { withSqliteReclamationAuthorization } from "./session-accessor.sqlite-reclamation-commit.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
@@ -27,7 +29,7 @@ import { createSessionWorkerExecutionSource } from "./session-worker-execution-s
 export async function runColdMutation(
   plan: SessionColdMutationPlan,
   source: SessionColdSource,
-  assertCurrent?: () => void,
+  assertCurrent?: (operation?: RetainedWorkerTransactionAdmission) => void,
   callerSignal?: AbortSignal,
   acceptSourceValidation?: SessionColdReadPreparation["acceptSourceValidation"],
 ): Promise<SessionColdMutationResult> {
@@ -116,10 +118,10 @@ export async function runColdMutation(
         if (!claim || `file:${claim.identity}` !== source.readIdentity.key) {
           throw new Error("Cold transcript operation lost its owning database");
         }
-        const assertAllowed = () => {
+        const assertAllowed = (operation?: RetainedWorkerTransactionAdmission) => {
           claim.assertCurrent();
           assertRequestCurrent();
-          assertCurrent?.();
+          assertCurrent?.(operation);
         };
         const diagnostics: SqliteSessionReclamationDiagnostics = { kind: plan.kind };
         const [completed] = await withSqliteReclamationAuthorization(
@@ -178,13 +180,13 @@ export async function runColdMutation(
                   ? { database: retained.database, isCurrent: retained.claim.isCurrent }
                   : undefined,
               onCommitRequest: authorize,
-              withWriteAdmission: async (run, reclamationAdmission) =>
+              withWriteAdmission: async (run, reclamationAdmission, operation) =>
                 runExclusiveSqliteSessionWrite(
                   plan.databaseOptions,
                   async () => {
                     let refusal: { error: unknown } | undefined;
                     try {
-                      assertAllowed();
+                      assertAllowed(operation);
                     } catch (error) {
                       refusal = { error };
                     }
@@ -210,6 +212,14 @@ export async function runColdMutation(
           );
         }
         publishUnchangedSessionTranscriptReceipts(completed.result.transcriptPublication);
+        if (plan.kind === "cold-detach" && completed.result.detachedSessions) {
+          publishCommittedSessionEntryRemoval(
+            plan.databaseOptions.agentId,
+            claim.identity,
+            plan.candidate.current_session_id,
+            [plan.candidate.session_key],
+          );
+        }
         if (plan.kind === "cold-maintain") {
           await withSqliteSessionPageReclamation(
             plan.databaseOptions,

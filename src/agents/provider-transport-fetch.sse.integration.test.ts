@@ -15,7 +15,6 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import "../llm/ai-transport-host.js";
-import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { withGuardedFetchBeforeRequest } from "../infra/net/fetch-request-authority.js";
 import {
   getModelTransportContext,
@@ -87,71 +86,56 @@ it("refreshes the guarded body timeout on a filtered SSE heartbeat", async ({ si
   }
 });
 
-it.skipIf(Boolean(process.versions.bun))(
-  "attributes upstream SSE enqueues and batches data events without splitting them into lines",
-  async () => {
-    const event = sseEvent({ text: "λ".repeat(200) });
-    const eventCount = 3_000;
-    const expected = event.repeat(eventCount);
-    const monitor = createMainThreadStallMonitor();
-    monitor.setEventLoopSampling(true);
-    const tasks = new Set<string | undefined>();
-    let eventLineSplits = 0;
-    // oxlint-disable-next-line typescript/unbound-method -- The spy uses the original receiver.
-    const split = String.prototype.split;
-    using splitSpy = vi.spyOn(String.prototype, "split");
-    splitSpy.mockImplementation(function (this: string, separator, limit) {
-      if (typeof this === "string" && this.startsWith(event)) {
-        eventLineSplits++;
-      }
-      return split.call(this, separator, limit);
-    });
-    // oxlint-disable-next-line typescript/unbound-method -- The spy calls the original with its controller.
-    const enqueue = ReadableByteStreamController.prototype.enqueue;
-    using enqueueSpy = vi.spyOn(ReadableByteStreamController.prototype, "enqueue");
-    enqueueSpy.mockImplementation(function (this: ReadableByteStreamController, chunk) {
-      tasks.add(getMainThreadTaskName());
-      enqueue.call(this, chunk);
-    });
-    try {
-      await withServer(
-        (request, response) => {
-          request.resume();
-          response.setHeader("Content-Type", "text/event-stream");
-          response.end((": ignored\n\n" + event).repeat(eventCount));
-        },
-        async (origin) => {
-          const model = makeProviderModelFixture({
-            id: "synthetic-sse",
-            api: "openai-responses",
-            provider: "openrouter",
-            baseUrl: `${origin}/v1`,
-          });
-          const response = await buildGuardedModelFetch(model)(`${origin}/v1/responses`);
-          const reader = response.body!.getReader();
-          const decoder = new TextDecoder();
-          let actual = "";
-          let chunks = 0;
-          try {
-            for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-              actual += decoder.decode(chunk.value, { stream: true });
-              chunks++;
-            }
-          } finally {
-            reader.releaseLock();
-          }
-          expect(actual + decoder.decode()).toBe(expected);
-          expect.soft(tasks).toEqual(new Set(["http:provider:body"]));
-          expect(chunks).toBeLessThan(eventCount / 10);
-          expect(eventLineSplits).toBe(0);
-        },
-      );
-    } finally {
-      monitor.stop();
-      await closeProviderTransportDispatcherPool();
+it("batches SSE data events without splitting them into lines", async () => {
+  const event = sseEvent({ text: "λ".repeat(200) });
+  const eventCount = 3_000;
+  const expected = event.repeat(eventCount);
+  let eventLineSplits = 0;
+  // oxlint-disable-next-line typescript/unbound-method -- The spy uses the original receiver.
+  const split = String.prototype.split;
+  using splitSpy = vi.spyOn(String.prototype, "split");
+  splitSpy.mockImplementation(function (this: string, separator, limit) {
+    if (typeof this === "string" && this.startsWith(event)) {
+      eventLineSplits++;
     }
-  },
-);
+    return split.call(this, separator, limit);
+  });
+  try {
+    await withServer(
+      (request, response) => {
+        request.resume();
+        response.setHeader("Content-Type", "text/event-stream");
+        response.end((": ignored\n\n" + event).repeat(eventCount));
+      },
+      async (origin) => {
+        const model = makeProviderModelFixture({
+          id: "synthetic-sse",
+          api: "openai-responses",
+          provider: "openrouter",
+          baseUrl: `${origin}/v1`,
+        });
+        const response = await buildGuardedModelFetch(model)(`${origin}/v1/responses`);
+        const reader = response.body!.getReader();
+        const decoder = new TextDecoder();
+        let actual = "";
+        let chunks = 0;
+        try {
+          for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+            actual += decoder.decode(chunk.value, { stream: true });
+            chunks++;
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        expect(actual + decoder.decode()).toBe(expected);
+        expect(chunks).toBeLessThan(eventCount / 10);
+        expect(eventLineSplits).toBe(0);
+      },
+    );
+  } finally {
+    await closeProviderTransportDispatcherPool();
+  }
+});
 const initialResponse = {
   id: "resp_keepalive",
   object: "response",

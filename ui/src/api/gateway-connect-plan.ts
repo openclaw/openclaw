@@ -293,12 +293,16 @@ export async function buildBrowserGatewayConnectPlan({
           "terminal-session-metadata",
           "terminal-upload-path-style",
           "tool-events",
+          ...(!nativeAuth && !isNativeMobileHost() && client.id === GATEWAY_CLIENT_NAMES.CONTROL_UI
+            ? ["compact-tool-events"]
+            : []),
           "chat-only-assistant-text",
           "chat-queue-status",
           "hello-health-on-demand",
           "health-summary",
           "hello-presence-self",
           "session-scoped-events",
+          "session-editor-attachment-warnings",
           "personal-session-pins",
           "presence-deltas",
           "session-search-match-lines",

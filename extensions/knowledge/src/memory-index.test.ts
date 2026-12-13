@@ -80,14 +80,23 @@ it("is a pure function of the cutoff: later records and withdrawn records are ex
 });
 
 it("stays within budget on a large vault and summarizes unlisted pages by type", () => {
-  const records = Array.from({ length: 2_000 }, (_, i) =>
-    rec(i % 3 ? "claim" : "page", {
+  let labelReads = 0;
+  const records = Array.from({ length: 2_000 }, (_, i) => {
+    const record = rec(i % 3 ? "claim" : "page", {
       title: `Record number ${i} with a reasonably long descriptive title for budget pressure`,
       type: i % 3 ? undefined : i % 2 ? "person" : "project",
-    }),
-  );
+    });
+    return {
+      ...record,
+      get title() {
+        labelReads++;
+        return record.title;
+      },
+    };
+  });
   const text = buildMemoryIndex(records, AS_OF, 3_000);
   expect(text.length).toBeLessThanOrEqual(3_000);
+  expect(labelReads).toBeLessThan(records.length);
   expect(text).toMatch(/Unlisted pages by type: (project|person) \d+, (project|person) \d+\.$/u);
 });
 

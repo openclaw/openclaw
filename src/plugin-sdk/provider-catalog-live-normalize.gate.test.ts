@@ -166,3 +166,19 @@ describe("live discovery unknown-model gate", () => {
     expect(ids).toEqual(["brand-new-model", "known-model"]);
   });
 });
+
+describe("live listing reasoning without row metadata", () => {
+  it("takes reasoning from the bundled model row, never from the id's wording", () => {
+    const listed = buildOpenAICompatibleLiveModels(
+      [
+        { id: "deepseek-ai/DeepSeek-V4-Pro", object: "model" },
+        { id: "acme-reasoning-9", object: "model" },
+      ],
+      { ...fallback, models: [] },
+    );
+    expect(listed.map(({ id, reasoning }) => ({ id, reasoning }))).toEqual([
+      { id: "acme-reasoning-9", reasoning: false },
+      { id: "deepseek-ai/DeepSeek-V4-Pro", reasoning: true },
+    ]);
+  });
+});

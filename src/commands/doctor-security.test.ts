@@ -175,6 +175,87 @@ describe("noteSecurityWarnings gateway exposure", () => {
     );
   });
 
+  it("recommends private remote access for a LAN bind with token auth", async () => {
+    const findings = await noteSecurityWarnings({
+      gateway: { bind: "lan", auth: { mode: "token", token: "synthetic-gateway-token" } },
+    });
+
+    expect(findings).toContainEqual(
+      expect.objectContaining({ checkId: "gateway.bind_network_accessible", severity: "warn" }),
+    );
+    expectMessage(
+      "network-accessible",
+      "keep bind loopback and use Tailscale Serve or an SSH tunnel",
+    );
+    expect(lastMessage()).not.toContain("Funnel");
+  });
+
+  it.each([
+    { mode: "token", token: "synthetic-gateway-token" },
+    { mode: "none" },
+    { mode: "trusted-proxy" },
+    { mode: "password" },
+  ] as const)(
+    "explains Funnel exposure and password requirements with $mode auth",
+    async (auth) => {
+      const findings = await noteSecurityWarnings({
+        gateway: { bind: "loopback", tailscale: { mode: "funnel" }, auth },
+      });
+
+      expect(findings).toContainEqual(
+        expect.objectContaining({
+          checkId: "gateway.tailscale_funnel",
+          severity: "critical",
+          detail: expect.stringContaining("public"),
+          remediation: expect.stringContaining('gateway.auth.mode="password"'),
+        }),
+      );
+      expectMessage("Funnel", "public", "OPENCLAW_GATEWAY_PASSWORD", "tailnet-only");
+      expect(lastMessage()).not.toContain("generate a token");
+      expect(lastMessage()).not.toContain("switch to token");
+    },
+  );
+
+  it("keeps the unauthenticated bind finding without recommending tokens for Funnel", async () => {
+    const findings = await noteSecurityWarnings({
+      gateway: { bind: "lan", tailscale: { mode: "funnel" }, auth: { mode: "none" } },
+    });
+
+    expect(findings).toContainEqual(
+      expect.objectContaining({
+        checkId: "gateway.bind_no_auth",
+        severity: "critical",
+        remediation: expect.stringContaining('gateway.auth.mode="password"'),
+      }),
+    );
+    expect(lastMessage()).not.toContain("generate a token");
+    expect(lastMessage()).not.toContain("gateway.auth.mode token");
+  });
+
+  it.each(["serve", "funnel"] as const)(
+    "distinguishes %s exposure with an inferred environment password",
+    async (mode) => {
+      vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", "synthetic-gateway-password");
+      const findings = await noteSecurityWarnings({
+        gateway: { bind: "loopback", tailscale: { mode } },
+      });
+
+      const exposureFindings = findings.filter((finding) => finding.checkId.startsWith("gateway."));
+      if (mode === "funnel") {
+        expect(exposureFindings).toEqual([
+          expect.objectContaining({
+            checkId: "gateway.tailscale_funnel",
+            severity: "critical",
+            detail: expect.stringContaining("public"),
+          }),
+        ]);
+        expect(lastMessage()).not.toContain("requires");
+      } else {
+        expect(exposureFindings).toEqual([]);
+      }
+    },
+  );
+
   it("treats whitespace token as missing", async () => {
     await noteSecurityWarnings({ gateway: { bind: "lan", auth: { mode: "token", token: "   " } } });
     expectMessage("CRITICAL");

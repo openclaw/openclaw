@@ -143,6 +143,10 @@ export function registerMessageCommands(program: Command, ctx: ProgramContext) {
     .command("message")
     .description("Send, read, and manage messages and channel actions")
     .addHelpText(
+      "afterAll",
+      "Supported actions vary by channel. To list actions for configured channels, run `openclaw channels capabilities`.",
+    )
+    .addHelpText(
       "after",
       () =>
         `

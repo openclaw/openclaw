@@ -25,9 +25,7 @@ const mocks = vi.hoisted(() => ({
   resolveDefaultAgentId: vi.fn(),
   resolveAgentDir: vi.fn(),
   resolveAgentWorkspaceDir: vi.fn(),
-  resolveDefaultAgentWorkspaceDir: vi.fn(),
   isCliProvider: vi.fn(),
-  upsertAuthProfile: vi.fn(),
   upsertAuthProfileWithLock: vi.fn(),
   persistProviderAuthProfilesAfterLogin: vi.fn(),
   removeProviderAuthProfilesWithLock: vi.fn(),
@@ -39,7 +37,6 @@ const mocks = vi.hoisted(() => ({
   logConfigUpdated: vi.fn(),
   openUrl: vi.fn(),
   isRemoteEnvironment: vi.fn(() => false),
-  validateAnthropicSetupToken: vi.fn<() => string | undefined>(() => undefined),
   tryImportProviderCredential: vi.fn(),
   callGateway: vi.fn(),
   hasMultipleSessionSharingIdentities: vi.fn(),
@@ -58,7 +55,6 @@ vi.mock("../../state/user-profile-list.js", async (importOriginal) => ({
 vi.mock("../../agents/auth-profiles/profiles.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/auth-profiles/profiles.js")>()),
   removeProviderAuthProfilesWithLock: mocks.removeProviderAuthProfilesWithLock,
-  upsertAuthProfile: mocks.upsertAuthProfile,
   upsertAuthProfileWithLock: mocks.upsertAuthProfileWithLock,
   upsertAuthProfileWithLockOrThrow: mocks.upsertAuthProfileWithLock,
 }));
@@ -95,11 +91,6 @@ vi.mock("../../agents/agent-scope.js", async (importOriginal) => {
     resolveAgentWorkspaceDir: mocks.resolveAgentWorkspaceDir,
   };
 });
-
-vi.mock("../../agents/workspace.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../agents/workspace.js")>()),
-  resolveDefaultAgentWorkspaceDir: mocks.resolveDefaultAgentWorkspaceDir,
-}));
 
 // mock-isolation: Provider classification is controlled by each auth scenario.
 vi.mock("../../agents/model-selection-cli.js", () => ({ isCliProvider: mocks.isCliProvider }));
@@ -165,10 +156,6 @@ vi.mock("../../gateway/call.js", async () => {
   };
 });
 
-vi.mock("../auth-token.js", () => ({
-  validateAnthropicSetupToken: mocks.validateAnthropicSetupToken,
-}));
-
 const {
   modelsAuthAddCommand,
   modelsAuthLoginCommand,
@@ -177,10 +164,6 @@ const {
   modelsAuthSetupTokenCommand,
   runModelsAuthLoginFlowCore,
 } = await import("./auth.js");
-
-function createRuntime(): RuntimeEnv {
-  return { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
-}
 
 function usePrompter(select: Mock = vi.fn(), note: Mock = vi.fn(async () => {})) {
   const prompter = { note, select };
@@ -279,35 +262,27 @@ function claudeDefaults(provider: string) {
 let runtime: RuntimeEnv;
 let restoreStdin: (() => void) | null = null;
 let currentConfig: OpenClawConfig;
-let lastUpdatedConfig: OpenClawConfig | null;
 let runProviderAuth: Mock<ProviderPlugin["auth"][number]["run"]>;
 
 beforeEach(() => {
-  vi.clearAllMocks();
-  runtime = createRuntime();
+  for (const mock of Object.values(mocks)) {
+    mock.mockReset();
+  }
+  runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
   restoreStdin = overrideStdin("isTTY", { enumerable: true, get: () => true });
   currentConfig = {};
-  lastUpdatedConfig = null;
-  mocks.hasMultipleSessionSharingIdentities.mockReset().mockReturnValue(true);
-  mocks.prepareUserProfileCatalog.mockReset().mockImplementation(async () => ({
+  mocks.hasMultipleSessionSharingIdentities.mockReturnValue(true);
+  mocks.prepareUserProfileCatalog.mockImplementation(async () => ({
     hasMultipleSessionSharingIdentities: mocks.hasMultipleSessionSharingIdentities,
     release: mocks.releaseUserProfileCatalog,
   }));
-  mocks.clackCancel.mockReset();
-  mocks.clackConfirm.mockReset();
-  mocks.clackPassword.mockReset();
-  mocks.clackSelect.mockReset();
-  mocks.clackText.mockReset();
-  mocks.validateAnthropicSetupToken.mockReset().mockReturnValue(undefined);
-  mocks.upsertAuthProfileWithLock.mockReset().mockResolvedValue({ version: 1, profiles: {} });
-  mocks.persistProviderAuthProfilesAfterLogin
-    .mockReset()
-    .mockImplementation(async (params: PersistProviderAuthCall) => params.profiles ?? []);
-  mocks.tryImportProviderCredential.mockReset().mockResolvedValue(undefined);
-  mocks.removeProviderAuthProfilesWithLock
-    .mockReset()
-    .mockResolvedValue({ version: 1, profiles: {} });
-  mocks.loadAuthProfileStoreWithoutExternalProfiles.mockReset().mockReturnValue({
+  mocks.upsertAuthProfileWithLock.mockResolvedValue({ version: 1, profiles: {} });
+  mocks.persistProviderAuthProfilesAfterLogin.mockImplementation(
+    async (params: PersistProviderAuthCall) => params.profiles ?? [],
+  );
+  mocks.tryImportProviderCredential.mockResolvedValue(undefined);
+  mocks.removeProviderAuthProfilesWithLock.mockResolvedValue({ version: 1, profiles: {} });
+  mocks.loadAuthProfileStoreWithoutExternalProfiles.mockReturnValue({
     version: 1,
     profiles: {},
   });
@@ -315,8 +290,6 @@ beforeEach(() => {
   mocks.resolveDefaultAgentId.mockReturnValue("main");
   mocks.resolveAgentDir.mockReturnValue("/tmp/openclaw/agents/main");
   mocks.resolveAgentWorkspaceDir.mockReturnValue("/tmp/openclaw/workspace");
-  mocks.resolveDefaultAgentWorkspaceDir.mockReturnValue("/tmp/openclaw/workspace");
-  mocks.isRemoteEnvironment.mockReturnValue(false);
   mocks.isCliProvider.mockReturnValue(false);
   mocks.resolvePluginSetupProviderCore.mockReturnValue(undefined);
   mocks.resolvePluginSetupRegistry.mockReturnValue(createEmptyPluginSetupRegistry());
@@ -334,9 +307,8 @@ beforeEach(() => {
       const nextConfig = await mutator(currentConfig);
       await beforeCommit?.();
       writeOptions?.assertCurrent?.();
-      lastUpdatedConfig = nextConfig;
-      currentConfig = lastUpdatedConfig;
-      return lastUpdatedConfig;
+      currentConfig = nextConfig;
+      return nextConfig;
     },
   );
   usePrompter(vi.fn().mockResolvedValue("keep"));
@@ -345,7 +317,7 @@ beforeEach(() => {
     defaultModel: "openai/gpt-5.5",
   });
   useProvider("openai", "OpenAI Codex");
-  mocks.callGateway.mockReset().mockResolvedValue({ refreshed: true });
+  mocks.callGateway.mockResolvedValue({ refreshed: true });
 });
 
 afterEach(() => {
@@ -843,8 +815,8 @@ it("keeps workspace plugins untrusted while applying the selected login model", 
     }),
   );
   expectNoCalls(runApiKeyAuth, mocks.upsertAuthProfileWithLock);
-  expect(lastUpdatedConfig?.agents?.defaults?.model).toEqual(migrated.model);
-  expect(lastUpdatedConfig?.agents?.defaults?.models).toEqual(migrated.models);
+  expect(currentConfig.agents?.defaults?.model).toEqual(migrated.model);
+  expect(currentConfig.agents?.defaults?.models).toEqual(migrated.models);
 });
 
 it("preserves model selection and other providers' allowlist entries on OAuth login", async () => {
@@ -1112,7 +1084,7 @@ it("writes pasted API keys to the requested agent store", async () => {
     resetFailureState: true,
     validateCurrentCredential: expect.any(Function),
   });
-  expect(lastUpdatedConfig?.auth?.profiles?.["openai:manual"]).toEqual({
+  expect(currentConfig.auth?.profiles?.["openai:manual"]).toEqual({
     provider: "openai",
     mode: "api_key",
   });
@@ -1162,7 +1134,7 @@ it("uses the requested agent store for interactive token auth add", async () => 
 
   await modelsAuthAddCommand({ agent: "coder" }, runtime);
 
-  expect(lastUpdatedConfig?.logging?.level).toBe("debug");
+  expect(currentConfig.logging?.level).toBe("debug");
   expectCoderStore(runTokenAuth);
 });
 

@@ -8,7 +8,11 @@ import {
 } from "openclaw/plugin-sdk/media-runtime";
 import { logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
-import { TelegramBotApiFileTooLargeError } from "../bot-handlers.media.js";
+import { isTelegramCloudApiRoot } from "../api-root.js";
+import {
+  TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB,
+  TelegramBotApiFileTooLargeError,
+} from "../bot-handlers.media.js";
 import {
   resolveTelegramApiBase,
   shouldRetryTelegramTransportFallback,
@@ -243,6 +247,17 @@ export async function resolveMedia(params: {
     : resolveMediaMetadata(msg);
   if (!metadata.fileRef?.file_id) {
     return null;
+  }
+  const fileSize = metadata.fileRef.file_size;
+  if (fileSize !== undefined && fileSize > params.maxBytes) {
+    // On the cloud Bot API, a file over its getFile limit fails whatever mediaMaxMb says.
+    if (
+      fileSize > TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB * 1024 * 1024 &&
+      isTelegramCloudApiRoot(params.apiRoot)
+    ) {
+      throw new TelegramBotApiFileTooLargeError(undefined);
+    }
+    throw new MediaFetchError("max_bytes", "Telegram file exceeds the media byte limit");
   }
   const signal = params.abortSignal
     ? AbortSignal.any([params.abortSignal, params.budget])

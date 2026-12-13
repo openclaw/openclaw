@@ -37,6 +37,7 @@ export function createGatewayCloseSteps(
     name: string,
     fn: () => Promise<void> | void,
     inspectPending?: () => Readonly<Record<string, string | number | boolean | null>>,
+    inspectDetails?: Parameters<typeof measureGatewayCloseStep>[3],
   ) => {
     const work = cleanupWork.track(async () => {
       try {
@@ -44,6 +45,7 @@ export function createGatewayCloseSteps(
           `restart.close.${name}`,
           fn,
           inspectPending ?? [["reason", reason]],
+          inspectDetails,
         );
       } catch (err: unknown) {
         if (isGatewayCleanupRetainedError(err)) {

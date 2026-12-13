@@ -218,6 +218,47 @@ it("delivers a notice queued during an hourly run to its rescheduled one-shot", 
   }
 });
 
+it("keeps an accepted notice with a once watcher's running occurrence after a schedule edit", async () => {
+  const adapter = gateway();
+  const slot = Date.parse("2030-01-02T12:00:00Z");
+  let now = slot - 1;
+  const cron = new CronService(
+    cronTestDeps({
+      storePath: resolveDefaultCronStorePath(process.env),
+      ...adapter,
+      resolveSessionEventTarget: adapter.resolveCronTarget,
+      nowMs: () => now,
+    }),
+  );
+  const job = await cron.add(
+    cronTestInput({
+      ...receiver,
+      schedule: { kind: "cron", expr: "0 * * * *", tz: "UTC", staggerMs: 0 },
+      trigger: { script: "return { fire: true };", once: true },
+    }),
+  );
+  await cron.deferHookWake({
+    hookAction: "agent",
+    agentId: "main",
+    text: "Bring the umbrella",
+    expectedTarget: await captureSessionEventTargetForHost("main", SESSION),
+    commitGuard: () => {},
+  });
+  const marker = markCronJobActive(job.id);
+  try {
+    now = slot;
+    const edited = await cron.update(job.id, {
+      schedule: { kind: "cron", expr: "5 * * * *", tz: "UTC", staggerMs: 0 },
+    });
+    expect(await occurrenceNotices({ ...edited, trigger: undefined }, slot, true, adapter)).toEqual(
+      ["Bring the umbrella"],
+    );
+  } finally {
+    clearCronJobActive(job.id, marker);
+    cron.stop();
+  }
+});
+
 it.each(["disable", "remove", "replace conversation"] as const)(
   "does not deliver a retired notice: %s",
   async (action) => {

@@ -4,6 +4,7 @@ import type {
   PluginHookHandlerMap,
   PluginHookRegistration,
 } from "./hook-types.js";
+import type { ProjectMemoryBudget } from "./project-memory-budget.js";
 
 export type HookEvent<K extends PluginHookName> = Parameters<PluginHookHandlerMap[K]>[0];
 export type HookContext<K extends PluginHookName> = Parameters<PluginHookHandlerMap[K]>[1];
@@ -25,6 +26,7 @@ export type ModifyingHookPolicy<K extends PluginHookName> = {
   terminalLabel?: string;
   includeRegistration?: (registration: PluginHookRegistration<K>) => boolean;
   assertHandlerBoundaryActive?: () => void;
+  projectMemoryBudget?: ProjectMemoryBudget;
   onHandlerResult?: (params: {
     hook: PluginHookRegistration<K>;
     result: HookResult<K> | undefined;

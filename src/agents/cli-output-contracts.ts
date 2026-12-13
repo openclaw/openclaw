@@ -123,6 +123,8 @@ export type CliOutput = {
   acceptedSessionSpawns?: AcceptedSessionSpawn[];
   /** The latest sign-in button a tool asked the reply to show. */
   latestMcpConnectAction?: McpConnectAction;
+  /** Successful scheduler (automations/cron) adds this turn, for the reminder guard. */
+  successfulCronAdds?: number;
   yielded?: true;
   yieldAcknowledgment?: string;
 };
@@ -197,6 +199,8 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   /** Parent initialization fact; its authority owner validates the raw tool list. */
   onNativeTools?: (tools: unknown, sessionId?: string) => void;
   onAssistantMessage?: (message: unknown) => void;
+  /** Raw model field named by a parent init or assistant frame; validation and de-duplication happen downstream. */
+  onObservedModel?: (model: unknown) => void;
   onUsage?: (usage: CliUsage, terminal: boolean) => void;
   onContextTokens?: (tokens: number) => void;
   /** Semantic subagent work for an active parent Agent call. Not a parent-lane event. */

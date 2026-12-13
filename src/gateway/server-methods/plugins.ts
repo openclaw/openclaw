@@ -353,7 +353,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
       // Observe optional remote failure immediately; inventory failures still return promptly.
       const [[remoteResult], local] = await Promise.all([
         Promise.allSettled([remoteRequest]),
-        listManagedPlugins({ config: context.getRuntimeConfig() }),
+        listManagedPlugins({ config: context.getRuntimeConfig(), cachedCatalogOnly: true }),
       ]);
       const catalogOptions = {
         local,
@@ -428,15 +428,28 @@ export const pluginsHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      const local = await listManagedPlugins({ config: context.getRuntimeConfig() });
+      const config = context.getRuntimeConfig();
+      const remoteRequest =
+        identity.origin === "local"
+          ? []
+          : [
+              fetchClawHubPluginDetail({
+                packageName: identity.identity,
+                ...(params.version ? { version: params.version } : {}),
+              }),
+            ];
+      const [[remoteResult], local] = await Promise.all([
+        Promise.allSettled(remoteRequest),
+        listManagedPlugins({ config, cachedCatalogOnly: true }),
+      ]);
       const localPlugin = findLocalPluginByIdentity(local, identity.identity, identity.origin);
       let remoteError: string | undefined;
-      if (identity.origin !== "local") {
+      if (remoteResult) {
         try {
-          const remote = await fetchClawHubPluginDetail({
-            packageName: identity.identity,
-            ...(params.version ? { version: params.version } : {}),
-          });
+          if (remoteResult.status === "rejected") {
+            throw remoteResult.reason;
+          }
+          const remote = remoteResult.value;
           registerClawHubCatalogIconUrls([remote.iconUrl, remote.owner?.imageUrl]);
           respond(true, joinClawHubPluginDetail({ remote, local }), undefined);
           return;

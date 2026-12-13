@@ -451,6 +451,7 @@ export type OpenClawPluginServiceContext = {
     measure: <T>(name: string, run: () => T | Promise<T>) => Promise<T>;
   };
   internalDiagnostics?: {
+    readTurnObjectCensus?: typeof import("../infra/turn-object-census.js").readTurnObjectCensus;
     /** Starts transport observation and returns a synchronous process-counter reader. */
     collectOutboundHttpBodyMetrics?: () => {
       read: typeof import("../infra/net/outbound-http-body-metrics.js").getOutboundHttpBodyMetrics;
@@ -498,6 +499,7 @@ export type OpenClawPluginServiceContext = {
 export type OpenClawPluginService = {
   apiVersion?: 1;
   id: string;
+  validateCronEventOptions?: (options: Readonly<Record<string, unknown>>) => undefined;
   /** Path within this plugin's config to its operator-selected catalog IDs. */
   catalogExports?: { allowlistPath: readonly string[] };
   /** Restart this service with committed config when one of these paths changes. */

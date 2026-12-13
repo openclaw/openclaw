@@ -9,6 +9,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import type { Command } from "commander";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
@@ -471,7 +472,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
               method: "agent",
               params,
               expectFinal: true,
-              caps: [MODEL_RUN_OUTPUT],
+              caps: [MODEL_RUN_OUTPUT, GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS],
               signal,
               timeoutMs: 120_000,
               // Provider/model overrides require trusted-operator scope. Use the backend

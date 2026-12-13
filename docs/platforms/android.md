@@ -112,9 +112,10 @@ any failure. Offline messages still use the durable queue.
 Choose attachments within these Android composer limits (sizes are decoded bytes):
 
 - Documents and audio: up to 8 MiB per file.
-- Video: up to 20 MiB per file.
-- Each message: up to 8 attachments, with at most 20 MiB combined. All non-video
-  attachments, including images, share an 8 MiB combined budget within that message.
+- Video: up to about 11.8 MiB (12,386,304 bytes) per file.
+- Each message: up to 8 attachments, with the same 11.8 MiB combined limit if it
+  includes video. All non-video attachments, including images, share an 8 MiB
+  combined budget within that message.
 
 The per-Gateway offline queue budget does not raise these per-message limits.
 If a file cannot be staged, try a smaller file or split the
@@ -630,6 +631,7 @@ Camera commands (foreground only; permission-gated): `camera.snap` (jpg), `camer
 - Talk Mode promotes the existing foreground service from `connectedDevice` to `connectedDevice|microphone` before capture starts, then demotes it when Talk Mode stops. The node service declares `FOREGROUND_SERVICE_CONNECTED_DEVICE` with `CHANGE_NETWORK_STATE`; Android 14+ also requires the `FOREGROUND_SERVICE_MICROPHONE` declaration, the `RECORD_AUDIO` runtime grant, and the microphone service type at runtime.
 - By default, Android Talk uses native speech recognition, Gateway chat, and `talk.speak` through the configured Gateway Talk provider. It inherits the session's thinking setting. Local system TTS is used only when `talk.speak` is unavailable.
 - Gateway config changes refresh Android's cached Talk settings on the next use, without reconnecting or interrupting an active capture.
+- Under **Settings → Voice → Status chimes**, you can turn off the listening, call-end, and ready-for-reply sounds individually. Realtime Talk uses call volume for both the listening and hang-up sounds. Only turn-based Talk plays a cue when the microphone reopens after a spoken reply.
 - Android Talk uses realtime Gateway relay only when `talk.realtime.mode` is `realtime` and `talk.realtime.transport` is `gateway-relay`.
 - Phone and Wear relay Talk preserve accepted agent work when Talk ends, fails, leaves the foreground, or changes voice mode; the answer still appears in chat, and canceling accepted work uses the chat Stop control or spoken cancel. Older Gateways without `talk-session-close-disposition` retain the legacy aborting close; older Gateways that advertise `talk-session-close-disposition` understand explicit `disposition: "detach"` but still abort when `disposition` is omitted, so mixed-version clients send `disposition: "detach"` explicitly.
 - Enable **Settings → Voice → Listen for wake words** for on-device Voice Wake,

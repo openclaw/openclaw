@@ -1,5 +1,6 @@
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { AsyncContext } from "../shared/async-context.js";
+import { AsyncWorkScopeClosedError, type AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { ToolInputError } from "./tool-input-error.js";
 import type {
@@ -24,11 +25,37 @@ type ExecutionScope = {
 const schedules = new WeakMap<ToolSearchCatalogRef, CatalogSchedule>();
 const executionScope = new AsyncContext<ExecutionScope>(Symbol("toolSearchExecution"));
 
+const inFlightExec = new AsyncContext<{ work: AsyncWorkScope; pending?: Deferred }>(
+  Symbol.for("openclaw.inFlightExecWork"),
+);
+
+export function runWithInFlightExecWork<T>(work: AsyncWorkScope, run: () => T): T {
+  return inFlightExec.run({ work }, run);
+}
+
+export async function trackInFlightExecWork<T>(run: () => Promise<T>): Promise<T> {
+  const work = inFlightExec.getStore()?.work;
+  if (!work) {
+    return run();
+  }
+  if (work.isClosing) {
+    throw new AsyncWorkScopeClosedError();
+  }
+  const pending = createDeferredCore();
+  void work.track(() => pending.promise);
+  try {
+    return await inFlightExec.run({ work, pending }, run);
+  } finally {
+    pending.resolve();
+  }
+}
+
 /** Observer cancellation must not release a slot still owned by implementation work. */
 export function retainToolSearchImplementation<T>(implementation: Promise<T>): Promise<T> {
   const scope = executionScope.getStore();
   if (scope?.active) {
     scope.settlement = Promise.allSettled([scope.settlement, implementation]).then(() => undefined);
+    inFlightExec.getStore()?.pending?.resolve(scope.settlement);
   }
   return implementation;
 }

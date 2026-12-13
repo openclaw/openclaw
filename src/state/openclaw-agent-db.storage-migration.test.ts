@@ -568,6 +568,49 @@ it.each([45, 46])(
   },
 );
 
+it.each([45, 47])(
+  "preserves existing trajectory bytes while migrating schema %i to the archive schema",
+  async (previous) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async ({ path, env }) => {
+      const pathname = path("trajectory-archive-upgrade.sqlite");
+      using db = new DatabaseSync(pathname);
+      db.exec(getOpenClawAgentMigrationSchema(previous));
+      seedVersion(db, previous);
+      db.exec(
+        "INSERT INTO session_nodes(session_key, current_session_id, entry_json, updated_at) VALUES ('agent:main:trace', 'trace', '{}', 2)",
+      );
+      db.exec(
+        "INSERT INTO session_windows(session_id, session_key, created_at, updated_at) VALUES ('trace', 'agent:main:trace', 1, 2)",
+      );
+      const line = '{ "type": "session.ended", "data": "🦞" }';
+      db.prepare(
+        "INSERT INTO trajectory_runtime_events(session_id, seq, run_id, event_json, created_at) VALUES ('trace', 41, 'run', ?, 2)",
+      ).run(line);
+      await withAgentDatabaseMaintenanceLease({ env }, async () => {
+        runSqliteIntegrityOperationSync(
+          ensureOpenClawAgentDatabaseSchemaSteps(db, {
+            agentId: "main",
+            path: pathname,
+            env,
+            versionMigrationOnly: true,
+          }),
+        );
+      });
+      expectVersion(db, OPENCLAW_AGENT_SCHEMA_VERSION);
+      expect(readRow(db, "SELECT seq, event_json FROM trajectory_runtime_events")).toEqual({
+        seq: 41,
+        event_json: line,
+      });
+      expect(readRow(db, "SELECT count(*) AS count FROM trajectory_archive_runs")).toEqual({
+        count: 0,
+      });
+      expect(readRow(db, "SELECT count(*) AS count FROM trajectory_archive_state")).toEqual({
+        count: 0,
+      });
+    });
+  },
+);
+
 it("finishes a version-only v46 upgrade without scanning unchanged session tables", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ path, env }) => {
     const pathname = path("version-only.sqlite");
@@ -598,6 +641,8 @@ it("finishes a version-only v46 upgrade without scanning unchanged session table
         );
         expect(observer.queries.filter((sql) => sql.startsWith("PRAGMA integrity_check"))).toEqual([
           "PRAGMA integrity_check('schema_meta');",
+          "PRAGMA integrity_check('trajectory_archive_runs');",
+          "PRAGMA integrity_check('trajectory_archive_state');",
         ]);
       } finally {
         observer.restore();

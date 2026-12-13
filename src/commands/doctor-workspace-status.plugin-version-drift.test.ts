@@ -98,8 +98,8 @@ it.each(["npm", "clawhub"] as const)("renders confirmed %s repair targets", (sou
       message: expect.stringContaining("confirmed plugin target is 2026.9.4"),
       fixHint:
         source === "npm"
-          ? "openclaw plugins update @openclaw/whatsapp@2026.9.4 && openclaw gateway restart"
-          : "openclaw plugins update whatsapp && openclaw gateway restart",
+          ? "openclaw gateway stop && openclaw plugins update @openclaw/whatsapp@2026.9.4 && openclaw gateway start"
+          : "openclaw gateway stop && openclaw plugins update whatsapp && openclaw gateway start",
     }),
   ]);
 });

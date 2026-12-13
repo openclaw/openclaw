@@ -21,6 +21,7 @@ export function ChatImportBoundary(props: {
   identity: readonly unknown[];
   fallback: () => Element;
   connected?: () => boolean;
+  inline?: boolean;
   subtitle?: string;
 }) {
   const [attempt, setAttempt] = createSignal(0);
@@ -84,6 +85,7 @@ export function ChatImportBoundary(props: {
                     {recovered()}
                     <LazyViewError
                       error={failure}
+                      inline={props.inline}
                       stale={stale}
                       subtitle={props.subtitle}
                       onRetry={retry}

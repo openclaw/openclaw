@@ -5,7 +5,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import pMap from "p-map";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
-import { listAgentIds, withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
+import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionCache } from "../infra/gateway-work-metrics.js";
@@ -387,27 +387,19 @@ export function filterAndSortSessionEntries(params: SessionListFilterParams): Se
 export async function prepareSessionSearchIdentityNames(
   projection: SessionRowProjection,
   opts: SessionsListParams,
-  metadataPrepared = false,
 ) {
-  const prepared = prepareSessionRowSelection(projection, opts, {
-    metadataPrepared,
-    ordered: true,
-  });
-  const scope = projection.state.scope(opts);
-  const agentIds = new Set(scope.agentId ? [scope.agentId] : listAgentIds(prepared.cfg));
-  for (const [key] of prepared.entries("all")) {
-    const agentId = prepared.getTarget(key)?.agentId;
-    if (agentId) {
-      agentIds.add(agentId);
-    }
-  }
+  const { cfg, scope } = projection.state;
+  const { agentId: scopedAgentId, ownerAgentIds } = scope(opts);
+  const agentIds = scopedAgentId
+    ? [scopedAgentId]
+    : new Set([...ownerAgentIds, ...projection.residentAgentIds()]);
   const identities = await pMap(
-    [...agentIds],
-    (agentId) => resolveAssistantIdentityName({ cfg: prepared.cfg, agentId }),
+    agentIds,
+    (agentId) => resolveAssistantIdentityName({ cfg, agentId }),
     { concurrency: 4 },
   );
   return {
-    cfg: prepared.cfg,
+    cfg,
     names: new Map(identities.map(({ agentId, name }) => [agentId, name])),
   };
 }
@@ -602,7 +594,7 @@ export async function listProjectedSessions(params: {
         () => !projection.membershipPublished,
       );
       if (search && !opts.searchTitlesOnly) {
-        searchIdentities = await prepareSessionSearchIdentityNames(projection, opts, true);
+        searchIdentities = await prepareSessionSearchIdentityNames(projection, opts);
       }
     } while (
       yieldCount < 2 &&

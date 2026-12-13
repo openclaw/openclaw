@@ -45,7 +45,6 @@ function confirmationFixture(repository: string, pushRepository: string, branch:
     baseBranch: "main",
     branch,
     sourceHeadCommit: "1".repeat(40),
-    sourceIndexTree: "2".repeat(40),
     workspaceTree: "3".repeat(40),
   };
 }
@@ -601,6 +600,7 @@ suite.define(() => {
               status: "needs_confirmation",
               publisher: { source: "personal", ...personalAccount },
               message: "Review the original publication before continuing.",
+              // Older Gateways still send this field; the Control UI ignores it.
               effect: { kind: "push", status: "dispatched", headCommit: "4".repeat(40) },
             },
             confirmation,
@@ -627,7 +627,7 @@ suite.define(() => {
       details.locator(".chat-pr__publication-note details"),
       confirmation.workspaceTree,
     );
-    await expectText(details, "remote outcome may still be unknown");
+    expect(await details.getByText("remote outcome may still be unknown").count()).toBe(0);
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
     expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
 

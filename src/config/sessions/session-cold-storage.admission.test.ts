@@ -1,16 +1,20 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { channel } from "node:diagnostics_channel";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterEach, expect, it, vi } from "vitest";
 import { getTrackedWorkerLifecycleSnapshot } from "../../infra/worker-cpu.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawAgentDatabaseWrite } from "../../state/openclaw-agent-db-write.js";
+import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { loadSqliteTrajectoryRuntimeEvents } from "../../trajectory/runtime-store.sqlite.js";
 import {
   appendSqliteTrajectoryRuntimeEvents,
   createTrajectoryEvent,
 } from "../../trajectory/runtime-store.test-support.js";
+import { resolveSessionArtifactDirectory } from "./paths.js";
 import * as archiveWorkers from "./session-accessor.sqlite-archive.js";
 import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
@@ -118,78 +122,168 @@ it("bounds restore reservations and lets a foreground writer finish before hot p
     expect(fixture.snapshot()).toEqual(expected);
   }));
 
-it("queues a borrowed foreground write while a cold Worker owns admission", async () =>
-  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const storePath = state.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
-    const fixture = await createSessionColdStorageFixture(storePath);
-    const writerScope = { ...fixture.scope, sessionId: currentId };
-    const currentBefore = loadTranscriptEventsSync(writerScope);
-    const expectedDatabase = fixture.database();
-    const writes: Promise<void>[] = [];
-    let foregroundEntered = false;
-    let enteredBeforeAuthorization: boolean | undefined;
-    const trace = createTrajectoryEvent({ type: "proof", sessionId: currentId, seq: 0 });
-    trace.sessionKey = writerScope.sessionKey;
-    const foregroundWrite = () => {
-      foregroundEntered = true;
-      appendSqliteTrajectoryRuntimeEvents(writerScope, [trace]);
-    };
-    const originalWorker = archiveWorkers.runSqliteTranscriptArchiveWorkerOperation;
-    vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation").mockImplementation(
-      (params) => {
-        if (params.expectedMessageType !== "reclaimed" || writes.length > 0) {
-          return originalWorker(params);
-        }
-        let inWriteAdmission: ReturnType<typeof AsyncLocalStorage.snapshot> | undefined;
-        return originalWorker({
-          ...params,
-          withWriteAdmission: (run, diagnostics, operation) =>
-            params.withWriteAdmission(
-              (refusal) => {
-                inWriteAdmission = AsyncLocalStorage.snapshot();
-                return run(refusal);
-              },
-              diagnostics,
-              operation,
-            ),
-          onCommitRequest: () => {
-            if (!inWriteAdmission) {
-              throw new Error("Cold Worker requested commit without writer admission");
-            }
-            inWriteAdmission(() => {
-              const write = withOpenClawAgentDatabaseWrite(
-                fixture.options,
-                foregroundWrite,
-                expectedDatabase,
-              );
-              void write.catch(() => {});
-              writes.push(write);
-              enteredBeforeAuthorization = foregroundEntered;
-            });
-            params.onCommitRequest();
-          },
-        });
-      },
-    );
-    const [maintenance] = await Promise.allSettled([
-      runSessionColdStorageMaintenance({ config: maintenanceConfig(storePath) }),
-    ]);
-    const outcomes = await Promise.allSettled(writes);
-    expect(maintenance).toEqual({
-      status: "fulfilled",
-      value: { archivedTranscripts: 1, externalizedTranscripts: 0 },
-    });
-    expect({ enteredBeforeAuthorization, foregroundEntered, outcomes }).toEqual({
-      enteredBeforeAuthorization: false,
-      foregroundEntered: true,
-      outcomes: [{ status: "fulfilled", value: undefined }],
-    });
-    expect((await loadSqliteTrajectoryRuntimeEvents(writerScope)).map((row) => row.type)).toEqual([
-      "proof",
-    ]);
-    expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
-    expect(loadTranscriptEventsSync(writerScope)).toEqual(currentBefore);
-  }));
+const measureAdmission = process.env.OPENCLAW_COLD_WRITER_BENCH === "1";
+it.each(measureAdmission ? [0, 1, 2, 3, 4, 5] : [0])(
+  "queues a borrowed foreground write while a cold Worker owns admission (%i)",
+  async () =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const storePath = state.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
+      const fixture = await createSessionColdStorageFixture(storePath);
+      const writerScope = { ...fixture.scope, sessionId: currentId };
+      const currentBefore = loadTranscriptEventsSync(writerScope);
+      const expectedDatabase = fixture.database();
+      if (measureAdmission) {
+        expectedDatabase.exec(`
+        WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<12000)
+        INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at,entry_valid,has_optional_references)
+        SELECT 'agent:main:other-'||i, 'other-'||i,
+          json_object('sessionId','other-'||i,'updatedAt',1,'previousSessionId','older-'||i,'label',printf('%01024d',i)),1,1,1 FROM n`);
+      }
+      let start = 0;
+      let wait = 0;
+      let hold = 0;
+      const writes: Promise<void>[] = [];
+      let foregroundEntered = false;
+      let enteredBeforeAuthorization: boolean | undefined;
+      const trace = createTrajectoryEvent({ type: "proof", sessionId: currentId, seq: 0 });
+      trace.sessionKey = writerScope.sessionKey;
+      const foregroundWrite = () => {
+        wait = performance.now() - start;
+        foregroundEntered = true;
+        appendSqliteTrajectoryRuntimeEvents(writerScope, [trace]);
+      };
+      const queueWrite = () => {
+        const write = withOpenClawAgentDatabaseWrite(
+          fixture.options,
+          foregroundWrite,
+          expectedDatabase,
+        );
+        void write.catch(() => {});
+        writes.push(write);
+        enteredBeforeAuthorization = foregroundEntered;
+      };
+      const originalWorker = archiveWorkers.runSqliteTranscriptArchiveWorkerOperation;
+      vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation").mockImplementation(
+        (params) => {
+          if (
+            params.expectedMessageType !== "reclaimed" ||
+            params.diagnostics?.kind !== "cold-batch" ||
+            writes.length > 0
+          ) {
+            return originalWorker(params);
+          }
+          let inWriteAdmission: ReturnType<typeof AsyncLocalStorage.snapshot> | undefined;
+          return originalWorker({
+            ...params,
+            withWriteAdmission: (run, diagnostics, operation) =>
+              params.withWriteAdmission(
+                (refusal) => {
+                  inWriteAdmission = AsyncLocalStorage.snapshot();
+                  if (!measureAdmission) {
+                    return run(refusal);
+                  }
+                  start = performance.now();
+                  queueWrite();
+                  return run(refusal).finally(() => {
+                    hold = performance.now() - start;
+                  });
+                },
+                diagnostics,
+                operation,
+              ),
+            onCommitRequest: () => {
+              if (!inWriteAdmission) {
+                throw new Error("Cold Worker requested commit without writer admission");
+              }
+              if (!measureAdmission) {
+                inWriteAdmission(queueWrite);
+              }
+              params.onCommitRequest();
+            },
+          });
+        },
+      );
+      const t0 = performance.now();
+      const [maintenance] = await Promise.allSettled([
+        runSessionColdStorageMaintenance({ config: maintenanceConfig(storePath) }),
+      ]);
+      const outcomes = await Promise.allSettled(writes);
+      if (measureAdmission) {
+        console.log("WRITER_BENCH", JSON.stringify({ wait, hold, total: performance.now() - t0 }));
+      }
+      expect(maintenance).toEqual({
+        status: "fulfilled",
+        value: { archivedTranscripts: 1, externalizedTranscripts: 0 },
+      });
+      expect({ enteredBeforeAuthorization, foregroundEntered, outcomes }).toEqual({
+        enteredBeforeAuthorization: false,
+        foregroundEntered: true,
+        outcomes: [{ status: "fulfilled", value: undefined }],
+      });
+      expect((await loadSqliteTrajectoryRuntimeEvents(writerScope)).map((row) => row.type)).toEqual(
+        ["proof"],
+      );
+      expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
+      expect(loadTranscriptEventsSync(writerScope)).toEqual(currentBefore);
+    }),
+);
+
+it.each(["reference", "file"])(
+  "retains hot history when a %s changes while awaiting archive admission",
+  async (change) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const storePath = state.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
+      const fixture = await createSessionColdStorageFixture(storePath);
+      const original = archiveWorkers.runSqliteTranscriptArchiveWorkerOperation;
+      let changed = false;
+      vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation").mockImplementation(
+        (params) => {
+          if (
+            params.expectedMessageType !== "reclaimed" ||
+            params.diagnostics?.kind !== "cold-batch"
+          ) {
+            return original(params);
+          }
+          return original({
+            ...params,
+            withWriteAdmission: async (...args) => {
+              if (!changed) {
+                changed = true;
+                if (change === "file") {
+                  const directory = path.join(resolveSessionArtifactDirectory(storePath), "cold");
+                  const [name] = await fs.readdir(directory);
+                  await fs.writeFile(path.join(directory, name!), "damaged");
+                } else {
+                  runOpenClawAgentWriteTransaction(({ db }) => {
+                    db.prepare(
+                      "UPDATE session_nodes SET entry_json = ?, has_optional_references = 1 WHERE session_key = ?",
+                    ).run(
+                      JSON.stringify({
+                        sessionId: currentId,
+                        updatedAt: 1,
+                        previousSessionId: historicalId,
+                      }),
+                      fixture.scope.sessionKey,
+                    );
+                  }, fixture.options);
+                }
+              }
+              return params.withWriteAdmission(...args);
+            },
+          });
+        },
+      );
+      const pass = runSessionColdStorageMaintenance({ config: maintenanceConfig(storePath) });
+      if (change === "file") {
+        await expect(pass).rejects.toThrow("Cold archive changed before publication");
+      } else {
+        await expect(pass).resolves.toMatchObject({ archivedTranscripts: 0 });
+      }
+      expect(changed).toBe(true);
+      expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeUndefined();
+      expect(fixture.snapshot().events).toEqual(fixture.original.events);
+    }),
+);
 
 it("releases only the idle archive carrier under pressure across two stores", async () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {

@@ -11,11 +11,6 @@ tts ui update wizard worktreeAcceleration worktreeMaxCount worktreeRoot
   .trim()
   .split(/\s+/);
 
-// Curated from the common-settings seed. Broad containers stay listed only
-// when their user-facing children are uniformly common; operational tuning
-// beneath those containers is restored to advanced while tiers are resolved.
-// Per-tool toggles plus deny/alsoAllow stay common; absolute allowlists,
-// agent-to-agent policy, per-sender routing, and elevated access stay advanced.
 const COMMON_TIER_PATHS = `
 bindings commands messages session
 acp.allowedAgents
@@ -175,6 +170,7 @@ const ADVANCED_TUNING_PATHS = new Set([
   "agents.entries.*.tools.github.allowInSandbox",
   "agents.entries.*.tools.github.app",
   "session.maintenance.preserveRecent",
+  "session.maintenance.trajectoryArchiveGuard",
   "tools.github.app",
   "tools.sessions.allowThreadTargets",
 ]);
@@ -226,8 +222,6 @@ function createHintMatcher(
     }
     let best: HintRule | undefined;
     let prefix = parts.slice(0, -1).join(".");
-    // Prefixes narrow the search; specificity and authored order still decide
-    // precedence across buckets, including the empty prefix for leading wildcards.
     for (;;) {
       const candidate = wildcardsByPrefix
         .get(`${parts.length}:${prefix}`)
@@ -312,7 +306,6 @@ function visitSchemaNodes<T>(
   walk(schema, "", initialState);
 }
 
-/** Add authored common/advanced tier boundaries to the base hint map. */
 export function applyConfigTierHints(
   hints: ConfigUiHints,
   options?: { includePluginOwnedChannels?: boolean },
@@ -333,7 +326,6 @@ export function applyConfigTierHints(
   return next;
 }
 
-/** Materialize the resolved tier on every schema path for RPC/UI consumers. */
 export function applyResolvedConfigTierHints(
   schema: Record<string, unknown>,
   hints: ConfigUiHints,
@@ -341,7 +333,6 @@ export function applyResolvedConfigTierHints(
   const next = { ...hints };
   const matchHint = createHintMatcher(hints);
   const authoredTier = createTierMatcher(hints);
-  // Discover numeric defaults across every composition branch before resolving
   // inheritance; generated wildcard hints participate in normal tier precedence.
   visitSchemaNodes(schema, undefined, (node, path) => {
     if (

@@ -29,6 +29,7 @@ export const NODE_WORKER_INFERENCE_SETUP_ERROR =
 export const NODE_WORKER_PROMPT_CONTEXT_VERSION = 1;
 export const NODE_WORKER_HOST_DISABLED_REASON_MAX_LENGTH = 1_024;
 export const NODE_WORKSPACE_RESULT_VERSION = 2;
+export const NODE_WORKSPACE_GIT_INSPECTION_VERSION = 1;
 // Couples the lease owner with foreground tree ownership; neither rolls out alone.
 export const NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION = 1;
 
@@ -97,6 +98,7 @@ const WorkerHost = z
       capturedExecPolicy: z.literal(true).optional(),
       execMemoryBoundary: z.literal(true).optional(),
       workspaceResultVersion: z.literal(NODE_WORKSPACE_RESULT_VERSION).optional(),
+      workspaceGitInspection: z.literal(NODE_WORKSPACE_GIT_INSPECTION_VERSION).optional(),
       publicationIntegration: z.literal(1).optional(),
       workspaceQuiescence: z.literal(NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION).optional(),
       launchToolNames: LaunchToolNames.optional(),

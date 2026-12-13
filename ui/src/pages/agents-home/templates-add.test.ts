@@ -35,6 +35,35 @@ const source = {
 const chatAdd = { mode: "chat", source, agentId: "workflow-operator" };
 const sessionKey = "agent:workflow-operator:team-room";
 
+async function prepareDeferredAdd(surface: "card" | "detail") {
+  const toast = document.createElement("openclaw-toast-host");
+  document.body.append(toast);
+  await toast.updateComplete;
+  const fixture = createAddSurface(surface, { templatesEnabled: true });
+  const { find, addSelector, request, publishEvent } = fixture;
+  const original = request.getMockImplementation()!;
+  const apply = createDeferredCore<unknown>();
+  request.mockImplementation((method, params, options) => {
+    if (method === "templates.add.apply") {
+      options?.onSent?.("add-request");
+      return apply.promise;
+    }
+    return original(method, params, options);
+  });
+  function progress(
+    stage: "agent-admitted" | "agent-ready",
+    saved = { agentId: "workflow-operator", sessionKey },
+  ) {
+    publishEvent({
+      type: "event",
+      event: "templates.add.progress",
+      payload: { requestId: "add-request", stage, ...saved },
+    });
+  }
+  await waitForSolid(() => expect(find(addSelector)).toHaveProperty("disabled", false));
+  return { ...fixture, toast, apply, progress };
+}
+
 describe("Template Add", () => {
   it.each(["resolved", "failed", "disconnected"] as const)(
     "opens card chat immediately while the release identity is still loading: %s",
@@ -138,38 +167,14 @@ describe("Template Add", () => {
   it.each(["card", "detail"] as const)(
     "returns a rolled-back %s Add to the catalog with its error and no agent or chat",
     async (surface) => {
-      const toast = document.createElement("openclaw-toast-host");
-      document.body.append(toast);
-      await toast.updateComplete;
-      const { find, request, context, replace, publishEvent, addSelector } = createAddSurface(
-        surface,
-        { templatesEnabled: true },
-      );
-      await waitForSolid(() => expect(find(addSelector)).toHaveProperty("disabled", false));
-      const original = request.getMockImplementation()!;
-      const apply = createDeferredCore<unknown>();
-      request.mockImplementation((method, params, options) => {
-        if (method === "templates.add.apply") {
-          options?.onSent?.("add-request");
-          return apply.promise;
-        }
-        return original(method, params, options);
-      });
+      const { find, request, context, replace, addSelector, toast, apply, progress } =
+        await prepareDeferredAdd(surface);
       const origin = context.router.getState().location;
       find(addSelector)!.click();
       await waitForSolid(() => expect(context.chatSubmissions.readCreate()).toBeDefined());
       await waitForSolid(() => expect(calls(request, "templates.add.apply")).toHaveLength(1));
       // The Gateway admitted the agent and chat before it failed to fetch the Template.
-      publishEvent({
-        type: "event",
-        event: "templates.add.progress",
-        payload: {
-          requestId: "add-request",
-          stage: "agent-admitted",
-          agentId: "workflow-operator",
-          sessionKey,
-        },
-      });
+      progress("agent-admitted");
       expect(
         context.agents.state.agentsList?.agents.some((agent) => agent.id === "workflow-operator"),
       ).toBe(true);
@@ -195,6 +200,49 @@ describe("Template Add", () => {
       expect(toast.toasts).toHaveLength(0);
       expect(find(addSelector)).toHaveProperty("disabled", false);
       expect(calls(request, "templates.add.apply")).toHaveLength(1);
+    },
+  );
+
+  it.each(["featured", "productivity"])(
+    "shows one failed Add beside the card clicked in %s without disabling either card",
+    async (shelf) => {
+      const { page, request, setTemplatesEnabled } = createPage({ templatesEnabled: false });
+      const original = request.getMockImplementation()!;
+      request.mockImplementation((method, params, options) => {
+        if (
+          method === "templates.catalog.search" &&
+          params &&
+          typeof params === "object" &&
+          "overview" in params
+        ) {
+          return Promise.resolve({
+            overview: {
+              featured: [workflowOperator],
+              sections: [{ category: "productivity", entries: [workflowOperator] }],
+            },
+          });
+        }
+        if (method === "templates.add.apply") {
+          return Promise.reject(agentCreationRejection("ClawHub could not deliver this Template."));
+        }
+        return original(method, params, options);
+      });
+      setTemplatesEnabled(true);
+      const buttons = () => page.querySelectorAll<HTMLButtonElement>(".agents-home__template-add");
+      const shelfSelector =
+        shelf === "featured"
+          ? "[data-templates-featured]"
+          : "[data-templates-category=productivity]";
+      await waitForSolid(() => expect(buttons()).toHaveLength(2));
+      page.querySelector<HTMLButtonElement>(`${shelfSelector} .agents-home__template-add`)!.click();
+      await waitForSolid(() =>
+        expect(
+          page.querySelector(`${shelfSelector} .agents-home__template-error`)?.textContent,
+        ).toContain("ClawHub could not deliver this Template."),
+      );
+      expect(page.querySelectorAll(".agents-home__template-error")).toHaveLength(1);
+      expect(Array.from(buttons(), (button) => button.disabled)).toEqual([false, false]);
+      expect(calls(request, "templates.add.apply").map(([, params]) => params)).toEqual([chatAdd]);
     },
   );
 
@@ -345,40 +393,15 @@ describe("Template Add", () => {
   it.each(["agent-kept", "request-lost"] as const)(
     "reports an Add that did not roll back and preserves only an admitted chat: %s",
     async (stage) => {
-      const toast = document.createElement("openclaw-toast-host");
-      document.body.append(toast);
-      await toast.updateComplete;
-      const { find, request, context, replace, publishEvent } = createDetail({
-        templatesEnabled: true,
-      });
-      await waitForSolid(() =>
-        expect(find("[data-templates-confirm] button")).toHaveProperty("disabled", false),
-      );
-      const original = request.getMockImplementation()!;
-      const apply = createDeferredCore<unknown>();
-      request.mockImplementation((method, params, options) => {
-        if (method === "templates.add.apply") {
-          options?.onSent?.("add-request");
-          return apply.promise;
-        }
-        return original(method, params, options);
-      });
+      const { find, request, context, replace, addSelector, toast, apply, progress } =
+        await prepareDeferredAdd("detail");
       const origin = context.router.getState().location;
-      find("[data-templates-confirm] button")!.click();
+      find(addSelector)!.click();
       await waitForSolid(() => expect(context.chatSubmissions.readCreate()).toBeDefined());
       const composer = context.chatSubmissions.readCreate()!.composer!;
       composer.setMessage("My next step");
       if (stage === "agent-kept") {
-        publishEvent({
-          type: "event",
-          event: "templates.add.progress",
-          payload: {
-            requestId: "add-request",
-            stage: "agent-ready",
-            agentId: "workflow-operator",
-            sessionKey,
-          },
-        });
+        progress("agent-ready");
         expect(context.chatSubmissions.creating).toBe(false);
         apply.resolve({
           agentId: "workflow-operator",
@@ -412,6 +435,49 @@ describe("Template Add", () => {
         expect(context.router.getState().location.pathname).toBe(origin.pathname);
         expect(severity).toBe("error");
       }
+      expect(calls(request, "templates.add.apply")).toHaveLength(1);
+    },
+  );
+
+  it.each([false, true])(
+    "keeps retained setup recoverable and notifies only away from the chat (away=%s)",
+    async (away) => {
+      const message = "Template setup was interrupted.";
+      const { find, request, context, addSelector, toast, apply, progress } =
+        await prepareDeferredAdd("detail");
+      find(addSelector)!.click();
+      const composer = context.chatSubmissions.readCreate()!.composer!;
+      const saved = {
+        agentId: "workflow-operator-2",
+        sessionKey: "agent:workflow-operator-2:team-room",
+      };
+      progress("agent-admitted", saved);
+      if (away) {
+        context.navigate("templates", { pathname: "/templates" });
+      }
+      const destination = context.router.getState().location.pathname;
+      apply.resolve({
+        ...saved,
+        status: "partial",
+        agentRetained: true,
+        initializationPending: true,
+        readiness: { ready: false },
+        error: { code: "SETUP_FAILED", message },
+      });
+      await waitForSolid(() =>
+        expect(composer.recovery).toMatchObject({
+          label: "Retry setup",
+          pending: false,
+        }),
+      );
+      expect(composer.acceptedSessionKey).toBe(saved.sessionKey);
+      const notices = toast.toasts.filter((entry) => entry.options.message === message);
+      expect(notices).toHaveLength(away ? 1 : 0);
+      if (away) {
+        expect(notices[0]?.options.severity).toBe("warning");
+        expect(notices[0]?.options.durationMs).toBeUndefined();
+      }
+      expect(context.router.getState().location.pathname).toBe(destination);
       expect(calls(request, "templates.add.apply")).toHaveLength(1);
     },
   );

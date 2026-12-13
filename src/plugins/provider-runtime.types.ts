@@ -252,7 +252,7 @@ export type ProviderPrepareExtraParamsContext = ProviderPreferRuntimeResolvedMod
   model?: ProviderRuntimeModel;
   extraParams?: Record<string, unknown>;
   /** Provider-facing effort after OpenClaw lowers orchestration-only modes. */
-  thinkingLevel?: Exclude<ThinkLevel, "ultra">;
+  thinkingLevel?: Exclude<ThinkLevel, "ultra" | "persistent">;
 };
 
 export type ProviderExtraParamsForTransportContext = Omit<

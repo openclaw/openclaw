@@ -711,7 +711,7 @@ try {
     });
   }
   const searchIdentities = values["search-workload"]
-    ? await lists.prepareSessionSearchIdentityNames(projection, {}, true)
+    ? await lists.prepareSessionSearchIdentityNames(projection, {})
     : undefined;
   const rows = projection.selectEntries({ agentId: "main" });
   if (values["sort-rows"]) {

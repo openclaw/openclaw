@@ -58,7 +58,10 @@ it.each([
       },
       { value: [], hashes: [], metrics: { contentHashCount: 0, memoHitCount: 0 } },
     ],
-    worktrees: [{ type: "worktree.directory-size", input: { root } }, 0],
+    worktrees: [
+      { type: "worktree.provisioning-inspection", input: { sourceRoot: root } },
+      { paths: [], estimatedBytes: 0 },
+    ],
     worktreeMaintenance: [{ type: "worktree.eviction-repositories", input: { repoRoots: [] } }, []],
   };
   const [command, expected] = cases[owner];

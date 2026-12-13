@@ -20,7 +20,9 @@ import {
   formatUnknownChannelMessage,
   formatUnsupportedChannelActionMessage,
 } from "../../cli/error-format.js";
+import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import { isTerminalInteractive } from "../../cli/terminal-interactivity.js";
+import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
@@ -87,7 +89,12 @@ export async function channelsAddCommand(
   params?: { hasFlags?: boolean; beforePersistentEffect?: () => Promise<void> },
 ) {
   try {
-    parseAccountSelector(opts.account);
+    const account = parseAccountSelector(opts.account);
+    if (account !== undefined && !normalizeOptionalAccountId(account)) {
+      throwExpectedCliError(
+        "--account must be a valid account ID. Use --name for the display name.",
+      );
+    }
     const writeSnapshot = await requireValidConfigForWrite(runtime);
     if (!writeSnapshot) {
       return;
@@ -258,7 +265,7 @@ export async function channelsAddCommand(
         const prepared = await prepareChannelAccountConfiguration({
           cfg: nextConfig,
           plugin,
-          requestedAccountId: opts.account,
+          requestedAccountId: account,
           resolveInput: () =>
             buildChannelSetupInput(opts, plugin.setupContract ? "contract" : "legacy"),
           ...effectContext(),

@@ -904,12 +904,13 @@ export async function registerSlackMonitorSlashCommands(params: {
     return { mode: "disabled" };
   }
 
+  const skillNames = new Set<string>();
   const skillCommands = resolveNativeSkillsEnabled({
     providerId: "slack",
     providerSetting: account.config.commands?.nativeSkills,
     globalSetting: startupCfg.commands?.nativeSkills,
   })
-    ? await prepareSkillCommandsForAgents({ cfg: startupCfg })
+    ? await prepareSkillCommandsForAgents({ cfg: startupCfg, collectReservedNames: skillNames })
     : [];
   const coreCommands = listNativeCommandSpecsForConfig(startupCfg, {
     skillCommands,
@@ -920,6 +921,7 @@ export async function registerSlackMonitorSlashCommands(params: {
   const nativeCommands: SlackNativeCommandSpec[] = mergeNativeCommandSpecs({
     primary: coreCommands,
     secondary: pluginCommandRuntime.listNativeCandidates("slack"),
+    reservedSecondaryNames: skillNames,
   });
   if (nativeCommands.length === 0) {
     logVerbose("slack: slash commands disabled");

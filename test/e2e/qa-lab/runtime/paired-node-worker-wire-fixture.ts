@@ -568,6 +568,7 @@ export async function createPairedNodeWorkerHost(
       return;
     }
     const receiver = client;
+    const receiverRuntime = pluginRuntime;
     const frame = event.payload as NodeInvokeRequestPayload;
     commands.push(frame.command);
     frames.push(frame);
@@ -577,7 +578,7 @@ export async function createPairedNodeWorkerHost(
       .then(
         async () =>
           await (options.pluginRuntime?.manifest.commands.includes(frame.command)
-            ? pluginRuntime!.invoke(frame)
+            ? receiverRuntime?.invoke(frame)
             : handleInvoke(frame, receiver, { current: async () => [] }, undefined, {
                 workerBundleInstaller: bundleInstaller,
                 workerSupervisor: supervisor,

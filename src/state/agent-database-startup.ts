@@ -592,6 +592,7 @@ class AgentDatabaseStartupAdmission {
                     if (preparation.recoverInputs) {
                       this.observation.registerInputRecovery(agentId, {
                         sessions: preparation.recoverInputs.sessions,
+                        prioritize: preparation.recoverInputs.prioritize,
                         deferred: preparation.recoverInputs.deferred,
                         completion: inputReady.promise,
                       });

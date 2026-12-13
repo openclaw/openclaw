@@ -538,7 +538,8 @@ export async function runServiceRestart(params: {
     return error instanceof GatewayRestartPreparationError && error.reason === "serving-owner"
       ? [
           formatCliCommand("openclaw gateway status --deep"),
-          `Fix the reported startup failure, then run \`${formatCliCommand("openclaw gateway start")}\` to wait for readiness without restarting the process.`,
+          `If the Gateway is reachable, run \`${formatCliCommand("openclaw gateway restart --safe")}\` to have it restart itself after active work drains.`,
+          `Otherwise, fix the reported startup failure, then run \`${formatCliCommand("openclaw gateway start")}\` to wait for readiness without restarting the process.`,
         ]
       : params.renderStartHints();
   };

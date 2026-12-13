@@ -14,7 +14,7 @@ import { commandReply as goalReply, defineAuthorizedTextCommand } from "./comman
 import { markCommandSessionMetadataChanged } from "./command-session-metadata.js";
 import { matchSlashCommandToken, splitCommandAction } from "./commands-slash-parse.js";
 import type { CommandHandler, HandleCommandsParams } from "./commands-types.js";
-import { recordGoalStarter } from "./goal-continuation-return.js";
+import { recordGoalStarter } from "./goal-continuation.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
 
 const GOAL_COMMAND_PREFIX = "/goal";

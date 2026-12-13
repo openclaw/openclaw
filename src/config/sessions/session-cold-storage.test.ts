@@ -38,6 +38,7 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import { formatSessionArchiveTimestamp } from "./artifacts.js";
 import {
   appendSessionTranscriptReport,
+  readLatestSessionTranscriptReport,
   replaceSessionEntry,
   replaceSessionEntrySync,
 } from "./session-accessor.js";
@@ -230,6 +231,57 @@ async function embedFixtureArchive(fixture: Fixture) {
 }
 
 describe("cold transcript storage workers", () => {
+  it.each(["notice", "cleared"] as const)(
+    "reads the active %s report without restoring a cold transcript",
+    async (targetId) => {
+      const fixture = await createFixture();
+      const scope = { ...fixture.scope, sessionId: currentId };
+      await replaceTranscriptEvents(scope, [
+        { type: "session", id: currentId, version: 3 },
+        {
+          type: "custom_message",
+          id: "notice",
+          parentId: null,
+          customType: "status",
+          content: "retained",
+          display: true,
+        },
+        {
+          type: "custom_message",
+          id: "cleared",
+          parentId: "notice",
+          customType: "status",
+          content: "",
+          display: false,
+        },
+        {
+          type: "custom_message",
+          id: "inactive",
+          parentId: null,
+          customType: "status",
+          content: "other branch",
+          display: true,
+        },
+        { type: "leaf", id: "rewind", parentId: "inactive", targetId },
+      ]);
+      setTranscriptActivity(fixture.options, currentId);
+      await expectCounts(maintain(fixture), 2);
+      const descriptor = readSessionColdTranscript(fixture.database(), currentId);
+      expect(descriptor).toBeDefined();
+      const before = fixture.snapshot();
+      expect(await readLatestSessionTranscriptReport(scope, ["status"])).toMatchObject({
+        ok: true,
+        value: { content: targetId === "notice" ? "retained" : "" },
+      });
+      expect(await readLatestSessionTranscriptReport(scope, ["absent"])).toEqual({
+        ok: true,
+        value: undefined,
+      });
+      expect(readSessionColdTranscript(fixture.database(), currentId)).toEqual(descriptor);
+      expect(fixture.snapshot()).toEqual(before);
+    },
+  );
+
   it("reuses cold restoration execution after closing each database lease and preserves every transcript", async () => {
     const fixture = await createBatchFixture();
     const storePath = fixture.scope.storePath;

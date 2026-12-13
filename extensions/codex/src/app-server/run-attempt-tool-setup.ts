@@ -2,6 +2,7 @@ import {
   embeddedAgentLog,
   isHostScopedAgentToolActive,
   materializeRequesterScopedMcpToolsForHarnessRun,
+  type AgentMessage,
   type EmbeddedRunAttemptParams,
   type ExecApprovalDecision,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -106,6 +107,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     );
   }
   const toolState: {
+    consumedUserMessages?: AgentMessage[];
     getToolResultMaxBytes?: () => number | Promise<number>;
     yieldDetected: boolean;
     yieldMessage?: string;
@@ -217,6 +219,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     // Both catalogs describe one attempt; a later attempt discovers fresh connections.
     nodeExecAvailability: {},
     params: dynamicToolParams,
+    getConsumedUserMessages: () => toolState.consumedUserMessages,
     getToolResultMaxBytes: () => toolState.getToolResultMaxBytes?.() ?? 0,
     resolvedWorkspace,
     effectiveWorkspace,

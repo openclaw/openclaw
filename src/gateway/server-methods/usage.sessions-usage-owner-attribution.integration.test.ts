@@ -2,9 +2,15 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import { realisticTranscriptText } from "../../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { INBOUND_CONTEXT_MARKER } from "../../auto-reply/reply/inbound-context-marker.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
 import { encodeSessionArchiveContent } from "../../config/sessions/archive-compression.js";
 import {
@@ -18,6 +24,7 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { applySessionEntryOperation } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import * as transcriptEvents from "../../config/sessions/session-transcript-events.js";
 import {
   historyLane,
   sessionStoreLane,
@@ -26,6 +33,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { createPersistCronSessionEntry } from "../../cron/isolated-agent/run-session-state.js";
 import { prepareCronSession } from "../../cron/isolated-agent/session.js";
 import { refreshCostUsageCacheForAgent } from "../../infra/session-cost-usage-aggregation.js";
+import * as usagePricing from "../../infra/session-cost-usage-pricing-context.js";
 import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runtime.js";
 import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
 import type { SessionUsageTimeSeries } from "../../shared/session-usage-timeseries-types.js";
@@ -41,6 +49,7 @@ import {
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createResidentSessionRowReader } from "../session-row-projection.test-support.js";
+import { historyPayload, historyRpc } from "./chat-history-fixture.test-support.js";
 import { loadUsageSessionSummaries } from "./usage-session-loading.js";
 import * as usageSessionSelection from "./usage-session-selection.js";
 import {
@@ -135,6 +144,126 @@ async function withUsageState(run: (state: OpenClawTestState) => Promise<void>) 
     }
   });
 }
+
+it("serves chat history while another session's usage worker waits for prices", async ({
+  signal,
+}) => {
+  await withUsageState(async (state) => {
+    const date = Date.UTC(2026, 7, 7);
+    const usageScope = sessionScope(state, "main", "agent:main:unpriced");
+    const chatScope = sessionScope(state, "main", "agent:main:other-chat");
+    await upsertSessionEntryCore(usageScope, { sessionId: "unpriced", updatedAt: date });
+    await writeUsage({ ...usageScope, sessionId: "unpriced" }, state.workspaceDir, 20, date, 0);
+    await seedUsage(state, chatScope, "other-chat", 10, date);
+    const projection = await sessionRows.ready();
+    const chat = historyRpc(
+      bindSessionRowProjection(createDirectChatContext({ getRuntimeConfig }), () => projection),
+      chatScope.sessionKey,
+    );
+    const pricingStarted = createDeferred();
+    const finishPricing = createDeferred();
+    const pricing = vi
+      .spyOn(usagePricing, "createUsageCostResolver")
+      .mockImplementation(async () => {
+        pricingStarted.resolve();
+        await finishPricing.promise;
+        return () => undefined;
+      });
+    const reading = requestUsage({ key: usageScope.sessionKey }, "sessions.usage.timeseries");
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(pricingStarted.promise, reading, "Usage never requested pricing"),
+        signal,
+      );
+      const payload = historyPayload(await withinTest(chat("chat.history"), signal));
+      expect(payload).toMatchObject({
+        sessionId: "other-chat",
+        messages: [expect.objectContaining({ role: "assistant" })],
+      });
+    } finally {
+      finishPricing.resolve();
+      pricing.mockRestore();
+      expect((await reading)[0]).toBe(true);
+    }
+  });
+});
+
+it("fills the log limit after omitting empty previews and preserves timestamp ties", async () => {
+  await withUsageState(async (state) => {
+    const scope = sessionScope(state, "main", "agent:main:usage-log-order");
+    const sessionId = "usage-log-order";
+    const timestamp = Date.UTC(2026, 7, 7);
+    await upsertSessionEntryCore(scope, { sessionId, updatedAt: timestamp });
+    await persistSessionTranscriptTurn(
+      { ...scope, sessionId },
+      {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: ["first", "second", "third", "   "].map((content, index) => {
+          const now = timestamp + Number(index === 3);
+          return { message: { role: "user", content, timestamp: now }, now };
+        }),
+      },
+    );
+    const [ok, payload] = await requestUsage(
+      { key: scope.sessionKey, limit: 2 },
+      "sessions.usage.logs",
+    );
+    expect(ok).toBe(true);
+    expect(payload).toMatchObject({ logs: [{ content: "second" }, { content: "third" }] });
+  });
+});
+
+it("reads usage details for a tool result larger than 32 MiB", async () => {
+  await withUsageState(async (state) => {
+    const sessionId = "large-usage-detail";
+    const scope = sessionScope(state, "main", `agent:main:${sessionId}`);
+    const timestamp = Date.UTC(2026, 7, 7);
+    await upsertSessionEntryCore(scope, { sessionId, updatedAt: timestamp });
+    await persistSessionTranscriptTurn(
+      { ...scope, sessionId },
+      {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: [
+          { message: usageMessage(20, timestamp, 0.25), now: timestamp },
+          {
+            message: {
+              role: "toolResult",
+              toolName: "fixture",
+              content: "x".repeat(33 * 1024 * 1024),
+              timestamp: timestamp + 1,
+            },
+            now: timestamp + 1,
+          },
+          {
+            message: {
+              role: "toolResult",
+              toolName: "fixture",
+              content: `${"x".repeat(3000)} ${INBOUND_CONTEXT_MARKER}\n\nVisible result`,
+              timestamp: timestamp + 2,
+            },
+            now: timestamp + 2,
+          },
+        ],
+      },
+    );
+    const [timeline, logs] = await Promise.all([
+      requestUsage({ key: scope.sessionKey }, "sessions.usage.timeseries"),
+      requestUsage({ key: scope.sessionKey }, "sessions.usage.logs"),
+    ]);
+    expect(timeline[0], JSON.stringify(timeline[2])).toBe(true);
+    expect(timeline[1]).toMatchObject({ points: [{ totalTokens: 20, cumulativeCost: 0.25 }] });
+    expect(logs[0], JSON.stringify(logs[2])).toBe(true);
+    expect(logs[1]).toMatchObject({
+      logs: [
+        { tokens: 20, cost: 0.25 },
+        { content: `[Tool: fixture]\n[Tool Result]\n${"x".repeat(1970)}…` },
+        { content: "[Tool: fixture]\n[Tool Result]\nVisible result" },
+      ],
+    });
+  });
+});
 
 it("preserves global session addition order across agents before overview pagination", async () => {
   await withUsageState(async (state) => {
@@ -303,6 +432,8 @@ it("keeps prior cron runs attributed through guarded replacement and the real us
         { actor: { type: "system" }, totals: { totalTokens: 60, totalCost: 0.03 } },
       ]);
     }
+    const hydrate = vi.spyOn(transcriptEvents, "loadSessionTranscriptEvents");
+    onTestFinished(() => hydrate.mockRestore());
     for (const method of ["sessions.usage.timeseries", "sessions.usage.logs"]) {
       const [ok, payload] = await withoutSql(() => requestUsage({ key: sessionKey }, method));
       expect(ok).toBe(true);
@@ -312,6 +443,7 @@ it("keeps prior cron runs attributed through guarded replacement and the real us
           : { logs: [expect.objectContaining({ role: "assistant", tokens: 30 })] },
       );
     }
+    expect(hydrate).not.toHaveBeenCalled();
   });
 });
 

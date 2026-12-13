@@ -134,6 +134,18 @@ function bindChannelCallbacks<T extends object>(callbacks: T, consumer: PluginIn
     get: (target, key) =>
       consumer.run(() => {
         const value: unknown = Reflect.get(target, key, target);
+        if (key === "onQueuedFollowupReplyBatch" && typeof value === "function") {
+          const originalCallback = getPluginOriginalValue(value, instance);
+          return typeof originalCallback === "function"
+            ? consumer.wrap(
+                new Proxy(originalCallback, {
+                  apply: (_target, _receiver, args) => Reflect.apply(value, undefined, args),
+                  construct: (_target, args, newTarget) =>
+                    Reflect.construct(value, args, newTarget),
+                }),
+              )
+            : value;
+        }
         return value && typeof value === "object"
           ? (getPluginOriginalValue(value, instance) ?? value)
           : value;

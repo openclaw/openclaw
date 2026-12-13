@@ -21,7 +21,6 @@ import {
   hasSessionPendingInputsSchema,
 } from "../../state/openclaw-agent-pending-inputs-schema.js";
 import { tableHasColumn } from "../../state/openclaw-state-db-schema-helpers.js";
-import type { SessionTurnGoalIntent } from "./goals-operation-policy.js";
 import { pointCollectedInputReceiptsAtEntry } from "./session-accessor.sqlite-pending-input-receipts.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { MAX_SESSION_ACTOR_COMPLETIONS } from "./session-actor-hydration.types.js";
@@ -771,7 +770,6 @@ export function resolveSessionPendingInputAppend(
 export function consumeSessionPendingInput(
   database: PendingInputDatabase,
   pending: SessionPendingInputAppend,
-  intent?: SessionTurnGoalIntent,
 ): void {
   if (pending.alreadyPromoted) {
     return;
@@ -831,7 +829,7 @@ export function consumeSessionPendingInput(
         worker?.consumed.delete(consumedOwner.inputId);
       }
     },
-    commit: () => publishConsumedSessionPendingInputSources(owner, consumedOwners, intent),
+    commit: () => publishConsumedSessionPendingInputSources(owner, consumedOwners),
   });
 }
 

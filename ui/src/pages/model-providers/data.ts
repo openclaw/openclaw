@@ -107,6 +107,7 @@ export type ModelProviderCard = ProviderPresentation & {
   configApiKeys: Array<{ key: string; reference: boolean }>;
   modelCount: number;
   availableModelCount: number;
+  unknownModelCount: number;
   catalogStatus?: ModelCatalogProviderOutcome["status"];
   checkingModels?: boolean;
   /** Live provider-reported usage (quota windows, billing, cost history). */
@@ -133,6 +134,7 @@ type ModelProviderCardsInput = {
 type CardDraft = {
   ids: Set<string>;
   card: ModelProviderCard;
+  fallbackPresentation?: ProviderPresentation;
   hasModelAuth: boolean;
   catalogOutcome?: ModelCatalogProviderOutcome;
 };
@@ -168,6 +170,7 @@ function ensureDraft(drafts: CardDraft[], id: string, displayName: string): Card
       configApiKeys: [],
       modelCount: 0,
       availableModelCount: 0,
+      unknownModelCount: 0,
     },
     hasModelAuth: false,
   };
@@ -237,10 +240,12 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
   }
 
   for (const provider of input.configProviders ?? []) {
-    const card = providerDraft(provider.key)?.card;
-    if (!card) {
+    const draft = providerDraft(provider.key);
+    if (!draft) {
       continue;
     }
+    draft.fallbackPresentation ??= provider;
+    const { card } = draft;
     card.configKeys.push(provider.key);
     card.configKey ??= provider.key;
     if (provider.hasApiKey) {
@@ -290,9 +295,14 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     if (!draft) {
       continue;
     }
+    if (draft.card.modelCount === 0) {
+      draft.fallbackPresentation = entry;
+    }
     draft.card.modelCount += 1;
     if (entry.available === true) {
       draft.card.availableModelCount += 1;
+    } else if (entry.available === undefined) {
+      draft.card.unknownModelCount += 1;
     }
   }
 
@@ -410,9 +420,7 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
     .filter(
       (draft) =>
         draft.hasModelAuth ||
-        (input.configProviders ?? []).some(
-          ({ key }) => canonicalModelAuthProviderId(key) === draft.card.id,
-        ) ||
+        draft.card.configKeys.length > 0 ||
         Boolean(draft.card.usage) ||
         draft.card.modelCount > 0 ||
         Boolean(draft.catalogOutcome) ||
@@ -422,12 +430,7 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
       const apiKeySupported = apiKeyCapabilities.get(draft.card.id);
       const presentation =
         input.providerPresentations?.[draft.card.configKey ?? draft.card.id] ??
-        input.models?.find(
-          (model) => canonicalModelAuthProviderId(model.provider) === draft.card.id,
-        ) ??
-        input.configProviders?.find(
-          (provider) => canonicalModelAuthProviderId(provider.key) === draft.card.id,
-        );
+        draft.fallbackPresentation;
       const name = presentation?.providerName;
       const icon = presentation?.providerIcon;
       return Object.assign(

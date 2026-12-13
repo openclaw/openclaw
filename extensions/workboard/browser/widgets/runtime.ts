@@ -1,5 +1,5 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
-import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { workboardReadAccess, type GatewayBrowserClient } from "../api/gateway.ts";
 import {
   cardsWithPendingDrops,
   isActiveWorkboardCard,
@@ -81,10 +81,11 @@ export function acquireWidgetRuntime(host: ControlUiHost, listener: () => void) 
         }
       }
     }
+    let access = workboardReadAccess(host.connection);
     const current: WorkboardWidgetRuntime = {
       owner: {},
       client: host,
-      connected: host.connection.connected,
+      connected: Boolean(access),
       get loading() {
         return getWorkboardState(current.owner).loading;
       },
@@ -118,13 +119,15 @@ export function acquireWidgetRuntime(host: ControlUiHost, listener: () => void) 
     let agentDefaultId = host.agents.defaultId;
     const stopHost = host.subscribe(() => {
       const connection = host.connection;
-      const connectedChanged = current.connected !== connection.connected;
+      const nextAccess = workboardReadAccess(connection);
+      const connectedChanged = access !== nextAccess;
+      access = nextAccess;
       const writeChanged = canWrite !== connection.canWrite;
       canWrite = connection.canWrite;
       const agentDefaultChanged = agentDefaultId !== host.agents.defaultId;
       agentDefaultId = host.agents.defaultId;
       if (connectedChanged) {
-        current.connected = connection.connected;
+        current.connected = Boolean(access);
         load = null;
         pending = null;
         invalidateWorkboardLoads(current.owner);

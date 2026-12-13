@@ -133,6 +133,7 @@ type TestSessionOptions = Partial<
     | "resourceLoader"
     | "customTools"
     | "resolveCompactionThinkingLevel"
+    | "preserveSignedThinkingBeforeCompaction"
     | "withSessionWriteSettlement"
     | "callableToolNames"
   >

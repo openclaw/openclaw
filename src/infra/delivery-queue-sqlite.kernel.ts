@@ -1,5 +1,10 @@
 // Connection-bound delivery queue operations shared by standalone and compound owners.
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
+import {
+  createCronExecutionId,
+  DIRECT_CRON_DELIVERY_COMPLETION_RETENTION,
+} from "../cron/run-id.js";
+import type { CronRunDeliveryReceipt } from "../cron/store/run-receipt.types.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db-contract.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import {
@@ -10,6 +15,7 @@ import {
   bindDeliveryQueueEntry,
   deliveryQueueEntriesQuery,
   inflateDeliveryQueueRows,
+  inflateDeliveryQueueRow,
   loadDeliveryQueueEntryInDatabase,
   pruneDeliveryQueueTombstoneAges,
   pruneDeliveryQueueTombstones,
@@ -27,6 +33,8 @@ import {
   type DeliveryQueueEntryState,
 } from "./delivery-queue-sqlite.types.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
+import { OUTBOUND_EXECUTABLE_QUEUE_NAMES } from "./outbound/delivery-queue-namespaces.js";
+import type { EngineConnection } from "./sql-connection.js";
 import { publishSqliteDatabaseAdmission } from "./sqlite-database-admission.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 
@@ -89,8 +97,14 @@ export function inspectDeliveryQueueReceiptInDatabase(
       const status = selectDeliveryQueueEntryOwners(database, [input.queueName], [input.id])
         .get(input.id)
         ?.get(input.queueName)?.status;
+      const cronRunReceipt =
+        status === "completed"
+          ? loadDeliveryQueueEntryInDatabase(database, input.queueName, input.id, "all")
+              ?.cronRunReceipt
+          : undefined;
       return {
         status,
+        ...(cronRunReceipt !== undefined ? { cronRunReceipt } : {}),
         pendingEntry:
           input.includePending && status === "pending"
             ? loadDeliveryQueueEntryInDatabase(database, input.queueName, input.id, "pending")
@@ -99,6 +113,38 @@ export function inspectDeliveryQueueReceiptInDatabase(
     },
     { databaseLabel: "openclaw-state", operationLabel: "read delivery queue receipt" },
   );
+}
+
+export function readCompletedCronDeliveryInDatabase(
+  db: EngineConnection,
+  owner: Pick<CronRunDeliveryReceipt, "receiptId" | "storeKey" | "jobId" | "startedAtMs">,
+): CronRunDeliveryReceipt | undefined {
+  const prefix = `${DIRECT_CRON_DELIVERY_COMPLETION_RETENTION.idPrefix}${createCronExecutionId(owner.jobId, owner.startedAtMs)}`;
+  const rows = executeSqliteQuerySync(
+    db,
+    deliveryQueueEntriesQuery({ db }, OUTBOUND_EXECUTABLE_QUEUE_NAMES, "all")
+      .where("id", ">=", `${prefix}:`)
+      .where("id", "<", `${prefix};`)
+      .where("status", "=", "completed")
+      .where((eb) =>
+        eb.or([
+          eb("retention_max_age_ms", "is", null),
+          eb("enqueued_at", ">=", eb(eb.val(Date.now()), "-", eb.ref("retention_max_age_ms"))),
+        ]),
+      ),
+  ).rows;
+  for (const row of rows) {
+    const receipt = inflateDeliveryQueueRow(row)?.cronRunReceipt;
+    if (
+      receipt?.receiptId === owner.receiptId &&
+      receipt.storeKey === owner.storeKey &&
+      receipt.jobId === owner.jobId &&
+      receipt.startedAtMs === owner.startedAtMs
+    ) {
+      return receipt;
+    }
+  }
+  return undefined;
 }
 
 function selectDeliveryQueueEntryOwners(
@@ -238,18 +284,17 @@ export function completeLoadedDeliveryQueueEntryInDatabase(
   id: string,
   current: DeliveryQueueEntryState | null,
   now = Date.now(),
+  cronRunReceipt?: CronRunDeliveryReceipt,
 ): void {
   const requestedRetention = current?.completionRetention;
   const retention = parseDeliveryQueueCompletionRetention(requestedRetention, id);
   if (requestedRetention && !retention) {
     throw new Error(`Invalid bounded delivery completion retention: ${queueName}/${id}`);
   }
-  const tombstone = projectDeliveryQueueTerminalEntry(
-    { id, retryCount: 0 },
-    now,
-    "completed",
-    retention,
-  );
+  const tombstone = {
+    ...projectDeliveryQueueTerminalEntry({ id, retryCount: 0 }, now, "completed", retention),
+    ...(cronRunReceipt ? { cronRunReceipt } : {}),
+  };
   const completed = upsertDeliveryQueueEntryInDatabase(
     {
       queueName,

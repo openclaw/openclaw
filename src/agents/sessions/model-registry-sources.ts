@@ -1,14 +1,17 @@
-import { dirname } from "node:path";
+import { readFile } from "node:fs/promises";
+import { dirname, join, normalize } from "node:path";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import type { ModelCompatConfig } from "../../config/types.models.js";
+import type { ModelCompatConfig, ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { canAccess } from "../../infra/path-existence.js";
+import { isMissingPathError } from "../../infra/errno.js";
 import type { ModelRequestHeaders } from "../../llm/types.js";
 import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
 import { mergeProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
+import { MODELS_JSON_STATE } from "../models-config-state.js";
 import { mergeProviderModels, type ProviderModelCatalog } from "../models-config.merge.js";
 import { loadPersistedPluginModelCatalogs } from "../plugin-model-catalog-execution.js";
+import { readLegacyPluginModelCatalogWarning } from "../plugin-model-catalog-read.js";
 import type { PersistedPluginModelCatalog } from "../plugin-model-catalog-read.types.js";
 import { filterGeneratedPluginModelCatalogProviders } from "../plugin-model-catalog.js";
 import type { ModelsConfig, ProviderAuthMode } from "./model-registry-schema.js";
@@ -83,25 +86,60 @@ function mergeCompat(
   return merged;
 }
 
-export async function readModelRegistryPluginCatalogs(
+export type PreparedModelRegistrySources = {
+  contents: string | null;
+  catalogs?: readonly PersistedPluginModelCatalog[];
+  rootError?: string;
+  catalogError?: string;
+  legacyWarning?: string;
+};
+
+export async function readModelRegistrySources(
   modelsJsonPath: string,
-  options: { config?: OpenClawConfig; modelsJsonContents?: string | null },
-): Promise<{ catalogs: readonly PersistedPluginModelCatalog[]; error?: string }> {
-  if (
-    options.config?.models?.mode === "replace" ||
-    options.modelsJsonContents === null ||
-    (options.modelsJsonContents === undefined && !(await canAccess(modelsJsonPath)))
-  ) {
-    return { catalogs: [] };
+  options: {
+    config?: OpenClawConfig;
+    modelsJsonContents?: string | null;
+    includePluginCatalogs?: boolean;
+    pluginCatalogs?: readonly PersistedPluginModelCatalog[];
+    staticProviderConfigs?: Readonly<Record<string, ModelProviderConfig>>;
+  },
+): Promise<PreparedModelRegistrySources> {
+  const prepared: PreparedModelRegistrySources = { contents: options.modelsJsonContents ?? null };
+  if (options.config?.models?.mode === "replace") {
+    return prepared;
   }
-  try {
-    return { catalogs: await loadPersistedPluginModelCatalogs(dirname(modelsJsonPath)) };
-  } catch (error) {
-    return {
-      catalogs: [],
-      error: `Failed to load generated plugin model catalogs: ${error instanceof Error ? error.message : String(error)}`,
-    };
+  if (options.modelsJsonContents === undefined) {
+    try {
+      prepared.contents = await MODELS_JSON_STATE.writeQueue.enqueue(
+        normalize(modelsJsonPath),
+        () => readFile(modelsJsonPath, "utf8"),
+      );
+    } catch (error) {
+      if (!isMissingPathError(error)) {
+        prepared.rootError = `Failed to load models.json: ${error instanceof Error ? error.message : String(error)}\n\nFile: ${modelsJsonPath}`;
+      }
+    }
   }
+  if (options.includePluginCatalogs === false || options.pluginCatalogs !== undefined) {
+    return prepared;
+  }
+  const agentDir = dirname(modelsJsonPath);
+  prepared.catalogs = [];
+  if (prepared.contents !== null || prepared.rootError) {
+    try {
+      prepared.catalogs = await loadPersistedPluginModelCatalogs(agentDir);
+    } catch (error) {
+      prepared.catalogError = `Failed to load generated plugin model catalogs: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+  if (options.modelsJsonContents === undefined && options.staticProviderConfigs === undefined) {
+    try {
+      prepared.legacyWarning = await readLegacyPluginModelCatalogWarning(agentDir);
+    } catch {
+      prepared.legacyWarning = `Could not inspect legacy provider catalogs: ${join(agentDir, "plugins")}\nRun openclaw doctor --fix to verify and import legacy provider catalogs.`;
+    }
+  }
+  return prepared;
 }
 
 export interface ProviderRequestConfig {

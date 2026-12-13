@@ -43,8 +43,12 @@ import {
   AGENT_TOOL_USAGE_SCHEMA_VERSION,
   withoutAgentToolUsage,
 } from "./openclaw-agent-tool-usage-schema.js";
+import { withoutAgentTrajectoryArchive } from "./openclaw-agent-trajectory-archive-schema.js";
 import { withoutTrajectoryPayloadColumns } from "./openclaw-agent-trajectory-storage-migration.js";
-import { AGENT_ARCHIVE_UNDO_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
+import {
+  AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+  AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+} from "./openclaw-schema-versions.js";
 
 // Schema 21–24 kept every raw writer observable through this required trigger group.
 export const LEGACY_ENTRY_VALIDITY_TRIGGERS_SQL = `
@@ -385,10 +389,14 @@ export function getOpenClawAgentMigrationSchema(targetVersion: number): string {
     targetVersion < AGENT_MEMORY_REVISION_SCHEMA_VERSION
       ? withLegacyAgentMemoryRevisionTriggers(coldArchiveSchemaSql)
       : coldArchiveSchemaSql;
+  const archiveSchemaSql =
+    targetVersion < AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION
+      ? withoutAgentTrajectoryArchive(revisionSchemaSql)
+      : revisionSchemaSql;
   const trajectorySchemaSql =
     targetVersion < AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION
-      ? withoutTrajectoryPayloadColumns(revisionSchemaSql)
-      : revisionSchemaSql;
+      ? withoutTrajectoryPayloadColumns(archiveSchemaSql)
+      : archiveSchemaSql;
   const indexSchemaSql =
     targetVersion < AGENT_INDEX_RETIREMENT_SCHEMA_VERSION
       ? withLegacyAgentIndexes(trajectorySchemaSql)
@@ -437,7 +445,9 @@ export const AGENT_V14_BOARD_SCHEMA_SQL = OPENCLAW_AGENT_BOARD_SCHEMA_SQL;
 const OPENCLAW_AGENT_SCHEMA_WITHOUT_BOARD_SQL = withLegacyAgentIndexes(
   withoutTrajectoryPayloadColumns(
     withLegacyAgentMemoryRevisionTriggers(
-      withoutAgentColdArchiveChunks(AGENT_SCHEMA_BEFORE_SESSION_DELETION_INDEXES),
+      withoutAgentColdArchiveChunks(
+        withoutAgentTrajectoryArchive(AGENT_SCHEMA_BEFORE_SESSION_DELETION_INDEXES),
+      ),
     ),
   ),
 ).replace(OPENCLAW_AGENT_BOARD_SCHEMA_SQL, "");

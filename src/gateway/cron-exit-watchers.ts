@@ -4,8 +4,10 @@ import { assertCronHumanOwner, CronHumanOwnerUnavailableError } from "../cron/hu
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import { hasCanonicalCronDeliveryMode } from "../cron/store/delivery-codec.js";
 import type { CronJob, CronStoredJob } from "../cron/types.js";
+import { waitForAbortSignal } from "../infra/abort-signal.js";
 import type { GatewayScheduledJob, GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { markOpenClawExecEnv } from "../infra/openclaw-exec-env.js";
+import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import type { ManagedRun, ProcessSupervisor } from "../process/supervisor/index.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -218,7 +220,24 @@ export function createCronExitWatchers(
         );
       }
     };
-    const scheduleRetry = async (error: unknown, phase: "spawn" | "wait") => {
+    const scheduleRetry = (
+      error: unknown,
+      phase: "spawn" | "wait" | "admission",
+      failures: number,
+      run: () => void | Promise<void>,
+    ) => {
+      const delayMs =
+        ON_EXIT_WATCH_RETRY_BACKOFF_MS[
+          Math.min(failures - 1, ON_EXIT_WATCH_RETRY_BACKOFF_MS.length - 1)
+        ]!;
+      const retry = retries.schedule({ id: `${scopeKey(job.id)}:retry`, delayMs, run });
+      handlers.logger.warn(
+        { err: String(error), jobId: job.id, retryInMs: delayMs },
+        `cron-exit: watcher ${phase} failed; retry scheduled`,
+      );
+      return retry;
+    };
+    const retryWatch = async (error: unknown, phase: "spawn" | "wait") => {
       if (!owns() || slot.cancelled) {
         return;
       }
@@ -231,26 +250,14 @@ export function createCronExitWatchers(
       if (!owns() || slot.cancelled) {
         return;
       }
-      const delayMs =
-        ON_EXIT_WATCH_RETRY_BACKOFF_MS[
-          Math.min(slot.consecutiveFailures - 1, ON_EXIT_WATCH_RETRY_BACKOFF_MS.length - 1)
-        ]!;
-      slot.retryJob = retries.schedule({
-        id: `${scopeKey(job.id)}:retry`,
-        delayMs,
-        run: () => {
-          slot.retryJob = undefined;
-          if (!owns() || slot.cancelled) {
-            return undefined;
-          }
-          active.delete(slot.job.id);
-          return arm(slot.job, slot.consecutiveFailures);
-        },
+      slot.retryJob = scheduleRetry(error, phase, slot.consecutiveFailures, () => {
+        slot.retryJob = undefined;
+        if (!owns() || slot.cancelled) {
+          return undefined;
+        }
+        active.delete(slot.job.id);
+        return arm(slot.job, slot.consecutiveFailures);
       });
-      handlers.logger.warn(
-        { err: String(error), jobId: slot.job.id, retryInMs: delayMs },
-        `cron-exit: watcher ${phase} failed; retry scheduled`,
-      );
     };
     // Spawn, retries, and exit settlement belong to the watcher after its creator returns.
     void runInDetachedAsyncContext(() =>
@@ -361,7 +368,7 @@ export function createCronExitWatchers(
             }
             return;
           }
-          await scheduleRetry(err, slot.run ? "wait" : "spawn");
+          await retryWatch(err, slot.run ? "wait" : "spawn");
           return;
         }
         if (!owns() || slot.cancelled) {
@@ -375,6 +382,7 @@ export function createCronExitWatchers(
             throw failed.settlementFailure.error;
           }
         }
+        let admissionFailures = 0;
         while (owns() && !slot.cancelled) {
           const owner = handlers;
           const admission = new AbortController();
@@ -413,6 +421,18 @@ export function createCronExitWatchers(
               return;
             }
             if (owner !== handlers && !slot.fired) {
+              continue;
+            }
+            if (!slot.fired && isSqliteLockError(err)) {
+              slot.terminalPersisting = false;
+              const closing = retries.signal;
+              const ready = createDeferredCore();
+              const retry = scheduleRetry(err, "admission", ++admissionFailures, ready.resolve);
+              await waitForAbortSignal(AbortSignal.any([admission.signal, closing]), ready.promise);
+              retry.cancel();
+              if (closing.aborted) {
+                return;
+              }
               continue;
             }
             active.delete(job.id);

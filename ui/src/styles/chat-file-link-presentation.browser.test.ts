@@ -488,4 +488,32 @@ fixture.describe("chat heading link presentation", () => {
       );
     },
   );
+
+  it.each(["light", "dark"] as const)(
+    "centers the GitHub chip icon on the chip's first line in body text and h3 in %s",
+    async (themeMode) => {
+      await fixture.withPage(
+        `chip-icon-${themeMode}`,
+        chatDocument(headingMarkup, themeMode),
+        async (page) => {
+          const offsets = await page
+            .locator(".chat-text .in-body > a.markdown-github-item")
+            .evaluateAll((chips) =>
+              chips.map((chip) => {
+                const style = getComputedStyle(chip);
+                const icon = getComputedStyle(chip, "::before");
+                const iconCenter = Number.parseFloat(icon.top) + Number.parseFloat(icon.height) / 2;
+                const lineCenter =
+                  Number.parseFloat(style.paddingTop) + Number.parseFloat(style.lineHeight) / 2;
+                return iconCenter - lineCenter;
+              }),
+            );
+          expect(offsets).toHaveLength(2);
+          for (const offset of offsets) {
+            expect(Math.abs(offset)).toBeLessThan(0.25);
+          }
+        },
+      );
+    },
+  );
 });

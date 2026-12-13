@@ -261,6 +261,7 @@ it.each(["page", "registered", "small", "large"])("owns %s segments per window",
   const bytes = storage.subarray(8, -8);
   const messages = new SerializedJsonArray(bytes);
   const activity = new SerializedJsonArray(Buffer.from('[{"messageId":"tool","items":[]}]'));
+  const sharedStart = Buffer.from("{");
   const retained = new Map<number, readonly Uint8Array[]>();
   for (const windowBits of [15, 10]) {
     const {
@@ -287,11 +288,7 @@ it.each(["page", "registered", "small", "large"])("owns %s segments per window",
         throw new Error("expected segmented response");
       }
       const [prefix, ...rest] = serialized.segments;
-      const frame = new SerializedGatewayFrame([
-        prefix!.subarray(0, 1),
-        prefix!.subarray(1),
-        ...rest,
-      ]);
+      const frame = new SerializedGatewayFrame([sharedStart, prefix!.subarray(1), ...rest]);
       using materialize = vi.spyOn(SerializedGatewayFrame.prototype, "toBuffer");
       using compress = vi.spyOn(codec, "compress");
       using ownedCopies = vi.spyOn(Buffer, "allocUnsafeSlow");
@@ -451,11 +448,11 @@ it("shares broadcast compression by audience and window and packs small outputs"
   using owned = vi.spyOn(Buffer, "allocUnsafeSlow");
   publish(payloads[1]!);
   publish(payloads[2]!);
-  // Each publish has two payload windows and five pairs of envelope pieces.
-  expect(deflates).toHaveBeenCalledTimes(24);
+  // Each publish has two prefix and payload windows, plus five recipient suffixes.
+  expect(deflates).toHaveBeenCalledTimes(18);
   expect(owned.mock.calls.length).toBeLessThanOrEqual(5);
   publish(payloads[3]!);
-  expect(deflates).toHaveBeenCalledTimes(36);
+  expect(deflates).toHaveBeenCalledTimes(27);
   expect(buffers.mock.calls.filter(([size]) => size >= 16 * 1024)).toHaveLength(0);
   await vi.waitFor(() => expect(deliveries.every((received) => received.length === 4)).toBe(true));
   for (const [index, received] of deliveries.entries()) {

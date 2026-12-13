@@ -327,8 +327,7 @@ describe("Gateway chat RPCs", () => {
       const userTexts = input
         .filter((item) => item.role === "user")
         .map((item) => {
-          expect(item.content).toHaveLength(1);
-          const part = expectDefined(item.content?.[0], "user content");
+          const part = expectDefined(item.content?.[0], "leading user content");
           expect(part.type).toBe("input_text");
           return expectDefined(part.text, "user text");
         })

@@ -232,32 +232,6 @@ vi.mock("../../infra/shell-env.js", () => ({
   shouldEnableShellEnvFallback: mocks.shouldEnableShellEnvFallback,
 }));
 
-vi.mock("../../gateway/auth.js", () => ({
-  resolveGatewayAuth: (params: {
-    authConfig?: { mode?: string; token?: unknown; password?: unknown };
-    authOverride?: { mode?: string; token?: unknown; password?: unknown };
-    env?: NodeJS.ProcessEnv;
-  }) => {
-    const mode = params.authOverride?.mode ?? params.authConfig?.mode ?? "token";
-    const token =
-      (typeof params.authOverride?.token === "string" ? params.authOverride.token : undefined) ??
-      (typeof params.authConfig?.token === "string" ? params.authConfig.token : undefined) ??
-      params.env?.OPENCLAW_GATEWAY_TOKEN;
-    const password =
-      (typeof params.authOverride?.password === "string"
-        ? params.authOverride.password
-        : undefined) ??
-      (typeof params.authConfig?.password === "string" ? params.authConfig.password : undefined) ??
-      params.env?.OPENCLAW_GATEWAY_PASSWORD;
-    return {
-      mode,
-      token,
-      password,
-      allowTailscale: false,
-    };
-  },
-}));
-
 vi.mock("../../gateway/net.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../gateway/net.js")>();
   return {
@@ -1182,7 +1156,11 @@ describe("gateway run option collisions", () => {
     } else {
       startGatewayServer.mockRejectedValueOnce(error);
     }
-    parkCurrentLaunchAgentForMaintenance.mockResolvedValueOnce(true);
+    if (kind === "state") {
+      parkCurrentLaunchAgentForMaintenance.mockResolvedValueOnce(true);
+    } else {
+      parkCurrentLaunchAgentForMaintenance.mockRejectedValueOnce(new Error("Parking unavailable"));
+    }
     const restoreHooks = installGatewayRunRuntimeHooks({ refreshManagedProxy });
     try {
       await expectExit(78);
@@ -1193,12 +1171,16 @@ describe("gateway run option collisions", () => {
     expect(parkCurrentLaunchAgentForMaintenance).toHaveBeenCalledOnce();
     expect(offerInvalidConfigRecovery).not.toHaveBeenCalled();
     if (error instanceof OpenClawDatabaseSchemaPreflightError) {
-      expect(gatewayErrorMessages).toEqual([`${error.message} Parked the managed LaunchAgent.`]);
-      expect(gatewayErrorMessages[0]).toMatch(
+      expect(runtimeErrors).toEqual([
+        `Gateway failed to start: ${error.message} Parked the managed LaunchAgent.`,
+      ]);
+      expect(runtimeErrors[0]).toMatch(
         /schema 999;.*was written by OpenClaw 9999\.1\.1;.*openclaw update/s,
       );
-      expect(runtimeErrors).toEqual([`Gateway failed to start: ${error.message}`]);
     } else {
+      expect(runtimeErrors).toContain(
+        "Failed to park the managed LaunchAgent: Parking unavailable",
+      );
       expect(runtimeErrors.join("\n")).toContain("newer");
       expect(runtimeErrors.join("\n")).toContain("restore your pre-update backup");
       expect(runtimeErrors.join("\n")).toMatch(

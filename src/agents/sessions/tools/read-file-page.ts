@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { basename, dirname } from "node:path";
 import { root } from "@openclaw/fs-safe";
 import { readFileWindowFully } from "@openclaw/fs-safe/advanced";
@@ -12,8 +13,13 @@ import { DEFAULT_MAX_LINES } from "./truncate.js";
 export type ReadFilePageParams = Pick<
   Parameters<typeof createReadTextCapture>[0],
   "offset" | "cursor" | "limit" | "maxChars"
-> & { skillRoot?: SkillReadPath };
-export type ReadFilePage = { buffer: Buffer; text?: ReadTextCapture };
+> & { skillRoot?: SkillReadPath; verifySource?: boolean };
+export type ReadFilePage = {
+  buffer: Buffer;
+  text?: ReadTextCapture;
+  version?: string;
+  sha256?: string;
+};
 
 /** Runs in the admitted reader process, never opening a state-file handle in the Gateway. */
 export async function captureReadFilePage(
@@ -31,6 +37,8 @@ export async function captureReadFilePage(
   });
   try {
     // Virtual files can report zero or stale sizes; only a read establishes EOF.
+    const stat = params.verifySource ? await opened.handle.stat({ bigint: true }) : undefined;
+    const version = stat && [stat.dev, stat.ino, stat.size, stat.ctimeNs].join("/");
     const prefix = Buffer.allocUnsafe(FILE_TYPE_SNIFF_MAX_BYTES);
     const count = await readFileWindowFully(opened.handle, prefix, 0, { signal });
     const buffer = prefix.subarray(0, count);
@@ -60,6 +68,7 @@ export async function captureReadFilePage(
       }
       return selected.write(text);
     };
+    const digest = params.verifySource ? createHash("sha256") : undefined;
     let position = 0;
     let complete = true;
     const window = Buffer.allocUnsafe(64 * 1024);
@@ -73,16 +82,28 @@ export async function captureReadFilePage(
               await readFileWindowFully(opened.handle, window, position, { signal }),
             );
       if (chunk.length === 0) {
-        decode();
         break;
       }
+      digest?.update(chunk);
       position += chunk.length;
       if (!decode(chunk)) {
-        complete = false;
+        complete =
+          digest !== undefined &&
+          position >= buffer.length &&
+          (await readFileWindowFully(opened.handle, window.subarray(0, 1), position, {
+            signal,
+          })) === 0;
         break;
       }
     }
-    return { buffer, text: selected.finish(complete) };
+    if (complete) {
+      decode();
+    }
+    return {
+      buffer,
+      text: selected.finish(complete),
+      ...(version ? { version, sha256: complete ? digest?.digest("hex") : undefined } : {}),
+    };
   } finally {
     await opened.handle.close();
   }

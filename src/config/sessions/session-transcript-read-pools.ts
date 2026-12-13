@@ -15,7 +15,7 @@ import {
   resolveSessionHistoryWorkerCount,
   resolveWorkerPoolSize,
 } from "../../infra/worker-pool-sizing.js";
-import { createOwnedWorkerTaskPool, WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { createOwnedWorkerTaskPool } from "../../infra/worker-task-pool.js";
 import type {
   SessionHistoryWorkerInput,
   SessionTranscriptWorkerReply,
@@ -95,27 +95,32 @@ export function createUsageCostPool(
   onRotationComplete: () => void,
   onDatabasesClosed: (databases: readonly UsageCostWorkerDatabase[]) => void,
 ) {
-  return new WorkerTaskPool<UsageCostWorkerInput, UsageCostWorkerReply>({
-    workerUrl,
-    workerOptions: { resourceLimits: SESSION_TRANSCRIPT_WORKER_LIMITS },
-    // Host writes go through one native refresh worker; read-only reports run side by side.
-    ...(kind === "refresh"
-      ? { workerClass: "writer" as const }
-      : { maxWorkers: Math.min(4, Math.max(1, Math.floor(availableParallelism() / 4))) }),
-    // Host writes can wait for a writer-held shared-compute reader; neither usage lane may hold its permit.
-    idleTimeoutMs: 0,
-    onRotationComplete,
-    prepareWorker: () => {
-      ensureSqliteLibrarySelected();
-      return { options: { workerData: { databaseEngineSelection: getDatabaseEngineSelection() } } };
+  return createOwnedWorkerTaskPool<UsageCostWorkerInput, UsageCostWorkerReply>(
+    {
+      workerUrl,
+      workerOptions: { resourceLimits: SESSION_TRANSCRIPT_WORKER_LIMITS },
+      // Host writes go through one native refresh worker; read-only reports run side by side.
+      ...(kind === "refresh"
+        ? { workerClass: "writer" as const }
+        : { maxWorkers: Math.min(4, Math.max(1, Math.floor(availableParallelism() / 4))) }),
+      // Host writes can wait for a writer-held shared-compute reader; neither usage lane may hold its permit.
+      idleTimeoutMs: 0,
+      onRotationComplete,
+      prepareWorker: () => {
+        ensureSqliteLibrarySelected();
+        return {
+          options: { workerData: { databaseEngineSelection: getDatabaseEngineSelection() } },
+        };
+      },
+      validateResult(reply) {
+        if (!reply.ok) {
+          throw new UsageCostWorkerReplyError(reply.error);
+        }
+        onDatabasesClosed(reply.closedDatabases);
+      },
     },
-    validateResult(reply) {
-      if (!reply.ok) {
-        throw new UsageCostWorkerReplyError(reply.error);
-      }
-      onDatabasesClosed(reply.closedDatabases);
-    },
-  });
+    { databaseAccess: "read-only", dedicated: true },
+  );
 }
 
 export type SessionDatabaseWorkerLane = {
@@ -130,7 +135,7 @@ export type SessionDatabaseWorkerLane = {
 };
 
 export type SessionCostWorkerLane = SessionDatabaseWorkerLane & {
-  pool: WorkerTaskPool<UsageCostWorkerInput, UsageCostWorkerReply>;
+  pool: ReturnType<typeof createUsageCostPool>;
 };
 
 export type SessionHistoryWorkerLane = SessionDatabaseWorkerLane & {

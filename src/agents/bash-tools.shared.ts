@@ -105,8 +105,7 @@ export function chunkString(input: string) {
   return chunks;
 }
 
-/** Truncates long labels in the middle while preserving UTF-16 boundaries. */
-export function truncateMiddle(str: string, max: number) {
+function truncateMiddle(str: string, max: number) {
   if (str.length <= max) {
     return str;
   }
@@ -158,6 +157,12 @@ export function deriveSessionName(command: string): string | undefined {
   }
   const cleaned = truncateMiddle(stripQuotes(target), 48);
   return `${stripQuotes(verb)} ${cleaned}`;
+}
+
+export function formatProcessListLabel(command: string): string {
+  const oneLine = command.replace(/\s+/g, " ").trim();
+  const name = deriveSessionName(oneLine);
+  return name ? truncateMiddle(name, 80) : truncateMiddle(oneLine, 120);
 }
 
 function tokenizeCommand(command: string): string[] {

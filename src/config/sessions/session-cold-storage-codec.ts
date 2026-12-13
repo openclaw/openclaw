@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -131,6 +131,11 @@ export const sessionColdRecordSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 export type SessionColdRecord = z.infer<typeof sessionColdRecordSchema>;
+
+export function sessionColdFileRevision(filename: string): string {
+  const { dev, ino, mtimeNs, ctimeNs, size } = statSync(filename, { bigint: true });
+  return `${dev}:${ino}:${mtimeNs}:${ctimeNs}:${size}`;
+}
 
 export function verifyPublishedSessionColdArchive(
   storePath: string,

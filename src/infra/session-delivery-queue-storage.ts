@@ -100,6 +100,7 @@ export async function withSessionDeliveryEnqueueAdmission<T>(
   let lease: Awaited<ReturnType<typeof beginSessionEffect>> | undefined;
   try {
     lease = await beginSessionEffect({
+      producer: "session-delivery-queue",
       target: captureSessionTarget({
         storeScope: storePath,
         sessionKey,

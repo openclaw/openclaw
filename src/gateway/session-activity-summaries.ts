@@ -1,7 +1,7 @@
-import { isDeepStrictEqual } from "node:util";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionActivitySummary as ActivitySummaryView } from "../../packages/gateway-protocol/src/schema/sessions-activity-summary.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { isDefinitiveRunLifecycle } from "../agents/agent-run-terminal-outcome.js";
 import { resolveModelFallbackError } from "../agents/failover-error.js";
 import { findErrorProperty } from "../agents/failover/error.js";
@@ -10,10 +10,6 @@ import {
   resolveRetryAfterMs,
 } from "../agents/failover/retry-evidence.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
-import { serializeConfigResolutionFacts } from "../config/resolution-facts.js";
-import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
-import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
-import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   ACTIVITY_SUMMARY_FORMAT_REVISION,
   ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION,
@@ -44,6 +40,7 @@ import {
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveVisibleActiveSessionRunState } from "./server-methods/session-active-runs.js";
+import type { GatewayContextResolver } from "./server-methods/shared-types.js";
 import { createActivitySummaryAuthority } from "./session-activity-summary-authority.js";
 import {
   beginActivitySummaryCompletion,
@@ -73,7 +70,6 @@ import {
   inPublishedSessionUtilityScope,
   prepareSessionUtilityRoute,
   sessionUtilityConfigRevision,
-  sessionUtilityRouteIsCurrent,
 } from "./session-utility-route.js";
 
 const log = createSubsystemLogger("gateway/activity-summary");
@@ -86,6 +82,8 @@ const HOUR_MS = 3_600_000;
 const MODEL_TIMEOUT_MS = 20_000;
 const OMISSION_NOTICE = "(Some oversized messages were omitted.)";
 
+type RecapTarget = { agentId: string; sessionKey: string; sessionId: string; storePath: string };
+
 type Tracked = ActivitySummaryTarget & {
   sessionId: string;
   entry: ReturnType<typeof projectActivitySummaryEntry>;
@@ -94,7 +92,11 @@ type Tracked = ActivitySummaryTarget & {
   readyAt: number;
   retryPending: boolean;
   failures: number;
-  controller?: AbortController;
+  active?: {
+    target: RecapTarget;
+    operator?: AdmittedRunOperatorAuthority;
+    controller: AbortController;
+  };
   inFlight: boolean;
   dirty: boolean;
   retryAt: number;
@@ -103,23 +105,18 @@ type Tracked = ActivitySummaryTarget & {
   completion?: PendingSessionActivitySummaryCompletion;
 };
 class ActivitySummaryCancelledError extends Error {
-  constructor() {
-    super("Activity recap lifecycle or utility model changed");
+  constructor(readonly state: "stale" | "unavailable" = "stale") {
+    super(
+      state === "unavailable" ? "Activity recap access ended" : "Activity recap lifecycle changed",
+    );
     this.name = "AbortError";
   }
 }
 
-function configWithoutRoles(config: OpenClawConfig) {
-  const project = (value: OpenClawConfig) => {
-    const { gateway, ...cfg } = value;
-    const { roles: _roles, ...gatewayConfig } = gateway ?? {};
-    return { cfg, gatewayConfig, resolution: serializeConfigResolutionFacts(value) };
-  };
-  const source = getRuntimeConfigCapture(config)?.source;
-  return [project(config), source && source !== config ? project(source) : undefined];
-}
-
 export type SessionActivitySummaryService = {
+  stopMatching(
+    startedBy: (target: RecapTarget, operator: AdmittedRunOperatorAuthority) => boolean,
+  ): void;
   beginCompletion(
     target: { key: string; agentId?: string; storePath: string },
     entry: SessionEntry | undefined,
@@ -133,6 +130,7 @@ export type SessionActivitySummaryService = {
 export function createSessionActivitySummaries(deps: {
   scheduler: GatewayScheduler;
   getConfig: () => OpenClawConfig;
+  resolveGatewayContext?: GatewayContextResolver;
   getSessionRowProjection?: () => SessionRowProjection | undefined;
   onChanged: (target: ActivitySummaryTarget & { storePath: string }) => void;
 }): SessionActivitySummaryService {
@@ -189,7 +187,7 @@ export function createSessionActivitySummaries(deps: {
     }
   };
   const drop = (state: Tracked) => {
-    state.controller?.abort(new ActivitySummaryCancelledError());
+    state.active?.controller.abort(new ActivitySummaryCancelledError());
     state.completion?.release();
     states.delete(activitySummaryScope(state));
     const index = queue.indexOf(state);
@@ -332,43 +330,32 @@ export function createSessionActivitySummaries(deps: {
         return;
       }
       const entry = state.entry;
-      let publication = route.publication;
-      let admittedConfig: OpenClawConfig | null = null;
+      const assertCurrent = () => {
+        state.active?.controller.signal.throwIfAborted();
+        if (
+          !current(state) ||
+          isSessionMutationActive(state.storePath, [state.key, state.sessionId])
+        ) {
+          throw new ActivitySummaryCancelledError();
+        }
+      };
       const recapAuthority = createActivitySummaryAuthority({
         agentId: state.agentId,
+        session: {
+          context: deps.resolveGatewayContext?.(),
+          sessionKey: state.key,
+          sessionId: state.sessionId,
+          storePath: state.storePath,
+        },
         getEntry: () => state.entry,
         getConfig: deps.getConfig,
-        assertCurrent: () => {
-          if (
-            !current(state) ||
-            // Deletion and reset retain exact-row snapshots across awaited preparation.
-            isSessionMutationActive(state.storePath, [state.key, state.sessionId]) ||
-            state.controller?.signal.aborted ||
-            !sessionUtilityRouteIsCurrent(route, state.agentId, state.entry, entry)
-          ) {
-            throw new ActivitySummaryCancelledError();
-          }
-          const cfg = deps.getConfig();
-          const latest = sessionUtilityConfigRevision(cfg) ?? cfg;
-          if (latest !== publication) {
-            // An admitted operator keeps their role policy across role-only edits.
-            const snapshot = latest !== cfg && getRuntimeConfigSnapshot({ capture: true });
-            if (
-              !admittedConfig ||
-              !snapshot ||
-              !isDeepStrictEqual(configWithoutRoles(snapshot), configWithoutRoles(admittedConfig))
-            ) {
-              throw new ActivitySummaryCancelledError();
-            }
-            publication = latest;
-          }
-        },
+        assertCurrent,
       });
       authority = recapAuthority;
       const source = await readActivitySummarySource({
         scope: { ...scope(state), sessionId: state.sessionId },
         previous: readSessionActivitySummary(state.entry),
-        assertCurrent: recapAuthority.assertCurrent,
+        assertCurrent,
       });
       if (!source) {
         state.dirty = true;
@@ -395,33 +382,36 @@ export function createSessionActivitySummaries(deps: {
       const work = notes.length > 0 || Boolean(restyle && text);
       // The owner's authority gates model work before "updating" or a timer; execution's
       // fallback runner still picks the allowed model from this run's chain.
-      const admission = work ? await recapAuthority.prepare(state.entry) : {};
+      const admission = await recapAuthority.prepare(work ? entry : undefined);
       if (admission.refused) {
         // A refusal is published, never retried; the next activity asks again.
         publish(state, "unavailable");
         return;
       }
-      if (
-        admission.operatorAuthority &&
-        runtimeConfigPublication.current?.config === deps.getConfig()
-      ) {
-        recapAuthority.assertCurrent();
-        admittedConfig = getRuntimeConfigSnapshot({ capture: true });
-      }
+      const cfg = admission.config;
+      const controller = new AbortController();
+      state.active = {
+        controller,
+        operator: admission.operatorAuthority,
+        target: {
+          agentId: state.agentId,
+          sessionKey: state.key,
+          sessionId: state.sessionId,
+          storePath: admission.storePath ?? state.storePath,
+        },
+      };
       publish(state, "updating");
       if (work) {
-        const controller = new AbortController();
-        state.controller = controller;
         const timer = setTimeout(
           () => controller.abort(new Error("Activity recap timed out")),
           MODEL_TIMEOUT_MS,
         );
         try {
           const assertRequestCurrent = () => {
-            if (controller.signal.aborted || state.controller !== controller) {
-              throw controller.signal.reason ?? new ActivitySummaryCancelledError();
+            if (state.active?.controller !== controller) {
+              throw new ActivitySummaryCancelledError();
             }
-            recapAuthority.assertCurrent();
+            assertCurrent();
             assertCurrentEntry(state, state.entry);
           };
           const execute = async () => {
@@ -429,9 +419,10 @@ export function createSessionActivitySummaries(deps: {
               await import("../agents/utility-completion.js");
             assertRequestCurrent();
             const prepared = await defaultPrepareModel({
-              cfg: deps.getConfig(),
+              cfg,
               agentId: state.agentId,
               modelRef: ref,
+              sessionPrimary: route.primary,
               useUtilityModel: true,
             });
             assertRequestCurrent();
@@ -452,7 +443,7 @@ export function createSessionActivitySummaries(deps: {
               purpose: "session-activity-summary",
               sessionId: state.sessionId,
               sessionKey: state.key,
-              config: deps.getConfig(),
+              config: cfg,
               systemPrompt: ACTIVITY_RECAP_SYSTEM_PROMPT,
               prompt: JSON.stringify({
                 previousRecap: text,
@@ -501,20 +492,21 @@ export function createSessionActivitySummaries(deps: {
         totalMessages: snapshot.totalMessages,
         omittedContent: omitted,
       };
-      recapAuthority.assertCurrent();
+      assertCurrent();
       const committed =
-        (await state.completion?.offer(summary)) ??
+        (await state.completion?.offer({ summary, signal: controller.signal })) ??
         (await applySessionEntryOperation(
           scope(state),
           { kind: "activity-summary", summary, sessionKey: state.key },
           {
             preserveActivity: true,
             workerGuard: {
-              assertCurrent: recapAuthority.assertCurrent,
+              assertCurrent,
             },
           },
         ));
       if (!committed || !current(state)) {
+        controller.signal.throwIfAborted();
         state.dirty = true;
         return;
       }
@@ -531,7 +523,7 @@ export function createSessionActivitySummaries(deps: {
       if (current(state)) {
         if (error instanceof ActivitySummaryCancelledError) {
           state.dirty = false;
-          publish(state, "stale");
+          publish(state, error.state);
           return;
         }
         const failure = resolveModelFallbackError(error);
@@ -582,7 +574,7 @@ export function createSessionActivitySummaries(deps: {
         () => ownedWork.drain(),
       );
       authority?.release();
-      state.controller = undefined;
+      state.active = undefined;
       state.inFlight = false;
       if (current(state) && (state.retryPending || (!state.retryAt && (partial || state.dirty)))) {
         schedule(state);
@@ -714,6 +706,16 @@ export function createSessionActivitySummaries(deps: {
     ).catch(logAdmissionFailure);
   };
   return {
+    stopMatching(startedBy) {
+      for (const state of states.values()) {
+        const { active } = state;
+        if (active?.operator && startedBy(active.target, active.operator)) {
+          active.controller.abort(new ActivitySummaryCancelledError("unavailable"));
+          // Turn accounting can still be holding the cancelled recap for settlement.
+          publish(state, "unavailable");
+        }
+      }
+    },
     beginCompletion(requested, entry) {
       const target = eventTarget(requested.key, requested.agentId);
       const state = target && admit(target, entry, requested.storePath);

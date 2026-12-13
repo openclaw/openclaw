@@ -68,7 +68,13 @@ export function resolveSandboxBrowserDockerCreateConfig(params: {
     // pass it separately as the final `docker create` argument.
     image: params.browser.image,
   };
-  return params.browser.binds !== undefined ? { ...base, binds: params.browser.binds } : base;
+  return params.browser.binds !== undefined
+    ? {
+        ...base,
+        binds: params.browser.binds,
+        agentBindSource: base.agentBindSource && { ...base.agentBindSource, startIndex: undefined },
+      }
+    : base;
 }
 
 export { resolveSandboxScope } from "./config-contract.js";
@@ -77,6 +83,7 @@ function resolveSandboxDockerConfig(
   scope: SandboxScope,
   globalDocker?: Partial<SandboxDockerConfig>,
   agentDocker?: Partial<SandboxDockerConfig>,
+  agentId?: string,
 ): SandboxDockerConfig {
   const env = resolveSandboxDockerEnv({
     scope,
@@ -113,6 +120,15 @@ function resolveSandboxDockerConfig(
     dns: agentDocker?.dns ?? globalDocker?.dns,
     extraHosts: agentDocker?.extraHosts ?? globalDocker?.extraHosts,
     binds: binds.length ? binds : undefined,
+    agentBindSource:
+      agentId && agentDocker
+        ? {
+            agentId,
+            startIndex: agentDocker.binds?.length ? (globalDocker?.binds?.length ?? 0) : undefined,
+            externalSourcesDisabled: agentDocker.dangerouslyAllowExternalBindSources === false,
+            reservedTargetsDisabled: agentDocker.dangerouslyAllowReservedContainerTargets === false,
+          }
+        : undefined,
     ...resolveDangerousSandboxDockerBooleans(agentDocker, globalDocker),
   };
 }
@@ -251,6 +267,8 @@ export function resolveSandboxConfigForAgent(
   return {
     mode: runtime.mode,
     backend: agentSandbox?.backend?.trim() || agent?.backend?.trim() || "docker",
+    dangerous_network_mode:
+      scopedAgentSandbox?.dangerous_network_mode ?? agent?.dangerous_network_mode,
     scope,
     workspaceAccess: runtime.workspaceAccess,
     workspaceRoot:
@@ -259,7 +277,7 @@ export function resolveSandboxConfigForAgent(
       scopedAgentSandbox?.docker?.tmpfs === undefined && agent?.docker?.tmpfs === undefined
         ? "default"
         : "configured",
-    docker: resolveSandboxDockerConfig(scope, agent?.docker, scopedAgentSandbox?.docker),
+    docker: resolveSandboxDockerConfig(scope, agent?.docker, scopedAgentSandbox?.docker, agentId),
     ssh: resolveSandboxSshConfig(runtime.sshWorkspaceRoot, agent?.ssh, scopedAgentSandbox?.ssh),
     browser: resolveSandboxBrowserConfig(agent?.browser, scopedAgentSandbox?.browser),
     tools: toolPolicy,

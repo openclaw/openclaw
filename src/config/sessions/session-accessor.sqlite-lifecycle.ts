@@ -335,6 +335,7 @@ async function deleteSqliteSessionEntryLifecycleLocked(
     execution &&
     !params.archiveTranscript &&
     !params.deleteTranscriptWithoutArchive &&
+    !params.reclaimColdWithoutArchive &&
     !allowLockedEntryRemoval &&
     !expectedPluginOwnerId &&
     params.expectedEntry &&
@@ -521,6 +522,9 @@ async function deleteSqliteSessionEntryLifecycleLocked(
               kind: "entry",
               materializedPlans,
               preparedTargetSnapshot: prepared.targetSnapshot,
+              ...("purgeOwnedGenerationIds" in prepared && {
+                purgeOwnedGenerationIds: prepared.purgeOwnedGenerationIds,
+              }),
             };
             const onWorkerResult = (_result: unknown, databaseIdentity: string | symbol) => {
               committedDatabaseIdentity = databaseIdentity;
@@ -528,6 +532,7 @@ async function deleteSqliteSessionEntryLifecycleLocked(
             // Empty state needs no reclamation connection; the writer still validates its snapshots.
             const reclaimed =
               execution &&
+              !params.reclaimColdWithoutArchive &&
               materializedPlans.every(
                 ({ snapshot }) =>
                   snapshot.lastSeq === null &&

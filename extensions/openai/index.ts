@@ -79,7 +79,7 @@ export default definePluginEntry({
           path: OPENAI_QUICKSILVER_OFFER_PATH,
           auth: "plugin",
           match: "exact",
-          handler: quicksilverSession.handler,
+          handler: quicksilverSession.bindHandler(context),
         });
         api.lifecycle.registerRuntimeLifecycle({
           id: "openai-quicksilver-realtime-browser-session",

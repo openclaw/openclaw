@@ -10,10 +10,7 @@ import {
 } from "../../infra/sqlite-schema-facts.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
-import { ensureSessionGoalOperationsSchema } from "../../state/openclaw-agent-goal-operations-schema.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
-import { applySessionGoalOperation } from "./goals-operation-policy.js";
-import { readSessionGoalOperationReceipt } from "./goals-operation-receipts.js";
 import {
   readQualifiedSessionEntryRow,
   readSessionKeyBySessionIdInDatabase,
@@ -36,7 +33,6 @@ import { transferSessionEntryWorkerCandidate } from "./session-entry-patch.worke
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { readSessionPendingInputAuthorityFacts } from "./session-pending-input-authority.kernel.js";
 import { readSessionSourceValidation } from "./session-source-predicate.worker.js";
-import { prepareSessionTurnRouting } from "./session-turn-predicate.js";
 import {
   createSessionTranscriptTurnKernel,
   sqliteSessionTranscriptTurnRebound,
@@ -85,9 +81,6 @@ export function prepareSessionTurn(
   let input = requested;
   const database = context.open();
   let runtimeTarget: ResolvedSessionTranscriptRuntimeTarget | undefined;
-  if (input.options.sessionTurnMutation) {
-    ensureSessionGoalOperationsSchema(database.db);
-  }
   // Custody's authority read shares the existing preparation facts and snapshot.
   const readPreparation = input.custody?.preparedAuthority
     ? runSqliteReadSnapshotSync
@@ -147,31 +140,9 @@ export function prepareSessionTurn(
     if (ownerSourceValidation?.refusedSource) {
       return { refusedOwnerSource: ownerSourceValidation.refusedSource };
     }
-    prepareSessionTurnRouting(
-      input.options.sessionTurnMutation?.routingPredicate,
-      context.options.env,
-    )?.(database);
-    const mutation = input.options.sessionTurnMutation;
-    const replay = mutation
-      ? readSessionGoalOperationReceipt(
-          database.db,
-          scope.sessionKey,
-          scope.sessionId,
-          mutation.operation,
-        )
-      : undefined;
-    const expectedEntry = kernel.resolveExpectedEntry(selected);
-    const result =
-      replay && selected?.entry.sessionId === scope.sessionId
-        ? {
-            appendedMessages: [],
-            sessionEntry: selected.entry,
-            sessionFile: input.options.sessionFile,
-            sessionTurnMutationResult: { result: replay, replayed: true },
-          }
-        : !expectedEntry
-          ? sqliteSessionTranscriptTurnRebound(selected, input.options.sessionFile)
-          : undefined;
+    const result = kernel.resolveExpectedEntry(selected)
+      ? undefined
+      : sqliteSessionTranscriptTurnRebound(selected, input.options.sessionFile);
     const transcriptState =
       !result && input.options.messages.length
         ? resident
@@ -185,7 +156,6 @@ export function prepareSessionTurn(
         messages: [],
         coldArchive: transcriptState.coldArchive,
         version: undefined,
-        goalId: undefined,
       };
     }
     const messages = result
@@ -231,10 +201,6 @@ export function prepareSessionTurn(
       messages,
       coldArchive: undefined,
       version: transcriptState?.version,
-      goalId:
-        mutation && !result && expectedEntry && input.options.messages.length
-          ? applySessionGoalOperation(expectedEntry, mutation.operation, Date.now())?.id
-          : undefined,
     };
   });
   return { ...prepared, ...(runtimeTarget ? { runtimeTarget } : {}) };
@@ -255,10 +221,6 @@ export function applySessionTurn<T>(
   ) => T,
   incarnation?: string,
 ) {
-  const assertRouting = prepareSessionTurnRouting(
-    input.options.sessionTurnMutation?.routingPredicate,
-    context.options.env,
-  );
   let selectedPostimage: Parameters<typeof readSessionPendingInputAuthorityFacts>[3];
   return inCustody(
     input,
@@ -322,15 +284,11 @@ export function applySessionTurn<T>(
                     }
                   : {}),
               }));
-              const kernel = createSessionTranscriptTurnKernel(
-                scope,
-                {
-                  ...input.options,
-                  workerPrepared: true,
-                  messages,
-                },
-                assertRouting,
-              );
+              const kernel = createSessionTranscriptTurnKernel(scope, {
+                ...input.options,
+                workerPrepared: true,
+                messages,
+              });
               let projectionNeedsReconcile = false;
               const committed = kernel.commit(
                 database,

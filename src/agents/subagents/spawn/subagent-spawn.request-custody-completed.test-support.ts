@@ -11,12 +11,14 @@ import { handleStopCommand } from "../../../auto-reply/reply/commands-session-ab
 import { buildCommandTestParams } from "../../../auto-reply/reply/commands.test-harness.js";
 import { drainFormattedSystemEvents } from "../../../auto-reply/reply/session-system-events.js";
 import { buildTestCtx } from "../../../auto-reply/reply/test-ctx.js";
+import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import {
   canRequesterAbortChatRun,
   resolveChatAbortRequester,
 } from "../../../gateway/server-methods/chat-abort-authorization.js";
 import { handleChatAbortRequestWithLifecycle } from "../../../gateway/server-methods/chat-abort-handler.js";
+import * as abortSnapshot from "../../../gateway/server-methods/chat-aborted-partial.js";
 import { requireLastRespondCall } from "../../../gateway/server-methods/chat.abort-authorization.test-helpers.js";
 import { invokeChatAbortHandler } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
 import { createSyntheticPluginRuntimeClient } from "../../../gateway/server-plugin-runtime-client.js";
@@ -54,7 +56,6 @@ import {
   captureExecRequestSubagentSelection,
   resolveSubagentController,
 } from "../registry/subagent-control-scope.js";
-import * as nativeSession from "../registry/subagent-control-session.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "../registry/subagent-registry-publication.js";
 import {
@@ -527,31 +528,45 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
           // The requester was revoked after this Stop was admitted; it finishes and reports ok.
           expect(stopped).toMatchObject({ status: "ok", killed: 1 });
         } else if (replacedGeneration) {
-          const prepare = nativeSession.prepareSubagentKillSession;
+          // Session Stop prepares no storage for the finished child; replace the
+          // requester generation once Stop has read the requester session.
           let replaced = false;
-          const preparation = vi
-            .spyOn(nativeSession, "prepareSubagentKillSession")
-            .mockImplementation(async (...args) => {
-              const session = await prepare(...args);
-              if (!replaced && args[1] === childSessionKey) {
-                try {
-                  await replaceSessionEntry(
-                    { storePath: bound.storePath, sessionKey: original.sessionKey },
-                    {
-                      sessionId: original.sessionId,
-                      lifecycleRevision: "replacement-request-generation",
-                      updatedAt: Date.now(),
-                    },
-                  );
-                  replaced = true;
-                } catch (error) {
-                  await session.release();
-                  throw error;
+          const replaceGeneration = async () => {
+            if (!replaced) {
+              await replaceSessionEntry(
+                { storePath: bound.storePath, sessionKey: original.sessionKey },
+                {
+                  sessionId: original.sessionId,
+                  lifecycleRevision: "replacement-request-generation",
+                  updatedAt: Date.now(),
+                },
+              );
+              replaced = true;
+            }
+          };
+          const prepareSnapshot = abortSnapshot.prepareChatAbortSessionSnapshot;
+          const resolveTarget = sessionAccessor.resolveSessionAbortTarget;
+          const preparations = [
+            vi
+              .spyOn(abortSnapshot, "prepareChatAbortSessionSnapshot")
+              .mockImplementation(async (...args) => {
+                const snapshot = await prepareSnapshot(...args);
+                if (args[0].key === original.sessionKey) {
+                  await replaceGeneration();
                 }
-              }
-              return session;
-            });
-          restorePreparation = () => preparation.mockRestore();
+                return snapshot;
+              }),
+            vi
+              .spyOn(sessionAccessor, "resolveSessionAbortTarget")
+              .mockImplementation(async (...args) => {
+                const target = await resolveTarget(...args);
+                if (args[0].sessionKey === original.sessionKey) {
+                  await replaceGeneration();
+                }
+                return target;
+              }),
+          ];
+          restorePreparation = () => preparations.forEach((spy) => spy.mockRestore());
           const stopped =
             mode === "consumed-channel-generation-replaced"
               ? tryFastAbortFromMessage({

@@ -227,6 +227,7 @@ export async function abortControlledSubagents(params: {
         runs: requestSelection.runs,
         requestSelection,
         suppressTaskDelivery: true,
+        deferInertRoots: params.requesterTurnRunId === undefined,
         onCancelled: (entry) => {
           const captured = yieldedRequesters.find((item) =>
             isSameSubagentRunOwner(entry, item.entry),

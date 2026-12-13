@@ -18,7 +18,7 @@ export type TemplatesCatalogViewProps = {
   readPluginPresentation: (
     item: TemplateCatalogIntegration,
   ) => TemplatePluginPresentation | null | undefined;
-  addFailure: Pick<TemplateAddFailure, "entry" | "message"> | null;
+  addFailure: Pick<TemplateAddFailure, "entry" | "message" | "catalogShelf"> | null;
   applying: boolean;
   consentWarning: string | null;
   canAdd: boolean;

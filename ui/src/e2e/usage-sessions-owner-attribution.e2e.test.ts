@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../../src/config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.js";
 import type { GatewayServer } from "../../../src/gateway/server-public.ts";
@@ -346,14 +346,12 @@ suite.define(() => {
     async (pointCount, context) => {
       let fixture: OpenClawTestState | undefined;
       let gateway: Promise<GatewayServer> | undefined;
-      let restoreClock: (() => void) | undefined;
       await suite.runScenario(context, {
         retainedState: () => fixture?.root,
         close: async () => {
           await (await gateway)?.close({ reason: "usage detail instance e2e cleanup" });
         },
         release: async () => {
-          restoreClock?.();
           await fixture?.cleanup();
           resetLogger();
         },
@@ -585,12 +583,7 @@ suite.define(() => {
               );
               expect(replacementId).not.toBe(originalId);
 
-              // Age the real cache without replacing its loader or advancing asynchronous timers.
-              const realNow = Date.now.bind(Date);
-              const clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 31_000);
-              restoreClock = () => clock.mockRestore();
               const overviewParams = initialOverview.params;
-              // The first stale-while-refresh read may still return the retired instance.
               await expect
                 .poll(async () => {
                   const overview = await requestGateway<SessionsUsageResult>(

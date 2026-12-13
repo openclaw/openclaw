@@ -4,6 +4,7 @@ import type { AgentRunContext } from "../infra/agent-run-registry.types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logError } from "../logger.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
+import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import type { GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
 import type { SessionEventSubscriberRegistry } from "./server-chat-state.js";
 import { hasSessionChangeReceivers } from "./session-change-receivers.js";
@@ -142,7 +143,7 @@ export function createSessionLifecyclePublisher(
         },
         sessionEventConnIds,
         {
-          dropIfSlow: true,
+          dropIfSlow: phase !== "end" && phase !== "error",
           sessionEventSubscriptionKeys: [
             agentId ? resolveSessionSubscriptionKey(sessionKey, agentId) : sessionKey,
           ],
@@ -190,6 +191,7 @@ export function createSessionLifecyclePublisher(
             },
           )
           .catch((error: unknown) => {
+            emitSessionLifecycleEvent({ sessionKey, agentId, reason: "run-settled" });
             logError(
               `gateway: terminal session snapshot publication failed: ${formatErrorMessage(error)}`,
             );

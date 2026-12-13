@@ -103,7 +103,50 @@ export async function resolveIsolatedCompletionRoute(params: {
         preparedAuthStore: params.preparedAuthStore,
       })
     )?.provider;
-  return cliOwner ? { selection, cliOwner } : { selection };
+  if (cliOwner) {
+    return { selection, cliOwner };
+  }
+  if (
+    selection.builtIn ||
+    selection.selectedReason !== "forced_plugin" ||
+    selection.policy.runtimeSource !== "implicit" ||
+    !selection.harness.loadModelCatalog
+  ) {
+    return { selection };
+  }
+  // Bounded harness turns accept only models the harness lists natively. Unknown
+  // inventory keeps the harness, whose own error then names the cause.
+  const harnessId = selection.harness.id;
+  // Lazy: status readers of this module must not load catalog machinery.
+  const { getPublishedPreparedModelCatalogOwnerSnapshot } =
+    await import("./prepared-model-catalog.js");
+  const catalog = await getPublishedPreparedModelCatalogOwnerSnapshot({
+    config: params.config,
+    agentId: params.agentId,
+    agentDir: params.agentDir,
+    workspaceDir: params.workspaceDir,
+  })
+    ?.loadNativeModelCatalog?.({
+      provider: params.provider,
+      modelId: params.model,
+      runtime: harnessId,
+    })
+    .catch(() => undefined);
+  const listed = [...(catalog?.entries ?? []), ...(catalog?.routeVariants ?? [])].filter(
+    (entry) => entry.nativeRuntime === harnessId && entry.provider === params.provider,
+  );
+  if (listed.length === 0 || listed.some((entry) => entry.id === params.model)) {
+    return { selection };
+  }
+  return {
+    selection: resolveAgentHarnessSelectionDecision({
+      provider: params.provider,
+      modelId: params.model,
+      config: params.config,
+      agentId: params.agentId,
+      agentHarnessRuntimeOverride: "openclaw",
+    }),
+  };
 }
 
 /** How an isolated completion reaches its model, for provider-neutral route labels. */

@@ -9,14 +9,8 @@ import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { normalizeAgentId } from "../sessions/session-key.ts";
-import type {
-  ChatAttachment,
-  ChatGoalDraftMode,
-  ChatReplyTarget,
-  ChatQueueItem,
-  HumanMention,
-} from "./chat-types.ts";
-import { isChatGoalDraftMode } from "./goal-draft.ts";
+import type { ChatAttachment, ChatReplyTarget, ChatQueueItem, HumanMention } from "./chat-types.ts";
+import { isChatGoalDraftMode, readPreviousInput, type StoredGoalDraft } from "./goal-draft.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
@@ -50,11 +44,10 @@ export type StoredComposerRecovery = {
   session: StoredComposerSession;
 };
 
-export type StoredComposerSession = {
+export type StoredComposerSession = StoredGoalDraft & {
   awaitingDefaults?: true;
   draft?: string;
   draftMentions?: readonly HumanMention[];
-  goalMode?: ChatGoalDraftMode;
   replyTarget?: ChatReplyTarget;
   draftRevision?: number;
   draftAttachmentVersion?: string;
@@ -336,6 +329,7 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
     return null;
   }
   const goalMode = entry.goalMode;
+  const previousInput = readPreviousInput(goalMode, entry.previousInput);
   if (entry.replyTarget !== undefined && !isChatReplyTarget(entry.replyTarget)) {
     return null;
   }
@@ -377,14 +371,16 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
   }
   return {
     ...(entry.awaitingDefaults === true ? { awaitingDefaults: true } : {}),
-    ...(draft ? { draft } : {}),
-    ...(draftMentions ? { draftMentions } : {}),
-    ...(goalMode ? { goalMode } : {}),
-    ...(replyTarget ? { replyTarget } : {}),
-    ...(draftRevision !== undefined ? { draftRevision } : {}),
-    ...(typeof entry.draftAttachmentVersion === "string" && entry.draftAttachmentVersion
-      ? { draftAttachmentVersion: entry.draftAttachmentVersion }
-      : {}),
+    draft: draft || undefined,
+    draftMentions,
+    goalMode,
+    previousInput,
+    replyTarget,
+    draftRevision,
+    draftAttachmentVersion:
+      typeof entry.draftAttachmentVersion === "string"
+        ? entry.draftAttachmentVersion || undefined
+        : undefined,
     ...(queue && queue.length > 0 ? { queue } : {}),
     updatedAt,
   };

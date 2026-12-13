@@ -439,11 +439,16 @@ export function readAgentDatabaseAdmissionRefusal(
   agentId: string,
   options: AdmissionOptions = {},
 ): AgentDatabaseAdmissionRefusal | undefined {
-  return readSelectedAgentDatabaseAdmissionRefusal(
-    stateKey(options),
-    normalizeAgentId(agentId),
-    agentId,
-  );
+  return readAgentDatabaseAdmissionRefusalForState(stateKey(options), agentId);
+}
+
+export function bindAgentDatabaseAdmissionRefusalReader(options: AdmissionOptions) {
+  const key = stateKey(options);
+  return (agentId: string) => readAgentDatabaseAdmissionRefusalForState(key, agentId);
+}
+
+function readAgentDatabaseAdmissionRefusalForState(key: string, agentId: string) {
+  return readSelectedAgentDatabaseAdmissionRefusal(key, normalizeAgentId(agentId), agentId);
 }
 
 /** Read readiness never releases writable admission or certifies unchecked database pages. */

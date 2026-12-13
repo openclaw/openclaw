@@ -57,18 +57,21 @@ export function registerRecallGateHook(
         () => controller.abort(new Error(`timed out after ${policy.timeoutMs}ms`)),
         policy.timeoutMs,
       );
+      const signal = ctx.hookInvocation?.signal
+        ? AbortSignal.any([controller.signal, ctx.hookInvocation.signal])
+        : controller.signal;
       const deadline = new Promise<never>((_, reject) => {
-        controller.signal.addEventListener(
+        signal.addEventListener(
           "abort",
           () => {
-            const reason: unknown = controller.signal.reason;
+            const reason: unknown = signal.reason;
             reject(reason instanceof Error ? reason : new Error("recall gate aborted"));
           },
           { once: true },
         );
       });
       const run = (async () => {
-        const opened = await openPrivatePartition(stores, ctx);
+        const opened = await openPrivatePartition(stores, ctx, signal);
         if (!opened) {
           return undefined;
         }
@@ -79,19 +82,15 @@ export function registerRecallGateHook(
         // many index entries fit the budget.
         const listed: { offered?: number; entries: GateEntry[] } = keyword
           ? message.trim()
-            ? await runtime.enqueue(access.assertCurrent, () =>
-                runtime.client.call("gateCandidates", access, {
-                  message: message.slice(0, 20_000),
-                  limit: policy.maxCandidates,
-                  excerpts: policy.excerpts,
-                  excerptChars: policy.excerptChars,
-                  pageChars: policy.pageChars,
-                }),
-              )
+            ? await stores.recallRead(runtime.vaultId, "gateCandidates", access, {
+                message: message.slice(0, 20_000),
+                limit: policy.maxCandidates,
+                excerpts: policy.excerpts,
+                excerptChars: policy.excerptChars,
+                pageChars: policy.pageChars,
+              })
             : { offered: 0, entries: [] }
-          : await runtime.enqueue(access.assertCurrent, () =>
-              runtime.client.call("gateIndex", access),
-            );
+          : await stores.recallRead(runtime.vaultId, "gateIndex", access);
         const { entries } = listed;
         const result = await decide({
           policy,
@@ -99,7 +98,7 @@ export function registerRecallGateHook(
           message,
           decisions: api.runtime.decisions,
           agentId,
-          signal: controller.signal,
+          signal,
           assertCurrent: access.assertCurrent,
         });
         if (result.status === "unavailable") {
@@ -119,7 +118,7 @@ export function registerRecallGateHook(
           return undefined;
         }
         if (skipHint) {
-          controller.signal.throwIfAborted();
+          signal.throwIfAborted();
           access.assertCurrent();
           log({ ...base, outcome: "skip-hint", injectedChars: GATE_SKIP_HINT.length, ms: ms() });
           return { prependContext: GATE_SKIP_HINT };
@@ -137,8 +136,11 @@ export function registerRecallGateHook(
                 ? { entry, tier: d.tier, body: entry.text }
                 : { entry, tier: d.tier };
             }
-            const found = await runtime.enqueue(access.assertCurrent, () =>
-              runtime.client.call("memoryGet", access, { id: d.id, from: 1, count: BODY_LINES }),
+            const found = await runtime.enqueue(
+              access.assertCurrent,
+              () =>
+                runtime.client.call("memoryGet", access, { id: d.id, from: 1, count: BODY_LINES }),
+              { signal },
             );
             return found.status === "ok"
               ? { entry, tier: d.tier, body: found.text.slice(0, policy.pageChars + 1) }
@@ -148,7 +150,7 @@ export function registerRecallGateHook(
         const text = renderInjection(items, policy.pageChars);
         // Publication is the boundary: a turn whose deadline, hook lifetime or
         // memory audience lapsed while the gate ran gets nothing.
-        controller.signal.throwIfAborted();
+        signal.throwIfAborted();
         access.assertCurrent();
         log({ ...base, outcome: text ? "injected" : "none", injectedChars: text.length, ms: ms() });
         return text ? { prependContext: text } : undefined;

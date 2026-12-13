@@ -4,7 +4,7 @@ import {
   ensureAuthProfileStoreAsync,
   externalCliDiscoveryForProviderAuth,
   resolveAuthProfileDisplayLabel,
-  resolveAuthStatePathForDisplay,
+  resolveAuthStatePathForDisplayAsync,
 } from "../../agents/auth-profiles.js";
 import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import {
@@ -24,7 +24,9 @@ export async function modelsAuthListCommand(
 ) {
   const cfg = await loadModelsConfig({ commandName: "models auth list", runtime });
   const { agentId, agentDir } = resolveModelsTargetAgent(cfg, opts.agent, { kind: "read" });
-  const provider = opts.provider?.trim() ? resolveProviderIdForAuth(opts.provider) : undefined;
+  const provider = opts.provider?.trim()
+    ? resolveProviderIdForAuth(opts.provider, { config: cfg })
+    : undefined;
   const store = await ensureAuthProfileStoreAsync(
     agentDir,
     provider
@@ -68,7 +70,10 @@ export async function modelsAuthListCommand(
         : undefined;
     summaries.push({
       id: profileId,
-      provider: resolveProviderIdForAuth(profile.provider),
+      provider: resolveProviderIdForAuth(profile.provider, {
+        config: cfg,
+        storedCredential: true,
+      }),
       type: profile.type,
       label: resolveAuthProfileDisplayLabel({ cfg, store, profileId }),
       ...(profile.email ? { email: profile.email } : {}),
@@ -101,7 +106,7 @@ export async function modelsAuthListCommand(
     writeRuntimeJson(runtime, {
       agentId,
       agentDir: shortenHomePath(agentDir),
-      authStatePath: shortenHomePath(resolveAuthStatePathForDisplay(agentDir)),
+      authStatePath: shortenHomePath(await resolveAuthStatePathForDisplayAsync(agentDir)),
       provider: provider || null,
       profiles,
     });
@@ -110,7 +115,7 @@ export async function modelsAuthListCommand(
 
   runtime.log(terminalText`Agent: ${agentId}`);
   runtime.log(
-    terminalText`Auth state store: ${shortenHomePath(resolveAuthStatePathForDisplay(agentDir))}`,
+    terminalText`Auth state store: ${shortenHomePath(await resolveAuthStatePathForDisplayAsync(agentDir))}`,
   );
   if (provider) {
     runtime.log(terminalText`Provider: ${provider}`);

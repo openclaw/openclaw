@@ -491,6 +491,8 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         const cancelOnDisconnect =
           req.method === "sessions.companion.ask" ||
           req.method === "sessions.usage" ||
+          req.method === "sessions.usage.logs" ||
+          req.method === "sessions.usage.timeseries" ||
           (req.method === "plugins.reload" &&
             asOptionalRecord(req.params)?.waitForDrain === true) ||
           (req.method === "node.invoke" &&

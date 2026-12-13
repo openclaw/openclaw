@@ -443,20 +443,25 @@ export function registerCliMcpPreparationTests({
     const activateCapture = vi.fn(() => ({ captureNativeToolAuthority: () => true }));
     const deactivateCapture = vi.fn(() => true);
     const transferGrant = vi.fn(() => true);
+    let scopedArgs: unknown;
     const { mint, revoke, revokeMinted } = mockCliMcpPreparation({
       activateMcpLoopbackClientGrantCapture: activateCapture,
       deactivateMcpLoopbackClientGrantCapture: deactivateCapture,
       transferMcpLoopbackClientGrant: transferGrant,
-      resolveMcpLoopbackScopedTools: () => ({
-        agentId: "main",
-        tools: [createCliMcpTool("message", "Message", "Send a message")],
-      }),
+      resolveMcpLoopbackScopedTools: (args: unknown) => {
+        scopedArgs = args;
+        return {
+          agentId: "main",
+          tools: [createCliMcpTool("message", "Message", "Send a message")],
+        };
+      },
     });
     setRawCliBackendForPrepareTest({
       id: "native-cli",
       pluginId: "native-plugin",
       bundleMcp: true,
       bundleMcpMode: "codex-config-overrides",
+      nativeToolMode: "none",
       config: { command: "native-cli", args: ["--print"], input: "arg", sessionMode: "existing" },
     });
     const sessionKey = "agent:main:telegram:group:chat123";
@@ -519,6 +524,7 @@ export function registerCliMcpPreparationTests({
       OPENCLAW_MCP_CLI_CAPTURE_KEY: "",
     });
     expect(JSON.stringify(preparedBackend.env)).not.toContain(messageActionTurnCapability);
+    expect(scopedArgs).toMatchObject({ messageActionTurnCapability });
     const settings = { permissionMode: undefined, toolOverrides: undefined };
     expect(mint).toHaveBeenCalledWith({
       context: {
@@ -593,7 +599,12 @@ export function registerCliMcpPreparationTests({
       const projectTools = (scope: McpProjectionParams) => ({
         agentId: "main",
         tools: ["exec", "process", "message"]
-          .filter((name) => !scope.context.toolsAllow || scope.context.toolsAllow.includes(name))
+          .filter(
+            (name) =>
+              !scope.context.toolsAllow ||
+              scope.context.toolsAllow.includes("*") ||
+              scope.context.toolsAllow.includes(name),
+          )
           .map((name) => ({ name })),
       });
       const { mint } = mockCliMcpPreparation({
@@ -619,8 +630,11 @@ export function registerCliMcpPreparationTests({
       });
       expect(context.hostOwnedTools).toEqual(managed ? ["exec", "process"] : undefined);
       expect(mint.mock.calls[0]?.[0]?.context.toolsAllow).toEqual(
-        overrides.toolsAllow ?? (managed ? ["exec", "process", "message"] : undefined),
+        overrides.toolsAllow ?? ["exec", "process", "message"],
       );
+      if (!managed) {
+        expect(context.params.cliToolAvailability?.native).toEqual([]);
+      }
     },
   );
 

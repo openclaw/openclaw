@@ -74,6 +74,19 @@ async function openStorage(page: Page, options: Parameters<typeof installMockGat
 }
 
 suite.define(() => {
+  it("shows warn-mode maintenance limits in Session Storage", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const warning =
+        "main: 8,000 unarchived sessions / cap 5000 (3000 over). Enforce archives or removes eligible sessions.";
+      await openStorage(page, {
+        methodResponses: {
+          "sessions.storage.status": { ...storage, sessionMaintenanceWarnings: [warning] },
+        },
+      });
+      await expectRow(page, "Session maintenance limits", warning);
+    });
+  });
+
   it("keeps keyboard focus for retrying a refused location check", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       const method = "storage.locations.probe";

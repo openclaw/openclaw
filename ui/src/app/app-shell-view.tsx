@@ -18,6 +18,7 @@ import { isGatewayConnectionAttemptPending } from "../lib/gateway-status.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
 import { anchorFromNavigationEvent, shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { observeResize } from "../lib/reactive/observers.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { observeWindowResize } from "../lib/reactive/window-resize.ts";
 import { resolveUiSelectedSessionAgentId } from "../lib/sessions/session-key.ts";
@@ -96,6 +97,19 @@ export function ApplicationShell(props: {
       stops.forEach((stop) => stop?.());
       releaseNavDrawer?.();
     };
+  });
+  onSettled(() => {
+    props.host.fitNavigationToContent(content.offsetWidth);
+    return observeResize(
+      [content],
+      (entries) => {
+        const size = entries.at(-1)?.borderBoxSize[0];
+        if (size) {
+          props.host.fitNavigationToContent(size.inlineSize);
+        }
+      },
+      { box: "border-box" },
+    );
   });
   const [navResizing, setNavResizing] = createSignal(false);
   // Plugin pages decide their sidebar from plugin navigation, which arrives after the route.

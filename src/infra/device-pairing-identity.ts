@@ -7,6 +7,7 @@ import type {
   PairedDeviceTokenIdentity,
 } from "./device-pairing-core.types.js";
 import { mergeDevicePairingRoles, normalizeDevicePairingRole } from "./device-pairing-roles.js";
+import { deviceAuthTokenForWire } from "./device-pairing-token-utils.js";
 import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
 export type { NodePairingGeneration, NodePairingState } from "./device-pairing-core.types.js";
 
@@ -55,7 +56,8 @@ export function resolveAuthenticatedDeviceTokenIdentity(
   if (
     !device ||
     device.publicKey !== authenticated.publicKey ||
-    device.tokens?.[authenticated.role]?.token !== authenticated.token
+    !device.tokens?.[authenticated.role] ||
+    deviceAuthTokenForWire(device.tokens[authenticated.role]!) !== authenticated.token
   ) {
     return null;
   }
@@ -138,7 +140,7 @@ function resolvePairedDeviceTokenIdentity(
       approvedScopes === null ||
       !roleScopesAllow({
         role: normalizedRole,
-        requestedScopes: token.scopes,
+        requestedScopes: token.person?.deviceScopes ?? token.scopes,
         allowedScopes: approvedScopes,
       }) ||
       !roleScopesAllow({

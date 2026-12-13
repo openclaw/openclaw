@@ -155,7 +155,7 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
         ),
       };
     },
-    select() {
+    select(mode: "rollup" | "timeline" | "visibility") {
       flush();
       const lookup = prepare("SELECT parent FROM nodes WHERE id = ? AND control = 1");
       const exists = prepare("SELECT 1 FROM nodes WHERE id = ?");
@@ -250,7 +250,7 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
           SELECT n.seq, n.parent FROM nodes n JOIN reachable f USING (seq) WHERE n.id = ? AND ${missing}
           UNION ALL
           SELECT n.seq, n.parent FROM path p JOIN nodes n ON n.id = p.parent
-          JOIN reachable f USING (seq) WHERE ${missing}
+          JOIN reachable f ${mode === "rollup" ? "USING (seq)" : "ON f.seq = n.seq"} WHERE ${missing}
         )
         UPDATE reachable SET ${column} = ? WHERE seq IN (SELECT seq FROM path)
       `);
@@ -259,6 +259,23 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
       const leaf = key(nav.leafId);
       // sqlite-allow-raw: bulk selection uses the same billing phases as memory sessions.
       database.exec("CREATE UNIQUE INDEX final_node_sequence ON nodes(seq)");
+      if (mode === "visibility") {
+        runTranscriptSelectionScratchTransaction(database, () => bill.run(leaf, 0));
+        const hasPath =
+          prepare(
+            "SELECT 1 FROM reachable f JOIN nodes n USING (seq) WHERE f.first_seed = 0 AND n.control = 0 LIMIT 1",
+          ).get() !== undefined;
+        return {
+          visibleLeafId: nav.leafId ?? undefined,
+          entries: usageEntries("SELECT usage, ts FROM records WHERE 0"),
+          timing: undefined,
+          visibility: hasPath
+            ? ("active" as const)
+            : nav.hasLeafControl
+              ? ("empty" as const)
+              : ("flat" as const),
+        };
+      }
       const mask = prepare(`
         INSERT INTO membership (kind, id)
         SELECT 2, r.supersedes FROM reachable f JOIN nodes n USING (seq) JOIN records r USING (seq)
@@ -307,6 +324,7 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
       }
       return {
         timing,
+        visibility: undefined,
         visibleLeafId: nav.leafId ?? undefined,
         entries: usageEntries(
           flat

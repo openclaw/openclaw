@@ -398,7 +398,7 @@ suite.define(() => {
         } else {
           await stop.click();
         }
-        await gateway.waitForRequest("chat.abort");
+        await gateway.waitForRequest("sessions.abort");
         if (mobile) {
           await visualViewport(page, height);
           const readSurface = async (selector: string, surfaceName: string) => {

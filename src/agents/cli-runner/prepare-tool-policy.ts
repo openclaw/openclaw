@@ -7,6 +7,7 @@ import {
 import { isConversationToolAllowed } from "../conversation-tool-policy-pipeline.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
+import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import { expandToolGroups, normalizeToolPolicyName } from "../tool-policy.js";
 import { resolveToolSearchConfig } from "../tool-search-config.js";
@@ -111,6 +112,38 @@ export async function resolveCliRuntimeToolPolicy(input: {
     (params.controlOperation === undefined || !input.skipsTurnPreparation) &&
     !(input.isSideQuestion && input.sideQuestionToolMode === "disabled") &&
     resolveEffectiveToolFsWorkspaceOnly({ cfg: params.config, agentId: input.policyAgentId });
+  const exec = resolveExecConfigState({
+    cfg: params.config,
+    sessionEntry: params.sessionEntry,
+    execOverrides: params.execOverrides,
+    agentId: input.policyAgentId,
+    sessionKey: input.policySessionKey,
+  });
+  const canMediateExecution =
+    input.bundleMcp &&
+    input.canEnforceExactToolAvailability &&
+    !input.skipsTurnPreparation &&
+    params.sessionEntry?.execHost !== "node";
+  const sandbox = canMediateExecution
+    ? await resolveSandboxRuntimeStatusAsync({
+        cfg: params.config,
+        sessionKey: params.sessionKey,
+        agentId: params.agentId,
+        classificationSessionKey: input.policySessionKey,
+        classificationAgentId: input.policyAgentId,
+        preparedSessionEntry:
+          input.policySessionKey === params.sessionKey && input.policyAgentId === params.agentId
+            ? params.sessionEntry
+            : undefined,
+      })
+    : undefined;
+  const mediatedExecution =
+    canMediateExecution &&
+    (sandbox?.sandboxed ||
+      exec.host === "sandbox" ||
+      exec.host === "node" ||
+      (params.sessionEntry?.permissionMode !== undefined &&
+        params.sessionEntry.permissionMode !== "full"));
   const ordinaryClaudeMediation =
     input.backendId === "claude-cli" &&
     input.bundleMcp &&
@@ -119,18 +152,13 @@ export async function resolveCliRuntimeToolPolicy(input: {
     !input.skipsTurnPreparation &&
     params.sessionEntry?.execHost !== "node" &&
     params.cliToolAvailability === undefined &&
-    resolveExecConfigState({
-      cfg: params.config,
-      sessionEntry: params.sessionEntry,
-      execOverrides: params.execOverrides,
-      agentId: input.policyAgentId,
-      sessionKey: input.policySessionKey,
-    }).host !== "node";
+    exec.host !== "node";
   if (
     (params.trustedInternalHandoff ||
       senderRestricted ||
       delegatedExecution ||
       workspaceOnly ||
+      mediatedExecution ||
       ordinaryClaudeMediation) &&
     params.disableTools !== true
   ) {
@@ -154,7 +182,8 @@ export async function resolveCliRuntimeToolPolicy(input: {
       params.cliToolAvailability === undefined &&
       !senderRestricted &&
       !delegatedExecution &&
-      !workspaceOnly
+      !workspaceOnly &&
+      !mediatedExecution
         ? [
             ...(input.resolveManagedNativeTools?.({
               config: params.config,
@@ -163,7 +192,9 @@ export async function resolveCliRuntimeToolPolicy(input: {
           ]
         : [];
     const exactWorkspaceTools =
-      workspaceOnly && params.cliToolAvailability && runtimeToolsAllowPolicy === undefined
+      (workspaceOnly || mediatedExecution) &&
+      params.cliToolAvailability &&
+      runtimeToolsAllowPolicy === undefined
         ? [
             ...params.cliToolAvailability.openClaw,
             ...(input.projectNativeToolAuthority?.(params.cliToolAvailability.native) ?? []),

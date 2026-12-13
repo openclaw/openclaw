@@ -776,18 +776,86 @@ AFTER_CD
       requiredWorkflowStep(steps, "Dispatch GitHub activity to ClawSweeper").run,
       "ClawSweeper GitHub activity dispatch",
     );
-    expect(activityRun).toMatch(
-      /push: \(if \$event_name == "push" then \{\s+before: \.before,\s+after: \.after,\s+ref: \.ref,\s+compare: \.compare,\s+head_commit: \.head_commit\.id\s+\} else null end\)/u,
-    );
-
     const exactReviewStep = requiredWorkflowStep(steps, "Dispatch exact ClawSweeper review");
     expect(exactReviewStep.env?.TARGET_BRANCH).toBe(
       "${{ github.event.repository.default_branch }}",
     );
-    expect(exactReviewStep.run).toContain('--arg target_branch "$TARGET_BRANCH"');
-    expect(exactReviewStep.run).toContain("target_branch:$target_branch");
-    expect(exactReviewStep.run).toContain('ingress_route:"target_dispatcher"');
-    expect(exactReviewStep.run).toContain("ingress_fingerprint:$ingress_fingerprint");
+    if (process.platform === "win32") {
+      return;
+    }
+
+    // Exercise the workflow's jq and Node code, capturing POST stdin instead of contacting GitHub.
+    const root = tempDirs.make("clawsweeper-dispatch-");
+    symlinkSync(process.execPath, path.join(root, "node"));
+    symlinkSync(
+      execFileSync("/bin/bash", ["-c", "command -v jq"], { encoding: "utf8" }).trim(),
+      path.join(root, "jq"),
+    );
+    writeFileSync(
+      path.join(root, "github-api-backoff.sh"),
+      'gh_api_with_retry() { [[ "$*" == "repos/openclaw/clawsweeper/dispatches --method POST --input -" ]] || exit 1; jq -c . >> payload.json; }',
+    );
+    function dispatch(run: string, event: object, env: Record<string, string>): unknown {
+      writeFileSync(path.join(root, "payload.json"), "");
+      writeFileSync(path.join(root, "event.json"), JSON.stringify(event));
+      execFileSync("/bin/bash", ["-e", "-c", run], {
+        cwd: root,
+        timeout: 5000,
+        env: {
+          PATH: root,
+          RUNNER_TEMP: root,
+          GITHUB_EVENT_PATH: "event.json",
+          GH_TOKEN: "fixture",
+          TARGET_REPO: "example/repo",
+          ...env,
+        },
+      });
+      return JSON.parse(readFileSync(path.join(root, "payload.json"), "utf8"));
+    }
+    const push = {
+      before: "old",
+      after: "new",
+      ref: "refs/heads/main",
+      compare: "comparison",
+      head_commit: { id: "head" },
+    };
+    expect(
+      dispatch(activityRun, push, { SOURCE_EVENT: "push", SOURCE_ACTION: "", ACTOR: "sender" }),
+    ).toMatchObject({
+      event_type: "github_activity",
+      client_payload: { activity: { push: { ...push, head_commit: "head" } } },
+    });
+    expect(
+      dispatch(
+        activityRun,
+        { issue: { number: 42, updated_at: "today" } },
+        {
+          SOURCE_EVENT: "issues",
+          SOURCE_ACTION: "opened",
+          ACTOR: "sender",
+        },
+      ),
+    ).not.toHaveProperty("client_payload.activity.push");
+    const review = dispatch(
+      expectDefined(exactReviewStep.run, "exact review"),
+      { pull_request: { head: { sha: "a".repeat(40) }, updated_at: "2026-01-01T00:00:00Z" } },
+      {
+        TARGET_BRANCH: "trunk",
+        ITEM_NUMBER: "42",
+        ITEM_KIND: "pull_request",
+        SOURCE_EVENT: "pull_request_target",
+        SOURCE_ACTION: "opened",
+        SUPERSEDES_IN_PROGRESS: "false",
+      },
+    );
+    expect(review).toMatchObject({
+      event_type: "clawsweeper_item",
+      client_payload: {
+        target_branch: "trunk",
+        ingress_route: "target_dispatcher",
+        ingress_fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      },
+    });
   });
 
   it.each([

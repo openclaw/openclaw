@@ -177,6 +177,7 @@ function TextDisclosure(props: {
         <DisclosureToggle
           expanded={expanded()}
           buttonRef={(element) => {
+            element.hidden = true;
             toggle = element;
           }}
           onToggle={() => props.options.onToggleUserMessageExpanded?.(disclosureId())}

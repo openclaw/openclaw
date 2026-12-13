@@ -11,6 +11,7 @@ import {
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../../agents/operator-access-program.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
+import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { persistStickyModelSelectionBestEffort } from "../../agents/sticky-model-selection.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
@@ -26,6 +27,7 @@ import {
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
 import { formatFastModeConfirmation } from "../../shared/fast-mode.js";
+import { sameModelRoute } from "../../shared/model-key.js";
 import {
   formatThinkingLevels,
   isThinkingLevelSupported,
@@ -240,16 +242,20 @@ export async function handleDirectiveOnly(
     catalog: thinkingCatalog,
     agentRuntime: thinkingRuntime,
   };
+  const speedModel = resolveSessionSpeedModelRef(params.cfg, sessionEntry, activeAgentId);
+  const speedModelChanged =
+    modelSelection && speedModel && !sameModelRoute(modelSelection, speedModel);
   const fastModeState = resolveFastModeState({
     cfg: params.cfg,
     provider: resolvedProvider,
     model: resolvedModel,
     agentId: activeAgentId,
     sessionEntry: directives.clearFastMode ? undefined : sessionEntry,
+    sessionModel: speedModel,
   });
   const effectiveFastMode =
     directives.fastMode ??
-    (directives.clearFastMode ? fastModeState.mode : currentFastMode) ??
+    (directives.clearFastMode || speedModelChanged ? fastModeState.mode : currentFastMode) ??
     fastModeState.mode;
 
   if (directives.hasThinkDirective && !directives.thinkLevel && !directives.clearThinkLevel) {
@@ -436,6 +442,12 @@ export async function handleDirectiveOnly(
         allowElevatedPersistence: elevatedEnabled && elevatedAllowed,
       });
     if (modelSelection) {
+      if (speedModelChanged && (params.persistenceState || !directives.hasFastDirective)) {
+        delete sessionEntry.fastMode;
+        if (!touchedSessionFields.includes("fastMode")) {
+          touchedSessionFields.push("fastMode");
+        }
+      }
       const applied = applyModelOverrideWithAuthProfileCompatibility({
         cfg: params.cfg,
         agentDir,

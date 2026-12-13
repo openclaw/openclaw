@@ -54,6 +54,10 @@ export { readPluginReplacementOperation } from "./plugin-replacement-operation.j
 const SHUTDOWN_TIMEOUT_MS = 5_000;
 const log = createSubsystemLogger("plugins/cleanup");
 
+function blocksServiceStop(call: PluginInstanceCall): boolean {
+  return !call.ownerLifetime && !call.joinedByServiceStop;
+}
+
 export class PluginInstance {
   readonly slots = new Map<string | symbol, { runtime: unknown }>();
   readonly controller = new AbortController();
@@ -234,6 +238,14 @@ export class PluginInstance {
     return this.bindings.retainOwnerWork();
   }
 
+  markServiceSchedulerCall(): void {
+    const current = invocation.getStore();
+    const call = current && this.calls.get(current.token);
+    if (call?.ownerJoined) {
+      call.joinedByServiceStop = true;
+    }
+  }
+
   get hasRetainedConsumers(): boolean {
     return this.consumers.size > 0;
   }
@@ -269,7 +281,8 @@ export class PluginInstance {
   }
 
   get ordinaryCallCount(): number {
-    return [...this.calls.values()].filter((call) => !call.cleanup && !call.ownerLifetime).length;
+    return [...this.calls.values()].filter((call) => !call.cleanup && blocksServiceStop(call))
+      .length;
   }
 
   /** Background owners stop during teardown; only finite users delay supersession cleanup. */
@@ -303,7 +316,7 @@ export class PluginInstance {
   /** Observe when a pre-stop replacement drain would pass: no retained work or calls, cleanup included. */
   waitForIdle(signal: AbortSignal): Promise<void> {
     const settled = () =>
-      [...this.calls.values()].every((call) => call.ownerLifetime) && this.retainedWorkCount === 0;
+      ![...this.calls.values()].some(blocksServiceStop) && this.retainedWorkCount === 0;
     return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
   }
 

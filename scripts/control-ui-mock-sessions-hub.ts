@@ -45,6 +45,67 @@ function worktree(branch: string) {
   return { id: "wt-" + branch.replaceAll("/", "-"), branch, repoRoot: "~/Code/openclaw" };
 }
 
+export const SESSIONS_HUB_ROLES = {
+  design: {
+    agents: ["lumen"],
+    scopes: ["operator.sessions.write"],
+    projects: ["carapace", "openclaw", "openclaw-ai"],
+  },
+  family: { agents: ["main"], scopes: ["operator.sessions.write"] },
+  maintainers: {
+    agents: ["beaker", "pine"],
+    scopes: ["operator.sessions.write"],
+    projects: ["clawhub", "openclaw"],
+  },
+  research: {
+    agents: ["scout"],
+    scopes: ["operator.sessions.write"],
+    projects: ["clawhub", "openclaw"],
+  },
+};
+
+const HOME = "/Users/maya";
+const PROJECTS = [
+  {
+    id: "carapace",
+    displayName: "carapace",
+    repositoryIdentity: "openclaw/carapace",
+    repoRoot: HOME + "/.openclaw/projects/carapace",
+    source: "cloned",
+  },
+  {
+    id: "clawhub",
+    displayName: "clawhub",
+    repositoryIdentity: "openclaw/clawhub",
+    repoRoot: HOME + "/Code/clawhub",
+    source: "registered",
+  },
+  {
+    id: "openclaw",
+    displayName: "openclaw",
+    repositoryIdentity: "openclaw/openclaw",
+    repoRoot: HOME + "/Code/openclaw",
+    source: "registered",
+  },
+  {
+    id: "openclaw-ai",
+    displayName: "openclaw.ai",
+    repositoryIdentity: "openclaw/openclaw.ai",
+    repoRoot: HOME + "/.openclaw/projects/openclaw.ai",
+    source: "cloned",
+  },
+  ...(["main", "lumen", "scout"] as const).map((agentId) => {
+    const folder = agentId === "main" ? "workspace" : "workspace-" + agentId;
+    return {
+      id: "workspace:" + agentId,
+      displayName: folder,
+      repoRoot: HOME + "/.openclaw/" + folder,
+      source: "workspace",
+      agentId,
+    };
+  }),
+] as const;
+
 export function buildSessionsHubFixture(now: number) {
   const by = (person: keyof typeof PEOPLE) => ({
     createdActor: PEOPLE[person],
@@ -325,6 +386,7 @@ export function buildSessionsHubFixture(now: number) {
       provider: modelProvider,
       available: true,
     })),
+    projects: PROJECTS,
     sessions,
     worktrees,
     owners: Object.values(PEOPLE),

@@ -6,7 +6,7 @@ import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/pro
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { insertRepositoryGitHubPublicationAsync } from "../../gateway/github-publication-request-async.js";
-import { prepareGitHubPublicationRequesterV2 } from "../../gateway/github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "../../gateway/github-publication-requester.js";
 import { publishOperatorRoleConfigChange } from "../../gateway/operator-role-policy.js";
 import { SESSION_READ_SCOPE, SESSION_WRITE_SCOPE } from "../../gateway/operator-scopes.js";
 import { createOperatorWsClient } from "../../gateway/server/ws-connection/authenticated-request-dispatch.test-support.js";
@@ -76,10 +76,9 @@ export async function preparePublicationAuthority(
       },
     };
     contexts.add(context);
-    const captured = await prepareGitHubPublicationRequesterV2(
-      { client, context, signal },
-      session,
-    );
+    const captured = await admitGitHubPublicationRequester(session, {
+      request: { client, context, signal },
+    });
     onTestFinished(captured.release);
     return captured.requester;
   };

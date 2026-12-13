@@ -5,6 +5,7 @@ import type {
   TranscriptsGetResult,
   TranscriptsListResult,
 } from "@openclaw/gateway-protocol";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createLoadingBoundary } from "@solidjs/signals";
 import {
   action,
@@ -38,6 +39,8 @@ import {
 } from "./route-state.ts";
 import { TranscriptsView } from "./view.tsx";
 
+const STOPPED_SPEECH_CONTINUATION_LIMIT = 100;
+
 type GatewayClient = NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
 type ArchiveReadResults = {
   "transcripts.list": TranscriptsListResult;
@@ -51,7 +54,7 @@ type Operation = {
   completion: ReturnType<typeof Promise.withResolvers<void>>;
 };
 // Requests stay synchronous; Solid observes the already-admitted completion.
-function createArchiveRead(run: (signal: AbortSignal, search?: string) => Promise<void>) {
+function createArchiveRead(load: (signal: AbortSignal, search?: string) => Promise<void>) {
   const [receipt, setReceipt] = createSignal<Promise<void> | null>(null, { ownedWrite: true });
   const read = createMemo(() => receipt());
   // Attribute consumers need a local fallback too, without suspending the page chrome.
@@ -60,12 +63,21 @@ function createArchiveRead(run: (signal: AbortSignal, search?: string) => Promis
     () => true,
   );
   const request = createPageRequest(() => {}, {
-    task: (search: string | undefined, { signal }) => run(signal, search),
+    task: (search: string | undefined, { signal }) => load(signal, search),
     onComplete: () => {},
     onError: (cause) => {
       throw cause;
     },
   });
+  let manualRefreshKey: string | undefined;
+  function run(search?: string, refreshKey?: string) {
+    manualRefreshKey = refreshKey;
+    const completion = request.run(search);
+    // Inactive tabs may not consume their read until later; the memo owns visible errors.
+    void completion.catch(() => {});
+    void setReceipt(completion);
+    return completion;
+  }
   const cancel = () => {
     request.reset();
     setReceipt(null);
@@ -78,12 +90,11 @@ function createArchiveRead(run: (signal: AbortSignal, search?: string) => Promis
     read,
     loading,
     abort: cancel,
-    run(search?: string) {
-      const completion = request.run(search);
-      // Inactive tabs may not consume their read until later; the memo owns visible errors.
-      void completion.catch(() => {});
-      void setReceipt(completion);
-      return completion;
+    run,
+    refresh(search: string, key: string) {
+      if (!request.pending || manualRefreshKey !== key) {
+        void run(search, key);
+      }
     },
   };
 }
@@ -108,6 +119,9 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   const [readerDenial, setReaderDenial] = createSignal<unknown>(null, { ownedWrite: true });
   let accessGeneration = 0;
   let readerCursor: string | null = null;
+  let readerOffset = 0;
+  let readerLimit = TRANSCRIPT_PAGE_SIZE;
+  let useSmallPages = false;
   let loadedReaderCursor: string | null = null;
   let lastReaderRefresh = 0;
   const [now, setNow] = createSignal(Date.now());
@@ -220,15 +234,30 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     if (!client || !selector) {
       return;
     }
+    const params = {
+      selector,
+      includeUtterances: true,
+      query: query || undefined,
+      cursor: cursor ?? undefined,
+      limit: readerLimit,
+    };
     await readArchive({
       client,
       method: "transcripts.get",
-      params: {
-        selector,
-        includeUtterances: true,
-        query: query || undefined,
-        cursor: cursor ?? undefined,
-        limit: TRANSCRIPT_PAGE_SIZE,
+      params,
+      fallback: (error) => {
+        const rejection = asNullableRecord(error);
+        if (
+          params.limit === TRANSCRIPT_PAGE_SIZE ||
+          document.visibilityState === "hidden" ||
+          rejection?.gatewayCode !== "INVALID_REQUEST" ||
+          asNullableRecord(rejection.details)?.type !== "transcript_result_too_large"
+        ) {
+          return undefined;
+        }
+        useSmallPages = true;
+        readerLimit = TRANSCRIPT_PAGE_SIZE;
+        return { ...params, limit: readerLimit };
       },
       signal,
       current: () =>
@@ -246,15 +275,23 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         });
         loadedReaderCursor = cursor;
         onSettled(focusCurrentTarget);
-        if (
-          document.visibilityState !== "hidden" &&
-          result.nextCursor &&
-          result.nextCursor !== cursor
-        ) {
+        if (result.nextCursor && result.nextCursor !== cursor) {
           const nextCursor = result.nextCursor;
           queueMicrotask(() => {
-            if (current()) {
-              readerCursor = nextCursor;
+            if (!current()) {
+              return;
+            }
+            readerCursor = nextCursor;
+            readerOffset += readerLimit;
+            readerLimit =
+              !query &&
+              !useSmallPages &&
+              Object.is(result.session.active, false) &&
+              result.session.stoppedAt &&
+              result.session.utteranceCount - readerOffset > STOPPED_SPEECH_CONTINUATION_LIMIT
+                ? STOPPED_SPEECH_CONTINUATION_LIMIT
+                : TRANSCRIPT_PAGE_SIZE;
+            if (document.visibilityState !== "hidden") {
               void readerTask.run();
             }
           });
@@ -311,6 +348,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     client: GatewayClient;
     method: Method;
     params: unknown;
+    fallback?: (error: unknown) => unknown;
     signal: AbortSignal;
     current: () => boolean;
     accept: (result: ArchiveReadResults[Method], current: () => boolean) => void;
@@ -318,13 +356,21 @@ export function MeetingsPage(props: { routeSearch?: string }) {
     const requestScope = captureArchiveRequest(request.client);
     const current = () => !request.signal.aborted && requestScope.isCurrent() && request.current();
     try {
-      const result = await request.client.request<ArchiveReadResults[Method]>(
-        request.method,
-        request.params,
-        {
+      const send = (params: unknown) =>
+        request.client.request<ArchiveReadResults[Method]>(request.method, params, {
           signal: request.signal,
-        },
-      );
+        });
+      let result: ArchiveReadResults[Method];
+      try {
+        result = await send(request.params);
+      } catch (error) {
+        const fallback =
+          current() && !isArchiveAccessDeniedError(error) && request.fallback?.(error);
+        if (!fallback) {
+          throw error;
+        }
+        result = await send(fallback);
+      }
       if (!current()) {
         return;
       }
@@ -370,6 +416,9 @@ export function MeetingsPage(props: { routeSearch?: string }) {
 
   function resetReader() {
     readerCursor = null;
+    readerOffset = 0;
+    readerLimit = TRANSCRIPT_PAGE_SIZE;
+    useSmallPages = false;
     loadedReaderCursor = null;
     setReaderPages((pages) => {
       pages.length = 0;
@@ -488,6 +537,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   }
 
   function refresh() {
+    const search = routeSearch();
     cancelExport();
     // Refresh the selected speech page in place, as live updates do. A denied
     // reader has no accepted pages and must recover from its first page.
@@ -495,13 +545,14 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       resetReader();
     }
     // A refresh starts a new cursor snapshot, rather than reusing an old list page.
-    if (new URLSearchParams(routeSearch()).has("cursor")) {
+    if (new URLSearchParams(search).has("cursor")) {
       navigate({ cursor: null });
     } else {
       void listTask.run();
     }
-    void summaryTask.run();
-    void readerTask.run();
+    const { selector, query } = selection(search);
+    summaryTask.refresh(search, JSON.stringify([accessGeneration, selector]));
+    readerTask.refresh(search, JSON.stringify([accessGeneration, selector, query, readerCursor]));
   }
 
   function refreshLive(foreground = false) {

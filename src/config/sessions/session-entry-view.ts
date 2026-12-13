@@ -37,6 +37,16 @@ export function sessionEntryViewPrecondition(
   };
 }
 
+export function validateSessionPurgePrecondition(request: {
+  expectedSessionId?: string | null;
+  deleteTranscript?: boolean;
+}) {
+  if (!request.expectedSessionId?.trim() || request.deleteTranscript !== undefined) {
+    return "Permanent purge requires an exact expectedSessionId and cannot be combined with deleteTranscript.";
+  }
+  return undefined;
+}
+
 /** Select a held failure only for the transcript it belongs to. Detached history reads use
  * the event itself as their view token and compare it again before publishing. */
 export function pendingSessionFailure<T extends { runId: string; sessionId?: string }>(

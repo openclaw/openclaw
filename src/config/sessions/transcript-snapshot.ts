@@ -6,6 +6,7 @@ import {
   freezeTrustedTranscriptJsonTree,
   isDeeplyFrozenPlainData,
 } from "../../shared/immutable-data.js";
+import type { SessionTranscriptBoundedActiveContext } from "./session-accessor.sqlite-contract.js";
 import type { SessionTranscriptReadSnapshot } from "./session-history-read.types.js";
 import { isOwnedTranscriptPayload, retainOwnedTranscriptPayload } from "./transcript-json.js";
 
@@ -39,25 +40,25 @@ export function freezeTranscriptEvents<T extends readonly unknown[]>(events: T):
 }
 
 /** Admit decoded history roots independently of the generic freezer's rotating memo. */
-export function freezeTranscriptSnapshot<T extends SessionTranscriptReadSnapshot>(snapshot: T): T {
+export function freezeTranscriptSnapshot<
+  T extends SessionTranscriptReadSnapshot | SessionTranscriptBoundedActiveContext,
+>(snapshot: T): T {
   if (isOwnedTranscriptPayload(snapshot)) {
     return snapshot;
   }
   freezeTranscriptEvents(snapshot.events);
-  for (const value of Object.values(snapshot)) {
-    if (value === snapshot.events) {
-      continue;
+  Object.freeze(snapshot.version);
+  if ("parents" in snapshot) {
+    for (const range of snapshot.firstKeptRanges.values()) {
+      Object.freeze(range);
     }
-    if (value instanceof Map) {
-      for (const member of value.values()) {
-        freezeTrustedJsonSnapshot(member);
-      }
-      // Freezing a Map's properties alone does not prevent set/delete/clear.
-      Object.defineProperties(value, immutableMapMethods);
-      Object.freeze(value);
-    } else {
-      freezeTrustedJsonSnapshot(value);
+    for (const map of [snapshot.opaqueParents, snapshot.parents, snapshot.firstKeptRanges]) {
+      Object.freeze(Object.defineProperties(map, immutableMapMethods));
     }
+    freezeTrustedJsonSnapshot(snapshot.cacheTtlProjectionPrefixes);
+  } else {
+    Object.freeze(snapshot.eventJson);
+    Object.freeze(snapshot.eventSeqs);
   }
   retainOwnedTranscriptPayload(snapshot);
   return Object.freeze(snapshot);
