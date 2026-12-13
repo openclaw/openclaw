@@ -152,7 +152,7 @@ type OutboundChannelContext = {
   channel: string;
   to: string;
   accountId?: string;
-  formatting?: OutboundDeliveryFormattingOptions;
+  formatting?: OutboundDeliveryFormattingOptions & { requireSingleText?: boolean };
   threadId?: string | number | null;
   identity?: OutboundIdentity;
   deps?: OutboundSendDeps;

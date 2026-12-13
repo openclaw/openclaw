@@ -16,7 +16,7 @@ import { formatErrorMessage } from "../errors.js";
 import { throwIfAborted } from "./abort.js";
 import { createChannelHandler } from "./deliver-channel.js";
 import type { ChannelHandler, DeliverOutboundPayloadsCoreParams } from "./deliver-contracts.js";
-import { assertOutboundHandoffCurrent } from "./deliver-handoff.js";
+import { assertOutboundHandoffCurrent, rejectUnsupportedTextPost } from "./deliver-handoff.js";
 import {
   normalizeEmptyPayloadForDelivery,
   stripInternalRuntimeScaffoldingFromPayload,
@@ -270,6 +270,7 @@ export async function deliverOutboundPayloadsCore(
     reply,
   });
 
+  const singleText = params.formatting?.requireSingleText;
   const sendTextChunks = async (
     sendHandler: ChannelHandler,
     text: string,
@@ -286,6 +287,9 @@ export async function deliverOutboundPayloadsCore(
       formatting: params.formatting,
       consumeReplyTo: applyReplyToConsumption,
     });
+    if (singleText && (units.length !== 1 || units[0]?.text !== text)) {
+      rejectUnsupportedTextPost();
+    }
     for (const unit of units) {
       throwIfAborted(abortSignal);
       const resultIndex = results.length;
@@ -453,13 +457,24 @@ export async function deliverOutboundPayloadsCore(
       let deliveredPayload: ReplyPayload = effectivePayload;
       let deliveredSummary = payloadSummary;
       let mediaMessageIds: { first?: string; last?: string } | undefined;
-      if (
+      const usePayloadTransport =
         deliveryHandler.sendPayload &&
         ((deliveryHandler.supportsMediaPayload && payloadSummary.mediaUrls.length > 1) ||
           payloadRequiresDurablePayloadTransport(effectivePayload, {
             sendTextOnlyErrorPayloads: deliveryHandler.sendTextOnlyErrorPayloads,
-          }))
+          }));
+      if (
+        singleText &&
+        (acceptedEntries.length !== 1 ||
+          usePayloadTransport ||
+          deliveryHandler.sendFormattedText ||
+          payloadSummary.mediaUrls.length ||
+          effectivePayload.audioAsVoice ||
+          preparedTarget.threadId != null)
       ) {
+        rejectUnsupportedTextPost();
+      }
+      if (usePayloadTransport && deliveryHandler.sendPayload) {
         const delivery = await deliveryHandler.sendPayload(
           effectivePayload,
           withPreparedTarget(applyReplyToConsumption(sendOverrides)),

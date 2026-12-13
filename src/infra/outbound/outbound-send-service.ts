@@ -291,6 +291,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     cfg: params.ctx.cfg,
     to: params.to,
     content: message,
+    ...(params.ctx.input.beforeTextSend ? { requireSingleText: true } : {}),
     ...(corePayload ? { payloads: [corePayload] } : {}),
     agentId: params.ctx.agentId,
     requesterSessionKey: params.ctx.input.sessionKey,

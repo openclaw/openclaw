@@ -136,6 +136,37 @@ describe("runMessageAction core send routing", () => {
     },
   );
 
+  it("lets the send owner prepare direct text but rejects a split run before posting", async () => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "c1"));
+    const handleAction = vi.fn();
+    registerTestChatPlugin(
+      {
+        deliveryMode: "direct",
+        textChunkLimit: 4,
+        chunker: (text, limit) => [text.slice(0, limit), text.slice(limit)].filter(Boolean),
+        sendText,
+      },
+      {
+        actions: {
+          describeMessageTool: () => ({ actions: ["send"] }),
+          prepareSendPayload: async ({ payload }) => payload,
+          handleAction,
+        },
+      },
+    );
+    const beforeTextSend = vi.fn().mockResolvedValue(undefined);
+    const params = { message: "abcdef", accountId: "default" };
+    await expect(runMessageAction({ params, beforeTextSend })).rejects.toThrow("in one post");
+    expect(sendText).not.toHaveBeenCalled();
+    await expect(
+      runMessageAction({ params: { ...params, message: "abc" }, beforeTextSend }),
+    ).resolves.toMatchObject({ deliveredText: "abc" });
+    expect(sendText).toHaveBeenCalledOnce();
+    await runMessageAction({ params });
+    expect(sendText).toHaveBeenCalledTimes(3);
+    expect(handleAction).not.toHaveBeenCalled();
+  });
+
   it("keeps the run post text-only when automatic speech is enabled", async () => {
     const sendText = vi.fn().mockResolvedValue(receipt("testchat", "text-1", "c1"));
     const sendMedia = vi.fn();

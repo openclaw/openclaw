@@ -26,6 +26,7 @@ import type { DeliverOutboundPayloadsParams } from "./deliver-contracts.js";
 import {
   assertOutboundHandoffCurrent,
   findOutboundHandoffRejectedError,
+  rejectUnsupportedTextPost,
 } from "./deliver-handoff.js";
 import {
   resolveOutboundDurableFinalDeliverySupport,
@@ -102,6 +103,7 @@ type MessageSendParams = Pick<
     | "requesterSenderE164"
   > & {
     content: string;
+    requireSingleText?: boolean;
     requesterSessionKey?: string;
     session?: OutboundSessionContext;
     channel?: string;
@@ -376,7 +378,11 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
         signal: params.abortSignal,
         silent: params.silent,
         mediaAccess: params.mediaAccess,
-        formatting: params.parseMode ? { parseMode: params.parseMode } : undefined,
+        formatting: params.requireSingleText
+          ? { requireSingleText: true, parseMode: params.parseMode }
+          : params.parseMode
+            ? { parseMode: params.parseMode }
+            : undefined,
         preparedMessageId: params.preparedMessageId,
         deliveryIntentId: params.deliveryIntentId ?? params.idempotencyKey,
         deliveryCompletion: params.deliveryCompletion,
@@ -444,6 +450,9 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
     };
   }
 
+  if (params.requireSingleText) {
+    rejectUnsupportedTextPost();
+  }
   return await callMessageGateway<{ messageId: string }>({
     gateway: params.gateway,
     method: "send",
