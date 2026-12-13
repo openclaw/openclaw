@@ -239,18 +239,12 @@ describe("createTelegramBot channel_post media", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it.each([
-    ["cloud", undefined, undefined, 20, 99100],
-    ["local streaming", "http://localhost:8081/", undefined, 2000, 99200],
-    ["local buffered", "http://localhost:8081/", ["/var/telegram"], 100, 99300],
+    ["cloud", undefined, 20, 99100],
+    ["local Bot API server", "http://localhost:8081/", 100, 99200],
   ] as const)(
     "applies the cloud 20 MB getFile limit before getFile and reads live overrides (%s)",
-    async (_name, apiRoot, trustedLocalFileRoots, platformMb, messageId) => {
-      const telegram = {
-        dmPolicy: "open" as const,
-        allowFrom: ["*"],
-        apiRoot,
-        ...(trustedLocalFileRoots ? { trustedLocalFileRoots: [...trustedLocalFileRoots] } : {}),
-      };
+    async (_name, apiRoot, platformMb, messageId) => {
+      const telegram = { dmPolicy: "open" as const, allowFrom: ["*"], apiRoot };
       const cfgA = { channels: { telegram } };
       loadConfig.mockReturnValue(cfgA);
       setRuntimeConfigSnapshot(cfgA);

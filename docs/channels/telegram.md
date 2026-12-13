@@ -118,8 +118,7 @@ channel setting, then `agents.defaults.mediaMaxMb`, and a change applies to the 
 The cloud Bot API downloads up to its [20 MB `getFile` limit](https://core.telegram.org/bots/api#getfile);
 a larger setting does not raise it.
 The [local Bot API server](https://core.telegram.org/bots/api#using-a-local-bot-api-server) has no
-download limit; with a custom `apiRoot`, OpenClaw uses a local 2000 MB default, or 100 MB with
-`trustedLocalFileRoots` because local file reads load the whole file into memory. Outbound media
+download limit; with a custom `apiRoot`, OpenClaw keeps its 100 MB default. Outbound media
 uses `mediaMaxMb` (default 100). Oversize warnings report the effective limit using binary units,
 so `mediaMaxMb: 0.5` appears as `512KB`.
 

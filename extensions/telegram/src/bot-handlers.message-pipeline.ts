@@ -123,14 +123,9 @@ export function createTelegramMessagePipeline({
   const { token } = opts;
   const readConfig = createRuntimeConfigReader(cfg);
   // Cloud Bot API getFile refuses files over 20 MB, whatever mediaMaxMb says. A local Bot API
-  // server has no download limit; its default is a local cap, lower when trusted local-file
-  // reads buffer the file.
+  // server has no download limit; it keeps the 100 MB local default.
   const cloudApi = isTelegramCloudApiRoot(telegramCfg.apiRoot);
-  const defaultInboundMb = cloudApi
-    ? TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB
-    : telegramCfg.trustedLocalFileRoots?.length
-      ? 100
-      : 2000;
+  const defaultInboundMb = cloudApi ? TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB : 100;
   const resolveInboundMediaLimit = () => {
     const limit = resolveChannelMediaLimit({ cfg: readConfig(), channel: "telegram", accountId });
     const defaultBytes = defaultInboundMb * 1024 * 1024;
