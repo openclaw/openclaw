@@ -361,6 +361,7 @@ export function createMergeOutcomeFixtureHarness() {
       forkMetadataAtIntent: null as Record<string, unknown> | null,
       retentionForkPooledPermissions: { push: true, admin: true, maintain: true },
       retentionAutoDelete: false as boolean | undefined,
+      retentionMetadataFault: "",
       retentionProtected: false,
       retentionBypass: false,
       retentionRuleset: false,
@@ -372,6 +373,7 @@ export function createMergeOutcomeFixtureHarness() {
         bypass_actors: unknown;
       }>,
       retentionUnknownBypass: false,
+      retentionRulesetFault: "",
       cleanup: "",
       cleanupHead: "",
       operator: "fixture-operator",
@@ -488,7 +490,7 @@ if(quotaRead&&s.quotaFailuresRemaining!==0) {
 }
 const asyncMerge=args[0]==="api"&&args.includes("repos/fixture/repo/pulls/123/merge-async");
 const restMerge=args[0]==="api"&&(args.includes("repos/fixture/repo/pulls/123/merge")||asyncMerge);
-const deletionPolicies=[...s.retentionRulesetPolicies,...(s.retentionRuleset?[{id:42,source:"fixture/repo",
+const deletionPolicies=[...s.retentionRulesetPolicies,...(s.retentionRuleset?[{id:42,source:"fixture/repo",pooledBypass:"never",
   current_user_can_bypass:s.retentionUnknownBypass?undefined:s.retentionBypass?"always":"never",
   bypass_actors:s.retentionBypass?[{actor_type:"RepositoryRole",actor_id:5}]:[]}]:[])];
 const deletionPolicy=args[0]==="api"&&deletionPolicies.find(({id,source})=>args.includes("repos/"+source+"/rulesets/"+id));
@@ -602,7 +604,13 @@ else if(args[0]==="api"&&args.includes("repos/fixture/repo")) {
       }
     }
   }
-  out(args.includes("--include")?"HTTP/2.0 200 OK\\n\\n"+JSON.stringify({...s.repoAuthority,delete_branch_on_merge:s.retentionAutoDelete}):{...s.repoAuthority,delete_branch_on_merge:s.retentionAutoDelete});
+  const metadata={...s.repoAuthority,delete_branch_on_merge:s.retentionAutoDelete};
+  if(s.retentionMetadataFault==="missing") delete metadata.delete_branch_on_merge;
+  if(s.retentionMetadataFault==="null") metadata.delete_branch_on_merge=null;
+  if(s.retentionMetadataFault==="string") metadata.delete_branch_on_merge="true";
+  if(s.retentionMetadataFault==="identity") metadata.id=222;
+  const status=s.retentionMetadataFault==="http"?"503 Service Unavailable":"200 OK";
+  out(args.includes("--include")?"HTTP/2.0 "+status+"\\n\\n"+JSON.stringify(metadata):s.repoAuthority);
 }
 else if(args[0]==="api"&&args.includes("repos/fixture/repo/rulesets/41")) {
   if(!args.includes("--include")||!args.includes("Cache-Control: max-age=0")) fail("ruleset authority must use the live writer");
@@ -738,9 +746,15 @@ else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/rules/branches/topi
 }
 else if(deletionPolicy) {
   const {pooledBypass,...policy}=deletionPolicy;
-  if(!(route==="direct"&&args.includes("--include"))&&pooledBypass!==undefined) policy.current_user_can_bypass=pooledBypass??undefined;
+  const writer=route==="direct"&&args.includes("--include");
+  if(!writer&&pooledBypass!==undefined) {
+    policy.current_user_can_bypass=pooledBypass??undefined;
+    policy.bypass_actors=[];
+  }
+  if(writer&&s.retentionRulesetFault==="foreign") policy.source="another/repo";
   const details={...policy,source_type:"Repository",target:"branch",enforcement:"active",rules:[{type:"deletion"}]};
-  out(args.includes("--include")?"HTTP/2.0 200 OK\\n\\n"+JSON.stringify(details):details);
+  const status=writer&&s.retentionRulesetFault==="http"?"503 Service Unavailable":"200 OK";
+  out(args.includes("--include")?"HTTP/2.0 "+status+"\\n\\n"+JSON.stringify(details):details);
 }
 else if(args[0]==="api"&&args.some(arg=>["repos/fixture/repo/branches/topic/protection","repos/fork/repo/branches/topic/protection"].includes(arg))) {
   out({allow_deletions:{enabled:false},enforce_admins:{enabled:!s.retentionBypass}});

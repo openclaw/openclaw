@@ -99,6 +99,12 @@ function read(repo, endpoint, paginate = false) {
   );
 }
 
+function readWriterResponse(repo, endpoint) {
+  return parseGithubResponse(
+    execPrGh(apiArgs(repo, endpoint, ["--include"]), { encoding: "utf8" }, "plain"),
+  );
+}
+
 function readHeadOwnership(repo, pr, head) {
   const current = read(repo, `/pulls/${pr}`);
   const base = current?.base?.repo;
@@ -119,9 +125,10 @@ function readHeadOwnership(repo, pr, head) {
       nonemptyString(source.node_id),
     "PR head or base repository identity changed",
   );
-  const canonicalBase = read(repo, "");
+  const { body: canonicalBase, status } = readWriterResponse(repo, "");
   requireEvidence(
-    canonicalBase?.id === base.id &&
+    status === "200" &&
+      canonicalBase?.id === base.id &&
       canonicalBase.node_id === base.node_id &&
       canonicalBase.full_name === repo.nameWithOwner &&
       canonicalBase.html_url === repo.url,
@@ -140,10 +147,7 @@ function readHeadOwnership(repo, pr, head) {
   );
   let metadata = canonicalBase;
   if (!same) {
-    const response = parseGithubResponse(
-      execPrGh(apiArgs(headRepo, "", ["--include"]), { encoding: "utf8" }, "plain"),
-    );
-    metadata = repositoryAuthority(headRepo, response);
+    metadata = repositoryAuthority(headRepo, readWriterResponse(headRepo, ""));
     requireEvidence(
       metadata.node_id === source.node_id && source.fork === true && metadata.fork === true,
       "contributor fork identity unavailable",
@@ -161,18 +165,6 @@ function readHeadOwnership(repo, pr, head) {
     branchName: current.head.ref,
     metadata,
   };
-}
-
-function readDeletionRuleset(headRepo, id, isFork) {
-  const endpoint = `/rulesets/${id}`;
-  if (!isFork) {
-    return read(headRepo, endpoint);
-  }
-  const response = parseGithubResponse(
-    execPrGh(apiArgs(headRepo, endpoint, ["--include"]), { encoding: "utf8" }, "plain"),
-  );
-  requireEvidence(response.status === "200", "retention deletion ruleset authority unavailable");
-  return response.body;
 }
 
 function readEnforcedDeletionProtection(headRepo, branchName, branchPath, isFork) {
@@ -198,9 +190,10 @@ function readEnforcedDeletionProtection(headRepo, branchName, branchPath, isFork
       .map((entry) => entry.ruleset_id);
     requireEvidence(ids.length, "retention deletion ruleset authority unsupported");
     for (const id of new Set(ids)) {
-      const policy = readDeletionRuleset(headRepo, id, isFork);
+      const { body: policy, status } = readWriterResponse(headRepo, `/rulesets/${id}`);
       requireEvidence(
-        policy?.id === id &&
+        status === "200" &&
+          policy?.id === id &&
           policy.source === headRepo.nameWithOwner &&
           policy.source_type === "Repository" &&
           policy.target === "branch" &&
@@ -403,9 +396,7 @@ function* mergePolicySteps(repo) {
 
 function readPullRequest(repo, authority, pr) {
   // Mergeability depends on the writer; pooled readers can see a different policy projection.
-  const response = parseGithubResponse(
-    execPrGh(apiArgs(repo, `/pulls/${pr}`, ["--include"]), { encoding: "utf8" }, "plain"),
-  );
+  const response = readWriterResponse(repo, `/pulls/${pr}`);
   return validatePullRequest(repo, authority, pr, response);
 }
 
@@ -492,9 +483,7 @@ function beginRead(repo, pr, observe) {
   const startedAtMs = Date.now();
   // Included headers select the protected writer route, so pooled-reader
   // permissions cannot establish the actor's repository write access.
-  const response = parseGithubResponse(
-    execPrGh(apiArgs(repo, "", ["--include"]), { encoding: "utf8" }, "plain"),
-  );
+  const response = readWriterResponse(repo, "");
   const authority = repositoryAuthority(repo, response);
   const mainSha = readMain(repo);
   const record = readPullRequest(repo, authority, pr);

@@ -9,7 +9,6 @@ const sourcePluginSdkSubpaths = [
   ...new Set([...pluginSdkSubpaths, ...privateLocalOnlyPluginSdkSubpaths]),
 ].toSorted((left, right) => left.localeCompare(right));
 
-// Native fixture configs need aliases without loading the test runner plugins.
 export function createVitestResolveConfig(repoRoot: string) {
   const { sourcePackageAlias, sourcePackageAliasesFromExports } =
     createVitestSourcePackageAliases(repoRoot);
@@ -17,21 +16,14 @@ export function createVitestResolveConfig(repoRoot: string) {
   return {
     alias: [
       {
-        // Route bare `zod` through a runtime shim (same pattern as the
-        // discord-api-types shims below): zod's own entry re-exports `z` as a
-        // namespace binding, which Bun's linker drops under Vitest's loader
-        // hooks. The shim exposes the identical surface on Node and Bun.
         find: /^zod$/u,
         replacement: path.join(repoRoot, "test", "vitest", "zod-runtime.ts"),
       },
       {
-        // Bypass Bun's bare-undici builtin (MockAgent is a stub) while keeping
-        // package resolution relative to the importer and its installed version.
         find: /^undici$/u,
         replacement: "undici/index.js",
       },
       {
-        // Keep the installed WebSocket package and its mocks on one module identity in Bun.
         find: /^ws$/u,
         replacement: path.join(repoRoot, "node_modules", "ws", "wrapper.mjs"),
       },

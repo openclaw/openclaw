@@ -1,5 +1,4 @@
 import { loadavg } from "node:os";
-/** Reproduce inbound metadata projection cost through the shipping visible stream. */
 import { performance } from "node:perf_hooks";
 import { createAssistantVisibleStreamText } from "../src/agents/embedded-agent-utils.js";
 

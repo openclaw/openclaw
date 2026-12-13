@@ -138,7 +138,7 @@ describePosix("native merge resource retention", () => {
     },
   );
 
-  it.each(["unprotected", "bypass", "unknown-bypass"])(
+  it.each(["unprotected", "bypass", "ruleset-bypass", "unknown-bypass"])(
     "refuses %s deletion authority before dispatch",
     (policy) => {
       const f = fixture();
@@ -146,15 +146,45 @@ describePosix("native merge resource retention", () => {
       configureMerge(f, {
         retentionAutoDelete: true,
         retentionProtected: policy !== "unprotected",
-        retentionRuleset: policy === "unknown-bypass",
+        retentionRuleset: policy === "ruleset-bypass" || policy === "unknown-bypass",
         retentionUnknownBypass: policy === "unknown-bypass",
-        retentionBypass: policy === "bypass",
+        retentionBypass: policy === "bypass" || policy === "ruleset-bypass",
       });
       expectExit(f.retain(), 1);
       expect(f.git(["for-each-ref", "--format=%(refname)", outcomeRef])).toBe("");
       expect(f.state().mutations).toBe(0);
     },
   );
+
+  it.each(["missing", "null", "string", "http", "identity"])(
+    "refuses %s writer repository metadata before dispatch",
+    (fault) => {
+      const f = fixture();
+      configureMerge(f, { retentionMetadataFault: fault });
+      const result = f.rest(["retention", JSON.stringify(f.state().repo), "123", f.head]);
+      expectExit(result, 65);
+      expect(result.output).toContain(
+        fault === "http" || fault === "identity"
+          ? "canonical base repository identity changed"
+          : "retention auto-deletion policy unavailable",
+      );
+      expect(f.state()).toMatchObject({ mutations: 0, posts: 0 });
+    },
+  );
+
+  it.each(["foreign", "http"])("refuses %s writer ruleset evidence before dispatch", (fault) => {
+    const f = fixture();
+    configureMerge(f, {
+      retentionAutoDelete: true,
+      retentionProtected: true,
+      retentionRuleset: true,
+      retentionRulesetFault: fault,
+    });
+    const result = f.rest(["retention", JSON.stringify(f.state().repo), "123", f.head]);
+    expectExit(result, 65);
+    expect(result.output).toContain("retention deletion ruleset enforcement or bypass authority");
+    expect(f.state()).toMatchObject({ mutations: 0, posts: 0 });
+  });
 
   it.each([false, true])("accepts effective exact-branch protection (ruleset=%s)", (ruleset) => {
     const f = fixture();

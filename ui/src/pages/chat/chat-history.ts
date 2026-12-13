@@ -90,25 +90,23 @@ export async function loadChatHistory(
   const connectionIsCurrent = () => ownsConnection() && state.sessions === sessions;
   const targetIsCurrent = () => matchesChatHistoryTarget(state, sessionKey, requestAgentId);
   const deltaCursor = readChatHistoryCursor(state);
-  const requestModeKey = deltaCursor === undefined ? "page" : `cursor:${deltaCursor}`;
   const inputRunIds = readChatInputRunIds(state);
-  const requestKeyPrefix = JSON.stringify([
-    connectionEpoch,
-    method,
-    sessionKey,
-    requestAgentId ?? "",
-    inputRunIds,
-  ]);
-  const requestKey = `${requestKeyPrefix}${requestModeKey}${JSON.stringify(readChatHistoryState(state, deltaCursor)?.stateRevision ?? null)}`;
-  const inFlight = requests.historyLoad;
-  if (
-    inFlight.phase === "in-flight" &&
-    inFlight.sessionKey === sessionKey &&
-    inFlight.requestAgentId === requestAgentId &&
-    inFlight.client === client &&
-    inFlight.sessions === sessions &&
-    inFlight.connectionEpoch === connectionEpoch
-  ) {
+  const historyKey = (
+    cursor: string | undefined,
+    history: ReturnType<typeof readChatHistoryState>,
+  ) =>
+    JSON.stringify([
+      connectionEpoch,
+      method,
+      sessionKey,
+      requestAgentId,
+      inputRunIds,
+      cursor,
+      history?.stateRevision,
+    ]);
+  const requestKey = historyKey(deltaCursor, readChatHistoryState(state, deltaCursor));
+  if (previous.phase === "in-flight") {
+    const inFlight = previous;
     if (inFlight.refresh) {
       inFlight.refresh.startup ||= startup;
       inFlight.refresh.deferBranches &&= opts.deferBranches === true;
@@ -151,7 +149,7 @@ export async function loadChatHistory(
     requestAgentId,
     method,
     inputRunIds,
-    requestKeyPrefix,
+    historyKey,
   ).then((result) => {
     const current = requests.historyLoad;
     if (current.phase === "in-flight" && current.request === promise) {
