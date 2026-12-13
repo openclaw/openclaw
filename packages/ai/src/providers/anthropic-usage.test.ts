@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { Usage } from "../types.js";
 import { createZeroUsage } from "../usage.test-support.js";
 import {
   applyAnthropicMessageDeltaUsage,
@@ -127,6 +128,7 @@ describe("Anthropic usage", () => {
   });
 
   describe("cache read presence", () => {
+    const zeroUsage = (): Usage => createZeroUsage();
     const start = (cacheRead?: unknown) => ({
       input_tokens: 6050,
       output_tokens: 0,
@@ -142,7 +144,7 @@ describe("Anthropic usage", () => {
       ["non-finite", Number.POSITIVE_INFINITY],
       ["NaN", Number.NaN],
     ])("leaves an %s read unmeasured through an output-only delta", (_label, read) => {
-      const usage = createZeroUsage();
+      const usage = zeroUsage();
       const prompt = applyAnthropicMessageStartUsage(usage, start(read));
       expect(usage.cacheTelemetry).toEqual({ state: "unavailable" });
       applyAnthropicMessageDeltaUsage(usage, { output_tokens: 8 }, prompt);
@@ -159,7 +161,7 @@ describe("Anthropic usage", () => {
     it.each([0, 6000])(
       "keeps a valid start read of %s measured through an output-only delta",
       (read) => {
-        const usage = createZeroUsage();
+        const usage = zeroUsage();
         const prompt = applyAnthropicMessageStartUsage(usage, start(read));
         applyAnthropicMessageDeltaUsage(usage, { output_tokens: 8 }, prompt);
         expect(usage).not.toHaveProperty("cacheTelemetry");
@@ -168,7 +170,7 @@ describe("Anthropic usage", () => {
     );
 
     it("keeps a valid start read measured when the delta repeats it malformed", () => {
-      const usage = createZeroUsage();
+      const usage = zeroUsage();
       const prompt = applyAnthropicMessageStartUsage(usage, start(0));
       applyAnthropicMessageDeltaUsage(
         usage,
@@ -180,7 +182,7 @@ describe("Anthropic usage", () => {
     });
 
     it("measures a read reported only by the delta", () => {
-      const usage = createZeroUsage();
+      const usage = zeroUsage();
       const prompt = applyAnthropicMessageStartUsage(usage, start());
       expect(usage.cacheTelemetry).toEqual({ state: "unavailable" });
       applyAnthropicMessageDeltaUsage(
@@ -193,10 +195,10 @@ describe("Anthropic usage", () => {
     });
 
     it("leaves a delta-only stream without a read unmeasured", () => {
-      const usage = createZeroUsage();
+      const usage = zeroUsage();
       applyAnthropicMessageDeltaUsage(usage, { input_tokens: 50, output_tokens: 8 }, undefined);
       expect(usage.cacheTelemetry).toEqual({ state: "unavailable" });
-      const measured = createZeroUsage();
+      const measured = zeroUsage();
       applyAnthropicMessageDeltaUsage(
         measured,
         { input_tokens: 50, output_tokens: 8, cache_read_input_tokens: 6000 },
@@ -207,8 +209,8 @@ describe("Anthropic usage", () => {
     });
 
     it("keeps billed buckets unchanged when the read is unmeasured", () => {
-      const omitted = createZeroUsage();
-      const explicit = createZeroUsage();
+      const omitted = zeroUsage();
+      const explicit = zeroUsage();
       for (const [usage, read] of [
         [omitted, undefined],
         [explicit, 0],
