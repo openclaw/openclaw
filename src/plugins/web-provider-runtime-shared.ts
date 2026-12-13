@@ -438,10 +438,19 @@ function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
       deps.contract === "webFetchProviders"
         ? generationRegistry.webFetchProviders
         : generationRegistry.webSearchProviders;
+    const callerExcludes = (id: string) => {
+      const pluginId = normalizePluginId(id);
+      return (
+        caller !== undefined &&
+        (caller.plugins.deny.some((entry) => normalizePluginId(entry) === pluginId) ||
+          caller.plugins.entries[pluginId]?.enabled === false)
+      );
+    };
     const owner = owners.find(
       (id) =>
         allowed.has(id) &&
         (!input.allowSet || input.allowSet.has(normalizePluginId(id))) &&
+        !callerExcludes(id) &&
         (registered.some((entry) => entry.pluginId === id && declares([entry.provider.id])) ||
           eligible(id)),
     );
