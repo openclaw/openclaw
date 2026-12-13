@@ -1041,7 +1041,7 @@ it.each([
     expected,
     shortened?: string,
     citation?: string | null,
-    query = "Orchard",
+    query?: string,
   ) => {
     const statement = shortened ?? quote;
     const { f, work, run, check, hits, readSource } = await registerMemoryImport(() => ({
@@ -1069,7 +1069,7 @@ it.each([
       },
     };
     await expect(run(input)).resolves.toMatchObject({ completed: ["MEMORY.md"], saved: 1 });
-    const [hit] = await hits(query);
+    const [hit] = await hits(query ?? "Orchard");
     const view = await f.ui("record_detail", {
       id: hit.record.id,
       metadataView: "full",
