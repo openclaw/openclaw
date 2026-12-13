@@ -336,6 +336,12 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
     expect(inspect.mock.lastCall?.[0]).toMatchObject({ images: fresh?.forkInputImages });
     expect(modelRequest.mock.lastCall?.[0]).toMatchObject({ requestKind: "side_question" });
   }
+  await append("x".repeat(300_000) + "Final row", saved.id);
+  expect((await prepare()).resumeContext).toContain("Final row");
+  await recover();
+  expect(sent.at(-1)?.promptContext?.appendContext).toContain(
+    "Attached screenshots in order: none. Other numbered screenshots are unavailable.",
+  );
 });
 
 it.each([

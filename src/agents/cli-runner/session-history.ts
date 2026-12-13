@@ -560,32 +560,24 @@ function renderFreshForkImages(
       keepTail ? sliceUtf16Safe(content, -maxChars - 1) : content.slice(0, maxChars + 1),
     ),
   }));
-  if (keepTail) {
-    let remaining = maxChars;
-    const marker = "…[truncated]";
-    for (const caption of captions.toReversed()) {
-      if (caption.content.length > remaining) {
-        caption.content =
-          remaining > marker.length
-            ? marker + sliceUtf16Safe(caption.content, -(remaining - marker.length))
-            : "";
-      }
-      remaining -= caption.content.length;
-    }
-    return [label, "```json", JSON.stringify(captions), "```"].join("\n");
-  }
+  const perCaption = Math.min(
+    MAX_CONTEXT_JSON_STRING_CHARS,
+    Math.floor(maxChars / captions.length),
+  );
   const reserved = captions.reduce(
-    (sum, { content }) => sum + Math.min(content.length, MAX_CONTEXT_JSON_STRING_CHARS),
+    (sum, { content }) => sum + Math.min(content.length, perCaption),
     0,
   );
-  let extra = Math.max(0, maxChars - reserved);
-  for (const caption of captions) {
-    caption.content = truncateWithMarker(caption.content, MAX_CONTEXT_JSON_STRING_CHARS + extra, {
-      marker: "…[truncated]",
-      reserve: 14,
-      trimEnd: true,
-    });
-    extra -= Math.max(0, caption.content.length - MAX_CONTEXT_JSON_STRING_CHARS);
+  let extra = maxChars - reserved;
+  const marker = "…[truncated]";
+  for (const caption of keepTail ? captions.toReversed() : captions) {
+    const limit = perCaption + extra;
+    if (caption.content.length > limit) {
+      caption.content = keepTail
+        ? marker + sliceUtf16Safe(caption.content, -(limit - marker.length))
+        : truncateWithMarker(caption.content, limit, { marker, reserve: 14, trimEnd: true });
+    }
+    extra -= Math.max(0, caption.content.length - perCaption);
   }
   return [label, "```json", JSON.stringify(captions), "```"].join("\n");
 }
