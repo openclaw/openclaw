@@ -5,6 +5,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { DOMParser } from "linkedom";
 import { ignoreMissingPath } from "../infra/errno.js";
+import { isPathInside } from "../infra/path-guards.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
 import { resolveGatewayServiceDescription } from "./constants.js";
@@ -221,6 +222,9 @@ export async function stageDisabledScheduledTaskEntrypoint(params: {
   }
   const scope = { kind: "gateway" as const, env };
   const pin = readDaemonRuntimePinForInstall(scope, command, false);
+  if (pin.pin && isPathInside(params.previousRoot, await fs.realpath(pin.pin.path))) {
+    return false;
+  }
   const runtime = resolveRuntimeScriptPosition(programArguments).position;
   if (
     runtime !== entryIndex &&
@@ -232,7 +236,7 @@ export async function stageDisabledScheduledTaskEntrypoint(params: {
       pin.pin.runtime !== "standalone"
     )
   ) {
-    return null;
+    return false;
   }
   const registration = await backupScheduledTaskDefinition(env, sourcePath);
   if (!registration.xml || parseScheduledTaskXmlEnabled(registration.xml) !== false) {
@@ -273,7 +277,7 @@ export async function stageDisabledScheduledTaskEntrypoint(params: {
     () => registration.restore(files, false),
     () => commitDaemonRuntimePin(scope, { expected: pin, pin: pin.pin }, expected),
   );
-  return { command: expected, pin: pin.pin };
+  return true;
 }
 
 export async function installScheduledTask(

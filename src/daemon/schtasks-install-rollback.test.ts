@@ -49,6 +49,7 @@ import { mockSystemAccountHome } from "./service.test-helpers.js";
 
 const native = vi.hoisted(() => ({
   durableUpdate: vi.fn(),
+  list: vi.fn<typeof import("./schtasks-state-probe.js").listScheduledTasks>(),
   exec: vi.fn<typeof import("./schtasks-exec.js").execSchtasks>(),
   run: vi.fn<typeof import("./schtasks-control.js").runScheduledTaskOrThrow>(),
   probe: vi.fn<typeof import("./schtasks-state-probe.js").probeScheduledTaskState>(),
@@ -87,7 +88,7 @@ vi.mock("./service-operation-lock.js", () => ({
 }));
 // mock-isolation: Task Scheduler COM state belongs to the synthetic installer fixture.
 vi.mock("./schtasks-state-probe.js", () => ({
-  listScheduledTasks: () => [],
+  listScheduledTasks: native.list,
   probeScheduledTaskState: native.probe,
   probeScheduledTaskExists: (name: string) => native.probe(name).status === "found",
   probeScheduledTaskUpdateAccess: () => ({ status: "allowed" }),
@@ -104,6 +105,7 @@ const originalXml =
   "<Task><Settings><Enabled>false</Enabled></Settings><Actions><Exec><Command>original</Command></Exec></Actions></Task>";
 beforeEach(() => {
   native.exec.mockReset();
+  native.list.mockReset().mockReturnValue([]);
   native.run.mockReset().mockResolvedValue("scheduled-task");
   native.probe.mockReset().mockReturnValue({ status: "found", state: 1, enabled: false });
   native.runtime.mockReset().mockResolvedValue({ status: "stopped" });
@@ -652,14 +654,23 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
         process.env.OPENCLAW_CONFIG_READONLY,
       ];
     });
-    await fs.writeFile(
-      scriptPath,
-      encodeWindowsLauncherScript({ format: "cmd", content: content.replace(savedHome, checkout) }),
-    );
+    const writeLauncher = (text: string) =>
+      fs.writeFile(scriptPath, encodeWindowsLauncherScript({ format: "cmd", content: text }));
+    await writeLauncher(content.replace(savedHome, checkout));
     await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow(
       "non-default state dir or config path",
     );
-    await fs.writeFile(scriptPath, encodeWindowsLauncherScript({ format: "cmd", content }));
+    const withState = (dir: string) =>
+      content.replace(
+        "@echo off",
+        `@echo off\r\n${renderCmdSetAssignment("OPENCLAW_STATE_DIR", dir)}`,
+      );
+    await writeLauncher(withState("C:relative"));
+    await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow();
+    await writeLauncher(withState(state + path.sep));
+    await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
+    expect(JSON.parse(await fs.readFile(doctorProof, "utf8"))).toMatchObject({ state, config });
+    await writeLauncher(content);
     await fs.writeFile(doctorProof + ".fail", "");
     await expect(runInstallerDisabledGatewayRefresh(npm)).rejects.toThrow();
     expect
@@ -670,14 +681,19 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     await fs.unlink(doctorProof + ".fail");
     const log = vi.spyOn(defaultRuntime, "log");
     await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
-    expect(log).toHaveBeenCalledWith(
-      expect.stringMatching(/keeping npm.*different Node\.js.*disabled.*PATH.*retry/iu),
-    );
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(path.dirname(runtimePath)));
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/disabled.*PATH.*retry/iu));
     expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
     expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
     await fs.unlink(runtimePath);
     await fs.link(installerNode, runtimePath);
-    const mayRetire = await runInstallerDisabledGatewayRefresh(npm);
+    const sibling = { ...selected, taskPath: "OpenClaw Node", actions: [] };
+    native.list.mockReturnValueOnce([sibling]);
+    await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
+    expect(decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) })).toBe(content);
+    expect(readDaemonRuntimePin(scope, before).pin).toEqual(pin);
+    native.list.mockReturnValueOnce([]).mockReturnValueOnce([sibling]);
+    await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(false);
     expect
       .soft(bootstrap)
       .toEqual([state, config, environment.OPENCLAW_WINDOWS_TASK_NAME, undefined, "1"]);
@@ -691,7 +707,7 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
     expect(native.run).not.toHaveBeenCalled();
     expect(native.stop).not.toHaveBeenCalled();
     expect(native.exec.mock.calls.every(([command]) => command[0] === "/Query")).toBe(true);
-    expect(mayRetire).toBe(true);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("Keep this checkout"));
     const doctor = JSON.parse(await fs.readFile(doctorProof, "utf8"));
     expect(doctor).toMatchObject({
       argv: ["doctor", "--fix", "--non-interactive"],
@@ -702,6 +718,8 @@ it("rebinds only the saved npm CLI entry before allowing npm retirement", async 
       config,
     });
     expect(doctor.launcher).toBe(content);
+    await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(true);
+    expect(native.run).not.toHaveBeenCalled();
     native.probe.mockReturnValue({ ...selected, state: 3, enabled: true });
     await expect(runInstallerDisabledGatewayRefresh(npm)).resolves.toBe(true);
     selected.actions[0]!.workingDirectory = npm;

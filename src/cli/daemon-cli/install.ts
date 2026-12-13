@@ -4,6 +4,7 @@ import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { SUPPORTED_NODE_VERSIONS } from "../../../node-version.mjs";
+import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { resolveNodeStartupTlsEnvironment } from "../../bootstrap/node-startup-env.js";
 import { buildGatewayInstallPlan } from "../../commands/daemon-install-helpers.js";
 import {
@@ -234,13 +235,20 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
   if (blocked) {
     throw new Error(blocked);
   }
-  if (
-    [savedEnv.OPENCLAW_STATE_DIR, savedEnv.OPENCLAW_CONFIG_PATH, command?.workingDirectory].some(
-      (value) =>
-        value && !/^~(?:[\\/]|$)/u.test(value) && path.resolve(value) !== path.normalize(value),
-    )
-  ) {
-    throw new Error("The saved Gateway scope could not be verified for candidate Doctor.");
+  for (const value of [
+    savedEnv.OPENCLAW_STATE_DIR,
+    savedEnv.OPENCLAW_CONFIG_PATH,
+    command?.workingDirectory,
+  ]) {
+    if (!value || /^~(?:[\\/]|$)/u.test(value)) {
+      continue;
+    }
+    const absolute = path.resolve(value);
+    const normalized = path.normalize(value);
+    const directory = value !== savedEnv.OPENCLAW_CONFIG_PATH;
+    if (normalized !== absolute && !(directory && normalized === absolute + path.sep)) {
+      throw new Error("The saved Gateway scope could not be verified for candidate Doctor.");
+    }
   }
   const stateDir = resolveStateDir(savedEnv);
   const scope = {
@@ -254,8 +262,13 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
     [process.execPath, path.join(root, "openclaw.mjs"), "doctor", "--fix", "--non-interactive"],
     { env: scope, stdin: "ignore", stdout: "inherit", stderr: "inherit" },
   );
-  const noOtherBindings = async () =>
-    !(await hasOtherWindowsServiceBindings(invokingEnv, taskName));
+  const noOtherBindings = async () => {
+    if (!(await hasOtherWindowsServiceBindings(invokingEnv, taskName))) {
+      return true;
+    }
+    defaultRuntime.log("Keeping npm because another Windows service may still need it.");
+    return false;
+  };
   if (!command) {
     return (
       (await isScheduledTaskDefinitionAbsent({
@@ -306,7 +319,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
     )
   ) {
     defaultRuntime.log(
-      "Keeping npm because the Gateway uses a different Node.js installation. Leave the task disabled. If it uses a supported version, put its Node.js folder first on PATH and retry the installer.",
+      terminalText`Keeping npm because the Gateway uses a different Node.js installation in "${path.dirname(runner)}". Leave the task disabled. If that installation is supported, put its folder first on PATH in this terminal and retry the installer.`,
     );
     return false;
   }
@@ -321,15 +334,27 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
       return false;
     }
   }
+  const reportCheckout = () => {
+    if (!task.enabled) {
+      defaultRuntime.log(
+        terminalText`The disabled Gateway uses "${root}". Keep this checkout even if npm removal fails.`,
+      );
+    }
+  };
   if (!matches) {
-    return !path.relative(oldEntry, replacement) && noOtherBindings();
+    if (path.relative(oldEntry, replacement)) {
+      return false;
+    }
+    reportCheckout();
+    return noOtherBindings();
   }
   const oldPhysical = await fs.realpath(oldEntry);
   if (
     !sourcePath ||
     !buildGatewayInstallEntrypointCandidates(npmRoot).some(
       (file) => !path.relative(file, oldPhysical),
-    )
+    ) ||
+    !(await noOtherBindings())
   ) {
     return false;
   }
@@ -361,7 +386,7 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
               commandPath: ["gateway", "install"],
               validateConfigOnly: true,
             });
-            const staged = await stageWindowsInstallerGatewayEntrypoint({
+            mayRetire = await stageWindowsInstallerGatewayEntrypoint({
               env,
               previousRoot: npmRoot,
               command: { ...command, sourcePath },
@@ -370,9 +395,9 @@ export async function runInstallerDisabledGatewayRefresh(previousRoot: string) {
               replacement,
               content,
             });
-            mayRetire = Boolean(
-              staged && (!staged.pin || !isPathInside(npmRoot, await fs.realpath(staged.pin.path))),
-            );
+            if (mayRetire) {
+              reportCheckout();
+            }
           } finally {
             try {
               await closeCliResources(cleanup);
