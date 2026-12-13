@@ -4,6 +4,7 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { createNoisyPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import * as worktreeGit from "../../agents/worktrees/git.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -1417,6 +1418,88 @@ it("joins preview assets beside a device document opened by file URL", async () 
   expect(assets).toEqual([
     expect.objectContaining({ content: Buffer.from("body { color: teal; }\n").toString("base64") }),
   ]);
+});
+
+it("reads device HTML media assets up to the asset limit like a local session, and after reconnect", async () => {
+  using connection = createSessionFileDownloadClient();
+  const png = createNoisyPngBuffer(370, 370);
+  const oversized = createNoisyPngBuffer(700, 700);
+  expect(png.length).toBeGreaterThan(WORKSPACE_PREVIEW_MAX_BYTES);
+  expect(png.length).toBeLessThan(1024 * 1024);
+  expect(oversized.length).toBeGreaterThan(1024 * 1024);
+  const samples = Buffer.alloc(800);
+  const wav = Buffer.concat([
+    Buffer.from("RIFF"),
+    Buffer.from(Uint32Array.of(36 + samples.length).buffer),
+    Buffer.from("WAVEfmt "),
+    Buffer.from(Uint32Array.of(16).buffer),
+    Buffer.from(Uint16Array.of(1, 1).buffer),
+    Buffer.from(Uint32Array.of(8000, 16000).buffer),
+    Buffer.from(Uint16Array.of(2, 16).buffer),
+    Buffer.from("data"),
+    Buffer.from(Uint32Array.of(samples.length).buffer),
+    samples,
+  ]);
+  const policy =
+    "default-src 'none'; img-src 'self'; media-src 'self'; script-src 'self'; style-src 'self'; connect-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+  const html = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${policy}"></head><body><img src="photo.png"><audio controls src="tone.wav"></audio><img src="poster.png"></body></html>`;
+  const refs = ["photo.png", "tone.wav", "poster.png"];
+  const expected = [
+    { ref: "photo.png", mimeType: "image/png", content: png.toString("base64") },
+    {
+      ref: "tone.wav",
+      mimeType: expect.stringMatching(/^audio\//u),
+      content: wav.toString("base64"),
+    },
+    { ref: "poster.png", error: "too_large" },
+  ];
+  for (const root of [workspace, gatewayRoot]) {
+    fs.mkdirSync(path.join(root, "docs"), { recursive: true });
+    fs.writeFileSync(path.join(root, "docs/index.html"), html);
+    fs.writeFileSync(path.join(root, "docs/photo.png"), png);
+    fs.writeFileSync(path.join(root, "docs/tone.wav"), wav);
+    fs.writeFileSync(path.join(root, "docs/poster.png"), oversized);
+  }
+  sessionKey = "agent:main:dashboard:local-html-media-assets";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    { sessionId: "local-html-media", spawnedCwd: gatewayRoot, updatedAt: Date.now() },
+  );
+  const local = await files.ok("assets", { path: "docs/index.html", refs });
+  expect(local.assets).toEqual(expected);
+
+  sessionKey = "agent:main:dashboard:device-folder-html-media-assets";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: workspace },
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  expect((await files.ok("assets", { path: "docs/index.html", refs })).assets).toEqual(expected);
+  const preview = await files.ok(
+    "preview",
+    { path: "docs/index.html", html },
+    undefined,
+    connection,
+  );
+  expect(preview.status).toBe("ready");
+  const resource = new URL("photo.png", `http://preview.invalid${preview.sandboxPath}`).pathname;
+  const fetched = await connection.fetch(resource);
+  expect(fetched.response.statusCode).toBe(200);
+  expect(Buffer.from(fetched.body as Uint8Array).equals(png)).toBe(true);
+
+  deviceConnected = false;
+  await expect(
+    files.request("assets", { path: "docs/index.html", refs: ["photo.png"] }),
+  ).rejects.toThrow("offline");
+  deviceConnected = true;
+  expect(
+    (await files.ok("assets", { path: "docs/index.html", refs: ["photo.png"] })).assets,
+  ).toEqual([expected[0]]);
+  expect(fs.readFileSync(path.join(gatewayRoot, "docs/photo.png")).equals(png)).toBe(true);
 });
 
 it("leaves device-folder link availability unknown without contacting the device", async () => {

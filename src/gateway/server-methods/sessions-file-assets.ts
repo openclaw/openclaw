@@ -10,6 +10,7 @@ import { resolveToCwd } from "../../agents/sessions/tools/path-utils.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import { resolveSessionFileReadTarget, type SessionFileReadBoundary } from "./session-file-read.js";
 import { resolveRepositoryArtifactPath } from "./session-repository-artifacts.js";
+import { streamSessionFileWindows } from "./sessions-file-download.js";
 import { decodeUtf8Strict, readWorkspaceFile, statWorkspacePath } from "./workspace-fs.js";
 
 type SessionWorkspaceAssetsParams = SessionFileReadBoundary & {
@@ -18,7 +19,46 @@ type SessionWorkspaceAssetsParams = SessionFileReadBoundary & {
   assertCurrent?: () => void;
   repositoryFile?: (path: string) => Promise<SessionFileEntry | undefined>;
   repositoryAssetPath?: (documentPath: string, relativePath: string) => string | undefined;
+  repositoryWindow?: SessionFileWindowRead;
 };
+
+type SessionFileWindowRead = (
+  path: string,
+  offset?: number,
+  identity?: string,
+) => Promise<
+  | { status: "ok"; identity: string; size: number; data: string }
+  | { status: "missing"; reason?: string }
+>;
+
+async function readRepositoryWindows(
+  read: SessionFileWindowRead,
+  filePath: string,
+  maxBytes: number,
+  assertCurrent: () => void,
+): Promise<Buffer | AssetError> {
+  const initial = await read(filePath);
+  assertCurrent();
+  if (initial.status !== "ok") {
+    return initial.reason === "outside_session_boundary" ? "outside_session_boundary" : "not_found";
+  }
+  if (maxBytes === 0 || initial.size > maxBytes) {
+    return "too_large";
+  }
+  const chunks: Buffer[] = [];
+  for await (const chunk of streamSessionFileWindows({
+    read: (offset, identity) => read(filePath, offset, identity),
+    identity: initial.identity,
+    size: initial.size,
+    start: 0,
+    end: initial.size,
+    signal: new AbortController().signal,
+    assertCurrent,
+  })) {
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
 type AssetError = Extract<SessionsFilesAssetsResult["assets"][number], { error: string }>["error"];
 
 function relativeAssetPath(ref: string): string | undefined {
@@ -61,7 +101,7 @@ async function readAsset(
   relativePath: string,
   maxBytes: number,
 ): Promise<{ buffer: Buffer; filePath: string } | AssetError> {
-  if (params.repositoryFile) {
+  if (params.repositoryFile || params.repositoryWindow) {
     const filePath = params.repositoryAssetPath
       ? params.repositoryAssetPath(params.path, relativePath)
       : resolveRepositoryArtifactPath(
@@ -69,6 +109,24 @@ async function readAsset(
         );
     if (filePath === undefined) {
       return "outside_session_boundary";
+    }
+    if (params.repositoryWindow) {
+      const assertCurrent = () => params.assertCurrent?.();
+      try {
+        const buffer = await readRepositoryWindows(
+          params.repositoryWindow,
+          filePath,
+          maxBytes,
+          assertCurrent,
+        );
+        return typeof buffer === "string" ? buffer : { buffer, filePath };
+      } catch {
+        assertCurrent();
+        return "not_found";
+      }
+    }
+    if (!params.repositoryFile) {
+      return "not_found";
     }
     let file: SessionFileEntry | undefined;
     try {

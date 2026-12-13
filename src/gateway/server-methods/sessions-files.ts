@@ -172,6 +172,34 @@ async function handleSessionFilesRead(
         const repository = loaded.repository;
         retainedRepository = repository;
         assertCurrent();
+        // HTML assets: device folders read original bytes in download windows; repositories stay inline.
+        const repositoryAssets = (assertAssetCurrent: () => void) =>
+          repository?.kind === "active" && deviceFolder
+            ? {
+                repositoryAssetPath,
+                repositoryWindow: (path: string, offset?: number, identity?: string) =>
+                  repository.inspect(
+                    "download",
+                    { files: loaded.files, path, offset, identity },
+                    assertAssetCurrent,
+                  ),
+              }
+            : repository
+              ? {
+                  repositoryAssetPath,
+                  repositoryFile: async (assetPath: string) => {
+                    const result =
+                      repository.kind === "stored"
+                        ? await getRepositoryArtifact(repository, assetPath)
+                        : await repository.inspect("get", {
+                            path: assetPath,
+                            files: loaded.files,
+                          });
+                    assertAssetCurrent();
+                    return result.file;
+                  },
+                }
+              : {};
         if (request.kind !== "list" && loaded.readPath?.path === null) {
           respondSessionFileNotFound(respond, request.params.path, "outside_session_boundary");
           return;
@@ -228,22 +256,7 @@ async function handleSessionFilesRead(
                 refs,
                 authorizeHostRead: hostRead.authorizeHostRead,
                 assertCurrent: assertPreviewCurrent,
-                ...(repository
-                  ? {
-                      repositoryAssetPath,
-                      repositoryFile: async (assetPath: string) => {
-                        const result =
-                          repository.kind === "stored"
-                            ? await getRepositoryArtifact(repository, assetPath)
-                            : await repository.inspect("get", {
-                                path: assetPath,
-                                files: loaded.files,
-                              });
-                        assertPreviewCurrent();
-                        return result.file;
-                      },
-                    }
-                  : {}),
+                ...repositoryAssets(assertPreviewCurrent),
               });
               assertPreviewCurrent();
               return hostRead.hasHostRead() ? hostRead.withCurrent(() => assets) : assets;
@@ -289,18 +302,7 @@ async function handleSessionFilesRead(
             refs: request.params.refs,
             authorizeHostRead: hostRead.authorizeHostRead,
             assertCurrent,
-            ...(repository
-              ? {
-                  repositoryAssetPath,
-                  repositoryFile: async (path: string) => {
-                    const repositoryResult =
-                      repository.kind === "stored"
-                        ? await getRepositoryArtifact(repository, path)
-                        : await repository.inspect("get", { path, files: loaded.files });
-                    return repositoryResult.file;
-                  },
-                }
-              : {}),
+            ...repositoryAssets(assertCurrent),
           });
           assertCurrent();
         } else {
