@@ -454,7 +454,6 @@ it("delivers a newly issued pairing to the selected browser on every recovery ru
 });
 
 describe("dashboardCommand --json", () => {
-  // Assembled so secret scanners do not read the fixture as a real credential.
   const fakeToken = ["te", "st"].join("");
   const fakePassword = ["te", "st-password"].join("");
   const gatewayPasswordJsonKey = ["gateway", "Password"].join("");
@@ -544,7 +543,6 @@ describe("dashboardCommand --json", () => {
   it.each(["token", "password"] as const)(
     "omits shared credentials from browser-only JSON in %s mode",
     async (mode) => {
-      // Password mode must not leak a dormant configured token either.
       mockGateway({
         bind: "loopback",
         auth: { mode, token: fakeToken, password: fakePassword },

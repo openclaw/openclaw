@@ -32,7 +32,6 @@ import type {
 } from "./update-immutable-install-schema.js";
 import { directoryIdentity } from "./update-immutable-layout.js";
 
-/** Cold CLI recovery stays outside the control record's read-worker dependency graph. */
 export function readImmutableInstallRecordForRecovery(root: string) {
   const { control, journal, assertIdentity, assertFileSafe, validate, read } =
     captureImmutableControl(root);
@@ -67,8 +66,6 @@ function helperIdentity(file: string): string {
 }
 
 function helperSource(runtime: string, copy: string, root: string): string {
-  // This launcher contains no recovery policy; the retained product owner admits
-  // the independent journal and obtains fresh native authority on every run.
   return `import fs from "node:fs";
 const runtime = ${JSON.stringify(runtime)};
 const entry = ${JSON.stringify(path.join(copy, "openclaw.mjs"))};
@@ -96,7 +93,6 @@ try {
 `;
 }
 
-/** Absolute in-tree links must move with the copy instead of borrowing the source. */
 async function relocateAbsoluteLinks(
   source: string,
   copy: string,

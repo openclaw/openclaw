@@ -99,7 +99,6 @@ it("refreshes registered usage.cost without decoding unchanged date partitions",
       } finally {
         await work.drain();
       }
-      // The report refreshes the appended session before it answers.
       expect(respond.mock.calls).toMatchObject([
         [true, { totals: { totalTokens: 50 } }, undefined],
       ]);
@@ -148,7 +147,6 @@ it.each([
       const session = { agentId: "main", sessionKey: "agent:main:midnight", sessionId: "midnight" };
       const timestamps = instants.map((time) => Date.parse(time));
       replaceSessionEntrySync(session, { sessionId: session.sessionId, updatedAt: timestamps[2]! });
-      // The first and last events belong to the repeated day. The middle event belongs to the previous day.
       for (const [index, timestamp] of timestamps.entries()) {
         await writeUsage(session, state.workspaceDir, 2 ** index, timestamp);
       }

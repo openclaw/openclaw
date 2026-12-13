@@ -634,7 +634,6 @@ describe("SQLite-backed plugin model catalogs", () => {
 
     expectMigration([0, "Legacy provider catalog was claimed before its migration was committed"], {
       beforeLegacyCatalogClaim: (pathname) => {
-        // Doctor's claim hook is synchronous; model the other process's committed refresh.
         withDatabase((database) => updateCatalog(database, refreshed));
         unlinkSync(pathname);
       },
@@ -762,7 +761,6 @@ describe("SQLite-backed plugin model catalogs", () => {
     const unchanged = readCatalogCacheRow("zai");
     const refreshed = catalogContents("fresh");
     const next: Record<string, string> = { zai, ...catalogRows("new") };
-    // Exercise both row and payload batch boundaries without changing JSON semantics.
     next["new-35"] += " ".repeat(1024 * 1024);
     expect(await replaceCatalogs(next)).toMatchObject({ changed: true });
     expect(readCatalogCacheRow("zai")).toEqual(unchanged);

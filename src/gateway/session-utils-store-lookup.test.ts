@@ -279,8 +279,6 @@ describe("global session lookup ownership", () => {
         for (const sessionKey of duplicate ? [key, "agent:main:main"] : [key]) {
           await seedEntry(sessionKey, sessionKey);
         }
-        // Normal planning rejects this explicit replacement owner. Legacy success
-        // and duplicate selection errors must both finish before that boundary.
         const resolve = async () =>
           await resolveGatewaySessionStoreTargetWithStoreAsync({
             cfg,
@@ -500,7 +498,6 @@ describe("retained exact row publications", () => {
           const publications: SessionRowChange[] = [
             { all: true, scope: "stores" },
             { all: true, scope: { agentId: "main", storePath: selected.storePath } },
-            // Both the canonical row and its request aliases remain publication dependencies.
             { sessionKey: "main", storePath: selected.storePath, facts: { kind: "removed" } },
           ];
           for (const publication of publications) {
@@ -687,8 +684,6 @@ it.each([
           { sessionId: `${agentId}-parent`, updatedAt: 1 },
         );
       }
-      // Every new standalone root is marked "default"; seed an unmarked parent so the
-      // child still has a physical parent selection to inherit.
       const foreignParent =
         layout === "cross-agent"
           ? { key: "agent:main:dashboard:foreign-parent", sessionId: "foreign-parent" }
@@ -718,7 +713,6 @@ it.each([
         expect(unpinned?.[field]).toBeUndefined();
       }
 
-      // The child predates these pins, so creation cannot have copied a direct selection.
       for (const agentId of parentAgents) {
         await invoke("sessions.patch", {
           key: "global",
@@ -876,7 +870,6 @@ it.for(["membership", "explicit", "qualified"] as const)(
       using _ = interceptRead((readEntries) => async (inputs, consume, options) => {
         const value = pendingValues.shift();
         if (value) {
-          // Real writes win the FIFO before the reader starts its snapshot.
           await commit(() => {
             if (!ordered) {
               member(value);
@@ -919,14 +912,12 @@ it("consumes a fresh metadata snapshot before the next queued writer", async () 
     const writes: Promise<void>[] = [];
     const read = interceptRead((readEntries) => async (inputs, consume, options) => {
       await Promise.all(writes);
-      // Writer results settle before their FIFO drain releases the idle lane.
       await SQLITE_SESSION_WRITER_QUEUES.get(database.path)?.drainPromise;
       return readEntries(
         inputs,
         (prepared) => {
           const revision = writes.length + 1;
           const label = `write-${revision}`;
-          // Commit after snapshot capture, or queue behind a reader that owns the FIFO.
           const pending = commit(() => {
             write(label, revision + 1);
             events.push(label);

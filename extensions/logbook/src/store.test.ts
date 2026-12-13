@@ -250,7 +250,6 @@ describe("LogbookStore", () => {
     await Promise.all([DAY, "2026-07-04"].map((day) => store.saveStandup(day, "Original")));
     await store.saveStandup(DAY, "Preserved future-version fixture");
     await store.close();
-    // The future-version file must reach its first managed admission here.
     fs.renameSync(databasePath, `${databasePath}.seed`);
     fs.copyFileSync(`${databasePath}.seed`, databasePath);
     const futureVersion = LOGBOOK_SCHEMA_VERSION + 1;

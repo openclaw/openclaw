@@ -188,7 +188,6 @@ it("keeps a stopped event input in preparation through committed staging", ({
       committed.resolve();
       await release.promise;
     });
-    // An occupied turn leaves the event's physical source selectable before queue publication.
     const active = createReplyOperation({ ...scope, sessionId, target, resetTriggered: false });
     const receipt = enqueueSessionEventForHost("Stop during staging", {
       ...scope,
@@ -382,8 +381,6 @@ it.for(["resume", "cancel", "membership removal"] as const)(
   },
 );
 
-// Queue/readmission is covered by session-event-config-readmission.test.ts's
-// queued Gmail and scheduled destination cases; result settlement is admission-independent.
 it.for([
   { result: "progress" },
   { result: "no_change" },
@@ -886,7 +883,6 @@ it.for([
             expect(job.state.nextRunAtMs).toBe(endedAt + (reason === "restart" ? 2_000 : 30_000));
             expect(job.state.autoDisabled).toBeUndefined();
           }
-          // Only a sign-in failure tells the agent session of a job with no alert route.
           expect(deferredNotifications.map((notice) => notice.kind)).toEqual(
             reason === "auth-revoked" ? ["auto-disabled"] : [],
           );
@@ -899,7 +895,6 @@ it.for([
   },
 );
 
-/** What remote skill discovery throws while the workspace node is absent. */
 function workspaceDisconnect(nodeCommandDispatched?: boolean) {
   return new WorkspaceAccessUnavailableError("Remote workspace skill discovery failed", {
     cause: new GatewayClientRequestError({
@@ -914,7 +909,6 @@ function workspaceDisconnect(nodeCommandDispatched?: boolean) {
   });
 }
 
-/** Run one restart input; `node` decides each pre-admission skill discovery attempt. */
 async function runRestartEvent(
   label: string,
   signal: AbortSignal,
@@ -999,7 +993,6 @@ it("stops retrying an undispatched restart input after the reconnect window", as
   let skewMs = 0;
   using clock = vi.spyOn(Date, "now").mockImplementation(() => now() + skewMs);
   const result = await runRestartEvent("workspace-deadline", signal, (attempt) => {
-    // The window opens at the first attempt: one retry inside it, none after it.
     skewMs += attempt === 1 ? 30_000 : 31_000;
     throw workspaceDisconnect(false);
   });

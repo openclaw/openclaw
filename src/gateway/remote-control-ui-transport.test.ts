@@ -193,7 +193,6 @@ describe("remote Control UI memory transport", () => {
       });
       await transport.openWebSocket(websocketRequest);
       const upgraded = await accepted.promise;
-      // Before the fix, the first keepalive tick threw `transport.setTimeout is not a function`.
       expect(() => vi.advanceTimersByTime(25_000)).not.toThrow();
       expect(upgraded.timeout).toBe(25_000);
       const timedOut = vi.fn();

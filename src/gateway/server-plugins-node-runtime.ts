@@ -17,7 +17,6 @@ export function hasInProcessGatewayContext(
   return Boolean(getInProcessGatewayRequestContext(resolveGatewayContext));
 }
 
-/** Opens one lifecycle-fenced binary channel through the canonical node invocation owner. */
 export async function openGatewayNodeDuplex(options: {
   params: Parameters<PluginRuntime["nodes"]["openDuplex"]>[0];
   invokeNode: (
@@ -76,7 +75,6 @@ export async function openGatewayNodeDuplex(options: {
   });
 }
 
-/** Shared framing for an already-admitted caller or service; never establishes authority. */
 export async function openOwnedGatewayNodeDuplex(options: {
   params: Parameters<PluginRuntime["nodes"]["openDuplex"]>[0];
   invokeNode: Parameters<typeof openGatewayNodeDuplex>[0]["invokeNode"];
@@ -115,7 +113,6 @@ export async function openOwnedGatewayNodeDuplex(options: {
         context.nodeRegistry.sendInvokeInput(invokeId, frame);
       } catch (error) {
         if (error instanceof NodeInvokeNotPendingError) {
-          // Settlement can remove input before its typed rejection reaches this channel.
           await invocation;
         }
         throw error;
@@ -172,7 +169,6 @@ export async function openOwnedGatewayNodeDuplex(options: {
       try {
         await endpoint.send(message);
       } catch (error) {
-        // Invocation rejection can close framing before the caller resumes setup.
         assertRuntimeCurrent();
         throw error;
       }

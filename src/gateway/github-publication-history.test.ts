@@ -251,7 +251,6 @@ describe("GitHub publication branch history", () => {
   );
 
   it("publishes initial work and fast-forward edits, then reuses an attributed published head across requests", async () => {
-    // Signature display must not prepend diagnostics to machine-readable commit facts.
     const signedCommit = path.join(root, "signed-commit.txt");
     await fs.writeFile(
       signedCommit,
@@ -271,7 +270,6 @@ describe("GitHub publication branch history", () => {
     const signedHead = await f.git("hash-object", "-t", "commit", "-w", signedCommit);
     await f.git("update-ref", "HEAD", signedHead);
     await f.git("config", "log.showSignature", "true");
-    // A newer target base needs ancestry and tree metadata, not its file contents.
     await f.git("push", f.remote, "HEAD:refs/heads/main");
     const remoteFile = path.join(root, "base-only.txt");
     await fs.writeFile(remoteFile, "remote base contents\n");
@@ -356,7 +354,6 @@ describe("GitHub publication branch history", () => {
         await f.published(`reuse-${index}`, { headCommit: beforeReplay });
       });
     }
-    // Commit-format trailer parsing must not treat a Markdown separator as a patch divider.
     const valid = await f.publishMessage(`Implementation credit\n\n---\n\n${human}\n${marker}`);
     expect(await f.parsed()).toBe(`${human}\n${marker}`);
     await f.unchanged(() => f.published("markdown-separator", { headCommit: valid }));
@@ -469,7 +466,6 @@ describe("GitHub publication branch history", () => {
     await f.write("staged after divergence\n");
     await f.git("add", "artifact.txt");
     await f.write("unstaged after divergence\n");
-    // The publication commit stays local; the remote keeps the other writer's head.
     expect(await f.publish("diverged")).toMatchObject({
       status: "failed",
       code: "push_rejected",

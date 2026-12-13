@@ -319,7 +319,6 @@ describe("GatewayChatClient", () => {
     vi.spyOn(identity, "loadOrCreateDeviceIdentityAsync").mockResolvedValue(
       createClientTestIdentity("fixture-tui-proxy-device"),
     );
-    // The preceding mock test resets modules; keep client and proxy ownership together.
     const { GatewayChatClient: CurrentGatewayChatClient } = await import("./gateway-chat.js");
     const { startProxy, stopProxy } = await import("../infra/net/proxy/proxy-lifecycle.js");
     const proxyHandle = await startProxy({

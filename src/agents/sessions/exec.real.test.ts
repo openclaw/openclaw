@@ -25,9 +25,7 @@ function forceKillPid(pid: number): void {
   }
   try {
     process.kill(pid, "SIGKILL");
-  } catch {
-    // The process exited between the liveness check and cleanup.
-  }
+  } catch {}
 }
 
 describe("execCommand process-tree cleanup", () => {
@@ -132,8 +130,6 @@ describe("execCommand process-tree cleanup", () => {
     controller.abort();
 
     await expect(resultPromise).resolves.toMatchObject({ killed: true });
-    // The product joins its termination controller, but foreign descendants expose no
-    // child handle here; observe final OS extinction without another wall-clock budget.
     while (isProcessAlive(parentPid) || isProcessAlive(childPid)) {
       await delay(10, undefined, { signal }).catch((error: unknown) => {
         throw new Error("Timed out waiting for parent and descendant to exit", { cause: error });

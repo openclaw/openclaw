@@ -15,7 +15,6 @@ type WorkshopActionOwner = {
   presentationFailed(error: unknown): void;
 };
 
-/** Scoped pending feedback for actions whose result is not a predictable library move. */
 export function createWorkshopActionPresentation(
   owner: WorkshopActionOwner,
   scope: () => WorkshopActionScope,
@@ -60,7 +59,6 @@ export function createWorkshopActionPresentation(
     yield Promise.race([result, captured.currentScope?.retired ?? Promise.resolve()]);
     if (owner.scope === captured.currentScope) {
       if (kind === "mutation") {
-        // The owner already reloaded; this only reconciles its read receipt.
         yield refresh(list).catch(() => undefined);
       } else if (kind === "mode") {
         yield refresh(mode);
@@ -74,7 +72,6 @@ export function createWorkshopActionPresentation(
   ) => {
     const captured = presentation();
     const result = operation();
-    // Land synchronous owner admission before joining the presentation transition.
     await Promise.resolve();
     try {
       await present(captured, result, kind, expected);

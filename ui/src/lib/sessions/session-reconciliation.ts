@@ -197,7 +197,6 @@ export function createSessionReconciliation(host: Host) {
         return;
       }
       if (!matchedArchiveRow && "archived" in fact.fields) {
-        // An archived row may have left every list before its batch Undo returns.
         confirmArchive(fact.fields);
       }
       if (result !== state.result || archiveChanged) {
@@ -253,8 +252,6 @@ export function createSessionReconciliation(host: Host) {
     const accepted =
       observedKey &&
       result?.sessions.find((candidate) => areUiSessionKeysEquivalent(candidate.key, observedKey));
-    // A pane can hold another agent's global descriptor outside the primary roster.
-    // Its read still uses the observation captured before I/O and never grants list membership.
     const observed =
       accepted ||
       (row && observation
@@ -276,13 +273,11 @@ export function createSessionReconciliation(host: Host) {
     const agentId = options?.resultAgentId?.trim()
       ? normalizeAgentId(options.resultAgentId)
       : state.agentId;
-    // Ownership can change without changing any rows; subscribers need both.
     const rowsChanged = result?.sessions !== state.result?.sessions;
     if (result !== state.result || agentId !== state.agentId) {
       host.publish({ ...state, result, agentId });
     }
     notify?.();
-    // Cached lineage reuses held rows and must not invalidate their supplying lists.
     if (row && rowsChanged) {
       host.roster.invalidateManagedLists(
         parseAgentSessionKey(row.key)?.agentId ?? historyAgentId,
@@ -457,8 +452,6 @@ export function createSessionReconciliation(host: Host) {
           eventInfo.agentId,
         ),
       );
-    // The capability owns the shared roster, so every event consumer must
-    // preserve the routed archive regardless of subscriber delivery order.
     const effectiveFilter = (filter: SessionArchivedFilter = "active") =>
       archivesSelectedSession ? "all" : filter;
     let admittedDescriptorResult:
@@ -508,7 +501,6 @@ export function createSessionReconciliation(host: Host) {
       );
       roster.observations.inherit(result.result, current, ownerAgentId);
       if (!admittedRosterResult && result.admittedRow) {
-        // Roster admission owns claim policy before descriptor-only evidence.
         const { result: _result, ...facts } = result;
         admittedRosterResult = facts;
       }
@@ -521,8 +513,6 @@ export function createSessionReconciliation(host: Host) {
       (entry) => {
         const { result, agentId } = entry.snapshot;
         const filter = effectiveFilter(entry.scope.archivedFilter);
-        // A warm return window can hold the exact primary result. Apply its frame once;
-        // independent membership, agent or archive views still reconcile on their own.
         return result === previous && agentId === state.agentId && filter === primaryFilter
           ? reconciled.result
           : reconcileResult(result, agentId, filter).result;
@@ -547,7 +537,6 @@ export function createSessionReconciliation(host: Host) {
           return { row: entry.row };
         }
         if (!entry.row) {
-          // A roster can admit this frame while the descriptor's first read is pending.
           return {
             row: null,
             eventResult: admittedRosterResult,
@@ -621,7 +610,6 @@ export function createSessionReconciliation(host: Host) {
     reconcile,
     reconcileChangedEvent,
     observeRow,
-    /** Captures request ordering before a supplemental row read begins. */
     captureReconcile(this: void) {
       const observation = host.roster.captureReconciliation();
       return (

@@ -187,7 +187,6 @@ describe("reference source candidate preparation", () => {
         await expectHead(root, base);
       } finally {
         removal.mockRestore();
-        // The real fixture commands already joined before the synthetic cleanup error.
         if (worktree) {
           await remove(path.dirname(worktree), { recursive: true, force: true });
         }

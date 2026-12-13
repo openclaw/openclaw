@@ -2,7 +2,6 @@ import OpenAI from "openai";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-/** Customer-safe native failure facts remain available to host result classification. */
 export class AgentsApiError extends Error {
   readonly code: string | null | undefined;
   readonly status: number | undefined;
@@ -51,7 +50,6 @@ export function resolveAgentsApiSessionAccessError(
   } else {
     return error;
   }
-  // Changing models cannot repair session access. Retain the SDK failure for diagnostics.
   return new AgentHarnessPreflightError(error.message, { cause: error, userMessage });
 }
 

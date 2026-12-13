@@ -213,7 +213,6 @@ export async function prepareSlackMessage(params: {
   account: ResolvedSlackAccount;
   message: SlackMessageEvent;
   opts: SlackMessageSourceOptions & {
-    /** Handler-owned signal that a gate produced a user-visible terminal outcome. */
     onVisibleDrop?: () => void;
     sourceMessageIds?: readonly string[];
     abortSignal?: AbortSignal;
@@ -222,8 +221,6 @@ export async function prepareSlackMessage(params: {
 }): Promise<PreparedSlackMessage | null> {
   const { ctx, account, message, opts } = params;
   const drop = (reason: SlackInboundDropReason, parentUserId?: string): null => {
-    // Record this preparation attempt; a later message/app_mention twin can still dispatch.
-    // Logical-message deduplication remains owned by the handler's dispatch claim.
     slackInboundLog.info(
       `Slack inbound dropped: reason=${reason} source=${opts.source} channel=${message.channel} ts=${message.ts}`,
       {
@@ -247,8 +244,6 @@ export async function prepareSlackMessage(params: {
   const conversationEventScope = opts.eventScope;
   let channelInfo: Awaited<ReturnType<SlackMonitorContext["resolveChannelName"]>> = {};
   let resolvedChannelType = normalizeSlackChannelType(message.channel_type, message.channel);
-  // D-prefixed channels are always direct messages. Skip channel lookups in
-  // that common path to avoid an unnecessary API round-trip.
   if (resolvedChannelType !== "im" && message.channel_type !== "im") {
     channelInfo = await ctx.resolveChannelName(message.channel, conversationEventScope);
     resolvedChannelType = normalizeSlackChannelType(
@@ -422,7 +417,6 @@ export async function prepareSlackMessage(params: {
     cfg,
     surface: "slack",
   });
-  // Strip Slack mentions (<@U123>) before command detection so "@Labrador /new" is recognized
   const textForCommandDetection = stripSlackMentionsForCommandDetection(message.text ?? "");
   const hasControlCommandInMessage = hasControlCommand(textForCommandDetection, cfg);
   const hasAbortRequest = isAbortRequestText(textForCommandDetection);
@@ -440,7 +434,6 @@ export async function prepareSlackMessage(params: {
     allowTextCommands,
     hasControlCommand: hasControlCommandInMessage,
   };
-  // Admit the sender before message content can trigger Slack API lookups.
   let messageIngress = await resolveSlackCommandIngress(commandIngressParams);
   const senderGate = messageIngress.senderAccess.gate;
   if (isRoomish && senderGate?.allowed === false) {
@@ -522,13 +515,6 @@ export async function prepareSlackMessage(params: {
     }));
   const explicitlyMentioned =
     explicitlyMentionedBotUser || explicitlyMentionedBotSubteam || opts.source === "app_mention";
-  // Channels with `requireMention: false` and a non-`off` reply mode produce
-  // a Slack-side thread on every top-level bot reply (because `replyToMode`
-  // creates one). Seed thread routing for the root turn too, so the inbound
-  // root and its later thread replies share one parent session — same way
-  // app_mention / explicitly mentioned roots already do. Without this gate,
-  // the root lands on the channel session while later thread replies land on
-  // a fresh `:thread:<root_ts>` session, breaking continuity.
   const channelRequireMention = channelConfig?.requireMention ?? ctx.defaultRequireMention ?? true;
   const chatType = resolveSlackChatType(resolvedChannelType);
   const restoredAssistantThreadContext = await restoredAssistantThreadContextPromise;
@@ -553,10 +539,6 @@ export async function prepareSlackMessage(params: {
   if (assistantThreadContextToCache) {
     ctx.saveSlackAssistantThreadContext(assistantThreadContextToCache, opts.eventScope);
   }
-  // app_context is Agent-only. Self-threaded roots are not enough: legacy
-  // Assistant View can emit the same shape, so its resolved context wins.
-  // Enterprise Grid remains on its documented V1 message path; org-wide
-  // manifests do not enable Agent View, so scoped events stay out of this mode.
   const canUseManagedView = isDirectMessage && !opts.eventScope && !assistantThreadContext;
   const hasAgentViewMessageSignal = canUseManagedView && isSlackAppContext(message.app_context);
   if (hasAgentViewMessageSignal) {
@@ -568,8 +550,6 @@ export async function prepareSlackMessage(params: {
     !message.parent_user_id &&
     Boolean(managedViewThreadTs && message.ts && managedViewThreadTs === message.ts);
   if (isManagedViewRoot && managedViewThreadTs) {
-    // Slack-managed Agent and Assistant roots self-thread. Persist the specific
-    // root so first-message routing never waits on an app-wide capability probe.
     await ctx.recordSlackManagedViewThread(message.channel, managedViewThreadTs);
   }
   const hasManagedViewThread =
@@ -580,9 +560,6 @@ export async function prepareSlackMessage(params: {
     );
   const isAgentViewMessage =
     canUseManagedView &&
-    // Slack selects Agent View for the whole app, not individual messages.
-    // The durable marker is keyed by apiAppId so an app replacement cannot
-    // make ordinary DMs on the replacement inherit the old app's experience.
     (hasAgentViewMessageSignal ||
       isManagedViewRoot ||
       hasManagedViewThread ||
@@ -806,8 +783,6 @@ export async function prepareSlackMessage(params: {
         mentionRegexes.length > 0)) &&
     Boolean(preflightAudioFile);
   if (shouldPreflightAudioMention && preflightAudioFile) {
-    // Scope the provider call to the session that will own an admitted root,
-    // not the provisional channel session used before its spoken mention exists.
     const preflightRouting = canSeedMentionedRoomThread ? await getSeededMentionRouting() : routing;
     const preflightContent = await resolveMessageContent({
       ...message,
@@ -852,9 +827,6 @@ export async function prepareSlackMessage(params: {
   });
   wasMentioned = resolveWasMentioned(mentionRegexes);
 
-  // Runtime bindings already pin the root and later thread replies to the same
-  // target session. A spoken regex mention needs the same seeded root routing
-  // as a typed mention, or its later thread replies would use another session.
   if (canSeedMentionedRoomThread && wasMentioned) {
     routing = await getSeededMentionRouting();
     if (
@@ -924,8 +896,6 @@ export async function prepareSlackMessage(params: {
     return drop("mention-detection-unavailable");
   }
 
-  // Thread participation is broad on Slack; only an explicit bot mention escapes this gate.
-  // Native bot identity distinguishes bot pings from other Slack mentions.
   const ignoreOtherMentions = channelConfig?.ignoreOtherMentions ?? false;
   if (isRoom && ignoreOtherMentions && Boolean(ctx.botUserId) && hasAnyMention && !wasMentioned) {
     return drop("other-mention");
@@ -935,7 +905,6 @@ export async function prepareSlackMessage(params: {
     return drop("missing-mention");
   }
 
-  // Only admitted messages may start or re-create the bound ACP session on the Gateway host.
   if (configuredBinding) {
     const ensured = await ensureConfiguredBindingRouteReady({
       cfg,
@@ -1033,8 +1002,6 @@ export async function prepareSlackMessage(params: {
 
   const roomLabel = channelName ? `#${channelName}` : `#${message.channel}`;
   const workspaceId = opts.eventScope?.teamId || ctx.teamId;
-  // Stable Slack ids already own routing. Session presentation uses both human names or an
-  // explicit id-labelled fallback so shared metadata never has to infer Slack identifiers.
   const groupSessionSubject = isRoomish
     ? resolveSlackGroupSessionSubject({
         channelId: message.channel,
@@ -1141,7 +1108,6 @@ export async function prepareSlackMessage(params: {
       ? await resolveSlackDmHistoryContext({
           ctx,
           channelId: message.channel,
-          // History precedes the whole batch, not its newest reply target.
           currentMessageTs: [...excludedMessageIds].toSorted((a, b) => Number(a) - Number(b))[0],
           limit: dmHistoryLimit,
           envelopeOptions,
@@ -1195,7 +1161,6 @@ export async function prepareSlackMessage(params: {
     isRoomish &&
     ctx.historyLimit > 0 &&
     (!threadScopedHistory || !shouldSeedInitialThreadContext) &&
-    // A reset tombstone has no active generation to recover into.
     sessionEntry?.updatedAt !== 0
   ) {
     roomHistory = await resolveSlackRoomHistory({
@@ -1330,7 +1295,6 @@ export async function prepareSlackMessage(params: {
     media: inboundMedia,
     supplemental: {
       thread: {
-        // Room follow-ups still need the subject after transcript eviction or compaction.
         starterBody:
           !directThreadRoutedToDmSession && (isRoomish || shouldSeedInitialThreadContext)
             ? threadStarterBody
@@ -1372,7 +1336,6 @@ export async function prepareSlackMessage(params: {
             ]
           : undefined,
       TransportThreadId: directThreadRoutedToDmSession ? threadContext.messageThreadId : undefined,
-      // Keep the child message identity, but never inject it as Slack's thread root.
       ReplyThreading: isThreadReply ? { implicitCurrentMessage: "deny" } : undefined,
       SlackAssistantThread: assistantThreadContext ? true : undefined,
       SlackAgentThread: agentViewThreadTs ? true : undefined,
@@ -1411,10 +1374,6 @@ export async function prepareSlackMessage(params: {
       })
     : null;
 
-  // Live DM replies should target the concrete Slack DM channel id we just
-  // received on. This avoids depending on a follow-up conversations.open
-  // round-trip for the normal reply path while keeping persisted routing
-  // metadata user-scoped for later session deliveries.
   const replyTarget = `channel:${message.channel}`;
 
   if (preflightAudioTranscript) {
