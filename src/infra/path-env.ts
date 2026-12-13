@@ -5,10 +5,14 @@ import {
   normalizeStringEntries,
   normalizeUniqueStringEntries,
 } from "@openclaw/normalization-core/string-normalization";
+import { isGatewayServiceEnv } from "../daemon/constants.js";
+import { resolveGatewayStateDir } from "../daemon/paths.js";
 import { resolveBrewPathDirs } from "./brew.js";
 import { isTruthyEnvValue } from "./env.js";
+import { resolveExecutableFromPathEnv } from "./executable-path.js";
 import { canAccessSync, realpathExistingAncestorSync } from "./path-existence.js";
 import { isPathInside, safeStatSync } from "./path-guards.js";
+import { registerProcessExitCleanup } from "./process-exit-cleanup.js";
 import { tryProcessCwd } from "./safe-cwd.js";
 
 export function resolveDefaultNpmInstallPrefix(): string {
@@ -85,6 +89,39 @@ function resolveMiseDataDir(params: { homeDir: string; platform: NodeJS.Platform
   return path.join(params.homeDir, ".local", "share", "mise");
 }
 
+function isolateGatewayCli(existingPathParts: ReadonlySet<string>, execDir: string) {
+  try {
+    const cli = resolveExecutableFromPathEnv("openclaw", [...existingPathParts], process.env, {
+      cwd: tryProcessCwd(),
+      useCache: false,
+    });
+    if (
+      !cli ||
+      path.dirname(cli) === execDir ||
+      cli !== path.join(resolveGatewayStateDir(process.env), "bin/openclaw")
+    ) {
+      return undefined;
+    }
+    const tmp = os.tmpdir();
+    if (!path.isAbsolute(tmp) || tmp.includes(path.delimiter)) {
+      throw new Error("The temporary directory cannot be used on PATH.");
+    }
+    const directory = fs.mkdtempSync(path.join(tmp, "openclaw-cli-"));
+    const link = path.join(directory, "openclaw");
+    registerProcessExitCleanup(() => {
+      fs.chmodSync(directory, 0o700);
+      fs.rmSync(link, { force: true });
+      fs.rmdirSync(directory);
+    });
+    fs.symlinkSync(cli, link);
+    fs.chmodSync(directory, 0o500);
+    return directory;
+  } catch (error) {
+    process.emitWarning(`Could not preserve the Gateway CLI selection: ${String(error)}`);
+    return undefined;
+  }
+}
+
 function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
   prepend: string[];
   append: string[];
@@ -98,11 +135,14 @@ function candidateBinDirs(existingPathParts: ReadonlySet<string>): {
   const append: string[] = [];
 
   const execDir = path.dirname(execPath);
-  if (canAccessSync(execPath, fs.constants.X_OK)) {
-    prepend.push(execDir);
+  const siblingCli = canAccessSync(path.join(execDir, "openclaw"), fs.constants.X_OK);
+  if (siblingCli && platform === "darwin" && isGatewayServiceEnv(process.env)) {
+    const cliDir = isolateGatewayCli(existingPathParts, execDir);
+    if (cliDir) {
+      prepend.push(cliDir);
+    }
   }
-
-  if (canAccessSync(path.join(execDir, "openclaw"), fs.constants.X_OK)) {
+  if (siblingCli || canAccessSync(execPath, fs.constants.X_OK)) {
     prepend.push(execDir);
   }
 

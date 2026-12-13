@@ -160,7 +160,9 @@ Disabling it uninstalls the LaunchAgent, which removes the pin.
 When the app owns its profile's CLI launcher, new services put that launcher first
 on `PATH` so plugins can run `openclaw`. Restarting or refreshing the saved service
 keeps any working `openclaw` command already on its `PATH`. The app adds its
-launcher only if the service cannot find the command.
+launcher only if the service cannot find the command. If the pinned runtime has
+another `openclaw` beside it, the Gateway gives the selected app launcher its
+own temporary directory. Other commands keep their usual search order.
 
 To refresh an older default-profile service, run `~/.openclaw/bin/openclaw --profile default gateway install --force`.
 For a named profile, use its own launcher and matching profile, for example

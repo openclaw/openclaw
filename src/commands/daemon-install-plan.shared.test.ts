@@ -2,13 +2,15 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   resolveGatewayProgramArguments,
   resolveNodeProgramArguments,
 } from "../daemon/program-args.js";
 import { createMacosAppCliFixture } from "../daemon/test-helpers/macos-app-cli.js";
+import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
+import { withEnv } from "../test-utils/env.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { writeLauncher } from "../update/launcher.js";
 import { buildGatewayInstallPlan } from "./daemon-install-helpers.js";
@@ -233,12 +235,25 @@ describe("resolveDaemonServicePathDirs", () => {
       fs.writeFileSync(path.join(runtimeBin, "openclaw"), "#!/bin/sh\necho wrong-install\n", {
         mode: 0o755,
       });
-      expect(
-        spawnSync("openclaw", [], { env: (await plan()).environment, encoding: "utf8" }),
-      ).toMatchObject({
-        status: 0,
-        stdout: profile,
-      });
+      const saved = (await plan()).environment;
+      fs.symlinkSync(pinned, path.join(bin, "node"));
+      withEnv(
+        {
+          ...saved,
+          OPENCLAW_PATH_BOOTSTRAPPED: undefined,
+          OPENCLAW_STATE_DIR: state,
+          TMPDIR: os.tmpdir(),
+        },
+        () => {
+          using platform = vi.spyOn(process, "platform", "get");
+          using execPath = vi.spyOn(process, "execPath", "get");
+          platform.mockReturnValue("darwin");
+          execPath.mockReturnValue(pinned);
+          ensureOpenClawCliOnPath();
+          expect(spawnSync("openclaw", [], { encoding: "utf8" }).stdout).toBe(profile);
+          expect(spawnSync("which", ["node"], { encoding: "utf8" }).stdout.trim()).toBe(pinned);
+        },
+      );
       const wrapper = path.join(runtimeBin, "wrapper");
       fs.writeFileSync(wrapper, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
       expect((await plan(profile, active, wrapper)).environment.PATH?.split(":")).not.toContain(
