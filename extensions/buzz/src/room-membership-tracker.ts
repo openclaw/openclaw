@@ -237,8 +237,6 @@ export async function createBuzzRoomMembershipTracker(params: {
       if (state.generation !== generation) {
         continue;
       }
-      // A live roster can precede its matching notification. Only a restoring room
-      // needs to confirm the opening roster independently of a stale snapshot.
       const baseline = refreshed && restoring?.phase !== "confirming" ? refreshed : initial;
       refreshed = confirmedRoster(channelId, refreshed, baseline);
       if (!refreshed) {
