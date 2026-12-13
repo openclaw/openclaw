@@ -179,7 +179,7 @@ async function flushPendingUsageCostRefresh(
         completion = createDeferredCore();
         state.readingSessionFiles.set(file, completion);
       }
-      if (state.runningSessionFiles === "all" || !state.runningSessionFiles.has(file)) {
+      if (state.pendingSessionFiles.has(file)) {
         state.pendingSessionFiles.set(file, null);
       }
       const previous = state.lastMissing;
@@ -274,10 +274,10 @@ async function loadAggregateCostUsageSummary(
     return result;
   };
   let busy = false;
-  const { missing, handleMissing } = collectMissingTranscripts();
+  const losses = collectMissingTranscripts();
   let result: Awaited<ReturnType<typeof run>>;
   if (refreshFirst || params.requestRefresh === false) {
-    await flushPendingUsageCostRefresh(prepared, undefined, undefined, handleMissing);
+    await flushPendingUsageCostRefresh(prepared, undefined, undefined, losses.handleMissing);
     if (refreshFirst) {
       const refresh = await refreshCostUsageCacheForAgent({
         config: params.config,
@@ -286,12 +286,12 @@ async function loadAggregateCostUsageSummary(
         databasePath,
         storePath,
         sessionActor: prepared.sessionActor,
-      }).catch(handleMissing);
+      }).catch(losses.handleMissing);
       busy = refresh === "busy";
     }
     result = await run();
   } else {
-    result = await runUsageReportAfterRefresh(prepared, params, run);
+    result = await runUsageReportAfterRefresh(prepared, params, run, losses);
   }
   const { summary, invalidRows } = result;
   const cacheStatus = summary.cacheStatus!;
@@ -311,7 +311,9 @@ async function loadAggregateCostUsageSummary(
       sessionActor: prepared.sessionActor,
     });
   }
-  if (
+  if (losses.missing.size > 0) {
+    cacheStatus.status = "partial";
+  } else if (
     busy ||
     isUsageCostRefreshQueued(databasePath) ||
     (prepared.memory
@@ -319,9 +321,6 @@ async function loadAggregateCostUsageSummary(
       : await isSessionCostUsageRefreshRunning(params.agentId, databasePath))
   ) {
     cacheStatus.status = "refreshing";
-  }
-  if (missing.size > 0) {
-    cacheStatus.status = "partial";
   }
   summary.updatedAt = Date.now();
   return summary;
@@ -339,6 +338,7 @@ export async function runUsageReportAfterRefresh<
   prepared: PreparedUsageCostWorker,
   params: { config?: OpenClawConfig; agentId: string },
   run: () => Promise<T>,
+  { missing, handleMissing } = collectMissingTranscripts(),
 ): Promise<T> {
   const deadline = monotonicNow() + USAGE_REPORT_REFRESH_WAIT_MS;
   const remaining = () => Math.max(0, deadline - monotonicNow());
@@ -353,14 +353,10 @@ export async function runUsageReportAfterRefresh<
       env: prepared.location.env,
       sessionActor: prepared.sessionActor,
     });
-  const { missing, handleMissing } = collectMissingTranscripts();
   const read = async () => {
     const result = await run();
     if (missing.size > 0) {
       result.staleSessionFiles = result.staleSessionFiles.filter((file) => !missing.has(file));
-      if (result.kind === "summary" && result.summary.cacheStatus) {
-        result.summary.cacheStatus.status = "partial";
-      }
     }
     return result;
   };
@@ -794,6 +790,10 @@ async function runQueuedUsageCostRefresh(
   let busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
   let retryAt = 0;
   let recoveredPartialFailure = false;
+  const hasWork = () =>
+    state.fullRefreshRequested ||
+    state.pendingSessionFiles.size > 0 ||
+    state.readingSessionFiles.size > 0;
   const offActivity = observeAgentRunActivity(state.agentId, (busy) => {
     state.agentBusy = busy;
     if (!busy) {
@@ -827,7 +827,7 @@ async function runQueuedUsageCostRefresh(
         ) {
           return;
         }
-        if (state.fullRefreshRequested || state.pendingSessionFiles.size > 0) {
+        if (hasWork()) {
           const priorityFiles = [...state.readingSessionFiles.keys()];
           const fullRefreshRequested = state.fullRefreshRequested && priorityFiles.length === 0;
           partialBatch = !fullRefreshRequested;
@@ -890,11 +890,10 @@ async function runQueuedUsageCostRefresh(
               state.fullRefreshRequested = true;
             }
             for (const file of error.sessionFiles) {
-              if (partialBatch && state.pendingSessionFiles.has(file)) {
+              if (state.pendingSessionFiles.has(file)) {
                 continue;
               }
               missing.push(file);
-              state.pendingSessionFiles.delete(file);
               state.readingSessionFiles.get(file)?.reject(error);
               state.readingSessionFiles.delete(file);
               state.dirtySessionFiles.delete(file);
@@ -1001,7 +1000,7 @@ async function runQueuedUsageCostRefresh(
           state.pendingSessionFiles.set(file, null);
         }
       }
-    } while (state.fullRefreshRequested || state.pendingSessionFiles.size > 0);
+    } while (hasWork());
   } finally {
     offActivity();
     for (const completion of state.readingSessionFiles.values()) {

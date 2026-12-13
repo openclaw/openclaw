@@ -227,13 +227,17 @@ it("does not republish a selected transcript that disappeared during refresh", a
 
 it("counts surviving archives when selected files disappear across batches", async () => {
   await withRefreshFixture(
-    async ({ agentId, files: [first], refresh, scope }) => {
+    async ({ agentId, files: [first], refresh, scope, hold }) => {
       const size = USAGE_COST_REFRESH_BATCH_SIZE;
       const files = Array.from({ length: size + 1 }, (_, i) =>
         path.join(path.dirname(first), `a${i}.jsonl`),
       );
       await Promise.all(files.map((file) => fs.writeFile(file, usageLine(file))));
       const actual = await useRealRefresh();
+      const inventory = hold("refreshed");
+      refresh.mockImplementation((params) =>
+        params.sessionFiles ? actual(params) : inventory.promise,
+      );
       const firstBatch = createDeferredCore();
       refresh.mockImplementationOnce(async (params) => {
         const selected = new Set(params.sessionFiles);
@@ -248,7 +252,8 @@ it("counts surviving archives when selected files disappear across batches", asy
       await vi.advanceTimersByTimeAsync(1);
       const report = await reading;
       expect(report.totals.totalCost).toBe(size);
-      expect(report.cacheStatus?.status).toMatch(/^(partial|refreshing)$/u);
+      expect(scope.hasPendingWork).toBe(true);
+      expect(report.cacheStatus?.status).toBe("partial");
     },
     { fileCount: 1, firstRecord: usageLine("first") },
   );
@@ -666,39 +671,50 @@ test("keeps an exact logical-selector read pending across a deferred rebuild", a
   await reading;
 });
 
-test("waits for a replacement published while its predecessor disappears", async ({
-  usage: {
-    files: [file],
-    request,
-    read,
-    refresh,
-    hold,
-    dirty,
+test.for(["targeted", "full"] as const)(
+  "waits for a replacement published while its predecessor disappears (%s)",
+  async (
+    scan,
+    {
+      usage: {
+        files: [file],
+        request,
+        read,
+        refresh,
+        hold,
+        dirty,
+      },
+    },
+  ) => {
+    const actual = await useRealRefresh();
+    const first = hold("refreshed");
+    const next = hold("refreshed");
+    refresh
+      .mockImplementationOnce(async () => {
+        await first.promise;
+        throw new MissingUsageTranscriptsError([file]);
+      })
+      .mockImplementationOnce(async (params) => {
+        await next.promise;
+        return actual(params);
+      })
+      .mockResolvedValue("refreshed");
+    request(scan === "full" ? {} : { sessionFiles: [file] });
+    await tick(0, 1);
+    const reading = read(file);
+    const settled = vi.fn();
+    void reading.then(settled, settled);
+    await fs.writeFile(file, usageLine("replacement"));
+    dirty(file);
+    first.resolve("refreshed");
+    await tick(1, 2);
+    expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([file]);
+    expect(settled).not.toHaveBeenCalled();
+    next.resolve("refreshed");
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await reading).summaries[0]).toMatchObject({ totalCost: 1, totalTokens: 10 });
   },
-}) => {
-  const first = hold("refreshed");
-  const next = hold("refreshed");
-  refresh
-    .mockImplementationOnce(async () => {
-      await first.promise;
-      throw new MissingUsageTranscriptsError([file]);
-    })
-    .mockReturnValueOnce(next.promise)
-    .mockResolvedValue("refreshed");
-  request({ sessionFiles: [file] });
-  await tick(0, 1);
-  const reading = read(file);
-  const settled = vi.fn();
-  void reading.then(settled, settled);
-  dirty(file);
-  first.resolve("refreshed");
-  await tick(1, 2);
-  expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([file]);
-  expect(settled).not.toHaveBeenCalled();
-  next.resolve("refreshed");
-  await vi.advanceTimersByTimeAsync(1);
-  await reading;
-});
+);
 
 test("keeps deferred files when a full refresh loses a transcript", async ({
   usage: {
