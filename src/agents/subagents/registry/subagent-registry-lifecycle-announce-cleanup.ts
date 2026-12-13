@@ -583,14 +583,15 @@ export const startSubagentAnnounceCleanupFlow = (
             childAgentId: entry.childAgentId,
             childSessionIdentity: entry.childSessionIdentity,
             ...(() => {
+              if (entry.completion?.usageAbsentAtTerminal) {
+                return { childUsageAbsentAtTerminal: true };
+              }
               const recordedUsage = entry.completion?.usage ?? entry.collectorCompletion?.usage;
               return recordedUsage
                 ? {
                     childUsageTokens: recordedUsage.inputTokens + recordedUsage.outputTokens,
                   }
-                : entry.completion?.usageAbsentAtTerminal
-                  ? { childUsageAbsentAtTerminal: true }
-                  : {};
+                : {};
             })(),
             signal: deadline.signal,
             onAccepted: releasePreparation,

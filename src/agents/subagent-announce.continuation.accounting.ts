@@ -161,32 +161,24 @@ export async function prepareSubagentContinuationAccounting(params: {
     // A recorded durable zero (`childUsageTokens === 0`) is authoritative evidence of zero
     // obligation: settle with no charge and never consult live counters or mint a hold.
     const recordedZeroObligation = durableUsageTokens === 0;
-    const usageAbsentAtTerminal =
-      params.childUsageAbsentAtTerminal === true && durableUsageTokens === undefined;
     const hasLiveUsageCounters =
       typeof childEntry?.inputTokens === "number" || typeof childEntry?.outputTokens === "number";
-    // Successor/rewound occupant usage AND later same-incarnation live counters after a terminal
-    // absence are NEVER evidence of the original run's amount.
-    const accumulatedChildTokens = usageAbsentAtTerminal
-      ? 0
-      : (durableUsageTokens ??
-        (childEntryMatchesExpected && hasLiveUsageCounters
-          ? (typeof childEntry?.inputTokens === "number" ? childEntry.inputTokens : 0) +
-            (typeof childEntry?.outputTokens === "number" ? childEntry.outputTokens : 0)
-          : 0));
+    // Original obligation amount comes ONLY from durable terminal usage (`childUsageTokens`).
+    // Absent durable usage (whether flagged `usageAbsentAtTerminal` or legacy/R14 unflagged)
+    // is NEVER filled from live counters -> durable `amountUnknown` HOLD.
+    const accumulatedChildTokens = durableUsageTokens ?? 0;
     const occupantMismatched =
       !recordedZeroObligation && Boolean(expectedTarget) && !childEntryMatchesExpected;
-    // Genuinely absent usage (either durably absent at terminal time, OR no durable record and
-    // counters absent after retry on a matching incarnation) is an unknown obligation -> durable
-    // `amountUnknown` HOLD, never silently 0 and never filled from later live counters.
     const missingUsageOnMatchingIncarnation =
       !recordedZeroObligation &&
-      (usageAbsentAtTerminal ||
-        (durableUsageTokens === undefined && childEntryMatchesExpected && !hasLiveUsageCounters));
+      durableUsageTokens === undefined &&
+      (params.childUsageAbsentAtTerminal === true || childEntryMatchesExpected);
     const missingBindingWithUsage =
       !recordedZeroObligation &&
       !expectedTarget &&
-      (durableUsageTokens !== undefined || hasLiveUsageCounters);
+      (durableUsageTokens !== undefined ||
+        params.childUsageAbsentAtTerminal === true ||
+        hasLiveUsageCounters);
     if (!expectedTarget && !missingBindingWithUsage) {
       // Zero-usage replay lacking durable binding: still hold any existing unpaid pair.
       const cohortId = continuationFoldEventCohortId(params.childSessionKey, params.childRunId);

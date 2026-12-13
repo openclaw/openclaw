@@ -270,6 +270,13 @@ async function replayElection(run: Awaited<ReturnType<typeof spawnRunA>>, findin
     ...(runRecord?.childSessionIdentity
       ? { childSessionIdentity: runRecord.childSessionIdentity }
       : {}),
+    ...(runRecord?.completion?.usage
+      ? {
+          childUsageTokens:
+            runRecord.completion.usage.inputTokens + runRecord.completion.usage.outputTokens,
+        }
+      : {}),
+    ...(runRecord?.completion?.usageAbsentAtTerminal ? { childUsageAbsentAtTerminal: true } : {}),
     childRunEndedAt: endedAt,
     targetRequesterSessionKey: rootSessionKey,
     targetRequesterOrigin: { channel: "discord", to: "chan-root" },

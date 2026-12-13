@@ -1146,6 +1146,7 @@ describe("fold payment across the state and agent databases", () => {
         sessionId: fullEntry.sessionId,
         continuationChainId: fullEntry.continuationChainId,
       },
+      childUsageTokens: 500,
       requesterSessionKey: requesterKey,
       task: "[continuation:chain-hop:2] keep going",
       queueCutoff: {},
@@ -1393,6 +1394,7 @@ describe("fold payment across the state and agent databases", () => {
         sessionId: "session-direct-1",
         continuationChainId: "chain-direct-1",
       },
+      childUsageTokens: 500,
       requesterSessionKey: requesterKey,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -1424,6 +1426,7 @@ describe("fold payment across the state and agent databases", () => {
         sessionId: "session-direct-1",
         continuationChainId: "chain-direct-1",
       },
+      childUsageTokens: 500,
       requesterSessionKey: requesterKey,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -1471,6 +1474,7 @@ describe("fold payment across the state and agent databases", () => {
         sessionId: "session-race-1",
         continuationChainId: "chain-race-1",
       },
+      childUsageTokens: 500,
       requesterSessionKey: requesterKey,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -1657,6 +1661,7 @@ describe("fold payment across the state and agent databases", () => {
         sessionId: "session-r4-lookup",
         continuationChainId: "chain-r4-lookup",
       },
+      childUsageTokens: 500,
       requesterSessionKey: requesterKey,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -1695,6 +1700,7 @@ describe("fold payment across the state and agent databases", () => {
         sessionId: "session-r4-witness",
         continuationChainId: "chain-r4-witness",
       },
+      childUsageTokens: 500,
       requesterSessionKey: requesterKey,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -2204,6 +2210,7 @@ describe("fold payment across the state and agent databases", () => {
       childSessionKey: child1,
       childRunId: "run-r6-1",
       childSessionIdentity: { sessionId: "s-r6-1", continuationChainId: "c-r6-1" },
+      childUsageTokens: 500,
       requesterSessionKey: req1,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -2234,6 +2241,7 @@ describe("fold payment across the state and agent databases", () => {
       childSessionKey: child2,
       childRunId: "run-r6-2",
       childSessionIdentity: { sessionId: "s-r6-2a", continuationChainId: "c-r6-2a" },
+      childUsageTokens: 500,
       requesterSessionKey: req2,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -2262,6 +2270,7 @@ describe("fold payment across the state and agent databases", () => {
       childSessionKey: child2,
       childRunId: "run-r6-2",
       childSessionIdentity: { sessionId: "s-r6-2a", continuationChainId: "c-r6-2a" },
+      childUsageTokens: 500,
       requesterSessionKey: req2,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -2305,6 +2314,7 @@ describe("fold payment across the state and agent databases", () => {
       childSessionKey: child3,
       childRunId: "run-r6-3",
       childSessionIdentity: { sessionId: "s-r6-3", continuationChainId: "c-r6-3" },
+      childUsageTokens: 700,
       requesterSessionKey: req3,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -2345,6 +2355,7 @@ describe("fold payment across the state and agent databases", () => {
       childSessionKey: child,
       childRunId: "run-r6-atomic",
       childSessionIdentity: { sessionId: "s-r6-atomic", continuationChainId: "c-r6-atomic" },
+      childUsageTokens: 500,
       requesterSessionKey: req,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -2383,6 +2394,7 @@ describe("fold payment across the state and agent databases", () => {
       childSessionKey: child,
       childRunId: "run-r6-paid",
       childSessionIdentity: { sessionId: "s-r6-paid", continuationChainId: "c-r6-paid" },
+      childUsageTokens: 500,
       requesterSessionKey: req,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -2399,6 +2411,7 @@ describe("fold payment across the state and agent databases", () => {
       childSessionKey: child,
       childRunId: "run-r6-paid",
       childSessionIdentity: { sessionId: "s-r6-paid", continuationChainId: "c-r6-paid" },
+      childUsageTokens: 500,
       requesterSessionKey: req,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -2481,6 +2494,7 @@ describe("fold payment across the state and agent databases", () => {
       childSessionKey: childKey,
       childRunId: "run-r7-kill",
       childSessionIdentity: { sessionId: "s-r7-child", continuationChainId: "c-r7-child" },
+      childUsageTokens: 500,
       requesterSessionKey: reqKey,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -2507,6 +2521,7 @@ describe("fold payment across the state and agent databases", () => {
       childSessionKey: childKey,
       childRunId: "run-r7-kill",
       childSessionIdentity: { sessionId: "s-r7-child", continuationChainId: "c-r7-child" },
+      childUsageTokens: 500,
       requesterSessionKey: reqKey,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -2555,6 +2570,7 @@ describe("fold payment across the state and agent databases", () => {
       childSessionKey: child2,
       childRunId: "run-r7-int",
       childSessionIdentity: { sessionId: "s-r7-int", continuationChainId: "c-r7-int" },
+      childUsageTokens: 700,
       requesterSessionKey: req2,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -2835,6 +2851,7 @@ describe("fold payment across the state and agent databases", () => {
       childSessionKey: child,
       childRunId: "run-r8-pr",
       childSessionIdentity: { sessionId: "s-r8-pr", continuationChainId: "c-r8-pr" },
+      childUsageTokens: 500,
       requesterSessionKey: req,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -2850,6 +2867,7 @@ describe("fold payment across the state and agent databases", () => {
       childSessionKey: child,
       childRunId: "run-r8-pr",
       childSessionIdentity: { sessionId: "s-r8-pr", continuationChainId: "c-r8-pr" },
+      childUsageTokens: 500,
       requesterSessionKey: req,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -3343,6 +3361,7 @@ describe("fold payment across the state and agent databases", () => {
         "  childSessionKey: childKey,",
         "  childRunId: runId,",
         `  childSessionIdentity: { sessionId: ${JSON.stringify(cSess)}, continuationChainId: ${JSON.stringify(cChain)} },`,
+        "  childUsageTokens: 500,",
         "  requesterSessionKey: rootKey,",
         '  task: "[continuation:chain-hop:2] work",',
         "  queueCutoff: {},",
@@ -3425,6 +3444,7 @@ describe("fold payment across the state and agent databases", () => {
         sessionId: "sess-r9-row6-child",
         continuationChainId: "chain-r9-row6-child",
       },
+      childUsageTokens: 500,
       requesterSessionKey: rootKey,
       task: "[continuation:chain-hop:2] work",
       queueCutoff: {},
@@ -4883,5 +4903,230 @@ describe("fold payment across the state and agent databases", () => {
     expect(entry(childKey)?.continuationChainFoldReceipts ?? []).toEqual([]);
     expect(entry(reqKey)?.continuationChainTokens).toBe(BASE_TOKENS);
     expect(entry(reqKey)?.continuationChainFoldReceipts ?? []).toEqual([]);
+  });
+
+  it("keeps first terminal absence immutable across duplicate terminal callbacks and holds R14 legacy records without live-counter fallback (R16)", async () => {
+    const { spawn } = await import("node:child_process");
+    const { closeOpenClawAgentDatabasesForTestAsync } =
+      await import("../../state/openclaw-agent-db-lifecycle.js");
+    const { prepareSubagentContinuationAccounting } =
+      await import("../../agents/subagent-announce.continuation.accounting.js");
+    const { subagentTerminalTransition } =
+      await import("../../agents/subagents/completion/subagent-terminal-transition.js");
+    const { createSubagentRegistrationRecord } =
+      await import("../../agents/subagents/registry/subagent-registry-run-launch-record.js");
+    const { continuationFoldEventCohortId, continuationFoldRequesterCohortId } =
+      await import("./delegate-fold-payment.js");
+
+    const stateDir = expectDefined(process.env.OPENCLAW_STATE_DIR, "OPENCLAW_STATE_DIR");
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+    // Case 1: Duplicate terminal callback after first terminal observation found no usage.
+    const dupChild = "agent:main:subagent:r16-dup-terminal-child";
+    const dupReq = "agent:main:subagent:r16-dup-terminal-req";
+    const dupRun = "run-r16-dup-terminal";
+    const dupChildCohort = continuationFoldEventCohortId(dupChild, dupRun);
+    const dupReqCohort = continuationFoldRequesterCohortId(dupChild, dupRun);
+
+    // Case 2: R14-written record (neither `usage` nor `usageAbsentAtTerminal`) at pre-insert cut + live 700.
+    const legChild = "agent:main:subagent:r16-r14-legacy-child";
+    const legReq = "agent:main:subagent:r16-r14-legacy-req";
+    const legRun = "run-r16-r14-legacy";
+    const legChildCohort = continuationFoldEventCohortId(legChild, legRun);
+    const legReqCohort = continuationFoldRequesterCohortId(legChild, legRun);
+
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: dupChild, storePath },
+      {
+        sessionId: "sess-r16-dup",
+        lifecycleRevision: "rev-r16-dup-1",
+        continuationChainId: "chain-r16-dup",
+        updatedAt: Date.now(),
+        continuationChainTokens: BASE_TOKENS,
+        continuationChainCount: 1,
+        continuationChainStartedAt: Date.now() - 10_000,
+      },
+    );
+    await seedChild(dupReq);
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: legChild, storePath },
+      {
+        sessionId: "sess-r16-leg",
+        lifecycleRevision: "rev-r16-leg-1",
+        continuationChainId: "chain-r16-leg",
+        updatedAt: Date.now(),
+        continuationChainTokens: BASE_TOKENS,
+        continuationChainCount: 1,
+        continuationChainStartedAt: Date.now() - 10_000,
+      },
+    );
+    await seedChild(legReq);
+
+    const dupRec = createSubagentRegistrationRecord(
+      {
+        runId: dupRun,
+        childSessionKey: dupChild,
+        childAgentId: "main",
+        sessionEntry: {
+          sessionId: "sess-r16-dup",
+          lifecycleRevision: "rev-r16-dup-1",
+          continuationChainId: "chain-r16-dup",
+        },
+        requesterSessionKey: dupReq,
+        requesterDisplayKey: dupReq,
+        task: "[continuation:chain-hop:2] work",
+        cleanup: "keep",
+      },
+      {
+        now: Date.now() - 1_000,
+        generation: 1,
+        lifecycleGeneration: "gen-r16",
+        childAgentId: "main",
+      },
+    );
+    const now = Date.now();
+    const terminalCtx = {
+      options: {
+        getRuntimeConfig: () => ({}),
+        suppressAnnounceForSteerRestart: () => false,
+      },
+      newerGenerationOwnsSession: () => false,
+    } as never;
+    const terminalReq = {
+      runId: dupRun,
+      endedAt: now,
+      outcome: { status: "ok" as const },
+      reason: "subagent-complete" as const,
+      triggerCleanup: true,
+      completionSnapshot: { resultText: "done", capturedAt: now },
+    };
+    const firstTerminal = subagentTerminalTransition.complete(terminalCtx, terminalReq, dupRec, {
+      now,
+      suppressSessionEffects: false,
+      structuredOutput: undefined,
+      capture: undefined,
+    });
+    expect(firstTerminal?.entry.completion?.usage).toBeUndefined();
+    expect(firstTerminal?.entry.completion?.usageAbsentAtTerminal).toBe(true);
+
+    // Real pre-insert SIGKILL on canonical state/openclaw.sqlite.
+    resetContinuationCustodyProjection();
+    await closeOpenClawAgentDatabasesForTestAsync();
+    const killScript = [
+      'import { DatabaseSync } from "node:sqlite";',
+      'import { resolveOpenClawStateSqlitePath } from "./src/state/openclaw-state-db.paths.js";',
+      'import { ensureContinuationCustodySchema } from "./src/auto-reply/continuation/custody/custody-store.worker.js";',
+      "const db = new DatabaseSync(resolveOpenClawStateSqlitePath());",
+      "ensureContinuationCustodySchema(db);",
+      `const r = db.prepare("SELECT cohort_id FROM continuation_fold_cohorts WHERE cohort_id IN (?, ?)").all(${JSON.stringify(dupChildCohort)}, ${JSON.stringify(legChildCohort)});`,
+      'if (r.length !== 0) { throw new Error("expected empty lookup"); }',
+      'process.kill(process.pid, "SIGKILL");',
+    ].join("\n");
+    const args = process.versions.bun ? ["-e", killScript] : ["--import", "tsx", "-e", killScript];
+    const killed = spawn(process.execPath, args, {
+      cwd: process.cwd(),
+      env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const exited = await new Promise<{ signal: NodeJS.Signals | null; err: string }>(
+      (resolve, reject) => {
+        let err = "";
+        const timer = setTimeout(() => {
+          killed.kill("SIGKILL");
+          reject(new Error(`r16 SIGKILL helper timed out: err=${err}`));
+        }, 45_000);
+        killed.stderr.on("data", (chunk: Buffer) => {
+          err += chunk.toString("utf8");
+        });
+        killed.on("exit", (_code, signal) => {
+          clearTimeout(timer);
+          resolve({ signal, err });
+        });
+      },
+    );
+    expect(exited.signal, exited.err).toBe("SIGKILL");
+    resetContinuationCustodyProjection();
+    await closeOpenClawAgentDatabasesForTestAsync();
+
+    // Live 700 appears on BOTH unchanged incarnations after the pre-insert SIGKILL.
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: dupChild, storePath },
+      { inputTokens: 700, outputTokens: 0 },
+    );
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: legChild, storePath },
+      { inputTokens: 700, outputTokens: 0 },
+    );
+
+    // Duplicate terminal callback (lifecycle + agent.wait) on the ALREADY-terminal record MUST NOT
+    // re-sample live 700 or mutate `completion.usage`.
+    const secondTerminal = subagentTerminalTransition.complete(
+      terminalCtx,
+      terminalReq,
+      expectDefined(firstTerminal?.entry, "first terminal entry"),
+      {
+        now: now + 50,
+        suppressSessionEffects: false,
+        structuredOutput: undefined,
+        capture: undefined,
+      },
+    );
+    expect(secondTerminal?.entry.completion?.usage).toBeUndefined();
+    expect(secondTerminal?.entry.completion?.usageAbsentAtTerminal).toBe(true);
+
+    vi.setSystemTime(Date.now() + 120_000);
+    await restart();
+
+    // Replay Case 1 (post duplicate terminal callback) & Case 2 (R14 legacy record: neither flag nor usage).
+    const dupComp = secondTerminal?.entry.completion;
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: dupChild,
+      childRunId: dupRun,
+      childSessionIdentity: secondTerminal?.entry.childSessionIdentity,
+      ...(dupComp?.usage
+        ? { childUsageTokens: dupComp.usage.inputTokens + dupComp.usage.outputTokens }
+        : {}),
+      ...(dupComp?.usageAbsentAtTerminal ? { childUsageAbsentAtTerminal: true } : {}),
+      requesterSessionKey: dupReq,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: legChild,
+      childRunId: legRun,
+      childSessionIdentity: {
+        sessionId: "sess-r16-leg",
+        continuationChainId: "chain-r16-leg",
+        lifecycleRevision: "rev-r16-leg-1",
+      },
+      // R14 legacy record: neither childUsageTokens nor childUsageAbsentAtTerminal is present!
+      requesterSessionKey: legReq,
+      task: "[continuation:chain-hop:2] work",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+    await restart();
+
+    const held = await listContinuationFoldCohorts({ states: ["held"] });
+    const byId = new Map(held.map((c) => [c.cohortId, c]));
+
+    // Case 1 (duplicate terminal callback): held amountUnknown, zero 700 charge.
+    expect(byId.get(dupChildCohort)).toMatchObject({ state: "held", amountUnknown: true });
+    expect(byId.get(dupReqCohort)).toMatchObject({ state: "held", amountUnknown: true });
+    expect(entry(dupChild)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(dupReq)?.continuationChainTokens).toBe(BASE_TOKENS);
+
+    // Case 2 (R14 legacy record without flag or usage): held amountUnknown, zero 700 charge.
+    expect(byId.get(legChildCohort)).toMatchObject({ state: "held", amountUnknown: true });
+    expect(byId.get(legReqCohort)).toMatchObject({ state: "held", amountUnknown: true });
+    expect(entry(legChild)?.continuationChainTokens).toBe(BASE_TOKENS);
+    expect(entry(legReq)?.continuationChainTokens).toBe(BASE_TOKENS);
   });
 });

@@ -451,6 +451,7 @@ function planTerminalCompletion(
       !suppressSessionEffects &&
       !sessionSuperseded &&
       completion.usage === undefined &&
+      completion.usageAbsentAtTerminal !== true &&
       /\[continuation:chain-hop:\d+\]/.test(entry.task)
     ) {
       try {
