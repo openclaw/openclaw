@@ -1,6 +1,3 @@
-// An OpenClaw ID owner device whose account is linked to a personal profile (OCF-510) arrives
-// as that person but keeps owner authority from its certificate: the person's named role,
-// however restricted, never caps it, on connect or in personal APIs.
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import http, { type IncomingMessage } from "node:http";
@@ -36,7 +33,6 @@ const OWNER_KEY = `iroh:${"1a".repeat(32)}`;
 const OWNER: OpenClawIdTunnelPrincipal = { kind: "owner", peerKey: OWNER_KEY };
 let started: Awaited<ReturnType<typeof createGatewaySuiteHarness>> | undefined;
 
-// Stands in for the ingress listener, as in server.auth.openclaw-id-tunnel.test.ts.
 function markTunnelRequests(this: http.Server, event: string | symbol, ...args: unknown[]) {
   if (event === "upgrade" || event === "request") {
     const req = args[0] as IncomingMessage;
@@ -60,7 +56,6 @@ beforeAll(async () => {
     gateway: {
       auth: { mode: "token", token: "linked-owner-secret" },
       controlUi: { allowedOrigins: [BROWSER_ORIGIN] },
-      // Every person defaults to a role that cannot even read.
       roles: {
         default: "talker",
         definitions: {
@@ -123,14 +118,12 @@ test("a linked owner device keeps owner authority under its person's restricted 
       payload: { profile: { id: person.id } },
     });
     expect((await rpcReq(ws, "exec.approvals.get", {})).ok).toBe(true);
-    // Personal APIs select the person's data without applying the person's role to the owner.
     const github = await rpcReq(ws, "users.github.status", {});
     expect(github.error?.message ?? "").not.toMatch(/Personal profile requires/);
     const background = await rpcReq(ws, "users.background.get", {});
     expect(background.ok, JSON.stringify(background.error)).toBe(true);
     const library = await rpcReq(ws, "skills.library.list", {});
     expect(library.ok, JSON.stringify(library.error)).toBe(true);
-    // A committed, unrelated config change keeps the owner's admin grants and connection.
     const closed = new Promise<boolean>((resolve) => {
       ws.once("close", () => resolve(true));
       setTimeout(() => resolve(false), 1_500);
@@ -150,7 +143,6 @@ test("a linked owner device keeps owner authority under its person's restricted 
     });
     expect(await closed).toBe(false);
     expect((await rpcReq(ws, "exec.approvals.get", {})).ok).toBe(true);
-    // Assigning the person another role changes neither the owner device nor its grants.
     const roleClosed = new Promise<boolean>((resolve) => {
       ws.once("close", () => resolve(true));
       setTimeout(() => resolve(false), 1_500);
@@ -179,8 +171,6 @@ test("a linked owner device's document names the same person as its connection",
   await setCanonicalUserPreferences(person.id, { "ui.theme": "phosphor", "ui.themeMode": "dark" });
   setOpenClawIdOwnerAccountResolver(() => "acct_document_owner");
   try {
-    // The document seeds the first paint; a different profile here repaints its appearance
-    // until the connection confirms the person.
     const response = await fetch(
       `http://127.0.0.1:${started!.port}${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`,
       { headers: { [TEST_PEER_HEADER]: OWNER_KEY } },

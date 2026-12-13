@@ -94,8 +94,6 @@ describe("narration delivery through the Gateway broadcaster", () => {
         },
       });
       expect(h.foreground.frames[0]?.payload).toEqual(payload);
-      // Opening chat admits full delivery before its history snapshot; closing
-      // it restores narration while the sidebar's independent lease remains.
       h.subscribers.subscribe("narration", key, { subscriptionId: "chat" });
       publish();
       expect(h.narration.frames[1]?.payload).toEqual(payload);
