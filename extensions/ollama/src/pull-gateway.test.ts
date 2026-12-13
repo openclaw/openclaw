@@ -169,8 +169,6 @@ describe("ollama.pull.start", () => {
     });
   });
 
-  // Ollama stops the download with its request; llmman's worker outlives the request, so the
-  // Gateway can only report that it stopped watching.
   const OUTCOMES = [
     { provider: "ollama", model: "gemma4:e4b", outcome: "cancelled" },
     { provider: "llmman", model: "qwen3.8", outcome: "detached" },

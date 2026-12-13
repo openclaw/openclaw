@@ -175,8 +175,6 @@ describe("X event transport", () => {
   it.each([true, false])(
     "checks buffered data after a synchronous stall (data=%s)",
     async (hasData) => {
-      // Keep immediates real: advancing timers synchronously holds promise jobs and
-      // the simulated socket delivery until after the overdue idle callback runs.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const test = streamFixture();
       try {

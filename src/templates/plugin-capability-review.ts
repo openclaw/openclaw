@@ -11,7 +11,6 @@ import type { TemplateAddPlan } from "./types.js";
 
 export type TemplatePluginCapabilityPlanReview = TemplatePluginReview;
 
-/** Project only facts already bound to the Add plan's integrity digest. */
 export function projectTemplatePluginCapabilityReviews(
   plan: TemplateAddPlan,
 ): TemplatePluginCapabilityPlanReview[] {

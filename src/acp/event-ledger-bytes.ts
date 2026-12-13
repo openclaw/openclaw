@@ -1,4 +1,3 @@
-/** Retained UTF-8 text footprint, including the existing fixed allowance per row. */
 export function estimateAcpSessionRowBytes(params: {
   sessionId: string;
   sessionKey: string;
@@ -18,7 +17,6 @@ export function estimateAcpEventRowBytes(params: {
   runId?: string | null;
   updateJson: string;
 }): number {
-  // Measure fields separately: lone surrogates across columns must not combine.
   return (
     Buffer.byteLength(params.sessionId, "utf8") +
     Buffer.byteLength(params.sessionKey, "utf8") +

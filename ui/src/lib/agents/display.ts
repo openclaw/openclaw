@@ -21,7 +21,6 @@ type AgentRosterEntry = {
   identity?: { name?: string };
 };
 
-/** Ordinary agent targets; system rows remain available to diagnostic surfaces. */
 export function listSelectableAgents<T extends AgentRosterEntry>(agents: readonly T[]): T[] {
   return agents.filter((agent) => agent.kind !== "system");
 }
@@ -81,7 +80,6 @@ export function normalizeAgentLabel(
   agent: AgentRosterEntry,
   hydratedIdentity?: { name?: string } | null,
 ) {
-  // Roster labels own operator target identity; workspace identity only fills gaps.
   return (
     normalizeOptionalString(agent.name) ??
     normalizeOptionalString(agent.identity?.name) ??
@@ -147,13 +145,11 @@ export function resolveAgentConfig(config: Record<string, unknown> | null, agent
   };
 }
 
-/** The agent's configured primary model, inherited from defaults; null when none is chosen. */
 export function resolveAgentModelPrimary(config: Record<string, unknown> | null, agentId: string) {
   const { entry, defaults } = resolveAgentConfig(config, agentId);
   return resolveModelPrimary(entry?.model) ?? resolveModelPrimary(defaults?.model);
 }
 
-/** Resolves the effective skill allowlist, including inherited agent defaults. */
 export function resolveAgentSkillsFilter(config: Record<string, unknown> | null, agentId: string) {
   const resolved = resolveAgentConfig(config, agentId);
   const skills = Array.isArray(resolved.entry?.skills)
@@ -244,8 +240,6 @@ function resolveEffectiveModelFallbacks(
   entryModel?: unknown,
   defaultModel?: unknown,
 ): string[] | null {
-  // An agent-owned primary is strict; only an inherited primary can use
-  // the global fallback chain, matching the Gateway's model routing.
   return (
     resolveModelFallbacks(entryModel) ??
     (resolveModelPrimary(entryModel) ? [] : resolveModelFallbacks(defaultModel))

@@ -92,7 +92,6 @@ it.each(["recovery", "direct"])(
     }
     let recoveredIds: string[] = [];
     const unsubscribe = subscribeStoredChatOutboxChanges(() => {
-      // Recovery publishes before the pane's account-change lifecycle.
       host.chatQueue = loadChatComposerState(host, host.sessionKey).snapshot?.queue ?? [];
       recoveredIds = host.chatQueue.map((item) => item.id);
       switchAccount();

@@ -64,7 +64,6 @@ export function createActivityContext(
     nativeDeviceSettings: null,
     nativeNotifications: null,
   });
-  // Unsupported fields are runtime markers; the proxy always throws before returning them.
   return new Proxy(context, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver);

@@ -20,8 +20,6 @@ describe("stale runtime build contribution", () => {
     expect(contribution).toBeDefined();
     runCoreContributionHealth.mockClear();
 
-    // A plain `openclaw doctor` never enters structured repair, so the
-    // contribution itself has to execute the check or it reports nothing.
     await contribution?.run({ prompter: { shouldRepair: false } } as DoctorHealthFlowContext);
 
     expect(runCoreContributionHealth).toHaveBeenCalledTimes(1);

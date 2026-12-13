@@ -331,7 +331,6 @@ describe("X budgeted event transport", () => {
               cancel: () => closed.resolve(),
             }),
           );
-          // Real fetch responses pass through asynchronous SDK body wrappers.
           return responseWithRelease(responseWithRelease(response, releaseBody), releaseBody);
         }
         if (url.pathname === "/2/tweets") {
