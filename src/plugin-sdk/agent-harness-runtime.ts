@@ -829,3 +829,5 @@ export const toolPolicy = Object.freeze({
   expandToolGroups,
   filterToolOperations,
 });
+
+export { projectSemanticSkillPrompt } from "../skills/loading/semantic-skill-prompt.js";
