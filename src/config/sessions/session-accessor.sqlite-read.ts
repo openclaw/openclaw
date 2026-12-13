@@ -590,11 +590,15 @@ export function findAssistantTranscriptEventInDatabase(
   return findTranscriptEventInDatabase(database, sessionId, matches, matches, { afterSeq });
 }
 
-export function findLatestTranscriptEventInDatabase(
+export function findLatestTranscriptMessageEventInDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
 ): { event: TranscriptEvent } | undefined {
-  return findTranscriptEventInDatabase(database, sessionId, () => true);
+  return findTranscriptEventInDatabase(
+    database,
+    sessionId,
+    (event) => readTranscriptEventMessage(event) !== undefined,
+  );
 }
 
 export function readTranscriptEventMessage(

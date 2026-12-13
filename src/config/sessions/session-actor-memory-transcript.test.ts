@@ -536,4 +536,41 @@ describe("memory actor transcript", () => {
       truncated: true,
     });
   });
+
+  it("keeps a duplicate ACP repost out of incognito unread activity", async () => {
+    const { write } = await fixture();
+    const reply = "Report received";
+    const post = async (text: string, eventId: string, now: number) => {
+      const accepted = await write(
+        {
+          message: {
+            role: "assistant",
+            provider: "openclaw",
+            model: "gateway-injected",
+            content: [{ type: "text", text }],
+            timestamp: now,
+          },
+          eventId,
+          now,
+        },
+        { touchSessionEntry: true },
+      );
+      return accepted.receipt.postimage.entry;
+    };
+    await write({
+      message: {
+        role: "assistant",
+        provider: "openclaw",
+        model: "acp-runtime",
+        content: [{ type: "text", text: reply }],
+        timestamp: 2,
+      },
+      eventId: "acp-reply",
+      now: 2,
+    });
+    expect((await post(reply, "acp-duplicate", 3)).lastActivityAt).toBeUndefined();
+    expect((await post("Report received again", "acp-distinct", 4)).lastActivityAt).toBeGreaterThan(
+      0,
+    );
+  });
 });

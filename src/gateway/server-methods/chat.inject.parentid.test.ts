@@ -3,6 +3,7 @@ import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
+  appendTranscriptEvent,
   appendTranscriptMessage,
   loadSessionEntry,
   loadTranscriptEvents,
@@ -216,12 +217,30 @@ it.each([
 );
 
 it.each([
-  { label: "keeps an ACP delivery duplicate out of unread activity", duplicate: true },
-  { label: "counts a distinct post after an ACP delivery as unread activity", duplicate: false },
-])("$label", ({ duplicate }, test) =>
+  {
+    label: "keeps an ACP delivery duplicate out of unread activity",
+    duplicate: true,
+    bookkeeping: false,
+  },
+  {
+    label: "counts a distinct post after an ACP delivery as unread activity",
+    duplicate: false,
+    bookkeeping: false,
+  },
+  {
+    label: "keeps a duplicate out of unread activity after an ACP bookkeeping entry",
+    duplicate: true,
+    bookkeeping: true,
+  },
+  {
+    label: "counts a distinct post after an ACP bookkeeping entry as unread activity",
+    duplicate: false,
+    bookkeeping: true,
+  },
+])("$label", ({ duplicate, bookkeeping }, test) =>
   withOpenClawTestState(
     {
-      label: duplicate ? "chat-inject-acp-duplicate" : "chat-inject-acp-distinct",
+      label: `chat-inject-acp-${duplicate ? "duplicate" : "distinct"}${bookkeeping ? "-bookkeeping" : ""}`,
       scenario: "minimal",
     },
     async (state) => {
@@ -248,6 +267,16 @@ it.each([
           timestamp: settled,
         },
       });
+      if (bookkeeping) {
+        expect(
+          await appendTranscriptEvent(fixture, {
+            type: "future-metadata",
+            id: "acp-bookkeeping",
+            parentId: null,
+            future: "bookkeeping",
+          }),
+        ).toBe(true);
+      }
       const text = duplicate ? reply : "Report received again";
       expect(
         await appendInjectedAssistantMessageToTranscript({

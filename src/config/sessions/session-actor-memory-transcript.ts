@@ -315,6 +315,17 @@ export function createSessionActorMemoryTranscript(options: {
           throw new Error(error ?? opts.acceptedResultGuard.errorMessage);
         }
       }
+      const previousTranscriptMessageEvent = selectSessionTranscriptTreePathNodes(
+        tree(),
+        tree().leafId,
+      ).findLast(
+        ({ entry: event }) =>
+          isRecord(event) && event.type === "message" && isRecord(event.message),
+      )?.entry;
+      const previousTranscriptMessage =
+        isRecord(previousTranscriptMessageEvent) && isRecord(previousTranscriptMessageEvent.message)
+          ? previousTranscriptMessageEvent.message
+          : undefined;
       const transactionVersion = version();
       let custody: SessionPendingInputWorkerReceipt | undefined;
       const appendedMessages: TranscriptMessageAppendResult<unknown>[] = [];
@@ -408,6 +419,7 @@ export function createSessionActorMemoryTranscript(options: {
         appendedMessages,
         currentEntry: requireEntry(),
         expectedSessionState: opts.expectedSessionState,
+        previousTranscriptMessage,
         sessionLifecyclePatch: opts.sessionLifecyclePatch,
         touchSessionEntry: opts.touchSessionEntry,
       });
