@@ -552,6 +552,11 @@ it.each([
     "C:\\work\\project",
   ],
   [
+    "a Windows path rooted on the device folder's drive",
+    () => "\\work\\project\\docs\\mobile.png",
+    "D:\\work\\project",
+  ],
+  [
     "a Windows UNC path",
     () => "\\\\server\\share\\project\\docs\\mobile.png",
     "\\\\server\\share\\project",

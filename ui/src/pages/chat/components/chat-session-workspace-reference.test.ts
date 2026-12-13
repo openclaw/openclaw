@@ -215,6 +215,34 @@ describe("session workspace file reference resolution", () => {
     });
   });
 
+  it("opens the unique nested match of a bare filename in a rootless device folder", async () => {
+    const files: Record<string, string> = { "docs/report.md": "# Device report" };
+    const getFile = vi.fn<SessionWorkspaceHost["sessions"]["getFile"]>(async (sessionKey, path) => {
+      const content = files[path];
+      if (content === undefined) {
+        throw missingFileError();
+      }
+      return { sessionKey, file: textFile(path, content, { workspacePath: path }) };
+    });
+    const listFiles = vi.fn().mockResolvedValue({
+      sessionKey: "agent:main:current",
+      files: [],
+      browser: {
+        path: "",
+        search: "report.md",
+        entries: [{ path: "docs/report.md", name: "report.md", kind: "file" }],
+      },
+    });
+    const state = createReferenceState(createSessionCapabilityFixture({ getFile, listFiles }));
+
+    void openSessionWorkspaceFile(state, { path: "report.md" });
+
+    expect(await loadedSidebarContent(state)).toMatchObject({ rawText: "# Device report" });
+    expect(getFile).toHaveBeenLastCalledWith("agent:main:current", "docs/report.md", {
+      agentId: "main",
+    });
+  });
+
   it("uses the resolved nested path for oversized-file metadata", async () => {
     const nestedPath = "labs/output/REPORT.md";
     const getFile = vi.fn<SessionWorkspaceHost["sessions"]["getFile"]>(async (sessionKey, path) => {

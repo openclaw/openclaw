@@ -32,6 +32,13 @@ function folderPath(folder: DeviceFolder) {
   return path.posix.isAbsolute(folder.path) ? path.posix : path.win32;
 }
 
+function resolveDevicePath(source: string, folder: DeviceFolder): string {
+  const paths = folderPath(folder);
+  const drivePath =
+    paths === path.win32 && /^[\\/][a-z]:[\\/]/i.test(source) ? source.slice(1) : source;
+  return paths.resolve(folder.path, drivePath);
+}
+
 export function resolveDeviceFolderMediaSource(source: string, folder: DeviceFolder): string {
   return folderPath(folder).resolve(folder.path, source);
 }
@@ -61,7 +68,7 @@ export function deviceFolderAbsolutePath(source: string, folder: DeviceFolder): 
   if (!paths.isAbsolute(source)) {
     return undefined;
   }
-  const resolved = paths.resolve(source);
+  const resolved = resolveDevicePath(source, folder);
   return paths === path.win32
     ? resolved.replace(/^[a-z]:/, (drive) => drive.toUpperCase())
     : resolved;
@@ -84,7 +91,7 @@ export function deviceFolderRelativePath(source: string, folder: DeviceFolder): 
   if (!paths.isAbsolute(source)) {
     return undefined;
   }
-  const relative = paths.relative(folder.path, paths.resolve(source));
+  const relative = paths.relative(folder.path, resolveDevicePath(source, folder));
   if (
     !relative ||
     relative === ".." ||

@@ -512,7 +512,7 @@ async function readSessionFileReference(
     }
     const listing = await state.sessions.listFiles(sessionKey, { agentId, path: "", search: path });
     const browser = listing?.browser;
-    if (!listing?.root || !browser || browser.truncated) {
+    if (!browser || browser.truncated) {
       throw error;
     }
     const matches = browser.entries.filter((entry) => entry.kind === "file" && entry.name === path);
