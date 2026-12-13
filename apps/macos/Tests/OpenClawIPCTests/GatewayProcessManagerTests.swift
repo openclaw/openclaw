@@ -125,7 +125,7 @@ struct GatewayProcessManagerTests {
 
     @Test(.testWaitLimit, arguments: [
         "outage", "replacement", "fast-return", "late-ready", "fast-late-ready", "overlapping-absence", "failed-audit",
-        "invalid-before-probe", "invalid-during-wait", "retry-during-wait", "concurrent-ready",
+        "invalid-before-probe", "invalid-during-wait", "retry-during-wait", "concurrent-ready", "stable-pid",
     ])
     func `app recovery waits for an external Gateway to return without launching a child`(scenario: String) async throws {
         let port = try self.availableGatewayPort()
@@ -136,13 +136,15 @@ struct GatewayProcessManagerTests {
             childStarts += 1
             throw CocoaError(.userCancelled)
         })
-        let lateReady = scenario == "late-ready" || scenario == "fast-late-ready"
-        let fastReturn = scenario == "fast-return" || scenario == "fast-late-ready"
+        let stablePID = scenario == "stable-pid"
+        let returnedPID: Int32 = stablePID ? 4343 : 4545
+        let fastLateReady = scenario == "fast-late-ready" || stablePID
+        let lateReady = scenario == "late-ready" || fastLateReady
+        let fastReturn = scenario == "fast-return" || fastLateReady
         let overlappingAbsence = scenario == "overlapping-absence"
         let concurrentReady = scenario == "concurrent-ready"
         let replacementListening = Mutex(false)
         let releaseHello = AsyncTestGate()
-        let firstReplacementHealth = AsyncTestGate()
         let replacementHealthRequests = Mutex(0)
         let session = GatewayTestWebSocketSession {
             guard replacementListening.withLock({ $0 }) else { return self.gatewayTask(healthSucceedsAfter: 0) }
@@ -150,7 +152,6 @@ struct GatewayProcessManagerTests {
                 healthSucceedsAfter: 0,
                 coreReadiness: concurrentReady ? [true, false] : (lateReady ? [false, true] : []),
                 connectGate: releaseHello,
-                firstHealthRequest: firstReplacementHealth,
                 onHealthRequest: { replacementHealthRequests.withLock { $0 += 1 } })
         }
         let connection = GatewayConnection(
@@ -203,10 +204,10 @@ struct GatewayProcessManagerTests {
                     #expect(manager?.status == .stopped, "The hello must join publication of the old absence")
                 }
                 return PortGuardian.recoveryListenerPresence(from: .init(
-                    stdout: "p4545\nf12\n", stderr: "", exitCode: 0, timedOut: false, success: true,
+                    stdout: "p\(returnedPID)\nf12\n", stderr: "", exitCode: 0, timedOut: false, success: true,
                     errorMessage: nil, preflightError: nil, terminationSignal: nil))
             }
-            await PortGuardian.shared.setTestingDescriptor(nil, forPort: port)
+            if !stablePID { await PortGuardian.shared.setTestingDescriptor(nil, forPort: port) }
 
             if scenario == "invalid-before-probe" || scenario == "invalid-during-wait" {
                 if scenario == "invalid-during-wait" {
@@ -237,7 +238,7 @@ struct GatewayProcessManagerTests {
                 generation = manager.gatewayStartGeneration
             }
             let outageSteps: [Int] = switch scenario {
-            case "fast-return", "fast-late-ready", "overlapping-absence": []
+            case "fast-return", "fast-late-ready", "stable-pid", "overlapping-absence": []
             case "outage": [20, 20, 20]
             default: [60]
             }
@@ -274,15 +275,11 @@ struct GatewayProcessManagerTests {
             manager._testClearControlChannelRefreshForces()
             let control = ControlChannel(gateway: connection, processManager: manager, endpointRevision: { 1 })
             do {
-                // The debug subscriber barrier uses a non-cancellable continuation. On suite timeout only,
-                // register a temporary subscriber to drain it; never issue a handshake after cancellation.
-                await withTaskCancellationHandler {
-                    await connection._test_waitForSubscriber()
-                } onCancel: {
-                    Task { _ = await connection.subscribe() }
+                try await self.waitForControlSubscription(on: connection)
+                if !stablePID {
+                    await PortGuardian.shared.setTestingDescriptor(
+                        self.gatewayDescriptor(pid: returnedPID), forPort: port)
                 }
-                try Task.checkCancellation()
-                await PortGuardian.shared.setTestingDescriptor(self.gatewayDescriptor(pid: 4545), forPort: port)
                 if fastReturn {
                     try #require(self.displaysAttachedPID(4343, manager: manager))
                     #expect(emptyProbes == 0)
@@ -324,17 +321,18 @@ struct GatewayProcessManagerTests {
                     // The hello's own response is coreReady:false; only the queued receipt can attach.
                     releasePresence.open()
                     try await TestWait.value(of: receipt, "ready receipt joined the pending hello")
-                    try #require(self.displaysAttachedPID(4545, manager: manager))
+                    try #require(self.displaysAttachedPID(returnedPID, manager: manager))
                 }
                 if lateReady {
-                    try await firstReplacementHealth.wait("replacement hello's readiness probe")
                     if let probe = manager.gatewayStartTask {
                         try await TestWait.value(of: probe, "one-shot hello probe to finish")
                     }
                     await manager.waitForStartupAttempt()
+                    try #require(replacementHealthRequests.withLock { $0 } == 1)
                     try #require(manager.status == .stopped)
                     #expect(manager.existingGatewayDetails == nil)
                     #expect(manager.gatewayOwnership?.installation == .external)
+                    #expect(manager.desiredActive)
                     clock.advance(by: .seconds(7))
                     try #require(manager.status == .stopped)
                     #expect(manager.existingGatewayDetails == nil)
@@ -342,12 +340,12 @@ struct GatewayProcessManagerTests {
                     #expect(manager.gatewayOwnership?.installation == .external)
                     #expect(childStarts == 0)
                     if fastReturn { #expect(emptyProbes == 0) }
-                    #expect(replacementHealthRequests.withLock { $0 } == 1)
                     // HealthStore reads this same lease later; no activation, retry or second hello.
-                    _ = try await control.health(ifCurrentServerLease: newLease)
+                    let data = try await control.health(ifCurrentServerLease: newLease)
+                    #expect(try JSONDecoder().decode([String: Bool].self, from: data)["coreReady"] == true)
                 }
-                try await TestWait.observed("replacement Gateway attached with PID 4545") {
-                    self.displaysAttachedPID(4545, manager: manager)
+                try await TestWait.observed("replacement Gateway attached with PID \(returnedPID)") {
+                    self.displaysAttachedPID(returnedPID, manager: manager)
                 }
                 await manager.waitForStartupAttempt()
                 let replacementSocket = try #require(session.latestTask())
@@ -369,7 +367,7 @@ struct GatewayProcessManagerTests {
                 throw error
             }
             await control.disconnect()
-            if overlappingAbsence || concurrentReady || scenario == "fast-late-ready" { return }
+            if overlappingAbsence || concurrentReady || fastLateReady { return }
 
             // Exercise explicit Stop/Retry during a second outage, after the snapshot-driven return.
             manager.recoveryListenerPresence = { _ in .absent }
@@ -400,6 +398,83 @@ struct GatewayProcessManagerTests {
             #expect(manager.gatewayStartGeneration > stoppedGeneration)
             manager.setActive(false)
             await manager.waitForStartupAttempt()
+        }
+    }
+
+    @Test(.testWaitLimit)
+    func `health from a changed route on the same port cannot reattach a local listener`() async throws {
+        let port = try self.availableGatewayPort()
+        let localURL = try #require(URL(string: "ws://127.0.0.1:\(port)"))
+        let otherURL = try #require(URL(string: "ws://127.0.0.2:\(port)"))
+        let source = GatewayConnectionEndpointSource(endpoint: .init(
+            config: (localURL, nil, nil), routeAuthority: nil, revision: 1))
+        let revision: @Sendable () -> UInt64 = { source.snapshot().revision! }
+        let healthRequests = Mutex(0)
+        let session = GatewayTestWebSocketSession {
+            self.gatewayTask(healthSucceedsAfter: 0, coreReadiness: [true], onHealthRequest: {
+                healthRequests.withLock { $0 += 1 }
+            })
+        }
+        let connection = GatewayConnection(
+            testEndpointProvider: { source.snapshot() }, currentEndpointRevision: revision,
+            sessionBox: WebSocketSessionBox(session: session))
+        var childStarts = 0
+        let manager = GatewayProcessManager(childSupervisor: GatewayChildSupervisor(launcher: { _ in
+            childStarts += 1
+            throw CocoaError(.userCancelled)
+        }))
+        manager.setTestingConnection(connection)
+        manager.setTestingSkipControlChannelRefresh(true)
+
+        try await self.withAttachedExternalGateway(port: port, connection: connection, manager: manager) {
+            let original = try #require(await connection.captureServerLease())
+            try #require(original.route.url == localURL)
+            try #require(original.endpointRevision == 1)
+            await PortGuardian.shared.setTestingDescriptor(nil, forPort: port)
+            manager.recoveryListenerPresence = { _ in .absent }
+            manager.setActive(true, source: .recovery)
+            await manager.waitForStartupAttempt()
+            try #require(manager.status == .stopped)
+
+            source.setEndpoint(.init(config: (otherURL, nil, nil), routeAuthority: nil, revision: 2))
+            try await connection.adoptSelectedEndpoint()
+            await PortGuardian.shared.setTestingDescriptor(self.gatewayDescriptor(pid: 4545), forPort: port)
+            manager.recoveryListenerPresence = { _ in .present }
+            let beforeHello = healthRequests.withLock { $0 }
+            let control = ControlChannel(gateway: connection, processManager: manager, endpointRevision: revision)
+            do {
+                try await self.waitForControlSubscription(on: connection)
+                // Connect on the new route without a health request or process-manager recovery.
+                _ = try await connection.request(method: "status", params: nil, retryTransportFailures: false)
+                try await TestWait.observed("Control received the changed-route hello") { control.state == .connected }
+                let current = try #require(await connection.captureServerLease())
+                try #require(current.endpointRevision == 2)
+                try #require(current.route.url == otherURL)
+                try #require(current.route.url.port == original.route.url.port)
+                try #require(current.route != original.route)
+                try #require(connection.serverLeaseMatchesCurrentState(current))
+                // Control schedules this read at the end of its native snapshot handler.
+                let snapshotRead = try #require(control.gatewayAccentReadTask)
+                try await TestWait.value(of: snapshotRead, "changed-route snapshot read to finish")
+                await manager.waitForStartupAttempt()
+                #expect(healthRequests.withLock { $0 } == beforeHello)
+                #expect(manager.status == .stopped)
+
+                let data = try await control.health(ifCurrentServerLease: current)
+                try #require(try JSONDecoder().decode([String: Bool].self, from: data)["coreReady"] == true)
+                await manager.waitForStartupAttempt()
+                #expect(healthRequests.withLock { $0 } == beforeHello + 1)
+                #expect(manager.status == .stopped)
+                #expect(manager.existingGatewayDetails == nil)
+                #expect(manager.desiredActive)
+                #expect(manager.gatewayOwnership?.port == port)
+                #expect(manager.gatewayOwnership?.installation == .external)
+                #expect(childStarts == 0)
+            } catch {
+                await control.disconnect()
+                throw error
+            }
+            await control.disconnect()
         }
     }
 
@@ -904,6 +979,17 @@ struct GatewayProcessManagerTests {
         manager.setTestingConnection(connection)
         manager.setTestingSkipControlChannelRefresh(true)
         return (session, connection, manager)
+    }
+
+    private func waitForControlSubscription(on connection: GatewayConnection) async throws {
+        // The debug subscriber barrier uses a non-cancellable continuation. On suite timeout only,
+        // register a temporary subscriber to drain it; never issue a handshake after cancellation.
+        await withTaskCancellationHandler {
+            await connection._test_waitForSubscriber()
+        } onCancel: {
+            Task { _ = await connection.subscribe() }
+        }
+        try Task.checkCancellation()
     }
 
     private func displaysAttachedPID(_ pid: Int32, manager: GatewayProcessManager) -> Bool {
