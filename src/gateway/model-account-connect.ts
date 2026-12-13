@@ -120,8 +120,6 @@ async function resolveLinkableAuthProfileProvider(
 }
 
 function resolveSharedAuthProfileProvider(cfg: OpenClawConfig, authProfileId: string) {
-  // Stored credentials and config-only routes (e.g. aws-sdk) remain linkable;
-  // the caller cannot claim a provider the selected profile does not satisfy.
   const store = ensureAuthProfileStoreWithoutExternalProfiles(resolveSharedMainAuthAgentDir(), {
     readOnly: true,
   });
@@ -137,7 +135,6 @@ function requireLinkableProvider(provider: string | undefined, authProfileId: st
   return provider;
 }
 
-/** One Gateway lifetime owns sign-in steps and authority; provider methods only stage credentials. */
 export function createModelAccountConnectService(options: {
   getConfig: () => OpenClawConfig;
   onChanged?: () => void;
@@ -155,12 +152,9 @@ export function createModelAccountConnectService(options: {
   };
 
   const finish = (operation: ConnectOperation, result: TerminalResult): TerminalResult => {
-    // An acknowledged commit wins over cancellation that raced its worker reply.
     if (operation.terminal && result.status !== "connected") {
       return operation.terminal;
     }
-    // Revoke before aborting provider I/O. A late callback must never regain
-    // commit authority, including when the provider ignores cancellation.
     operation.terminal = result;
     clearTimeout(operation.timeout);
     operation.session?.cancel();
@@ -225,7 +219,6 @@ export function createModelAccountConnectService(options: {
     if (result.status !== "connected") {
       return result;
     }
-    // Replays retain the committed account, but never replay an obsolete default link.
     assertRunning(action);
     const links = await listUserProfileAuthLinksAsync(operation.owner);
     assertRunning(action);
@@ -522,14 +515,10 @@ export function createModelAccountConnectService(options: {
       }
       const method = resolvedMethod;
       operation.session = new WizardSession(async (prompter, signal) => {
-        // Constructor runners start immediately; yield until the operation owns
-        // its session so synchronous provider failures can also be cancelled.
         await Promise.resolve();
         let failure: "exchange" | "unavailable" = "exchange";
         try {
           assertLive(operation);
-          // Reconnect may reuse only this person's selected private registration.
-          // Shared gateway profiles never enter a personal provider login context.
           const selected = await readSelectedUserModelAccountAsync(operation.owner, provider, {
             context,
           });
@@ -566,8 +555,6 @@ export function createModelAccountConnectService(options: {
             finish(operation, { status: "failed", reason: "identity" });
             return;
           }
-          // The private store repeats this guard inside its synchronous commit.
-          // Config patches, shared profile IDs, and global defaults are not applied.
           failure = "unavailable";
           operation.settlement = retainWrite(async () => {
             const connected = await connectUserModelAccountAsync(
@@ -623,8 +610,6 @@ export function createModelAccountConnectService(options: {
       }
       const step = operation.session?.getCurrentStep();
       if (!operation.session || step?.id !== stepId || step.type === "progress") {
-        // A browser callback can retire the displayed prompt before its answer
-        // arrives. Ignore that value without cancelling the advancing sign-in.
         const result = await projectResultAsync(action, operation);
         return result.status === "pending"
           ? { ...result, error: "This step has changed. Follow the current sign-in instructions." }
@@ -634,8 +619,6 @@ export function createModelAccountConnectService(options: {
         registerSecretValueForRedaction(value);
       }
       operation.answerAction = action;
-      // Bind the answerer's authority before resolving the provider's prompt;
-      // its continuation may commit before this await returns.
       const error = await operation.session.answer(stepId, value);
       assertRunning(action);
       const result = await projectResultAsync(action, operation);
@@ -657,8 +640,6 @@ export function createModelAccountConnectService(options: {
     supersede: (owner: string, provider: string) => supersede(owner, provider),
     async stop(): Promise<void> {
       beginClose();
-      // Provider I/O may ignore cancellation; only accepted persistence retains
-      // settlement ownership and must finish before the state workers close.
       await Promise.allSettled(pendingWrites);
       operations.clear();
     },

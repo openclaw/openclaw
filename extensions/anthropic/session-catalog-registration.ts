@@ -41,8 +41,6 @@ function isClaudeSessionCatalogEnabled(pluginConfig: unknown): boolean {
   );
 }
 
-// Node declarations expose catalog commands only when this machine owns a
-// Claude session store; otherwise the gateway must skip the node capability.
 function claudeProjectsAvailable(env: NodeJS.ProcessEnv): boolean {
   const homeDir = resolveClaudeCatalogHomeDir(env);
   const configDir = env.CLAUDE_CONFIG_DIR?.trim();
@@ -67,7 +65,6 @@ function registerClaudeSessionCatalog(api: OpenClawPluginApi): void {
   const provider: SessionCatalogProvider = {
     id: "claude",
     label: "Claude Code",
-    sessionEntryScope: { pluginOwnerId: api.id, cliBackend: CLAUDE_CLI_BACKEND_ID },
     supportsProcessHomeIsolation: true,
     automaticExportHosts: () => [CLAUDE_LOCAL_SESSION_HOST_ID],
     resolveCreateSession: ({ agentId }) =>

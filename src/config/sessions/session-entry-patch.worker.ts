@@ -18,7 +18,6 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseAdmissionRestriction } from "../../state/openclaw-agent-execution-domain.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
-import { captureTrajectoryRuntimeRetentionMetadataMutation } from "../../trajectory/runtime-retention.sqlite.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
 import {
   applySessionEntryPatchInDatabase,
@@ -64,7 +63,6 @@ export type SessionWorkerDatabaseBinding = {
   ): void;
 };
 
-/** Private write domains borrow one canonical connection and its admission lifecycle. */
 export function bindSessionWorkerBackend<Operations extends SqliteWorkerOperations>(
   input: { agentId: string },
   bound: SessionWorkerDatabaseBinding,
@@ -90,7 +88,6 @@ export function bindSessionWorkerBackend<Operations extends SqliteWorkerOperatio
   });
 }
 
-/** Connection-bound domains share the executor's transaction and publication grants. */
 function createSessionWorkerOperationContext(
   database: OpenClawAgentDatabase,
   options: AgentWorkerOperationContext["options"],
@@ -187,13 +184,8 @@ export function commitSessionEntryPatch(
       ? actorPatch.readPredicate(input.shouldCommitIf)
       : readSessionEntryPatchPredicate(database, input.sessionKey, input.shouldCommitIf);
     if (!predicate.matches) {
-      // A false predicate precedes CAS and the throwing guard, including for a null patch.
       result = { kind: "session-entry-patch", entry: null, applied: false };
     } else {
-      const publishRetention =
-        "operation" in input || input.next
-          ? captureTrajectoryRuntimeRetentionMetadataMutation(database.db)
-          : undefined;
       const options = {
         consumePendingReset: input.consumePendingReset,
         providerReviewMutation: input.providerReviewMutation,
@@ -298,10 +290,6 @@ export function commitSessionEntryPatch(
             { captureFullFacts: true, postimages: mutation.postimages },
           )
         : undefined;
-      // Publish after every patch-owned write, including commit-receipt preparation.
-      if (mutation.identity) {
-        publishRetention?.();
-      }
       if (publication && mutation.postimages) {
         actorPatch?.publish(mutation.postimages, publication);
       }
@@ -363,7 +351,6 @@ export function transferSessionEntryWorkerCandidate<Receipt extends object>(
   result: { kind: string; publication?: SessionEntryReplacementPublication },
   wrapReceipt?: (receipt: SessionEntryPatchReceipt) => Receipt,
 ): SessionEntryPatchReceipt | Receipt {
-  // Deliver the exact candidate before COMMIT; the small native receipt certifies it afterward.
   const transfer = createSqliteWorkerTransferOwner();
   const transcriptPublication = readStagedSessionTranscriptAuthority(database);
   const candidate = transcriptPublication ? { ...result, transcriptPublication } : result;
@@ -400,7 +387,6 @@ export function transferSessionEntryWorkerCandidate<Receipt extends object>(
     };
     const publication = wrapReceipt ? wrapReceipt(receipt) : receipt;
     deferSqliteWorkerCommitReceipt(database.db, publication);
-    // The last data frame and end marker share the final live-authority grant.
     admit("commit", { ...publication, transfer: { handle, frames: finalFrames } });
     return publication;
   } finally {

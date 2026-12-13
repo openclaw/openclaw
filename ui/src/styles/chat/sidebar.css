@@ -15,10 +15,6 @@
   min-height: 28px;
   padding: 5px;
 }
-/* The workspace rail docks flush to the window edge like the terminal panel:
-   drop the chat content's right gutter and square the card's right corners in
-   both rail states. Guarded to wide viewports; narrow ones keep the gutter
-   because the rail presents as a bottom strip there. */
 @media (min-width: 1121px) {
   .content--chat.content--workbench .chat {
     border-top-right-radius: 0;
@@ -37,7 +33,6 @@
 
 .chat-main,
 .chat-main__conversation-column {
-  /* Positioning context for floating overlays and the optional session rail. */
   position: relative;
   display: flex;
   flex-direction: column;
@@ -55,11 +50,6 @@
   min-height: 0;
 }
 
-/* Header-to-transcript blend. It stops one thread gutter short of both pane
-   edges: the transcript's scrollbar lives in that strip, and a full-width
-   overlay paints over the thumb's top (it vanishes under the fade while
-   scrolling). Transcript content never enters the gutter, so nothing escapes
-   the blend. Both edges stay symmetric so RTL keeps the same clearance. */
 .chat-main__conversation::before {
   content: "";
   position: absolute;
@@ -67,8 +57,6 @@
   inset: 0 var(--chat-thread-gutter) auto;
   height: 24px;
   pointer-events: none;
-  /* Panes that tint their backdrop (Incognito) hand in the tint so the blend
-     matches it; resolved here, where the pane surface is defined. */
   --chat-header-blend-color: color-mix(
     in srgb,
     var(--chat-header-tint, transparent) var(--chat-header-tint-strength, 0%),
@@ -91,7 +79,6 @@
   }
 }
 
-/* New Session attachments use these wrappers before the Chat panels load. */
 .sidebar-panel {
   display: flex;
   flex-direction: column;
@@ -136,7 +123,6 @@
   overflow: auto;
   padding: 16px;
 
-  /* Embedded viewers own their content insets; the panel must not inset the frame. */
   &[data-flush] {
     padding: 0;
   }
@@ -152,8 +138,6 @@
   border-radius: 0;
 }
 
-/* Full-height panel kinds need a bounded wrapper so their inner content can
-   shrink and scroll instead of expanding past the rail. */
 .sidebar-panel-host--fill,
 .session-discussion__open,
 .sidebar-pdf-preview {
@@ -216,7 +200,6 @@
   color: var(--text);
 }
 
-/* Code syntax palette is shared with highlighted message code via base tokens. */
 :is(.file-view, .code-highlight) .tok-comment {
   color: var(--muted);
   font-style: italic;
@@ -338,7 +321,6 @@
   text-transform: none;
 }
 
-/* Cards retain their inset; document rails and unframed readers fill the pane. */
 .sidebar-panel-host--fill:not(.sidebar-panel-host--mobile-reader) .sidebar-attachment-preview {
   .sidebar-attachment-preview__markdown,
   .chat-assistant-attachment-card,
@@ -433,7 +415,6 @@
   padding: 16px;
 }
 
-/* Match the native player's 48px control row and 4px track, without interactive placeholders. */
 .chat-video-skeleton {
   position: absolute;
   inset: 0;
@@ -451,7 +432,6 @@
   animation: fade-in 0s 150ms forwards;
 }
 
-/* Keep loading paint local: aria-busy on large lists must not restyle every SVG. */
 .chat-assistant-attachment-card--video.chat-assistant-attachment-card--loading {
   video {
     opacity: 0;

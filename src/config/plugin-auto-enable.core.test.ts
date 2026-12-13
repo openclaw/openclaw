@@ -43,7 +43,6 @@ vi.mock("../channels/plugins/package-state-probes.js", async (importOriginal) =>
       ...args: Parameters<typeof actual.listBundledChannelIdsForPackageState>
     ) => {
       const channelIds = actual.listBundledChannelIdsForPackageState(...args);
-      // Declare the synthetic checker; discovery still controls its candidacy.
       return args[0] === "configuredState" ? [...channelIds, "cache-channel"] : channelIds;
     },
     hasBundledChannelPackageState: (

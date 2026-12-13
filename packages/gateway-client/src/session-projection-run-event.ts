@@ -24,7 +24,6 @@ export type SessionProjectionRunTransition = {
   currentRun: SessionProjectionRun | undefined;
 };
 
-/** Normalizes Gateway run envelopes once for every browser and terminal adapter. */
 export function reduceSessionProjectionRunEvent(
   projection: SessionProjectionState,
   event: SessionProjectionGatewayRunEvent,

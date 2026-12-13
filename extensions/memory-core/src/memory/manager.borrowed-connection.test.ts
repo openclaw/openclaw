@@ -238,7 +238,6 @@ describe("memory manager agent database lifecycle", () => {
     expect(database.isOpen).toBe(true);
     expect(await fixture.getFreshManager(cfg)).toBe(first);
 
-    // Keep this path worker-only: opening the compatibility reader would mask stale liveness.
     await closeOpenClawAgentDatabasesAsync(fixture.paths.stateDir);
     expect(database.isOpen).toBe(false);
 
@@ -402,7 +401,6 @@ describe("memory manager agent database lifecycle", () => {
     expect(readSource.get(sourcePath)).toBeDefined();
     const changedTime = new Date(Date.now() + 60_000);
     await fs.utimes(transcript, changedTime, changedTime);
-    // Legacy/imported chunks can await a later constructor's provenance reconciliation.
     shared.db
       .prepare(
         "DELETE FROM memory_index_chunk_provenance WHERE chunk_id IN (SELECT id FROM memory_index_chunks WHERE path = ? AND source = 'sessions')",
@@ -772,7 +770,6 @@ describe("memory manager agent database lifecycle", () => {
         }
       } finally {
         vi.restoreAllMocks();
-        // The injected release failure deliberately leaves this fixture-owned handle open.
         if (shadow?.db.isOpen) {
           shadow.owner.release();
         }
@@ -845,8 +842,6 @@ describe("memory manager agent database lifecycle", () => {
       sessionKey,
       messages: [{ role: "user", timestamp: 1, content: "Admitted violet fragment." }],
     });
-    // Under rollback journaling a spilled publication holds EXCLUSIVE while it waits for
-    // admission, so any host read on the agent database fails with SQLITE_BUSY.
     const unavailable = () => {
       throw Object.assign(new Error("database is locked"), {
         code: "ERR_SQLITE_ERROR",

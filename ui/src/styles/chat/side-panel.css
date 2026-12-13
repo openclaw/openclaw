@@ -1,9 +1,5 @@
 @import "./sidebar-panels.css";
 
-/* Width model: the tabs region takes the free space, but the strip itself sizes
-   to its tabs and is the only thing that clips. The new-tab control sits outside
-   that clip, so it hugs the last tab when everything fits and stays pinned at
-   the visible edge once the tabs overflow. */
 .side-panel__header-tabs {
   display: flex;
   min-width: 0;
@@ -28,10 +24,6 @@
   scroll-padding-inline: 6px;
 }
 
-/* Overflow indicator: the edge that still hides tabs fades out, so a partially
-   scrolled pill reads as "more tabs this way" instead of a hard cut or a tab
-   that lost its label. The classes are physical because the masks are: the ref
-   measures client rects so they stay correct under RTL. */
 .side-panel__header .tabstrip.has-scroll-right {
   mask-image: linear-gradient(to right, black calc(100% - 30px), transparent 100%);
 }
@@ -76,8 +68,6 @@
     color 120ms ease;
 }
 
-/* Desktop tabs keep their full chip shape with the smaller control radius,
-   so they read as tabs rather than pills. */
 .side-panel__header .tabstrip.tabstrip--desktop .tabstrip-tab {
   border-radius: var(--radius-sm);
 }
@@ -98,8 +88,6 @@
   transition: opacity 120ms ease;
 }
 
-/* Hide, never unmount: the separators bracketing the active pill keep their
-   width, otherwise switching tabs shifts every neighbour horizontally. */
 .side-panel__header .tabstrip-tab[active] + .tabstrip-tab__close + .tabstrip-separator,
 .side-panel__header .tabstrip-separator:has(+ .tabstrip-tab[active]) {
   opacity: 0;
@@ -288,7 +276,6 @@
   gap: var(--desktop-side-action-gap, var(--rail-header-action-gap));
 }
 
-/* Menu wrappers must not add an inline text baseline to the control row. */
 .sidebar-region--desktop .side-panel__actions > div {
   display: inline-flex;
   align-items: center;
@@ -360,7 +347,6 @@ openclaw-chat-detail-panel,
   display: grid;
   flex-shrink: 0;
   width: min(100%, 320px);
-  /* Center when it fits; overflow starts at the first reachable choice. */
   margin-block: auto;
   gap: 6px;
 }
@@ -519,7 +505,6 @@ openclaw-chat-detail-panel,
 }
 
 .sidebar-region--desktop .side-panel__header--occupied {
-  /* Balance the bottom divider so the controls stay on the shared header axis. */
   padding-top: var(--rail-divider-size);
   border-bottom: var(--rail-divider-size) solid var(--rail-divider-color);
 }
@@ -534,8 +519,6 @@ openclaw-chat-detail-panel,
   color: var(--text);
 }
 
-/* Below changes only the launcher, never a hosted tool's interior. These grids
-   respond to the container's room, independently of the mobile presentation. */
 .sidebar-region--desktop.sidebar-region--bottom .side-panel-launcher {
   width: min(100%, 34rem);
   flex-shrink: 0;
@@ -565,8 +548,6 @@ openclaw-chat-detail-panel,
   gap: 6px 12px;
 }
 
-/* The menu may portal outside the frame; T03 supplies this class only for the
-   desktop position row and keeps its native menu collision handling. */
 .side-panel-position {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

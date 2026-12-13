@@ -174,7 +174,6 @@ describe("createLaneTextDeliverer", () => {
         await options?.promptContextSequence?.finish();
         return { visibleReplySent: true };
       });
-      // Flood waits belong to the account limiter; this bare API only counts attempts.
       expect((await deliverProjectedFinalAnswer(harness, fullAnswer)).kind).toBe("sent");
       expect(attempts).toEqual(["1234567890", renderedSuffix, renderedSuffix, renderedSuffix]);
       for (const [partIndex, page] of [
@@ -197,7 +196,6 @@ describe("createLaneTextDeliverer", () => {
     }
   });
 
-  // A lost first send retains the final only when that send carried the final itself.
   it.each([
     [HELLO_FINAL, "preview-retained", 0],
     ["Hello", "sent", 1],

@@ -76,7 +76,6 @@ describe("plugin build manifest publication", () => {
     "creates a manifest under isolated umask $mask",
     async ({ mask, expectedMode }) => {
       const rootDir = tempDirs.make("openclaw-build-manifest-");
-      // umask is process-wide; keep it out of the shared Vitest worker.
       const stdout = execNodeEvalSync(
         `import fs from "node:fs/promises";
 import { writePluginBuildManifest } from ${JSON.stringify(new URL("./plugins-control-ui-build.ts", import.meta.url).href)};
@@ -247,7 +246,6 @@ export function mount(container: HTMLElement, context: { props: { label: string 
 export { flush };
 `,
     );
-    // A plain TS entry must also discover TSX modules imported by the plugin.
     await write(project.rootDir, project.source, 'export * from "./view.tsx";');
     const declaration = await buildPluginControlUi(project);
     const dom = new JSDOM("<body><main></main></body>");
@@ -344,7 +342,6 @@ export { flush };
       "updated dependency",
       "glob dependency",
     ]);
-    // A fresh process must still resolve the previous generation's relative chunks.
     expect(
       JSON.parse(
         execNodeEvalSync(
@@ -440,7 +437,6 @@ export { flush };
       await fs.chmod(stylesheet, 0o600);
       await fs.chmod(script, 0o600);
     }
-    // CSS sorts before JavaScript; reject the later mismatch before normalizing either file.
     await fs.writeFile(script, "export const tampered = true;");
     await expect(buildPluginControlUi(project)).rejects.toThrow(
       "immutable Control UI build was modified",
@@ -462,13 +458,10 @@ export { flush };
     expect(sleep).not.toHaveBeenCalled();
   });
 
-  // Windows chmod only toggles the read-only attribute, so exact POSIX mode bits
-  // are asserted where the Gateway can actually run as a different UID.
   it.skipIf(process.platform === "win32")(
     "normalizes fresh and validated browser generation permissions",
     async () => {
       const project = await fixture();
-      // A restrictive umask on the build host leaves the parent owner-only as well.
       const generations = path.join(project.rootDir, "dist/control-ui");
       await fs.mkdir(generations, { recursive: true, mode: 0o700 });
       const first = await buildPluginControlUi(project);
@@ -484,7 +477,6 @@ export { flush };
       const originalAssets = await Promise.all(assets.map((file) => fs.readFile(file)));
       expect(await Promise.all(assets.map(modeOf))).toEqual(assets.map(() => "644"));
 
-      // A generation published by an earlier build stays reusable and is normalized in place.
       await fs.chmod(generations, 0o700);
       await fs.chmod(generation, 0o700);
       await Promise.all(assets.map((file) => fs.chmod(file, 0o600)));

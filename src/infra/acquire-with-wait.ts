@@ -1,6 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
-/** Retry only acquisition, keeping the deadline independent of wall-clock changes. */
 export async function acquireWithWait<T>(params: {
   acquire: () => T | Promise<T>;
   shouldRetry: (error: unknown) => boolean | { delayMs: number };

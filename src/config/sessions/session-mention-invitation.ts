@@ -5,7 +5,6 @@ import { updateSessionProfileInvolvementInTransaction } from "./session-accessor
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import type { SessionMentionInvitationCommit } from "./session-sharing-authority.types.js";
 
-/** Called only after a fresh original insert, before the transcript transaction commits. */
 export function applySessionMentionInvitationsInTransaction(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,

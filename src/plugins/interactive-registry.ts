@@ -9,14 +9,12 @@ import {
 } from "./runtime.js";
 import type { PluginInteractiveHandlerRegistration } from "./types.js";
 
-/** Registered interactive handler with owning plugin metadata. */
 export type RegisteredInteractiveHandler = PluginInteractiveHandlerRegistration & {
   pluginId: string;
   pluginName?: string;
   pluginRoot?: string;
 };
 
-/** Registration result for plugin interactive namespace handlers. */
 type InteractiveRegistrationResult = {
   ok: boolean;
   error?: string;
@@ -26,7 +24,6 @@ function toPluginInteractiveRegistryKey(channel: string, namespace: string): str
   return `${normalizeOptionalLowercaseString(channel) ?? ""}:${namespace.trim()}`;
 }
 
-/** Resolves a handler from registry-owned registrations without changing global state. */
 export function resolvePluginInteractiveRegistrationsMatch(
   registrations: readonly RegisteredInteractiveHandler[],
   channel: string,
@@ -51,7 +48,6 @@ export function resolvePluginInteractiveRegistrationsMatch(
     : null;
 }
 
-/** Registers one handler whose lifetime follows its owning plugin registry. */
 export function registerPluginInteractiveHandlerInRegistry(
   registry: PluginRegistry,
   pluginId: string,
@@ -91,7 +87,6 @@ export function registerPluginInteractiveHandlerInRegistry(
   return { ok: true };
 }
 
-/** Registers one process-global interactive handler. */
 export function registerPluginInteractiveHandler(
   pluginId: string,
   registration: PluginInteractiveHandlerRegistration,
@@ -105,7 +100,6 @@ export function registerPluginInteractiveHandler(
   );
 }
 
-/** Clears all active plugin interactive handlers. */
 export function clearPluginInteractiveHandlers(): void {
   requireActivePluginChannelRegistry().interactiveHandlers.length = 0;
   clearPluginInteractiveHandlersState();

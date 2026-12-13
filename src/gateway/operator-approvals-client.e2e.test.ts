@@ -34,7 +34,6 @@ async function requestExecApproval(requester: Client, id: string): Promise<void>
       host: "local",
       ask: "always",
       twoPhase: true,
-      // Devices resolve by ID, without a legacy event-delivery route.
       requireDeliveryRoute: false,
       timeoutMs: 60_000,
     }),

@@ -100,7 +100,6 @@ function traffic(value: unknown): ClawRouterPoolTraffic[] {
   }));
 }
 
-/** Select only the public pool contract; upstream additions never leak into RPC results. */
 export function parseClawRouterPool(value: unknown): ClawRouterPool | undefined {
   const root = asOptionalRecord(value);
   if (root?.version !== "clawrouter.pool.v1") {

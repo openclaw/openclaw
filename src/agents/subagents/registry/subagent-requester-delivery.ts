@@ -4,7 +4,6 @@ import {
 } from "../../../sessions/session-controller.mailbox.js";
 import type { SubagentCompletionDeliveryState } from "./subagent-registry-read.types.js";
 
-/** Source custody owns write failures; this join preserves the transport outcome. */
 export function observeSubagentRequesterDelivery(
   input: SessionControllerInput,
   record: (

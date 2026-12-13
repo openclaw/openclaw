@@ -1,4 +1,3 @@
-// Unit test routing globs and boundary/bundled-plugin exclusions.
 import path from "node:path";
 import { BUNDLED_PLUGIN_ROOT_DIR } from "../../scripts/lib/bundled-plugin-paths.mjs";
 import { cliProcessTestFiles } from "./vitest.cli-process-paths.mjs";
@@ -74,7 +73,6 @@ export const unitTestAdditionalExcludePatterns = [
   "src/infra/package-json.test.ts",
   "src/infra/path-env.test.ts",
   "src/infra/stable-node-path.test.ts",
-  "src/node-host/node-worker-publication-merge.test.ts",
   ...bundledPluginDependentUnitTestFiles,
   "src/config/doc-baseline.integration.test.ts",
   "src/config/schema.base.generated.test.ts",
@@ -86,7 +84,6 @@ const normalizeRepoPath = (value) => value.split(path.sep).join("/");
 export function filterUnitConfigTestFiles(files) {
   let candidates = files.map(normalizeRepoPath);
   let exclude = unitTestAdditionalExcludePatterns;
-  // Canonical POSIX paths retain literal equality in both Node and Bun.
   if (
     candidates.length > 1 &&
     (process.platform === "linux" || process.platform === "darwin") &&

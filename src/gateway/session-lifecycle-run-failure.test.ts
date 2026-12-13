@@ -211,7 +211,7 @@ describe("durable pre-reply run failure", () => {
         lastRunError: notice,
         status: "failed",
         endedAt: event.ts,
-        goal: { status: "paused" },
+        goal: { status: "active" },
       });
     });
   });
@@ -240,7 +240,6 @@ describe("durable pre-reply run failure", () => {
               ...target,
               runId: attemptRunId,
               messageChannel: "internal",
-              // Parent completion inputs are optional unless this turn owes a result.
               terminalReplyExpectation: "result-required",
               inputProvenance: {
                 kind: "inter_session",
@@ -528,13 +527,9 @@ describe("durable pre-reply run failure", () => {
         },
         () => persistGatewaySessionLifecycleEvent({ ...target, event }),
       );
-      const pausedGoal = loadSessionEntry(target)?.goal;
-      expect(pausedGoal).toMatchObject({
-        id: "failure-goal",
-        status: "paused",
-        pausedAt: 2_000,
-        lastStatusNote: `Paused after an error. ${error}`,
-      });
+      const goal = loadSessionEntry(target)?.goal;
+      expect(goal).toMatchObject({ id: "failure-goal", status: "active" });
+      expect(goal?.lastStatusNote).toBeUndefined();
       expect(await reports()).toMatchObject([
         {
           type: "custom_message",
@@ -555,7 +550,7 @@ describe("durable pre-reply run failure", () => {
         },
       });
       expect(await reports()).toHaveLength(1);
-      expect(loadSessionEntry(target)?.goal).toEqual(pausedGoal);
+      expect(loadSessionEntry(target)?.goal).toEqual(goal);
     });
   });
 
@@ -651,7 +646,7 @@ describe("durable pre-reply run failure", () => {
         expect(loadSessionEntry(target)).toMatchObject({
           status: "failed",
           lastRunError: expected,
-          goal: { status: "paused", lastStatusNote: `Paused after an error. ${expected}` },
+          goal: { status: "active" },
         });
         expect(await reports()).toMatchObject([
           { content: full ? guidance : expect.not.stringContaining(guidance) },
@@ -797,9 +792,8 @@ describe("durable pre-reply run failure", () => {
       expect(lastRunError).toMatch(/upload failed$/);
       expect(lastRunError?.length).toBeLessThanOrEqual(160);
       const goal = loadSessionEntry(target)?.goal;
-      expect(goal?.status).toBe("paused");
-      expect(goal?.lastStatusNote).toContain(lastRunError);
-      expect(goal?.lastStatusNote).not.toContain(secret);
+      expect(goal?.status).toBe("active");
+      expect(goal?.lastStatusNote).toBeUndefined();
     });
   });
 

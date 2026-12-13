@@ -102,8 +102,6 @@ describe("ChatGPT Responses cached transport", () => {
     try {
       await expectStopped(completeTurn());
       const control = new WeakRef({ unowned: true });
-      // This later timer follows the stream's cooperative timer; the cached native
-      // socket and its real expiry timer remain live through GC.
       await nextTimerTurn(0);
       forceFullGc();
       expect(control.deref()).toBeUndefined();
@@ -170,7 +168,6 @@ describe("ChatGPT Responses cached transport", () => {
     try {
       await expectStopped(runChatgpt(options, simpleContext, loopbackModel));
 
-      // Keep the old lease alive until its replacement owns the cache.
       const abortController = new AbortController();
       const originalTurn = streamOpenAICodexResponses(loopbackModel, simpleContext, {
         ...options,
@@ -338,14 +335,12 @@ describe("ChatGPT Responses cached transport", () => {
       closeOpenAICodexWebSocketSessions(sessionId);
       holdNextReconnect = true;
 
-      // Start loser A; its verifyClient is held so winner B can install the cache entry first.
       const loserResult = runChatgpt(options, simpleContext, loopbackModel);
       await vi.waitFor(() => expect(holdLoserHandshake).toBeTypeOf("function"));
 
       const winnerResult = runChatgpt(options, simpleContext, loopbackModel);
       await expectStopped(winnerResult);
 
-      // Release loser A's handshake; it loses the CAS and should close promptly.
       releaseLoserHandshake();
       await expectStopped(loserResult);
       await vi.waitFor(() => expect(closedConnectionIds).toContain(3));

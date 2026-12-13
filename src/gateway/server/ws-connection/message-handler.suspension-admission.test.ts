@@ -94,7 +94,6 @@ function attachHarness(params: { deferSocketSend?: boolean; startupPending?: boo
     connectNonce: "suspension-connect-nonce",
     getResolvedAuth: () => ({ mode: "none", allowTailscale: false }),
     isStartupPending: () => params.startupPending === true,
-    // Backend admission cases never publish presence; hello is mocked above.
     buildRequestContext: () => ({}) as GatewayRequestContext,
     refreshHealthSnapshot: vi.fn(async () => ({}) as never),
     close,

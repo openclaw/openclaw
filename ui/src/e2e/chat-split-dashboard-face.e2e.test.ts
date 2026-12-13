@@ -83,7 +83,6 @@ suite.define(() => {
         await beta.locator(".chat-thread").waitFor();
         await expect.poll(() => dashboard(alpha).count()).toBe(sourceFace === "dashboard" ? 1 : 0);
         await expect.poll(() => dashboard(beta).count()).toBe(legacy ? 1 : 0);
-        // Both snapshots are already loaded and never change during selection.
         await expect
           .poll(
             async () =>

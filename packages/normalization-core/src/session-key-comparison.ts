@@ -5,7 +5,6 @@ export function normalizeSessionKeyForComparison(sessionKey: string): string {
   if (!raw) {
     return "";
   }
-  // Only opaque channel IDs need structural parsing to preserve tail casing.
   if (!/(?:^|:)(?:catalog|matrix|signal)(?=:|$)/i.test(raw)) {
     return raw.toLowerCase();
   }
@@ -20,7 +19,6 @@ export function normalizeSessionKeyForComparison(sessionKey: string): string {
     bodyStart += 1;
   }
   const channel = parts[bodyStart]?.toLowerCase();
-  // Catalog source identifiers are opaque; only the agent prefix is normalized.
   if (channel === "catalog") {
     return parts.join(":");
   }
