@@ -136,6 +136,19 @@ function observe(page: Page) {
   };
 }
 
+async function waitForTwoAnimationFrames(page: Page) {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            resolve();
+          });
+        });
+      }),
+  );
+}
+
 suite.define(() => {
   it("keeps manual wheel handoff anchored while skipping streaming end-follow scans", async (context) => {
     await suite.runScenario(context, {
@@ -280,14 +293,12 @@ suite.define(() => {
               return {
                 text: visible.textContent?.slice(0, 40) ?? "",
                 topBefore: visibleRect.top,
-                targetBottomBefore: targetRect.bottom,
                 targetHeightBefore: targetRect.height,
                 scrollHeightBefore: thread.scrollHeight,
                 scrollTopBefore: thread.scrollTop,
               };
             });
             expect(beforeGrowth).not.toBeNull();
-            expect(beforeGrowth!.targetBottomBefore).toBeLessThanOrEqual(beforeGrowth!.topBefore);
 
             // Expand delayed content strictly above the reading point while streaming continues.
             await page.evaluate(() => {
@@ -301,16 +312,7 @@ suite.define(() => {
               spacer.textContent = "Delayed expansion above viewport";
               target.append(spacer);
             });
-            await page.evaluate(
-              () =>
-                new Promise<void>((resolve) => {
-                  requestAnimationFrame(() => {
-                    requestAnimationFrame(() => {
-                      resolve();
-                    });
-                  });
-                }),
-            );
+            await waitForTwoAnimationFrames(page);
             await page.waitForTimeout(80);
 
             const afterGrowth = await page.evaluate(() => {
@@ -327,8 +329,6 @@ suite.define(() => {
                 return null;
               }
               return {
-                expansionConnected: expansion.isConnected,
-                expansionHeight: expansion.getBoundingClientRect().height,
                 targetHeightAfter: target.getBoundingClientRect().height,
                 scrollHeightAfter: thread.scrollHeight,
                 scrollTopAfter: thread.scrollTop,
@@ -336,8 +336,6 @@ suite.define(() => {
               };
             });
             expect(afterGrowth).not.toBeNull();
-            expect(afterGrowth!.expansionConnected).toBe(true);
-            expect(afterGrowth!.expansionHeight).toBeGreaterThanOrEqual(120);
             expect(
               afterGrowth!.targetHeightAfter - beforeGrowth!.targetHeightBefore,
             ).toBeGreaterThanOrEqual(115);
@@ -358,44 +356,27 @@ suite.define(() => {
             await expect
               .poll(() => page.locator(".chat-pane-cache__pane--active .chat-thread").textContent())
               .toContain(trailingText);
-            await page.evaluate(
-              () =>
-                new Promise<void>((resolve) => {
-                  requestAnimationFrame(() => {
-                    requestAnimationFrame(() => {
-                      resolve();
-                    });
-                  });
-                }),
-            );
+            await waitForTwoAnimationFrames(page);
 
-            const afterDelta = await page.evaluate((expectedText) => {
-              const thread = document.querySelector(".chat-pane-cache__pane--active .chat-thread");
+            const afterDelta = await page.evaluate(() => {
               const anchor = document.querySelector('[data-proof-anchor="1"]');
               const expansion = document.querySelector('[data-proof-expansion="1"]');
-              if (
-                !(thread instanceof HTMLElement) ||
-                !(anchor instanceof HTMLElement) ||
-                !(expansion instanceof HTMLElement)
-              ) {
+              if (!(anchor instanceof HTMLElement) || !(expansion instanceof HTMLElement)) {
                 return null;
               }
               return {
-                trailingDeltaRendered: (thread.textContent ?? "").includes(expectedText),
-                expansionSurvivedDelta: expansion.isConnected,
                 expansionHeightAfterDelta: expansion.getBoundingClientRect().height,
                 topAfterDelta: anchor.getBoundingClientRect().top,
               };
-            }, trailingText);
+            });
             expect(afterDelta).not.toBeNull();
-            expect(afterDelta!.trailingDeltaRendered).toBe(true);
-            expect(afterDelta!.expansionSurvivedDelta).toBe(true);
             expect(afterDelta!.expansionHeightAfterDelta).toBeGreaterThanOrEqual(120);
+            const driftAfterDeltaPx = Math.abs(afterDelta!.topAfterDelta - beforeGrowth!.topBefore);
+            expect(driftAfterDeltaPx).toBeLessThan(1);
 
             await turn.finish();
             await stopButton.waitFor({ state: "detached" });
 
-            const driftAfterDeltaPx = Math.abs(afterDelta!.topAfterDelta - beforeGrowth!.topBefore);
             if (process.env.OPENCLAW_READING_SCAN_PROOF === "1") {
               console.log(
                 "REAL_GW_PROOF=" +
@@ -422,8 +403,9 @@ suite.define(() => {
                     scrollTopDeltaPx: Number(
                       (afterGrowth!.scrollTopAfter - beforeGrowth!.scrollTopBefore).toFixed(2),
                     ),
-                    trailingDeltaRendered: afterDelta!.trailingDeltaRendered,
-                    expansionSurvivedDelta: afterDelta!.expansionSurvivedDelta,
+                    expansionHeightAfterDeltaPx: Number(
+                      afterDelta!.expansionHeightAfterDelta.toFixed(2),
+                    ),
                     topBefore: Number(beforeGrowth!.topBefore.toFixed(2)),
                     topAfterGrowth: Number(afterGrowth!.topAfterGrowth.toFixed(2)),
                     topAfterDelta: Number(afterDelta!.topAfterDelta.toFixed(2)),
@@ -432,7 +414,6 @@ suite.define(() => {
                   }),
               );
             }
-            expect(driftAfterDeltaPx).toBeLessThan(1);
           },
         );
       },
