@@ -251,14 +251,13 @@ it("groups live restart effects by producer, awaited operation, and active callb
   await callback.started;
   await otherCallback.started;
   active.release();
-  const interrupted = captureGatewaySessionWorkAdmissionInterruption(resolver).interrupt(
-    new Error("Gateway restarting"),
-  );
+  const captured = captureGatewaySessionWorkAdmissionInterruption(resolver);
+  const interrupted = captured.interrupt(new Error("Gateway restarting"));
   const expected = {
     producer: "reply-turn",
     operation: "reply-database-release",
   };
-  expect(interrupted.describePending()).toEqual([
+  expect(captured.describePending()).toEqual([
     { ...expected, effects: 2, activeCallbacks: 0, settling: 2, releaseRequested: 0 },
     { ...expected, effects: 2, activeCallbacks: 1, settling: 2, releaseRequested: 1 },
   ]);
@@ -270,7 +269,7 @@ it("groups live restart effects by producer, awaited operation, and active callb
   await pending;
   await otherPending;
   await interrupted.released;
-  expect(interrupted.describePending()).toEqual([]);
+  expect(captured.describePending()).toEqual([]);
 });
 
 it.each(["reset", "compaction"] as const)(

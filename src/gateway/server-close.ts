@@ -239,12 +239,7 @@ export async function prepareGatewayClose(
   };
 
   const prepareRuns = async () => {
-    const admissions = await measureGatewayCloseStep("restart.close.session-abort", () =>
-      prepareGatewayRunShutdown({
-        ...params,
-        warnings,
-      }),
-    );
+    const admissions = await prepareGatewayRunShutdown({ ...params, warnings });
     // Start the join immediately, alongside the remaining shutdown hooks.
     void shutdownStep(
       "session-admissions",

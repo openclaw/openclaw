@@ -38,9 +38,15 @@ import { log } from "../embedded-agent-runner/logger.js";
 import { runBestEffortCallback } from "../embedded-agent-subscribe.callback.js";
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { createCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
+import {
+  ConversationScribeWork,
+  createConversationScribeToolBindings,
+} from "../knowledge-conversation-scribe.js";
 import { resolvePermittedOperatorCyberAccessPrograms } from "../operator-access-program.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
+import { readToolExecutionRefusal } from "../tool-effect-receipt.js";
 import { isToolExecutionAllowed } from "../tool-policy-shared.js";
+import { isToolResultError } from "../tool-result-error.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -193,6 +199,23 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     !(getRuntimeConfigCapture(attempt.config) && isDeeplyFrozenPlainData(attempt.config))
       ? cloneSnapshot(attempt.config)
       : attempt.config;
+  const conversationScribe =
+    attempt.toolBindings?.knowledge_scribe === "conversations"
+      ? (attempt.completionCheck?.conversationScribe ??
+        (sessionKey && attempt.prompt
+          ? ConversationScribeWork.fromPrompt(
+              sessionKey,
+              attempt.prompt,
+              config?.agents?.defaults?.userTimezone,
+            )
+          : undefined))
+      : undefined;
+  if (conversationScribe && attempt.completionCheck) {
+    attempt.completionCheck.conversationScribe ??= conversationScribe;
+  }
+  const conversationScribeToolBindings = conversationScribe
+    ? createConversationScribeToolBindings(() => conversationScribe)
+    : undefined;
   const hostSandboxEnabled = attempt.sandbox?.enabled === true;
   const requiredWorkspace = captureRequiredWorkspaceToolFloor(attempt, params.pluginId, config);
   const capturedWorkspaceOptions = requiredWorkspace?.apply();
@@ -390,7 +413,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const bindTools = (
     tools: AnyAgentTool[],
     options: Readonly<{ cwd?: string }> | undefined,
-    observeResult: (result: unknown) => void,
+    observeResult: (result: unknown, toolName: string) => void,
   ) =>
     bindHostToolSurface(tools, {
       assertActive,
@@ -435,6 +458,15 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         // One host owns selection and launch. A plugin's mutable config or exec
         // overrides cannot replace the identity captured before its handoff.
         exec: { ...effectiveOptions.exec, preparedRunEnvironment },
+        ...(conversationScribeToolBindings
+          ? {
+              toolBindings: {
+                ...effectiveOptions.toolBindings,
+                knowledge_scribe: "conversations",
+                ...conversationScribeToolBindings,
+              },
+            }
+          : {}),
         runtimePluginToolGrant,
         toolPolicyScope,
         skillsSnapshot: options?.skillsSnapshot ?? skillsSnapshot,
@@ -461,7 +493,14 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   ) => {
     // Only host-created core tools can seed TTS provenance. Plugin-bound tools
     // must not replay a retained core result into this attempt's authority set.
-    const tools = bindTools(sourceTools, bindingOptions, observeCoreTtsToolResult);
+    const tools = bindTools(sourceTools, bindingOptions, (result, toolName) => {
+      observeCoreTtsToolResult(result);
+      conversationScribe?.observe(
+        toolName,
+        result,
+        readToolExecutionRefusal(result) !== undefined || isToolResultError(result),
+      );
+    });
     for (const tool of tools) {
       if (tool.name === "exec" || tool.name === "process") {
         scheduledToolSources.set(tool, { targetTool: tool.name, execute: tool.execute });
