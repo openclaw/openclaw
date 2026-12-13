@@ -13,7 +13,7 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import type OpenAI from "openai";
 import type { AssistantMessage, StopReason, StreamOptions, Usage } from "../types.js";
-import { resolveOpenAICacheRead } from "./openai-cache-read.js";
+import { resolveOpenAICacheSplit } from "./openai-cache-split.js";
 
 /** A known output ceiling can resume sampling after admitted tools have settled. */
 export function isResponsesOutputLimitToolCallError(
@@ -79,10 +79,9 @@ export function mapResponsesTerminalUsage(
   if (!usage) {
     return undefined;
   }
-  const cacheWrite = readCount(usage.input_tokens_details?.cache_write_tokens);
-  const { cacheRead, cacheTelemetry } = resolveOpenAICacheRead({
+  const { cacheRead, cacheWrite, cacheTelemetry } = resolveOpenAICacheSplit({
     read: usage.input_tokens_details?.cached_tokens,
-    write: cacheWrite,
+    write: usage.input_tokens_details?.cache_write_tokens,
     prompt: usage.input_tokens,
   });
   const input = Math.max(0, readCount(usage.input_tokens) - cacheRead - cacheWrite);

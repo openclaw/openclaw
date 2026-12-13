@@ -509,6 +509,23 @@ describe("prompt cache request observer", () => {
       }
     });
 
+    it("keeps a valid read as the baseline beside a malformed write", async () => {
+      const observer = createObserver(scopedKey("responses-string-write"));
+      const observe = async (next: Payload) => {
+        await requestContext(observer);
+        observer.onModelUsage(terminalUsage(next));
+        return observer.getObservation();
+      };
+      await observe(responses(6_050, { cached_tokens: 0, cache_write_tokens: 6_000 }));
+      expect(
+        (await observe(responses(6_050, { cached_tokens: 6_000, cache_write_tokens: "0" })))?.broke,
+      ).toBe(false);
+      expect(await observe(responses(6_050, { cached_tokens: 0 }))).toMatchObject({
+        broke: true,
+        previousReusable: 6_000,
+      });
+    });
+
     it("keeps reads with and without writes measured and recovers after an unmeasured report", async () => {
       const observer = createObserver(scopedKey("responses-read-only"));
       const observe = async (next: Payload) => {

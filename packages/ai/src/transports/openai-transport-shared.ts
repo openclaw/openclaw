@@ -13,7 +13,7 @@ import type { ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { getAiTransportHost } from "../host.js";
 import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
-import { resolveOpenAICacheRead } from "../providers/openai-cache-read.js";
+import { resolveOpenAICacheSplit } from "../providers/openai-cache-split.js";
 import { clampOpenAIPromptCacheKey } from "../providers/openai-prompt-cache.js";
 import { headersToRecord } from "../utils/headers.js";
 import { notifyProviderHttpResponse } from "./transport-stream-shared.js";
@@ -363,18 +363,15 @@ export function parseOpenAICompletionsUsage(
   model: Model,
   options?: { includeReasoningTokens?: boolean },
 ): MutableAssistantOutput["usage"] {
-  const reportedCacheWrite =
-    rawUsage.prompt_tokens_details?.cache_write_tokens ??
-    rawUsage.prompt_tokens_details?.cache_creation_input_tokens ??
-    rawUsage.cache_creation_input_tokens;
-  const cacheWrite = reportedCacheWrite ?? 0;
-  // Only a valid read count enters the billed buckets; anything else leaves the read unmeasured.
-  const { cacheRead, cacheTelemetry } = resolveOpenAICacheRead({
+  const { cacheRead, cacheWrite, cacheTelemetry } = resolveOpenAICacheSplit({
     read:
       rawUsage.prompt_tokens_details?.cached_tokens ??
       rawUsage.prompt_cache_hit_tokens ??
       rawUsage.cached_tokens,
-    write: cacheWrite,
+    write:
+      rawUsage.prompt_tokens_details?.cache_write_tokens ??
+      rawUsage.prompt_tokens_details?.cache_creation_input_tokens ??
+      rawUsage.cache_creation_input_tokens,
     prompt: rawUsage.prompt_tokens,
   });
   const input = Math.max(0, (rawUsage.prompt_tokens || 0) - cacheRead - cacheWrite);
