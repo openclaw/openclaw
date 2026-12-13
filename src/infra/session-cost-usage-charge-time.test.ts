@@ -1,8 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../sessions/compaction-attempt-receipt.js";
+import { collectCompactionChargeTimes, readEntryTime } from "./session-cost-usage-charge-time.js";
 import {
-  markCompactionCharge,
   projectUsageScanFields,
   selectBilledUsageEntries,
 } from "./session-cost-usage-inherited.js";
@@ -96,7 +96,6 @@ it("bills rewritten summary charges at their original time in memory and SQLite 
       usageEntry: parseUsageCostTranscriptRecord(event),
     };
     projectUsageScanFields(event, record);
-    markCompactionCharge(event, record);
     return record;
   });
   expect(byTime(selectBilledUsageEntries(records).entries)).toEqual(expected);
@@ -134,4 +133,22 @@ it("places a rewritten charge in its original rollup bucket", async () => {
       .map((bucket) => [new Date(bucket.timestampMs).toISOString(), bucket.totals.totalTokens])
       .toSorted((left, right) => String(left[0]).localeCompare(String(right[0]))),
   ).toEqual(expected);
+});
+
+it("resolves every copy of a long rewrite chain in linear work", () => {
+  const length = 5_000;
+  const chain = Array.from({ length }, (_, index) =>
+    compaction(`c${index}`, index === 0 ? "u1" : `c${index - 1}`, "18T23:30:00.000", {
+      ...(index > 0 ? { supersedesEntryId: `c${index - 1}` } : {}),
+      timestamp: new Date(Date.parse(at("18T23:30:00.000")) + index * 60_000).toISOString(),
+    }),
+  );
+  const charges = collectCompactionChargeTimes(chain, readEntryTime);
+  const lookups = vi.spyOn(Map.prototype, "get");
+  const resolved = chain.toReversed().map((record) => charges.chargedAt(record));
+  const work = lookups.mock.calls.length;
+  lookups.mockRestore();
+  expect(new Set(resolved.slice(0, -1))).toEqual(new Set([Date.parse(at("18T23:30:00.000"))]));
+  expect(resolved.at(-1)).toBeUndefined();
+  expect(work).toBeLessThanOrEqual(6 * length);
 });

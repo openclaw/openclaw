@@ -33,13 +33,14 @@ import {
   loadCapturedSessionCostSummariesFromCache,
   runUsageReportAfterRefresh,
 } from "./session-cost-usage-cache-runtime.js";
+import { collectCompactionChargeTimes, readEntryTime } from "./session-cost-usage-charge-time.js";
 import {
   renderSessionLogPreview,
   usageTimestampMatcher,
   foldSessionUsageTimeSeries,
   type UsageTimeFilter,
 } from "./session-cost-usage-details.js";
-import { selectBilledTranscriptCharges } from "./session-cost-usage-inherited.js";
+import { selectBilledTranscriptEvents } from "./session-cost-usage-inherited.js";
 import {
   createUsageCostResolver,
   parseUsageCostTranscriptEntryAsync,
@@ -243,12 +244,11 @@ export async function loadSessionUsageTimeSeries(
     const prepareCost = () =>
       (pricing ??= createUsageCostResolver({ config: scoped.config, agentDir }));
     const points: Array<Omit<SessionUsageTimePoint, "cumulativeTokens" | "cumulativeCost">> = [];
-    const { billed, chargeTimes } = selectBilledTranscriptCharges(
-      await readMemoryUsageEvents(sessionFile, memory),
-    );
-    for (const record of billed) {
+    const records = await readMemoryUsageEvents(sessionFile, memory);
+    const charges = collectCompactionChargeTimes(records, readEntryTime);
+    for (const record of selectBilledTranscriptEvents(records)) {
       const entry = await parseUsageCostTranscriptEntryAsync(record, prepareCost);
-      const timestamp = chargeTimes.get(record) ?? entry?.timestamp?.getTime();
+      const timestamp = charges.chargedAt(record) ?? entry?.timestamp?.getTime();
       if (entry?.usage && timestamp && matchesTimestamp(timestamp)) {
         points.push({
           timestamp,
