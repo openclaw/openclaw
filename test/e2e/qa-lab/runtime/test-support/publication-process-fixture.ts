@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { createServer } from "node:https";
 import path from "node:path";
@@ -64,6 +65,14 @@ export async function publicationProcessFixture(root: string, repository: string
   };
   const head = await git(["rev-parse", "HEAD"]);
   const baseTree = await git(["rev-parse", "HEAD^{tree}"]);
+  const refUpdates = path.join(root, "publication-ref-updates");
+  await fs.writeFile(refUpdates, "");
+  await git(["config", "http.receivepack", "true"]);
+  await fs.writeFile(
+    path.join(repository, "hooks", "post-receive"),
+    `#!/bin/sh\nwhile read -r before after ref; do printf 'updated\\n' >> ${JSON.stringify(refUpdates)}; done\n`,
+    { mode: 0o755 },
+  );
   const metadata = {
     id: 7,
     node_id: "R_setup_fixture",
@@ -76,7 +85,6 @@ export async function publicationProcessFixture(root: string, repository: string
     permissions: { pull: true, push: true, admin: true },
   };
   let unavailable = true;
-  let physicalCas = 0;
   let reads = 0;
   let requests = 0;
   let objectWrites = 0;
@@ -125,7 +133,6 @@ export async function publicationProcessFixture(root: string, repository: string
             assert.equal(update.force, false);
             assert.match(update.name, /^refs\/heads\//);
             await git(["update-ref", update.name, update.afterOid, update.beforeOid]);
-            physicalCas++;
             value = { data: { updateRefs: { clientMutationId: input.clientMutationId } } };
           } else {
             value = {
@@ -146,6 +153,10 @@ export async function publicationProcessFixture(root: string, repository: string
           const [a, b] = route.split("/compare/")[1]!.split("...");
           value = { merge_base_commit: { sha: await git(["merge-base", a!, b!]) } };
         } else if (route.startsWith("/repos/example/setup-proof/git/ref/heads/")) {
+          if (unavailable) {
+            respondJson(response, { message: "pre-effect fixture outage" }, 503);
+            return;
+          }
           const ref = route.split("/git/ref/")[1]!;
           value = { ref: "refs/" + ref, object: { sha: await git(["rev-parse", "refs/" + ref]) } };
         } else if (route.startsWith("/repos/example/setup-proof/git/matching-refs/heads/")) {
@@ -292,6 +303,7 @@ export async function publicationProcessFixture(root: string, repository: string
     git,
     head,
     get effects() {
+      const physicalCas = readFileSync(refUpdates, "utf8").split("\n").filter(Boolean).length;
       return { physicalCas, reads, requests, objectWrites, pullRequests: pulls.length };
     },
     recover() {

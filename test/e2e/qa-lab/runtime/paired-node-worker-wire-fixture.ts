@@ -27,6 +27,7 @@ import {
   NODE_WORKER_PROMPT_CONTEXT_VERSION,
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
   NODE_WORKER_WORKSPACE_QUIESCENCE_VERSION,
+  NODE_WORKSPACE_GIT_INSPECTION_VERSION,
   NODE_WORKSPACE_RESULT_VERSION,
 } from "../../../../src/infra/node-runner-inventory.js";
 import {
@@ -519,6 +520,7 @@ export async function createPairedNodeWorkerHost(
       ...(options.publicationIntegration
         ? {
             workspaceResultVersion: NODE_WORKSPACE_RESULT_VERSION,
+            workspaceGitInspection: NODE_WORKSPACE_GIT_INSPECTION_VERSION,
             publicationIntegration: 1 as const,
           }
         : {}),
