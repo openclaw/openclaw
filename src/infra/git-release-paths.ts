@@ -58,10 +58,14 @@ export function gitReleaseSlot(prefix: string): string {
   return path.join(prefix, "openclaw");
 }
 
-export function servingGitReleaseSlot(prefix: string): string {
+export function servingGitReleaseSlot(prefix: string, checkDeadline?: () => void): string {
   const slot = gitReleaseSlot(prefix);
+  if (readPackageReleaseSlotSync(slot)) {
+    return slot;
+  }
+  checkDeadline?.();
   const legacy = path.join(packageReleaseGlobalRoot(prefix), "openclaw");
-  return !readPackageReleaseSlotSync(slot) && readPackageReleaseSlotSync(legacy) ? legacy : slot;
+  return readPackageReleaseSlotSync(legacy) ? legacy : slot;
 }
 
 export function resolveServingGitReleasePrefix(root: string): string | null {
@@ -90,9 +94,12 @@ export function resolveGitReleaseLauncherForEntrypoint(entrypoint: string): stri
   return prefix ? path.join(prefix, GIT_RELEASE_LAUNCHER) : null;
 }
 
-export function resolveGitReleaseEntrypointForLauncher(entrypoint: string): string | null {
+export function resolveGitReleaseEntrypointForLauncher(
+  entrypoint: string,
+  checkDeadline?: () => void,
+): string | null {
   return path.basename(entrypoint) === GIT_RELEASE_LAUNCHER
-    ? path.join(servingGitReleaseSlot(path.dirname(entrypoint)), "dist", "index.js")
+    ? path.join(servingGitReleaseSlot(path.dirname(entrypoint), checkDeadline), "dist", "index.js")
     : null;
 }
 
@@ -139,7 +146,7 @@ export function resolveGitReleaseEntrypointForForwardingTree(
       return null;
     }
     checkDeadline?.();
-    const release = resolveGitReleaseEntrypointForLauncher(launcher);
+    const release = resolveGitReleaseEntrypointForLauncher(launcher, checkDeadline);
     checkDeadline?.();
     return release && fs.existsSync(release) ? release : null;
   }

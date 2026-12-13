@@ -175,7 +175,7 @@ export function resolveServiceEntrypoint(
   if (path.isAbsolute(entrypoint) || path.win32.isAbsolute(entrypoint)) {
     checkDeadline?.();
     return (
-      resolveGitReleaseEntrypointForLauncher(entrypoint) ??
+      resolveGitReleaseEntrypointForLauncher(entrypoint, checkDeadline) ??
       resolveGitReleaseEntrypointForForwardingTree(entrypoint, checkDeadline) ??
       entrypoint
     );

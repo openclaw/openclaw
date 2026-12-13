@@ -33,20 +33,28 @@ it.runIf(process.platform === "linux")(
 );
 
 describe("summarizeGatewayServiceLayout", () => {
-  it("stops before reading forwarding markers when launcher resolution spends the budget", async () => {
-    const root = dirs.make("service-forwarding-");
-    const resolved = vi.spyOn(fsSync, "realpathSync");
-    const exists = vi.spyOn(fsSync, "existsSync");
-    const command = { programArguments: ["node", path.join(root, "openclaw.mjs"), "gateway"] };
-    await expect(
-      summarizeGatewayServiceLayout(command, () => {
-        if (resolved.mock.calls.some(([file]) => file === root)) {
-          throw new Error("expired");
-        }
-      }),
-    ).rejects.toThrow("expired");
-    expect(exists).not.toHaveBeenCalledWith(path.join(root, "release-launcher-forward.mjs"));
-  });
+  it.each(["openclaw.mjs", "openclaw-launcher.mjs"])(
+    "stops follow-up lookups when resolving %s spends the budget",
+    async (entry) => {
+      const root = dirs.make("service-forwarding-");
+      const resolved = vi.spyOn(fsSync, "realpathSync");
+      const exists = vi.spyOn(fsSync, "existsSync");
+      const slot = vi.spyOn(fsSync, "lstatSync");
+      const command = { programArguments: ["node", path.join(root, entry), "gateway"] };
+      await expect(
+        summarizeGatewayServiceLayout(command, () => {
+          if (
+            resolved.mock.calls.some(([file]) => file === root) ||
+            slot.mock.calls.some(([file]) => file === path.join(root, "openclaw"))
+          ) {
+            throw new Error("expired");
+          }
+        }),
+      ).rejects.toThrow("expired");
+      expect(exists).not.toHaveBeenCalledWith(path.join(root, "release-launcher-forward.mjs"));
+      expect(slot).not.toHaveBeenCalledWith(path.join(root, "lib/node_modules/openclaw"));
+    },
+  );
 
   it("identifies the standalone executable as the entrypoint even when it is named bun", async () => {
     const root = dirs.make("standalone-service-layout-");
