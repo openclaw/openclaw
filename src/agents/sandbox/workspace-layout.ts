@@ -207,7 +207,9 @@ export async function ensureSandboxWorkspaceLayout(
       mountPlan = await prepareProtectedPlan(skillsWorkspaceDir);
     }
     if (!mountPlan) {
-      throw new Error("Docker cannot protect the temporary sandbox skills from writable mounts.");
+      throw new Error(
+        "Docker cannot protect the temporary sandbox skills from writable mounts. Choose a separate workspace with --cwd. To retain session state, use --state-dir with an existing directory outside writable mounts.",
+      );
     }
   }
   const targetWorkspaceDir =

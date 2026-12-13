@@ -683,7 +683,9 @@ describe("resolveSandboxContext", () => {
         expect(await fs.readdir(parent)).toEqual([]);
         await expect(
           prepareTemporaryLayout(workspaceDir, undefined, [`${scratch}:/extra:rw`]),
-        ).rejects.toThrow("cannot protect the temporary sandbox skills");
+        ).rejects.toThrow(
+          /cannot protect the temporary sandbox skills.*--cwd.*retain session state.*--state-dir.*outside writable mounts/,
+        );
       } finally {
         pinRuntimePaths();
         await fs.chmod(parent, 0o755);
