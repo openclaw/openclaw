@@ -130,11 +130,7 @@ it.each([
 
 function sourceFixture(sources: Record<string, string>) {
   const root = tempDirs.make("openclaw-sqlite-ratchet-");
-  const write = (file: string, source: string) => {
-    const target = path.join(root, file);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, source);
-  };
+  const { write } = fixtureFiles(root);
   Object.entries(sources).forEach(([file, source]) => write(file, source));
   return { root, write };
 }
@@ -426,6 +422,7 @@ it("separates deprecated-only calls and rejects bundled callers even without T1 
   const relative = "extensions/matrix/auth-presence.ts";
   const wrappers = `
 import * as queries from "../infra/kysely-sync.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 /** @deprecated Use the worker backend. */
 export function hasAnyMatrixAuth(database, query) {
   return queries.executeSqliteQueryTakeFirstSync(database, query);

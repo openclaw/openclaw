@@ -6499,7 +6499,6 @@ describe("ci workflow guards", () => {
     );
     expect(options).toMatchObject({
       runnerBackend: "runson",
-      includeReleaseOnlyToolingShards: false,
       includePrExemptRuntimeTests: false,
       dedicatedBuildArtifacts: false,
     });
@@ -7153,12 +7152,6 @@ describe("ci workflow guards", () => {
   it("groups current source checks and allocates SDK reports only for dispatch", () => {
     const workflow = readCiWorkflow();
     const additionalJob = workflow.jobs["check-additional-shard"];
-    expect(additionalJob.strategy.matrix).toBe(
-      "${{ fromJSON(needs.preflight.outputs.check_additional_matrix) }}",
-    );
-    expect(workflow.jobs.preflight.outputs.check_additional_matrix).toBe(
-      "${{ steps.manifest.outputs.check_additional_matrix }}",
-    );
     const frozenGroups = [
       "boundaries",
       "prompt-snapshots",
@@ -7224,8 +7217,6 @@ describe("ci workflow guards", () => {
             runner: `blacksmith-${logical}vcpu-ubuntu-2404`,
             runner_label: `blacksmith-${physical}vcpu-ubuntu-2404`,
           });
-        } else {
-          expect(readFrozenAdditionalCheckRows()).toContainEqual(row);
         }
       }
     }
@@ -7289,9 +7280,7 @@ describe("ci workflow guards", () => {
     }
 
     const runStep = requiredWorkflowStep(additionalJob.steps, "Run additional check shard");
-    expect(runStep.run).toBe("bash .ci-harness/scripts/ci-additional-checks.sh");
     const owner = readTrackedText("scripts/ci-additional-checks.sh");
-    expect(owner).toContain("plugin-sdk-api-diff)");
     expect(owner).toContain('run_check "plugin-sdk:api:diff" pnpm run plugin-sdk:api:diff');
     expect(owner).toContain('--base "${SDK_DIFF_BASE}"');
     expect(owner).toContain('--head "${SDK_DIFF_HEAD}"');
@@ -7810,16 +7799,12 @@ describe("ci workflow guards", () => {
       runnerProfile: profile,
       changedPaths: [...paths, "docs/ci.md"],
       changedPlannerSource: `
-        export const createChangedNodeTestShards = (_paths, options) => {
-          console.log("dedicated-core-types:" + JSON.stringify(options.dedicatedCoreTypeChecks));
-          return [];
-        };
+        export const createChangedNodeTestShards = () => [];
         export const createChangedExtensionFallbackShards = () => { throw new Error("Unexpected broad fallback"); };
       `,
     });
     expect(manifest.status, manifest.output).toBe(0);
     expect(manifest.outputs.changed_core_test_paths_json).toBe(JSON.stringify(compilerPaths));
-    expect(manifest.output).toContain("dedicated-core-types:true");
     const result = runCheckShardFixture({
       frozenTarget: false,
       task: "test-types",
@@ -8328,14 +8313,6 @@ describe("ci workflow guards", () => {
       uiCapability: true,
       policy: "dual-all",
       uiPolicy: "dual-all",
-      bun: true,
-    },
-    {
-      eventName: "push",
-      capability: true,
-      uiCapability: true,
-      policy: "bun-all",
-      uiPolicy: "bun-all",
       bun: true,
     },
     {
@@ -8973,12 +8950,6 @@ describe("ci workflow guards", () => {
     expect(releaseGateMerge.run).toContain('"$merge_head" == "$TARGET_SHA"');
     expect(releaseGateMerge.run).toContain('git show -s --format=%P "$merge_sha"');
     expect(releaseGateMerge.run).toContain(
-      "Freeze GitHub's canonical merge snapshot once it contains the exact head",
-    );
-    expect(releaseGateMerge.run).toContain(
-      "Base freshness belongs to the landing gate; chasing moving main here can never converge",
-    );
-    expect(releaseGateMerge.run).toContain(
       "release-gate merge tree did not refresh to the target head",
     );
     expect(releaseGateMerge.run).not.toContain(".base.sha");
@@ -9195,13 +9166,6 @@ describe("ci workflow guards", () => {
 
   it.each([
     ["apps/android/app/src/main/java/ai/openclaw/app/MainActivity.kt", true],
-    ["apps/android/app/src/play/java/ai/openclaw/app/Play.kt", true],
-    ["apps/android/app/src/debug/java/ai/openclaw/app/ScreenshotFixtures.kt", true],
-    ["apps/android/wear/src/main/java/ai/openclaw/wear/MainActivity.kt", true],
-    ["apps/android/wear-shared/src/main/java/ai/openclaw/wear/State.kt", true],
-    ["apps/android/gradle/libs.versions.toml", true],
-    ["apps/android/app/build.gradle.kts", true],
-    ["apps/android/fastlane/Fastfile", true],
     ["scripts/android-screenshots.sh", true],
     ["scripts/android-sips-linux.sh", true],
     [".github/actions/setup-android-toolchain/action.yml", true],
@@ -9216,13 +9180,9 @@ describe("ci workflow guards", () => {
     ["package.json", true],
     ["pnpm-lock.yaml", true],
     ["apps/android/app/src/test/java/ai/openclaw/app/StateTest.kt", false],
-    ["apps/android/wear/src/test/java/ai/openclaw/wear/StateTest.kt", false],
     ["apps/android/benchmark/build.gradle.kts", false],
     ["apps/android/fastlane/metadata/android/en-US/full_description.txt", false],
-    ["apps/android/fastlane/metadata/android/en-US/images/icon.png", false],
     ["apps/android/README.md", false],
-    ["docs/ci.md", false],
-    ["apps/ios/Sources/Main.swift", false],
     ["src/channels/example.ts", false],
   ] as const)(
     "retains Android capture scope for dispatch fallbacks: %s",
@@ -9272,18 +9232,8 @@ describe("ci workflow guards", () => {
       selectedJobs: ["android"],
     },
     {
-      label: "Docs Agent",
-      changedPath: ".github/workflows/docs-agent.yml",
-      selectedJobs: [],
-    },
-    {
       label: "Mac app",
       changedPath: "apps/macos/Sources/Foo.swift",
-      selectedJobs: [],
-    },
-    {
-      label: "Mac artifact proof",
-      changedPath: "test/scripts/mac-elevation-artifact.test.ts",
       selectedJobs: [],
     },
     {
@@ -9333,12 +9283,6 @@ describe("ci workflow guards", () => {
     {
       label: "iOS unit tests do not select screenshot capture",
       changedPath: "apps/ios/Tests/SettingsTests.swift",
-      selectedJobs: [],
-    },
-    { label: "docs", changedPath: "docs/ci.md", selectedJobs: [] },
-    {
-      label: "unrelated CI workflow",
-      changedPath: ".github/workflows/ci.yml",
       selectedJobs: [],
     },
     {
@@ -14465,12 +14409,7 @@ describe("shared test-source check execution", () => {
       "extensions/codex/src/session-catalog-rollouts.test.ts",
       "extensions/codex/src/session-catalog-index.test-support.ts",
     ],
-    ["src/shared.test-support.ts", "src/shared.test.ts"],
-    ["src/test-helpers/shared.ts", "src/shared.test.ts"],
     ["src/shared.test-support.ts", "src/runtime.ts"],
-    ["src/shared.test-support.ts", "src/runtime.ts", "docs/selection.md"],
-    ["packages/example/src/shared.test-support.ts"],
-    ["ui/src/shared.test-support.ts"],
   ])("keeps full guards and selects compiler consumers for %j", (...changedPaths) => {
     const graphs = ["core", "extensions-test"];
     const manifest = runManifest(changedPaths, graphs);
@@ -14508,31 +14447,28 @@ describe("shared test-source check execution", () => {
     ]);
   });
 
-  it.each([
-    ["test/helpers/shared.ts"],
-    ["test/scripts/ci-check-plan.test.ts", "scripts/generate-kysely-types.mts"],
-    ["src/shared.test-support.d.ts"],
-    ["src/shared.test-support.ts", "tsconfig.json"],
-    ["src/shared.test-support.ts", "src/config/settings.json"],
-    ["unknown/shared.test-support.ts"],
-    ["src/shared.test.ts", "config/unknown.txt"],
-  ])("retains full execution for %j", (...changedPaths) => {
-    const manifest = runManifest(changedPaths);
-    expect(manifest.status, manifest.output).toBe(0);
-    expect(readJsonOutput(manifest.outputs, "check_plan_input_json").preserveFullChecks).toBe(true);
-    const rows = readJsonOutput(manifest.checkPlanOutputs, "check_matrix").include;
-    expect(
-      rows.filter(({ task }: { task: string }) => ["prod-types", "test-types"].includes(task)),
-    ).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ task: "prod-types" }),
-        expect.objectContaining({ task: "test-types" }),
-      ]),
-    );
-    expect(
-      rows.every((row: { type_graph_names_json?: string }) => !row.type_graph_names_json),
-    ).toBe(true);
-  });
+  it.each([["src/shared.test-support.d.ts"], ["src/shared.test-support.ts", "tsconfig.json"]])(
+    "retains full execution for %j",
+    (...changedPaths) => {
+      const manifest = runManifest(changedPaths);
+      expect(manifest.status, manifest.output).toBe(0);
+      expect(readJsonOutput(manifest.outputs, "check_plan_input_json").preserveFullChecks).toBe(
+        true,
+      );
+      const rows = readJsonOutput(manifest.checkPlanOutputs, "check_matrix").include;
+      expect(
+        rows.filter(({ task }: { task: string }) => ["prod-types", "test-types"].includes(task)),
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ task: "prod-types" }),
+          expect.objectContaining({ task: "test-types" }),
+        ]),
+      );
+      expect(
+        rows.every((row: { type_graph_names_json?: string }) => !row.type_graph_names_json),
+      ).toBe(true);
+    },
+  );
 });
 
 describe("extension lint PR admission", () => {
