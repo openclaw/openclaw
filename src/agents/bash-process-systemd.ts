@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { parseKeyValueOutput } from "../daemon/runtime-parse.js";
 import { hasErrnoCode } from "../infra/errors.js";
 import { getHostExecMemoryBudget } from "../process/child-memory.js";
+import { readSmallKernelFile } from "../process/small-kernel-file.js";
 import { describeLiveProcesses } from "../process/supervisor/service-child-group-ownership.js";
 import type { RunExit, TerminationReason } from "../process/supervisor/types.js";
 import {
@@ -173,12 +173,14 @@ async function readDurableProcess(
     EXIT_REASONS[fields.result ?? ""] ??
     (signaled ? "signal" : code === 1 ? "exit" : "spawn-error");
   const procs = cgroupDirectory
-    ? await readFile(path.join(cgroupDirectory, "cgroup.procs"), "utf8").catch((error: unknown) => {
-        if (!hasErrnoCode(error, "ENOENT")) {
-          throw error;
-        }
-        return "";
-      })
+    ? await readSmallKernelFile(path.join(cgroupDirectory, "cgroup.procs"))
+        .then((bytes) => bytes.toString("utf8"))
+        .catch((error: unknown) => {
+          if (!hasErrnoCode(error, "ENOENT")) {
+            throw error;
+          }
+          return "";
+        })
     : "";
   const pids = new Set(procs.split("\n").filter(Boolean).map(Number));
   return {
