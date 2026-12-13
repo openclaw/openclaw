@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   scan: vi.fn(),
   overview: vi.fn(),
   gateway: vi.fn(),
+  root: vi.fn(async () => "/prefix-b/lib/node_modules/openclaw"),
   node: vi.fn(),
 }));
 vi.mock("./node-runtime-diagnostics.js", () => ({ collectNodeRuntimeFindings: async () => [] }));
@@ -28,7 +29,7 @@ vi.mock("../daemon/node-service.js", async (importOriginal) => ({
 }));
 vi.mock("../infra/openclaw-root.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/openclaw-root.js")>()),
-  resolveOpenClawPackageRoot: async () => "/prefix-b/lib/node_modules/openclaw",
+  resolveOpenClawPackageRoot: mocks.root,
 }));
 vi.mock("../daemon/service-layout.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service-layout.js")>()),
@@ -48,7 +49,10 @@ vi.mock("../cli/daemon-cli/shared.js", async (importOriginal) => ({
 const installationDrift =
   "Gateway service targets a different OpenClaw install: /prefix-a/lib/node_modules/openclaw (2026.9.4); active CLI: /prefix-b/lib/node_modules/openclaw (2026.9.17). Run `openclaw doctor --fix` or `openclaw gateway install --force` from the active CLI.";
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.root.mockReset();
+});
 
 it.each([
   ["text", false],
@@ -102,14 +106,22 @@ it.each([
   },
 );
 
-it("preserves the deep status error without another service check after expiry", async () => {
-  using clock = vi.spyOn(performance, "now").mockReturnValue(0);
-  const original = new Error("The Gateway is still starting.");
-  mocks.scan.mockImplementationOnce(async () => {
-    clock.mockReturnValue(1500);
-    throw original;
-  });
-  const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
-  await expect(statusCommand({ deep: true, timeoutMs: 1500 }, runtime)).rejects.toBe(original);
-  expect(mocks.gateway).not.toHaveBeenCalled();
-});
+it.each([1490, 1500])(
+  "skips native diagnostics if a failed scan uses %i ms and package lookup needs 20 ms",
+  async (elapsed) => {
+    using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    const original = new Error("The Gateway is still starting.");
+    mocks.scan.mockImplementationOnce(async () => {
+      clock.mockReturnValue(elapsed);
+      throw original;
+    });
+    const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+    mocks.root.mockImplementationOnce(async () => {
+      clock.mockReturnValue(elapsed + 20);
+      return "/prefix-b/lib/node_modules/openclaw";
+    });
+    await expect(statusCommand({ deep: true, timeoutMs: 1500 }, runtime)).rejects.toBe(original);
+    expect(mocks.root).toHaveBeenCalledTimes(elapsed === 1500 ? 0 : 1);
+    expect(mocks.gateway).not.toHaveBeenCalled();
+  },
+);

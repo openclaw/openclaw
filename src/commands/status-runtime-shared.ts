@@ -18,8 +18,10 @@ import { readGatewayServiceState, resolveGatewayService } from "../daemon/servic
 import type { CallGatewayOptions } from "../gateway/call.js";
 import type { HeartbeatEventPayload } from "../infra/heartbeat-events.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { withCommandProcessScope } from "../process/exec-spawn.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import type { HealthSummary } from "./health.js";
 import type { StatusUsageSummaryOptions } from "./status-usage.runtime.js";
 import { formatDaemonRuntimeShort } from "./status.format.js";
@@ -177,7 +179,18 @@ type ServiceStatusSummary = {
   installationDrift?: string;
 };
 
-async function buildDaemonStatusSummary(serviceLabel: "gateway" | "node", timeoutMs?: number) {
+async function buildDaemonStatusSummary(
+  serviceLabel: "gateway" | "node",
+  timeoutMs: number,
+  deadlineAt = Infinity,
+) {
+  const checkDeadline = () => {
+    const left = deadlineAt - performance.now();
+    if (left <= 0) {
+      throw new Error("Status diagnostic deadline expired.");
+    }
+    return Math.min(timeoutMs, left);
+  };
   const service = serviceLabel === "gateway" ? resolveGatewayService() : resolveNodeService();
   const fallbackLabel = serviceLabel === "gateway" ? "Daemon" : "Node";
   const activePackageRoot =
@@ -186,10 +199,15 @@ async function buildDaemonStatusSummary(serviceLabel: "gateway" | "node", timeou
       : null;
   let summary: ServiceStatusSummary;
   try {
-    const state = await readGatewayServiceState(service, { env: process.env, timeoutMs });
+    const state = await readGatewayServiceState(service, {
+      env: process.env,
+      timeoutMs: checkDeadline(),
+    });
+    checkDeadline();
     // Layout is optional enrichment; a broken manifest or inaccessible path
     // must not erase service-manager evidence that the gateway is running.
     const layout = await summarizeGatewayServiceLayout(state.command).catch(() => undefined);
+    checkDeadline();
     const installationDrift = activePackageRoot
       ? await inspectGatewayServiceInstallationDrift(layout, activePackageRoot).catch(
           () => undefined,
@@ -260,17 +278,20 @@ export async function reportStatusScanFailureUnlessInterrupted(
   if (signal?.aborted && error === signal.reason) {
     return undefined;
   }
-  const remainingMs = resolveStatusGatewayProbeTimeoutMs(budget);
-  if (remainingMs === 0) {
-    throw error;
-  }
+  const deadlineAt = budget.gatewayProbeDeadlineMs;
+  const timeoutMs = budget.timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS;
   try {
-    const { installationDrift } = await buildDaemonStatusSummary(
-      "gateway",
-      Math.min(remainingMs, budget.timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS),
+    const summary = await withCommandProcessScope(
+      () =>
+        awaitWithinDeadline(
+          () => buildDaemonStatusSummary("gateway", timeoutMs, deadlineAt),
+          deadlineAt,
+          () => performance.now(),
+        ),
+      signal,
     );
-    if (installationDrift) {
-      runtime.error(sanitizeTerminalText(installationDrift));
+    if (summary !== ABSOLUTE_DEADLINE_EXPIRED && summary.installationDrift) {
+      runtime.error(sanitizeTerminalText(summary.installationDrift));
     }
   } catch {
     // Optional diagnostics must not replace the original collection or schema refusal.
