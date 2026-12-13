@@ -374,6 +374,8 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       await fs.symlink(release, path.join(prefix, "openclaw"), "junction");
       const { packageRoot, bin } = createMacosAppCliFixture(env.OPENCLAW_STATE_DIR);
       await fs.cp(packageRoot, release, { recursive: true });
+      await writeFile(path.join(env.HOME, "openclaw"), "#!/bin/sh\necho cwd\n", 0o755);
+      const missing = privateEnv ? ":/usr/bin:/bin" : "/usr/bin:/bin";
       const definition = {
         label,
         workingDirectory: env.HOME,
@@ -382,7 +384,7 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
           ...env,
           OPENCLAW_SERVICE_MARKER: "openclaw",
           OPENCLAW_SERVICE_KIND: "gateway",
-          PATH: "/usr/bin:/bin",
+          PATH: missing,
           CUSTOM: "retained",
         },
       };
@@ -406,7 +408,7 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
         encoding: "utf8",
       });
       expect(child.stdout).toBe("custom\n");
-      definition.environment.PATH = "/usr/bin:/bin";
+      definition.environment.PATH = missing;
       await writeDefinition();
       vi.spyOn(openclawRoot, "resolveOpenClawPackageRoot").mockResolvedValue(packageRoot);
       await seedCompletedRuntimePinMigration(env);

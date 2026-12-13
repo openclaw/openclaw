@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
+import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { normalizeProfileName } from "../cli/profile-utils.js";
 import { isExecutableFile, resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
@@ -115,16 +116,17 @@ export async function resolveMacosAppServicePath(
 ): Promise<string | undefined> {
   const bin = await resolveMacosAppCliBinDir(params);
   const servicePath = params.command.environment?.PATH;
-  if (!bin || servicePath?.split(":").includes(bin)) {
+  const dirs = normalizeStringEntries(servicePath?.split(":"));
+  if (!bin || dirs.includes(bin)) {
     return servicePath;
   }
-  if (!servicePath?.trim()) {
+  if (!dirs.length) {
     const defaults = getMinimalServicePathPartsFromEnv({ platform: "darwin", env: params.env });
     return [bin, ...defaults].join(":");
   }
-  const existing = resolveExecutableFromPathEnv("openclaw", servicePath, params.env, {
+  const existing = resolveExecutableFromPathEnv("openclaw", dirs, params.env, {
     cwd: params.command.workingDirectory ?? "/",
     useCache: false,
   });
-  return existing ? servicePath : `${bin}:${servicePath}`;
+  return existing ? servicePath : [bin, ...dirs].join(":");
 }
