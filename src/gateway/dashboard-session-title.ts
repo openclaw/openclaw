@@ -517,7 +517,9 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       ...scope,
       sessionId: params.sessionId,
       lifecycleRevision: entry.lifecycleRevision,
-      userMessage: params.currentUserMessage ?? params.userMessage,
+      userMessage: params.currentUserMessage?.trim()
+        ? params.currentUserMessage
+        : params.userMessage,
       messageId: params.messageId,
       skillCommands: await prepareTitleSkillCommands({
         cfg: params.cfg,

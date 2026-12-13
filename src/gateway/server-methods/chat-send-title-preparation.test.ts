@@ -385,6 +385,86 @@ it.each(["", "Approved caption"])(
   },
 );
 
+it.each(["", "  \n  "])(
+  "reassesses a reset title from a matched committed text upload with an empty body %j",
+  async (caption) => {
+    await withTitle(
+      { writeConfig: true },
+      async ({ scope, context, finish, generationStarted }) => {
+        await replaceSessionEntry(scope, {
+          sessionId: scope.sessionId,
+          lifecycleRevision: scope.lifecycleRevision,
+          updatedAt: 1,
+          displayName: "Old release topic",
+          conversationLabelRefinement: {
+            sessionId: scope.sessionId,
+            lifecycleRevision: "before-reset",
+            remainingMessages: 0,
+          },
+        });
+        const mediaRef = "media://inbound/approved-reset";
+        const body = `Plan a travel itinerary ${"x".repeat(1_200)}`;
+        const message = {
+          role: "user" as const,
+          content: caption,
+          timestamp: 1,
+          __openclaw: { media: [{ url: mediaRef, contentType: "text/plain" }] },
+        };
+        scheduleChatDashboardSessionTitle({
+          ...scope,
+          admittedSessionId: "temporary-run-id",
+          entry: scope,
+          cfg: { agents: { defaults: { model: { primary: "openai/gpt-5.6-sol" } } } },
+          context,
+          request: {
+            rawMessage: "Unapproved draft",
+            normalizedAttachments: ["Unmatched attachment", body].map((text) => ({
+              type: "file",
+              mimeType: "text/plain",
+              content: Buffer.from(text).toString("base64"),
+            })),
+          },
+          baseInput: {},
+          currentUploads: [
+            { mediaRef, sourceIndex: 1 },
+            { mediaRef: "media://unmatched", sourceIndex: 0 },
+          ],
+          approvedInput: Promise.resolve({ ...message, content: "Wrong input" }),
+          committedInput: Promise.resolve({
+            message,
+            anchor: {
+              ...scope,
+              generation: "gen",
+              entryId: "entry",
+              rawSeq: 1,
+              effectiveParentId: null,
+              activeMessagePosition: 0,
+            },
+          }),
+          inputFinished: new Promise(() => {}),
+        });
+        await generationStarted;
+        const approvedSource = body.slice(0, 1_000);
+        expect(generate).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ userMessage: approvedSource }),
+        );
+        const pending = sessionTitleRequests.get(scope);
+        expect(pending).toBeDefined();
+        await finish("Travel itinerary");
+        await expect(pending).resolves.toBe(true);
+        expect(loadSessionEntry(scope)).toMatchObject({
+          displayName: "Travel itinerary",
+          conversationLabelRefinement: {
+            sessionId: scope.sessionId,
+            lifecycleRevision: scope.lifecycleRevision,
+            inputMessages: [approvedSource],
+          },
+        });
+      },
+    );
+  },
+);
+
 it("starts naming collected approved input only after the aggregate identity is committed", async () => {
   await withTitle({ writeConfig: true }, async ({ scope, context, finish, generationStarted }) => {
     const committed = createDeferredCore<UserTurnOriginalInputCommit>();

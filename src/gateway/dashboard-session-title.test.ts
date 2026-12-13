@@ -487,6 +487,95 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
+  it.each(["/status", "/model default", ...Object.values(INTERNAL_WAKE_TRANSCRIPT_PROMPTS)])(
+    "does not reassess from attachment text when the approved body is a control: %s",
+    async (currentUserMessage) => {
+      const entry: InternalSessionEntry = {
+        ...baseEntry,
+        displayName: "Release planning",
+        conversationLabelRefinement: { sessionId: "before-reset", remainingMessages: 0 },
+      };
+      mockSessionUpdate(entry);
+      await expect(
+        maybeGenerateDashboardSessionTitle({
+          ...titleParams(entry),
+          currentUserMessage,
+          userMessage: "Unrelated attachment text",
+        }),
+      ).resolves.toBe(false);
+      expectCalls(0, mocks.generate, mocks.patch);
+      expect(mocks.load()).toEqual(entry);
+    },
+  );
+
+  it.each(["/status", "/model default", ...Object.values(INTERNAL_WAKE_TRANSCRIPT_PROMPTS)])(
+    "does not use a control-only attachment source with an empty body: %s",
+    async (userMessage) => {
+      const entry: InternalSessionEntry = {
+        ...baseEntry,
+        displayName: "Release planning",
+        conversationLabelRefinement: { sessionId: "before-reset", remainingMessages: 0 },
+      };
+      mockSessionUpdate(entry);
+      await expect(
+        maybeGenerateDashboardSessionTitle({
+          ...titleParams(entry),
+          currentUserMessage: "",
+          userMessage,
+        }),
+      ).resolves.toBe(false);
+      expectCalls(0, mocks.generate, mocks.patch);
+      expect(mocks.load()).toEqual(entry);
+    },
+  );
+
+  it("counts an attachment-only follow-up once for a named session", async () => {
+    const entry: InternalSessionEntry = {
+      ...baseEntry,
+      displayName: "Release planning",
+      conversationLabelRefinement: {
+        sessionId: baseEntry.sessionId,
+        remainingMessages: 2,
+        inputMessages: ["Previous task"],
+      },
+    };
+    mockSessionUpdate(entry);
+    const params = {
+      ...titleParams(entry),
+      currentUserMessage: "",
+      userMessage: "Approved attachment task",
+      messageId: "attachment-turn",
+    };
+    await expect(maybeGenerateDashboardSessionTitle(params)).resolves.toBe(false);
+    expect(mocks.load().conversationLabelRefinement).toMatchObject({
+      remainingMessages: 1,
+      lastMessageId: "attachment-turn",
+      inputMessages: ["Previous task", "Approved attachment task"],
+    });
+    await expect(maybeGenerateDashboardSessionTitle(params)).resolves.toBe(false);
+    expectCalls(1, mocks.patch);
+    expect(mocks.generate).not.toHaveBeenCalled();
+  });
+
+  it("keeps the approved body as the reassessment source when it is a task", async () => {
+    const entry: InternalSessionEntry = {
+      ...baseEntry,
+      displayName: "Release planning",
+      conversationLabelRefinement: { sessionId: "before-reset", remainingMessages: 0 },
+    };
+    mockSessionUpdate(entry);
+    await expect(
+      maybeGenerateDashboardSessionTitle({
+        ...titleParams(entry),
+        currentUserMessage: "Plan the approved trip",
+        userMessage: "Plan the approved trip\nAttachment context",
+      }),
+    ).resolves.toBe(true);
+    expect(mocks.generate).toHaveBeenCalledWith(
+      expect.objectContaining({ userMessage: "Plan the approved trip" }),
+    );
+  });
+
   it("keeps a manual title exactly when reassessment returns it", async () => {
     const currentName =
       '"My deliberately detailed release name that is longer than sixty characters"';
