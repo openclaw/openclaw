@@ -318,6 +318,31 @@ struct ChatViewModelOlderHistoryTests {
     }
 
     @Test @MainActor
+    func `refresh keeps the questions from earlier pages with their cached answers`() async throws {
+        let (cache, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let question = AnyCodable([
+            "role": "user",
+            "content": [["type": "text", "text": "Question"]],
+            "timestamp": 1000,
+            "__openclaw": ["id": "m1", "seq": 1, "idempotencyKey": "turn:user"],
+        ])
+        let (_, model) = self.fixture(
+            newest: [historyPage([historyRow("Latest", id: "m3", seq: 3)], olderCursor: "before-m3")],
+            older: ["before-m3": historyPage([question, historyRow("Answer", id: "m2", seq: 2)])],
+            cache: cache)
+        defer { model.detachTransport() }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        #expect(await model.loadOlderHistory())
+        #expect(await model.refreshHistoryAfterRun().applied)
+        await model.pendingCacheWriteTask?.value
+
+        let saved = await cache.loadTranscript(sessionKey: "main")
+        #expect(Self.texts(model) == ["Question", "Answer", "Latest"])
+        #expect(saved.flatMap { $0.content.compactMap(\.text) } == ["Question", "Answer", "Latest"])
+    }
+
+    @Test @MainActor
     func `older page uses the returned cursor and prepends in order without duplicates`() async {
         let (log, model) = self.fixture(
             newest: [historyPage(
