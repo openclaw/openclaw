@@ -196,11 +196,11 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
   beforeEach(async () => {
     assertNoSystemOwnership.mockReset().mockResolvedValue(undefined);
     vi.mocked(execFileUtf8).mockReset().mockImplementation(systemdManagerVersionProbe);
-    busctl.mockReset().mockImplementation(async (serviceEnv) => ({
+    busctl.mockReset().mockImplementation(async (_env, args) => ({
       code: 1,
       termination: "exit",
       stdout: "",
-      stderr: `Call failed: Unit ${serviceEnv.OPENCLAW_SYSTEMD_UNIT}.service not found.`,
+      stderr: `Call failed: Unit ${args.at(-1)} not found.`,
     }));
     root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-definition-")));
     stateDir = path.join(root, "state");
@@ -296,7 +296,10 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
       expect(content).toContain("/srv/openclaw/dist/index.js");
       expect(await read(`${legacy}.bak`)).toBe(previousUnit);
       const saved = parseSystemdInlineEnvironment(content);
-      expect(saved.OPENCLAW_SYSTEMD_UNIT).toBe(path.basename(legacy));
+      expect(saved).toMatchObject({
+        OPENCLAW_PROFILE: profile,
+        OPENCLAW_SYSTEMD_UNIT: path.basename(legacy),
+      });
       expect(resolveGatewayNativeServiceIdentityConflict(saved, "linux")).toBeNull();
       env = { ...env, ...saved };
       await expect(stage(saved)).resolves.toEqual({ unitPath: legacy });
