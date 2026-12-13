@@ -609,12 +609,12 @@ export function selectSwitchView(params: {
   }
   const serializedBetween = (from: number, to: number) =>
     serializedBefore[to]! - serializedBefore[from]!;
-  // A route that has read this context from its start keeps it; small histories replay whole
-  // while the transcript limit, if set, keeps them whole too.
+  // A route that has read this context from its start, or a small history, replays it whole
+  // while the transcript limit, if set, keeps it whole too.
   if (
-    anchor === 0 ||
-    (bytesBetween(0, anchor) + (hasSummary ? replayMessageBytes(messages[0]!) : 0) <= maxBytes &&
-      (limit === undefined || serializedBetween(0, pendingStart) + 2 <= limit))
+    (anchor === 0 ||
+      bytesBetween(0, anchor) + (hasSummary ? replayMessageBytes(messages[0]!) : 0) <= maxBytes) &&
+    (limit === undefined || serializedBetween(0, pendingStart) + 2 <= limit)
   ) {
     return undefined;
   }

@@ -1640,6 +1640,16 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "none",
     },
+    // Its window covers the planned suffix but not the whole history, so no summary follows.
+    {
+      name: "an automation session whose window covers only the suffix, in its first pings",
+      promptTokens: 160_000,
+      pings: 1,
+      automation: true,
+      firstAnswer: { provider: "openai", bytes: 9_000_000 },
+      historyLimit: 2,
+      slot: "none",
+    },
     // A copied chat checks its whole history before its first pings too.
     {
       name: "a copied chat in its first pings, answered before the planning window",

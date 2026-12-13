@@ -789,6 +789,50 @@ it("shares the whole-or-bounded decision with maintenance", () => {
   expect(decide(history, A)).toBe(true);
 });
 
+it("bounds a warm return to the first model that outgrows the transcript limit", () => {
+  const limit = 24_000;
+  // About 23 KB on A, then about 3 KB on B, then back on A while its cache is warm.
+  const history = [
+    userTurn("GOAL: ship the handoff"),
+    ...Array.from({ length: 16 }, (_, index) => exchange(A, index, 1_000)).flat(),
+  ];
+  const backOnA = [...history, ...exchange(B, 40, 3_000)];
+  const serialized = (messages: AgentMessage[]) =>
+    messages.reduce((total, message) => total + Buffer.byteLength(JSON.stringify(message)) + 1, 2);
+  expect(serialized(history)).toBeLessThanOrEqual(limit);
+  expect(serialized(backOnA)).toBeGreaterThan(limit);
+  const sent = selectSwitchView({
+    messages: [...backOnA, userTurn("pending")],
+    pendingStart: backOnA.length,
+    route: A,
+    maxBytes: 64_000,
+    maxSerializedBytes: limit,
+    now: clock,
+    cacheLifetimeMs: lifetime,
+    pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+    entryId: (message) => `id-${Reflect.get(message, "timestamp")}`,
+  })!.messages.slice(0, -1);
+  // The later cut keeps the pointer, the goal and B's exchange instead of a recency cut.
+  expect(
+    boundContextEngineAssembly({ messages: sent, estimatedTokens: 0 }, limit).messages,
+  ).toEqual(sent);
+  expect(JSON.stringify(sent[0])).toContain("[OpenClaw context handoff]");
+  expect(JSON.stringify(sent[1])).toContain("GOAL: ship the handoff");
+  expect(sent.slice(-2)).toEqual(backOnA.slice(-2));
+  // Maintenance shares the decision: this history is not replayed whole.
+  const decide = (maxSerializedBytes?: number) =>
+    replaysWholeHistory({
+      messages: backOnA,
+      route: A,
+      maxBytes: 64_000,
+      maxSerializedBytes,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+    });
+  expect(decide()).toBe(true);
+  expect(decide(limit)).toBe(false);
+});
+
 it("does not count a host-authored greeting as another model's reply", () => {
   // Onboarding saves the first assistant row from the transcript artifact provider.
   const history = [

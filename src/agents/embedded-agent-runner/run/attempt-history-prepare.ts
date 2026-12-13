@@ -388,7 +388,7 @@ export async function prepareEmbeddedAttemptHistory(
         activeContextEngine &&
         !activeTurn &&
         pendingStart < limited.length &&
-        answeredByAnotherRoute(limited, route, pendingStart)
+        answeredByAnotherRoute(limited, route)
       ) {
         activeTurn = limited.slice(pendingStart);
         limited = limited.slice(0, pendingStart);

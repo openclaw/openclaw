@@ -424,13 +424,14 @@ async function readPlan(
         }),
     });
   const contextMessages = manager.buildSessionContext().messages;
-  const switchView =
-    !replaysWhole(contextMessages) ||
-    ((copiedChat || (!interactive && summaryCandidate)) &&
-      !replaysWhole(
-        (await SessionManager.openModelContextAsync(scope, { signal })).buildSessionContext()
-          .messages,
-      ));
+  let sourceMessages: readonly AgentMessage[] | undefined;
+  let switchView = !replaysWhole(contextMessages);
+  if (!switchView && (copiedChat || (!interactive && summaryCandidate))) {
+    sourceMessages = (
+      await SessionManager.openModelContextAsync(scope, { signal })
+    ).buildSessionContext().messages;
+    switchView = !replaysWhole(sourceMessages);
+  }
   if (copiedChat && switchView) {
     return "copied chat fork with a switch view";
   }
@@ -448,7 +449,12 @@ async function readPlan(
     );
   };
   let compaction: Series["compaction"];
-  if (summaryCandidate && !switchView && windowCovers(contextMessages)) {
+  if (
+    summaryCandidate &&
+    !switchView &&
+    windowCovers(contextMessages) &&
+    (sourceMessages === undefined || windowCovers(sourceMessages))
+  ) {
     const settings = createPreparedEmbeddedAgentSettingsManager({
       agentId: candidate.agentId,
       sessionId: entry.sessionId,

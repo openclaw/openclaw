@@ -402,6 +402,8 @@ it.each([
   { pendingBytes: 30_000, turns: 40 },
   // The history before it fits, so nothing is packed; the admitted turn still bypasses the cut.
   { pendingBytes: 30_000, turns: 2 },
+  // A fresh chat: the first model's only replies are the reads inside the admitted turn.
+  { pendingBytes: 30_000, turns: 0 },
 ])(
   "sends a fallback's admitted $pendingBytes-byte tool turn once after $turns turns",
   async ({ pendingBytes, turns }) => {
@@ -426,8 +428,9 @@ it.each([
       timestamp: 3,
     };
     const half = "r".repeat(Math.floor(pendingBytes / 2));
-    const [call, result] = completedRead("read-1", half);
-    const [secondCall, secondResult] = completedRead("read-2", half);
+    // The failed model ran them; the fallback continues the turn.
+    const [call, result] = completedRead("read-1", half, previous);
+    const [secondCall, secondResult] = completedRead("read-2", half, previous);
     const pending = [user, call, result, secondCall, secondResult];
     fixture.messages.push(...pending);
     const limit = 24_000;
@@ -904,8 +907,12 @@ it.each([
   },
 );
 
-function completedRead(id: string, output = id) {
-  const call = createAssistantOutput(model);
+function completedRead(
+  id: string,
+  output = id,
+  from: Parameters<typeof createAssistantOutput>[0] = model,
+) {
+  const call = createAssistantOutput(from);
   call.content = [{ type: "toolCall", id, name: "read", arguments: {} }];
   call.stopReason = "toolUse";
   return [call, makeTextToolResult(id, "read", output, false, 2)] as const;
