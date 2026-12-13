@@ -200,6 +200,7 @@ export async function executeJobCore(
             resolveSystemEventQueueKey(target.sessionKey, target.agentId),
             job.id,
             job.state.runningAtMs,
+            job.schedule,
           ),
         };
         assertCurrent();

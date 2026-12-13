@@ -8,6 +8,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntryCreationOperation } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
+import type { CronSchedule } from "../cron/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -548,6 +549,7 @@ export async function prepareAutomationSystemEvents(
   sessionKey: string,
   jobId: string,
   runAtMs?: number,
+  schedule?: CronSchedule,
 ) {
   let selected: SystemEvent[] = [];
   let promptChars = 0;
@@ -563,7 +565,7 @@ export async function prepareAutomationSystemEvents(
     }
     const nextChars = promptChars + (selected.length ? 1 : 0) + estimateStringChars(event.text);
     if (nextChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
-      if (selected.length === 0) {
+      if (selected.length === 0 || schedule?.kind === "at") {
         throw new Error(AUTOMATION_NOTICE_PROMPT_LIMIT_ERROR);
       }
       break;
