@@ -300,7 +300,7 @@ export type ChatComposerState = {
   composerTextarea: HTMLTextAreaElement | null;
   // Until recovery settles, native edits belong to the admitted sidebar route.
   sidebarInput?: {
-    value: () => string | undefined;
+    value: (next: string) => string | undefined;
     rememberBaseline: () => void;
     capture: (target: HTMLTextAreaElement) => boolean;
     startComposition: () => void;

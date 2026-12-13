@@ -49,7 +49,7 @@ export function renderComposerTextarea(
       // The native IME preview owns the field until composition commits.
       return ownerState.composerComposing && element
         ? element.value
-        : (ownerState.sidebarInput?.value() ?? next);
+        : (ownerState.sidebarInput?.value(next) ?? next);
     },
     (field) => {
       // Editor transactions can publish input without a native beforeinput.

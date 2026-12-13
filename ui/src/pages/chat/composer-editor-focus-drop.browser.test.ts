@@ -475,11 +475,34 @@ it("places captured text before newer direct edits and keeps the caret", async (
   await userEvent.keyboard("ab");
   const b = publish("agent:main:b");
   b.input.focus();
+  expect(b.input.value).toBe("ab");
+  expect([b.input.selectionStart, b.input.selectionEnd]).toEqual([2, 2]);
   await userEvent.keyboard("cd");
-  expect(b.input.value).toBe("cd");
+  expect(b.input.value).toBe("abcd");
+  expect(b.composer.sidebarInput).toBeDefined();
   b.restoring.resolve();
-  await expect.poll(() => b.input.value).toBe("abcd");
+  await expect.poll(() => b.composer.sidebarInput).toBeUndefined();
+  expect(b.input.value).toBe("abcd");
   expect([b.input.selectionStart, b.input.selectionEnd]).toEqual([4, 4]);
+});
+
+it("lets Backspace and selection edit captured typing before restoration", async () => {
+  const { navigate, publish, origin } = coldSidebarFixture();
+  navigate("agent:main:b");
+  await userEvent.keyboard("ab");
+  const b = publish("agent:main:b");
+  b.input.focus();
+  await userEvent.keyboard("{Backspace}");
+  expect(b.input.value).toBe("a");
+  b.input.select();
+  await userEvent.keyboard("X");
+  expect(b.input.value).toBe("X");
+  b.restoring.resolve();
+  await expect.poll(() => b.composer.sidebarInput).toBeUndefined();
+  expect(b.input.value).toBe("X");
+  expect([b.input.selectionStart, b.input.selectionEnd]).toEqual([1, 1]);
+  expect(b.publishInput).not.toHaveBeenCalled();
+  expect(origin.value).toBe("origin");
 });
 
 it.each(["resume", "close", "delete"])(

@@ -208,10 +208,19 @@ export class SidebarDraft {
     paint();
     const composition = sidebarComposition(input);
     this.composition = composition;
+    const prependBaseline = (value: string, caret: Selection) => ({
+      initial,
+      value: initial + value,
+      caret: {
+        ...caret,
+        selectionStart: initial.length + caret.selectionStart,
+        selectionEnd: initial.length + caret.selectionEnd,
+      },
+    });
     // Once focus moves from the temporary field, edit the resumed selection
     // or the end of the painted tab draft, not a stale copy of either value.
     const takeOver = () => {
-      if (!this.current() || composition.pending || (!this.direct && !input.value)) {
+      if (!this.current() || composition.pending) {
         return;
       }
       if (!this.direct) {
@@ -220,15 +229,7 @@ export class SidebarDraft {
       const previous = this.direct;
       flush();
       if (!this.direct && this.prefix && this.caret) {
-        this.direct = {
-          initial,
-          value: initial + this.prefix,
-          caret: {
-            ...this.caret,
-            selectionStart: initial.length + this.caret.selectionStart,
-            selectionEnd: initial.length + this.caret.selectionEnd,
-          },
-        };
+        this.direct = prependBaseline(this.prefix, this.caret);
         this.prefix = "";
         this.caret = undefined;
       }
@@ -240,7 +241,9 @@ export class SidebarDraft {
     // Tab hydration can paint after bind. Snapshot what the user actually
     // edits, then keep that baseline across later input and rebindings.
     const rememberBaseline = () => {
-      if (!this.direct && !composition.pending) {
+      if (this.direct && this.direct !== displayed && !composition.pending) {
+        paint();
+      } else if (!this.direct && !composition.pending) {
         initial = input.value;
         if (initial && composerInputHasFocus(input)) {
           takeOver();
@@ -248,7 +251,22 @@ export class SidebarDraft {
       }
     };
     const binding = {
-      value: () => this.direct?.value,
+      value: (next: string) => {
+        // Focus can precede the first controlled tab paint. Rebase the live
+        // edit once, before the controlled write resets the native selection.
+        if (
+          next &&
+          displayed &&
+          displayed === this.direct &&
+          !initial &&
+          !composition.pending &&
+          this.current()
+        ) {
+          initial = next;
+          this.direct = prependBaseline(displayed.value, selection(input));
+        }
+        return this.direct?.value;
+      },
       rememberBaseline,
       startComposition: () => {
         rememberBaseline();

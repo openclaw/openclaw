@@ -154,6 +154,82 @@ it.each(["cold", "retained"])(
   },
 );
 
+it.each(["backspace", "replacement", "ime"])(
+  "rebases a late controlled seed once with a live selection: %s",
+  (action) => {
+    const container = document.body.appendChild(createComposerContainer());
+    const props = createComposerProps();
+    const composer = getChatComposerState(props.paneId);
+    const draft = new SidebarDraft("pane", "agent:main:b", undefined, () => undefined);
+    onTestFinished(() => {
+      draft.unbind();
+      container.remove();
+    });
+    renderComposerInto(container, props);
+    const input = expectDefined(composer.composerTextarea, "empty editor");
+    const field = document.createElement("textarea");
+    field.value = "abc";
+    field.setSelectionRange(3, 3);
+    draft.append(field);
+    draft.bind(composer, vi.fn());
+    input.focus();
+    expect(input.value).toBe("abc");
+    const edit = (text: string) => {
+      const inputType = text ? "insertText" : "deleteContentBackward";
+      const init = { bubbles: true, inputType, data: text || null };
+      const before = new InputEvent("beforeinput", { ...init, cancelable: true });
+      expect(input.dispatchEvent(before)).toBe(true);
+      const start = input.selectionStart - (text ? 0 : 1);
+      input.setRangeText(text, start, input.selectionEnd, "end");
+      input.dispatchEvent(new InputEvent("input", init));
+    };
+    const seed = () => {
+      renderComposerInto(container, { ...props, draft: "tab:" });
+      flush();
+      expect(composer.composerTextarea).toBe(input);
+    };
+    if (action === "ime") {
+      input.setSelectionRange(1, 2);
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      input.setRangeText("preedit", 1, 2, "end");
+      input.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertCompositionText",
+          isComposing: true,
+        }),
+      );
+      seed();
+      expect(input.value).toBe("apreeditc");
+      input.setRangeText("語", 1, 8, "select");
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "語" }));
+      flush();
+    } else {
+      if (action === "backspace") {
+        edit("");
+      } else {
+        input.setSelectionRange(1, 2);
+        edit("X");
+      }
+      input.setSelectionRange(1, 2);
+      seed();
+    }
+    const edited = action === "backspace" ? "ab" : action === "ime" ? "a語c" : "aXc";
+    expect(input.value).toBe(`tab:${edited}`);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([5, 6]);
+    edit("Y");
+    seed();
+    const value = action === "backspace" ? "tab:aY" : "tab:aYc";
+    expect(input.value).toBe(value);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([6, 6]);
+    draft.unbind();
+    const insert = vi.fn<SidebarInsertion>(() => 0);
+    expect(draft.apply(insert)).toMatchObject({ selectionStart: 6, selectionEnd: 6 });
+    expect(insert).toHaveBeenCalledTimes(1);
+    expect(insert).toHaveBeenCalledWith("", { original: "tab:", value });
+  },
+);
+
 const sidebarScenarios = [
   "control",
   "direct",
@@ -168,6 +244,8 @@ const sidebarScenarios = [
   "before-mount",
   "dock-during-restore",
   "dock-key-during-restore",
+  "cold-empty-delete",
+  "retained-empty-delete",
   "retained-empty-direct",
   "retained-pending-selection",
   "retained-pending-identical",
@@ -224,7 +302,8 @@ it.each(sidebarScenarios)(
     });
     const tabKey = storedChatOutboxScopeKey({ sessionKey, agentId: "main" });
     const scopeKey = `chat:v3:${tabKey}`;
-    const retainedEmpty = scenario === "retained-empty-direct";
+    const retainedEmpty = scenario.startsWith("retained-empty-");
+    const erasePrefix = scenario.endsWith("-empty-delete");
     const retainedUnrelated = scenario === "retained-pending-unrelated";
     const retainedIdentical = scenario === "retained-pending-identical" || retainedUnrelated;
     const retainedPending = scenario === "retained-pending-selection" || retainedIdentical;
@@ -558,9 +637,11 @@ it.each(sidebarScenarios)(
     }
     if (scenario === "direct" || scenario === "selection") {
       input.focus();
+      expect(input.value).toBe("ab");
       type("cd");
+      expect(input.value).toBe("abcd");
       if (scenario === "selection") {
-        input.setSelectionRange(0, 1);
+        input.setSelectionRange(2, 3);
         type("x");
       }
     }
@@ -582,11 +663,29 @@ it.each(sidebarScenarios)(
       await vi.waitFor(() => expect(location.href).toBe(link.href));
       publish(sessionKey);
       expect(pane.composerElement).toBe(input);
-      if (retainedEmpty) {
+      if (retainedEmpty && !erasePrefix) {
         input.focus();
         expect(document.activeElement).toBe(input);
+        expect(input.value).toBe("ab");
         type("c");
+        expect(input.value).toBe("abc");
       }
+      expect(send).not.toHaveBeenCalled();
+    }
+    if (erasePrefix) {
+      input.focus();
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe("ab");
+      expect([input.selectionStart, input.selectionEnd]).toEqual([2, 2]);
+      input.select();
+      const deletion = { bubbles: true, inputType: "deleteContentBackward" };
+      const before = new InputEvent("beforeinput", { ...deletion, cancelable: true });
+      expect(input.dispatchEvent(before)).toBe(true);
+      input.setRangeText("", input.selectionStart, input.selectionEnd, "end");
+      input.dispatchEvent(new InputEvent("input", deletion));
+      expect(input.value).toBe("");
+      type("cd");
+      expect(input.value).toBe("cd");
       expect(send).not.toHaveBeenCalled();
     }
     if (savedAppend) {
@@ -632,7 +731,7 @@ it.each(sidebarScenarios)(
     const early = scenario.endsWith("-before-restore");
     function finishComposition() {
       if (commits) {
-        input.value = "cd語";
+        input.value = "abcd語";
         input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "語" }));
       } else {
         input.blur();
@@ -642,8 +741,9 @@ it.each(sidebarScenarios)(
     if (composing) {
       input.focus();
       type("cd");
+      expect(input.value).toBe("abcd");
       input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
-      input.value = "cdpreedit";
+      input.value = "abcdpreedit";
       input.dispatchEvent(
         new InputEvent("input", {
           inputType: "insertCompositionText",
@@ -652,14 +752,14 @@ it.each(sidebarScenarios)(
         }),
       );
       flush();
-      expect(input.value).toBe("cdpreedit");
+      expect(input.value).toBe("abcdpreedit");
       if (early) {
         finishComposition();
-        expect(input.value).toBe(commits ? "cd語" : "cd");
+        expect(input.value).toBe(commits ? "abcd語" : "abcd");
         input.focus();
         type("x");
         flush();
-        expect(input.value).toBe(commits ? "cd語x" : "cdx");
+        expect(input.value).toBe(commits ? "abcd語x" : "abcdx");
       }
     }
     const mimeType = "text/plain";
@@ -677,7 +777,7 @@ it.each(sidebarScenarios)(
     const destinationWrites = () =>
       write.mock.calls.filter(([target]) => target.scopeKey === scopeKey);
     await pane.composerRestoring;
-    if (restoreFirst || retainedEmpty || moved) {
+    if (restoreFirst || scenario === "retained-empty-direct" || moved) {
       const restored = moved ? "saved: abef" : restoreFirst ? "saved: ab" : "saved: abc";
       const range = moved ? [8, 9] : [restored.length, restored.length];
       await waitForSolid(() => {
@@ -715,7 +815,7 @@ it.each(sidebarScenarios)(
       flush();
       const composer = getChatComposerState(pane.presentationId ?? "single");
       expect(composer.sidebarInput).toBeDefined();
-      expect(input.value).toBe("cdpreedit");
+      expect(input.value).toBe("abcdpreedit");
       expect(write.mock.calls.some(([, draft]) => draft.text.includes("preedit"))).toBe(false);
       finishComposition();
     }
@@ -726,6 +826,8 @@ it.each(sidebarScenarios)(
       "saved-suffix": "aXcY!",
       "input-only": "abcdX!",
       "saved-early-append": "abcdXY",
+      "cold-empty-delete": "saved: cd",
+      "retained-empty-delete": "saved: cd",
       "retained-empty-direct": "saved: abcd",
       "parked-identical-before-focus": "saved: abef",
       "parked-selection-move": "saved: aXef",
@@ -758,6 +860,7 @@ it.each(sidebarScenarios)(
     } else if (moved) {
       expect([input.selectionStart, input.selectionEnd]).toEqual([9, 9]);
     } else if (
+      erasePrefix ||
       retainedEmpty ||
       tabDraft ||
       early ||
