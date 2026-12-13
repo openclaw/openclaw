@@ -361,10 +361,16 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             notifyAgentRunStart: runStart.notifyAgentRunStart,
             notifyScheduledExecutionStarted: async (lifecycleBackstop, resolveSessionKey) => {
               try {
-                await turn.followupRun.run.internalEventExecution?.beforeScheduledStart?.(
-                  params.runId,
-                  runOptions.route.kind === "cli" ? "admission" : undefined,
-                );
+                if (
+                  runOptions.route.kind === "cli" &&
+                  turn.followupRun.run.scheduledAutomation?.beforeNoticeExposure
+                ) {
+                  await turn.followupRun.run.internalEventExecution?.beforeStart?.();
+                } else {
+                  await turn.followupRun.run.internalEventExecution?.beforeScheduledStart?.(
+                    params.runId,
+                  );
+                }
                 params.runAbortSignal?.throwIfAborted();
                 turn.followupRun.run.internalEventExecution?.assertCurrent?.();
                 const automation = turn.followupRun.run.scheduledAutomation;

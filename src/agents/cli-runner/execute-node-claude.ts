@@ -179,6 +179,17 @@ export async function executeNodeClaudeRun(params: {
         nodeAbortController.abort();
         return hardTimeoutResult();
       }
+      if (!approval && contextParams.beforePrompt) {
+        signal.throwIfAborted();
+        await contextParams.beforePrompt();
+        signal.throwIfAborted();
+        contextParams.onExecutionPhase?.({
+          phase: "process_spawned",
+          provider: contextParams.provider,
+          model: params.context.modelId,
+          backend: params.context.backendResolved.id,
+        });
+      }
       return await invokeNodeClaudeCliRun({
         nodeId: params.nodePlacement.nodeId,
         argv: params.executionArgs,

@@ -250,20 +250,15 @@ export function enqueueSessionEventForHost(
     started = true;
     accept();
   };
-  const prepareStart = async (runId?: string, phase?: "admission") => {
+  const prepareStart = async (runId?: string) => {
     await prepareCurrent();
     if (started) {
       return;
     }
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
-    const handoff =
-      runId && phase !== "admission"
-        ? options.scheduledAutomation?.beforeNoticeExposure
-        : undefined;
+    const handoff = runId ? options.scheduledAutomation?.beforeNoticeExposure : undefined;
     const bootstrapStart =
-      runId && phase !== "admission" && hasInternalHookListeners("agent", "bootstrap")
-        ? start
-        : undefined;
+      runId && hasInternalHookListeners("agent", "bootstrap") ? start : undefined;
     await prepareScheduledAutomationStart({
       automation: options.scheduledAutomation,
       operation: () => operation,

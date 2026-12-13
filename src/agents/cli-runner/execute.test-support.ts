@@ -52,9 +52,6 @@ beforeEach(({ onTestFinished }) => {
               })
             );
           };
-          if (params.mode === "child") {
-            await params.prepareTargetSpawn?.();
-          }
           const managedRun = await supervisorSpawnMock({
             ...params,
             ...(params.mode === "child" && params.resolveArgs
@@ -65,9 +62,6 @@ beforeEach(({ onTestFinished }) => {
           });
           if (!managedRun) {
             throw new Error("supervisorSpawnMock returned no managed run (consumed or reset mock)");
-          }
-          if (params.mode === "child" && params.input !== undefined) {
-            await params.prepareInput?.();
           }
           activeRuns.set(params.runId ?? managedRun.runId, managedRun);
           const wait = managedRun.wait;

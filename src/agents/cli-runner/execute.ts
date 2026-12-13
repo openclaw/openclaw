@@ -199,7 +199,6 @@ export async function executePreparedCliRun(
     };
   }
   if (context.beforeModelRequest) {
-    await params.beforePrompt?.();
     const request = await context.beforeModelRequest(
       toCliModelRequestPayload(prompt, promptContext),
     );

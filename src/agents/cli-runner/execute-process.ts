@@ -339,14 +339,21 @@ export async function executeCliProcess(params: {
     }
   };
 
-  const beforePrompt = async () => {
-    await runParams.beforePrompt?.();
+  const notifyProcessSpawned = () =>
     runParams.onExecutionPhase?.({
       phase: "process_spawned",
       provider: runParams.provider,
       model: context.modelId,
       backend: context.backendResolved.id,
     });
+  if (!runParams.beforePrompt) {
+    notifyProcessSpawned();
+  }
+  const beforePrompt = async () => {
+    if (runParams.beforePrompt) {
+      await runParams.beforePrompt();
+      notifyProcessSpawned();
+    }
   };
   const interruptedOutput = () => {
     streamingParser?.finish();
@@ -378,7 +385,6 @@ export async function executeCliProcess(params: {
   try {
     if (params.nodePlacement) {
       await context.preparedBackend.prepareCredentialUse?.();
-      await beforePrompt();
       const nodeRun = await executeNodeClaudeRun({
         context,
         nodePlacement: params.nodePlacement,
@@ -492,17 +498,21 @@ export async function executeCliProcess(params: {
         );
         const managedRun = await withChildProcessOperation("agent.cli", () =>
           supervisor.spawn({
-            prepareTargetSpawn: async () => {
-              await context.preparedBackend.prepareCredentialUse?.();
-              if (!params.stdin) {
-                await beforePrompt();
-              }
-            },
-            prepareInput: params.stdin
+            prepareTargetSpawn: runParams.beforePrompt
               ? async () => {
                   await context.preparedBackend.prepareCredentialUse?.();
-                  await beforePrompt();
+                  if (!params.stdin) {
+                    await beforePrompt();
+                  }
                 }
+              : context.preparedBackend.prepareCredentialUse,
+            prepareInput: params.stdin
+              ? runParams.beforePrompt
+                ? async () => {
+                    await context.preparedBackend.prepareCredentialUse?.();
+                    await beforePrompt();
+                  }
+                : context.preparedBackend.prepareCredentialUse
               : undefined,
             runId: runParams.runId,
             scopeKey,

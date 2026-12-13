@@ -17,7 +17,9 @@ import {
   completionConfig,
 } from "../../agents/bash-tools.lifecycle.test-support.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
+import * as cliRunner from "../../agents/cli-runner.js";
 import * as cliPreparation from "../../agents/cli-runner/prepare.runtime.js";
+import * as cliHistory from "../../agents/cli-runner/session-history.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import {
   createAgentRunDirectAbortError,
@@ -36,6 +38,7 @@ import { readTranscriptEventMessage } from "../../config/sessions/session-access
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-writable.js";
 import { listSessionPendingInputs } from "../../config/sessions/session-pending-input-history.js";
 import * as pendingInputs from "../../config/sessions/session-pending-input-store.js";
+import * as activeHours from "../../cron/active-hours.js";
 import { resolveAdmittedCronCompletionStatus } from "../../cron/completion-status.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { memberSourceCase } from "../../cron/isolated-agent/run.invalid-source.test-support.js";
@@ -58,6 +61,8 @@ import { resolveDeferredReceiverRunAt } from "../../cron/service/wake.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { createChatAbortSignalReason } from "../../gateway/chat-abort.js";
+import * as nodeCli from "../../gateway/node-agent-cli-runtime.js";
+import * as nodeSkills from "../../gateway/node-claude-skill-runtime.js";
 import {
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdTunnelPrincipalLookup,
@@ -248,6 +253,10 @@ const noticeExposureCases = [
   "snapshot failure, next webhook during retry",
   "hook read",
   "CLI preparation failure",
+  "CLI closed window",
+  "CLI model history failure",
+  "CLI node preparation failure",
+  "CLI authorized prompt hook read",
   "CLI handoff failure",
   "CLI process handoff failure",
   "CLI reply hook read",
@@ -255,6 +264,7 @@ const noticeExposureCases = [
   "CLI model hook read",
   "CLI dispatch read",
   "CLI process read",
+  "CLI argv read",
 ] as const;
 it.for(noticeExposureCases)(
   "recovers an edited one-shot notice only if unread (%s)",
@@ -263,7 +273,11 @@ it.for(noticeExposureCases)(
       const config = completionConfig(state.workspaceDir);
       const cli = phase.startsWith("CLI");
       const readers: string[] = [];
-      const nativeProcess = phase === "CLI process read" || phase === "CLI process handoff failure";
+      const hookReaders: string[] = [];
+      const nativeProcess =
+        phase === "CLI process read" ||
+        phase === "CLI argv read" ||
+        phase === "CLI process handoff failure";
       const handoffFails = phase.endsWith("handoff failure");
       const processInput = state.statePath("cli-input.txt");
       if (cli) {
@@ -277,12 +291,14 @@ it.for(noticeExposureCases)(
               pluginId: "notice-fixture",
               config: {
                 command: process.execPath,
-                input: "stdin",
+                input: phase === "CLI argv read" ? "arg" : "stdin",
                 output: "jsonl",
                 sessionMode: "none",
                 args: [
                   "-e",
-                  "let input=''; process.stdin.on('data', c => input+=c); process.stdin.on('end', () => {require('node:fs').writeFileSync(process.argv[1], input); process.exitCode=1;});",
+                  phase === "CLI argv read"
+                    ? "require('node:fs').writeFileSync(process.argv[1], process.argv[2]); process.exitCode=1;"
+                    : "let input=''; process.stdin.on('data', c => input+=c); process.stdin.on('end', () => {require('node:fs').writeFileSync(process.argv[1], input); process.exitCode=1;});",
                   processInput,
                 ],
               },
@@ -290,6 +306,13 @@ it.for(noticeExposureCases)(
               prepareExecution: nativeProcess
                 ? undefined
                 : () => ({
+                    ...(phase === "CLI authorized prompt hook read"
+                      ? {
+                          beforeExecution: async () => {
+                            throw new Error("Stopped after authorized hook");
+                          },
+                        }
+                      : {}),
                     async *execute(input) {
                       readers.push(input.prompt);
                       yield { type: "result", result: "NO_REPLY" };
@@ -335,6 +358,15 @@ it.for(noticeExposureCases)(
       await adapter.restoreDeferredSessionEvents(edited);
       const read = phase.endsWith("read");
       if (phase !== "before staging") {
+        const runCli = cliRunner.runCliAgent;
+        using runner = vi.spyOn(cliRunner, "runCliAgent");
+        using window = vi.spyOn(activeHours, "isCronWithinActiveHours");
+        if (phase === "CLI closed window") {
+          runner.mockImplementationOnce((params) => {
+            window.mockReturnValue(false);
+            return runCli(params);
+          });
+        }
         using exposure = vi.spyOn(pluginState, "patchCorePluginStateEntries");
         if (handoffFails) {
           exposure.mockRejectedValue(
@@ -345,7 +377,32 @@ it.for(noticeExposureCases)(
             }),
           );
         }
+        const prepareCli = cliPreparation.prepareCliRunContext;
         using preparation = vi.spyOn(cliPreparation, "prepareCliRunContext");
+        using history = vi.spyOn(cliHistory, "loadCliSessionHistoryMessages");
+        using skills = vi.spyOn(nodeSkills, "prepareNodeClaudeSkillRuntime");
+        using nodeRequest = vi.spyOn(nodeCli, "invokeNodeClaudeCliRun");
+        if (phase === "CLI authorized prompt hook read") {
+          preparation.mockImplementationOnce(async (params) => {
+            history.mockRejectedValueOnce(new Error("Interrupted initial history"));
+            return prepareCli(params);
+          });
+        }
+        if (phase === "CLI model history failure" || phase === "CLI node preparation failure") {
+          preparation.mockImplementationOnce(async (params) => {
+            const context = await prepareCli(params);
+            if (phase === "CLI model history failure") {
+              vi.spyOn(
+                expectDefined(context.params.userTurnTranscriptRecorder, "CLI recorder"),
+                "resolveMessage",
+              ).mockRejectedValue(new Error("Interrupted model history"));
+            } else {
+              context.executionTarget = { kind: "node", placement: { nodeId: "fixture-node" } };
+              skills.mockRejectedValue(new Error("Interrupted node skills"));
+            }
+            return context;
+          });
+        }
         if (phase === "CLI preparation failure") {
           preparation.mockRejectedValueOnce(new Error("Interrupted CLI preparation"));
         }
@@ -362,9 +419,9 @@ it.for(noticeExposureCases)(
         const hookName =
           phase === "CLI reply hook read"
             ? "before_agent_reply"
-            : phase === "CLI prompt hook read"
+            : phase === "CLI prompt hook read" || phase === "CLI authorized prompt hook read"
               ? "before_prompt_build"
-              : phase === "CLI model hook read"
+              : phase === "CLI model hook read" || phase === "CLI model history failure"
                 ? "before_model_request"
                 : undefined;
         globalHooks.initializeGlobalHookRunner(
@@ -374,8 +431,9 @@ it.for(noticeExposureCases)(
                 ? [
                     {
                       hookName,
+                      requiresToolAuthority: phase === "CLI authorized prompt hook read",
                       handler: (event: unknown) => {
-                        readers.push(JSON.stringify(event));
+                        hookReaders.push(JSON.stringify(event));
                         return hookName === "before_agent_reply" ? { handled: true } : undefined;
                       },
                     },
@@ -395,16 +453,39 @@ it.for(noticeExposureCases)(
           abortSignal: signal,
         });
         if (cli) {
-          if (phase === "CLI process read") {
+          if (nativeProcess && read) {
             readers.push(await fs.readFile(processInput, "utf8"));
           }
           if (read) {
-            expect(readers.join("\n")).toContain(text);
+            expect((hookName ? hookReaders : readers).join("\n")).toContain(text);
+            if (phase === "CLI authorized prompt hook read") {
+              expect(readers).toEqual([]);
+            }
           } else {
-            expect(outcome.error).toContain(
-              handoffFails ? "Notice inbox is busy" : "Interrupted CLI preparation",
-            );
-            expect(outcome.executionStarted).toBe(false);
+            if (phase === "CLI closed window") {
+              expect(outcome).toMatchObject({
+                status: "skipped",
+                admissionDeferredReason: "active-hours",
+                executionStarted: false,
+              });
+              expect(preparation).not.toHaveBeenCalled();
+            } else if (handoffFails) {
+              expect(outcome).toMatchObject({
+                status: "error",
+                errorClassification: { kind: "transient-preflight" },
+              });
+            } else {
+              expect(outcome.error).toContain(
+                phase === "CLI model history failure"
+                  ? "Interrupted model history"
+                  : phase === "CLI node preparation failure"
+                    ? "Interrupted node skills"
+                    : "Interrupted CLI preparation",
+              );
+            }
+            expect(hookReaders).toEqual([]);
+            expect(nodeRequest).not.toHaveBeenCalled();
+            expect.soft(outcome.executionStarted).toBe(false);
             expect(readers).toEqual([]);
             if (nativeProcess) {
               await expect(fs.readFile(processInput, "utf8")).rejects.toMatchObject({

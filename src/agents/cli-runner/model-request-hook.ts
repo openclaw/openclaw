@@ -116,12 +116,18 @@ export function createCliModelRequestGate(params: {
   model: string;
   requestKind?: PluginHookModelRequestKind;
   messages: () => Promise<readonly unknown[]>;
+  beforePrompt?: () => Promise<void>;
 }): CliModelRequestGate {
   return async (payload, currentMessage) => {
     if (!params.hookRunner.hasHooks("before_model_request")) {
       return payload;
     }
     const requestPayload: CliModelRequestPayload = { ...payload };
+    const messages = structuredClone([
+      ...(await params.messages()),
+      ...(currentMessage === undefined ? [] : [currentMessage]),
+    ]);
+    await params.beforePrompt?.();
     const result = await params.hookRunner.runBeforeModelRequest(
       {
         runtime: "cli",
@@ -129,10 +135,7 @@ export function createCliModelRequestGate(params: {
         payload: requestPayload,
         provider: params.provider,
         model: params.model,
-        messages: structuredClone([
-          ...(await params.messages()),
-          ...(currentMessage === undefined ? [] : [currentMessage]),
-        ]),
+        messages,
       },
       params.hookContext,
     );
@@ -154,6 +157,7 @@ export function createCliRunModelRequestGate(params: {
     | "userTurnTranscriptRecorder"
     | "controlOperation"
     | "cliForkHistorySource"
+    | "beforePrompt"
   >;
   model: string;
   prompt: string;
@@ -169,6 +173,7 @@ export function createCliRunModelRequestGate(params: {
     hookContext: { ...params.hookContext, modelProviderId: run.provider, modelId: params.model },
     provider: run.provider,
     model: params.model,
+    beforePrompt: run.beforePrompt,
     requestKind:
       run.cliForkHistorySource || run.controlOperation === "fork" ? "side_question" : "turn",
     messages: async () => {

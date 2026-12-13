@@ -448,13 +448,15 @@ export async function executePluginOwnedProcess(params: {
       params.mcpCapture?.beginCapture(params.mcpCapture.captureKey, assertCaptureCurrent);
     }
     const { prepareCredentialUse } = params.context.preparedBackend;
-    await run.beforePrompt?.();
-    run.onExecutionPhase?.({
-      phase: "process_spawned",
-      provider: run.provider,
-      model: params.context.modelId,
-      backend: params.context.backendResolved.id,
-    });
+    if (run.beforePrompt) {
+      await run.beforePrompt();
+      run.onExecutionPhase?.({
+        phase: "process_spawned",
+        provider: run.provider,
+        model: params.context.modelId,
+        backend: params.context.backendResolved.id,
+      });
+    }
     const execution = params.execute({
       command,
       argv0: params.executionArgv0,
