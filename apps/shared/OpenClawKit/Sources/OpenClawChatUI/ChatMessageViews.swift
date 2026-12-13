@@ -383,7 +383,7 @@ struct ChatGatewayResources: Equatable {
 }
 
 /// Reads the accent itself, so a Gateway accent change repaints user bubbles without re-running them.
-private struct ChatUserBubbleSurface: View {
+struct ChatUserBubbleSurface: View {
     @Environment(\.openClawChatUserAccent) private var accent
     @Environment(\.openClawChatPeer) private var peer
     @Environment(\.colorScheme) private var colorScheme
