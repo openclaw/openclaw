@@ -41,12 +41,15 @@ it("renders a full footer from a reply usage snapshot", async () => {
 });
 const usageLine = "Usage: 12 in / 3 out";
 
-it("marks a standalone usage footer as non-terminal status", () => {
+it("does not send usage when no reply payload remains", () => {
+  expect(appendUsageLine([], usageLine)).toEqual([]);
+});
+
+it("marks the separate footer for an ordinary media-only reply as non-terminal status", () => {
   const mediaUrl = "file:///tmp/result.png";
-  expect(appendUsageLine([{ mediaUrl }], usageLine)).toEqual([
-    { mediaUrl },
-    { text: usageLine, isStatusNotice: true },
-  ]);
+  expect(
+    appendUsageLine([{ mediaUrl }], usageLine, { completedSourceReply: false, dedupedText: false }),
+  ).toEqual([{ mediaUrl }, { text: usageLine, isStatusNotice: true }]);
 });
 
 const completeUsage = { input: 1_000_000, output: 0 };
@@ -114,24 +117,25 @@ it("decorates a completed source reply and keeps its private final separate", ()
   const mirror = {
     sessionKey: "agent:main:telegram:direct:123",
     agentId: "main",
-    text: "message tool reply",
+    text: "Mirrored reply",
     idempotencyKey: "run-1:internal-source-reply:0",
   };
   const payload = setReplyPayloadMetadata(
-    { text: "message tool reply" },
+    { text: "Mirrored reply" },
     { deliverDespiteSourceReplySuppression: true, sourceReplyTranscriptMirror: mirror },
   );
 
   const privateFinal = { text: "private final" };
   const [updated, untouchedPrivateFinal] = appendUsageLine([payload, privateFinal], usageLine, {
     completedSourceReply: true,
+    dedupedText: true,
   });
 
-  expect(updated).toEqual({ text: "message tool reply\nUsage: 12 in / 3 out" });
+  expect(updated).toEqual({ text: "Mirrored reply\nUsage: 12 in / 3 out" });
   expect(untouchedPrivateFinal).toBe(privateFinal);
   expect(getReplyPayloadMetadata(privateFinal)).toBeUndefined();
   expect(getReplyPayloadMetadata(expectDefined(updated, "updated test invariant"))).toMatchObject({
     deliverDespiteSourceReplySuppression: true,
-    sourceReplyTranscriptMirror: { ...mirror, text: "message tool reply\nUsage: 12 in / 3 out" },
+    sourceReplyTranscriptMirror: { ...mirror, text: "Mirrored reply\nUsage: 12 in / 3 out" },
   });
 });

@@ -696,6 +696,39 @@ it("does not leak hook-blocked CLI input in raw trace payloads", async () => {
 
 describe("runReplyAgent messaging tool dedupe", () => {
   it.each([
+    { isStatusNotice: false, mediaShape: "separate" },
+    { isStatusNotice: true, mediaShape: "separate" },
+    { isStatusNotice: true, mediaShape: "none" },
+    { isStatusNotice: true, mediaShape: "combined" },
+  ])(
+    "does not replace deduped text with usage (status=$isStatusNotice, media=$mediaShape)",
+    async ({ isStatusNotice, mediaShape }) => {
+      const text = "Already sent to the source.";
+      const media = { mediaUrl: "https://example.com/result.png" };
+      const reply = { text, isStatusNotice };
+      runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads:
+          mediaShape === "combined"
+            ? [{ ...reply, ...media }]
+            : [reply, ...(mediaShape === "separate" ? [media] : [])],
+        sourceReplyDeliveryState: "delivered",
+        messagingToolSentTexts: [text],
+        messagingToolSentTargets: [{ tool: "message", provider: "slack", to: "channel:C1" }],
+        meta: { agentMeta: { usage: { input: 12, output: 3 } } },
+      });
+      const result = await channelRun("slack", "channel:C1", {
+        run: { config: { messages: { responseUsage: "tokens" } } },
+      }).run();
+      if (mediaShape !== "none") {
+        expect(result).toMatchObject(media);
+        expect(result).not.toHaveProperty("text", expect.any(String));
+      } else {
+        expect(result).toBeUndefined();
+      }
+    },
+  );
+
+  it.each([
     {
       state: undefined,
       routed: true,
@@ -731,13 +764,15 @@ describe("runReplyAgent messaging tool dedupe", () => {
         messagingToolSentTargets: routed
           ? [{ tool: "slack", provider: "slack", to: "channel:C1", text, sourceReplyFinal }]
           : undefined,
-        meta: {},
+        meta: { agentMeta: { usage: { input: 12, output: 3 } } },
       });
-      const result = await channelRun("slack", "channel:C1").run();
+      const result = await channelRun("slack", "channel:C1", {
+        run: { config: { messages: { responseUsage: "tokens" } } },
+      }).run();
       if (outcome === "deduped") {
         expect(result).toBeUndefined();
       } else if (outcome === "reply") {
-        expect(result).toMatchObject({ text });
+        expect(result).toMatchObject({ text: `${text}\nUsage: 12 in / 3 out` });
         expect(result).not.toHaveProperty("isError", true);
       } else {
         expect(result).toMatchObject({ isError: true, text: expect.any(String) });

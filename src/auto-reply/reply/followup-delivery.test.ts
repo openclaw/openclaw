@@ -225,6 +225,31 @@ describe("resolveFollowupDeliveryDecision", () => {
   );
 
   it.each([
+    { isStatusNotice: false, combined: false },
+    { isStatusNotice: true, combined: false },
+    { isStatusNotice: false, combined: true },
+  ])(
+    "delivers remaining media without a usage message after deduping text (status=$isStatusNotice, combined=$combined)",
+    async ({ isStatusNotice, combined }) => {
+      const turn = createTurn({ config: { messages: { responseUsage: "tokens" } } });
+      const execution = createSettledExecution(finalTarget.text);
+      execution.outcome.result.messagingToolSentTargets = [finalTarget];
+      const media = { mediaUrl: "https://example.com/result.png" };
+      const reply = { text: finalTarget.text, isStatusNotice };
+      const decision = await decide(
+        turn,
+        execution,
+        createAccounting(combined ? [{ ...reply, ...media }] : [reply, media], {
+          usage: { total: 100 },
+        }),
+      );
+      const delivered = decision.kind === "deliver" ? decision.payloads : [];
+      expect(delivered).toMatchObject([media]);
+      expect(delivered[0]?.text).toBeUndefined();
+    },
+  );
+
+  it.each([
     {
       name: "total-only usage",
       usage: { total: 1250 },

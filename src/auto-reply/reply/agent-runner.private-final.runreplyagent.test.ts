@@ -1,7 +1,6 @@
 import path from "node:path";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
-import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { MISSING_REPLY_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
@@ -595,11 +594,11 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
   });
 });
 
-describe("completed Telegram message-tool reply usage (#178404)", () => {
+describe("completed Telegram message-tool reply usage (#195256)", () => {
   afterEach(() => setActivePluginRegistry(createTestRegistry()));
 
   it.each(["tokens", "full", "off"] as const)(
-    "handles %s usage without disclosing the private final",
+    "does not send a second message for %s usage",
     async (responseUsage) => {
       const sessionKey = "agent:main:telegram:direct:123";
       const storePath = path.join(rootDir, `sessions-${responseUsage}.json`);
@@ -683,41 +682,15 @@ describe("completed Telegram message-tool reply usage (#178404)", () => {
           }),
       });
 
-      if (responseUsage === "off") {
-        expect(delivered).toEqual([]);
-      } else {
-        expect(delivered).toHaveLength(1);
-        expect(delivered[0]).toMatchObject({ text: expect.any(String), isStatusNotice: true });
-        const footer = delivered[0];
-        assert(footer);
-        expect(getReplyPayloadMetadata(footer)?.responseUsageLine).toBe(footer.text);
-        if (responseUsage === "tokens") {
-          expect(footer.text).toBe("Usage: 120 in / 30 out");
-        } else {
-          expect(footer.text).toContain("claude");
-        }
-      }
-      expect(JSON.stringify(delivered)).not.toContain(privateFinal);
-      expect(JSON.stringify(delivered)).not.toContain("Already delivered answer");
+      expect(delivered).toEqual([]);
     },
   );
 });
 
 describe("resolveFollowupDeliveryDecision usage footer", () => {
-  it.each([
-    {
-      name: "a completed message-tool-only source reply",
-      deliveredViaMessageTool: true,
-      expectUsageFooter: true,
-    },
-    {
-      name: "no completed message-tool-only source reply",
-      deliveredViaMessageTool: false,
-      expectUsageFooter: false,
-    },
-  ] as const)(
-    "handles usage for $name without replaying private final text",
-    async ({ deliveredViaMessageTool, expectUsageFooter }) => {
+  it.each([true, false])(
+    "does not send a footer or private final (delivered via message tool: %s)",
+    async (deliveredViaMessageTool) => {
       const privateFinalText = "This is the private final answer.";
       const turn = createTurn({ config: { messages: { responseUsage: "full" } } });
       turn.queued.run.sourceReplyDeliveryMode = "message_tool_only";
@@ -733,9 +706,6 @@ describe("resolveFollowupDeliveryDecision usage footer", () => {
 
       const execution = createSettledExecution(privateFinalText);
       execution.outcome.result.didDeliverSourceReplyViaMessageTool = deliveredViaMessageTool;
-      expect(hasCompletedSourceReplyDeliveryEvidence(execution.outcome.result)).toBe(
-        deliveredViaMessageTool,
-      );
       const decision = await resolveFollowupDeliveryDecision({
         turn,
         execution,
@@ -744,15 +714,11 @@ describe("resolveFollowupDeliveryDecision usage footer", () => {
         }),
       });
 
-      const deliveredPayloads = decision.kind === "deliver" ? decision.payloads : [];
-      expect(deliveredPayloads).toHaveLength(expectUsageFooter ? 1 : 0);
-      if (expectUsageFooter) {
-        const footer = deliveredPayloads[0];
-        assert(footer);
-        expect(footer).toMatchObject({ isStatusNotice: true, text: expect.any(String) });
-        expect(getReplyPayloadMetadata(footer)?.deliverDespiteSourceReplySuppression).toBe(true);
+      if (deliveredViaMessageTool) {
+        expect(decision).toEqual({ kind: "suppress", reason: "message-tool-only" });
+      } else {
+        expect(decision.kind).not.toBe("deliver");
       }
-      expect(deliveredPayloads.map((payload) => payload.text)).not.toContain(privateFinalText);
     },
   );
 });
