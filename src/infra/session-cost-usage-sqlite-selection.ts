@@ -304,21 +304,33 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
             inherit.run(key(id), 1);
           },
           markInheritedCopies() {
-            checkProgress?.();
-            // sqlite-allow-raw: private scratch index for the supersession walk.
-            database.exec(
-              "CREATE INDEX copies ON records(supersedes) WHERE supersedes IS NOT NULL",
+            // A copy follows the record it supersedes, so one walk in seq order also reaches
+            // copies of copies; every lookup uses a primary key or `final_node_sequence`.
+            // Prepared only for a copied transcript; other sessions never reach this phase.
+            const copies = prepare(`
+              SELECT r.seq, n.id, r.supersedes FROM records r JOIN nodes n USING (seq)
+              WHERE r.supersedes IS NOT NULL ORDER BY r.seq
+            `);
+            const inheritedOrCopied = prepare(`
+              SELECT 1 FROM nodes n JOIN reachable f USING (seq) WHERE n.id = ? AND f.inherited = 1
+              UNION ALL SELECT 1 FROM membership WHERE kind = 3 AND id = ? LIMIT 1
+            `);
+            const copied = prepare(
+              "INSERT INTO membership (kind, id) VALUES (3, ?) ON CONFLICT (kind, id) DO NOTHING",
             );
-            prepare(`
-              WITH RECURSIVE copied(id) AS (
-                SELECT n.id FROM reachable f JOIN nodes n USING (seq) WHERE f.inherited = 1
-                UNION
-                SELECT n.id FROM copied c JOIN records r ON r.supersedes = c.id
-                JOIN nodes n ON n.seq = r.seq
-              )
-              UPDATE reachable SET inherited = 1
-              WHERE inherited = 0 AND seq IN (SELECT n.seq FROM copied JOIN nodes n USING (id))
-            `).run();
+            const inheritCopy = prepare("UPDATE reachable SET inherited = 1 WHERE seq = ?");
+            let walked = 0;
+            type Copy = { seq: number; id: string; supersedes: string };
+            // SAFETY: the walk selects INTEGER seq and non-null key(string) id and supersedes.
+            for (const row of copies.iterate() as Iterable<Copy>) {
+              if (walked++ % 1024 === 0) {
+                checkProgress?.();
+              }
+              if (inheritedOrCopied.get(row.supersedes, row.supersedes) !== undefined) {
+                copied.run(row.id);
+                inheritCopy.run(row.seq);
+              }
+            }
           },
         }),
       );

@@ -22,6 +22,7 @@ import * as usageResultCache from "./usage-result-cache.js";
 import { invokeUsage, usageMessage, usageReply } from "./usage.test-support.js";
 
 type Totals = { totalTokens: number; totalCost: number; messages: number };
+type SessionTotals = { totalTokens: number; messages: number };
 
 // The parent spends 100 + 10 over two turns and the child 7 over one: each charge once.
 const EXPECTED: Totals = { totalTokens: 117, totalCost: 0.03, messages: 6 };
@@ -29,12 +30,18 @@ const EXPECTED: Totals = { totalTokens: 117, totalCost: 0.03, messages: 6 };
 async function withParentFork(
   label: string,
   run: (params: {
+    at: number;
     child: SessionManager;
     childReplyId: string;
+    parent: SessionManager;
     parentReplyId: string;
+    secondReplyId: string;
     report: () => Promise<Totals>;
+    reportSession: (sessionKey: string) => Promise<SessionTotals | undefined>;
     recount: () => Promise<unknown>;
+    scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string };
   }) => Promise<void>,
+  options: { fillerTurns?: number } = {},
 ) {
   const sessionRows = createResidentSessionRowReader();
   onTestFinished(() => sessionRows.dispose());
@@ -54,29 +61,33 @@ async function withParentFork(
     const at = Date.now() - 3_600_000;
     await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: at });
     ensureSessionUsageTables(openOpenClawAgentDatabase({ agentId: "main" }).db);
-    const report = async (): Promise<Totals> => {
+    const usage = async (params: Record<string, unknown>) => {
       const config = getRuntimeConfig();
       const projection = await sessionRows.ready();
       const [ok, payload, error] = usageReply(
-        await invokeUsage(
-          "sessions.usage",
-          { projection: "overview", range: "7d", mode: "specific" },
-          config,
-          {
-            context: bindSessionRowProjection(
-              createDirectChatContext({ getRuntimeConfig: () => config }),
-              () => projection,
-            ),
-          },
-        ),
+        await invokeUsage("sessions.usage", { range: "7d", mode: "specific", ...params }, config, {
+          context: bindSessionRowProjection(
+            createDirectChatContext({ getRuntimeConfig: () => config }),
+            () => projection,
+          ),
+        }),
       );
       expect(ok, JSON.stringify(error)).toBe(true);
-      const { totals, aggregates } = payload as SessionsUsageResult;
+      return payload as SessionsUsageResult;
+    };
+    const report = async (): Promise<Totals> => {
+      const { totals, aggregates } = await usage({ projection: "overview" });
       return {
         totalTokens: totals.totalTokens,
         totalCost: Number(totals.totalCost.toFixed(6)),
         messages: aggregates.messages.total,
       };
+    };
+    const reportSession = async (sessionKey: string) => {
+      const row = (await usage({ limit: 50 })).sessions.find((item) => item.key === sessionKey);
+      return row?.usage
+        ? { totalTokens: row.usage.totalTokens, messages: row.usage.messageCounts?.total ?? 0 }
+        : undefined;
     };
     const recount = () =>
       refreshCostUsageCacheForAgent({
@@ -86,11 +97,15 @@ async function withParentFork(
       });
 
     const parent = await SessionManager.openAsync(scope);
+    for (let turn = 0; turn < (options.fillerTurns ?? 0); turn++) {
+      await parent.appendMessageAsync(makeUserMessage(`filler ${turn}`, at - 1_000));
+    }
     await parent.appendMessageAsync(makeUserMessage("first", at));
     const parentReplyId = await parent.appendMessageAsync(usageMessage(100, at + 1_000));
     assert(parentReplyId);
     await parent.appendMessageAsync(makeUserMessage("second", at + 2_000));
-    await parent.appendMessageAsync(usageMessage(10, at + 3_000));
+    const secondReplyId = await parent.appendMessageAsync(usageMessage(10, at + 3_000));
+    assert(secondReplyId);
 
     const parentEntry = await readSessionEntryReadOnlyInWorker(scope);
     assert(parentEntry);
@@ -111,7 +126,18 @@ async function withParentFork(
     await child.appendMessageAsync(makeUserMessage("child", at + 4_000));
     const childReplyId = await child.appendMessageAsync(usageMessage(7, at + 5_000));
     assert(childReplyId);
-    await run({ child, childReplyId, parentReplyId, report, recount });
+    await run({
+      at,
+      child,
+      childReplyId,
+      parent,
+      parentReplyId,
+      secondReplyId,
+      report,
+      reportSession,
+      recount,
+      scope,
+    });
   });
 }
 
@@ -159,6 +185,49 @@ it("bills a forked child's rewrites of its own and copied turns once", async () 
         expect(copied).not.toBe(parentReplyId);
         expect(await liveAndRecounted(report, recount)).toEqual([EXPECTED, EXPECTED]);
       }
+    },
+  );
+});
+
+it("keeps a fork's copied history skipped across insert chunks", async () => {
+  // Header and copied prefix exceed one 512-row insert chunk; filler turns carry no usage.
+  const fillerTurns = 520;
+  await withParentFork(
+    "parent-fork-chunks",
+    async ({ report, recount }) => {
+      const expected = { ...EXPECTED, messages: EXPECTED.messages + fillerTurns };
+      expect(await liveAndRecounted(report, recount)).toEqual([expected, expected]);
+    },
+    { fillerTurns },
+  );
+});
+
+it("bills a branch copied from an inactive path once, live and after a recount", async () => {
+  await withParentFork(
+    "parent-fork-inactive-branch",
+    async ({ at, parent, parentReplyId, secondReplyId, report, reportSession, recount, scope }) => {
+      // The parent moves on from its first reply, leaving the second turn inactive.
+      await parent.branchAsync(parentReplyId);
+      await parent.appendMessageAsync(makeUserMessage("third", at + 6_000));
+      await parent.appendMessageAsync(usageMessage(20, at + 7_000));
+      // Replies of 100, 10 and 20 in the parent and 7 in the child, each $0.01 and each
+      // billed once; every turn is a user message and a reply.
+      const billed = { totalTokens: 137, totalCost: 0.04, messages: 8 };
+      expect(await report()).toEqual(billed);
+      const branchId = await parent.createBranchedSession(secondReplyId);
+      assert(branchId);
+      const branchScope = {
+        ...scope,
+        sessionKey: `${scope.sessionKey}-branch`,
+        sessionId: branchId,
+      };
+      await upsertSessionEntryCore(branchScope, { sessionId: branchId, updatedAt: at + 8_000 });
+      // The branch copies the parent's path to its inactive second turn. No provider call
+      // happened, so the totals stay put.
+      expect(await liveAndRecounted(report, recount)).toEqual([billed, billed]);
+      // The source counts the shared prefix through its first reply, so the branch owns only
+      // the copied second turn: one user message and the reply of 10.
+      expect(await reportSession(branchScope.sessionKey)).toEqual({ totalTokens: 10, messages: 2 });
     },
   );
 });
