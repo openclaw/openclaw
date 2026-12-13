@@ -175,13 +175,13 @@ export async function createBuzzRoomMembershipTracker(params: {
   const confirmedRoster = (
     channelId: string,
     snapshot: BuzzRoomMembership | undefined,
-    initial: BuzzRoomMembership | undefined,
+    baseline: BuzzRoomMembership | undefined,
   ) => {
     const current = memberships.get(channelId);
     if (!current || !isNewerBuzzRevision(current, snapshot)) {
       return snapshot;
     }
-    return initial && isNewerBuzzRevision(current, initial) ? current : undefined;
+    return baseline && isNewerBuzzRevision(current, baseline) ? current : undefined;
   };
 
   const reconcileMembership = (membership: BuzzRoomMembership) => {
@@ -237,7 +237,10 @@ export async function createBuzzRoomMembershipTracker(params: {
       if (state.generation !== generation) {
         continue;
       }
-      refreshed = confirmedRoster(channelId, refreshed, initial);
+      // A live roster can precede its matching notification. Only a restoring room
+      // needs to confirm the opening roster independently of a stale snapshot.
+      const baseline = refreshed && restoring?.phase !== "confirming" ? refreshed : initial;
+      refreshed = confirmedRoster(channelId, refreshed, baseline);
       if (!refreshed) {
         continue;
       }

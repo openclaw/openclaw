@@ -391,6 +391,29 @@ function memberChange(
   );
 }
 
+it("keeps a live removal confirmed when the matching roster arrives first", async () => {
+  const { roomId, senderPublicKey } = fixture;
+  const bus = await startBus();
+  const query = fixture.pauseNextMembershipQuery();
+  fixture.sendUnchecked(roomRoster(roomId, "bot", skipped.createdAt + 2, false));
+  memberChange("member_removed", 2);
+  await query.started;
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    query.release();
+    await bus.refreshDirectory();
+    for (const delay of [500, 1500, 3000]) {
+      await vi.advanceTimersByTimeAsync(delay);
+      await bus.refreshDirectory();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(fatal).toEqual([]);
+  expect(bus.directory.isMember(roomId, senderPublicKey)).toBe(false);
+});
+
 async function restoreToReconciliation(bus: Awaited<ReturnType<typeof startBus>>) {
   const history = fixture.pauseNextRoomHistory();
   await restoreDirectoryRoom(bus, fixture.roomId);
