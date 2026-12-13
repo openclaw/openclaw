@@ -67,7 +67,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     turnLedger,
     waitForPendingDirectBlockReplyDelivery,
   } = state;
-  throwIfDispatchOperationAborted();
   const finalResult = replyResult;
   const explicitSilence = state.replyOperationRunState.replyCompletion?.outcome === "silent";
   const finalReplies = Array.isArray(finalResult) ? finalResult : finalResult ? [finalResult] : [];
@@ -144,6 +143,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     }
   };
   try {
+    throwIfDispatchOperationAborted();
     // Final delivery follows every source-ordered progress callback, including
     // trailing commentary on silent or streaming-delivered turns.
     if (state.preserveProgressCallbackStartOrder) {
