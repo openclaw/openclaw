@@ -65,7 +65,6 @@ const PLUGIN_OWNED_FS_SAFE_IMPORTS: Record<
     ...allow("atomic", ["movePathWithCopyFallback"], ["MovePathPublicationReceipt"]),
     ...allow("guest", ["GUEST_FILESYSTEM_PYTHON"]),
   },
-  // Mirror publication needs the no-replace install primitive the SDK does not expose.
   "extensions/openshell/src/mirror.ts": allow("durability", [
     "isHardlinkFallbackError",
     "publishFileExclusive",
@@ -123,7 +122,6 @@ function sourceWithoutPluginOwnedImports(filePath: string, source: string): stri
     ) {
       continue;
     }
-    // These plugins own their dependency; path admission still uses OpenClaw policy.
     const specifier = statement.moduleSpecifier;
     checkedSource =
       checkedSource.slice(0, specifier.getStart(parsed)) + checkedSource.slice(specifier.end);
