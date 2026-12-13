@@ -18,6 +18,7 @@ import { personalNodeSubscriptionId } from "../server-chat-state.js";
 import type { NodeEventContext, NodeEventHandleResult } from "../server-node-events-types.js";
 import type { GatewayClient } from "./client-types.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "./gateway-personal-caller.js";
+import { canAccessPersonalNode } from "./nodes-policy.js";
 import { resolveDispatchableNodeSession, respondPairingChanged } from "./nodes.shared.js";
 import { respondUnavailableOnThrow } from "./response.js";
 import type { GatewayRequestHandlers, RespondFn } from "./types.js";
@@ -266,7 +267,17 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
         };
       const nodeContext: NodeEventContext = {
         deps: context.deps,
-        broadcast: context.broadcast,
+        broadcast: personalOwner
+          ? (event, payload, opts) =>
+              context.broadcastToConnIds(
+                event,
+                payload,
+                context.getClientConnIds?.((candidate) =>
+                  canAccessPersonalNode(personalOwner, candidate),
+                ) ?? new Set(),
+                opts,
+              )
+          : context.broadcast,
         nodeSendToSession: context.nodeSendToSession,
         nodeSubscribe: bindSubscription("nodeSubscribe"),
         nodeUnsubscribe: bindSubscription("nodeUnsubscribe"),

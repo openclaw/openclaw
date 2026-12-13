@@ -1256,6 +1256,129 @@ test("lets a signed-in native device enroll only its own personal node without p
   });
 });
 
+test("publishes personal node presence only to its owner and admins", async () => {
+  await closeSharedProxyGateway();
+  await writeGatewayAuthConfig({
+    mode: "trusted-proxy",
+    deviceAutoApprove: { enabled: true, scopes: [...READ_WRITE, "operator.admin"] },
+    allowUsers: ["operator@example.com", "other@example.com", "admin@example.com"],
+    roles: {
+      default: "member",
+      definitions: {
+        member: {
+          scopes: ["operator.read", "operator.write"],
+          agents: "*",
+          sessions: { others: "none" },
+        },
+        administrator: {
+          scopes: ["operator.admin", "operator.read", "operator.write"],
+          agents: "*",
+          sessions: { others: "write" },
+        },
+      },
+    },
+  });
+  const identityPath = deviceIdentityPath("presence-owner");
+  const identity = loadOrCreateDeviceIdentity({ path: identityPath });
+  const port = await sharedProxyPort();
+  const native = { ...NATIVE_UI_CLIENT, id: GATEWAY_CLIENT_IDS.MACOS_APP, platform: "darwin" };
+  const headersFor = (user: string) => {
+    const headers: Record<string, string> = { ...trustedProxyHeaders(), "x-forwarded-user": user };
+    delete headers.origin;
+    return headers;
+  };
+  const presenceFrames = (ws: WebSocket) => {
+    const frames: unknown[] = [];
+    ws.on("message", (data) => {
+      const frame = JSON.parse(String(data)) as { event?: string; payload?: unknown };
+      if (frame.event === "node.presence") {
+        frames.push(frame.payload);
+      }
+    });
+    return frames;
+  };
+  const connectOperator = async (ws: WebSocket, path: string, scopes: string[]) => {
+    const connected = await connectReq(ws, {
+      skipDefaultAuth: true,
+      client: native,
+      scopes,
+      deviceIdentityPath: path,
+    });
+    expect(connected.ok, JSON.stringify(connected)).toBe(true);
+    return connected.payload?.auth?.scopes;
+  };
+  const adminFirst = deviceIdentityPath("presence-admin-first");
+  const adminFirstId = loadOrCreateDeviceIdentity({ path: adminFirst }).deviceId;
+  const adminProfile = await withBrowserWs(port, headersFor("admin@example.com"), async (ws) => {
+    await connectOperator(ws, adminFirst, READ_WRITE);
+    return listSystemPresence().find((entry) => entry.deviceId === adminFirstId)?.user?.id;
+  });
+  expect(adminProfile).toEqual(expect.any(String));
+  await setCanonicalUserProfileRole(adminProfile!, "administrator");
+  await withBrowserWs(port, headersFor("operator@example.com"), async (owner) => {
+    await connectOperator(owner, identityPath, READ_WRITE);
+    const pending = await requestDevicePairing({
+      deviceId: identity.deviceId,
+      publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+      role: "node",
+      scopes: [],
+    });
+    expect(
+      (await rpcReq(owner, "device.pair.approvePersonal", { requestId: pending.request.requestId }))
+        .ok,
+    ).toBe(true);
+    await withBrowserWs(port, headersFor("other@example.com"), async (other) => {
+      await connectOperator(other, deviceIdentityPath("presence-other"), READ_WRITE);
+      await withBrowserWs(port, headersFor("admin@example.com"), async (admin) => {
+        expect(
+          await connectOperator(admin, deviceIdentityPath("presence-admin"), [
+            ...READ_WRITE,
+            "operator.admin",
+          ]),
+        ).toContain("operator.admin");
+        const seen = {
+          owner: presenceFrames(owner),
+          other: presenceFrames(other),
+          admin: presenceFrames(admin),
+        };
+        const connectNode = (node: WebSocket) =>
+          connectReq(node, {
+            skipDefaultAuth: true,
+            client: { ...native, mode: GATEWAY_CLIENT_MODES.NODE },
+            role: "node",
+            scopes: [],
+            deviceIdentityPath: identityPath,
+          });
+        await withBrowserWs(port, headersFor("operator@example.com"), connectNode);
+        const surface = (await listNodePairing()).pending.find(
+          (request) => request.nodeId === identity.deviceId,
+        );
+        await approveNodePairing(surface!.requestId, {
+          callerScopes: ["operator.admin", "operator.pairing", "operator.write"],
+        });
+        await withBrowserWs(port, headersFor("operator@example.com"), async (node) => {
+          const connected = await connectNode(node);
+          expect(connected.ok, JSON.stringify(connected)).toBe(true);
+          const reported = await rpcReq(node, "node.event", {
+            event: "node.presence.activity",
+            payload: { idleSeconds: 3, source: "app" },
+          });
+          expect(reported, JSON.stringify(reported)).toMatchObject({
+            ok: true,
+            payload: { handled: true, reason: "updated" },
+          });
+        });
+        await vi.waitFor(() => {
+          expect(seen.owner).toContainEqual(expect.objectContaining({ nodeId: identity.deviceId }));
+          expect(seen.admin).toContainEqual(expect.objectContaining({ nodeId: identity.deviceId }));
+        });
+        expect((await rpcReq(other, "node.list", {})).ok).toBe(true);
+        expect(JSON.stringify(seen.other)).not.toContain(identity.deviceId);
+      });
+    });
+  });
+});
+
 test("keeps the personal account on rotated node-token reconnect after a Gateway restart", async () => {
   await closeSharedProxyGateway();
   const { identityPath, identity } = await prepareAutoApproval(READ_WRITE);
