@@ -57,9 +57,14 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    "Usage: node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts [--bundle-dir <built UI>] [--compare-bundle-dir <head UI> --pairs N] [--messages 30000] [--pages N] [--skills N] [--other-sessions N --inject-interval-ms 1000] [--cpu-throttle 4] [--profile-pages 1,20] [--output <dir>]",
+    "Usage: node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts [--bundle-dir <built UI>] [--compare-bundle-dir <head UI> --pairs N] [--messages 30000] [--pages N] [--skills N] [--other-sessions N --inject-interval-ms 1000] [--cpu-throttle 4] [--profile-pages 1,20] [--output <dir>] [--warm-switch (rejects --pages/--early-pages/--profile-pages/--settle-ms/--other-sessions/--inject-interval-ms)]",
   );
   process.exit(0);
+}
+const deny = /^--(other-sessions|inject-interval-ms|pages|early-pages|profile-pages|settle-ms)\b/;
+const badWarm = values["warm-switch"] && process.argv.find((arg) => deny.test(arg));
+if (badWarm) {
+  throw new Error(`--warm-switch does not support ${badWarm.split("=")[0]}`);
 }
 const integer = (flag: keyof typeof values, min: number, max: number) =>
   parseBenchmarkInteger(String(values[flag]), `--${flag}`, min, max);
@@ -469,17 +474,16 @@ async function runWarmSwitchSample(page: Page) {
     const maxFrameGapMs = await page.evaluate(() => (window as WarmWin).warmSwitchStopGap?.() ?? 0);
     const { timeline = [] } = await run.stop();
     const trace = summarizeInteractionTrace(timeline, { start: `${tag}:start`, end: `${tag}:end` });
-    const holdsEndLayouts = timeline
-      .map(prepareColdLoadTraceEvent)
-      .filter(
-        (ev) =>
-          ev.name === "Layout" &&
-          ev.pid === trace.rendererPid &&
-          ev.tid === trace.rendererTid &&
-          ev.ts + (ev.dur ?? 0) >= trace.startUs &&
-          ev.ts <= trace.endUs &&
-          JSON.stringify(ev.args?.beginData?.stackTrace ?? "").includes("holdsEnd"),
-      ).length;
+    const events = timeline.map(prepareColdLoadTraceEvent);
+    const holdsEndLayouts = events.filter(
+      (ev) =>
+        ev.name === "Layout" &&
+        ev.pid === trace.rendererPid &&
+        ev.tid === trace.rendererTid &&
+        ev.ts + (ev.dur ?? 0) >= trace.startUs &&
+        ev.ts <= trace.endUs &&
+        JSON.stringify(ev.args?.beginData?.stackTrace ?? "").includes("holdsEnd"),
+    ).length;
     return {
       forcedLayouts: trace.forcedLayouts,
       forcedLayoutMs: Number(trace.forcedLayoutMs.toFixed(2)),
@@ -955,9 +959,10 @@ try {
   );
   for (const [key, count] of [
     [sessionKey, values["warm-switch"] ? 4 : options.messages] as const,
+    ...otherKeys.map((other) => [other, otherSessionMessages] as const),
     ...(values["warm-switch"]
       ? ["agent:main:warm-a", "agent:main:warm-b"].map((warm) => [warm, options.messages] as const)
-      : otherKeys.map((other) => [other, otherSessionMessages] as const)),
+      : []),
   ]) {
     const created = await client.request("sessions.create", {
       key,
@@ -986,7 +991,7 @@ try {
   });
   console.log(`[history-depth] Seeded transcripts in ${String(gateway.seedMs)} ms`);
 
-  if (!values["warm-switch"] && otherKeys.length > 0) {
+  if (otherKeys.length > 0) {
     // Fixed-interval background writes keep session events flowing to the browser.
     const injection = {
       intervalMs: options.injectIntervalMs,
@@ -1068,14 +1073,12 @@ try {
   report.summary = summary;
   if (values["warm-switch"]) {
     const ok = samples.filter((s) => !s.error && Array.isArray(s.warmSwitches));
-    const okPairs = ok.map((s) => s.pair as number);
-    const completePairs = new Set(
-      okPairs.filter((p) => okPairs.filter((q) => q === p).length === bundles.length),
-    );
+    const ids = ok.map((s) => s.pair as number);
+    const full = new Set(ids.filter((p) => ids.filter((q) => q === p).length === bundles.length));
     const warmSummary: Record<string, unknown> = {};
-    for (const { label } of completePairs.size > 0 ? bundles : []) {
+    for (const { label } of full.size > 0 ? bundles : []) {
       const rows = ok
-        .filter((s) => s.label === label && completePairs.has(s.pair as number))
+        .filter((s) => s.label === label && full.has(s.pair as number))
         .flatMap((s) => s.warmSwitches as Record<string, number>[]);
       const holdsEndLayouts = rows.reduce((sum, row) => sum + (row.holdsEndLayouts ?? 0), 0);
       const entry: Record<string, unknown> = { switches: rows.length, holdsEndLayouts };
@@ -1085,11 +1088,10 @@ try {
       }
       warmSummary[label] = entry;
     }
-    report.warmSwitchComplete = completePairs.size === options.pairs;
     report.warmSwitchSummary = warmSummary;
-    if (completePairs.size < options.pairs) {
+    if (full.size < options.pairs) {
       process.exitCode = 1;
-      console.error(`[warm-switch] Incomplete: ${completePairs.size}/${options.pairs} pairs`);
+      console.error(`[warm-switch] Incomplete: ${full.size}/${options.pairs} pairs`);
     }
     console.log(JSON.stringify(warmSummary, null, 2));
   }
