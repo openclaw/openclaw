@@ -116,44 +116,44 @@ export async function persistUpdatedJob(params: {
         isRecurringTimeSchedule(previousJob.schedule);
       if (scheduleChanged || ownerChanged || runningOnce) {
         const committedJob = findJobOrThrow(state, nextJob.id);
+        const edit = jobMutation.kind === "update" ? jobMutation.patch : jobMutation.input;
+        const previous = previousJob.schedule;
+        const requested = edit.schedule;
+        const schedule = committedJob.schedule;
+        const cadenceEdit =
+          scheduleChanged &&
+          edit.state === undefined &&
+          previousJob.state.runningScheduleChangeId === undefined &&
+          ((previous.kind === "every" &&
+            requested?.kind === "every" &&
+            requested.everyMs !== previous.everyMs &&
+            requested.anchorMs === undefined) ||
+            (previous.kind === "cron" &&
+              requested?.kind === "cron" &&
+              schedule.kind === "cron" &&
+              schedule.expr !== previous.expr &&
+              schedule.tz === previous.tz &&
+              (requested.staggerMs === undefined || schedule.staggerMs === previous.staggerMs)));
         const oldSource = previousJob.operatorSource?.source;
         const newSource = committedJob.operatorSource?.source;
+        const sameSource = oldSource
+          ? newSource !== undefined &&
+            isDeepStrictEqual(oldSource, { ...newSource, sourceRunId: oldSource.sourceRunId })
+          : !newSource || cadenceEdit;
         const sameWatcher =
           runningOnce &&
           !ownerChanged &&
-          (!oldSource ||
-            (newSource &&
-              isDeepStrictEqual(oldSource, {
-                ...newSource,
-                sourceRunId: oldSource.sourceRunId,
-              }))) &&
+          (!scheduleChanged || cadenceEdit) &&
+          sameSource &&
           resolveCronJobRunRevision({
             ...committedJob,
             name: previousJob.name,
-            schedule: previousJob.schedule,
+            schedule: previous,
           }) === resolveCronJobRunRevision(previousJob);
         if (scheduleChanged || !sameWatcher) {
-          const edit = jobMutation.kind === "update" ? jobMutation.patch : jobMutation.input;
-          const previous = previousJob.schedule;
-          const requested = edit.schedule;
-          const schedule = committedJob.schedule;
-          const cadenceOnly =
-            sameWatcher &&
-            edit.state === undefined &&
-            previousJob.state.runningScheduleChangeId === undefined &&
-            ((previous.kind === "every" &&
-              requested?.kind === "every" &&
-              requested.everyMs !== previous.everyMs &&
-              requested.anchorMs === undefined) ||
-              (previous.kind === "cron" &&
-                requested?.kind === "cron" &&
-                schedule.kind === "cron" &&
-                schedule.expr !== previous.expr &&
-                schedule.tz === previous.tz &&
-                (requested.staggerMs === undefined || schedule.staggerMs === previous.staggerMs)));
           noteActiveCronJobScheduleMutation(
             nextJob.id,
-            cadenceOnly ? committedJob.state.runningScheduleChangeId : undefined,
+            sameWatcher ? committedJob.state.runningScheduleChangeId : undefined,
           );
         }
       }

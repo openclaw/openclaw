@@ -645,65 +645,59 @@ describe("cron trigger evaluation", () => {
     });
   });
 
-  it.each(["renew", "replace"])(
-    "respects the saved session source after a cron edit (%s)",
-    async (edit) => {
+  it.each([
+    { save: "attach with edit", session: false, grants: ["device"], armed: false },
+    { save: "attach separately", session: false, grants: [undefined, "device"], armed: true },
+    { save: "renew", session: true, grants: ["device"], armed: false },
+    { save: "replace", session: true, grants: ["device", "other"], armed: true },
+  ])(
+    "respects the execution source across a cron edit ($save)",
+    async ({ session, grants, armed }) => {
       const sessionKey = "agent:main:main";
-      const operatorSource = {
-        version: 1,
+      const source = (sourceRunId: string, device: string) => ({
+        version: 1 as const,
         agentId: "main",
-        sessionKey,
-        sourceRunId: "first",
-        snapshot: operatorRecoverySnapshotFixture("owner", "device"),
-      } as const;
+        ...(session ? { sessionKey } : { kind: "gateway" as const }),
+        sourceRunId,
+        snapshot: operatorRecoverySnapshotFixture("owner", device),
+      });
       const pending = await pendingWatcher(
-        { schedule: originalCron, owner: { sessionKey, accountId: "work" } },
-        {
-          operatorSource,
-          sourceConversation: { sessionKey, sessionId: "parent" },
-          scheduledToolPolicy: {
-            version: 1,
-            mode: "account",
-            ownerSessionKey: sessionKey,
-            ownerAccountId: "work",
-          },
-        },
+        { schedule: originalCron, owner: session ? { sessionKey, accountId: "work" } : undefined },
+        session
+          ? {
+              operatorSource: source("create", "device"),
+              sourceConversation: { sessionKey, sessionId: "parent" },
+              scheduledToolPolicy: {
+                version: 1,
+                mode: "account",
+                ownerSessionKey: sessionKey,
+                ownerAccountId: "work",
+              },
+            }
+          : undefined,
       );
       const { h, jobId } = pending;
       const current = h.cron.getJob(jobId)!;
-      expect(current.operatorSource?.source.sourceRunId).toBe("first");
+      expect(current.operatorSource?.source.sourceRunId).toBe(session ? "create" : undefined);
       const operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision({
         ...current,
         schedule: editedCron,
       });
-      const saved = await h.cron.update(
-        jobId,
-        { schedule: editedCron },
-        {
-          operatorSource: { ...operatorSource, sourceRunId: "renewed" },
-          operatorSourceExecutionRevision,
-        },
-      );
-      expect(saved.operatorSource?.source.sourceRunId).toBe("renewed");
-      if (edit === "replace") {
-        const replaced = await h.cron.update(
+      for (const [index, grant] of grants.entries()) {
+        const runId = session ? `save-${index}` : "browser-save";
+        const saved = await h.cron.update(
           jobId,
-          {},
-          {
-            operatorSource: {
-              ...operatorSource,
-              sourceRunId: "third",
-              snapshot: operatorRecoverySnapshotFixture("owner", "other-device"),
-            },
-            operatorSourceExecutionRevision,
-          },
+          index === 0 ? { schedule: editedCron } : { enabled: true },
+          grant
+            ? { operatorSource: source(runId, grant), operatorSourceExecutionRevision }
+            : undefined,
         );
-        expect(replaced.operatorSource?.source.sourceRunId).toBe("third");
+        expect(saved.operatorSource?.source.sourceRunId).toBe(grant ? runId : undefined);
       }
       await finishWatcherRun({ ...pending, recover: false });
       const job = h.cron.getJob(jobId)!;
-      expect(job.enabled).toBe(edit === "replace");
-      expect(job.state.nextRunAtMs).toEqual(edit === "replace" ? expect.any(Number) : undefined);
+      expect(job).toMatchObject({ schedule: editedCron, enabled: armed });
+      expect(job.state.nextRunAtMs).toEqual(armed ? expect.any(Number) : undefined);
     },
   );
 
