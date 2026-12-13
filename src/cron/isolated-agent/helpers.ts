@@ -248,8 +248,7 @@ export function resolveCronPayloadOutcome(params: {
     (params.preferFinalAssistantVisibleText === true || hasRecoveredToolWarning) &&
     normalizedFinalAssistantVisibleText !== undefined &&
     !hasFatalStructuredErrorPayload &&
-    !hasStructuredDeliveryPayloads &&
-    !wouldDiscardDeliveryDirective(selectedDeliveryPayloads, normalizedFinalAssistantVisibleText);
+    !hasStructuredDeliveryPayloads;
   const summary = shouldUseFinalAssistantVisibleText
     ? (pickSummaryFromOutput(normalizedFinalAssistantVisibleText) ?? fallbackSummary)
     : fallbackSummary;
@@ -257,9 +256,11 @@ export function resolveCronPayloadOutcome(params: {
     ? normalizedFinalAssistantVisibleText
     : fallbackOutputText;
   const synthesizedText = normalizeOptionalString(outputText) ?? normalizeOptionalString(summary);
-  const finalDeliveryPayload = shouldUseFinalAssistantVisibleText
-    ? { text: normalizedFinalAssistantVisibleText }
-    : undefined;
+  const finalDeliveryPayload =
+    shouldUseFinalAssistantVisibleText &&
+    !wouldDiscardDeliveryDirective(selectedDeliveryPayloads, normalizedFinalAssistantVisibleText)
+      ? { text: normalizedFinalAssistantVisibleText }
+      : undefined;
   if (
     finalDeliveryPayload &&
     deliveryPayload &&

@@ -203,8 +203,28 @@ it.each([
   "MEDIA:https://example.com/orders.png",
 ])("keeps %s for delivery before a preferred final message", (directive) => {
   const payloads = [{ text: `${directive}\n\nDone.` }];
-  expect(resolveCronPayloadOutcome(finalOutput(payloads, "Done.")).deliveryPayloads).toEqual(
+  expectOutcome(
+    finalOutput(payloads, "Done."),
+    { summary: "Done.", outputText: "Done.", synthesizedText: "Done." },
     payloads,
+  );
+});
+
+it("keeps authored speech but omits the recovered exec warning on a default route", () => {
+  const report = { text: "[[tts:text]]Three orders are due today.[[/tts:text]]\n\nDone." };
+  const warning = setReplyPayloadMetadata(
+    { text: "Exec failed", isError: true },
+    { toolErrorWarning: { toolName: "exec" } },
+  );
+  expectOutcome(
+    { payloads: [report, warning], finalAssistantVisibleText: "Done." },
+    {
+      summary: "Done.",
+      outputText: "Done.",
+      synthesizedText: "Done.",
+      hasFatalErrorPayload: false,
+    },
+    [report],
   );
 });
 
