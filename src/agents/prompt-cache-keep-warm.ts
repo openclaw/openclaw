@@ -39,7 +39,11 @@ import {
 } from "../sessions/input-provenance.js";
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
-import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
+import {
+  captureAsyncWorkTracker,
+  runOutsideAsyncWorkScope,
+  type trackAsyncWork,
+} from "../shared/async-work-scope.js";
 import { buildCoreCompactionInstructions } from "./agent-hooks/compaction-instructions.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-settings.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
@@ -627,6 +631,7 @@ async function summarizeIdleSession(params: {
   signal: AbortSignal;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
+  const trackOwnWork = captureAsyncWorkTracker();
   const manager = await SessionManager.openModelContextAsync(source, { through: source, signal });
   const pin = await readSessionForkPin(manager, source, model, signal);
   const pathEntries = manager.getBranch();
@@ -721,7 +726,7 @@ async function summarizeIdleSession(params: {
     signal,
   }).catch(async (error: unknown) => {
     if (error instanceof CheckpointSummaryError && error.summaryUsage) {
-      await recordIdleSummaryAttempts(source, {
+      await recordIdleSummaryAttempts(trackOwnWork, source, {
         provider: model.provider,
         model: model.model,
         ...error.summaryUsage,
@@ -755,14 +760,17 @@ async function summarizeIdleSession(params: {
 }
 
 async function recordIdleSummaryAttempts(
+  trackOwnWork: typeof trackAsyncWork,
   source: NonNullable<Plan["source"]>,
   receipt: CompactionEntryUsage,
 ): Promise<void> {
   try {
-    const manager = await SessionManager.openAsync(source);
-    await withSessionManagerWrite(manager, () =>
-      manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, receipt),
-    );
+    await trackOwnWork(async () => {
+      const manager = await SessionManager.openAsync(source);
+      await withSessionManagerWrite(manager, () =>
+        manager.appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, receipt),
+      );
+    });
   } catch (error) {
     log.warn(`Prompt cache idle summary attempts were not recorded: ${formatErrorMessage(error)}`);
   }

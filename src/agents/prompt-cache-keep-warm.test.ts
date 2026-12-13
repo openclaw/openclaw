@@ -11,7 +11,10 @@ import * as sessionTargets from "../config/sessions/targets-runtime.js";
 import { captureSessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import * as hostMemory from "../infra/host-memory.js";
 import * as memoryState from "../plugins/memory-state.js";
-import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import {
+  resetGatewayWorkAdmission,
+  runWithGatewayDetachedWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../sessions/compaction-attempt-receipt.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
@@ -1866,38 +1869,44 @@ describe("keep-warm eligibility", () => {
                 return settle({ ok: false, error, cancelled: false });
               }
             }
-            return settle({
-              ok: true,
-              result: {
-                meta: {
-                  durationMs: 1,
-                  stopReason: "stop",
-                  finalAssistantMessageRawText: params.cachedReply
-                    ? "unusable" in row || ("retryHit" in row && summaryCall === 1)
-                      ? "Missing sections"
-                      : checkpointText({ Goal: "Answer the greeting." })
-                    : "",
-                  agentMeta: {
-                    sessionId: "fork",
-                    provider: "openai",
-                    model: "gpt-5.6",
-                    usage:
-                      "noUsage" in row
-                        ? undefined
-                        : {
-                            input: 10,
-                            cacheRead:
-                              "cacheMiss" in row ||
-                              ("retryHit" in row && row.retryHit !== (summaryCall === 2))
-                                ? 0
-                                : row.promptTokens - 10,
-                            cacheWrite: 0,
-                            output: 5,
-                          },
+            const forkRun = <T>(run: () => Promise<T>) =>
+              "unusable" in row
+                ? runWithGatewayDetachedWorkAdmission(run, `${params.owner}:session-fork`)
+                : run();
+            return forkRun(() =>
+              settle({
+                ok: true,
+                result: {
+                  meta: {
+                    durationMs: 1,
+                    stopReason: "stop",
+                    finalAssistantMessageRawText: params.cachedReply
+                      ? "unusable" in row || ("retryHit" in row && summaryCall === 1)
+                        ? "Missing sections"
+                        : checkpointText({ Goal: "Answer the greeting." })
+                      : "",
+                    agentMeta: {
+                      sessionId: "fork",
+                      provider: "openai",
+                      model: "gpt-5.6",
+                      usage:
+                        "noUsage" in row
+                          ? undefined
+                          : {
+                              input: 10,
+                              cacheRead:
+                                "cacheMiss" in row ||
+                                ("retryHit" in row && row.retryHit !== (summaryCall === 2))
+                                  ? 0
+                                  : row.promptTokens - 10,
+                              cacheWrite: 0,
+                              output: 5,
+                            },
+                    },
                   },
                 },
-              },
-            });
+              }),
+            );
           });
 
         await runPromptCacheKeepWarm(controller.signal);
