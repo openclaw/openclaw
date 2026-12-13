@@ -206,7 +206,6 @@ function createResponsesTransportExecutor(config: {
               readCompletedReplyRequirements(request.input) ?? {
                 boundaryUserOrdinal: -1,
                 requirements: [],
-                ineligibleTurnReplyCounts: new Map(),
               },
             );
           }

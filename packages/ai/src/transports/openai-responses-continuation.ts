@@ -735,47 +735,22 @@ function assertNoOrphanedReminder(input: readonly unknown[]) {
   }
 }
 
-type AdmittedWaivedActivation = {
-  updateFingerprint: string;
-  replyKind: "assistant" | "function_call";
-  replyId?: string;
-  requirements: readonly CompletedReplyRequirement[];
-  ineligibleTurnReplyCounts: ReadonlyMap<string, number>;
-  activationUserFingerprint?: string;
-  distinctOtherUserFingerprints: ReadonlySet<string>;
-  usersBeforeUpdate: number;
-  usersAfterUpdate: number;
-};
-
-type HookPayloadBinding = {
-  activationUserRef?: object;
-  otherUserRefs: WeakSet<object>;
-  admittedReplyRefs: WeakSet<object>;
-  ineligibleReplyRefs: WeakSet<object>;
-};
-
-function findSurvivingCompletedReply(
+function hasSurvivingCompletedReply(
   turnSlice: readonly unknown[],
   requirements: readonly CompletedReplyRequirement[],
-): Record<string, unknown> | undefined {
+): boolean {
   const counts = new Map<string, number>();
-  const lastByFingerprint = new Map<string, Record<string, unknown>>();
   for (const item of turnSlice) {
     if (
       isRecord(item) &&
-      (("role" in item && item.role === "assistant") || item.type === "function_call")
+      (("role" in item && item.role === "assistant" && item.phase !== "commentary") ||
+        item.type === "function_call")
     ) {
       const fp = canonicalResponsesInputFingerprint(item);
       counts.set(fp, (counts.get(fp) ?? 0) + 1);
-      lastByFingerprint.set(fp, item);
     }
   }
-  for (const req of requirements) {
-    if ((counts.get(req.fingerprint) ?? 0) >= req.minCount) {
-      return lastByFingerprint.get(req.fingerprint);
-    }
-  }
-  return undefined;
+  return requirements.some((req) => (counts.get(req.fingerprint) ?? 0) >= req.minCount);
 }
 
 export class PersistentResponsesTurn {
@@ -784,192 +759,12 @@ export class PersistentResponsesTurn {
   #transitionPrevUserIndex = -1;
   #transitionUserOrdinal = -1;
   #waiverSpec?: CompactionWaiverSpec;
-  #admittedWaivedActivation?: AdmittedWaivedActivation;
   readonly reasoning: { effort?: never; experimental: { persistent: { deadline: "24h" } } } = {
     experimental: { persistent: { deadline: "24h" } },
   };
 
   requireCompletedReplyForWaiver(spec: CompactionWaiverSpec) {
     this.#waiverSpec = spec;
-  }
-
-  bindHookPayload(payload: unknown): HookPayloadBinding | undefined {
-    const admitted = this.#admittedWaivedActivation;
-    if (!this.#waiverSpec || !admitted || !isRecord(payload)) {
-      return undefined;
-    }
-    if (!Array.isArray(payload.input)) {
-      return undefined;
-    }
-    const input = payload.input;
-    const updateIndex = input.findLastIndex(
-      (item) =>
-        isRecord(item) &&
-        item.type === "configuration_update" &&
-        canonicalResponsesInputFingerprint(item) === admitted.updateFingerprint,
-    );
-    const activationUserCandidate = input[updateIndex + 1];
-    const activationUserRef =
-      updateIndex >= 0 &&
-      isRecord(activationUserCandidate) &&
-      activationUserCandidate.role === "user"
-        ? activationUserCandidate
-        : undefined;
-    const otherUserRefs = new WeakSet<object>();
-    for (const [index, item] of input.entries()) {
-      if (index !== updateIndex + 1 && isRecord(item) && item.role === "user") {
-        otherUserRefs.add(item);
-      }
-    }
-    const admittedReplyRefs = new WeakSet<object>();
-    const ineligibleReplyRefs = new WeakSet<object>();
-    if (updateIndex >= 0) {
-      const prevUserIndex = input
-        .slice(0, updateIndex)
-        .findLastIndex((item) => isRecord(item) && item.role === "user");
-      const turnSlice = input.slice(prevUserIndex + 1, updateIndex);
-      const requirementMinCounts = new Map(
-        admitted.requirements.map((req) => [req.fingerprint, req.minCount]),
-      );
-      const turnCounts = new Map<string, number>();
-      const candidateReplies: Array<{ item: Record<string, unknown>; fp: string }> = [];
-      for (const item of turnSlice) {
-        if (!isRecord(item)) {
-          continue;
-        }
-        const matchesKind =
-          admitted.replyKind === "assistant"
-            ? "role" in item && item.role === "assistant" && item.phase !== "commentary"
-            : item.type === "function_call";
-        if (!matchesKind) {
-          continue;
-        }
-        const fp = canonicalResponsesInputFingerprint(item);
-        turnCounts.set(fp, (turnCounts.get(fp) ?? 0) + 1);
-        candidateReplies.push({ item, fp });
-      }
-      const seenByFp = new Map<string, number>();
-      for (const { item, fp } of candidateReplies) {
-        const seen = seenByFp.get(fp) ?? 0;
-        seenByFp.set(fp, seen + 1);
-        const minCount = requirementMinCounts.get(fp);
-        const ineligibleCount = admitted.ineligibleTurnReplyCounts.get(fp) ?? 0;
-        const meetsRequirement =
-          minCount !== undefined &&
-          (turnCounts.get(fp) ?? 0) >= minCount &&
-          seen >= ineligibleCount;
-        if (meetsRequirement && (admitted.replyId === undefined || item.id === admitted.replyId)) {
-          admittedReplyRefs.add(item);
-        } else {
-          ineligibleReplyRefs.add(item);
-        }
-      }
-    }
-    return { activationUserRef, otherUserRefs, admittedReplyRefs, ineligibleReplyRefs };
-  }
-
-  validateFinalPayload(payload: unknown, binding?: HookPayloadBinding) {
-    if (!this.#waiverSpec) {
-      return;
-    }
-    if (!isRecord(payload)) {
-      throw new Error(
-        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-      );
-    }
-    if (payload.previous_response_id) {
-      return;
-    }
-    const admitted = this.#admittedWaivedActivation;
-    if (!Array.isArray(payload.input) || !admitted) {
-      throw new Error(
-        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-      );
-    }
-    const input = payload.input;
-    const updateIndex = input.findLastIndex(
-      (item) =>
-        isRecord(item) &&
-        item.type === "configuration_update" &&
-        canonicalResponsesInputFingerprint(item) === admitted.updateFingerprint,
-    );
-    if (updateIndex < 0) {
-      throw new Error(
-        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-      );
-    }
-    const nextItem = input[updateIndex + 1];
-    const usersBeforeUpdate = input
-      .slice(0, updateIndex)
-      .filter((item) => isRecord(item) && item.role === "user").length;
-    const usersAfterUpdate = input
-      .slice(updateIndex + 1)
-      .filter((item) => isRecord(item) && item.role === "user").length;
-    const isSameActivationRef = binding?.activationUserRef === nextItem;
-    const isClonedSwap =
-      !isSameActivationRef &&
-      isRecord(nextItem) &&
-      admitted.activationUserFingerprint !== undefined &&
-      admitted.distinctOtherUserFingerprints.has(canonicalResponsesInputFingerprint(nextItem)) &&
-      input.some(
-        (item, index) =>
-          index !== updateIndex + 1 &&
-          isRecord(item) &&
-          item.role === "user" &&
-          canonicalResponsesInputFingerprint(item) === admitted.activationUserFingerprint,
-      );
-    if (
-      !isRecord(nextItem) ||
-      nextItem.role !== "user" ||
-      binding?.otherUserRefs.has(nextItem) ||
-      isClonedSwap ||
-      usersBeforeUpdate !== admitted.usersBeforeUpdate ||
-      usersAfterUpdate !== admitted.usersAfterUpdate
-    ) {
-      throw new Error(
-        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-      );
-    }
-    const prevUserIndex = input
-      .slice(0, updateIndex)
-      .findLastIndex((item) => isRecord(item) && item.role === "user");
-    const turnSlice = input.slice(prevUserIndex + 1, updateIndex);
-    const matchingCounts = new Map<string, number>();
-    let hasAdmittedReply = false;
-    for (const item of turnSlice) {
-      if (!isRecord(item)) {
-        continue;
-      }
-      const matchesKind =
-        admitted.replyKind === "assistant"
-          ? "role" in item && item.role === "assistant" && item.phase !== "commentary"
-          : item.type === "function_call";
-      if (!matchesKind) {
-        continue;
-      }
-      if (admitted.replyId !== undefined && item.id !== admitted.replyId) {
-        continue;
-      }
-      if (binding?.ineligibleReplyRefs.has(item)) {
-        continue;
-      }
-      if (binding?.admittedReplyRefs.has(item)) {
-        hasAdmittedReply = true;
-        continue;
-      }
-      const fp = canonicalResponsesInputFingerprint(item);
-      const count = (matchingCounts.get(fp) ?? 0) + 1;
-      matchingCounts.set(fp, count);
-      if (count > (admitted.ineligibleTurnReplyCounts.get(fp) ?? 0)) {
-        hasAdmittedReply = true;
-      }
-    }
-    if (!hasAdmittedReply) {
-      throw new Error(
-        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-      );
-    }
-    assertNoOrphanedReminder(input);
   }
 
   wireRequest(request: OpenAIResponsesRequestParams): OpenAIResponsesRequestParams {
@@ -1029,41 +824,11 @@ export class PersistentResponsesTurn {
         );
       }
       const turnSlice = input.slice(this.#transitionPrevUserIndex + 1, start);
-      const admittedReply = findSurvivingCompletedReply(turnSlice, this.#waiverSpec.requirements);
-      if (!admittedReply) {
+      if (!hasSurvivingCompletedReply(turnSlice, this.#waiverSpec.requirements)) {
         throw new Error(
           "Persistent lost the response chain. Check completed tool actions before starting another turn.",
         );
       }
-      const replyKind =
-        "role" in admittedReply && admittedReply.role === "assistant"
-          ? ("assistant" as const)
-          : ("function_call" as const);
-      const nextUserItem = tail[0];
-      const nextUserFingerprint =
-        nextUserItem !== undefined ? canonicalResponsesInputFingerprint(nextUserItem) : undefined;
-      const distinctOtherUserFingerprints = new Set<string>();
-      for (const [index, item] of input.entries()) {
-        if (index !== start && "role" in item && item.role === "user") {
-          const fp = canonicalResponsesInputFingerprint(item);
-          if (fp !== nextUserFingerprint) {
-            distinctOtherUserFingerprints.add(fp);
-          }
-        }
-      }
-      this.#admittedWaivedActivation = {
-        updateFingerprint: canonicalResponsesInputFingerprint(update),
-        replyKind,
-        replyId: typeof admittedReply.id === "string" ? admittedReply.id : undefined,
-        requirements: this.#waiverSpec.requirements,
-        ineligibleTurnReplyCounts: this.#waiverSpec.ineligibleTurnReplyCounts,
-        activationUserFingerprint: nextUserFingerprint,
-        distinctOtherUserFingerprints,
-        usersBeforeUpdate: input
-          .slice(0, start)
-          .filter((item) => "role" in item && item.role === "user").length,
-        usersAfterUpdate: tail.filter((item) => "role" in item && item.role === "user").length,
-      };
     }
     const history = input.slice(0, start).filter((item) => !isTimingItem(item));
     const finalInput = [...history, update, ...tail];

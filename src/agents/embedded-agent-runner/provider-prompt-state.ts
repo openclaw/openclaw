@@ -458,23 +458,12 @@ export function wrapStreamFnWithProviderPromptState(params: {
     );
     modelRequestBodyState(observedOptions).hasFinalPolicy = Boolean(params.transformPayload);
     modelRequestBodyState(observedOptions).encode = async (payload, finalizePayload) => {
-      const hookPayload =
-        params.transformPayload && params.persistent && !summary
-          ? structuredClone(payload)
-          : payload;
-      const hookBinding =
-        params.persistent && !summary
-          ? state.persistentReasoning?.bindHookPayload(hookPayload)
-          : undefined;
       const finalPayload = params.transformPayload
-        ? await params.transformPayload(hookPayload, model, context, options)
+        ? await params.transformPayload(payload, model, context, options)
         : payload;
       options?.signal?.throwIfAborted();
       const wirePayload = finalizePayload ? finalizePayload(finalPayload) : finalPayload;
       options?.signal?.throwIfAborted();
-      if (params.persistent && !summary) {
-        state.persistentReasoning?.validateFinalPayload(wirePayload, hookBinding);
-      }
       const encoded = await recordProviderPrompt({
         state,
         model,

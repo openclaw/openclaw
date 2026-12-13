@@ -117,7 +117,6 @@ export type CompletedReplyRequirement = {
 export type CompactionWaiverSpec = {
   boundaryUserOrdinal: number;
   requirements: CompletedReplyRequirement[];
-  ineligibleTurnReplyCounts: ReadonlyMap<string, number>;
 };
 
 const compactedDeadlineWaivedBoundaryOrdinal = new WeakMap<Context, number>();
@@ -178,7 +177,6 @@ export function createWaivedReplyTracker(
             fingerprint: fp,
             minCount: (ineligibleReplyCounts.get(fp) ?? 0) + 1,
           })),
-          ineligibleTurnReplyCounts: new Map(ineligibleReplyCounts),
         });
       }
     },
