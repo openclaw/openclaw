@@ -539,8 +539,11 @@ export function buildCliRunResult(params: {
   const rawText = output.rawText ?? output.text;
   const rawFinalText = output.rawFinalText;
   const { sourceReplyMirror } = preparedReply;
-  const text = preparedReply.text;
-  const finalAssistantVisibleText = preparedReply.finalMessageText ?? text;
+  const finalAssistantVisibleText = preparedReply.finalMessageText ?? preparedReply.text;
+  const text =
+    runParams.preferFinalResult && output.preservedToolSplit
+      ? finalAssistantVisibleText
+      : preparedReply.text;
   const payloads =
     sourceReplyMirror.payloads.length > 0
       ? sourceReplyMirror.payloads

@@ -53,6 +53,7 @@ export type CliPreToolText = Pick<CliNativeReply, "messageId" | "text" | "timest
 export type CliOutput = {
   text: string;
   preToolText?: CliPreToolText[];
+  preservedToolSplit?: true;
   /** Completed result boundaries, retained for independent delivery and retry. */
   textParts?: string[];
   /** Indexes of held `textParts` whose own final message was a visible answer. */

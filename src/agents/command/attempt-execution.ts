@@ -474,6 +474,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             publishContext: turn.publishContext,
             sessionEntry: params.sessionEntry,
             storePath: params.storePath,
+            preferFinalResult: params.opts.preferFinalResult,
             persistAssistantTranscript:
               params.storePath !== undefined && params.sessionStore !== undefined,
             prompt: cliPrompt,

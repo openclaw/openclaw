@@ -89,6 +89,7 @@ export type RunCliAgentParams = Pick<
   sessionFile: string;
   /** Start a fresh CLI process so per-turn MCP authority is reloaded from this run. */
   disableCliLiveSession?: boolean;
+  preferFinalResult?: boolean;
   /**
    * One-shot helper runs mint a session identity per run. Carry Runtime facts in their only
    * turn so those identities stay out of the native system prompt shared across runs.

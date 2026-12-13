@@ -116,11 +116,11 @@ describe("parseCliJsonl", () => {
 
   const rejection = [stopHookFeedback, stopHookNotification];
   it.each([
-    ["Stop-hook rejection before a tool", rejection, "B", true],
-    ["rewrite without a tool", rejection, "B", false],
-    ["notification", [stopHookNotification], "B", true],
-    ["silent rewrite", rejection, "NO_REPLY", true],
-    ["ordinary tool split", [], "B", true],
+    ["Stop-hook rejection before a tool", rejection, "B", "B", true],
+    ["rewrite without a tool", rejection, "B", "B", false],
+    ["notification", [stopHookNotification], "B", "B", true],
+    ["silent rewrite", rejection, "NO_REPLY", "NO_REPLY", true],
+    ["ordinary tool split", [], "B", "A\n\nB", true],
     [
       "replayed user steering",
       [
@@ -130,9 +130,10 @@ describe("parseCliJsonl", () => {
         }),
       ],
       "B",
+      "A\n\nB",
       true,
     ],
-    ["user text without a rejection notification", [stopHookFeedback], "B", true],
+    ["user text without a rejection notification", [stopHookFeedback], "B", "A\n\nB", true],
     [
       "subagent feedback and unrelated notification",
       [
@@ -141,11 +142,12 @@ describe("parseCliJsonl", () => {
         { ...stopHookNotification, key: "tool-progress" },
       ],
       "B",
+      "A\n\nB",
       true,
     ],
   ] as const)(
     "selects the final reply across Claude stream boundaries (%s)",
-    (_name, feedback, rewrite, tool) => {
+    (_name, feedback, rewrite, expected, tool) => {
       const result = parseFrames(
         ...textFrames("A", "draft"),
         ...feedback,
@@ -154,7 +156,7 @@ describe("parseCliJsonl", () => {
         resultFrame(rewrite),
       );
 
-      expect(result.text).toBe(rewrite);
+      expect(result.text).toBe(expected);
     },
   );
 

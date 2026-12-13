@@ -38,6 +38,7 @@ import {
   pickCliSessionId,
   preferGeminiCliStreamJsonError,
   readClaudeAttributedSubagentProgressId,
+  preferStreamedClaudeTextOverResult,
   readGeminiCliStreamJsonError,
   supportsCliJsonlToolEvents,
 } from "./cli-output-records.js";
@@ -74,10 +75,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let coveredThrough = 0;
   let preToolText: CliPreToolText[] | undefined;
   let segmentStart = 0;
+  // Streamed text from this offset on is still a candidate to outrank the
+  // result envelope; every non-tool boundary or interim result restarts it.
+  let preserveFrom = 0;
   // Commentary-buffered text skips emitClaudeVisibleText's boundary handling;
   // this diagnostics-only offset marks where its current message starts.
   let flushedMessageStart = 0;
   let sawToolUseSinceText = false;
+  let currentMessageHadToolUse = false;
+  let previousMessageHadToolUse = false;
   let sessionId: string | undefined;
   let resumeCheckpointId: string | undefined;
   let usage: CliUsage | undefined;
@@ -145,6 +151,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   const beginToolSegment = () => {
     sawToolUseSinceText = true;
     finalItemText = undefined;
+    currentMessageHadToolUse = true;
     flushPendingClaudeText("commentary");
   };
 
@@ -156,11 +163,20 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       pendingClaudeText += delta;
       return;
     }
-    const boundaryPending = pendingMessageSeparator || sawToolUseSinceText;
-    const separator =
-      boundaryPending && assistantText ? missingMessageBoundarySeparator(assistantText, delta) : "";
-    if (boundaryPending && assistantText) {
+    // A tool_use block starts a new post-tool segment even inside one assistant
+    // message; only tool-split boundaries may later outrank the result envelope.
+    // A message boundary is a tool split only when the PREVIOUS message used a
+    // tool: a tool-first fresh message must not connect an earlier draft, while
+    // a tool-using message keeps its text connected across its own boundary.
+    let separator = "";
+    if (assistantText && (pendingMessageSeparator || sawToolUseSinceText)) {
+      separator = missingMessageBoundarySeparator(assistantText, delta);
       currentMessageStart = assistantText.length + separator.length;
+      // Text before a non-tool boundary may be a superseded draft; only text
+      // connected to the result through tool splits stays a candidate.
+      if (pendingMessageSeparator && !previousMessageHadToolUse) {
+        preserveFrom = currentMessageStart;
+      }
     }
     pendingMessageSeparator = false;
     sawToolUseSinceText = false;
@@ -192,6 +208,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     currentTaggedReasoningText = "";
     pendingMessageSeparator = true;
     finalItemText = undefined;
+    previousMessageHadToolUse = currentMessageHadToolUse;
+    currentMessageHadToolUse = false;
     currentClaudeMessageId = messageId;
     currentClaudeMessageText = "";
   };
@@ -310,8 +328,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     nativeReplies.start(undefined);
     segmentStart = assistantText.length;
     currentMessageStart = segmentStart;
+    preserveFrom = segmentStart;
     pendingMessageSeparator = false;
     sawToolUseSinceText = false;
+    currentMessageHadToolUse = false;
+    previousMessageHadToolUse = false;
   };
 
   const handleParsedRecord = (parsed: Record<string, unknown>) => {
@@ -445,7 +466,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       // Empty terminal result can follow already-streamed text; keep that text.
       const streamedText = assistantText.slice(segmentStart).trim();
-      const nextText = (result.text || streamedText || texts.join("\n").trim()).trim();
+      const preservedCandidate = assistantText.slice(preserveFrom).trim();
+      const keepStreamed = preferStreamedClaudeTextOverResult({
+        streamedText: preservedCandidate,
+        finalMessageText: assistantText.slice(currentMessageStart).trim(),
+        resultText: result.text.trim(),
+      });
+      const nextText = (
+        keepStreamed ? preservedCandidate : result.text || streamedText || texts.join("\n").trim()
+      ).trim();
       const { text, textParts, completedText } = appendCliResultText(output, nextText);
       const partIndex = textParts.length - 1;
       let accepted = output?.preToolText;
@@ -469,6 +498,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const completedInterim = interim && completedText;
       const settled: CliOutput = {
         ...result,
+        ...(keepStreamed ? { preservedToolSplit: true } : {}),
         ...(accepted?.length ? { preToolText: accepted } : {}),
         ...(resumeCheckpointId ? { resumeCheckpointId } : {}),
         ...(diagnosticUsage ? { diagnosticUsage } : {}),

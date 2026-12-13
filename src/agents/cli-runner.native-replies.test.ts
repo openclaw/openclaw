@@ -11,6 +11,10 @@ import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { withTestRunAdmission } from "./admitted-run-context.test-support.js";
 import {
+  claudeBlockStart,
+  claudeBlockStop,
+  claudeMessageStart,
+  claudeMessageStop,
   claudeStopHookFeedback,
   claudeStreamEvent,
   claudeTextDelta,
@@ -54,7 +58,7 @@ const result = (sessionId: string, text: string) => ({
   session_id: sessionId,
 });
 
-async function createSession(name: string) {
+async function createSession(name: string, preferFinalResult?: boolean) {
   setRuntimeConfigSnapshot({});
   const root = dirs.make();
   const target = {
@@ -71,7 +75,6 @@ async function createSession(name: string) {
     records: unknown[],
     mode: "exit" | "fail" | "hang" = "exit",
     stopWhenStreamed?: string,
-    params: object = {},
   ) => {
     turn += 1;
     const recordsFile = path.join(root, `records-${turn}.json`);
@@ -89,7 +92,10 @@ async function createSession(name: string) {
       storePath: target.storePath,
       persistAssistantTranscript: true,
       abortSignal: abort.signal,
-      ...params,
+      ...(preferFinalResult !== undefined && {
+        preferFinalResult,
+        terminalReplyExpectation: "optional",
+      }),
     });
     Object.assign(context.preparedBackend.backend, {
       command: process.execPath,
@@ -111,7 +117,8 @@ async function createSession(name: string) {
       return await withTestRunAdmission(context.params, async (admitted) => {
         context.params.admittedRunContext = admitted;
         // Failed and stopped runs reject; history is the observable outcome.
-        return await runPreparedCliAgent(context).catch(() => undefined);
+        const operation = runPreparedCliAgent(context);
+        return mode === "exit" ? await operation : await operation.catch(() => undefined);
       });
     } finally {
       unsubscribe();
@@ -206,52 +213,64 @@ it("keeps a partial snapshot once when the CLI process is killed by Stop", async
   expect(await session.history()).toEqual([{ text: "Hello", stop: "aborted" }]);
 });
 
+const answer = "Three orders are due today.";
+const note = "Reading back.";
+const detail = "Two are already packed.";
+
 it.each([
-  ["an answer", "Three orders are due today."],
-  ["a silent reply", "NO_REPLY"],
-])("keeps a note written before a tool call out of %s", async (name, final) => {
-  const session = await createSession(`pre-tool-note-${name.replaceAll(" ", "-")}`);
-  const block = (index: number, content_block: Record<string, unknown>) =>
-    claudeStreamEvent({ type: "content_block_start", index, content_block });
-  const tool = { type: "tool_use", id: "toolu-1", name: "Read", input: {} };
-  const records = [
-    init("native-a"),
-    claudeStreamEvent({ type: "message_start", message: { id: "message-step" } }),
-    block(0, { type: "text", text: "" }),
-    claudeTextDelta("Reading back.", 0),
-    claudeStreamEvent({ type: "content_block_stop", index: 0 }),
-    reply("native-a", "step", "Reading back."),
-    block(1, tool),
-    claudeStreamEvent({ type: "content_block_stop", index: 1 }),
-    {
-      type: "assistant",
-      session_id: "native-a",
-      uuid: "step-tool",
-      message: { id: "message-step", role: "assistant", content: [tool] },
-    },
-    claudeStreamEvent({ type: "message_delta", delta: { stop_reason: "tool_use" } }),
-    claudeStreamEvent({ type: "message_stop" }),
-    {
-      type: "user",
-      session_id: "native-a",
-      message: {
-        role: "user",
-        content: [{ type: "tool_result", tool_use_id: "toolu-1", content: "ok" }],
+  ["announcement", note, answer, true, answer],
+  ["missing native passage", note, answer, true, answer],
+  ["quiet chat", detail, answer, false, detail + "\n\n" + answer],
+  ["empty result", note, "", true, note + "\n\n" + answer],
+  ["silence", note, "NO_REPLY", true, ""],
+] as const)(
+  "selects Claude tool-split delivery for %s",
+  async (name, first, terminal, finalOnly, expected) => {
+    const session = await createSession(name.replaceAll(" ", "-"), finalOnly);
+    const final = terminal || answer;
+    const tool = { type: "tool_use", id: "toolu-1", name: "Read", input: {} };
+    const records = [
+      init("native-a"),
+      claudeMessageStart("message-step"),
+      claudeBlockStart({ type: "text", text: "" }, 0),
+      claudeTextDelta(first, 0),
+      claudeBlockStop(0),
+      ...(name === "missing native passage" ? [] : [reply("native-a", "step", first)]),
+      claudeBlockStart(tool, 1),
+      claudeBlockStop(1),
+      {
+        type: "assistant",
+        session_id: "native-a",
+        uuid: "step-tool",
+        message: { id: "message-step", role: "assistant", content: [tool] },
       },
-    },
-    claudeStreamEvent({ type: "message_start", message: { id: "message-a-3" } }),
-    block(0, { type: "text", text: "" }),
-    claudeTextDelta(final, 0),
-    claudeStreamEvent({ type: "content_block_stop", index: 0 }),
-    reply("native-a", "a-3", final),
-    claudeStreamEvent({ type: "message_stop" }),
-    result("native-a", final),
-  ];
-  const run = await session.run(records, "exit", undefined, {
-    terminalReplyExpectation: "optional",
-  });
-  const visible = final === "NO_REPLY" ? [] : [final];
-  expect(run?.meta.error).toBeUndefined();
-  expect(run?.payloads?.map((payload) => payload.text) ?? []).toEqual(visible);
-  expect(run?.meta.finalAssistantVisibleText).toBe(visible[0]);
-});
+      claudeStreamEvent({ type: "message_delta", delta: { stop_reason: "tool_use" } }),
+      claudeMessageStop(),
+      {
+        type: "user",
+        session_id: "native-a",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "toolu-1", content: "ok" }],
+        },
+      },
+      claudeMessageStart("message-a-3"),
+      claudeBlockStart({ type: "text", text: "" }, 0),
+      claudeTextDelta(final, 0),
+      claudeBlockStop(0),
+      reply("native-a", "a-3", final),
+      claudeMessageStop(),
+      result("native-a", terminal),
+    ];
+    const run = await session.run(records);
+    expect(run?.meta.error).toBeUndefined();
+    expect(run?.payloads?.map((payload) => payload.text) ?? []).toEqual(expected ? [expected] : []);
+    expect(run?.meta.finalAssistantVisibleText).toBe(expected ? answer : undefined);
+    if (name === "missing native passage") {
+      expect(await loadCliSessionHistoryMessages({ sessionTarget: session.target })).toMatchObject([
+        { content: [{ text: first }], endTurn: false, excludeFromContext: true },
+        { content: [{ text: answer }] },
+      ]);
+    }
+  },
+);

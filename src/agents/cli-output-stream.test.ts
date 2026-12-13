@@ -361,18 +361,23 @@ it.each<
     frames: unknown[],
     expectedText: string,
     expectedRawFinalText?: string,
-    streamed?: true | string,
+    checkDelta?: true | "reconstruct",
   ]
 >([
   ["no result envelope", ["hello"], "hello", undefined, true],
   ["empty result envelope", ["hello", " world", result("")], "hello world"],
-  ["tool split inside one message", [...message("Before."), toolStart(), ...reply("DONE")], "DONE"],
   [
-    "pre-tool text without a commentary consumer",
-    [...message("Before."), toolStart(), messageStop, messageStart, ...reply("DONE")],
-    "DONE",
-    undefined,
+    "tool split inside one message",
+    [...message("Before."), toolStart(), ...reply("DONE")],
     "Before.\n\nDONE",
+    "DONE",
+  ],
+  [
+    "pre-tool text and reconstructible deltas without a commentary consumer",
+    [...message("Before."), toolStart(), messageStop, messageStart, ...reply("DONE")],
+    "Before.\n\nDONE",
+    "DONE",
+    "reconstruct",
   ],
   [
     "tool-split tagged reasoning newline",
@@ -382,25 +387,26 @@ it.each<
       ...message("<reasoning>Thought.</reasoning>\nFinal answer."),
       result("Final answer."),
     ],
-    "Final answer.",
-    undefined,
     "Before.\n\nFinal answer.",
+    "Final answer.",
+    "reconstruct",
   ],
   [
     "toolless closer after tool-using message",
     [...message("Before."), toolStart(), "After.", messageStop, messageStart, ...reply("DONE")],
+    "Before.\n\nAfter.\n\nDONE",
     "DONE",
   ],
   [
     "existing newlines at message boundaries",
     [...message("Before.\n\n"), toolStart(), messageStart, ...reply("DONE")],
-    "DONE",
-    undefined,
     "Before.\n\nDONE",
+    "DONE",
   ],
   [
     "tool split after an ordinary boundary",
     [...draftMessage, ...message("Before."), toolStart(), ...reply("DONE")],
+    "Before.\n\nDONE",
     "DONE",
   ],
   [
@@ -425,7 +431,7 @@ it.each<
   ],
 ])(
   "resolves streamed/result precedence for %s",
-  (_name, frames, expectedText, expectedRawFinalText, streamed) => {
+  (_name, frames, expectedText, expectedRawFinalText, checkDelta) => {
     const deltas: Parameters<ParserOptions["onAssistantDelta"]>[0][] = [];
     const sessionIds: string[] = [];
     const parser = createParser({
@@ -435,22 +441,24 @@ it.each<
     finishFrames(parser, init("session-stream"), ...frames);
     expectOutput(parser, "session-stream", {
       text: expectedText,
-      ...(expectedRawFinalText === undefined ? {} : { rawFinalText: expectedRawFinalText }),
+      ...(expectedRawFinalText === undefined
+        ? {}
+        : { rawFinalText: expectedRawFinalText, preservedToolSplit: true }),
     });
-    if (streamed === true) {
+    if (checkDelta === true) {
       expect(deltas).toEqual([
         { text: "hello", delta: "hello", sessionId: "session-stream", usage: undefined },
       ]);
       expect(sessionIds).toEqual(["session-stream"]);
     }
-    if (typeof streamed === "string") {
-      expect(deltas.map((entry) => entry.delta).join("")).toBe(streamed);
-      expect(deltas.at(-1)?.text).toBe(streamed);
+    if (checkDelta === "reconstruct") {
+      expect(deltas.map((entry) => entry.delta).join("")).toBe(expectedText);
+      expect(deltas.at(-1)?.text).toBe(expectedText);
     }
   },
 );
 
-it("keeps pre-tool narration out of the reply after a held reply and a discarded draft", () => {
+it("preserves indentation and narration positions after a held reply and a discarded draft", () => {
   const answer = "    The file names two colors.";
   const chunks: string[] = [];
   const native: string[] = [];
@@ -460,7 +468,7 @@ it("keeps pre-tool narration out of the reply after a held reply and a discarded
   });
   finishFrames(
     parser,
-    init("narrated-reply"),
+    init("indented-reply"),
     ...message("Interim."),
     { ...assistant([{ type: "text", text: "Interim." }]), uuid: "saved-interim" },
     toolStart("first-read", 1),
@@ -481,28 +489,12 @@ it("keeps pre-tool narration out of the reply after a held reply and a discarded
   expect(chunks.join("")).toBe(
     "Interim.\n\nDraft.\n\nFirst.\n\nReading the file.\n\n    The file names two colors.",
   );
-  expect(parser.getOutput()).toMatchObject({ text: `Interim.\n${answer.trim()}` });
-  expect(parser.getOutput()?.preToolText).toBeUndefined();
-  expect(native).toEqual(["Interim.", "First.", answer]);
-});
-
-it("backfills an empty result with streamed messages and their narration positions", () => {
-  const parser = createClaudeParser({ onNativeReply: () => undefined });
-  finishFrames(
-    parser,
-    init("empty-result"),
-    ...message("First."),
-    toolStart("read", 1),
-    claudeStreamEvent({ type: "content_block_stop", index: 1 }),
-    messageStop,
-    ...message("Second."),
-    messageStop,
-    result(""),
-  );
   expect(parser.getOutput()).toMatchObject({
-    text: "First.\n\nSecond.",
-    preToolText: [{ offset: 0, text: "First." }],
+    text: "Interim.\nFirst.\n\nReading the file.\n\n    The file names two colors.",
+    rawFinalText: answer,
+    preToolText: [{ offset: "Interim.\n\nFirst.\n\n".length, text: "Reading the file." }],
   });
+  expect(native).toEqual(["Interim.", "First.", answer]);
 });
 
 it("maps a narration span through the same non-global replacement as the delivered reply", () => {
@@ -585,7 +577,7 @@ it("judges post-interim-result segments on their own stream state", () => {
     toolStart("tool-2"),
     ...reply("DONE"),
   );
-  expect(parser.getOutput()?.text).toBe("Interim answer.\nDONE");
+  expect(parser.getOutput()?.text).toBe("Interim answer.\nPre-tool follow-up.\n\nDONE");
   expect(deltas.at(-1)?.text).toBe("Interim answer.\n\nPre-tool follow-up.\n\nDONE");
   expect(deltas.map((entry) => entry.delta).join("")).toBe(
     "Interim answer.\n\nPre-tool follow-up.\n\nDONE",

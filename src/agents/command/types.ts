@@ -219,6 +219,7 @@ export type AgentCommandOpts = {
   cleanupCliLiveSessionOnRunEnd?: boolean;
   /** Mark explicit one-shot local CLI runs so plugin tools can release resources promptly. */
   oneShotCliRun?: boolean;
+  preferFinalResult?: boolean;
   /** The explicit agent --local CLI route. */
   local?: boolean;
   /** Record a root session this run creates as a direct chat with its local operator. */
