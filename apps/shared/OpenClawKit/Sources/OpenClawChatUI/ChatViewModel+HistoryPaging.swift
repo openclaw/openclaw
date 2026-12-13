@@ -172,7 +172,7 @@ extension OpenClawChatViewModel {
             if !ids.isSubset(of: canonicalIDs) { self.readerHistoryDeletionRevision &+= 1 }
             self.replaceMessages(updated)
         }
-        return true
+        return finishing || !canonical.isEmpty
     }
 
     private func ownsOlderHistoryBoundary(_ cursor: String, session: SessionSnapshot) -> Bool {
