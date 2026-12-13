@@ -1,4 +1,5 @@
 import { buildLiveModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
@@ -10,7 +11,6 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   GOOGLE_GEMINI_MANIFEST_PROVIDER,
-  GOOGLE_GEMINI_TEXT_MODEL_BY_ID,
   GOOGLE_GEMINI_TEXT_MODEL_IDS,
   GOOGLE_GEMINI_COST,
   buildGoogleStaticCatalogProvider,
@@ -35,7 +35,10 @@ function googleLiveModelInput(id: string): ModelDefinitionConfig["input"] {
   return isMultimodalGemma ? ["text", "image"] : ["text"];
 }
 
-function buildGoogleLiveModel(row: unknown): ModelDefinitionConfig | undefined {
+function buildGoogleLiveModel(
+  row: unknown,
+  byId: ReadonlyMap<string, ModelDefinitionConfig>,
+): ModelDefinitionConfig | undefined {
   const record = asOptionalRecord(row);
   if (!record) {
     throw new Error("Google models.list returned an invalid model row");
@@ -61,18 +64,22 @@ function buildGoogleLiveModel(row: unknown): ModelDefinitionConfig | undefined {
   // variants (aliases, dated previews, -latest) to the bundled entry with the
   // same weights; ids that do not resolve keep no compat (fail closed).
   const staticId = resolveGoogleStaticModelId(id, GOOGLE_GEMINI_TEXT_MODEL_IDS);
-  const staticModel = staticId ? GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(staticId) : undefined;
+  const staticModel = staticId ? byId.get(staticId) : undefined;
+  const compat =
+    staticModel?.compat &&
+    (staticId === id ? staticModel.compat : structuredClone(staticModel.compat));
   return {
     id,
     name: normalizeOptionalString(record.displayName) ?? id,
-    reasoning: record.thinking === true,
+    reasoning:
+      record.thinking === undefined ? (staticModel?.reasoning ?? false) : record.thinking === true,
     // models.list omits modalities. Gemma has both text-only small variants and
     // multimodal families, so keep this capability distinction explicit.
     input: googleLiveModelInput(id),
     cost: GOOGLE_GEMINI_COST,
     contextWindow,
     maxTokens,
-    ...(staticModel?.compat ? { compat: staticModel.compat } : {}),
+    ...(compat ? { compat } : {}),
     ...(staticModel?.thinkingLevelMap ? { thinkingLevelMap: staticModel.thinkingLevelMap } : {}),
   };
 }
@@ -81,6 +88,7 @@ type GoogleLiveCatalogParams = {
   discoveryMode?: "strict";
   apiKey?: string;
   discoveryApiKey?: string;
+  manifestModelDefaults?: ProviderCatalogContext["manifestModelDefaults"];
 };
 
 /** The provider config plus every model id the account listing returned, including hidden rows. */
@@ -88,14 +96,16 @@ export async function loadGoogleLiveCatalog(params: GoogleLiveCatalogParams): Pr
   provider: ModelProviderConfig;
   listedModelIds?: string[];
 }> {
-  const { models, ...providerConfig } = buildGoogleStaticCatalogProvider();
+  const { manifestModelDefaults, ...liveParams } = params;
+  const { models, ...providerConfig } = buildGoogleStaticCatalogProvider(manifestModelDefaults);
+  const staticModelsById = new Map(models.map((model) => [model.id, model]));
   let listedModelIds: string[] | undefined;
   const provider = await buildLiveModelProviderConfig({
     providerId: "google",
     endpoint: GOOGLE_GEMINI_MODELS_ENDPOINT,
     providerConfig,
     models,
-    ...params,
+    ...liveParams,
     ttlMs: GOOGLE_GEMINI_MODELS_CACHE_TTL_MS,
     auditContext: "google-model-discovery",
     readRows(body: unknown): readonly unknown[] {
@@ -115,7 +125,7 @@ export async function loadGoogleLiveCatalog(params: GoogleLiveCatalogParams): Pr
         return name?.startsWith("models/") ? [name.slice("models/".length)] : [];
       });
       const liveModels = rows
-        .map(buildGoogleLiveModel)
+        .map((row) => buildGoogleLiveModel(row, staticModelsById))
         .filter((model): model is ModelDefinitionConfig => Boolean(model));
       return [...new Map(liveModels.map((model) => [model.id, model])).values()].toSorted((a, b) =>
         a.id.localeCompare(b.id),

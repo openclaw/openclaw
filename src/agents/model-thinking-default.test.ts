@@ -267,6 +267,28 @@ describe("Gemini 3.5 Flash profile default", () => {
   });
 });
 
+it("resolves Gemini 4 Neon/Hydrogen defaults to high and keeps Carbon/Argon at medium", () => {
+  const opts = { pluginIds: ["google"], env: {}, allowCurrent: false, preferPersisted: false };
+  const { plugins } = loadPluginMetadataSnapshot(opts).manifestRegistry;
+  const catalog = plugins.find((x) => x.id === "google")?.modelCatalog?.providers?.google;
+  const [provider, rt] = ["google", "openclaw"] as const;
+  const base = { provider, agentRuntime: rt };
+  for (const id of ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"]) {
+    const level = id.endsWith("neon") || id.endsWith("hydrogen") ? "high" : "medium";
+    const raw = catalog?.models?.find((m) => m.id === id);
+    assert(raw);
+    const model: ModelCatalogEntry = { ...raw, provider, api: raw.api ?? catalog?.api };
+    const p = prepareCandidateModelProfile({ provider, modelId: id, wireModelId: id, runtime: rt });
+    const sel = { cfg: {}, ...base, model: id, catalog: [model] };
+    const run = { config: {}, ...base, modelId: id, model, preparedModelProfile: p };
+    const pick = (extra?: object) => resolveThinkingSelection({ ...sel, ...extra }).level;
+    const got = [pick(), pick({ preparedModelProfile: p }), resolveInitialThinkLevel(run)];
+    expect(got).toEqual([level, level, level]);
+    const overrides = [pick({ level: "medium" }), pick({ level: "adaptive" })];
+    expect(overrides).toEqual(["medium", "adaptive"]);
+  }
+});
+
 describe("GLM 5.3 profile default", () => {
   const modelId = "glm-5.3";
   const resolveThinkingProfile =

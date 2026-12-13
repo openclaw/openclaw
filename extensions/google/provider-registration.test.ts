@@ -162,6 +162,23 @@ describe("buildGoogleProvider createStreamFn", () => {
     }
   });
 
+  it("forwards ctx.manifestModelDefaults on Google AI Ultra OAuth catalog", async () => {
+    const origin = Symbol("origin");
+    const compat = Object.assign({ defaultThinkingLevel: "high" as const }, { [origin]: true });
+    const auth = () => ({ apiKey: "tok", mode: "oauth", profileId: "g:o", source: "profile" });
+    const base = { providerIds: ["google"], config: {}, env: {} };
+    const res = await provider.catalog?.run({
+      ...base,
+      manifestModelDefaults: { models: [{ id: "gemini-4-neon", compat }] },
+      resolveProviderApiKey: auth,
+      resolveProviderAuth: auth,
+    } as never);
+    assert(res && "providers" in res);
+    const neon = res.providers.google?.models.find((m) => m.id === "gemini-4-neon");
+    const syms = Object.getOwnPropertySymbols(neon?.compat ?? {});
+    expect([neon?.compat?.defaultThinkingLevel, syms]).toEqual(["high", [origin]]);
+  });
+
   it("does not resolve AI Studio credentials for Vertex-only catalog scope", async () => {
     const resolveProviderApiKey = vi.fn();
 

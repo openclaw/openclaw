@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: google-gemini-4-high
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/f4393d75b1030f992ec9ea4d8c3e907b5f90bebd/extensions/google/openclaw.plugin.json
+      revision: f4393d75b1030f992ec9ea4d8c3e907b5f90bebd
+extends: openclaw/base
+appliesTo:
+  providers: [google]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: high

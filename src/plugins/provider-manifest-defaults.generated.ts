@@ -8,4 +8,20 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     model: "deepseek-v4-flash",
     defaultThinkingLevel: "high",
   },
+  {
+    profileId: "openclaw/google-gemini-4-high",
+    pluginId: "google",
+    providerCatalogEntry: "./provider-discovery.ts",
+    provider: "google",
+    model: "gemini-4-neon",
+    defaultThinkingLevel: "high",
+  },
+  {
+    profileId: "openclaw/google-gemini-4-high",
+    pluginId: "google",
+    providerCatalogEntry: "./provider-discovery.ts",
+    provider: "google",
+    model: "gemini-4-hydrogen",
+    defaultThinkingLevel: "high",
+  },
 ] as const;

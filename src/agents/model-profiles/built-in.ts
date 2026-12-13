@@ -11,6 +11,7 @@ import { ANTHROPIC_SONNET_55_MODEL_PROFILE } from "./anthropic-sonnet-5-5.genera
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
 import { DEEPSEEK_V4_FLASH_MODEL_PROFILE } from "./deepseek-v4-flash.generated.js";
 import { GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE } from "./google-gemini-3-5-flash.generated.js";
+import { GOOGLE_GEMINI_4_HIGH_MODEL_PROFILE } from "./google-gemini-4-high.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 import { META_MUSE_SPARK_1_3_MODEL_PROFILE } from "./meta-muse-spark-1-3.generated.js";
 import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.js";
@@ -30,6 +31,7 @@ const profiles = [
   OPENAI_GPT5_MODEL_PROFILE,
   OPENAI_MODEL_PROFILE,
   GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE,
+  GOOGLE_GEMINI_4_HIGH_MODEL_PROFILE,
   ANTHROPIC_OPUS_55_MODEL_PROFILE,
   ANTHROPIC_SONNET_55_MODEL_PROFILE,
   ANTHROPIC_HAIKU_55_MODEL_PROFILE,
@@ -65,6 +67,14 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
       {
         selector: { canonicalModelId: "gemini-3.5-flash" },
         profileId: "openclaw/google-gemini-3-5-flash",
+      },
+      {
+        selector: { canonicalModelId: "gemini-4-neon" },
+        profileId: "openclaw/google-gemini-4-high",
+      },
+      {
+        selector: { canonicalModelId: "gemini-4-hydrogen" },
+        profileId: "openclaw/google-gemini-4-high",
       },
       {
         selector: { classId: "openclaw:anthropic-opus-5-5" },
@@ -106,6 +116,7 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
       "openclaw/openai-gpt-5": "openclaw/built-in",
       "openclaw/openai": "openclaw/built-in",
       "openclaw/google-gemini-3-5-flash": "openclaw/built-in",
+      "openclaw/google-gemini-4-high": "openclaw/built-in",
       "openclaw/anthropic-opus-5-5": "openclaw/built-in",
       "openclaw/anthropic-sonnet-5-5": "openclaw/built-in",
       "openclaw/anthropic-haiku-5-5": "openclaw/built-in",

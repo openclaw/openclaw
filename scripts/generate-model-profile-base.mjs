@@ -55,6 +55,11 @@ for (const [name, exportName, sourcePath] of [
     "GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE",
     "../extensions/google/model-profiles/gemini-3-5-flash.yml",
   ],
+  [
+    "google-gemini-4-high",
+    "GOOGLE_GEMINI_4_HIGH_MODEL_PROFILE",
+    "../extensions/google/model-profiles/gemini-4-high.yml",
+  ],
   ["openai-gpt-5", "OPENAI_GPT5_MODEL_PROFILE", "../extensions/openai/model-profiles/gpt-5.yml"],
   ["openai", "OPENAI_MODEL_PROFILE", "../extensions/openai/model-profiles/openai.yml"],
   [
@@ -136,6 +141,14 @@ const manifestDefaultSources = [
     pluginDefaultsPath: "../extensions/deepseek/model-profiles/defaults.generated.ts",
     pluginDefaultsExport: "DEEPSEEK_MODEL_DEFAULTS",
   },
+  ...["gemini-4-neon", "gemini-4-hydrogen"].map((model) => ({
+    profilePath: "../extensions/google/model-profiles/gemini-4-high.yml",
+    manifestPath: "../extensions/google/openclaw.plugin.json",
+    provider: "google",
+    model,
+    pluginDefaultsPath: "../extensions/google/model-profiles/defaults.generated.ts",
+    pluginDefaultsExport: "GOOGLE_MODEL_DEFAULTS",
+  })),
 ];
 const manifestDefaults = manifestDefaultSources.map(
   ({ profilePath, manifestPath, provider, model }) => {

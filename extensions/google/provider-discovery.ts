@@ -14,9 +14,9 @@ const googleProviderDiscovery: ProviderPlugin = {
     provider === "google-vertex" ? resolveGoogleVertexConfigApiKey(env) : undefined,
   staticCatalog: {
     order: "simple",
-    run: async () => ({
+    run: async (ctx) => ({
       providers: {
-        google: buildGoogleStaticCatalogProvider(),
+        google: buildGoogleStaticCatalogProvider(ctx.manifestModelDefaults),
         "google-vertex": buildGoogleVertexStaticCatalogProvider(),
       },
     }),

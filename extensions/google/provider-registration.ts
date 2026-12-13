@@ -93,7 +93,7 @@ export function buildGoogleProvider(): ProviderPlugin {
         }
         // Plan tokens cannot call models.list; Google publishes the plan's fixed model list.
         if (auth.mode === "oauth") {
-          const catalog = buildGoogleStaticCatalogProvider();
+          const catalog = buildGoogleStaticCatalogProvider(ctx.manifestModelDefaults);
           return {
             providers: {
               google: {
@@ -119,6 +119,7 @@ export function buildGoogleProvider(): ProviderPlugin {
               discoveryMode: "strict",
               apiKey: auth.apiKey,
               discoveryApiKey: auth.discoveryApiKey,
+              manifestModelDefaults: ctx.manifestModelDefaults,
             });
             return {
               providers: { google: provider },
