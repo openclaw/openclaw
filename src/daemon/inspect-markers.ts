@@ -152,11 +152,15 @@ export function detectLaunchdGatewayExecutionMarker(plist: Record<string, unknow
     typeof plist.Program === "string" ? [plist.Program, ...args.slice(1)] : args;
   const layout = resolveGeneratedEnvWrapperLayout(programArguments);
   const command = layout ? programArguments.slice(layout.commandStartIndex) : programArguments;
-  if (!hasGatewaySubcommandArg(command)) {
+  return detectGatewayCommandMarker(command);
+}
+
+export function detectGatewayCommandMarker(programArguments: string[]): Marker | null {
+  if (!hasGatewaySubcommandArg(programArguments)) {
     return null;
   }
-  const launchCommand = normalizeLowercaseStringOrEmpty(command.join("\n"));
-  return EXTRA_MARKERS.find((marker) => launchCommand.includes(marker)) ?? null;
+  const command = normalizeLowercaseStringOrEmpty(programArguments.join("\n"));
+  return EXTRA_MARKERS.find((marker) => command.includes(marker)) ?? null;
 }
 
 export function isOpenClawGatewayTaskName(name: string): boolean {

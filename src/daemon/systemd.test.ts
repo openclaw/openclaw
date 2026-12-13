@@ -57,6 +57,7 @@ vi.mock("./exec-file.js", async () => {
 });
 
 import * as systemdExec from "./systemd-exec.js";
+import * as systemdServiceFiles from "./systemd-service-files.js";
 import { resolveSystemdUnitPath } from "./systemd-service-files.js";
 import { hasSudoToRootSystemdUserManagerMismatch } from "./systemd-user-transport.js";
 import {
@@ -1678,6 +1679,13 @@ describe("systemd service install and uninstall", () => {
       const name = "clawdbot-gateway.service";
       const legacy = path.join(path.dirname(unitPath), name);
       await writeUnit(legacy, "[Service]\nExecStart=/usr/bin/clawdbot gateway\n");
+      const readCommand = systemdServiceFiles.readSystemdServiceExecStart;
+      vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockImplementation(
+        async (readEnv, options) =>
+          readEnv.OPENCLAW_SYSTEMD_UNIT === name
+            ? { programArguments: ["/usr/bin/clawdbot", "gateway"], sourcePath: legacy }
+            : readCommand(readEnv, options),
+      );
       if (current) {
         await writeUnit(unitPath, "[Service]\n");
       }
@@ -1926,6 +1934,37 @@ describe("isSystemUnitActiveAndEnabled", () => {
 });
 
 describe("uninstallLegacySystemdUnits", () => {
+  it.each(["fragment", "launcher", "reload", "foreign", "owned"])(
+    "preserves unowned effective state or backup: %s",
+    async (kind) => {
+      const env = { HOME: tempDirs.make("openclaw-effective-legacy-") };
+      const unitPath = path.join(env.HOME, ".config/systemd/user/clawdbot-gateway.service");
+      const definition = legacyGatewayUnit("2026.6.35");
+      const backup = "[Service]\nExecStart=/usr/bin/sleep infinity\n";
+      await writeUnit(unitPath, definition);
+      await writeUnit(`${unitPath}.bak`, backup);
+      vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+        programArguments:
+          kind === "foreign" ? ["/usr/bin/sleep", "infinity"] : ["/usr/bin/clawdbot", "gateway"],
+        sourcePath: kind === "fragment" ? `/other/clawdbot-gateway.service` : unitPath,
+        ...(kind === "launcher" ? { managedOverrides: { launcher: "command" as const } } : {}),
+        ...(kind === "reload" ? { reloadPending: true as const } : {}),
+      });
+      execFileMock.mockResolvedValue(nativeExit());
+
+      const removed = await uninstallLegacySystemdUnits({ env, stdout: captureOutput().stdout });
+
+      expect(removed.length).toBe(kind === "owned" ? 1 : 0);
+      await expectFiles({
+        [unitPath]: kind === "owned" ? null : definition,
+        [`${unitPath}.bak`]: backup,
+      });
+      expect(execFileMock.mock.calls.some(([, args]) => args.includes("disable"))).toBe(
+        kind === "owned",
+      );
+    },
+  );
+
   it.each([true, false])(
     "preserves a same-name non-Gateway with definition present: %s",
     async (present) => {
@@ -1987,7 +2026,11 @@ describe("uninstallLegacySystemdUnits", () => {
       execFileMock.mockImplementation(async (_command, args) =>
         manager === "unavailable"
           ? failure("spawn systemctl ENOENT", { errorCode: "ENOENT" })
-          : nativeExit(args.includes("--property=LoadState") ? "loaded\n" : ""),
+          : nativeExit(
+              args.includes("--property=LoadState,ActiveState,MainPID,Job")
+                ? "LoadState=loaded\nActiveState=active\nMainPID=123\nJob=\n"
+                : "",
+            ),
       );
 
       await expect(
@@ -2010,7 +2053,11 @@ describe("uninstallLegacySystemdUnits", () => {
     );
     await writeUnit(backupPath, legacyGatewayUnit("2026.6.35"), 0o600);
     execFileMock.mockImplementation(async (_command, args) =>
-      nativeExit(args.includes("--property=LoadState") ? "not-found\n" : ""),
+      nativeExit(
+        args.includes("--property=LoadState,ActiveState,MainPID,Job")
+          ? "LoadState=not-found\nActiveState=inactive\nMainPID=0\nJob=\n"
+          : "",
+      ),
     );
 
     const units = await uninstallLegacySystemdUnits({

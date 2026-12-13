@@ -21,6 +21,7 @@ import {
   uninstallLegacySystemdUnits,
   uninstallUserSystemdGatewayUnit as uninstallUser,
 } from "./systemd-lifecycle.js";
+import * as systemdServiceFiles from "./systemd-service-files.js";
 import {
   classifySystemdUnavailableDetail as classify,
   isSystemctlMissingDetail,
@@ -239,8 +240,14 @@ esac`,
       const disableFails = mode === "failure";
       const definition = "[Service]\nExecStart=/usr/bin/clawdbot gateway\n";
       const unitPath = await writeUnit(unitName, definition);
-      const backup = "[Unit]\nDescription=Previous Gateway\n";
+      const backup = "[Service]\nExecStart=/usr/bin/clawdbot gateway\n";
       await fs.writeFile(`${unitPath}.bak`, backup);
+      if (unitName === "clawdbot-gateway.service") {
+        vi.spyOn(systemdServiceFiles, "readSystemdServiceExecStart").mockResolvedValue({
+          programArguments: ["/usr/bin/clawdbot", "gateway"],
+          sourcePath: unitPath,
+        });
+      }
       if (mode !== "missing") {
         await cleanupCommand(
           `test -f "$HOME/.config/systemd/user/${unitName}" || exit 98\n${disableFails ? "kill -TERM $$" : "exit 0"}`,
@@ -253,6 +260,11 @@ esac`,
         await expect(fs.readFile(unitPath, "utf8")).resolves.toBe(definition);
         await expect(fs.readFile(`${unitPath}.bak`, "utf8")).resolves.toBe(backup);
         expect(output()).not.toContain("Removed");
+      } else if (unitName === "clawdbot-gateway.service" && mode === "missing") {
+        await expect(uninstall({ env, stdout })).resolves.toEqual([]);
+        await expect(fs.readFile(unitPath, "utf8")).resolves.toBe(definition);
+        await expect(fs.readFile(`${unitPath}.bak`, "utf8")).resolves.toBe(backup);
+        expect(output()).toContain("ownership could not be verified");
       } else {
         const result = await uninstall({ env, stdout });
         if (unitName === "openclaw-gateway.service" && mode === "missing") {

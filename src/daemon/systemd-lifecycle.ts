@@ -2,9 +2,15 @@ import fs from "node:fs/promises";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "./constants.js";
-import { detectSystemdGatewayServiceMarker } from "./inspect-markers.js";
+import {
+  detectGatewayCommandMarker,
+  detectSystemdGatewayServiceMarker,
+  hasGatewayServiceMarker,
+} from "./inspect-markers.js";
 import { formatLine } from "./output.js";
+import { parseKeyValueOutput } from "./runtime-parse.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
+import { hasGatewayServiceLauncherOverride } from "./service-types.js";
 import type {
   GatewayServiceControlArgs,
   GatewayServiceEnv,
@@ -27,6 +33,7 @@ import {
   findInstalledSystemdGatewayScope,
 } from "./systemd-scope.js";
 import {
+  readSystemdServiceExecStart,
   resolveSystemdServiceName,
   resolveSystemdUnitPath,
   resolveSystemdUnitPathForName,
@@ -179,19 +186,28 @@ export async function uninstallLegacySystemdUnits({
     return units;
   }
 
-  const systemctlAvailable = await isSystemctlAvailable(env);
+  if (!(await isSystemctlAvailable(env))) {
+    stdout.write("systemctl unavailable; legacy Gateway ownership could not be verified\n");
+    return [];
+  }
+  const removedUnits: LegacySystemdUnit[] = [];
   let removedAny = false;
   for (const unit of units) {
+    const unitName = `${unit.name}.service`;
     if (unit.backupOnly) {
-      if (!systemctlAvailable) {
-        continue;
-      }
       const loaded = await execSystemctlUser(
         env,
-        ["show", "--property=LoadState", "--value", `${unit.name}.service`],
+        ["show", "--property=LoadState,ActiveState,MainPID,Job", unitName],
         5000,
       );
-      if (loaded.code !== 0 || loaded.stdout.trim() !== "not-found") {
+      const state = parseKeyValueOutput(loaded.stdout, "=");
+      if (
+        loaded.code !== 0 ||
+        state.loadstate !== "not-found" ||
+        state.activestate !== "inactive" ||
+        state.mainpid !== "0" ||
+        (state.job !== "" && state.job !== "0")
+      ) {
         continue;
       }
       await fs.unlink(`${unit.unitPath}.bak`).catch(ignoreMissingPath);
@@ -200,11 +216,27 @@ export async function uninstallLegacySystemdUnits({
       );
       continue;
     }
-    if (systemctlAvailable) {
-      await disableSystemdUserUnitForRemoval(env, `${unit.name}.service`);
-    } else {
-      stdout.write(`systemctl unavailable; removed legacy unit file only: ${unit.name}.service\n`);
+    const command = await readSystemdServiceExecStart(
+      { ...env, OPENCLAW_SYSTEMD_UNIT: unitName },
+      {
+        requireEffective: true,
+        systemdReadTarget: { scope: "user", unitName, unitPath: unit.unitPath },
+      },
+    );
+    if (
+      !command ||
+      command.sourcePath !== unit.unitPath ||
+      command.reloadPending ||
+      hasGatewayServiceLauncherOverride(command) ||
+      (!hasGatewayServiceMarker(command.environment) &&
+        !detectGatewayCommandMarker(command.programArguments))
+    ) {
+      continue;
     }
+    const backupPath = `${unit.unitPath}.bak`;
+    const backup = await fs.readFile(backupPath, "utf8").catch(ignoreMissingPath);
+    const ownedBackup = backup !== undefined && detectSystemdGatewayServiceMarker(backup);
+    await disableSystemdUserUnitForRemoval(env, unitName);
 
     try {
       await fs.unlink(unit.unitPath);
@@ -216,13 +248,16 @@ export async function uninstallLegacySystemdUnits({
       }
       stdout.write(`Legacy systemd unit not found at ${unit.unitPath}\n`);
     }
-    await fs.unlink(`${unit.unitPath}.bak`).catch(ignoreMissingPath);
+    if (ownedBackup) {
+      await fs.unlink(backupPath).catch(ignoreMissingPath);
+    }
+    removedUnits.push({ name: unit.name, unitPath: unit.unitPath });
   }
-  if (systemctlAvailable && removedAny) {
+  if (removedAny) {
     await reloadSystemdUserManager(env);
   }
 
-  return units.filter((unit) => !unit.backupOnly).map(({ name, unitPath }) => ({ name, unitPath }));
+  return removedUnits;
 }
 
 type UninstallUserSystemdGatewayUnitResult = {
