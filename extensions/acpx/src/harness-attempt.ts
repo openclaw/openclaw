@@ -600,7 +600,7 @@ export async function runAcpHarnessAttempt(params: {
   let lastActivityAtMs = 0;
   let userWaits = 0;
   const runningTools = new Set<string>();
-  const toolIdentities = new Map<string | symbol, { kind?: string; title?: string }>();
+  const toolKinds = new Map<string | symbol, string | undefined>();
   const awaitUser = async <T>(wait: () => Promise<T>): Promise<T> => {
     userWaits += 1;
     try {
@@ -1728,12 +1728,8 @@ export async function runAcpHarnessAttempt(params: {
           }
         } else {
           fallbackBoundary = true;
-          const identityKey = event.toolCallId ?? Symbol("untracked-tool-call");
-          const identity = toolIdentities.get(identityKey);
-          toolIdentities.set(identityKey, {
-            kind: event.kind ?? identity?.kind,
-            title: event.title ?? identity?.title,
-          });
+          const kindKey = event.toolCallId ?? Symbol("untracked-tool-call");
+          toolKinds.set(kindKey, event.kind ?? toolKinds.get(kindKey));
           if (event.toolCallId) {
             if (event.status === "completed" || event.status === "failed") {
               runningTools.delete(event.toolCallId);
@@ -2024,6 +2020,22 @@ export async function runAcpHarnessAttempt(params: {
         hookRunner: finalizeHookRunner,
       });
       assertActive();
+      // A call that may write is the host's own only if the host's record has a run for it.
+      const hostRuns = [...(toolFacts?.executedToolNames ?? [])];
+      const ranOutsideHost = [...toolKinds].some(([id, kind]) => {
+        if (ACP_READ_ONLY_TOOL_KINDS.has(kind ?? "")) {
+          return false;
+        }
+        const name =
+          (kind ?? "other") === "other" && typeof id === "string"
+            ? toolCalls.openclawToolName(id)
+            : undefined;
+        const run = name ? hostRuns.indexOf(name) : -1;
+        if (run >= 0) {
+          hostRuns.splice(run, 1);
+        }
+        return run < 0;
+      });
       if (!toolFacts?.didDeliverSourceReplyViaMessageTool) {
         if (finalizeOutcome.action !== "revise") {
           finalPresentation = finalizeOutcome.finalPresentation;
@@ -2033,12 +2045,7 @@ export async function runAcpHarnessAttempt(params: {
           !toolFacts?.acceptedSessionSpawns.length &&
           !toolFacts?.successfulCronAdds &&
           !toolFacts?.hadPotentialSideEffects &&
-          // Host tools titled by their loopback name are covered by the facts above.
-          ![...toolIdentities.values()].some(
-            ({ kind, title }) =>
-              !ACP_READ_ONLY_TOOL_KINDS.has(kind ?? "") &&
-              !((kind ?? "other") === "other" && openclawToolTitles.has(title ?? "")),
-          )
+          !ranOutsideHost
         ) {
           beforeAgentFinalizeRevisionReason = finalizeOutcome.reason;
         }
@@ -2086,7 +2093,12 @@ export async function runAcpHarnessAttempt(params: {
     }
   }
 
-  const { toolCallCount = 0, hadPotentialSideEffects: _, ...deliveredFacts } = toolFacts ?? {};
+  const {
+    toolCallCount = 0,
+    hadPotentialSideEffects: _,
+    executedToolNames: _names,
+    ...deliveredFacts
+  } = toolFacts ?? {};
   const toolMetas = [...toolUpdates.values()];
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut

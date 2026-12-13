@@ -493,6 +493,14 @@ describe("openHarnessToolLoopback", () => {
     },
   );
 
+  it("records the tools it ran, without blocked calls", async () => {
+    const { loopback, capture } = await open();
+    capture.onToolCallResult({ toolName: "web_fetch", args: {}, outcome: "completed" });
+    capture.onToolCallResult({ toolName: "exec", args: {}, outcome: "blocked" });
+    capture.onToolCallResult({ toolName: "write", args: {}, outcome: "failed" });
+    expect((await loopback.close()).executedToolNames).toEqual(["web_fetch", "write"]);
+  });
+
   it("counts a confirmed send on the turn's own route as its final reply", async () => {
     const { loopback, capture } = await open(
       {},
