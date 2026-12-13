@@ -134,11 +134,13 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (!panel.unavailableTabText) {
         return false;
       }
-      invalidateViewOperations();
+      invalidateViewOperations({ passive: true });
       panel.setState("view", null);
       panel.setState("loading", false);
       panel.setState("urlDraft", "");
-      panel.setState("errorText", null);
+      if (!panel.closeRecovery) {
+        panel.setState("errorText", null);
+      }
       panel.exitCaptureModes();
       return true;
     },
@@ -167,12 +169,16 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       control.reset();
     },
 
-    reportError(error: unknown, retry: (() => Promise<unknown>) | null = null): void {
+    reportError(error: unknown, retry: BrowserPanelState["errorRetry"] = null): boolean {
+      if (panel.closeRecovery) {
+        return false;
+      }
       const detail = isBrowserNavigationBlockedError(error)
         ? t("browser.navigationBlocked")
         : formatUiError(error);
       panel.setState("errorText", t("browser.errors.requestFailed", { error: detail }));
       panel.setState("errorRetry", retry);
+      return true;
     },
 
     get closeRecovery(): CloseRecovery | null {
@@ -329,9 +335,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           if (isBrowserEvaluateDisabledError(error)) {
             panel.setState("evaluateUnavailable", true);
           }
-          if (!panel.closeRecovery) {
-            panel.reportError(error, retry);
-            actionError = passive ? null : "other";
+          if (panel.reportError(error, retry) && !passive) {
+            actionError = "other";
           }
         }
         if (ownsView && !operations.hasPendingCapture) {
@@ -508,6 +513,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       panel.setState("view", null);
       panel.exitCaptureModes();
       if (!route && panel.clearUnavailableView()) {
+        panel.setState("errorText", null);
         return;
       }
       const selectionSucceeded = await panel.runAction(async (actionClient) => {

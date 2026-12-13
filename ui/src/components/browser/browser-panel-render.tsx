@@ -493,6 +493,7 @@ export function BrowserPanelChrome(
 
   const emptyError = () =>
     (!props.mobilePresentation || props.controller.closeRecovery !== null) &&
+    !(props.controller.closeRecovery && props.controller.unavailableTabText) &&
     !props.controller.native.activeTab &&
     !props.controller.view &&
     Boolean(props.controller.errorText);

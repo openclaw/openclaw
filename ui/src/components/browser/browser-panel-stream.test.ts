@@ -508,6 +508,36 @@ describe("Browser panel streaming", () => {
     expect(calls("/start")).toHaveLength(1);
   });
 
+  it.each(["failed", "blocked"])(
+    "keeps close recovery when an older preview fails (%s)",
+    async (outcome) => {
+      const shot = createDeferred<unknown>();
+      const { controller } = setup(async ({ path }) => {
+        if (path === "/tabs/tab-b") {
+          throw new Error("Close unconfirmed");
+        }
+        return path === "/screenshot" ? shot.promise : path === "/tabs" ? both : undefined;
+      });
+      const refresh = controller.refreshAll();
+      await flush();
+      sockets[0]!.disconnect(1006);
+      await flush();
+      await controller.closeTab("tab-b");
+      shot.reject(
+        outcome === "blocked"
+          ? new GatewayRequestError({
+              code: "INVALID_REQUEST",
+              message: "Blocked",
+              details: { reason: "navigation_blocked" },
+            })
+          : new Error("Preview failed"),
+      );
+      await refresh;
+      expect(controller.loading).toBe(false);
+      expect(controller.errorText).toBe("Couldn’t confirm whether the tab closed.");
+    },
+  );
+
   it.each(["address", "history"])(
     "settles older %s navigation without replacing close recovery",
     async (source) => {
