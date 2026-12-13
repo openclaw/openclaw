@@ -522,7 +522,7 @@ export function createChatPaneSessionActionCallbacks(params: {
   state: ChatPageHost;
   sessionParticipationBlocked: boolean;
   onDenied: (reason: string) => void;
-  onAbort: () => void;
+  onAbort: (scope?: "session") => void;
   onRewind: (entryId: string) => Promise<boolean>;
   onFork: (entryId: string) => Promise<void>;
 }): SessionActionCallbacks {
@@ -559,10 +559,12 @@ export function createChatPaneSessionActionCallbacks(params: {
   const readAccess = () => {
     const snapshot = params.getSnapshot();
     const hasLocalRun = Boolean(state.chatRunId);
-    const access = readChatSessionActionAccess(snapshot, hasLocalRun, {
-      session: selectedChatSessionRow(state),
-      runId: state.chatRunId,
-    });
+    const session = selectedChatSessionRow(state);
+    const access = readChatSessionActionAccess(snapshot, false, { session });
+    const sessionStop = access.abort.allowed;
+    if (!sessionStop && hasLocalRun) {
+      access.abort = readChatSessionActionAccess(snapshot, true, { session, runId }).abort;
+    }
     // Offline Stop captures intent only. The pane retires runs on client
     // replacement; replay checks the original client and current action access.
     if (
@@ -574,7 +576,7 @@ export function createChatPaneSessionActionCallbacks(params: {
     ) {
       access.abort = { allowed: true, requiredScope: "operator.write" };
     }
-    return access;
+    return { ...access, abort: { ...access.abort, sessionStop } };
   };
   const access = readAccess();
   const requireCurrent = (action: SessionAction): boolean => {
@@ -595,9 +597,15 @@ export function createChatPaneSessionActionCallbacks(params: {
       params.sessionParticipationBlocked || !access.abort.allowed
         ? undefined
         : () => {
-            if (ownsActionTarget() && requireCurrent("abort")) {
-              params.onAbort();
+            if (!ownsActionTarget()) {
+              return;
             }
+            const current = readAccess().abort;
+            if (!current.allowed) {
+              params.onDenied(current.reason);
+              return;
+            }
+            params.onAbort(current.sessionStop ? "session" : undefined);
           },
     onCompact:
       !params.sessionParticipationBlocked &&

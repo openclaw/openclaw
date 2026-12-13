@@ -59,7 +59,7 @@ function createStopFixture(scopes = ["operator.write"], useSessionOwner = false)
       state,
       sessionParticipationBlocked,
       onDenied,
-      onAbort: () => void handleAbortChat(state, { preserveDraft: true }),
+      onAbort: (scope) => void handleAbortChat(state, { preserveDraft: true, scope }),
       onRewind: vi.fn(async () => true),
       onFork: vi.fn(async () => {}),
     });
@@ -117,6 +117,16 @@ describe("chat pane compact intent", () => {
 });
 
 describe("chat pane Stop intent", () => {
+  it("stops the session like /stop even with a local run and keeps the draft", async () => {
+    const fixture = createStopFixture();
+    fixture.callbacks().onAbort?.();
+    expect(fixture.request).toHaveBeenCalledExactlyOnceWith("sessions.abort", {
+      key: fixture.session.key,
+      userInitiated: true,
+    });
+    expect(fixture.state.chatMessage).toBe("keep this draft");
+  });
+
   it("lets a send participant stop an exact run without session-wide authority", async () => {
     const fixture = createStopFixture(["operator.sessions.read"]);
     Object.assign(fixture.session, { sharingRole: "member", invitedAccess: "send" });
