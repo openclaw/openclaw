@@ -238,7 +238,6 @@ async function runCommandWithOutputEncoding(
   const combinedTailChunks: Array<{ stream: CommandOutputStream; buffer: Buffer }> = [];
   let noOutputTimer: ReturnType<typeof setProcessTimeout> | undefined;
   let eofGraceTimer: ReturnType<typeof setProcessTimeout> | undefined;
-  // A callback may throw any value, including undefined.
   let outputObserverFailure: { cause: unknown } | undefined;
   let outputErrorStream: CommandOutputStream | undefined;
   let terminatingOutputError: Error | undefined;
@@ -299,7 +298,6 @@ async function runCommandWithOutputEncoding(
     try {
       return Object.assign(failure, { cleanup });
     } catch {
-      // A callback can own a read-only cleanup field. Keep its recorded outcome on the cause.
       return Object.assign(new Error(failure.message, { cause: failure }), { cleanup });
     }
   };
