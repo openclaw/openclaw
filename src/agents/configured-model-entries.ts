@@ -1,4 +1,3 @@
-/** Projects effective configured model refs, aliases, and role tags for one agent. */
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
 import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
@@ -29,7 +28,6 @@ type ConfiguredModelEntry = {
   pickerRuntimes?: string[];
 };
 
-/** Resolve authored refs once at discovery; providers own server membership and aliases. */
 export function collectConfiguredCatalogModels(cfg: OpenClawConfig) {
   const models = new Map<string, { provider: string; modelId: string; baseUrl?: string }>();
   for (const [providerId, providerConfig] of Object.entries(cfg.models?.providers ?? {})) {
@@ -104,7 +102,6 @@ export function resolveConfiguredModelEntries(
   defaultRef?: { provider: string; model: string };
 } {
   const defaultProvider = params.defaultProvider ?? DEFAULT_PROVIDER;
-  // A caller-supplied default stands in only when config names no model.
   const resolvedDefault =
     resolveConfiguredModelRef({ ...params, defaultProvider }) ??
     (params.defaultModel ? { provider: defaultProvider, model: params.defaultModel } : undefined);
@@ -170,8 +167,6 @@ export function resolveConfiguredModelEntries(
     (raw, index) => addRaw(raw, `fallback#${index + 1}`),
   );
 
-  // Image-model configuration remains global; per-agent image inheritance is
-  // outside this projection's model-metadata contract.
   const imageModel = params.cfg.agents?.defaults?.imageModel;
   const imagePrimary = resolveAgentModelPrimaryValue(imageModel);
   if (imagePrimary) {

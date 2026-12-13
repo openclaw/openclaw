@@ -105,7 +105,6 @@ it("contains participant file tools to the invited worktree and read-only sessio
         .resolves.toBe(allowed && name !== "read" && name !== "ls" ? "changed\n" : "fixture\n");
     }
   }
-  // Exercise effect owners without the outer path guard: they must not select the sibling.
   const target = path.join(unrelated, "seed.txt");
   const added = path.join(unrelated, "nested", "added.txt");
   for (const tool of [
