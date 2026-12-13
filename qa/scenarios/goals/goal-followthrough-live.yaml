@@ -243,7 +243,7 @@ flow:
                 value:
                   expr: >-
                     completionCandidates.find(({ message, firstDoneAt }) => completionRunId === continueRunId
-                      ? message.replyToId === continueInbound.id
+                      ? message.replyToId === continueInbound.id && firstDoneAt >= completionAt
                       : (message.replyToId === undefined || message.replyToId === goalStartInbound.id) &&
                         firstDoneAt >= completionReceipt.timestamp &&
                         firstDoneAt <= Date.parse(goalTranscript.events[continueEventIndex].timestamp))

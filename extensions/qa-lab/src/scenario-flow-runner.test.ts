@@ -676,6 +676,13 @@ describe("scenario-flow-runner", () => {
     );
   });
 
+  it("rejects a direct DONE preview before the goal completes", async () => {
+    const { result } = runGoalFlow({ receipt: { at: 1090, runId: "continue-run" } });
+    await expect(result).rejects.toThrow(
+      "goal completing turn lost its retained completion marker",
+    );
+  });
+
   it("requires a visible continue reply even after automatic completion", async () => {
     await expect(runGoalFlow({ ...automaticGoalOrder, continueReply: " " }).result).rejects.toThrow(
       "goal continue completed without a visible reply",
