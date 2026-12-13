@@ -3,12 +3,13 @@ import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { mkdtempSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../../config/config.js";
 import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { createChatAbortContext } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
 import { sessionMutationHandlers } from "../../../gateway/server-methods/sessions-mutations.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
+import { recordOperationBackendRunId } from "../../../sessions/session-controller.state.js";
 import { isPidAlive } from "../../../shared/pid-alive.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agent-run-terminal-outcome.js";
@@ -21,6 +22,7 @@ import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
 import { registerSubagentRun } from "./subagent-registry.js";
 import { writeChildSession } from "./subagent-registry.persistence.test-support.js";
+import { admitRequesterTurnForTest } from "./subagent-requester-turn-liveness.test-support.js";
 
 const fixture = useSubagentControlFixture();
 beforeEach(async () => captureRuntimeConfigAsyncReader()());
@@ -230,6 +232,13 @@ it.skipIf(process.platform === "win32")(
       "kept",
       "revision",
     );
+    const { operation } = await admitRequesterTurnForTest(parentKey, storePath);
+    onTestFinished(async () => {
+      operation.complete();
+      await operation.ownerSettlement;
+    });
+    const requesterTurnRunId = "parent-turn";
+    recordOperationBackendRunId(operation, requesterTurnRunId);
     const register = (runId: string) =>
       registerSubagentRun({
         runId,
@@ -242,7 +251,9 @@ it.skipIf(process.platform === "win32")(
         task: runId,
         cleanup: "keep",
         spawnMode: "session",
-        expectsCompletionMessage: false,
+        requesterTurnRunId,
+        completionTarget: "parent",
+        expectsCompletionMessage: true,
       });
     await register("followup");
     const owned = await startChildProcesses(childSessionKey, "followup");
@@ -254,7 +265,9 @@ it.skipIf(process.platform === "win32")(
       await vi.waitFor(() => expect(owned.filter(isPidAlive)).toEqual([]), { timeout: 30_000 });
       await fixture.settle();
       expect(other.filter(isPidAlive)).toEqual(other);
-      const warning = await describeEndedSubagentCommands(subagentRuns.get("followup"));
+      const followup = subagentRuns.get("followup");
+      expect(followup?.completion?.required).toBe(true);
+      const warning = await describeEndedSubagentCommands(followup);
       expect(warning).toContain("Commands still running when the task ended");
       expect(warning).toContain("TASK=followup");
       expect(warning).not.toContain("TASK=other");
