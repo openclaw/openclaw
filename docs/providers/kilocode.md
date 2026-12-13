@@ -51,6 +51,21 @@ on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#app
 
 Onboarding preserves your model entries and leaves generated catalog rows to discovery. With `models.mode: "replace"`, it also writes the built-in catalog because that mode skips discovery.
 
+## Sign in with OAuth
+
+Instead of an API key, sign in with your Kilo account:
+
+```bash
+openclaw models auth login --provider kilocode --method oauth
+```
+
+OpenClaw shows `https://uts.kiloapps.io/device` and a one-time code; on a local machine it opens that page in your browser while displaying the code. Open the page on any device, enter the code, and pick your Personal account or an organization on the Kilo consent screen — OpenClaw binds the sign-in to that choice, so no `X-KiloCode-OrganizationId` header is sent. Never enter a code that a website or another person gave you. The short-lived access token refreshes automatically. OAuth inference uses `https://ai-gateway.kilo.ai/api/v1`; OAuth sign-in only works with approved Kilo Gateway base URLs.
+
+Signing out works differently for OAuth:
+
+- **Local sign-out** (removing the OpenClaw profile) only deletes the credential saved on this OpenClaw host; the grant at Kilo stays active until it expires or is revoked.
+- **Gateway Disconnect**, when the Kilo provider is loaded in the Gateway, removes the local sign-in and revokes the grant at Kilo. Otherwise, withdraw consent at [uts.kiloapps.io/signin/apps](https://uts.kiloapps.io/signin/apps).
+
 ## Default model and catalog
 
 The default model is `kilocode/kilo-auto/balanced`, Kilo Gateway's balanced smart-routing tier.

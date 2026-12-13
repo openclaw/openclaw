@@ -1071,8 +1071,14 @@ export function assertCompatibleKilocodeOAuthConfig(
     }
   }
   if (modelsToValidate.size === 0 && provider.baseUrl) {
-    const hasApprovedModelOverride = (provider.models ?? []).some((model) => {
+    const hasUsableModelOverride = (provider.models ?? []).some((model) => {
       if (!model.baseUrl) {
+        return false;
+      }
+      if (
+        model.headers &&
+        Object.keys(model.headers).some((name) => name.trim().toLowerCase() === ORG_HEADER)
+      ) {
         return false;
       }
       try {
@@ -1082,7 +1088,7 @@ export function assertCompatibleKilocodeOAuthConfig(
         return false;
       }
     });
-    if (!hasApprovedModelOverride) {
+    if (!hasUsableModelOverride) {
       try {
         assertKilocodeOAuthGatewayBase(provider.baseUrl);
       } catch (cause) {

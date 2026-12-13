@@ -1769,6 +1769,37 @@ describe("plugin wiring", () => {
     expect(result.profiles).toHaveLength(1);
   });
 
+  it("rejects a custom provider baseUrl when the only model override is unusable", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const method = provider.auth!.find((entry) => entry.id === "oauth")!;
+    const { ctx } = authContext({
+      credentialOnly: true,
+      config: {
+        agents: { defaults: { model: { primary: "openai/gpt-5" } } },
+        models: {
+          providers: {
+            kilocode: {
+              baseUrl: "https://custom.example/v1",
+              models: [
+                {
+                  ...CATALOG_MODEL_ROW,
+                  id: "oauth-model",
+                  baseUrl: "https://ai-gateway.kilo.ai/api/v1",
+                  headers: { "X-KiloCode-OrganizationId": "org-123" },
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const error = await method.run(ctx).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProviderAuthFailure);
+    expect(error).toMatchObject({ reason: "client_misconfigured", recovery: "admin" });
+    expect((error as ProviderAuthFailure).providerDetail).toMatch(/custom baseUrl.*open Models/u);
+    expect(guardedFetch).not.toHaveBeenCalled();
+  });
+
   it("does not match an Organization credential to a Personal credential with the same subject", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     const method = provider.auth!.find((entry) => entry.id === "oauth")!;
