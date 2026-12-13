@@ -8,6 +8,10 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
+import {
+  resolveSessionArchiveReadPathPrefix,
+  SESSION_ARCHIVE_ZSTD_SUFFIX,
+} from "../config/sessions/archive-compression.js";
 import { isUsageCountedSessionTranscriptFileName } from "../config/sessions/artifacts.js";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { resolveSessionArtifactDirectory } from "../config/sessions/paths.js";
@@ -358,23 +362,40 @@ async function runPreparedUsageCostWorker(
     };
     const failureReason =
       "Usage refresh failed; cached totals may be incomplete. Check Gateway logs.";
-    const recordFailure = (sessionFile: string, reason = failureReason) =>
-      failures.register(
+    const failureEntries = lock
+      ? await failures.entries().catch((error: unknown) => {
+          logger.warn("Could not read usage refresh failure history", { error });
+          return [];
+        })
+      : [];
+    const failedKeys = new Set(failureEntries.map((entry) => entry.key));
+    const archiveFailures = (sessionFile: string) => {
+      if (!failedKeys.size || !sessionFile.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) {
+        return [];
+      }
+      const prefix = path.basename(resolveSessionArchiveReadPathPrefix(sessionFile, "."));
+      return failureEntries.flatMap(({ key, value }) =>
+        typeof value?.sessionFile === "string" &&
+        path.basename(value.sessionFile).startsWith(prefix) &&
+        key === failureKey(value.sessionFile)
+          ? [key]
+          : [],
+      );
+    };
+    const recordFailure = async (sessionFile: string, reason = failureReason) => {
+      await failures.register(
         failureKey(sessionFile),
         { agentId: location.agentId, sessionFile, failedAt: Date.now(), reason },
         { assertCurrent },
       );
+      for (const key of archiveFailures(sessionFile)) {
+        await failures.delete(key, { assertCurrent, signal });
+      }
+    };
     const uncommittedSessionFiles = new Map<string, string>();
     const hostErrors = new Set<Error>();
     let result: UsageCostWorkerResult;
     try {
-      const failureEntries = lock
-        ? await failures.entries().catch((error: unknown) => {
-            logger.warn("Could not read usage refresh failure history", { error });
-            return [];
-          })
-        : [];
-      const failedKeys = new Set(failureEntries.map((entry) => entry.key));
       result = await scope.run(
         {
           kind: "usage-cost",
@@ -444,16 +465,18 @@ async function runPreparedUsageCostWorker(
                     if (!output) {
                       continue;
                     }
+                    const source = uncommittedSessionFiles.get(row.key);
                     uncommittedSessionFiles.delete(row.key);
-                    if (!failedKeys.size) {
+                    if (!failedKeys.size || (source !== row.key && !row.sourcePath)) {
                       continue;
                     }
-                    for (const key of row.sourcePath ? [row.key, row.sourcePath] : [row.key]) {
-                      if (!failedKeys.has(failureKey(key))) {
+                    const sessionFile = row.sourcePath ?? row.key;
+                    for (const key of [failureKey(sessionFile), ...archiveFailures(sessionFile)]) {
+                      if (!failedKeys.has(key)) {
                         continue;
                       }
                       await failures
-                        .delete(failureKey(key), {
+                        .delete(key, {
                           assertCurrent: assertRequestCurrent,
                           signal: context.signal,
                         })

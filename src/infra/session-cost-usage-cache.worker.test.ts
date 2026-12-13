@@ -14,6 +14,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { resolveSessionArchiveReadPath } from "../config/sessions/archive-compression.js";
 import { costRefreshLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { createWorkerPlacementSessionEvidenceResolver } from "../gateway/server-worker-placement-session-evidence.js";
 import { createWorkerSessionPlacementStore } from "../gateway/worker-environments/placement-store.js";
@@ -928,6 +929,45 @@ it.each([false, true])(
     }
   },
 );
+
+it("retires prior archive rollup warnings on retry and readable replacement", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { zstdCompressSync } = await import("node:zlib");
+    const agentId = "archive-retry";
+    const file = state.path("a.jsonl.reset.2026-09-18T01-00-00Z.zst");
+    const publish = () => refresh(agentId, [file]);
+    const failures = openUsageCostRefreshFailures(state.env);
+    const { databasePath } = prepareUsageCostWorker({ config, agentId }).location;
+    await fs.writeFile(file, zstdCompressSync(usageLine("original")));
+    const sessionFile = resolveSessionArchiveReadPath(
+      file,
+      await fs.stat(file),
+      state.path("prior", "session-archive-read-cache"),
+    );
+    const prior = { agentId, sessionFile, failedAt: 1, reason: "write failed" };
+    const seed = () => failures.register(JSON.stringify([databasePath, sessionFile]), prior);
+    await seed();
+    const otherKey = JSON.stringify([state.path("other.sqlite"), sessionFile]);
+    await failures.register(otherKey, prior);
+    {
+      const failure = new Error("retry failed");
+      const held = holdRefreshWrites([agentId], { failure });
+      using _ = held.observer;
+      held.gate(agentId).release.resolve();
+      await expect(publish()).rejects.toBe(failure);
+    }
+    expect(
+      (await failures.entries())
+        .filter(({ key }) => key !== otherKey)
+        .map(({ value }) => value.sessionFile),
+    ).toEqual([file]);
+    await seed();
+    await fs.writeFile(file, zstdCompressSync(usageLine("new") + usageLine("second")));
+    await publish();
+    expect(await failures.entries()).toMatchObject([{ key: otherKey, value: prior }]);
+  });
+  await closeStateDatabaseForTest();
+});
 
 it("records failed rollups and clears health after retry", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
