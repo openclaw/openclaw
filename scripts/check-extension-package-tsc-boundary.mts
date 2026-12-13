@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Verifies extension packages compile through their package-local TypeScript boundary.
 import type { ChildProcess } from "node:child_process";
 import type { EventEmitter } from "node:events";
 import {
@@ -107,9 +106,6 @@ function parseMode(argv: string[]): BoundaryMode {
   return mode;
 }
 
-/**
- * Reserve at least two CPU slots per compiler, including explicit CI requests.
- */
 export function resolveCompileConcurrency(
   env: NodeJS.ProcessEnv = process.env,
   availableParallelism = os.availableParallelism(),
@@ -283,7 +279,6 @@ export async function runNodeStepAsync(
       requireProcessTreeExit: process.platform !== "win32",
       onSignal(signal) {
         receivedSignal = signal;
-        // Boundary cancellation historically stops compiler groups immediately.
         if (activeChild) {
           terminateManagedChild(activeChild, "SIGKILL");
         }
@@ -341,7 +336,6 @@ export async function runNodeStepAsync(
             ? error.message
             : String(error),
     };
-    // Preserve cleanup identity and cause for the checkout ownership boundary.
     original.message = formatStepFailure(label, detail);
     const failure = attachStepFailureMetadata(original, label, detail);
     params.onFailure?.(failure);
@@ -371,7 +365,6 @@ export async function runNodeStepsWithConcurrency(steps: BoundaryStep[], concurr
         });
         step.onSuccess?.(result);
       } catch (error) {
-        // Keep the mapper fulfilled so pMap waits for active process-group cleanup.
         firstFailure ??= error;
         failures.push(error);
         abortController.abort();
@@ -381,8 +374,6 @@ export async function runNodeStepsWithConcurrency(steps: BoundaryStep[], concurr
   );
   if (firstFailure) {
     const primary = toErrorObject(firstFailure, "Non-Error thrown");
-    // Retain every cleanup failure so the owner cannot release on only the
-    // first compiler error while a later sibling still has unjoined work.
     throw failures.length > 1
       ? new AggregateError(failures, primary.message, { cause: primary })
       : primary;
@@ -493,8 +484,6 @@ async function runCompileCheck(extensionIds: string[], selectedPreparation: bool
     args: string[];
     inputReceipt: string;
   }[] = [];
-  // Source bytes are a cold-cache scheduling hint, never a coverage selector.
-  // Include the package's implementation even when its config starts at public barrels.
   const orderedExtensions = projects
     .map((project) =>
       Object.assign(project, {
@@ -672,7 +661,6 @@ async function runBoundaryCheck(argv: string[]) {
   const startedAt = Date.now();
   const mode = parseMode(argv);
   const optInExtensionIds = collectOptInExtensionIds();
-  // Opt-in already requires the same base config, so one package covers that boundary.
   const canaryExtensionIds = optInExtensionIds.slice(-1);
   const shouldRunCanary = mode === "all" || mode === "canary";
   const teardownCanaryCleanup = installCanaryArtifactCleanup(optInExtensionIds);
@@ -696,7 +684,6 @@ async function runBoundaryCheck(argv: string[]) {
         summary,
         await runCompileCheck(
           selection.selected.map((row) => row.package),
-          // A complete inventory uses full preparation, not per-consumer graph discovery.
           selection.mode === "affected" && selection.selected.length < optInExtensionIds.length,
         ),
       );

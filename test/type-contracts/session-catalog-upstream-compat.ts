@@ -9,7 +9,6 @@ import type {
 import { expectTypeOf } from "vitest";
 import type { OpenClawStateDatabaseOptions } from "../../src/state/openclaw-state-db.js";
 
-// Retains v2026.9.8 upstream-link write signatures with awaited replacements.
 type ReleasedInput = {
   sessionKey: string;
   agentId: string;
