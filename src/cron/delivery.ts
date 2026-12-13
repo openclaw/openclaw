@@ -32,6 +32,7 @@ import {
 } from "./isolated-agent/delivery-dispatch-policy.js";
 import {
   appendCronRunInspectionLink,
+  labelCronDeliveryPayloads,
   normalizeDirectCronDeliveryPayloads,
 } from "./isolated-agent/delivery-payload-normalization.js";
 import { createCronRunDiagnosticsFromError } from "./run-diagnostics.js";
@@ -68,6 +69,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
   admittedReasoning?: true;
   abortSignal: AbortSignal;
   bestEffort?: boolean;
+  jobName?: string;
   tts?: { auto?: TtsAutoMode };
   inspectionUrl?: string;
   sessionGeneration?: ChatRef;
@@ -173,7 +175,10 @@ export async function sendCronAnnouncePayloadStrict(params: {
       })
     : normalized.payload;
   const payloads = appendCronRunInspectionLink(
-    prepared.filter((payload) => hasReplyPayloadContent(payload, { trimText: true })),
+    labelCronDeliveryPayloads(
+      prepared.filter((payload) => hasReplyPayloadContent(payload, { trimText: true })),
+      { id: params.jobId, name: params.jobName },
+    ),
     params.inspectionUrl,
     channelId,
   );

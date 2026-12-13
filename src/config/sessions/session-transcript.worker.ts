@@ -438,6 +438,14 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         const { readSessionEntryResult } = await import("./session-entry-read-result.worker.js");
         return readSessionEntryResult(request);
       }
+      if (request.kind === "transcript-report") {
+        const { readSessionTranscriptReportInWorker } =
+          await import("./session-cold-storage-read.worker.js");
+        return {
+          kind: "transcript-report" as const,
+          result: readSessionTranscriptReportInWorker(request),
+        };
+      }
       if (request.kind === "session-runtime-target") {
         const { readSessionRuntimeTargetWorkerRequest } =
           await import("./session-runtime-target-read.worker.js");

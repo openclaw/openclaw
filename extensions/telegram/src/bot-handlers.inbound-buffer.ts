@@ -30,7 +30,7 @@ import type {
   TelegramAmbientTranscriptWatermark,
   TelegramChannelIngressResolver,
 } from "./bot-message-context.types.js";
-import { type TelegramSpooledReplayDeferredParticipant } from "./bot-processing-outcome.js";
+import type { TelegramSpooledReplayDeferredParticipant } from "./bot-processing-outcome.js";
 import {
   buildTelegramThreadParams,
   buildTelegramGroupPeerId,

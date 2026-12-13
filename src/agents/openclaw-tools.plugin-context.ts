@@ -60,6 +60,11 @@ export type OpenClawPluginToolOptions = Pick<
   | "pluginExecutionSkillsSnapshot"
   | "pluginExecutionAuthority"
 > & {
+  pluginToolSandbox?: {
+    context: NonNullable<OpenClawToolsOptions["sandbox"]>;
+    pluginId: string;
+    toolName: string;
+  };
   /** Factory metadata only: do not change tool policy for a directly admitted turn. */
   recordedInputProvenance?: OpenClawToolsOptions["inputProvenance"];
   activeProjectKeys?: readonly string[];
@@ -70,7 +75,7 @@ export type OpenClawPluginToolOptions = Pick<
 
 /** Construction can carry plugin-only facts without lending them to core tool policy. */
 export type ToolFactoryOptions = OpenClawToolsOptions &
-  Pick<OpenClawPluginToolOptions, "recordedInputProvenance"> & {
+  Pick<OpenClawPluginToolOptions, "recordedInputProvenance" | "pluginToolSandbox"> & {
     /** Names owned by tools assembled before this factory. */
     existingToolNames?: ReadonlySet<string>;
   };

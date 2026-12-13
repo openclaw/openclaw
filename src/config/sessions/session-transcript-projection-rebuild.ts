@@ -10,7 +10,6 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
-  iterateSqliteQuerySync,
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
@@ -35,7 +34,10 @@ import {
   type SessionTranscriptProjectionCursor,
   type TranscriptIndexEntry,
 } from "./session-transcript-projection-append.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import {
+  iterateTranscriptPayloadRows,
+  transcriptEventReadBytesSql,
+} from "./session-transcript-read-bytes.js";
 import {
   transcriptEventDependencyNavigationSql,
   transcriptEventJsonSql,
@@ -189,10 +191,15 @@ function readProjectionSource(
   if (!session) {
     return undefined;
   }
+  const payload = [
+    transcriptEventJsonSql(db).as("event_json"),
+    "created_at",
+    ...projectionFactsColumns(db),
+  ] as const;
   const query = kysely
     .selectFrom("transcript_events")
-    .select([transcriptEventJsonSql(db).as("event_json"), "seq", "created_at"])
-    .select(projectionFactsColumns(db))
+    .select("seq")
+    .select(payload)
     .where("session_id", "=", sessionId);
   const read = prepareSqliteQuerySync<number, InferResult<typeof query>[number]>(db, (parameter) =>
     query.where(
@@ -206,14 +213,10 @@ function readProjectionSource(
     transcriptGeneration: session.generation,
     transcriptUpdatedAt: session.transcript_updated_at,
     rows: (navigationOnly) =>
-      iterateSqliteQuerySync(
-        db,
-        (navigationOnly
-          ? query
-              .clearSelect()
-              .select([transcriptEventNavigationSql(db).as("event_json"), "seq", "created_at"])
-          : query
-        ).orderBy("seq", "asc"),
+      iterateTranscriptPayloadRows(db, sessionId, (page) =>
+        navigationOnly
+          ? page.select([transcriptEventNavigationSql(db).as("event_json"), "created_at"])
+          : page.select(payload),
       ),
     row: (seq) => read(seq).rows[0],
   };

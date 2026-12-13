@@ -204,6 +204,7 @@ export function createAgentAdmissionController(params: {
         getAbortReason,
       }) ??
       (await beginSessionEffect({
+        producer: "agent-rpc",
         agentId: admissionAgentId(),
         target,
         sourceInput: admittedRunAbort?.entry?.input,

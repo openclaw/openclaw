@@ -185,6 +185,34 @@ export function createGatewayBroadcaster(params: {
     params.onSessionDeliveryLost?.(client);
   };
   const delivery = createGatewayLiveTextDelivery(params);
+  const beginFrameWrite = (
+    client: GatewayWsClient,
+    state: ReturnType<typeof delivery.deliveryFor>,
+    event: string,
+  ) => {
+    state.inFlight += 1;
+    let finished = false;
+    return (err?: Error) => {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      state.inFlight -= 1;
+      if (state.retired) {
+        return;
+      }
+      if (err) {
+        deliveryLost(client);
+        delivery.retireDelivery(state);
+        log.error(`broadcast send failed conn=${client.connId}: ${formatErrorMessage(err)}`, {
+          event,
+        });
+        state.socket.terminate();
+      } else {
+        delivery.drain(state);
+      }
+    };
+  };
   const narration = createGatewayNarrationDelivery({
     ...params,
     send: (event, payload, connIds, opts) => broadcastInternal(event, payload, opts, connIds),
@@ -720,29 +748,7 @@ export function createGatewayBroadcaster(params: {
       }
       state.lastEventSeq = nextSeq;
       delivery.recordReceipt(state, sessionKeys, live, publication);
-      state.inFlight += 1;
-      let finished = false;
-      const sent = (err?: Error) => {
-        if (finished) {
-          return;
-        }
-        finished = true;
-        state.inFlight -= 1;
-        // Settle each queued write callback, but retire this delivery generation only once.
-        if (state.retired) {
-          return;
-        }
-        if (err) {
-          deliveryLost(c);
-          delivery.retireDelivery(state);
-          log.error(`broadcast send failed conn=${c.connId}: ${formatErrorMessage(err)}`, {
-            event,
-          });
-          state.socket.terminate();
-        } else {
-          delivery.drain(state);
-        }
-      };
+      const sent = beginFrameWrite(c, state, event);
       try {
         // Publish the baseline before send can reenter; failures retire this transport.
         delivered?.(c);

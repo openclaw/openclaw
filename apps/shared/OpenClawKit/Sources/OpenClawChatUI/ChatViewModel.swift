@@ -207,7 +207,7 @@ public final class OpenClawChatViewModel {
     var readerHistoryDeletionRevision: UInt64 = 0
 
     public private(set) var streamingAssistantText: String?
-    @ObservationIgnored private(set) var streamingAssistantRunID: String?
+    private(set) var streamingAssistantRunID: String?
     @ObservationIgnored private(set) var streamingPriorMessageIDs = Set<UUID>()
     @ObservationIgnored var streamingRetiredFinalIDs = Set<UUID>()
     @ObservationIgnored var streamingRetiredSource: (finalID: UUID, raw: String, displayed: String?)?
@@ -269,10 +269,7 @@ public final class OpenClawChatViewModel {
     var localSendRevision: UInt64 = 0
     // Capped or filtered rosters can omit the active row. Reset this projection with session-owned state.
     var retainedActiveSession: OpenClawChatSessionEntry?
-    var legacySessions: [OpenClawChatSessionEntry] = [] {
-        didSet { self.sessionRosterIndex = nil }
-    }
-
+    var legacySessions: [OpenClawChatSessionEntry] = []
     @ObservationIgnored var sessionRosterIndex: ChatSessionRosterIndex?
     var rosterClock = OpenClawChatSessionSnooze.RosterClock()
 
@@ -376,7 +373,7 @@ public final class OpenClawChatViewModel {
     /// Recent canonical keys let the MainActor resolve proof that arrives
     /// after SQLite cancellation commits but before its UI continuation runs.
     @ObservationIgnored
-    var canonicalOutboxMessageKeys: [String] = []
+    var canonicalOutboxMessageKeys = CanonicalMessageKeys()
     @ObservationIgnored
     var outboxFlushTask: Task<Void, Never>?
     @ObservationIgnored
@@ -645,7 +642,8 @@ public final class OpenClawChatViewModel {
 
     @ObservationIgnored
     var completedHistoryRefresh: (
-        request: HistoryRequest,
+        id: UInt64,
+        sharingKey: HistoryRequest.SharingKey,
         policy: HistoryRefreshPolicy,
         result: RunHistoryRefreshResult)?
 
@@ -859,9 +857,7 @@ public final class OpenClawChatViewModel {
         self.deferredDeliveryIdentity = nil
         // A scoped key can be the main alias under either side of a contract
         // change. Check both or stale transcript state can survive the switch.
-        let contractRoutingChanged = contractChanged &&
-            (usesMutableContractRouting(for: sessionRoutingContract) ||
-                self.usesMutableContractRouting(for: nextContract))
+        let contractRoutingChanged = self.routingContractChangeAffectsSession(nextContract)
         if agentChanged, self.sidebarData == nil {
             self.sessions = ChatSessionSidebarModel.clearingForeignGlobalObserverDigest(
                 in: self.sessions,
@@ -912,8 +908,10 @@ public final class OpenClawChatViewModel {
         self.explicitSessionAgentID == nil && OpenClawChatSessionKey.agentID(from: self.sessionKey) == nil
     }
 
-    private func usesMutableContractRouting(for contract: String?) -> Bool {
-        self.usesMutableContractRouting(sessionKey: self.sessionKey, contract: contract)
+    func routingContractChangeAffectsSession(_ contract: String?) -> Bool {
+        contract != self.sessionRoutingContract &&
+            (self.usesMutableContractRouting(sessionKey: self.sessionKey, contract: contract) ||
+                self.usesMutableContractRouting(sessionKey: self.sessionKey, contract: self.sessionRoutingContract))
     }
 
     public var showsModelPicker: Bool {
@@ -936,7 +934,7 @@ extension OpenClawChatViewModel {
             self.streamingRetiredFinalIDs.removeAll()
             self.streamingRetiredSource = nil
         }
-        self.streamingAssistantRunID = owner
+        if ownerChanged { self.streamingAssistantRunID = owner }
         guard self.streamingAssistantText != text || ownerChanged else { return }
         self.streamingAssistantText = text
         self.scheduleStreamingAssistantDisplay(text)
@@ -973,12 +971,10 @@ extension OpenClawChatViewModel {
     }
 
     func isCurrentSession(_ snapshot: SessionSnapshot) -> Bool {
-        let contractSensitive = self.usesMutableContractRouting(for: snapshot.sessionRoutingContract) ||
-            self.usesMutableContractRouting(for: self.sessionRoutingContract)
-        return !self.isTransportDetached && self.sessionKey == snapshot.key &&
+        !self.isTransportDetached && self.sessionKey == snapshot.key &&
             self.sessionGeneration == snapshot.generation &&
             (!self.usesMutableAgentRouting || self.activeAgentId == snapshot.agentID) &&
-            (!contractSensitive || self.sessionRoutingContract == snapshot.sessionRoutingContract)
+            !self.routingContractChangeAffectsSession(snapshot.sessionRoutingContract)
     }
 
     func didRecoverBranch(from previous: SessionSnapshot) -> Bool {
@@ -1197,6 +1193,9 @@ extension OpenClawChatViewModel {
                 res = try await self.transport.listSessions(
                     limit: limit, search: nil, archived: false, agentID: session.deliveryAgentID)
             } catch {
+                guard self.isCurrentSession(session), metadataGeneration == self.sessionMetadataGeneration else {
+                    return
+                }
                 if self.outbox != nil, self.healthOK, !self.hasCurrentSessionMetadata {
                     applyTransportHealth(false)
                 }
@@ -1452,7 +1451,7 @@ extension OpenClawChatViewModel {
         self.clearProgressCard()
         self.updateActiveSessionRunWithoutChatSnapshot(false)
         self.activeSessionRunIDs = []
-        self.liveRunStateByRunID.removeAll()
+        self.clearLiveRunStates()
         resetSlashCommandCatalog()
         self.sessionBranches = []
         self.isLoadingSessionBranches = false

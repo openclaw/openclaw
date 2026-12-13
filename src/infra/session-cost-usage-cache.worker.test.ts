@@ -14,6 +14,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { costRefreshLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { createWorkerPlacementSessionEvidenceResolver } from "../gateway/server-worker-placement-session-evidence.js";
 import { createWorkerSessionPlacementStore } from "../gateway/worker-environments/placement-store.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -41,8 +42,6 @@ import {
   loadSessionCostSummariesFromCache,
 } from "./session-cost-usage.js";
 import { SqliteWorkerError } from "./sqlite-worker-contract.js";
-import { WorkerTaskPool } from "./worker-task-pool.js";
-import type { WorkerTaskInput, WorkerTaskOptions } from "./worker-task-pool.types.js";
 
 const config = {};
 
@@ -145,25 +144,6 @@ async function sessionReport(
     dayBucket: { mode: "utc-offset" as const, utcOffsetMinutes: 0 },
   };
   return { prepared, request, read: () => runUsageCostWorker(prepared, request) };
-}
-
-type HostRequestResult = ReturnType<NonNullable<WorkerTaskOptions<unknown>["onRequest"]>>;
-function observeHostRequests(
-  observe: (value: unknown, next: () => HostRequestResult) => HostRequestResult,
-) {
-  // oxlint-disable-next-line typescript/unbound-method -- Forward with the original pool receiver.
-  const run = WorkerTaskPool.prototype.run;
-  return vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(function (
-    this: WorkerTaskPool<unknown, unknown>,
-    input,
-    options,
-  ) {
-    const onRequest = options.onRequest;
-    return run.call(this, input, {
-      ...options,
-      onRequest: onRequest && ((value, context) => observe(value, () => onRequest(value, context))),
-    });
-  });
 }
 
 function holdRefreshWrites(
@@ -515,24 +495,10 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
       sessionKey: `agent:${agentId}:missing-placement-session`,
     });
 
-    const writeEntered = createDeferred();
-    const releaseWrite = createDeferred();
-    let heldWrite = false;
+    const held = holdRefreshWrites([agentId]);
+    const write = held.gate(agentId);
+    using _ = held.observer;
     let refreshFinished = false;
-    using _ = observeHostRequests(async (value, next) => {
-      if (
-        !heldWrite &&
-        isRecord(value) &&
-        value.kind === "write" &&
-        Array.isArray(value.input) &&
-        value.input.some((row) => isRecord(row) && row.key === growingFile)
-      ) {
-        heldWrite = true;
-        writeEntered.resolve();
-        await releaseWrite.promise;
-      }
-      return next();
-    });
     const published = vi.fn();
     sessionCostUsageNotifications.onUpdated = published;
     const refreshing = refresh(agentId).then((result) => {
@@ -548,7 +514,7 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
       requestRefresh: false,
     };
     try {
-      await waitForHost(writeEntered.promise, refreshing, "Refresh did not reach its host write");
+      await waitForHost(write.entered.promise, refreshing, "Refresh did not reach its host write");
       const fresh = readSession(agentId, steadyFile);
       const partial = loadCostUsageSummaryFromCache(summaryParams);
       const stale = readSession(agentId, growingFile);
@@ -584,7 +550,7 @@ it("serves fresh and partial usage while refresh waits for its host writer", asy
         cacheStatus: { status: "refreshing", cachedFiles: 1, staleFiles: 1 },
       });
     } finally {
-      releaseWrite.resolve();
+      write.release.resolve();
       await Promise.allSettled([refreshing, ...reads]);
     }
     expect(await refreshing).toBe("refreshed");
@@ -801,14 +767,9 @@ it("settles canceled refresh cleanup without waiting for its admitted successor"
     const canceled = new Error("First refresh canceled");
     let watchSuccessor = false;
     let successorSettled = false;
-    // oxlint-disable-next-line typescript/unbound-method -- The observer forwards the pool receiver.
-    const run = WorkerTaskPool.prototype.run;
-    const pools = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(function (
-      this: WorkerTaskPool<unknown, unknown>,
-      input: WorkerTaskInput<unknown>,
-      options: WorkerTaskOptions<unknown>,
-    ) {
-      const result = run.call(this, input, options);
+    const run = costRefreshLane.pool.run;
+    using _ = vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, options) => {
+      const result = run(input, options);
       if (watchSuccessor && options.onRequest) {
         watchSuccessor = false;
         queuedB.resolve();
@@ -866,7 +827,6 @@ it("settles canceled refresh cleanup without waiting for its admitted successor"
       successor.release.resolve();
       await Promise.allSettled([refreshA, refreshB]);
       await workA.drain();
-      pools.mockRestore();
       held.observer.mockRestore();
     }
     expect(await refreshB).toBe("refreshed");

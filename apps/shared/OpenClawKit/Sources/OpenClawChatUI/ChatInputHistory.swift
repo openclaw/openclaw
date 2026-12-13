@@ -117,11 +117,9 @@ struct ChatInputHistory: Equatable, Sendable {
         return true
     }
 
-    mutating func draftChanged(to draft: String, revision: UInt64 = 0) {
+    mutating func draftChanged(revision: UInt64) {
         self.lastEditRevision = revision
-        guard let cursor, self.entries.indices.contains(cursor),
-              !self.entries[cursor].utf8.elementsEqual(draft.utf8) else { return }
-        self.resetNavigation()
+        if self.isRecalling { self.resetNavigation() }
     }
 
     func draftForSessionSwitch(currentDraft: String) -> String {
@@ -219,13 +217,8 @@ extension OpenClawChatViewModel {
         return { [weak self] in
             guard let self, !self.isTransportDetached,
                   self.sessionKey == session.key,
-                  self.currentSessionSnapshot().deliveryAgentID == session.deliveryAgentID
-            else { return nil }
-            let contractSensitive = self.usesMutableContractRouting(
-                sessionKey: self.sessionKey,
-                contract: session.sessionRoutingContract) ||
-                self.usesMutableContractRouting(sessionKey: self.sessionKey, contract: self.sessionRoutingContract)
-            guard !contractSensitive || self.sessionRoutingContract == session.sessionRoutingContract
+                  self.currentSessionSnapshot().deliveryAgentID == session.deliveryAgentID,
+                  !self.routingContractChangeAffectsSession(session.sessionRoutingContract)
             else { return nil }
             return self
         }
@@ -317,7 +310,7 @@ extension OpenClawChatViewModel {
         self.composerRevisionsBySession[key, default: 0] &+= 1
         self.clearComposerNotice()
         self.inputHistoriesBySession[key, default: ChatInputHistory()].draftChanged(
-            to: self.input, revision: self.composerRevisionsBySession[key, default: 0])
+            revision: self.composerRevisionsBySession[key, default: 0])
         self.scheduleComposerDraftSave()
     }
 

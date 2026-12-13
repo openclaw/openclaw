@@ -34,7 +34,7 @@ import {
   summarizeResponsesPayload,
 } from "./openai-responses-debug.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
-import { recordResponsesInputReplay } from "./openai-responses-input-replay.js";
+import { isTimingItem, recordResponsesInputReplay } from "./openai-responses-input-replay.js";
 import type { OpenAIResponsesReplayMode } from "./openai-responses-item-recovery.js";
 import {
   buildOpenAIResponsesParams,
@@ -221,6 +221,14 @@ function createResponsesTransportExecutor(config: {
             delete params.top_p;
           }
           params = sanitizeResponsesImagePayload(params);
+          if (
+            !persistent &&
+            nativeEndpoint &&
+            Array.isArray(params.input) &&
+            params.input.some(isTimingItem)
+          ) {
+            params.input = params.input.filter((item) => !isTimingItem(item));
+          }
           if (persistent) {
             if (
               !nativeEndpoint ||
@@ -236,7 +244,7 @@ function createResponsesTransportExecutor(config: {
               );
             }
             Object.assign(params, {
-              reasoning: { experimental: { persistent: { deadline: "24h" } } },
+              reasoning: persistent.reasoning,
               tools: [...(params.tools ?? []), { type: "clock" }],
             });
             if (!params.include?.includes("reasoning.encrypted_content")) {
@@ -378,7 +386,7 @@ function createResponsesTransportExecutor(config: {
           requestSignal = firstEvent.signal;
           const { stream: responseStream } = await createResponsesStreamWithRecovery({
             client,
-            request: initialRequest,
+            request: persistent ? persistent.wireRequest(initialRequest) : initialRequest,
             requestOptions,
             model,
             encodeBody,
@@ -393,9 +401,10 @@ function createResponsesTransportExecutor(config: {
               responseHeaders = response.headers;
               requestedTier = attempt.request.service_tier;
               dispatchedPreviousResponseId = attempt.request.previous_response_id;
-              continuationBaseline = attempt.request.previous_response_id
-                ? (params as ResponsesContinuationRequest)
-                : (attempt.request as ResponsesContinuationRequest);
+              continuationBaseline =
+                persistent || attempt.request.previous_response_id
+                  ? (params as ResponsesContinuationRequest)
+                  : (attempt.request as ResponsesContinuationRequest);
               const trackedResponseStream = responseModelTracker.track(response, rawResponseStream);
               const observedResponseStream = observeResponsesStream(
                 trackedResponseStream,

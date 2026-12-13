@@ -1,7 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { spawnNodeEvalSync } from "../test-utils/node-process.js";
+import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
+import { storageProcessTestEntrypoints } from "./storage-process-runtime.test-support.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
+import { readUpdateDatabaseGenerationPair } from "./update-database-generations.js";
 import {
   captureUpdateDoctorConfigWrites,
   consumeUpdatePostInstallDoctorResult,
@@ -14,6 +21,7 @@ import {
   UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV,
 } from "./update-doctor-result.js";
 
+const dirs = useAutoCleanupTempDirTracker(afterEach);
 const resultPaths: string[] = [];
 function resultFile() {
   const file = createUpdatePostInstallDoctorResultPath();
@@ -36,6 +44,70 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await Promise.all(resultPaths.splice(0).map((resultPath) => fs.rm(resultPath, { force: true })));
+});
+
+it("carries digest evidence between the shipped bridge's Doctor capture workers", async () => {
+  const dir = dirs.make("doctor-capture-reads-");
+  const file = path.join(dir, "fixture.sqlite");
+  const log = path.join(dir, "source-reads");
+  const preload = path.join(dir, "observe.mjs");
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TABLE example(value BLOB); INSERT INTO example VALUES(zeroblob(131072))");
+  db.close();
+  const stat = await fs.stat(file, { bigint: true });
+  const input = readUpdateDatabaseGenerationPair([file]).committed;
+  // Measure only this file's hash reads; native SQLite admission remains enabled.
+  await fs.writeFile(
+    preload,
+    [
+      'import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";',
+      "const now = Date.now; Date.now = () => now() + 3000;",
+      "const read = fs.readSync; fs.readSync = (fd, ...args) => {",
+      "const count = read(fd, ...args); const stat = fs.fstatSync(fd, {bigint:true});",
+      "if (count && stat.dev === " +
+        stat.dev +
+        "n && stat.ino === " +
+        stat.ino +
+        "n) fs.appendFileSync(" +
+        JSON.stringify(log) +
+        ', count + ",");',
+      "return count; }; syncBuiltinESMExports();",
+    ].join("\n"),
+  );
+  const entry = resolveRuntimeWorkerUrl(storageProcessTestEntrypoints.updateDoctorResult);
+  const root = fileURLToPath(new URL("../../", entry));
+  const child = spawnNodeEvalSync(
+    [
+      'import fs from "node:fs";',
+      "import { createUpdateDoctorDatabaseWriteCapture as capture } from " +
+        JSON.stringify(entry.href) +
+        ";",
+      "const options = {env: process.env, root: " +
+        JSON.stringify(root) +
+        ", signal: new AbortController().signal, warn: message => { throw Error(message); }};",
+      "const make = () => capture(" + JSON.stringify(input) + ", options), first = make();",
+      "const log = " + JSON.stringify(log) + "; const counts = [];",
+      "for (const read of [() => first.admit(), () => first.settle(), () => make().admit()]) {",
+      'fs.writeFileSync(log, ""); await read(); counts.push(fs.readFileSync(log, "utf8").split(",").reduce((n,s) => n+Number(s),0)); }',
+      "console.log(JSON.stringify({counts, unchanged: first.receipt?.unchanged}));",
+    ].join("\n"),
+    {
+      env: {
+        ...process.env,
+        HOME: dir,
+        OPENCLAW_STATE_DIR: dir,
+        TMPDIR: dir,
+        FS_SAFE_NATIVE_MODE: "off",
+        NODE_OPTIONS: "--import=" + pathToFileURL(preload).href,
+      },
+      timeout: 30000,
+    },
+  );
+  expect(child.status, child.stderr).toBe(0);
+  expect(JSON.parse(child.stdout)).toEqual({
+    counts: [2 * Number(stat.size), 0, 2 * Number(stat.size)],
+    unchanged: true,
+  });
 });
 
 describe("post-install doctor result IPC", () => {
