@@ -212,6 +212,7 @@ type OffsetOwner = {
   onOffset(readerDelta: number): void;
   onWheel?(delta: number): void;
   onReaderScroll(towardEnd?: boolean): void;
+  ensureAnchor?(): void;
   onRequestEnd?(): void;
   onNativeScroll?(event: Event): void;
   onComposerLayout(changed: boolean): void;
@@ -240,12 +241,14 @@ export function observeTranscriptOffset(
   const publishInput = (event: Event) => {
     publish({ type: "input", event, touching: owner.state.touching });
   };
-  const publishReaderIntent = (towardEnd?: boolean) => {
+  const publishReaderIntent = (towardEnd?: boolean, captureReader = true) => {
     owner.endAnchor.clear();
     owner.onReaderScroll(towardEnd);
     // Native movement may precede wheel delivery; capture the return even without another offset.
     if (towardEnd && owner.canFollowEnd()) {
       owner.endAnchor.capture(element, CHAT_TRANSCRIPT_END_THRESHOLD_PX);
+    } else if (captureReader) {
+      owner.ensureAnchor?.();
     }
   };
   const settleMessageReveal = () => {
@@ -566,16 +569,18 @@ export function observeTranscriptOffset(
     }
     // Directional input owns policy before native movement, including a wheel
     // departure while the composer remains focused. Contact alone has no direction.
+    const transcriptWheel =
+      !(event instanceof WheelEvent) || isTranscriptScrollWheel(event, element);
     const towardEnd =
       event instanceof WheelEvent
-        ? isTranscriptScrollWheel(event, element)
+        ? transcriptWheel
           ? event.deltaY > 0
           : undefined
         : event instanceof KeyboardEvent
           ? ["ArrowDown", "PageDown", "End"].includes(event.key) ||
             (event.key === " " && !event.shiftKey)
           : undefined;
-    publishReaderIntent(towardEnd);
+    publishReaderIntent(towardEnd, transcriptWheel);
     if (wheelDelta) {
       // Native travel can precede this listener. It is not a wheel receipt;
       // reduce speculation by same-direction travel without claiming a causal match.

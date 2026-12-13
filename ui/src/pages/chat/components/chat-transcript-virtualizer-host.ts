@@ -279,6 +279,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             onWheel: (delta) => this.initialRange.recordWheel(delta),
             onComposerLayout: (changed) => this.#commitComposerResize(changed),
             onReaderScroll: (towardEnd) => this.callbacks.onReaderScroll?.(towardEnd),
+            ensureAnchor: () => this.#position.ensureAnchor(),
             onRequestEnd: callbacks.onRequestEnd,
             onNativeScroll: (event) => {
               // Measurement may have consumed this offset before its native event.
@@ -335,6 +336,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
           this.invalidate();
         }
         this.callbacks.onReaderScroll?.();
+        this.#position.ensureAnchor();
       },
     };
     if (initialOffset !== null) {
@@ -668,12 +670,18 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     }
     this.searchReturn.clear();
     if (!this.offsetState.hasPendingCommand) {
+      if (!preserveEnd && !this.canFollowEnd) {
+        this.#position.ensureAnchor();
+      }
       return;
     }
     const measureSkippedRows = this.offsetState.scrollCommand?.behavior === "smooth";
     this.offsetState.scrollCommand = null;
     this.offsetState.pendingScrollOffset = null;
     cancelLayout(this.#scrollRestoreHost);
+    if (!preserveEnd && (measureSkippedRows || !this.canFollowEnd)) {
+      this.#position.ensureAnchor();
+    }
     // The smooth journey may already be automatic when its skipped sizes settle.
     if (measureSkippedRows) {
       this.#presentation.measureRowsWithoutScrollAdjustment();
