@@ -29,7 +29,7 @@ function ColumnCap(props: {
   transcript: () => HTMLElement | null | undefined;
   shell: () => HTMLElement | undefined;
 }) {
-  const transcript = createMemo(() => props.transcript());
+  const transcript = createMemo(props.transcript);
   const cap = () => {
     const element = transcript();
     props
@@ -41,13 +41,12 @@ function ColumnCap(props: {
           : null,
       );
   };
-  const schedule = createLayoutMeasurement(transcript, cap, {
+  createLayoutMeasurement(transcript, cap, {
     targets: (element) =>
       [props.shell(), element].filter((node): node is HTMLElement => Boolean(node)),
     changeTiming: "sync",
   });
   onSettled(() => {
-    schedule();
     const stopResize = listen(window, "resize", cap);
     return () => {
       stopResize();

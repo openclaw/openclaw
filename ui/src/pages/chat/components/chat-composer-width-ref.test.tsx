@@ -4,7 +4,7 @@ import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { ComposerWidthEdge, type ComposerWidthOptions } from "./chat-composer-width-ref.tsx";
 
-it("measures the transcript again only when the transcript changes", () => {
+it("measures the transcript again only when the transcript changes", async () => {
   const shell = document.body.appendChild(document.createElement("div"));
   const element = () => {
     const transcript = document.body.appendChild(document.createElement("div"));
@@ -23,6 +23,9 @@ it("measures the transcript again only when the transcript changes", () => {
   const [current, setCurrent] = createSignal(options(first.transcript));
   const { unmount } = mountSolid(() => <ComposerWidthEdge options={current} shell={() => shell} />);
   try {
+    flush();
+    expect(first.width).toHaveBeenCalledOnce();
+    await new Promise(requestAnimationFrame);
     flush();
     expect(first.width).toHaveBeenCalledOnce();
     setCurrent(options(first.transcript));
