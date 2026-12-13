@@ -297,10 +297,14 @@ it("admits a queued successor without borrowing the retiring turn that wakes its
   }
 });
 
-it.each([1, 2])(
-  "exposes the retained target before the source drop settles (cap=%i)",
-  async (cap) => {
-    const key = "agent:main:whatsapp:group:handoff-" + cap;
+it.each([
+  { cap: 1, steer: false },
+  { cap: 2, steer: false },
+  { cap: 2, steer: true },
+])(
+  "exposes the retained target before the source drop settles (cap=$cap, steer=$steer)",
+  async ({ cap, steer }) => {
+    const key = `agent:main:whatsapp:group:handoff-${cap}-${steer}`;
     const owner = Symbol("history");
     const note = { sender: "Alice", body: "Delivery: Thursday" };
     const gate = createDeferredCore();
@@ -347,9 +351,16 @@ it.each([1, 2])(
     try {
       expect(enqueueFollowupRun(key, original, settings)).toBe(true);
       const input = original.controllerInput!;
-      expect(enqueueFollowupRun(key, makeRun("B"), settings)).toBe(true);
-      if (cap === 2) {
+      if (steer) {
+        const reservation = reserveSteerCandidate(key, makeRun("B"), settings, async () => {});
+        await expect(reservation?.admit()).resolves.toBe("steer");
         expect(enqueueFollowupRun(key, makeRun("C"), settings)).toBe(true);
+        reservation!.fallback();
+      } else {
+        expect(enqueueFollowupRun(key, makeRun("B"), settings)).toBe(true);
+        if (cap === 2) {
+          expect(enqueueFollowupRun(key, makeRun("C"), settings)).toBe(true);
+        }
       }
       expect(atDrop).toEqual([["queue-cap-old", [], [note]]]);
       expect(register.mock.calls.filter(([id]) => id === "B")).toHaveLength(1);
@@ -364,10 +375,15 @@ it.each([1, 2])(
   },
 );
 
-it.each([1, 2])(
-  "retains steering fallback history only when the queue admits it (cap=%i)",
-  async (cap) => {
-    const key = "agent:main:whatsapp:group:steer-history-" + cap;
+it.each([
+  { cap: 1, overlap: false },
+  { cap: 2, overlap: false },
+  { cap: 1, overlap: true },
+  { cap: 2, overlap: true },
+])(
+  "retains steering fallback history only when the queue admits it (cap=$cap, overlap=$overlap)",
+  async ({ cap, overlap }) => {
+    const key = `agent:main:whatsapp:group:steer-history-${cap}-${overlap}`;
     const settings = { mode: "steer", cap, dropPolicy: "new", debounceMs: 0 } as const;
     const first = createRun({ prompt: "protected", messageId: "first" });
     const disposition = vi.fn();
@@ -394,7 +410,17 @@ it.each([1, 2])(
       ).toBe(true);
       const reservation = reserveSteerCandidate(key, fallback, settings, async () => {});
       await expect(reservation?.admit()).resolves.toBe("steer");
+      const next = overlap
+        ? reserveSteerCandidate(key, createRun({ prompt: "later" }), settings, async () => {})
+        : undefined;
+      const admitted = next?.admit();
       reservation!.fallback();
+      if (overlap) {
+        await expect(admitted).resolves.toBe("steer");
+        expect(retain).not.toHaveBeenCalled();
+        next!.accepted(true);
+        next!.consume("consumed");
+      }
       expect(disposition.mock.calls).toEqual(cap === 1 ? [["queue-cap"]] : []);
       expect(retain).toHaveBeenCalledTimes(cap === 1 ? 0 : 1);
     } finally {

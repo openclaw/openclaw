@@ -384,15 +384,6 @@ export async function processMessage(params: {
     if (!admittedGroupHistory && !hasRestoredHistory && !ingressLifecycle.hasBufferedMentionEdit) {
       return false;
     }
-    if (rows.length) {
-      unregisterCheckpoint ??= registerGroupHistoryCheckpoint(
-        params.groupHistories,
-        params.groupHistoryKey,
-        historyVisibility.authDir,
-        { rows: checkpointRows, refresh: checkpointGroupHistory },
-        ingressLifecycle.abortSignal,
-      );
-    }
     let updated: boolean;
     try {
       updated = await ingressLifecycle.saveGroupHistory(admittedGroupHistory);
@@ -433,6 +424,24 @@ export async function processMessage(params: {
           const defer: () => boolean | void = baseTurnAdoptionLifecycle.onDeferred;
           const accepted = defer();
           turnDeferred = accepted !== false;
+          if (
+            turnDeferred &&
+            !checkpointClosed &&
+            ingressLifecycle?.saveGroupHistory &&
+            visibleRows
+          ) {
+            unregisterCheckpoint ??= registerGroupHistoryCheckpoint(
+              params.groupHistories,
+              params.groupHistoryKey,
+              historyVisibility.authDir,
+              {
+                rows: checkpointRows,
+                refresh: () =>
+                  checkpointWrite ? checkpointGroupHistory() : Promise.resolve(false),
+              },
+              ingressLifecycle.abortSignal,
+            );
+          }
           return accepted;
         },
         ...(baseTurnAdoptionLifecycle.onAbandoned
@@ -631,7 +640,11 @@ export async function processMessage(params: {
     return false;
   }
   if (turnDeferred && historyAdmitted) {
-    await (checkpointWrite ?? checkpointGroupHistory());
+    if (checkpointWrite) {
+      await checkpointWrite;
+    } else if (!visibleGroupHistory?.length) {
+      await checkpointGroupHistory();
+    }
   }
   if (turnResult.admission.kind === "dispatch" && conversationKind === "direct") {
     params.onDirectDispatch?.();

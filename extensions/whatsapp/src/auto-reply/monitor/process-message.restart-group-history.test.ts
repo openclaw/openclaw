@@ -143,11 +143,17 @@ async function startMonitor(
   };
 }
 
-function deferTurns(seen: Array<string[] | undefined>): Dispatch {
+function deferTurns(seen: Array<string[] | undefined>, retain = true): Dispatch {
   return async ({ ctx, replyOptions }) => {
     seen.push(ctx.InboundHistory?.map((entry) => entry.body));
     const lifecycle = replyOptions?.turnAdoptionLifecycle;
     lifecycle?.onDeferred?.();
+    if (retain) {
+      replyOptions?.pendingGroupHistory?.retainQueuedRows?.(
+        () => ctx.InboundHistory ?? [],
+        lifecycle!.abortSignal!,
+      );
+    }
     lifecycle?.abortSignal?.addEventListener("abort", () => void lifecycle.onAbandoned?.(), {
       once: true,
     });
@@ -760,13 +766,41 @@ describe("WhatsApp queued followup group context across restart", () => {
     return read && (() => read(entries[0]!));
   }
 
+  it("keeps a correction in memory until the queue retains the deferred question", async () => {
+    const queue = createTestDurableInboundQueue();
+    const defer = deferTurns([], false);
+    let question: Parameters<Dispatch>[0] | undefined;
+    const monitor = await startMonitor(makeGroupConfig(), queue, (params) => {
+      question = params;
+      return defer(params);
+    });
+    try {
+      await sendNote(monitor, "note", "Delivery: Thursday", 1_700_000_044);
+      sendQuestion(monitor, "waiting", "@123 When is delivery?", 1_700_000_045);
+      await waitForInboundWorkDrained();
+      sendQuietEdit(monitor, "note", SENDER_JID);
+      await waitForInboundWorkDrained();
+      expect((await queue.listClaims())[0]?.metadata).toBeUndefined();
+      expect(retainQueuedNote(question!)?.()).toBe("Delivery: Friday");
+      await vi.waitFor(
+        async () => {
+          const [claim] = await queue.listClaims();
+          expect(claim?.metadata?.admittedGroupHistory?.[0]?.body).toBe("Delivery: Friday");
+        },
+        { timeout: 5_000 },
+      );
+    } finally {
+      await monitor.listener.close();
+    }
+  });
+
   it.each(["combined replay", "split replay", "overlapping dispatch"])(
     "keeps Saturday when a Friday edit traveled with another deferred question (%s)",
     async (scenario) => {
       const cfg = makeGroupConfig();
       const queue = createTestDurableInboundQueue();
       const seen: Array<string[] | undefined> = [];
-      const defer = deferTurns(seen);
+      const defer = deferTurns(seen, scenario !== "overlapping dispatch");
       const resume = Promise.withResolvers<void>();
       let readQueued: (() => string) | undefined;
       const first = await startMonitor(
@@ -855,10 +889,11 @@ describe("WhatsApp queued followup group context across restart", () => {
       return update(claim, snapshot);
     };
     let readQueued: (() => string) | undefined;
-    const defer = deferTurns([]);
+    const defer = deferTurns([], false);
     const first = await startMonitor(cfg, queue, async (params) => {
+      const result = await defer(params);
       readQueued = retainQueuedNote(params);
-      return defer(params);
+      return result;
     });
     try {
       await sendNote(first, "msg-saving-note", "Delivery: Thursday", 1_700_000_045);
@@ -1099,7 +1134,7 @@ describe("WhatsApp queued followup group context across restart", () => {
       const cfg = makeGroupConfig();
       const queue = createTestDurableInboundQueue();
       const seen: Array<string[] | undefined> = [];
-      const defer = deferTurns(seen);
+      const defer = deferTurns(seen, false);
       const windows: HistoryEntry[][] = [];
       let drop: (() => void | Promise<void>) | undefined;
       const first = await startMonitor(cfg, queue, async (params) => {

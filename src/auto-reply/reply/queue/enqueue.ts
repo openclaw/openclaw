@@ -245,7 +245,9 @@ export function enqueueFollowupRun(
       queue.wake();
     }
     if (!options.steerCandidate) {
-      retainQueuedHistory(run);
+      if (!deferOverflow) {
+        retainQueuedHistory(run);
+      }
       settleSessionControllerSourceInjectionOrder(input, false);
     }
     return true;
@@ -432,24 +434,26 @@ export function claimNextQueuedFollowupRequestFrom(
 }
 
 function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): void {
-  if (
-    queue.entries.some((item) => item.injection) ||
-    countPendingQueueItems(queue.items, queue.inFlight) <= queue.cap
-  ) {
+  if (queue.entries.some((item) => item.injection)) {
     return;
   }
   const items = queue.items;
-  for (const item of items) {
-    if (item.controllerInput && !queue.inFlight.has(item)) {
-      item.controllerInput.payload = "unbound";
+  const rebuild = countPendingQueueItems(items, queue.inFlight) > queue.cap;
+  if (rebuild) {
+    for (const item of items) {
+      if (item.controllerInput && !queue.inFlight.has(item)) {
+        item.controllerInput.payload = "unbound";
+      }
     }
   }
   for (const item of items) {
-    if (queue.inFlight.has(item) || applyFollowupQueueOverflow(queue, item)) {
-      if (item.controllerInput) {
-        item.controllerInput.payload = "ready";
-      }
+    if (queue.inFlight.has(item) || (rebuild && !applyFollowupQueueOverflow(queue, item))) {
+      continue;
     }
+    if (rebuild && item.controllerInput) {
+      item.controllerInput.payload = "ready";
+    }
+    retainQueuedHistory(item);
   }
 }
 
@@ -477,14 +481,8 @@ export function reserveSteerCandidate(
   const queue = input.mailbox;
   const injection = beginSessionControllerSourceInjection(input);
   const receipt = input.injection;
-  const settleOverflow = (fallback: boolean) => {
-    reapplyDeferredOverflow(queue);
-    if (fallback && !input.custody.completed) {
-      retainQueuedHistory(run);
-    }
-  };
   if (!receipt) {
-    settleOverflow(true);
+    reapplyDeferredOverflow(queue);
     queue.dispatchEnabled = true;
     queue.wake();
     return undefined;
@@ -505,7 +503,7 @@ export function reserveSteerCandidate(
         queue.dispatchEnabled = true;
       }
       injection.finish(consume);
-      settleOverflow(!consume);
+      reapplyDeferredOverflow(queue);
     } finally {
       queue.clearing = wasClearing;
       queue.wake();
