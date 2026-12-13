@@ -1249,8 +1249,19 @@ extension OpenClawChatView {
         let msg = bubble.message
         guard msg.role.lowercased() == "user" else { return bubble }
         var bubble = bubble
+        let session = self.viewModel.currentSessionSnapshot()
         bubble.userBubbleAccessories = ChatUserBubbleAccessories(
-            menu: { AnyView(ChatDeferredContent { self.messageMenuActions(for: actionMessage) }) },
+            confirmRewind: {
+                Task {
+                    guard self.viewModel.isCurrentSession(session) else { return }
+                    await self.viewModel.rewindToMessage(actionMessage)
+                }
+            },
+            menu: { confirmation in
+                AnyView(ChatDeferredContent { self.messageMenuActions(
+                    for: actionMessage,
+                    rewindConfirmation: confirmation) })
+            },
             reactions: {
                 guard msg.presentationOwnsFooter else { return nil }
                 let pill = ChatReactionPill(viewModel: self.viewModel, message: msg) {
@@ -1275,7 +1286,10 @@ extension OpenClawChatView {
     }
 
     @ViewBuilder
-    private func messageMenuActions(for message: OpenClawChatMessage) -> some View {
+    private func messageMenuActions(
+        for message: OpenClawChatMessage,
+        rewindConfirmation: Binding<Bool>? = nil) -> some View
+    {
         ChatMessageReactionAction(viewModel: self.viewModel, message: message) {
             self.reactionPickerMessage = message
         }
@@ -1286,7 +1300,7 @@ extension OpenClawChatView {
         #endif
         self.replyMessageButton(for: message, content: content)
         self.openFullMessageButton(for: message)
-        self.messageSessionActions(for: message)
+        self.messageSessionActions(for: message, rewindConfirmation: rewindConfirmation)
         self.listenMessageButton(for: content)
         if let outboxState = self.viewModel.outboxState(for: message.id) {
             ChatOutboxMessageActions(viewModel: self.viewModel, messageID: message.id, state: outboxState) {
@@ -1718,13 +1732,20 @@ extension OpenClawChatView {
     }
 
     @ViewBuilder
-    private func messageSessionActions(for message: OpenClawChatMessage) -> some View {
+    private func messageSessionActions(
+        for message: OpenClawChatMessage,
+        rewindConfirmation: Binding<Bool>?) -> some View
+    {
         let role = message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if self.showsComposer, role == "user",
            message.transcriptMessageID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         {
             Button {
+                #if os(iOS)
+                rewindConfirmation?.wrappedValue = true
+                #else
                 Task { await self.viewModel.rewindToMessage(message) }
+                #endif
             } label: {
                 chatActionLabel(Text("Rewind to Here"), systemImage: "arrow.uturn.backward")
             }
