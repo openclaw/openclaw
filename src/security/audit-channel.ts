@@ -276,7 +276,12 @@ export async function collectChannelSecurityFindingsCore(params: {
       return auditState;
     }
 
-    if (input.dmPolicy !== "open" && !groupWildcard && admittedPrincipals.length === 0) {
+    if (
+      input.dmPolicy !== "open" &&
+      !hasWildcard &&
+      !groupWildcard &&
+      admittedPrincipals.length === 0
+    ) {
       findings.push({
         checkId: `channels.${input.provider}.dm.locked`,
         severity: "info",

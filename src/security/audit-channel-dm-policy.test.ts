@@ -301,6 +301,8 @@ describe("security audit DM access groups", () => {
     { name: "direct mutable entries", allowFrom: ["alice", "bob"], collisions: 1, inert: true },
     { name: "prefixed wildcard", members: ["chat:*", id1] },
     { name: "bare wildcard", members: ["*"], collisions: 1 },
+    { name: "literal wildcard and missing group", allowFrom: ["*", ghost], collisions: 1 },
+    { name: "literal wildcard", allowFrom: ["*"], collisions: 1 },
     {
       name: "open DMs with a wildcard group and a missing or null group",
       members: ["*"],
