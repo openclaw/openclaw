@@ -179,6 +179,8 @@ export type OpenAIResponsesCompactionReplayState = ProviderReplayState & {
 
 export type OpenAIResponsesOptions = BaseOpenAIStreamOptions & {
   persistentReasoning?: import("./openai-responses-persistent-turn.js").PersistentResponsesTurn;
+  missingCompactedDeadline?: import("./openai-responses-input-replay.js").CompactedDeadlineEvidence;
+  takeCompactedInput?: import("./openai-responses-params-internal.js").TakeCompactedInput;
   reasoning?: OpenAIRequestReasoningEffort;
   reasoningEffort?: OpenAIReasoningEffort;
   reasoningSummary?: "auto" | "detailed" | "concise" | null;
@@ -304,4 +306,15 @@ export type OpenAIResponsesRequestParams = {
         summary: NonNullable<OpenAIResponsesOptions["reasoningSummary"]>;
       };
   include?: string[];
+};
+
+export type ConvertResponsesMessagesOptions = {
+  includeSystemPrompt?: boolean;
+  replayResponsesItemIds?: boolean;
+  sessionId?: string;
+  replayMode?: import("./openai-responses-compaction-replay.js").OpenAIResponsesReplayMode;
+  retainUserProvenance?: boolean;
+  mutableInput?: boolean;
+  completedReplies?: Map<NonNullable<OpenAIResponsesRequestParams["input"]>[number], string>;
+  onItemRecovery?: () => void;
 };

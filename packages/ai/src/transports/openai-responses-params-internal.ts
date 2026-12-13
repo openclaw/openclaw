@@ -1,6 +1,8 @@
 import type { Context, Model } from "@openclaw/llm-core";
 import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
+import type { ResponseInput, ResponseInputItem } from "openai/resources/responses/responses.js";
 import { getAiTransportHost } from "../host.js";
+import { preparedRequestSuffix } from "../provider-options.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
 import { resolveOpenAIPromptCacheParams } from "../providers/openai-prompt-cache.js";
 import {
@@ -29,6 +31,11 @@ import {
   type OpenAIResponsesRequestParams,
 } from "./openai-responses-contracts.js";
 import {
+  assertCompactedDeadlineRebuild,
+  captureCompactedDeadlineEvidence,
+} from "./openai-responses-input-replay.js";
+import { projectedJsonEqual } from "./openai-responses-json-projection.js";
+import {
   applyOpenAIResponsesPayloadPolicy,
   readCompatPayloadBoolean,
   resolveOpenAIResponsesPayloadPolicy,
@@ -37,6 +44,7 @@ import {
   buildResponsesInputMessage,
   convertResponsesMessages,
 } from "./openai-responses-replay-internal.js";
+import { cloneResponsesInputForPayloadHook } from "./openai-responses-replay-messages-internal.js";
 import { getCompat } from "./openai-transport-params.js";
 import { resolvePromptCacheKey, type OpenAIModeModel } from "./openai-transport-shared.js";
 
@@ -94,6 +102,87 @@ export function buildOpenAIResponsesCompactSystemMessage(model: Model, instructi
   return buildResponsesInputMessage(role, [{ type: "input_text", text: instructions }]);
 }
 
+function responsesInputOptions(
+  model: Model,
+  options: OpenAIResponsesOptions | undefined,
+  payloadPolicy = resolveOpenAIResponsesPayloadPolicy(model, { storeMode: "transport-default" }),
+) {
+  const policyAllowsReplayIds =
+    payloadPolicy.explicitStore !== false && !payloadPolicy.shouldStripStore;
+  const replayResponsesItemIds =
+    !usesNativeOpenAICodexResponsesBackend(model) &&
+    (options?.replayResponsesItemIds ?? policyAllowsReplayIds);
+  return {
+    includeSystemPrompt: !payloadPolicy.usesInstructionsField,
+    replayResponsesItemIds,
+    authProfileId: options?.authProfileId,
+    mutableInput: hasMutableModelPayloadHook(options?.onPayload),
+    sessionId: options?.sessionId,
+  };
+}
+
+export type TakeCompactedInput = (
+  model: Model,
+  context: Context,
+  options: ReturnType<typeof responsesInputOptions>,
+  onItemRecovery?: () => void,
+) => ResponseInput | undefined;
+
+export function prepareCompactedInput(
+  model: Model,
+  context: Context,
+  options: OpenAIResponsesOptions,
+  timingIds: ReadonlySet<string>,
+) {
+  const conversion = responsesInputOptions(model, options);
+  const host = getAiTransportHost();
+  const source = context.messages.map((message) =>
+    host.immutableData?.isDeeplyFrozenPlainData(message)
+      ? message
+      : cloneResponsesInputForPayloadHook(message),
+  );
+  const prompt = context.systemPrompt;
+  const prepared = context.preparedSystemPrompt;
+  let recovered = false;
+  const completedReplies = new Map<ResponseInputItem, string>();
+  const input = convertResponsesMessages(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
+    ...conversion,
+    replayMode: "checkpoint",
+    completedReplies,
+    onItemRecovery: () => {
+      recovered = true;
+    },
+  });
+  let taken = false;
+  const take: TakeCompactedInput = (target, next, actual, onItemRecovery) => {
+    if (taken) {
+      return undefined;
+    }
+    taken = true;
+    if (
+      target !== model ||
+      next !== context ||
+      host !== getAiTransportHost() ||
+      preparedRequestSuffix.has(next) ||
+      prompt !== next.systemPrompt ||
+      prepared !== next.preparedSystemPrompt ||
+      !projectedJsonEqual(source, next.messages) ||
+      !projectedJsonEqual(conversion, actual)
+    ) {
+      return undefined;
+    }
+    if (recovered) {
+      onItemRecovery?.();
+    }
+    return input;
+  };
+  return {
+    input,
+    take,
+    evidence: captureCompactedDeadlineEvidence(input, completedReplies, timingIds),
+  };
+}
+
 export function buildOpenAIResponsesParams(
   model: Model,
   context: Context,
@@ -108,24 +197,36 @@ export function buildOpenAIResponsesParams(
     storeMode: "transport-default",
     nativeCompactEndpoint,
   });
-  const policyAllowsReplayIds =
-    payloadPolicy.explicitStore !== false && !payloadPolicy.shouldStripStore;
-  const replayResponsesItemIds =
-    !usesNativeOpenAICodexResponsesBackend(model) &&
-    (options?.replayResponsesItemIds ?? policyAllowsReplayIds);
-  const conversion = {
-    includeSystemPrompt: !payloadPolicy.usesInstructionsField,
-    replayResponsesItemIds,
-    authProfileId: options?.authProfileId,
-    mutableInput: hasMutableModelPayloadHook(options?.onPayload),
-    sessionId: options?.sessionId,
-    replayMode,
-    retainUserProvenance,
-    onItemRecovery,
-  };
+  const conversion = responsesInputOptions(model, options, payloadPolicy);
+  const prepared =
+    replayMode === "checkpoint" && !retainUserProvenance && !nativeCompactEndpoint
+      ? options?.takeCompactedInput?.(model, context, conversion, onItemRecovery)
+      : undefined;
+  const admitted = options?.missingCompactedDeadline;
+  const completedReplies = !prepared && admitted ? new Map<ResponseInputItem, string>() : undefined;
   const messages =
-    takeResponsesContextUsageInput(model, context, conversion) ??
-    convertResponsesMessages(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, conversion);
+    prepared ??
+    (admitted
+      ? undefined
+      : takeResponsesContextUsageInput(model, context, {
+          ...conversion,
+          replayMode,
+          retainUserProvenance,
+          onItemRecovery,
+        })) ??
+    convertResponsesMessages(model, context, OPENAI_RESPONSES_TOOL_CALL_PROVIDERS, {
+      ...conversion,
+      replayMode,
+      retainUserProvenance,
+      onItemRecovery,
+      completedReplies,
+    });
+  if (admitted && completedReplies) {
+    assertCompactedDeadlineRebuild(
+      admitted,
+      captureCompactedDeadlineEvidence(messages, completedReplies),
+    );
+  }
   // The Responses API rejects an empty `input` array; when the only content
   // for this turn was the system prompt (now carried by `instructions`
   // instead), inject a placeholder input item so the request stays valid.

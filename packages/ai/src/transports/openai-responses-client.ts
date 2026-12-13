@@ -41,7 +41,10 @@ import {
   summarizeResponsesPayload,
 } from "./openai-responses-debug.js";
 import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
-import { recordResponsesInputReplay } from "./openai-responses-input-replay.js";
+import {
+  preserveCompactedTransition,
+  recordResponsesInputReplay,
+} from "./openai-responses-input-replay.js";
 import {
   buildOpenAIResponsesParams,
   sanitizeOpenAICodexResponsesParams,
@@ -51,6 +54,7 @@ import {
   readCompatPayloadBoolean,
   resolveOpenAIResponsesPayloadPolicy,
 } from "./openai-responses-payload-policy.js";
+import { preparePersistentResponsesWire } from "./openai-responses-persistent-turn.js";
 import { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
 import {
   recordResponsesReasoningState,
@@ -151,6 +155,7 @@ function createResponsesTransportExecutor(config: {
         }
         const apiKey = options?.apiKey || getEnvApiKey(model.provider) || "";
         const persistent = responsesOptions?.persistentReasoning;
+        const evidence = responsesOptions?.missingCompactedDeadline;
         const websocketMode = resolveNativeOpenAIResponsesWebSocketMode(
           model,
           persistent ? "sse" : responsesOptions?.transport,
@@ -214,6 +219,7 @@ function createResponsesTransportExecutor(config: {
           !responsesOptions?.openclawCodeModeToolSurface;
         const prepareRequest = async (request: ReturnType<typeof config.buildRequest>) => {
           let params = request;
+          const validatePayload = evidence && preserveCompactedTransition(params, "hook");
           const preserveUsers = v2Compaction?.preserveUsers(request.input ?? []);
           const nextParams = await awaitProviderLifecycleCallback(
             options?.onPayload ? () => options.onPayload?.(params, model) : undefined,
@@ -222,6 +228,7 @@ function createResponsesTransportExecutor(config: {
           if (nextParams !== undefined) {
             params = nextParams as typeof params;
           }
+          validatePayload?.(params);
           enforceOpenAIResponsesCompactionReplayStorage(
             params,
             resolveOpenAIResponsesPayloadPolicy(model, { storeMode: "preserve" }),
@@ -308,6 +315,7 @@ function createResponsesTransportExecutor(config: {
           headers: httpHeaders,
           request: params,
           resumingTool: context.messages.at(-1)?.role === "toolResult",
+          missingDeadline: evidence,
           messages: context.messages,
         });
         if (
@@ -372,10 +380,9 @@ function createResponsesTransportExecutor(config: {
           requestSignal = firstEvent.signal;
           const { stream: responseStream } = await createResponsesStreamWithRecovery({
             client,
-            request: persistent ? persistent.wireRequest(initialRequest) : initialRequest,
+            ...preparePersistentResponsesWire(initialRequest, encodeBody, persistent, evidence),
             requestOptions,
             model,
-            encodeBody,
             observePrompt,
             initialAttemptKind,
             preserveReasoningChain: Boolean(persistentClaim),

@@ -30,7 +30,6 @@ import {
   buildOpenAIResponsesCompactionReplayPlan,
   readOpenAIResponsesItemRecoveryAnchor,
   isSafeResponsesReplayItemId,
-  type OpenAIResponsesReplayMode,
 } from "./openai-responses-compaction-replay.js";
 import { tagResponsesCompactionInput } from "./openai-responses-compaction-window.js";
 import {
@@ -39,6 +38,7 @@ import {
   OPENAI_RESPONSES_REPLAY_ITEM_ID_MAX_LENGTH,
   RESPONSES_RETAINED_USER,
   RESPONSES_SYSTEM_PROMPT,
+  type ConvertResponsesMessagesOptions,
   type OpenAIResponsesReasoningReplayMetadata,
   type ReplayableResponseOutputMessage,
   type ReplayableResponseReasoningItem,
@@ -222,16 +222,6 @@ export function buildResponsesInputMessage(
 
 export { createAssistantOutput as createOpenAIResponsesAssistantOutput } from "./assistant-output.js";
 
-export type ConvertResponsesMessagesOptions = {
-  includeSystemPrompt?: boolean;
-  replayResponsesItemIds?: boolean;
-  sessionId?: string;
-  replayMode?: OpenAIResponsesReplayMode;
-  retainUserProvenance?: boolean;
-  mutableInput?: boolean;
-  onItemRecovery?: () => void;
-};
-
 // Weak source keys release projections with history. Keep a bounded set of route/position
 // variants so interleaved requests reuse their own result without retaining every route.
 const responsesMessageProjections = new WeakMap<
@@ -402,7 +392,7 @@ function convertResponsesMessagesWithStyle(
   const recoveredCalls = recoveryAnchor ? new Set<string>() : undefined;
   const replayCallId = (id: string) =>
     recoveryAnchor ? `call_${shortHash(`${recoveryAnchor}:${id}`)}` : id;
-  const appendAssistant = createResponsesInputReplay(replayContext);
+  const appendAssistant = createResponsesInputReplay(replayContext, options?.completedReplies);
   const convertMessage = (
     msg: Context["messages"][number],
     messageIndex: number,

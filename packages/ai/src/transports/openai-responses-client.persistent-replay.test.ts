@@ -26,6 +26,7 @@ import { buildProviderReplayContext } from "./provider-replay-context.js";
 const sseState = vi.hoisted(() => ({
   outcomes: [] as Array<Error | SdkResponse>,
   requests: [] as Array<Record<string, unknown>>,
+  requestBodies: [] as Uint8Array<ArrayBuffer>[],
 }));
 
 vi.mock("openai", async () => {
@@ -45,6 +46,7 @@ describe("Persistent Responses replay", () => {
     cleanupSessionResources();
     sseState.outcomes.length = 0;
     sseState.requests.length = 0;
+    sseState.requestBodies.length = 0;
   });
 
   it.each([
@@ -56,6 +58,15 @@ describe("Persistent Responses replay", () => {
     "other session",
     "completed",
     "no deadline",
+    "fixed reply completed",
+    "fixed reply copied",
+    "fixed reply with stored tool",
+    "fixed reply with unstored tool",
+    "fixed reply truncated",
+    "fixed reply nonterminal",
+    "fixed reply late timing",
+    "fixed reply moved timing",
+    "fixed reply reordered users",
     "other turn",
     "yield and failed wakes",
     "wrong yield result",
@@ -106,7 +117,10 @@ describe("Persistent Responses replay", () => {
         },
       },
     });
-    const original = assistant("original", scenario !== "no deadline");
+    const fixedReply = scenario.startsWith("fixed reply");
+    const freshTool = scenario.endsWith("stored tool");
+    const stored = scenario === "fixed reply with stored tool";
+    const original = assistant("original", scenario !== "no deadline" && !fixedReply);
     const first = assistant("one", scenario === "already retained");
     const last = assistant("two");
     const timestamp = "2026-12-07T14:01:00Z";
@@ -238,7 +252,32 @@ describe("Persistent Responses replay", () => {
       };
       messages.push(userMessage(text), rejected);
     }
+    if (fixedReply) {
+      const { openclawResponsesInputReplay: _timing, ...fixed } = last;
+      messages.push({
+        ...fixed,
+        responseId: "fixed",
+        stopReason: scenario === "fixed reply truncated" ? "length" : "stop",
+        ...(scenario === "fixed reply nonterminal" ? { endTurn: false } : {}),
+        content: [{ type: "text", text: "Fixed-effort reply." }],
+      });
+    }
     messages.push(userMessage("continue"));
+    if (scenario === "fixed reply late timing") {
+      messages.push({ ...first, responseId: "later" });
+    }
+    if (freshTool) {
+      const freshDeadline = { ...deadline, id: "rd_new" };
+      const call = { ...wireCall("fresh", "lookup"), status: "completed" };
+      sseState.outcomes.push(
+        sdkEvents(
+          outputItem("done", freshDeadline),
+          outputItem("added", { ...call, arguments: "" }, 1),
+          outputItem("done", call, 1),
+          completedResponse("resp_lookup", [freshDeadline, call], { store: stored }),
+        ),
+      );
+    }
     sseState.outcomes.push(sdkUncitedCompletion("resp_new", "ack"));
     const stream = wrapStreamFnWithProviderPromptState({
       streamFn: createOpenAIResponsesTransportStreamFn(),
@@ -250,9 +289,58 @@ describe("Persistent Responses replay", () => {
     const options = {
       apiKey: "synthetic-key",
       sessionId: "session-1",
+      ...(freshTool ||
+      scenario === "fixed reply copied" ||
+      scenario === "fixed reply moved timing" ||
+      scenario === "fixed reply reordered users"
+        ? {
+            onPayload: (payload: unknown) => {
+              if (freshTool && payload && typeof payload === "object") {
+                return { ...payload, store: stored };
+              }
+              // Test a JSON reconstruction, not a clone preserving SDK-only properties.
+              // oxlint-disable-next-line unicorn/prefer-structured-clone
+              const copy = JSON.parse(JSON.stringify(payload));
+              if (scenario === "fixed reply moved timing") {
+                const index = copy.input.findIndex(
+                  (item: { type?: string }) => item.type === "current_time_reminder",
+                );
+                copy.input.push(...copy.input.splice(index, 1));
+              } else if (scenario === "fixed reply reordered users") {
+                const firstUser = copy.input.findIndex(
+                  (item: { role?: string }) => item.role === "user",
+                );
+                const lastUser = copy.input.findLastIndex(
+                  (item: { role?: string }) => item.role === "user",
+                );
+                [copy.input[firstUser], copy.input[lastUser]] = [
+                  copy.input[lastUser],
+                  copy.input[firstUser],
+                ];
+              }
+              return copy;
+            },
+          }
+        : {}),
     };
     const send = async () => (await stream(requestModel, { messages, tools }, options)).result();
+    const fresh =
+      freshTool || scenario === "fixed reply completed" || scenario === "fixed reply copied";
+    if (fixedReply && !fresh) {
+      const failure = await send().catch((error: unknown) => error);
+      expect(failure).toMatchObject(
+        failure instanceof Error
+          ? { message: expect.stringContaining("Persistent lost the response chain") }
+          : {
+              stopReason: "error",
+              errorMessage: expect.stringContaining("Persistent lost the response chain"),
+            },
+      );
+      expect(sseState.requests).toHaveLength(0);
+      return;
+    }
     if (
+      !fresh &&
       !["archived", "two checkpoints", "already retained", "yield and failed wakes"].includes(
         scenario,
       )
@@ -262,10 +350,63 @@ describe("Persistent Responses replay", () => {
       return;
     }
     const answer = await send();
-    expect(answer.stopReason, answer.errorMessage).toBe("stop");
-    const input = sseState.requests[0]?.input;
+    expect(answer.stopReason, answer.errorMessage).toBe(freshTool ? "toolUse" : "stop");
+    expect(sseState.requestBodies).toHaveLength(1);
+    const body = JSON.parse(new TextDecoder().decode(sseState.requestBodies[0]));
+    const input = body.input;
     if (!Array.isArray(input)) {
       throw new Error("Expected full history");
+    }
+    if (fresh) {
+      expect(body.previous_response_id).toBeUndefined();
+      const index = input.findIndex((item) => item.type === "configuration_update");
+      expect(index).toBeGreaterThan(0);
+      expect(input.slice(index - 1)).toMatchObject([
+        { role: "assistant", content: [{ text: "Fixed-effort reply." }] },
+        {
+          type: "configuration_update",
+          reasoning: { experimental: { persistent: { deadline: "24h" } } },
+        },
+        { role: "user", content: [{ text: "continue" }] },
+      ]);
+      expect(
+        input.filter(
+          (item) =>
+            item.type === "current_time_reminder" ||
+            item.type === "reasoning_deadline" ||
+            item.type === "configuration_update",
+        ),
+      ).toHaveLength(1);
+      if (freshTool) {
+        const call = answer.content.find((item) => item.type === "toolCall");
+        if (!call) {
+          throw new Error("Missing fresh tool call");
+        }
+        messages.push(answer, {
+          role: "toolResult",
+          toolName: call.name,
+          toolCallId: call.id,
+          content: [{ type: "text", text: "fresh result" }],
+          timestamp: 3,
+          isError: false,
+        });
+        const followup = await send();
+        expect(followup.stopReason, followup.errorMessage).toBe("stop");
+        expect(sseState.requestBodies).toHaveLength(2);
+        const wire = JSON.parse(new TextDecoder().decode(sseState.requestBodies[1]));
+        expect(wire.previous_response_id).toBe(stored ? "resp_lookup" : undefined);
+        const result = { type: "function_call_output", call_id: "call_fresh" };
+        if (stored) {
+          expect(wire.input).toMatchObject([result]);
+        } else {
+          expect(wire.input.slice(-3)).toMatchObject([
+            { type: "reasoning_deadline", id: "rd_new" },
+            { type: "function_call", call_id: "call_fresh" },
+            result,
+          ]);
+        }
+      }
+      return;
     }
     expect(
       input.filter(

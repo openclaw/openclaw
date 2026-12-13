@@ -9,6 +9,7 @@ import {
   responsesContinuationPrefixFingerprint,
   type ResponsesContinuationRequest,
 } from "./openai-responses-continuation.js";
+import type { ConvertResponsesMessagesOptions } from "./openai-responses-contracts.js";
 import {
   OPENAI_RESPONSES_TOOL_CALL_PROVIDERS,
   RESPONSES_SYSTEM_PROMPT,
@@ -18,7 +19,6 @@ import {
   cloneResponsesInputForPayloadHook,
   convertProviderResponsesMessages,
   convertResponsesMessages,
-  type ConvertResponsesMessagesOptions,
 } from "./openai-responses-replay-messages-internal.js";
 import {
   buildProviderReplayContext,
