@@ -238,7 +238,7 @@ Example shared policy (socket credentials are held by the local client owner):
           "lastResolvedPath": "/Users/user/Projects/.../bin/rg"
         },
         {
-          "pattern": "~/path/to/**/bin/git"
+          "pattern": "~/path/to/**/bin/ls"
         }
       ],
       "mcpTools": [
@@ -515,12 +515,14 @@ bare command such as `git push` never matches a node allowlist entry. Have the a
 invoke the binary by its path, for example `/opt/homebrew/bin/git push`, or
 choose **Always allow here** on the approval card.
 
-Saved policies that still use the legacy `agents.default` key or `commandText`
-fields are not converted on load. OpenClaw refuses them until
-`openclaw doctor --fix` moves `agents.default` to `agents.main` and drops
-`commandText`; `openclaw update` runs the same Doctor pass. Plugin and operator
-APIs still accept the legacy shape as input and normalize it before saving. See
-[Exec approval policy](/gateway/doctor/config-migrations#exec-approval-policy).
+Use `agents.main` when submitting an exec approval policy. The Gateway, node host,
+and local CLI reject writes that include `agents.default`.
+
+OpenClaw refuses to load saved policies that still use `agents.default` or
+`commandText`. Run `openclaw doctor --fix` to move `agents.default` to `agents.main`
+and drop `commandText` from saved policy. `openclaw update` runs the same migration.
+See [Exec approval policy](/gateway/doctor/config-migrations#exec-approval-policy).
+
 Shell chains such as `echo ok && pwd` still need every top-level segment
 to satisfy allowlist rules.
 
@@ -604,6 +606,8 @@ MCP tool on a server configured in `mcp.servers`. The Gateway writes the grant
 to `agents.<agentId>.mcpTools` in this same approvals document. It covers the
 exact agent, configured server name, and tool name, **with any arguments**.
 It does not grant access to other agents, servers, or tools.
+For an agent literally named `default`, OpenClaw offers only `allow-once` or
+`deny` on approval prompts and saves no durable allowlist or MCP grants.
 
 Each entry has `server`, `tool`, `source: "allow-always"`, and `addedAt`
 (Unix milliseconds). `lastUsedAt` is optional. Codex apps, native plugin

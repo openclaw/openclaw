@@ -1,6 +1,5 @@
 import { getHeapStatistics } from "node:v8";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
-import { WorkerTaskError } from "@openclaw/worker-runtime";
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import {
   isSessionArchiveDecodeError,
@@ -38,6 +37,7 @@ import {
   type UsageCostPartition,
 } from "./session-cost-usage-partitions.js";
 import {
+  listBehindSessionUsageSourcesInDatabase,
   readSessionCostUsageRollupWithPartitionsInDatabase,
   readSessionUsageSourceUpdatesInDatabase,
   type SessionUsageRowsWrite,
@@ -137,6 +137,17 @@ export async function executeUsageCostWorker(
     const database = target(agentId, storePath);
     return control.runNativeSection(() => readDatabase(database, read));
   };
+  if (operation.kind === "logs" || operation.kind === "timeseries") {
+    const { readUsageDetailInWorker } = await import("./session-cost-usage-details.worker.js");
+    return readUsageDetailInWorker({
+      operation,
+      target,
+      readDatabase,
+      env,
+      control,
+      resolveCosts: createUsageCostWorkerPriceResolver((pairs) => host("pricing", pairs), 4096),
+    });
+  }
   const { yieldRead, readRows, settleReadPacing } = createUsageCostTranscriptReader({
     target,
     readStore,
@@ -375,9 +386,6 @@ export async function executeUsageCostWorker(
     : [];
 
   const requestedFiles = selectedFiles.filter((file) => file !== undefined);
-  if (requestedFiles.length !== (operation.sessionFiles?.length ?? 0)) {
-    throw new WorkerTaskError("Chat history for the requested usage is unavailable", "unavailable");
-  }
   const sources = operation.sessionFiles
     ? []
     : await listUsageCountedTranscriptSources(location.agentId, {
@@ -390,15 +398,30 @@ export async function executeUsageCostWorker(
   );
   // Read upgrade gaps before selecting expensive inputs; old live sources still own cache rows.
   const gapIds = operation.sessionFiles ? requestedFiles.map((file) => file.filePath) : undefined;
-  const [quarterGaps, sourceUpdates] = await readCacheOrEmpty<
-    readonly [Set<string>, Map<string, number> | undefined]
+  const [quarterGaps, sourceUpdates, behind] = await readCacheOrEmpty<
+    readonly [
+      Set<string>,
+      Map<string, number> | undefined,
+      ReturnType<typeof listBehindSessionUsageSourcesInDatabase>,
+    ]
   >(
     (db) => [
       listUsageCostQuarterGapsInDatabase(db, gapIds),
       readSessionUsageSourceUpdatesInDatabase(db, gapIds),
+      operation.sessionFiles
+        ? { rebuild: new Set<string>(), tails: [] }
+        : listBehindSessionUsageSourcesInDatabase(db),
     ],
-    () => [new Set<string>(), undefined],
+    () => [new Set<string>(), undefined, { rebuild: new Set<string>(), tails: [] }],
   );
+  // Rows behind only by appended events catch up from `applied_seq` without a re-parse.
+  if (behind.tails.length > 0) {
+    await host("write-quarters", { quarters: [], usage: behind.tails }, []);
+  }
+  // Other lagging usage rows are gaps: rebuilt from a current rollup row, otherwise from the transcript.
+  for (const key of behind.rebuild) {
+    quarterGaps.add(key);
+  }
   const minMtimeMs = operation.sessionFiles ? undefined : operation.startMs;
   const maxFiles =
     operation.maxFiles !== undefined &&
@@ -439,11 +462,22 @@ export async function executeUsageCostWorker(
       }
     }
   }
-  const selectedSources = [...sourcesByPath].filter(
-    ([key, source]) =>
-      quarterGaps.has(key) ||
-      (!currentSqlite.has(key) && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)),
+  // Sources whose usage rows lag their transcript, or that have none yet, go first.
+  const lagging = new Set(
+    [...sourcesByPath].flatMap(([key, source]) =>
+      behind.rebuild.has(key) ||
+      (source.kind === "sqlite" && sourceUpdates !== undefined && !sourceUpdates.has(key))
+        ? [key]
+        : [],
+    ),
   );
+  const selectedSources = [...sourcesByPath]
+    .filter(
+      ([key, source]) =>
+        quarterGaps.has(key) ||
+        (!currentSqlite.has(key) && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)),
+    )
+    .toSorted(([left], [right]) => Number(lagging.has(right)) - Number(lagging.has(left)));
   const deferredSources = maxFiles ? selectedSources.splice(maxFiles) : [];
   const files = operation.sessionFiles
     ? requestedFiles
@@ -501,8 +535,12 @@ export async function executeUsageCostWorker(
     });
     await pruner.flush();
   }
+  // Lagging rows first: the batch deadline leaves the rest for the next batch.
   const ordered = [...filesByPath.values()].toSorted(
-    (a, b) => a.size - b.size || a.filePath.localeCompare(b.filePath),
+    (a, b) =>
+      Number(lagging.has(b.filePath)) - Number(lagging.has(a.filePath)) ||
+      a.size - b.size ||
+      a.filePath.localeCompare(b.filePath),
   );
   const batchDeadline = maxFiles ? performance.now() + 10_000 : Infinity;
   let completedFiles = 0;
@@ -792,6 +830,13 @@ export async function executeUsageCostWorker(
   }
   await pruner.flush();
   await settleReadPacing();
+  const refreshResult = {
+    kind: "refresh" as const,
+    changed,
+    ...(requestedFiles.length !== (operation.sessionFiles?.length ?? 0)
+      ? { missingTranscripts: true as const }
+      : {}),
+  };
   const unreadableFiles = unreadable.size
     ? {
         unreadableFiles: [...unreadable].map(([sessionFile, error]) => ({
@@ -801,11 +846,10 @@ export async function executeUsageCostWorker(
       }
     : {};
   if (remaining.length === 0 && deferredSources.length === 0) {
-    return { kind: "refresh", changed, ...unreadableFiles };
+    return { ...refreshResult, ...unreadableFiles };
   }
   return {
-    kind: "refresh",
-    changed,
+    ...refreshResult,
     ...unreadableFiles,
     // Keep every requested alias pending even when scanning deduplicated physical keys.
     remainingFiles: [

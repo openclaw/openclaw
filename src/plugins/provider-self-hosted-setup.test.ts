@@ -232,7 +232,9 @@ describe("discoverOpenAICompatibleLocalModels", () => {
       apiKey: "self-hosted-test-key",
     });
 
-    expect(models).toEqual([expectedModel("Qwen/Qwen3-32B", { maxTokens: 32_768 })]);
+    expect(models).toEqual([
+      expectedModel("Qwen/Qwen3-32B", { maxTokens: 32_768, reasoning: true }),
+    ]);
     expectRequest(1, "http://127.0.0.1:8000/v1/models", {
       Authorization: "Bearer self-hosted-test-key",
     });
@@ -371,15 +373,13 @@ describe("configureOpenAICompatibleSelfHostedProviderNonInteractive", () => {
         { id: "deepseek-v4-flash", reasoning: true },
         { id: "nemotron-3-super", reasoning: true },
         { id: "Qwen/Qwen2.5-7B-Instruct", reasoning: false },
-        { id: "yk_nemotron-3-super", reasoning: true },
-        { id: "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", reasoning: true },
-        { id: "nemotron-3-ultra", reasoning: true },
         { id: "nvidia/nemotron-3-8b-chat-4k-sft", reasoning: false },
-        { id: "yk_deepseek_v4", reasoning: true },
         { id: "DeepSeek-V4-Flash", reasoning: true },
         { id: "DeepSeek-R1", reasoning: true },
-        { id: "local-reasoner", reasoning: true },
-        { id: "local-thinking", reasoning: true },
+        { id: "qwen3:32b", reasoning: true },
+        { id: "gpt-oss:20b", reasoning: true },
+        { id: "local-reasoner", reasoning: false },
+        { id: "local-thinking", reasoning: false },
         { id: "deepseek-chat", reasoning: false },
         { id: "plain-chat", reasoning: false },
       ];

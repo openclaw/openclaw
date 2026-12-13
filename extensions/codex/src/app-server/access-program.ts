@@ -1,5 +1,8 @@
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { defineCodexBuildState } from "../build-state.js";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
+import type { CodexAppServerClient } from "./client.js";
+import type { CodexAppServerModel } from "./models.js";
 
 /** A local admission failure, not a failed model request or credential. */
 export class CodexAccessProgramUnavailableError extends Error {}
@@ -31,4 +34,36 @@ export function resolveCodexCyberAccessProgram(
       : program === "standard"
         ? "standard"
         : undefined;
+}
+
+export const CODEX_MODEL_CACHE_TTL_MS = 300_000;
+
+export type CodexAccessProgramCatalog = {
+  account: string;
+  models: readonly CodexAppServerModel[];
+  listedAt: number;
+  isCurrent: () => boolean;
+};
+
+const accessProgramCatalogs = defineCodexBuildState(
+  "openclaw.codexAccessProgramCatalogs",
+  () => new WeakMap<CodexAppServerClient, CodexAccessProgramCatalog>(),
+)();
+
+export function rememberCodexAccessProgramCatalog(
+  client: CodexAppServerClient,
+  catalog: CodexAccessProgramCatalog,
+): void {
+  if (catalog.isCurrent()) {
+    accessProgramCatalogs.set(client, catalog);
+  }
+}
+
+export function readCodexAccessProgramCatalog(
+  client: CodexAppServerClient,
+): CodexAccessProgramCatalog | undefined {
+  const catalog = accessProgramCatalogs.get(client);
+  return catalog?.isCurrent() && performance.now() - catalog.listedAt < CODEX_MODEL_CACHE_TTL_MS
+    ? catalog
+    : undefined;
 }

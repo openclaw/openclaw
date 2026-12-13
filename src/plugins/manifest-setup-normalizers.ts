@@ -50,6 +50,9 @@ export function normalizeManifestActivation(value: unknown): PluginManifestActiv
   if (typeof value.onStartup === "boolean") {
     activation.onStartup = value.onStartup;
   }
+  if (value.agentHarnessesUseProviderId === true) {
+    activation.agentHarnessesUseProviderId = true;
+  }
   for (const key of [
     "onProviders",
     "onAgentHarnesses",

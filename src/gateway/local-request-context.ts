@@ -3,7 +3,6 @@ import { listAgentIds } from "../agents/agent-scope-config.js";
 import { loadRunReplyDispatchRuntime } from "../agents/prepared-run-reply-dispatch-runtime.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { withLocalAgentCronJobsRemoved } from "../cron/local-service.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   bindLegacyPluginSdkResourceHost,
@@ -92,8 +91,10 @@ async function createLocalGatewayRequestContext(
   const resourceHost = getLegacyPluginSdkResourceHost();
   const cron: GatewayCronServiceContract = {
     ...unavailableCron,
-    removeAgentJobsTransactional: async (agentId, commit) =>
-      await withLocalAgentCronJobsRemoved(agentId, params.getRuntimeConfig, commit),
+    removeAgentJobsTransactional: async (agentId, commit) => {
+      const { withLocalAgentCronJobsRemoved } = await import("../cron/local-service.js");
+      return await withLocalAgentCronJobsRemoved(agentId, params.getRuntimeConfig, commit);
+    },
   };
   const sessionEvents = new Set<string>();
   const chatRunState = createChatRunState();

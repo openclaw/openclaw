@@ -67,7 +67,6 @@ function registerClaudeSessionCatalog(api: OpenClawPluginApi): void {
   const provider: SessionCatalogProvider = {
     id: "claude",
     label: "Claude Code",
-    sessionEntryScope: { pluginOwnerId: api.id, cliBackend: CLAUDE_CLI_BACKEND_ID },
     supportsProcessHomeIsolation: true,
     automaticExportHosts: () => [CLAUDE_LOCAL_SESSION_HOST_ID],
     resolveCreateSession: ({ agentId }) =>

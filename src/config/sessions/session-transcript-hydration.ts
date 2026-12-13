@@ -77,7 +77,7 @@ const pendingHydrations = new WeakMap<SessionHistoryWorkerLane, Map<string, Pend
 function ownHydration(prepared: PreparedSessionTranscriptHydration) {
   freezeTranscriptSnapshot(prepared.snapshot);
   if (prepared.kind === "bounded") {
-    freezeTrustedJsonSnapshot(prepared.residentRows);
+    delete prepared.residentRows;
     freezeTrustedJsonSnapshot(prepared.transcript);
   }
   return Object.freeze(prepared);
@@ -344,28 +344,20 @@ export function prepareSessionTranscriptHydration(
     readerLane = lane ?? historyLane,
   ): Promise<PreparedSessionTranscriptHydration> => {
     const resolved = input.resolvedScope;
-    observeSessionTranscriptDatabase(
-      selectedTarget,
-      resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolved)),
-    );
+    const databasePath = resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolved));
+    observeSessionTranscriptDatabase(selectedTarget, databasePath);
     const retained = input.compaction ? undefined : retainedRead(input.transcript, resolved);
     if (retained) {
       return retained;
     }
-    // A full export is a fresh decode delivered to one reader.
-    if (!contextLimits) {
+    if (!contextLimits || "compaction" in contextLimits || input.compaction) {
       return owner.readTranscript(input, signal);
-    }
-    if ("compaction" in contextLimits || input.compaction) {
-      return owner.readTranscript(input, signal).then(ownHydration);
     }
     const load = () =>
       owner.readTranscript(input, signal).then((prepared) => {
-        ownHydration(prepared);
         retainRead(prepared, resolved);
-        return prepared;
+        return ownHydration(prepared);
       });
-    const databasePath = resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolved));
     const admittedSource = getSqliteDatabaseAdmissionSourceForPath(databasePath);
     const preparedSource = await prepareSqliteDatabaseAdmissionAsync({
       location: databasePath,

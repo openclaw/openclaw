@@ -400,4 +400,17 @@ describe("openclaw-exec-approval", () => {
 
     expect(container.querySelector("openclaw-modal-dialog")).toBeNull();
   });
+
+  it("returns focus to the supplied opener when focus moved before the dialog mounted", async () => {
+    const { approval } = await renderApproval();
+    const opener = container.appendChild(document.createElement("button"));
+    const laterFocus = container.appendChild(document.createElement("input"));
+    laterFocus.focus();
+
+    approval.show({ opener, pane: null });
+    const { dialog } = await getRenderedModalDialog(container);
+    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+
+    expect(document.activeElement).toBe(opener);
+  });
 });

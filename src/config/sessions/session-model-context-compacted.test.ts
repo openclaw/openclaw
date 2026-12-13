@@ -21,6 +21,7 @@ import type {
   CompactedContextWorkerInput,
   CompactedContextWorkerResult,
 } from "./session-model-context-compacted.test-support.js";
+import { MODEL_CONTEXT_PAGE_SIZE } from "./session-model-context-pages.js";
 import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-anchor-read.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 
@@ -208,6 +209,11 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               if (turn === 20 && kind === "prior-reset") {
                 add("old-reset", { type: "reset", reason: "new", firstKeptEntryId: "old-reset" });
               }
+              if (turn === 40 && kind === "prefix-rewrite") {
+                for (let marker = 0; marker < MODEL_CONTEXT_PAGE_SIZE; marker++) {
+                  add(`marker-${marker}`, { type: "label", targetId: "user-0", label: "history" });
+                }
+              }
               if (turn === 40 && kind === "prior-reset") {
                 add("old-compaction", {
                   type: "compaction",
@@ -286,6 +292,9 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       }
     });
     expect(actual.map((result) => result.json)).toEqual(expected);
+    if (kind === "compaction" || kind === "prefix-rewrite") {
+      expect(actual[0]!.temporaryActiveGroupSorts).toBe(0);
+    }
     if (kind === "prefix-rewrite") {
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[1]!.navigationRows).toBeGreaterThan(0);

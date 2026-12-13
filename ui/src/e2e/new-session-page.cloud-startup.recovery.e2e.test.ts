@@ -587,11 +587,12 @@ suite.define(() => {
       expectedLeafEntryId: null,
     });
     await waitForCommittedChatRoute(page);
+    await gateway.deferNext("chat.send");
     await gateway.rejectDeferred("chat.send", unavailableError("send outcome unknown"));
 
     const retainedTurn = page.locator(".chat-group.user", { hasText: message });
-    await retainedTurn.locator("time.chat-group-timestamp").waitFor();
-    await pollCount(retainedTurn.locator(".chat-send-status")).toBe(0);
+    await pollLocatorText(retainedTurn.locator(".chat-send-status")).toContain("Waiting to send");
+    await pollCount(retainedTurn.locator("time, .chat-send-status button")).toBe(0);
     expect(new URL(page.url()).pathname).toBe(controlUiSessionPath(sessionKey));
     expect(await readRecovery(page)).toMatchObject({
       phase: "sending",
@@ -602,10 +603,11 @@ suite.define(() => {
       attachments: [{ fileName: "pixel.png", content: ONE_PIXEL_PNG_B64 }],
       target: { kind: "profile", profileId: "aws" },
     });
-    await gateway.deferNext("chat.send");
     await replaceGatewayClient(page);
     const replay = await gateway.waitForRequest("chat.send", { after: 1 });
     expect(replay.params).toEqual(firstSend.params);
+    await pollLocatorText(retainedTurn.locator(".chat-send-status")).toContain("Sending…");
+    await pollCount(retainedTurn.locator("time, .chat-send-status button")).toBe(0);
     await expectPastedPngImage(retainedTurn.locator("img.chat-message-image"));
     const followUp = page.locator(".agent-chat__composer-combobox textarea");
     await pollDisabled(followUp).toBe(false);

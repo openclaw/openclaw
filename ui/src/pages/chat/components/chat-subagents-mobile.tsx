@@ -150,6 +150,7 @@ export function ChatSubagentsMobileList(props: ChatSubagentsMobileListProps) {
   return (
     <div
       class="chat-subagents-mobile"
+      tabindex="-1"
       style={{ padding: props.emptyLoading ? "0" : undefined }}
       ref={[(element) => props.listRef?.(element, firstButton), elementRef(props.onScrollPortRef)]}
       aria-busy={props.loading ? "true" : "false"}

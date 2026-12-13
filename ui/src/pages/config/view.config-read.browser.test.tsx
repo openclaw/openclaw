@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { ADVANCED_EXCLUDED_SECTIONS, configSectionKeysForPage } from "./config-sections.ts";
 import {
@@ -7,6 +8,7 @@ import {
   renderConfigInto,
   renderConfigView,
 } from "./config-view.test-support.tsx";
+import { ConfigReadBoundary } from "./view-readiness.tsx";
 
 const schema = {
   type: "object",
@@ -51,6 +53,32 @@ it("renders and retries a failed initial configuration read", async () => {
   renderConfigInto(props, container);
   await waitForSolid(() => expect(container.querySelector(".config-content input")).not.toBeNull());
   expect(container.querySelector('.config-content-callout [role="alert"]')).toBeNull();
+});
+
+it("offers the standard read Retry without a focus region", async () => {
+  const retry = vi.fn();
+  const { container } = mountSolid(() => (
+    <ConfigReadBoundary
+      config={{
+        configRead: Promise.resolve({ ok: false, error: "Configuration request failed" }),
+        configLoaded: false,
+        configRecoveryError: null,
+        onRetryConfig: retry,
+        configReadAccess: "available",
+        connected: true,
+        loading: false,
+      }}
+    >
+      Settings
+    </ConfigReadBoundary>
+  ));
+  const button = await waitForSolid(() => {
+    const candidate = container.querySelector<HTMLButtonElement>('[role="alert"] button');
+    expect(candidate?.textContent).toBe("Retry");
+    return candidate!;
+  });
+  button.click();
+  expect(retry).toHaveBeenCalledOnce();
 });
 
 it("keeps a loaded editor mounted and locked during configuration refresh", async () => {

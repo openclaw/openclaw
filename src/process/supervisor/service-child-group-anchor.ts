@@ -4,13 +4,19 @@ import { closeSync } from "node:fs";
 import { createRequire, flushCompileCache } from "node:module";
 import { Socket } from "node:net";
 import type { Readable } from "node:stream";
+import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type * as lineageWriter from "../../node-host/node-worker-lineage-completion.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { monotonicNow, remainingMonotonicMs as left } from "../../shared/monotonic-time.js";
+import { getProcessInstanceStartTime } from "../../shared/pid-alive.js";
 import { enterAgentExecCgroup } from "../linux-exec-cgroup.js";
 import { spawnWithInheritedOomScore } from "../linux-oom-score-spawn.js";
 import { releaseProcessStdin } from "../release-stdin.js";
+import {
+  terminateRetainedProcessGroup,
+  type BrokerChildGroupIdentity,
+} from "../spawn-broker/cleanup.js";
 import { serializeBrokerError } from "../spawn-broker/protocol.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS, ROOT_EXIT_OUTPUT_GRACE_MS } from "./cancellation-policy.js";
 import type { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
@@ -47,6 +53,8 @@ export function runServiceChildGroupAnchor(): void {
   let sequence = 0;
   let lastHostSequence = 0;
   let command: ChildProcess | undefined;
+  let payloadGroup: BrokerChildGroupIdentity | undefined;
+  let groupStop: ReturnType<typeof terminateRetainedProcessGroup> | undefined;
   let lineageCompletion: typeof lineageWriter | undefined;
   let inheritedLineageClosed = false;
   let workerStarted = false;
@@ -62,6 +70,7 @@ export function runServiceChildGroupAnchor(): void {
   let lineageObservationFailed = false;
   let markHostLineageClosed: (() => void) | undefined;
   let forceCleanup = false;
+  let forcedAtCompletion = false;
   let parentLost = false;
   const forceCleanupRequested = createDeferredCore();
   const lineageDone = createDeferredCore();
@@ -87,10 +96,6 @@ export function runServiceChildGroupAnchor(): void {
   };
 
   const finish = (code: number) => finishAnchorTransport(control, code);
-  // A group signal misses descendants that left the group (setsid, GNU timeout).
-  // Signal only those, while the tree still links them to the command; group
-  // members keep their single group signal. A double fork that reparented away
-  // is not found.
   const signalEscapedDescendants = (signal: "SIGTERM" | "SIGKILL") => {
     const descendants = new Set(describeReleasedProcesses(command?.pid)?.map(({ pid }) => pid));
     const escaped = describeLiveProcesses(
@@ -99,9 +104,7 @@ export function runServiceChildGroupAnchor(): void {
     for (const { pid } of escaped ?? []) {
       try {
         process.kill(pid, signal);
-      } catch {
-        // Already gone.
-      }
+      } catch {}
     }
   };
 
@@ -114,8 +117,6 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     if (start.treeOwnership === "linux-subreaper") {
-      // Never exchange owner death for descendant extinction. Startup failure
-      // before admission has no application root; every admitted scope must drain.
       if (command && !descendantsReaped) {
         throw new Error("native owner cannot close before descendant extinction");
       }
@@ -127,6 +128,7 @@ export function runServiceChildGroupAnchor(): void {
       await send({
         type: "closing",
         reason,
+        ...(forcedAtCompletion && { forced: true }),
         ...(descendantsReaped ? { descendantsReaped: true } : {}),
       });
       const acknowledged = await Promise.race([
@@ -137,22 +139,16 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     state = "closed";
-    // Retained hosts have no observer outside this group. Killing the local
-    // reader with unresolved lineage must not certify escaped descendants gone.
     if (hardKill && start.lineageFd === undefined && !lineageClosed) {
       process.kill(0, "SIGKILL");
       return;
     }
-    // Kernel acceptance is not host consumption. Keep the read side alive so a
-    // crossing cancellation cannot destroy the host's unread closing receipt.
     const requiresAcknowledgement = start.acknowledgeClosing === true;
     closingSequence = requiresAcknowledgement ? sequence + 1 : undefined;
     const remainingMs = deadline - monotonicNow();
     if (remainingMs > 0) {
-      void send({ type: "closing", reason }).then(
+      void send({ type: "closing", reason, ...(forcedAtCompletion && { forced: true }) }).then(
         () => {
-          // --no-restart can retain an old host across replacement of these workers.
-          // Preserve its prior protocol until restart; new hosts always request ACKs.
           if (!requiresAcknowledgement) {
             retirementReady.resolve(true);
           }
@@ -179,16 +175,15 @@ export function runServiceChildGroupAnchor(): void {
     }
   };
 
-  const reportStartupFailure = async (error: string | Error, hardKill = false) => {
+  const reportStartupFailure = async (cause: unknown, hardKill = false) => {
+    const error = toErrorObject(cause, "Service child failed to start");
     closeInheritedLineage();
     await send({
       type: "startup-error",
       anchorPid: process.pid,
-      error: error instanceof Error ? error.message : error,
-      ...(error instanceof Error ? { errorDetails: serializeBrokerError(error) } : {}),
+      error: error.message,
+      errorDetails: serializeBrokerError(error),
     });
-    // A write callback only proves kernel acceptance. Keep the exact anchor alive until the
-    // host records the authoritative spawn failure and acknowledges it on this same channel.
     await Promise.race([startupErrorAcknowledged.promise, retirementReady.promise]);
     if (subreaper) {
       while (!(descendantsReaped = subreaper.drain("SIGKILL"))) {
@@ -199,7 +194,7 @@ export function runServiceChildGroupAnchor(): void {
   };
 
   const requestCleanup = async (
-    reason: "cancel" | "lineage-lost" | "parent-lost",
+    reason: Extract<ServiceChildAnchorMessage, { type: "closing" }>["reason"],
     signal: "SIGTERM" | "SIGKILL" = "SIGTERM",
   ) => {
     if (!start || state === "closed") {
@@ -214,6 +209,7 @@ export function runServiceChildGroupAnchor(): void {
     if (state === "closing") {
       forceCleanup ||= force;
       if (forceCleanup) {
+        groupStop?.force();
         forceCleanupRequested.resolve();
       }
       return;
@@ -224,17 +220,30 @@ export function runServiceChildGroupAnchor(): void {
       await reportStartupFailure("command startup cancelled before spawn", true);
       return;
     }
+    if (payloadGroup && !subreaper) {
+      try {
+        groupStop ??= terminateRetainedProcessGroup(payloadGroup, force ? "SIGKILL" : "SIGTERM");
+        if (force) {
+          groupStop.force();
+        }
+        await groupStop.settled;
+        await rootExited.promise;
+        await rootResultDelivery;
+        await closeAuthority(reason, forceCleanup || !lineageClosed);
+      } catch (error) {
+        await send({ type: "result-error", error: String(error) });
+        finish(1);
+      }
+      return;
+    }
     const deadline = monotonicNow() + GRACEFUL_CANCEL_TIMEOUT_MS;
     const termGraceDone = delay(GRACEFUL_CANCEL_TIMEOUT_MS);
     if (!start.ownedWorker && !forceCleanup && rootExit && pendingOutput.size > 0) {
-      // Preserve inherited diagnostics after root exit within the same cleanup budget.
       await Promise.race([rootSettledDone.promise, termGraceDone, forceCleanupRequested.promise]);
     }
     if (subreaper) {
       try {
         while (!subreaper.drain(forceCleanup || left(deadline) <= 0 ? "SIGKILL" : "SIGTERM")) {
-          // Yield so the runtime can consume its one direct root. Adopted children stay
-          // with the native wait owner even after the caller gives up waiting.
           await delay(10, true);
         }
         descendantsReaped = true;
@@ -242,8 +251,6 @@ export function runServiceChildGroupAnchor(): void {
         await rootResultDelivery;
         await rootSettledDone.promise;
         if (parentLost && start.terminateOnHostLoss) {
-          // The vanished host cannot report lineage EOF. Native adoption has
-          // already joined every descendant, so no host receipt is needed here.
           lineageClosed = true;
           lineageDone.resolve();
         }
@@ -255,10 +262,7 @@ export function runServiceChildGroupAnchor(): void {
           let recorded = false;
           try {
             recorded = lineageCompletion.recordNodeWorkerDescendantsReaped(start.cleanupBinding);
-          } catch {
-            // The live host can still consume this exact kernel proof. A new
-            // supervisor must retain custody without the separate durable fact.
-          }
+          } catch {}
           if (!recorded) {
             await send({
               type: "output",
@@ -270,8 +274,6 @@ export function runServiceChildGroupAnchor(): void {
         }
         await closeAuthority(reason, false);
       } catch (error) {
-        // Failed native custody remains owned and unknown. Transport closure must
-        // not turn a denied signal or failed durable write into a closing receipt.
         await send({
           type: "result-error",
           error: error instanceof Error ? error.message : String(error),
@@ -291,17 +293,13 @@ export function runServiceChildGroupAnchor(): void {
       if (!lineageClosed) {
         killOwnedProcessGroupMembers();
       }
-      // Nested command relays can outlive the application. Keep their reader alive
-      // until they close lineage; killing this observer would discard that custody.
       await settled;
       await rootResultDelivery;
       let lineageRecorded = false;
       if (rootExit && lineageClosed && lineageCompletion) {
         try {
           lineageRecorded = lineageCompletion.recordNodeWorkerLineageSettled(start.cleanupBinding);
-        } catch {
-          // An unrecorded completion remains unknown to the next node host.
-        }
+        } catch {}
       }
       if (!lineageRecorded) {
         await send({
@@ -319,7 +317,6 @@ export function runServiceChildGroupAnchor(): void {
     }
     if (!forceCleanup) {
       signalEscapedDescendants("SIGTERM");
-      // The anchor catches its own signal while every command-group member receives it.
       process.kill(0, "SIGTERM");
       await Promise.race([lineageDone.promise, termGraceDone, forceCleanupRequested.promise]);
     }
@@ -327,23 +324,18 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     if (lineageClosed && !rootExit && !forceCleanup) {
-      // Cleanup already owns the group. A normal root exit may race lineage EOF,
-      // but the short observation window must not replace the configured TERM grace.
       await Promise.race([rootExited.promise, termGraceDone, forceCleanupRequested.promise]);
     }
     if (state !== "closing" || !start) {
       return;
     }
     if (rootExit && !forceCleanup) {
-      // Output can outlive lineage and the root. It may preserve the authentic root
-      // result only within the existing TERM grace, and KILL must wake this wait.
       await Promise.race([rootSettledDone.promise, termGraceDone, forceCleanupRequested.promise]);
       if (state !== "closing" || !start) {
         return;
       }
     }
     for (;;) {
-      // Process and control events can change these facts during the awaited observation.
       if (forceCleanup || !rootExit || pendingOutput.size > 0 || !lineageClosed) {
         break;
       }
@@ -351,8 +343,6 @@ export function runServiceChildGroupAnchor(): void {
       if (remainingMs <= 0) {
         break;
       }
-      // This census only schedules retirement or escalation; it cannot certify closure.
-      // The outside-group host must observe kernel group disappearance after we exit.
       if (hasLiveOwnedProcessGroupMembers(remainingMs) === false) {
         await closeAuthority(reason, false, deadline);
         return;
@@ -363,28 +353,54 @@ export function runServiceChildGroupAnchor(): void {
       }
       await Promise.race([delay(nextObservationMs), forceCleanupRequested.promise]);
     }
-    // Forced retirement needs the same bounded receipt join, even after TERM
-    // grace expires. Only the outside-group host can certify extinction after KILL.
     signalEscapedDescendants("SIGKILL");
     await closeAuthority(reason, true);
   };
 
-  // Hand-off is never a signal path: survivors keep running, and this owner
-  // stops observing them before it exits. Cancellation that started first wins.
-  const releaseDescendants = async () => {
-    if (!start?.releaseOnRootExit || start.ownedWorker || !command || state !== "active") {
+  const settleDescendants = async () => {
+    if (!start || start.ownedWorker || !command || state !== "active") {
+      return;
+    }
+    if (payloadGroup) {
+      if (rootExit?.code !== 0 || rootExit.signal) {
+        return;
+      }
+      try {
+        const reaped = subreaper?.drain();
+        if (!reaped && (!subreaper || start.releaseOnRootExit)) {
+          groupStop ??= terminateRetainedProcessGroup(payloadGroup, "SIGKILL");
+          await groupStop.settled;
+          forcedAtCompletion = groupStop.signaled;
+          if (state !== "active") {
+            return;
+          }
+        } else {
+          forcedAtCompletion = !reaped;
+        }
+        if (reaped || !start.releaseOnRootExit) {
+          await requestCleanup(
+            forcedAtCompletion ? "cancel" : "lineage-closed",
+            forcedAtCompletion ? "SIGKILL" : "SIGTERM",
+          );
+          return;
+        }
+      } catch {
+        forcedAtCompletion = true;
+        await requestCleanup("cancel", "SIGKILL");
+        return;
+      }
+    }
+    if (!start.releaseOnRootExit) {
       return;
     }
     const survivors = describeReleasedProcesses(command.pid, subreaper?.children());
     if (!survivors) {
-      // Unaccounted processes must not escape: without a census, stop the tree instead.
       void requestCleanup("cancel");
       return;
     }
     state = "closed";
     closingSequence = sequence + 1;
-    await send({ type: "released", survivors });
-    // The receipt is consumed before transport closure, like a closing receipt.
+    await send({ type: "released", survivors, ...(forcedAtCompletion && { forced: true }) });
     await Promise.race([retirementReady.promise, delay(GRACEFUL_CANCEL_TIMEOUT_MS)]);
     closeFds(start.parentLineageFds);
     ownedLineage?.destroy();
@@ -394,7 +410,6 @@ export function runServiceChildGroupAnchor(): void {
       control && !control.destroyed ? once(control, "close").catch(() => undefined) : undefined;
     finish(0);
     await Promise.race([transportClosed, delay(GRACEFUL_CANCEL_TIMEOUT_MS)]);
-    // The owner exits on its own once the output its survivors still hold closes.
     await drained;
   };
 
@@ -440,7 +455,7 @@ export function runServiceChildGroupAnchor(): void {
       return;
     }
     if (message.type === "release") {
-      void releaseDescendants();
+      void settleDescendants();
       return;
     }
     if (message.type === "worker-close") {
@@ -518,7 +533,6 @@ export function runServiceChildGroupAnchor(): void {
     socket.once("close", onControlLoss);
     socket.once("error", onControlLoss);
     if (process.versions.bun) {
-      // Attach readers before adoption; end() must shut down the transport after the ACK.
       // SAFETY: Bun 1.4+ uses this fd overload for its own inherited stdio.
       (socket as Socket & { connect(options: { fd: number }): Socket }).connect({ fd: controlFd });
     }
@@ -526,8 +540,6 @@ export function runServiceChildGroupAnchor(): void {
     if (next.executionIntent === "agent-tool") {
       enterAgentExecCgroup(next.executionScopeKey);
     }
-    // Prepare before launch: loading this writer during TERM consumes cleanup grace
-    // and can race a source loader's compiler receiving the same group signal.
     lineageCompletion =
       next.ownedWorker && (typeof WORKER_DEPLOY_BUILD !== "boolean" || !WORKER_DEPLOY_BUILD)
         ? await import("../../node-host/node-worker-lineage-completion.js").catch(() => undefined)
@@ -543,7 +555,7 @@ export function runServiceChildGroupAnchor(): void {
         }
         subreaper = nativeOwner.acquireLinuxChildSubreaper();
       } catch (error) {
-        await reportStartupFailure(error instanceof Error ? error : String(error));
+        await reportStartupFailure(error);
         return;
       }
     }
@@ -587,27 +599,33 @@ export function runServiceChildGroupAnchor(): void {
         env: start.env,
         argv0: start.argv0,
         stdio,
-        detached: false,
+        detached: start.detachedPayload === true,
         windowsHide: true,
       });
       if (command.pid) {
+        if (start.detachedPayload) {
+          const root = command;
+          payloadGroup = {
+            pid: command.pid,
+            startedAt: getProcessInstanceStartTime(command.pid),
+            isLeaderAlive: () => root.exitCode === null && root.signalCode === null,
+          };
+        }
         subreaper?.retainSpawnedChild(command.pid, command);
       }
-      // Failed Bun spawns have no stdio. Preserve the spawn error before checking lineage.
       await once(command, "spawn");
     } catch (error) {
-      await reportStartupFailure(error instanceof Error ? error : String(error));
+      await reportStartupFailure(error);
       return;
     }
+    const cleanupOnLineageEnd = !start.releaseOnRootExit && !start.detachedPayload;
     const markLineageClosed = () => {
       if (lineageClosed || lineageObservationFailed) {
         return;
       }
       lineageClosed = true;
       lineageDone.resolve();
-      if (state === "active" && !start?.releaseOnRootExit) {
-        // Programs can close inherited descriptors while still running. Keep this
-        // observer waiting for the direct child's exit before reclaiming descendants.
+      if (state === "active" && cleanupOnLineageEnd) {
         void (async () => {
           await rootExited.promise;
           if (state !== "active") {
@@ -619,19 +637,14 @@ export function runServiceChildGroupAnchor(): void {
           if (state !== "active") {
             return;
           }
-          // Root settlement can only complete after output EOF. If lineage is gone
-          // while output remains owned by a descendant, cleanup must reclaim the group.
           void requestCleanup("lineage-lost");
         })();
       }
     };
     if (start.lineageFd !== undefined) {
-      // Install the notification consumer before releasing the duplicate writer;
-      // actual EOF is observed by the host even when this group is killed.
       markHostLineageClosed = markLineageClosed;
       closeInheritedLineage();
     } else {
-      // Retained --no-restart hosts still delegate observation to the anchor.
       // SAFETY: without a host descriptor, commandStdio reserves this entry as a pipe.
       const lineage = command.stdio[lineageFd] as Readable | null;
       if (!lineage) {
@@ -664,14 +677,13 @@ export function runServiceChildGroupAnchor(): void {
       rootSettlementStarted = true;
       await rootResultDelivery;
       rootSettledDone.resolve();
-      if (lineageClosed && state === "active" && !start?.releaseOnRootExit) {
+      if (lineageClosed && state === "active" && cleanupOnLineageEnd) {
         await requestCleanup("lineage-lost");
       }
     };
     const outputCommand = command;
     releaseOutput = (["stdout", "stderr"] as const).map((stream) =>
       relayCommandOutput(outputCommand[stream]!, process[stream], () => {
-        // Bun may need an explicit half-close; ENOTCONN after its own is harmless.
         shutdownOutput?.(stream === "stdout" ? 1 : 2, 1);
         pendingOutput.delete(stream);
         void settleRoot();
@@ -679,8 +691,6 @@ export function runServiceChildGroupAnchor(): void {
     );
     if (start.stdinMode !== "inherit" && command.stdin) {
       const destination = command.stdin;
-      // EOF and control use independent pipes. Hold EOF until the host explicitly
-      // ends input; a dead host must be killed without becoming a protocol reply.
       const endInput = () => {
         if (!start?.terminateOnHostLoss || inputEndRequested) {
           destination.end();
@@ -703,7 +713,6 @@ export function runServiceChildGroupAnchor(): void {
       };
       destination.once("error", stopInput);
       destination.once("close", stopInput);
-      // Own EOF explicitly: pipe's default end check initializes global Bun output writers.
       process.stdin.pipe(destination, { end: false });
       if (process.stdin.readableEnded) {
         endInput();
@@ -713,7 +722,7 @@ export function runServiceChildGroupAnchor(): void {
     }
     command.once("error", (error) => {
       if (state === "starting") {
-        void reportStartupFailure(error.message);
+        void reportStartupFailure(error);
       }
     });
     if (start.ownedWorker) {
@@ -734,22 +743,16 @@ export function runServiceChildGroupAnchor(): void {
     }
     command.once("exit", (code, signal) => {
       rootExit = { code, signal };
-      // The host gates public settlement on output EOF, so record the authentic root
-      // result before cleanup can hard-close an output-holding descendant.
       rootResultDelivery = send({ type: "root-result", code, signal });
       rootExited.resolve();
       void settleRoot();
-      if (start?.releaseOnRootExit && state === "active") {
-        // Root exit ends foreground ownership. Deliver its result and output tail
-        // within the host's completion grace, then hand off what still runs.
+      if (start?.releaseOnRootExit && !start.terminateOnHostLoss && state === "active") {
         void (async () => {
           await Promise.race([rootSettledDone.promise, delay(ROOT_EXIT_OUTPUT_GRACE_MS)]);
           await rootResultDelivery;
-          await releaseDescendants();
+          await settleDescendants();
         })();
       }
-      // Worker death retires its scope, but an ordinary command may deliberately
-      // leave background descendants. Their lineage still owns natural completion.
       if (subreaper && start?.ownedWorker && state === "active") {
         void requestCleanup("lineage-lost");
       }
@@ -795,7 +798,6 @@ export function runServiceChildGroupAnchor(): void {
 }
 
 if (process.argv[2] === "--internal-worker-prewarm") {
-  // Warm the host graph, including preparation imports, without acquiring custody.
   if (typeof WORKER_DEPLOY_BUILD !== "boolean" || !WORKER_DEPLOY_BUILD) {
     await import("../../node-host/node-worker-lineage-completion.js");
     if (process.platform === "linux") {

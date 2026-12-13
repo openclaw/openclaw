@@ -557,6 +557,7 @@ it("rejects duplicate ordinary keys introduced after store admission before filt
       expect((await listRows(projection, opts)).sessions).toHaveLength(2);
       const duplicate = { agentId: "main", storePath: secondary, sessionKey: key };
       replaceSessionEntrySync(duplicate, { sessionId: "duplicate", updatedAt: Date.now() + 1 });
+      expect(projection.exactSharingTarget(cfg, { agentId: "main", key })).toBeUndefined();
       await expect(listRows(projection, { ...opts, limit: 1, offset: 1 })).rejects.toThrow(
         "duplicate rows resolve to canonical session key",
       );

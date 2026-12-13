@@ -336,9 +336,6 @@ export function registerCodexSessionCatalog(params: {
   const provider: SessionCatalogProvider = {
     id: "codex",
     label: "Codex",
-    sessionEntryScope: {
-      pluginFields: { pluginId: "codex", fields: ["supervision", "sessionCatalog"] },
-    },
     supportsProcessHomeIsolation: true,
     automaticExportHosts: async ({ agentId, allowProcessHomeFallback }) =>
       (await catalogHomes(agentId, allowProcessHomeFallback))

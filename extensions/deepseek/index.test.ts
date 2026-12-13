@@ -331,3 +331,32 @@ it("publishes configured DeepSeek models through plugin-owned catalog augmentati
     { ...model, provider: "deepseek" },
   ]);
 });
+
+it("shapes thinking for a listed DeepSeek reasoning row the bundled catalog does not name", async () => {
+  const seen: Array<Record<string, unknown>> = [];
+  const streamFn: StreamFunction<"openai-completions"> = (streamModel, _context, options) => {
+    const payload: Record<string, unknown> = { model: streamModel.id, messages: [] };
+    options?.onPayload?.(payload, streamModel);
+    seen.push(payload);
+    const stream = createAssistantMessageEventStream();
+    queueMicrotask(() => stream.end());
+    return stream;
+  };
+  const wrapped = expectDefined(
+    createDeepSeekV4ThinkingWrapper(streamFn as never, "high" as never),
+    "DeepSeek thinking wrapper",
+  );
+  const base = {
+    api: "openai-completions",
+    provider: "deepseek",
+    baseUrl: "https://api.deepseek.com",
+  };
+  await wrapped(
+    { ...base, id: "deepseek-v5-preview", reasoning: true } as never,
+    { messages: [] },
+    {},
+  );
+  await wrapped({ ...base, id: "deepseek-chat", reasoning: false } as never, { messages: [] }, {});
+  expect(seen[0]).toMatchObject({ thinking: { type: "enabled" }, reasoning_effort: "high" });
+  expect(seen[1]).not.toHaveProperty("thinking");
+});

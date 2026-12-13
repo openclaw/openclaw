@@ -14,8 +14,6 @@ export type RuntimeConfigValueFact = {
   fingerprint: string;
   facts: ReturnType<typeof serializeConfigResolutionFacts>;
 };
-// Diagnostic callers stop at their raw revision; this owner accepts config objects.
-// Only immutable identities share hashes across reads.
 const immutableConfigHashes = new WeakMap<OpenClawConfig, string>();
 
 export function hashRuntimeConfigValue(value: OpenClawConfig): string {
@@ -31,7 +29,6 @@ export function hashRuntimeConfigValue(value: OpenClawConfig): string {
   return fingerprint;
 }
 
-// A detached publication value proves reuse across mutable clones without trusting their identity.
 export function prepareRuntimeConfigValueFact(
   config: OpenClawConfig,
   previous: RuntimeConfigValueFact | null,
@@ -49,7 +46,6 @@ export function prepareRuntimeConfigValueFact(
         facts,
       };
     } catch (error) {
-      // Symbols can be serialized by the existing hash contract, but cannot be cloned.
       if (!(error instanceof Error && error.name === "DataCloneError")) {
         throw error;
       }

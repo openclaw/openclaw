@@ -7,6 +7,7 @@ import {
   persistSessionTranscriptTurn,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import { addSessionMember } from "../../config/sessions/session-sharing-store.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { refreshCostUsageCacheForAgent as refreshUsage } from "../../infra/session-cost-usage-aggregation.js";
@@ -15,7 +16,10 @@ import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runti
 import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
 import type { CostUsageSummary } from "../../infra/session-cost-usage.types.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
-import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import {
+  openOpenClawAgentDatabase,
+  resolveIncognitoOpenClawAgentSqlitePath,
+} from "../../state/openclaw-agent-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -23,7 +27,9 @@ import { createDirectChatContext } from "../server-chat.agent-events.test-helper
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createResidentSessionRowReader } from "../session-row-projection.test-support.js";
 import { createProfileSessionEntryFilter } from "../session-sharing-read.js";
+import * as sessionUtilsList from "../session-utils-list.js";
 import type { GatewayClient } from "./types.js";
+import * as usageOverviewSql from "./usage-overview-sql.js";
 import * as usageResultCache from "./usage-result-cache.js";
 import * as usageSessionSelection from "./usage-session-selection.js";
 import {
@@ -163,6 +169,24 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
               return { message, now: timestamp };
             }),
           });
+          if (index % 6 === 1) {
+            // Usage without a timestamp counts in All time totals, never on a day or hour.
+            await persistSessionTranscriptTurn(scope, {
+              cwd: state.workspaceDir,
+              updateMode: "none",
+              messages: [
+                {
+                  message: {
+                    ...usageMessage(500 + index, base, provider === "fixture" ? 0 : 0.004, 5),
+                    provider,
+                    model: `${model}-untimed`,
+                    content: [{ type: "toolCall", id: "u1", name: "grep", arguments: {} }],
+                  },
+                  now: base,
+                },
+              ],
+            });
+          }
           if (index % 7 === 2) {
             // A Code Mode turn: its control calls are not tools, the inner call counts as itself.
             await persistSessionTranscriptTurn(scope, {
@@ -224,6 +248,20 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           });
         }
       }
+      // The appends above stamp every event; an imported transcript can carry turns without a
+      // time. The refresh rebuilds those sessions' rows from the stripped events.
+      for (const agentId of ["main", "opus"]) {
+        openOpenClawAgentDatabase({ agentId }).db.exec(`
+          UPDATE transcript_events
+            SET event_json = json_remove(event_json, '$.timestamp', '$.message.timestamp')
+            WHERE event_json LIKE '%-untimed"%';
+          UPDATE session_usage_sources
+            SET rollup_facts = replace(rollup_facts, '"version":${USAGE_COST_ROLLUP_VERSION},', '"version":12,');
+          UPDATE cache_entries
+            SET value_json = replace(value_json, '{"version":${USAGE_COST_ROLLUP_VERSION},', '{"version":12,')
+            WHERE scope = 'session-cost-usage-rollup-v3';`);
+        await refreshUsage({ config: getRuntimeConfig(), agentId, waitForRefresh: true });
+      }
       const request = {
         agentScope: "all",
         projection: "overview",
@@ -234,8 +272,8 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
       // The per-session path, read fresh as a request that cannot use the SQL path reads it.
       const perSession = async (params: Record<string, unknown>) => {
         const fallback = vi
-          .spyOn(usageSessionSelection, "hasIncognitoUsageSessions")
-          .mockReturnValue(true);
+          .spyOn(usageOverviewSql, "loadUsageOverviewSqlAgents")
+          .mockResolvedValue(undefined);
         const uncached = vi
           .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
           .mockImplementation((snapshot) => snapshot.load());
@@ -246,7 +284,9 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           uncached.mockRestore();
         }
       };
-      const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(now);
+      const kolkataDate = (at: number) =>
+        new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(at);
+      const today = kolkataDate(now);
       const comparable = ({ updatedAt: _updatedAt, cacheStatus, ...result }: SessionsUsageResult) =>
         settled({ ...result, cacheStatus: { ...cacheStatus, refreshedAt: undefined } });
       for (const groupBy of ["family", "instance"]) {
@@ -277,18 +317,49 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           { sort: "cost", selectedSessions: ["agent:main:summed-main-8-earlier"] },
           // A one-day range (Today) has a single day bucket.
           { startDate: today, endDate: today },
-        ]) {
+          // All time: the days start at the store's first quarter, and untimestamped usage
+          // counts in the totals, models, tools, and messages.
+          { range: "all" },
+          { range: "all", sort: "tokens", offset: 3, selectedDays: [today] },
+          // A person picked in the overview sums in the same read; the picker keeps everyone.
+          { creatorKey: JSON.stringify(["profile", ada.id]) },
+          { range: "all", creatorKey: JSON.stringify(["agent", "main"]), sort: "cost" },
+          { creatorKey: '["unknown"]', selectedDays: [today] },
+          // A chart click: the dates narrow the table, its sums, and the groups; the calendar
+          // and the filter options keep the whole population.
+          { selectedDays: [today] },
+          { sort: "tokens", offset: 3, selectedDays: [today, kolkataDate(now - 2 * 86_400_000)] },
+          { selectedDays: [today], selectedSessions: ["agent:main:dashboard:summed-main-4"] },
+          { sort: "cost", selectedDays: ["2000-01-01"] },
+        ] as Array<
+          Record<string, unknown> & { selectedSessions?: string[]; selectedDays?: string[] }
+        >) {
           const params = { ...request, groupBy, ...order };
           const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");
+          const selection = vi.spyOn(usageSessionSelection, "selectUsageSessions");
           const summed = await readUsage(params);
           const results = await Promise.all(worker.mock.results.map((result) => result.value));
+          const loaded = await Promise.all(selection.mock.results.map((result) => result.value));
           worker.mockRestore();
+          selection.mockRestore();
           const label = JSON.stringify({ groupBy, ...order });
-          // Both groupings sum in SQL; instance rows include unowned history as its own rows.
+          // Both groupings sum in SQL, each agent in one read; instance rows include unowned
+          // history as its own rows.
           expect(
             results.filter((result) => result.kind === "overview-sql" && "report" in result),
             label,
           ).toHaveLength(2);
+          expect(
+            results.filter((result) => result.kind === "overview-sql"),
+            label,
+          ).toHaveLength(2);
+          // Rows load for the table page and the selection only; a date selection with a
+          // session selection also loads the rows the dates match.
+          expect(loaded.flat().length, label).toBeLessThanOrEqual(
+            (order.selectedDays && order.selectedSessions
+              ? summed.overview!.tableSessionCount
+              : summed.sessions.length) + (order.selectedSessions?.length ?? 0),
+          );
           expect(comparable(summed), label).toEqual(comparable(await perSession(params)));
         }
       }
@@ -298,6 +369,12 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
         { name: "exec", count: 4 },
         { name: "read", count: 4 },
       ]);
+      // Untimestamped usage is outside every bounded range and inside All time.
+      const allTime = await readUsage({ ...request, groupBy: "family", range: "all" });
+      expect(allTime.totals.totalTokens - families.totals.totalTokens).toBe(
+        [1, 7, 13].reduce((sum, index) => sum + 2 * (500 + index), 0),
+      );
+      expect(allTime.aggregates.tools.tools).toContainEqual({ name: "grep", count: 6 });
       const { projection: _projection, ...costRequest } = request;
       // Rows development builds wrote at version 14 (here with an older count of Code Mode
       // wrappers) are summed as stored by every reader, never hidden until a rescan.
@@ -356,7 +433,8 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
         expect(rebuilt.partial).toBeUndefined();
         expect(settled(rebuilt.totals)).toEqual(settled(families.totals));
         expect(rebuilt.aggregates.tools.tools).toEqual(families.aggregates.tools.tools);
-        // Rows priced from another catalog keep counting at their price and are refreshed.
+        // Rows priced from another catalog keep counting at their stored price; the refresh
+        // queue, not a per-session staleness check, decides whether the reply is refreshing.
         for (const agentId of ["main", "opus"]) {
           openOpenClawAgentDatabase({ agentId }).db.exec(`
             UPDATE session_usage_sources SET pricing_fingerprint = 'older-catalog',
@@ -366,13 +444,30 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
               WHERE scope = 'session-cost-usage-rollup-v3';`);
         }
         const repriced = await readUsage({ ...request, groupBy: "family" });
-        expect(repriced.cacheStatus?.status).toBe("refreshing");
         expect(settled(repriced.totals)).toEqual(settled(families.totals));
         for (const agentId of ["main", "opus"]) {
           await refreshUsage({ config: getRuntimeConfig(), agentId, waitForRefresh: true });
         }
+        // The refreshes queued by earlier reads drain; then the reply reads fresh.
+        await vi.waitFor(
+          async () =>
+            expect((await readUsage({ ...request, groupBy: "family" })).cacheStatus?.status).toBe(
+              "fresh",
+            ),
+          { timeout: 10_000, interval: 100 },
+        );
+        // An event committed without its usage (a failed usage write) leaves the source behind
+        // its transcript. Long after that append, with no refresh queued, it still reads as
+        // refreshing, never fresh.
+        openOpenClawAgentDatabase({ agentId: "main" }).db.exec(`
+          UPDATE session_usage_sources SET applied_seq = applied_seq - 1, scanned_at = 0
+            WHERE source_id = (SELECT min(source_id) FROM session_usage_sources
+              WHERE applied_seq > 0 AND session_id IS NOT NULL);
+          UPDATE session_windows SET transcript_updated_at = ${Date.now() - 3_600_000}
+            WHERE session_id IN (SELECT session_id FROM session_usage_sources
+              WHERE scanned_at = 0 AND session_id IS NOT NULL);`);
         expect((await readUsage({ ...request, groupBy: "family" })).cacheStatus?.status).toBe(
-          "fresh",
+          "refreshing",
         );
       } finally {
         uncached.mockRestore();
@@ -628,7 +723,14 @@ it("reports archives the refresh has not summarized yet as pending", async () =>
         await refresh();
         const complete = await readUsage(request);
         expect(complete.totals.totalTokens).toBe(100 + 120 * 7);
-        expect(complete.cacheStatus).toMatchObject({ pendingFiles: 0, status: "fresh" });
+        await vi.waitFor(
+          async () =>
+            expect((await readUsage(request)).cacheStatus).toMatchObject({
+              pendingFiles: 0,
+              status: "fresh",
+            }),
+          { timeout: 10_000, interval: 100 },
+        );
         expect(complete.partial).toBeUndefined();
       } finally {
         uncached.mockRestore();
@@ -761,6 +863,18 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
         }
         // Ada joined Bob's shared session.
         await addSessionMember(scopeOf("bob-shared"), { identityId: ada.id, addedBy: bob.id });
+        // A cron run that shares ada-1's session id, newer and owned by no viewer: each view
+        // resolves the session among the rows it may see.
+        const cronRun = "agent:main:cron:nightly:run:ada-1";
+        await upsertSessionEntryCore(
+          { agentId, sessionKey: cronRun, storePath },
+          {
+            sessionId: "ada-1",
+            updatedAt: now + 1_000,
+            visibility: "draft",
+            createdActor: { type: "agent", id: "main" },
+          },
+        );
         const refresh = () =>
           refreshUsage({ config: getRuntimeConfig(), agentId, waitForRefresh: true });
         const request = { projection: "overview", range: "7d", mode: "specific" };
@@ -769,29 +883,34 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
           .mockImplementation((snapshot) => snapshot.load());
         const summedRead = async (params: Record<string, unknown>, client: GatewayClient) => {
           const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");
+          const walk = vi.spyOn(sessionUtilsList, "prepareSessionRowSelection");
           try {
             const result = await readUsage(
               params,
               client,
               usageRoleConfig(getRuntimeConfig(), role),
             );
+            // One SQL read per agent, a person picked in the overview included.
+            expect(
+              worker.mock.calls.filter(([, operation]) => operation.kind === "overview-sql"),
+            ).toHaveLength(1);
             const results = await Promise.all(worker.mock.results.map((item) => item.value));
-            // A reset family's earlier window has no instance owner, so instance views of
-            // this store take the per-session path; family views are summed in SQL.
-            if (params.groupBy === "family") {
-              expect(results.some((item) => item.kind === "overview-sql" && "report" in item)).toBe(
-                true,
-              );
-            }
+            expect(results.some((item) => item.kind === "overview-sql" && "report" in item)).toBe(
+              true,
+            );
+            // The boundary applies in SQL to the rows the read sums: session rows are selected
+            // only for the page's candidates, never walked whole.
+            expect(walk.mock.calls.every((call) => call[2]?.candidateKeys)).toBe(true);
             return result;
           } finally {
             worker.mockRestore();
+            walk.mockRestore();
           }
         };
         const perSession = async (params: Record<string, unknown>, client: GatewayClient) => {
           const fallback = vi
-            .spyOn(usageSessionSelection, "hasIncognitoUsageSessions")
-            .mockReturnValue(true);
+            .spyOn(usageOverviewSql, "loadUsageOverviewSqlAgents")
+            .mockResolvedValue(undefined);
           try {
             return await readUsage(params, client, usageRoleConfig(getRuntimeConfig(), role));
           } finally {
@@ -834,10 +953,18 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
                     sessionId === "bob-shared" && boundary.profile === ada.id,
                   ),
               )
-              .map(([sessionId]) => key(sessionId))
+              .map(([sessionId]) =>
+                // Without a boundary the newer cron run owns the shared session.
+                sessionId === "ada-1" && !boundary.profile ? cronRun : key(sessionId),
+              )
               .toSorted();
-            for (const groupBy of ["instance", "family"]) {
-              const params = { ...request, groupBy };
+            for (const [groupBy, range] of [
+              ["instance", "7d"],
+              ["family", "7d"],
+              ["instance", "all"],
+              ["family", "all"],
+            ]) {
+              const params = { ...request, groupBy, range };
               const summed = await summedRead(params, client);
               // The reset's earlier session has no instance owner; the parity check below covers it.
               expect(
@@ -847,6 +974,14 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
               expect(comparable(summed), boundary.name).toEqual(
                 comparable(await perSession(params, client)),
               );
+              // Each person in the picker sums in SQL exactly what the per-session rows show.
+              expect(summed.creatorOptions?.length, boundary.name).toBeGreaterThan(0);
+              for (const { key: creatorKey } of summed.creatorOptions ?? []) {
+                const picked = { ...params, creatorKey };
+                expect(comparable(await summedRead(picked, client)), boundary.name).toEqual(
+                  comparable(await perSession(picked, client)),
+                );
+              }
             }
           }
           for (const sessionId of ["ada-gone", "ada-draft-gone", "bob-gone"]) {
@@ -875,11 +1010,13 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
           };
           for (const boundary of boundaries) {
             asRole(boundary.role);
-            const after = await summedRead(
-              { ...request, groupBy: "family" },
-              usageClient(boundary.profile),
-            );
-            expect(after.totals.totalTokens, boundary.name).toBe(totals[boundary.name]);
+            for (const range of ["7d", "all"]) {
+              const after = await summedRead(
+                { ...request, groupBy: "family", range },
+                usageClient(boundary.profile),
+              );
+              expect(after.totals.totalTokens, boundary.name).toBe(totals[boundary.name]);
+            }
           }
         } finally {
           uncached.mockRestore();
@@ -919,8 +1056,12 @@ it("keeps the stored p95 for a range without timed transcript turns", async () =
       const { db } = openOpenClawAgentDatabase({ agentId });
       // A stored p95 unlike the transcript's shows which source the reply used.
       db.exec("UPDATE session_usage_quarters SET latency_p95 = 1234 WHERE latency_count > 0");
-      const p95 = async (range: string) => {
-        const result = await readUsage({ projection: "overview", range, mode: "specific" });
+      const p95 = async (range: string, projection?: "overview") => {
+        const result = await readUsage({
+          ...(projection ? { projection } : {}),
+          range,
+          mode: "specific",
+        });
         return [result.aggregates.latency?.p95Ms, result.sessions[0]?.usage?.latency?.p95Ms];
       };
       const uncached = vi
@@ -928,6 +1069,8 @@ it("keeps the stored p95 for a range without timed transcript turns", async () =
         .mockImplementation((snapshot) => snapshot.load());
       try {
         expect(await p95("7d")).toEqual([900, 900]);
+        // The overview reads no transcript: it keeps the stored quarter p95.
+        expect((await p95("7d", "overview"))[0]).toBe(1234);
         // Cold archival drops the bodies; with no timed transcript turn, the stored p95 stays.
         db.prepare(
           "UPDATE transcript_events SET event_utf8_bytes = length(event_json), navigation_json = coalesce(navigation_json, ?), event_json = NULL WHERE session_id = ? AND message_role = 'assistant'",
@@ -944,9 +1087,10 @@ it("keeps the stored p95 for a range without timed transcript turns", async () =
           }),
           sessionId,
         );
-        // The range keeps the largest stored quarter p95; the row keeps the p95 of its stored
-        // rollup, which the scan recorded as 900 ms.
-        expect(await p95("30d")).toEqual([1234, 900]);
+        // Detail keeps the p95 of the stored rollup, which the scan recorded as 900 ms; the
+        // overview keeps the largest stored quarter p95.
+        expect(await p95("30d")).toEqual([900, 900]);
+        expect((await p95("30d", "overview"))[0]).toBe(1234);
       } finally {
         uncached.mockRestore();
       }
@@ -1004,7 +1148,7 @@ it("samples p95 from the turns billing counts", async () => {
         .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
         .mockImplementation((snapshot) => snapshot.load());
       try {
-        const result = await readUsage({ projection: "overview", range: "7d", mode: "specific" });
+        const result = await readUsage({ range: "7d", mode: "specific" });
         const rows = Object.fromEntries(
           result.sessions.map((row) => [row.sessionId, row.usage?.latency?.p95Ms]),
         );
@@ -1017,4 +1161,84 @@ it("samples p95 from the turns billing counts", async () => {
       await sessionRows.dispose();
     }
   });
+});
+
+it("sums in SQL beside a live private session", async () => {
+  await withOpenClawTestState(
+    { label: "usage-summed-private", prepareProfileCatalog: true },
+    async (state) => {
+      await state.writeConfig({ plugins: { enabled: false } });
+      await captureRuntimeConfigAsyncReader()();
+      const viewer = ensureProfileForEmail("viewer@private.test");
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const incognitoPath = resolveIncognitoOpenClawAgentSqlitePath({
+        agentId: "main",
+        env: state.env,
+      });
+      try {
+        const at = Date.now() - 60_000;
+        for (const [sessionKey, storePath, tokens] of [
+          [
+            "agent:main:dashboard:durable",
+            path.join(state.sessionsDir("main"), "sessions.json"),
+            100,
+          ],
+          ["agent:main:dashboard:incognito-live", incognitoPath, 7],
+        ] as const) {
+          const sessionId = sessionKey.split(":").at(-1)!;
+          const scope = {
+            agentId: "main",
+            sessionKey,
+            sessionId,
+            storePath,
+            ...(storePath === incognitoPath ? { env: state.env } : {}),
+          };
+          await upsertSessionEntryCore(scope, {
+            sessionId,
+            updatedAt: at,
+            createdActor: { type: "human", source: "profile", id: viewer.id },
+            ...(storePath === incognitoPath ? { incognito: true } : {}),
+          });
+          await persistSessionTranscriptTurn(scope, {
+            cwd: state.workspaceDir,
+            updateMode: "none",
+            messages: [{ message: usageMessage(tokens, at, 0.01), now: at }],
+          });
+        }
+        await refreshUsage({ config: getRuntimeConfig(), agentId: "main", waitForRefresh: true });
+        const uncached = vi
+          .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
+          .mockImplementation((snapshot) => snapshot.load());
+        const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");
+        try {
+          // The owner, and a viewer whose role shows the sessions it created.
+          for (const client of [undefined, usageClient(viewer.id)]) {
+            worker.mockClear();
+            const reply = await readUsage(
+              { projection: "overview", range: "7d", mode: "specific" },
+              client,
+              client ? usageRoleConfig(getRuntimeConfig(), "invited") : getRuntimeConfig(),
+            );
+            const results = await Promise.all(worker.mock.results.map((item) => item.value));
+            // The store sums in SQL; no whole-store discovery feeds a per-session fold.
+            expect(
+              results.filter((item) => item.kind === "overview-sql" && "report" in item),
+            ).toHaveLength(1);
+            expect(results.map((item) => item.kind)).not.toContain("inventory");
+            // A live private session is not in the store; the overview counts what it stores.
+            expect(reply.sessions.map((session) => session.key)).toEqual([
+              "agent:main:dashboard:durable",
+            ]);
+            expect(reply.totals.totalTokens).toBe(100);
+          }
+        } finally {
+          worker.mockRestore();
+          uncached.mockRestore();
+        }
+      } finally {
+        memorySessionActorOwners.closeDatabase({ agentId: "main", path: incognitoPath });
+        await sessionRows.dispose();
+      }
+    },
+  );
 });

@@ -1042,6 +1042,21 @@ struct OnboardingAISetupTests {
         #expect(failure.copyText == "Codex login expired (request 42)")
     }
 
+    @Test func `missing Codex runtime is explained inline when testing detected access`() {
+        let detail = #"Requested agent harness "codex" does not support openai/test "# +
+            "(no native Codex app-server binary is available; install Codex or configure " +
+            "appServer.command for a native build)."
+        let failure = OnboardingAISetupModel.failure(
+            label: "Codex", status: "unknown", error: detail, kind: "codex-cli")
+
+        #expect(failure.summary.contains("Codex executable"))
+        #expect(failure.summary.contains("computer running your Gateway"))
+        #expect(failure.copyText == detail)
+        let expired = OnboardingAISetupModel.failure(
+            label: "Codex", status: "auth", error: "Codex login expired", kind: "codex-cli")
+        #expect(expired.summary == "Codex is installed, but the login didn’t work. Sign in again, then retry.")
+    }
+
     @Test func `manual API key rejection tells the user to check the key`() {
         let failure = OnboardingAISetupModel.failure(
             label: "Anthropic API key",

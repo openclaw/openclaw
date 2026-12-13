@@ -1,4 +1,3 @@
-/** Logs prepared runtime warnings at the activation boundary that owns them. */
 import type { PreparedSecretsRuntimeSnapshot } from "./runtime-state.js";
 
 type OwnerUnavailableWarningMode = "include" | "exclude" | "active-only";
@@ -25,7 +24,6 @@ export function logRuntimeSecretWarnings(params: {
       if (activeDegradedPaths && !activeDegradedPaths.has(warning.path)) {
         continue;
       }
-      // Provider-scoped outages are published once with their complete affected-owner list.
       if (providerFailurePaths.has(warning.path)) {
         continue;
       }

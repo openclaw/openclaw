@@ -40,7 +40,6 @@ export async function restoreSessionTurnColdTranscript(
             expectedSessionState: options.expectedSessionState,
             initialSessionEntry,
           },
-          goalOperation: options.sessionTurnMutation?.operation,
           sources,
         }
       : undefined;

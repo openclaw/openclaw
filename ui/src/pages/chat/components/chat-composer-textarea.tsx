@@ -153,7 +153,9 @@ export function renderComposerTextarea(
         }}
         onPaste={(event: ClipboardEvent) => {
           if (context().canCompose) {
-            handleChatAttachmentPaste(event, composer);
+            handleChatAttachmentPaste(event, composer, {
+              imagesOnly: context().goalComposer.mode?.action === "edit",
+            });
           }
         }}
         aria-label={t("chat.composer.composerInput")}

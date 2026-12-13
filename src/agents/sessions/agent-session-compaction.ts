@@ -15,11 +15,11 @@ import {
   compactionDeadlineAt,
   compactWithSafetyTimeout,
 } from "../embedded-agent-runner/compaction-safety-timeout.js";
+import { checkpointSummaryRequest } from "../embedded-agent-runner/provider-prompt-state.js";
 import {
   matchesIdleCompactionHistory,
   resolveIdleCompactionAppend,
   resolveIdleCompactionSource,
-  settleIdleCompactionAppend,
 } from "../prompt-cache-idle-compaction.js";
 import {
   promptCacheKeepWarmState,
@@ -219,7 +219,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     onReplaced: typeof this.onContextReplaced,
     messages = this.sessionManager.buildSessionContext().messages,
   ) {
-    this.agent.state.messages = sanitizeCompactionReplayMessages(messages);
+    this.agent.state.messages = sanitizeCompactionReplayMessages(messages, {
+      preserveSignedThinking: this.preserveSignedThinkingBeforeCompaction,
+    });
     const tokensAfter = estimate(this.agent.state.messages);
     onReplaced?.(tokensAfter, result.tokensBefore, result.details);
     return tokensAfter;
@@ -240,6 +242,19 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
   }
 
+  private async reconcilePreparedAppend(
+    idle: PromptCacheIdleCompaction,
+    assertCurrent: () => void,
+    signal?: AbortSignal,
+  ) {
+    const checkpoint = await resolveIdleCompactionAppend(idle, this.sessionManager, signal);
+    assertCurrent();
+    if (checkpoint) {
+      promptCacheKeepWarmState.held.settleAppend(idle, checkpoint === "unselected");
+    }
+    return checkpoint;
+  }
+
   async [agentSessionRecoverPreparedCompaction](
     idle: PromptCacheIdleCompaction,
     hooksHandled: boolean,
@@ -254,12 +269,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       this.assertContextReplacementActive?.();
     };
     assertActive();
-    const checkpoint = await resolveIdleCompactionAppend(idle, this.sessionManager, signal);
-    assertActive();
+    const checkpoint = await this.reconcilePreparedAppend(idle, assertActive, signal);
     if (!checkpoint) {
       throw new Error("Cannot verify the prepared compaction write from the selected transcript");
     }
-    settleIdleCompactionAppend(idle, checkpoint === "unselected");
     if (typeof checkpoint === "string") {
       this.emit({
         type: "compaction_end",
@@ -405,16 +418,19 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     // Each streamed event resets one request's timeout; every request, regeneration and cold
     // retry of this compaction shares one ceiling.
     const deadlineAt = timeoutMs === undefined ? undefined : compactionDeadlineAt(timeoutMs);
-    const bound = (request: CheckpointRequest): CheckpointRequest =>
-      timeoutMs === undefined
-        ? request
-        : (instruction, signal) =>
-            compactWithSafetyTimeout(
-              (timeoutSignal, resetTimeout) =>
-                request(instruction, timeoutSignal ?? signal, resetTimeout),
-              timeoutMs,
-              { abortSignal: signal, deadlineAt },
-            );
+    const bound =
+      (request: CheckpointRequest): CheckpointRequest =>
+      (instruction, signal, onProgress) =>
+        checkpointSummaryRequest.run(true, () =>
+          timeoutMs === undefined
+            ? request(instruction, signal, onProgress)
+            : compactWithSafetyTimeout(
+                (timeoutSignal, resetTimeout) =>
+                  request(instruction, timeoutSignal ?? signal, resetTimeout),
+                timeoutMs,
+                { abortSignal: signal, deadlineAt },
+              ),
+        );
     const warmSummary = options.warmSummary && bound(options.warmSummary);
     let compactionResult: CompactionResult | undefined;
     let fromExtension = false;
@@ -464,17 +480,20 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       // Overflow recovery narrows the request budget to the window the endpoint serves,
       // which can be smaller than the catalog window.
       const servingWindow = requestBudget?.contextWindow ?? model.contextWindow;
-      // Dense content measures above the local estimate. Scale the cold history by the
-      // provider's measurement over the history it measured, so history and output fit.
-      const measured = estimateContextTokens(this.agent.state.messages);
-      const measuredScale =
-        measured.lastUsageIndex === null
-          ? 1
-          : measured.usageTokens /
+      const { messages: sessionMessages } = this.agent.state;
+      const { lastUsageIndex, usageTokens } = estimateContextTokens(sessionMessages);
+      const measuredResponse =
+        lastUsageIndex === null ? undefined : sessionMessages[lastUsageIndex];
+      const sameRouteMeasuredScale =
+        lastUsageIndex !== null &&
+        measuredResponse?.role === "assistant" &&
+        measuredResponse.provider === model.provider &&
+        measuredResponse.model === model.id &&
+        measuredResponse.api === model.api
+          ? usageTokens /
             (fixedTokens +
-              estimateCompactionHistoryTokens(
-                this.agent.state.messages.slice(0, measured.lastUsageIndex + 1),
-              ));
+              estimateCompactionHistoryTokens(sessionMessages.slice(0, lastUsageIndex + 1)))
+          : 1;
       const coldOptions: SimpleStreamOptions = {
         apiKey: auth.apiKey,
         headers: auth.headers,
@@ -521,7 +540,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
                         coldOptions.reasoning,
                       ),
                     )) /
-                    Math.max(1, measuredScale) -
+                    Math.max(1, sameRouteMeasuredScale) -
                     fixedTokens) /
                     SAFETY_MARGIN,
                 )
@@ -596,6 +615,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       }
       const replacementMessages = sanitizeCompactionReplayMessages(
         projectReplacement(completedCompaction, completedCompaction.summary),
+        { preserveSignedThinking: this.preserveSignedThinkingBeforeCompaction },
       );
       const estimateTokensAfter = (messages: AgentMessage[]) =>
         requestBudget
@@ -640,6 +660,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         entryId = await (target
           ? withSessionTranscriptWriteAssertion(target, assertCommitCurrent, append)
           : append());
+        if (preparedIdle) {
+          promptCacheKeepWarmState.held.settleAppend(preparedIdle);
+        }
       } catch (error) {
         if (!preparedIdle) {
           throw error;
@@ -650,17 +673,15 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         }
         await this.sessionManager.reloadPersistedTranscriptAsync(options.signal);
         assertCommitCurrent();
-        const checkpoint = await resolveIdleCompactionAppend(
+        const checkpoint = await this.reconcilePreparedAppend(
           preparedIdle,
-          this.sessionManager,
+          assertCommitCurrent,
           options.signal,
         );
-        assertCommitCurrent();
         if (!checkpoint) {
           throw error;
         }
         if (typeof checkpoint === "string") {
-          settleIdleCompactionAppend(preparedIdle, checkpoint === "unselected");
           if (checkpoint === "unselected") {
             return unselectedCheckpoint;
           }
@@ -672,9 +693,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         } else {
           entryId = checkpoint.id;
         }
-      }
-      if (preparedIdle) {
-        promptCacheKeepWarmState.held.settleAppend(preparedIdle);
       }
       return {
         entryId,

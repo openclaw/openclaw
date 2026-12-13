@@ -65,7 +65,6 @@ function requiredRecord<TPayload, TMetadata>(
   return record;
 }
 
-/** Account discovery never creates or migrates a missing database. */
 export async function listChannelIngressQueueAccountIdsReadOnly(params: {
   channelId: string;
   stateDir?: string;
@@ -83,7 +82,6 @@ export async function listChannelIngressQueueAccountIdsReadOnly(params: {
   return reply.result;
 }
 
-/** Durable ingress decisions commit in the shared-state worker; channels retain payload policy. */
 export function createChannelIngressQueue<
   TPayload,
   TMetadata = unknown,
@@ -148,7 +146,6 @@ export function createChannelIngressQueue<
                     }
                     assertActive();
                     if (stage === "transaction" && claimClock && transitionClock) {
-                      // The grant publishes this sample after the command's FIFO wait.
                       transitionClock[0] = claimClock();
                     }
                     const selectionCurrent = isClaimSelectionCurrent?.() ?? true;
@@ -171,11 +168,9 @@ export function createChannelIngressQueue<
         type !== "channelIngress.claimSnapshot" &&
         type !== "channelIngress.staleClaims"
       ) {
-        // A failed reply may follow a committed write; refresh diagnostic facts either way.
         invalidateChannelIngressHealth(context);
       }
     });
-    // Mutations settle under their commit grant; prepared facts still need a live reader.
     if (
       type === "channelIngress.list" ||
       type === "channelIngress.claimSnapshot" ||
@@ -235,7 +230,6 @@ export function createChannelIngressQueue<
             continue;
           }
         } else if (shouldRecover) {
-          // A payload-aware policy cannot authorize recovery of unreadable data.
           continue;
         }
       }
@@ -298,7 +292,6 @@ export function createChannelIngressQueue<
     };
     while (true) {
       const snapshot = await execute("channelIngress.claimSnapshot", request, context);
-      // Native fingerprinting owns row freshness; retain only the lane observations to recheck.
       const preparedLanes: Array<{ row: ChannelIngressRow; laneKey: string | undefined }> = [];
       const selection = selectChannelIngressClaim(
         snapshot,
@@ -332,7 +325,6 @@ export function createChannelIngressQueue<
         }
         return result.row ? claimedRecord<TPayload, TMetadata>(result.row) : null;
       } catch (error) {
-        // Only our refused grant plus native rollback settlement permits another claim.
         if (
           error instanceof ChannelIngressClaimPolicyConflict &&
           (await error.settled).kind === "completed"

@@ -62,6 +62,7 @@ export async function auditScheduledTaskDefinition(
   timeoutMs?: number,
   expectedCommand?: GatewayServiceExpectedCommand,
   expectedXml?: string,
+  windowsTaskAutoStartSuspended = false,
 ): Promise<string> {
   const sourcePath = resolveTaskScriptPath(env);
   const hiddenPath = resolveTaskLauncherScriptPath(
@@ -111,7 +112,6 @@ export async function auditScheduledTaskDefinition(
       sourcePath,
       message: `Scheduled Task ${key} differs from the installer value ${value}.`,
     });
-  // Task Scheduler can export a bare local account as a SID or a qualified name.
   let userSid: string | undefined;
   if (
     taskUser &&
@@ -122,8 +122,6 @@ export async function auditScheduledTaskDefinition(
     userSid = await resolveTaskAccountSid(taskUser, timeoutMs);
   }
   const nativeDefaults: Record<string, string> = {
-    // https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-schema
-    // DeleteExpiredTaskAfter is excluded: omission disables deletion, unlike explicit PT0S.
     "Principals.Principal.RunLevel": "LeastPrivilege",
     "Triggers.BootTrigger.Enabled": "true",
     "Triggers.BootTrigger.ExecutionTimeLimit": "PT72H",
@@ -155,7 +153,6 @@ export async function auditScheduledTaskDefinition(
   const released: Record<string, string> = {
     "Settings.DisallowStartIfOnBatteries": "true",
     "Settings.StopIfGoingOnBatteries": "true",
-    // Pre-XML installers used /Create defaults for these settings.
     "Settings.ExecutionTimeLimit": "PT72H",
     "Settings.IdleSettings.StopOnIdleEnd": "true",
     "Principals.Principal.LogonType": "InteractiveToken",
@@ -206,6 +203,7 @@ export async function auditScheduledTaskDefinition(
       }
     }
     if (
+      (windowsTaskAutoStartSuspended && key === "Settings.Enabled" && current === "false") ||
       (!expectedXml && preserved.test(key)) ||
       (expectedXml &&
         (nativeRegistration ||
@@ -225,7 +223,6 @@ export async function auditScheduledTaskDefinition(
       continue;
     }
     if (
-      // The scheduler can inject this value; replacement must still protect it.
       (!expectedCommand &&
         !expectedXml &&
         key === "Settings.UseUnifiedSchedulingEngine" &&
@@ -257,7 +254,6 @@ export async function auditScheduledTaskDefinition(
       node.children.length ||
       (!expectedXml && preserved.test(key)) ||
       (expectedXml && key === "Settings.Enabled") ||
-      // Default leaf values do not imply that a missing trigger or principal exists.
       (nativeDefaults[key] === node.textContent &&
         (key.startsWith("Settings.") ||
           installed.querySelector(elementKey(node.parentElement!).replaceAll(".", " > "))))
@@ -354,7 +350,6 @@ export async function auditScheduledTaskDefinition(
           sourcePath)
     ) {
       const legacy = `CreateObject("WScript.Shell").Run """${sourcePath.replaceAll('"', '""')}""", 0, False`;
-      // 2026.9.3 emitted this waiting launcher before the supervisor environment marker.
       const releasedWaiting = `WScript.Quit CreateObject("WScript.Shell").Run("""${sourcePath.replaceAll('"', '""')}""", 0, True)`;
       const generated = buildHiddenLauncherScript({
         scriptPath: sourcePath,

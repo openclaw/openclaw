@@ -1,0 +1,16 @@
+.plugin-metadata__middle {
+  display: flex;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.plugin-metadata__middle > span:first-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.plugin-metadata__middle > span:last-child {
+  flex: none;
+}

@@ -7,26 +7,10 @@ description: Control UI browser tests, visual reviews and recordings, interactio
 
 ## Workflow
 
-1. **Select proof.** Use the existing browser E2E lane for routing, boot, Gateway
-   handshake, and complete user flows; use browser/unit tests for isolated render
-   logic. Read each branch below that matches the requested outcome.
-   Added or changed error, empty, and loading states follow the [state capture gate](../openclaw-pr-maintainer/references/media.md#error-empty-and-loading-states). Name each state, including copy-only changes, and capture it through the actual UI. Channel notices require the real-channel branch, not this UI fixture.
-   **Done:** every changed behavior has a named scenario and proof boundary.
-2. **Prepare fixtures.** Reuse `ui/src/test-helpers/control-ui-e2e.ts` with synthetic
-   Gateway data. Extend its typed scenario options for missing responses. Use the
-   existing dependency installation; preserve installs used by other jobs.
-   Real Gateway/provider credentials require explicit live-proof authorization.
-   Follow [testing policy](../openclaw-testing/SKILL.md) for execution placement.
-   **Done:** the target flow runs against the intended source or production build
-   and each required fixture response is defined.
-3. **Exercise behavior.** Install the mock before navigation. Act through visible
-   controls and assert both the rendered outcome and relevant Gateway requests.
-   Resolve unexpected behavior at the product or fixture owner before replaying.
-   **Done:** each scenario reaches its asserted outcome, or has a retained failure
-   identifying the unmet assertion.
-4. **Deliver evidence.** Apply the artifact rules below and the selected branch's
-   checks. Report verified results, failures, and untested states separately.
-   **Done:** every claimed result has inspectable evidence; remaining gaps are named.
+1. **Select proof.** Name a scenario and boundary per change. Use browser E2E for routing, boot, Gateway handshake, and full flows. Use browser/unit tests for isolated rendering. Read each applicable branch below. The [state capture gate](../openclaw-pr-maintainer/references/media.md#error-empty-and-loading-states) requires actual UI captures for every added or changed error, empty, or loading state, including copy. Use real channels for notices.
+2. **Prepare fixtures.** Follow [testing policy](../openclaw-testing/SKILL.md). Preserve shared installs. Run the intended source or production build with synthetic Gateway data from `ui/src/test-helpers/control-ui-e2e.ts`. Extend typed scenarios until all responses are defined. Real Gateway/provider credentials require explicit live-proof authorization.
+3. **Exercise behavior.** Install the mock before navigation. Use visible controls and assert both UI results and relevant Gateway requests. Retain failed assertions and resolve surprises at the product or fixture owner before replay.
+4. **Deliver evidence.** Apply artifact and branch checks. Link evidence for each result and distinguish failures from untested states.
 
 ## UI Stress Test
 

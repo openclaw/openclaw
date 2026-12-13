@@ -1,5 +1,4 @@
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
-import type { MemorySessionActorOwner } from "./session-actor-memory-owner-contract.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import { sameSessionTranscriptStorePath } from "./transcript-store-identity.js";
 import {
@@ -11,7 +10,6 @@ import {
 const observedDatabase = Symbol.for("openclaw.transcript.observed-database");
 
 type Target = SessionTranscriptTargetBinding & {
-  [sessionModelContextMemoryOwner]?: MemorySessionActorOwner["identity"];
   [observedDatabase]?: {
     locator: string;
     agentId: string;
@@ -63,7 +61,7 @@ function samePreparedSessionStore(
   const a = left[sessionModelContextMemoryOwner];
   const b = right[sessionModelContextMemoryOwner];
   if (a && b) {
-    return a.handle === b.handle && a.incarnation === b.incarnation;
+    return a === b;
   }
   if (a || b) {
     const other = a ? right : left;

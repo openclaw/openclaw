@@ -206,58 +206,85 @@ export function createUpdateStatusRefresher(params: {
   ) => void | Promise<void>;
   onError: (error: unknown, mode: "manual" | "completion") => void;
 }) {
-  const refresh = async (
-    mode: "manual" | "background" | "completion" = "manual",
-  ): Promise<boolean> => {
+  let manualCheck: {
+    client: GatewayBrowserClient;
+    epoch: number;
+    authorization: GatewayHelloOk["auth"] | undefined;
+    result: Promise<boolean>;
+  } | null = null;
+  const refresh = (mode: "manual" | "background" | "completion" = "manual"): Promise<boolean> => {
     const client = params.getClient();
     const epoch = params.getEpoch();
     // A later admin grant cannot authorize a response issued under a revoked grant.
     const authorization = params.getAuthorization();
     if (!client || !params.canRefresh() || !params.isCurrent(client, epoch)) {
-      return false;
+      return Promise.resolve(false);
     }
     const refreshCheckout = mode === "manual";
+    if (
+      refreshCheckout &&
+      manualCheck?.client === client &&
+      manualCheck.epoch === epoch &&
+      manualCheck.authorization === authorization
+    ) {
+      return manualCheck.result;
+    }
     const isCurrent = () =>
       params.isCurrent(client, epoch) &&
       params.getAuthorization() === authorization &&
       params.canRefresh();
-    if (refreshCheckout) {
-      params.onRefreshing(true);
-    }
-    try {
-      const pending = client.request<UpdateRestartStatusResponse>(
-        "update.status",
-        refreshCheckout ? { refreshCheckout: true } : {},
-        // Checkout discovery uses the Gateway's Git command budgets.
-        { timeoutMs: refreshCheckout ? null : 5_000 },
-      );
-      // Start discovery first, but do not make progress wait for network Git.
-      const progress = refreshCheckout ? refresh("background") : null;
-      const response = await pending;
-      if (response && isCurrent()) {
-        if (refreshCheckout) {
-          params.onError(null, "manual");
+    const read = async (): Promise<boolean> => {
+      try {
+        const pending = client.request<UpdateRestartStatusResponse>(
+          "update.status",
+          refreshCheckout ? { refreshCheckout: true } : {},
+          // Checkout discovery uses the Gateway's Git command budgets.
+          { timeoutMs: refreshCheckout ? null : 5_000 },
+        );
+        // Start discovery first, but do not make progress wait for network Git.
+        const progress = refreshCheckout ? refresh("background") : null;
+        const response = await pending;
+        if (response && isCurrent()) {
+          if (refreshCheckout) {
+            params.onError(null, "manual");
+            await params.onStatus(response, isCurrent);
+            // The fast read may predate the fetch. Reconcile the target before
+            // the caller opens confirmation.
+            await progress;
+            return isCurrent() && (await refresh("completion"));
+          }
+          params.onError(null, "completion");
           await params.onStatus(response, isCurrent);
-          // The fast read may predate the fetch. Reconcile the target before
-          // the caller opens confirmation.
-          await progress;
-          return isCurrent() && (await refresh("completion"));
+          return isCurrent();
         }
-        params.onError(null, "completion");
-        await params.onStatus(response, isCurrent);
-        return isCurrent();
+        return false;
+      } catch (error) {
+        if (mode !== "background" && isCurrent()) {
+          params.onError(error, mode);
+        }
+        return false;
       }
-      return false;
-    } catch (error) {
-      if (mode !== "background" && isCurrent()) {
-        params.onError(error, mode);
-      }
-      return false;
-    } finally {
-      if (refreshCheckout && params.isCurrent(client, epoch)) {
-        params.onRefreshing(false);
-      }
+    };
+    if (!refreshCheckout) {
+      return read();
     }
+    const { promise, resolve, reject } = Promise.withResolvers<boolean>();
+    manualCheck = { client, epoch, authorization, result: promise };
+    const runManual = async () => {
+      try {
+        params.onRefreshing(true);
+        return await read();
+      } finally {
+        if (manualCheck?.result === promise) {
+          manualCheck = null;
+          if (params.isCurrent(client, epoch)) {
+            params.onRefreshing(false);
+          }
+        }
+      }
+    };
+    void runManual().then(resolve, reject);
+    return promise;
   };
   return refresh;
 }

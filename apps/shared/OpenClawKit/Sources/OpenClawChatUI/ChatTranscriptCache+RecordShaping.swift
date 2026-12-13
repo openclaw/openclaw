@@ -20,6 +20,12 @@ extension OpenClawChatSQLiteTranscriptCache {
             cached.playback = nil
             cached.content = nil
             cached.preview = nil
+            if cached.url?.trimmingCharacters(in: .whitespacesAndNewlines).prefix(5).lowercased() == "data:" {
+                cached.url = nil
+            }
+            if cached.openUrl?.trimmingCharacters(in: .whitespacesAndNewlines).prefix(5).lowercased() == "data:" {
+                cached.openUrl = nil
+            }
             cached.runId = nil
             cached.arguments = self.cacheableToolArguments(item)
             cached.details = self.cacheableDetails(item.details)

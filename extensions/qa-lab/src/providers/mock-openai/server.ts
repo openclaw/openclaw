@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { format as formatUrl } from "node:url";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   closeQaHttpServer,
   dispatchQaHttpRequest,
@@ -139,6 +140,7 @@ import {
   buildReleaseHandoffMarkdown,
   splitMockStreamingText,
   buildChannelStreamingFixtureEvents,
+  readTelegramPolicyHotReloadPrompt,
   resolveTelegramChannelStreamingPause,
   buildAssistantThenToolCallEvents,
   buildAssistantEvents,
@@ -887,6 +889,40 @@ async function buildResponsesPayload(
         message: `Waiting for ${QA_SUBAGENT_DIRECT_FALLBACK_MARKER}.`,
       });
     }
+  }
+  const messageToolImageDir = /image message tool send qa check[\s\S]*?media dir: `([^`]+)`/i.exec(
+    allInputText,
+  )?.[1];
+  if (messageToolImageDir) {
+    // The agent sends the finished image itself; the completion turn stays empty.
+    if (
+      allInputText.includes("[Internal task completion event]") ||
+      hasEmptyResponseRetryInstruction ||
+      hasReasoningOnlyRetryInstruction
+    ) {
+      return buildAssistantEvents("");
+    }
+    if (!hasCompletedToolOutput && canCallScenarioTool(toolDeclarationBody, "image_generate")) {
+      return buildToolCallEventsWithArgs("image_generate", {
+        prompt: "QA message tool image.",
+        filename: "qa-message-tool-image.png",
+        size: "1024x1024",
+      });
+    }
+    if (completedToolName === "image_generate") {
+      return buildToolCallEventsWithArgs("exec", {
+        command: `for i in $(seq 1 200); do f=$(ls "${messageToolImageDir}"/qa-message-tool-image* 2>/dev/null | head -1); if [ -n "$f" ]; then echo "QA-IMAGE-PATH=$f"; exit 0; fi; sleep 0.1; done; exit 1`,
+      });
+    }
+    const imagePath = /QA-IMAGE-PATH=(\S+)/.exec(toolOutput)?.[1];
+    if (imagePath) {
+      return buildToolCallEventsWithArgs("message", {
+        action: "send",
+        message: "QA-MESSAGE-TOOL-IMAGE-CAPTION",
+        media: imagePath,
+      });
+    }
+    return buildAssistantEvents("");
   }
   if (QA_YIELD_REJECTION_PROMPT_RE.test(allInputText)) {
     // The completion turn stays empty so the generated-media fallback delivers
@@ -1788,6 +1824,13 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
   const servedCompactionSummaryFaultMarkers = new Set<string>();
   const scenarioStates = new Map<string, MockScenarioState>();
   const requestLog = createMockOpenAiRequestLog();
+  let telegramPolicyPreview:
+    | {
+        marker: string;
+        wait(): Promise<void>;
+        cancel(): void;
+      }
+    | undefined;
   const inflightRequests = new Map<number, { prompt: string; allInputText: string }>();
   let nextInflightRequestId = 1;
   const imageGenerationRequests: Array<Record<string, unknown>> = [];
@@ -2038,10 +2081,11 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         : {}),
       ...(uxStream ? { deltaIntervalMs: uxStream.deltaIntervalMs } : {}),
       ...((() => {
-        const telegramPause = resolveTelegramChannelStreamingPause(currentPrompt);
-        return telegramPause && params?.telegramChannelStreamingPause
-          ? { previewPause: params.telegramChannelStreamingPause }
-          : telegramPause;
+        const hold = telegramPolicyPreview;
+        const fixture = hold && readTelegramPolicyHotReloadPrompt(currentPrompt);
+        return hold && fixture?.lineCount === 40 && fixture.marker === hold.marker
+          ? { previewPause: () => hold.wait() }
+          : resolveTelegramChannelStreamingPause(currentPrompt);
       })() ??
         (QA_FINAL_ONLY_MARKER_STREAMING_PROMPT_RE.test(fixtureText)
           ? { previewPauseMs: finalOnlyMarkerPauseMs }
@@ -2233,7 +2277,36 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     sessionObserverUrl,
     terminalRequesters: { settle: terminalRequesterSettleGate.settle },
     holdNextContinuation: requestLog.holdNextContinuation,
+    holdTelegramPolicyPreview(marker: string, signal: AbortSignal) {
+      signal.throwIfAborted();
+      if (telegramPolicyPreview) {
+        throw new Error("A Telegram policy preview is already held");
+      }
+      const gate = createDeferred<void>();
+      void gate.promise.catch(() => {});
+      const finish = (error?: Error) => {
+        if (telegramPolicyPreview !== hold) {
+          return;
+        }
+        telegramPolicyPreview = undefined;
+        signal.removeEventListener("abort", hold.cancel);
+        if (error) {
+          gate.reject(error);
+        } else {
+          gate.resolve();
+        }
+      };
+      const hold = {
+        marker,
+        wait: () => gate.promise,
+        cancel: () => finish(new Error("Telegram policy preview cancelled")),
+      };
+      telegramPolicyPreview = hold;
+      signal.addEventListener("abort", hold.cancel, { once: true });
+      return { release: () => finish(), cancel: hold.cancel };
+    },
     async stop() {
+      telegramPolicyPreview?.cancel();
       unregisterSessionObserver();
       terminalRequesterSettleGate.stop();
       requestLog.stop();

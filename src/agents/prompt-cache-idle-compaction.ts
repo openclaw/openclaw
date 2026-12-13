@@ -6,13 +6,12 @@ import {
   findSessionTranscriptPrefixAnchor,
   matchesSessionTranscriptAddress,
 } from "../config/sessions/transcript-store-identity.js";
-import {
-  promptCacheKeepWarmCandidateKey,
-  promptCacheKeepWarmState,
-  type PromptCacheIdleCompaction,
-} from "./prompt-cache-keep-warm-candidates.js";
+import type { PromptCacheIdleCompaction } from "./prompt-cache-keep-warm-candidates.js";
 import { sessionManagerReadMessageAnchor } from "./sessions/session-manager-message-anchor.js";
-import { sessionManagerReadPersistedCompaction } from "./sessions/session-manager-view-types.js";
+import {
+  sessionManagerReadPersistedCompaction,
+  sessionManagerReadTranscriptBranch,
+} from "./sessions/session-manager-view-types.js";
 import type { SessionEntry, SessionManager } from "./sessions/session-manager.js";
 
 export function resolveIdleCompactionSource(
@@ -24,7 +23,9 @@ export function resolveIdleCompactionSource(
   if (matchesSessionTranscriptAddress(scope, idle.source)) {
     return scope;
   }
-  const lastMessage = manager.getBranch().findLast((entry) => entry.type === "message");
+  const lastMessage = manager[sessionManagerReadTranscriptBranch]().findLast(
+    (entry) => entry.type === "message",
+  );
   const receipt = manager[sessionManagerReadMessageAnchor](lastMessage?.id);
   if (matchesSessionTranscriptAddress(receipt, idle.source)) {
     return receipt;
@@ -83,7 +84,7 @@ export async function resolveIdleCompactionAppend(
     return undefined;
   }
   const unchanged = pending.before.isCurrent(manager);
-  const branch = manager.getBranch();
+  const branch = manager[sessionManagerReadTranscriptBranch]();
   const original = branch.findLast((entry) => {
     if (entry.type !== "compaction") {
       return false;
@@ -98,14 +99,4 @@ export async function resolveIdleCompactionAppend(
   return unchanged
     ? ("absent" as const)
     : manager[sessionManagerReadPersistedCompaction](pending.itemId, signal);
-}
-
-export function settleIdleCompactionAppend(idle: PromptCacheIdleCompaction, unselected = false) {
-  promptCacheKeepWarmState.held.settleAppend(idle);
-  if (unselected) {
-    promptCacheKeepWarmState.held.discard(
-      promptCacheKeepWarmCandidateKey(idle.source.agentId, idle.source.sessionKey),
-      idle,
-    );
-  }
 }

@@ -227,7 +227,9 @@ it.each([
         tokensBefore: 2_000,
       },
     };
-    promptCacheKeepWarmState.held.set(key, manager.getSessionTarget(), held);
+    promptCacheKeepWarmState.held
+      .prepare(key, manager.getSessionTarget()!, held.source.storePath)
+      .hold(held);
     let attempts = 0;
     const runBoundary = async (current: SessionManager) => {
       const { session } = await createTestSession({
@@ -300,27 +302,19 @@ it.each([
     expect(promptCacheKeepWarmState.held.get(key, manager.getSessionTarget())).toBe(
       failure !== "before" ? undefined : held,
     );
-    expect(
+    const checkpoints = async () =>
       (await loadTranscriptEvents(scope)).filter(
         (entry) =>
           typeof entry === "object" &&
           entry !== null &&
           "type" in entry &&
           entry.type === "compaction",
-      ),
-    ).toHaveLength(failure === "before" ? 0 : 1);
+      );
+    expect(await checkpoints()).toHaveLength(failure === "before" ? 0 : 1);
 
     if (failure !== "before") {
       await runBoundary(manager);
-      expect(
-        (await loadTranscriptEvents(scope)).filter(
-          (entry) =>
-            typeof entry === "object" &&
-            entry !== null &&
-            "type" in entry &&
-            entry.type === "compaction",
-        ),
-      ).toHaveLength(1);
+      expect(await checkpoints()).toHaveLength(1);
     }
     if (rewrite) {
       await rewritePreparedTranscriptMessageAtAnchor(firstAnchor, () =>
@@ -341,15 +335,9 @@ it.each([
 
     expect(attempts).toBe(failure === "before" && !rewrite ? 2 : 1);
     expect(promptCacheKeepWarmState.held.get(key, manager.getSessionTarget())).toBeUndefined();
-    expect(
-      (await loadTranscriptEvents(scope)).filter(
-        (entry) =>
-          typeof entry === "object" &&
-          entry !== null &&
-          "type" in entry &&
-          entry.type === "compaction",
-      ),
-    ).toEqual(rewrite ? [] : [expect.objectContaining({ summary: held.result.summary })]);
+    expect(await checkpoints()).toEqual(
+      rewrite ? [] : [expect.objectContaining({ summary: held.result.summary })],
+    );
     expect(streamMocks.streamSimple).not.toHaveBeenCalled();
   },
 );

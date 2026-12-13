@@ -101,7 +101,6 @@ describe("FilterableSelectList", () => {
       [...attacks, "fv-end\r\nمرحبا\tשלום"],
     );
 
-    // Text removed from display remains part of the original search fields.
     list.handleInput("\x1b");
     typeText(list, "picker-title");
     expect(select(list)).toMatchObject({ searchText: "raw-filter-target", value: rawValue });
