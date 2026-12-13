@@ -1502,6 +1502,64 @@ it("reads device HTML media assets up to the asset limit like a local session, a
   expect(fs.readFileSync(path.join(gatewayRoot, "docs/photo.png")).equals(png)).toBe(true);
 });
 
+it("stops a device HTML preview asset read when the browser cancels it", async () => {
+  using connection = createSessionFileDownloadClient();
+  sessionKey = "agent:main:dashboard:device-folder-preview-cancel";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: workspace },
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  const png = createNoisyPngBuffer(530, 530);
+  expect(png.length).toBeGreaterThan(512 * 1024);
+  expect(png.length).toBeLessThan(1024 * 1024);
+  const policy =
+    "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'self'; connect-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+  const html = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${policy}"></head><body><img src="photo.png"></body></html>`;
+  writeFile("index.html", html);
+  writeFile("photo.png", png);
+  const preview = await files.ok("preview", { path: "index.html", html }, undefined, connection);
+  expect(preview.status).toBe("ready");
+  const pending = createDeferredCore<AbortSignal | undefined>();
+  const readWindow = run.getMockImplementation()!;
+  let laterWindows = 0;
+  run.mockImplementation(async (command) => {
+    if (JSON.parse(command.input!).offset > 0) {
+      laterWindows++;
+      pending.resolve(command.signal);
+      await new Promise<void>((resolve) => {
+        if (!command.signal) {
+          setTimeout(resolve, 2_000);
+          return;
+        }
+        command.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      command.signal?.throwIfAborted();
+    }
+    return readWindow(command);
+  });
+  const browser = new AbortController();
+  const resource = new URL("photo.png", `http://preview.invalid${preview.sandboxPath}`).pathname;
+  const request = openSessionFileDownload(connection.client, resource, {
+    signal: browser.signal,
+  }).catch((error: unknown) => error);
+  const signal = await pending.promise;
+  browser.abort();
+  await request;
+  // The device command for the pending window stops with the browser; no window follows it.
+  await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+  await setImmediate();
+  expect(laterWindows).toBe(1);
+  run.mockImplementation(readWindow);
+  const fetched = await connection.fetch(resource);
+  expect(fetched.response.statusCode).toBe(200);
+  expect(Buffer.from(fetched.body as Uint8Array).equals(png)).toBe(true);
+});
+
 it("leaves device-folder link availability unknown without contacting the device", async () => {
   sessionKey = "agent:main:dashboard:device-folder-stat";
   await upsertSessionEntryCore(

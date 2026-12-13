@@ -177,11 +177,17 @@ async function handleSessionFilesRead(
           repository?.kind === "active" && deviceFolder
             ? {
                 repositoryAssetPath,
-                repositoryWindow: (path: string, offset?: number, identity?: string) =>
+                repositoryWindow: (
+                  path: string,
+                  offset?: number,
+                  identity?: string,
+                  signal?: AbortSignal,
+                ) =>
                   repository.inspect(
                     "download",
                     { files: loaded.files, path, offset, identity },
                     assertAssetCurrent,
+                    signal,
                   ),
               }
             : repository
@@ -248,12 +254,13 @@ async function handleSessionFilesRead(
             options,
             params: request.params,
             assertCurrent: assertPreviewCurrent,
-            readAssets: async (refs) => {
+            readAssets: async (refs, signal) => {
               assertPreviewCurrent();
               const assets = await getSessionWorkspaceAssets({
                 ...loaded,
                 path,
                 refs,
+                signal,
                 authorizeHostRead: hostRead.authorizeHostRead,
                 assertCurrent: assertPreviewCurrent,
                 ...repositoryAssets(assertPreviewCurrent),

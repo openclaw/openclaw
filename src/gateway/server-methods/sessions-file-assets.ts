@@ -20,12 +20,14 @@ type SessionWorkspaceAssetsParams = SessionFileReadBoundary & {
   repositoryFile?: (path: string) => Promise<SessionFileEntry | undefined>;
   repositoryAssetPath?: (documentPath: string, relativePath: string) => string | undefined;
   repositoryWindow?: SessionFileWindowRead;
+  signal?: AbortSignal;
 };
 
 type SessionFileWindowRead = (
   path: string,
   offset?: number,
   identity?: string,
+  signal?: AbortSignal,
 ) => Promise<
   | { status: "ok"; identity: string; size: number; data: string }
   | { status: "missing"; reason?: string }
@@ -36,8 +38,11 @@ async function readRepositoryWindows(
   filePath: string,
   maxBytes: number,
   assertCurrent: () => void,
+  signal: AbortSignal | undefined,
 ): Promise<Buffer | AssetError> {
-  const initial = await read(filePath);
+  signal?.throwIfAborted();
+  const initial = await read(filePath, undefined, undefined, signal);
+  signal?.throwIfAborted();
   assertCurrent();
   if (initial.status !== "ok") {
     return initial.reason === "outside_session_boundary" ? "outside_session_boundary" : "not_found";
@@ -47,12 +52,12 @@ async function readRepositoryWindows(
   }
   const chunks: Buffer[] = [];
   for await (const chunk of streamSessionFileWindows({
-    read: (offset, identity) => read(filePath, offset, identity),
+    read: (offset, identity, windowSignal) => read(filePath, offset, identity, windowSignal),
     identity: initial.identity,
     size: initial.size,
     start: 0,
     end: initial.size,
-    signal: new AbortController().signal,
+    signal: signal ?? new AbortController().signal,
     assertCurrent,
   })) {
     chunks.push(chunk);
@@ -118,9 +123,11 @@ async function readAsset(
           filePath,
           maxBytes,
           assertCurrent,
+          params.signal,
         );
         return typeof buffer === "string" ? buffer : { buffer, filePath };
       } catch {
+        params.signal?.throwIfAborted();
         assertCurrent();
         return "not_found";
       }
