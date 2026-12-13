@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -121,7 +120,6 @@ describe("prepared model runtime snapshots", () => {
       entries: [row],
       routeVariants: [row],
     });
-    // A sparse user override must not become an explicit reasoning opt-out.
     const config = {
       ...configFor(`anthropic/${modelId}`, {
         models: {
@@ -152,7 +150,6 @@ describe("prepared model runtime snapshots", () => {
     mocks.configuredAgentIds = ["default"];
     const stagedConfig = configFor("openai/gpt-5.6");
     mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation((params) => {
-      // Fresh acquisitions cannot reuse the registry retired by an earlier generation.
       const registry = createEmptyPluginRegistry();
       if ((params as { selections?: unknown }).selections) {
         registry.agentHarnesses.push({
@@ -671,7 +668,6 @@ describe("remote catalog publication boundaries", () => {
     const adoption = applyRemoteModelCatalogUpdate(() => config);
     try {
       await pricingGate.entered;
-      // Pricing stays held until `finally`; shutdown that joined it never settles.
       await withinTest(closePreparedModelRuntimeSnapshots(), signal);
       expect(await adoption).toBe("superseded");
       expect(captureRemoteModelCatalogStartupSnapshot()?.generatedAt).toBe(200);
@@ -768,7 +764,6 @@ describe("prepared runtime generation admission", () => {
     const previousSnapshot = readSnapshot(previousInput);
 
     await using outerLease = scopePreparedModelRuntimeLease(await acquirePrevious());
-    // Run projections retain inventory ownership while carrying their own admitted policy.
     expect(outerLease.snapshot.catalogOwner).toBe(previousSnapshot?.catalogOwner);
     expect(getPreparedModelRuntimePolicyConfigReader(outerLease.snapshot)?.()).toBe(previousConfig);
 
