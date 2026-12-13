@@ -4,7 +4,7 @@ import {
   buildConversationLabelRefinementSource,
   resolveConversationLabelTaskSource,
   type ConversationLabelRefinementState,
-} from "./conversation-label-refinement.js";
+} from "./bot-topic-label-refinement-state.js";
 
 const skillCommands = [{ name: "review", skillName: "review", description: "Review" }];
 const task = (userMessage: string, messageId: string) => ({
@@ -25,7 +25,7 @@ const initial = (): ConversationLabelRefinementState => ({
   seenMessageIds: ["opening"],
 });
 
-describe("generated conversation label refinement", () => {
+describe("Telegram topic label refinement", () => {
   it("counts six unique tasks once and ignores controls and unavailable skills", () => {
     let state = initial();
     expect(advanceConversationLabelRefinement({ ...task("/status", "c"), state })).toBeUndefined();
@@ -54,6 +54,18 @@ describe("generated conversation label refinement", () => {
     expect(resolveConversationLabelTaskSource("/tmp/file summarize", [])).toBe(
       "/tmp/file summarize",
     );
+  });
+
+  it("keeps task filtering and UTF-16 limits from the shared source selector", () => {
+    expect(resolveConversationLabelTaskSource("/status", [])).toBeNull();
+    expect(resolveConversationLabelTaskSource("/review audit", skillCommands)).toBe("audit");
+    const source = resolveConversationLabelTaskSource("x".repeat(999) + "😀", []);
+    expect(source).toBe("x".repeat(999));
+    const prompt = buildConversationLabelRefinementSource(
+      { ...initial(), approvedTasks: ["a".repeat(149) + "😀"] },
+      "b".repeat(149) + "😀",
+    );
+    expect(prompt).toBe("a".repeat(149) + "😀\n" + "b".repeat(149));
   });
 
   it("does not count a changed name, same-name edit, reset or another session", () => {

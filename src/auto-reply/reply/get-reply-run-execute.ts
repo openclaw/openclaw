@@ -28,6 +28,7 @@ import { conversationIdentityFromMsgContext } from "../../config/sessions/conver
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
+import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
   isSessionPersonalBootstrapTurn,
@@ -87,6 +88,26 @@ import {
   setChannelSourceTurnId,
   shouldMintChannelSourceTurnId,
 } from "./source-turn-id.js";
+
+// Only the approved persisted input may supply the type; never return file metadata.
+function describeCommittedChannelMedia(message: object): string | undefined {
+  const fact = readPersistedMediaFacts(message)?.find(
+    (media) => media.source !== "quote" && isMeaningfulMediaFact(media),
+  );
+  if (!fact) {
+    return undefined;
+  }
+  switch (fact.kind) {
+    case "image":
+    case "audio":
+    case "video":
+    case "document":
+    case "sticker":
+      return `<media:${fact.kind}>`;
+    default:
+      return "<media:attachment>";
+  }
+}
 
 export async function executePreparedReplyRun(
   state: PreparedReplyRunAdmission,
@@ -406,10 +427,14 @@ export async function executePreparedReplyRun(
                   ) {
                     return;
                   }
-                  const text = extractTextFromChatContent(message.content, {
-                    joinWith: "\n",
-                    normalizeText: (value) => value,
-                  })?.trim();
+                  const text =
+                    extractTextFromChatContent(message.content, {
+                      joinWith: "\n",
+                      normalizeText: (value) => value,
+                    })?.trim() ||
+                    (messageProvider === "telegram" && replyRoute.chatType === "direct"
+                      ? describeCommittedChannelMedia(message)
+                      : undefined);
                   if (text) {
                     opts.onApprovedChannelInput?.({
                       sessionKey,

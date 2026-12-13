@@ -547,6 +547,58 @@ describe("persistUserTurnTranscript", () => {
     expect(legacy).toHaveBeenCalledOnce();
   });
 
+  it("does not expose preserved media when accepted caption is removed in place", () => {
+    const approved = vi.fn();
+    const recorder = makeRecorder({
+      inputAlreadyAccepted: true,
+      input: {
+        text: "private caption",
+        media: [{ path: "/tmp/private.png", contentType: "image/png" }],
+      },
+      onApprovedMessagePersisted: approved,
+    });
+    const message = recorder.message!;
+    message.content = "";
+    recorder.markRuntimePersisted(message);
+    expect(approved).toHaveBeenCalledOnce();
+    expect(approved.mock.calls[0]?.[0]).toMatchObject({
+      content: "",
+      __openclaw: { media: [] },
+    });
+  });
+
+  it("does not infer unchanged media from a missing unresolved source text", () => {
+    const approved = vi.fn();
+    const recorder = makeRecorder({
+      inputAlreadyAccepted: true,
+      input: { text: "", media: [{ path: "/tmp/private.png", contentType: "image/png" }] },
+      resolveInput: async () => ({ text: "private caption" }),
+      onApprovedMessagePersisted: approved,
+    });
+    recorder.markRuntimePersisted(recorder.message);
+    expect(approved).toHaveBeenCalledOnce();
+    expect(approved.mock.calls[0]?.[0]).toMatchObject({
+      content: "",
+      __openclaw: { media: [] },
+    });
+  });
+
+  it("updates the accepted comparison text after a pre-persistence replacement", () => {
+    const approved = vi.fn();
+    const recorder = makeRecorder({
+      inputAlreadyAccepted: true,
+      input: { text: "original", media: [{ path: "/tmp/private.png", contentType: "image/png" }] },
+      onApprovedMessagePersisted: approved,
+    });
+    recorder.replaceTextBeforePersistence("replacement");
+    recorder.markRuntimePersisted(recorder.message);
+    expect(approved).toHaveBeenCalledOnce();
+    expect(approved.mock.calls[0]?.[0]).toMatchObject({
+      content: "replacement",
+      __openclaw: { media: [{ contentType: "image/png" }] },
+    });
+  });
+
   it.each(["unchanged", "rewritten", "mutated", "blocked"] as const)(
     "notifies collected source observers using only approved content (%s)",
     async (outcome) => {

@@ -1043,6 +1043,122 @@ describe("runPreparedReply media-only handling", () => {
     });
   });
 
+  describe("approved private Telegram media naming input", () => {
+    async function prepareMediaTurn(chatType: "direct" | "group" = "direct") {
+      const onApprovedChannelInput = vi.fn();
+      const params = baseParams();
+      Object.assign(params.ctx, {
+        Provider: "telegram",
+        Surface: "telegram",
+        OriginatingChannel: "telegram",
+        OriginatingTo: "123",
+        ChatType: chatType,
+        ThreadHistoryBody: undefined,
+        media: [{ path: "/tmp/private-photo.png", contentType: "image/png" }],
+      });
+      Object.assign(params.sessionCtx, {
+        Provider: "telegram",
+        Surface: "telegram",
+        OriginatingChannel: "telegram",
+        OriginatingTo: "123",
+        ChatType: chatType,
+        ThreadHistoryBody: undefined,
+      });
+      params.opts = { onApprovedChannelInput };
+      await runPreparedReply(params);
+      const recorder = expectDefined(
+        requireRunReplyAgentCall().followupRun.userTurnTranscriptRecorder,
+        "user turn transcript recorder",
+      );
+      const message = expectDefined(recorder.message, "prepared user message");
+      const { __openclaw: mediaMetadata } = message;
+      return { recorder, message, mediaMetadata, onApprovedChannelInput };
+    }
+
+    it("uses the approved captionless photo only after persistence", async () => {
+      const { recorder, message, onApprovedChannelInput } = await prepareMediaTurn();
+      expect(message).toMatchObject({ content: "", __openclaw: { media: [expect.anything()] } });
+      expect(onApprovedChannelInput).not.toHaveBeenCalled();
+      recorder.markRuntimePersisted();
+      expect(onApprovedChannelInput).not.toHaveBeenCalled();
+      recorder.markRuntimePersisted(message);
+      expect(onApprovedChannelInput).toHaveBeenCalledOnce();
+      expect(onApprovedChannelInput).toHaveBeenCalledWith(
+        expect.objectContaining({ text: "<media:image>" }),
+      );
+      expect(JSON.stringify(onApprovedChannelInput.mock.calls)).not.toContain("private-photo.png");
+    });
+
+    it("uses the committed media type and never passes its path", async () => {
+      const { recorder, message, mediaMetadata, onApprovedChannelInput } = await prepareMediaTurn();
+      recorder.markRuntimePersisted({
+        ...message,
+        __openclaw: {
+          ...mediaMetadata,
+          media: [{ path: "/tmp/secret.mov", contentType: "video/mp4" }],
+        },
+      });
+      expect(onApprovedChannelInput).toHaveBeenCalledWith(
+        expect.objectContaining({ text: "<media:video>" }),
+      );
+      expect(JSON.stringify(onApprovedChannelInput.mock.calls)).not.toContain("secret.mov");
+    });
+
+    it("prefers an approved rewritten caption over original media", async () => {
+      const { recorder, message, onApprovedChannelInput } = await prepareMediaTurn();
+      recorder.markRuntimePersisted({ ...message, content: "Approved caption" });
+      expect(onApprovedChannelInput).toHaveBeenCalledWith(
+        expect.objectContaining({ text: "Approved caption" }),
+      );
+      expect(JSON.stringify(onApprovedChannelInput.mock.calls)).not.toContain("private-photo.png");
+    });
+
+    it("does not use removed or quoted media from the original message", async () => {
+      const { recorder, message, mediaMetadata, onApprovedChannelInput } = await prepareMediaTurn();
+      recorder.markRuntimePersisted({
+        ...message,
+        __openclaw: {
+          ...mediaMetadata,
+          media: [{}, { path: "/tmp/quoted.png", contentType: "image/png", source: "quote" }],
+        },
+      });
+      expect(onApprovedChannelInput).not.toHaveBeenCalled();
+    });
+
+    it("does not fall back when the approved media was removed", async () => {
+      const { recorder, message, mediaMetadata, onApprovedChannelInput } = await prepareMediaTurn();
+      recorder.markRuntimePersisted({
+        ...message,
+        __openclaw: { ...mediaMetadata, media: [] },
+      });
+      expect(onApprovedChannelInput).not.toHaveBeenCalled();
+    });
+
+    it.each(["blocked", "hidden", "excluded"] as const)(
+      "does not name a %s committed turn",
+      async (reason) => {
+        const { recorder, message, mediaMetadata, onApprovedChannelInput } =
+          await prepareMediaTurn();
+        recorder.markRuntimePersisted({
+          ...message,
+          ...(reason === "hidden" ? { display: false as const } : {}),
+          ...(reason === "excluded" ? { excludeFromContext: true as const } : {}),
+          __openclaw: {
+            ...mediaMetadata,
+            ...(reason === "blocked" ? { beforeAgentRunBlocked: true } : {}),
+          },
+        });
+        expect(onApprovedChannelInput).not.toHaveBeenCalled();
+      },
+    );
+
+    it("does not synthesize a descriptor for a Telegram group", async () => {
+      const { recorder, message, onApprovedChannelInput } = await prepareMediaTurn("group");
+      recorder.markRuntimePersisted(message);
+      expect(onApprovedChannelInput).not.toHaveBeenCalled();
+    });
+  });
+
   it("uses the thread starter when history is absent", async () => {
     const params = baseParams({ isNewSession: false });
     for (const context of [params.ctx, params.sessionCtx]) {

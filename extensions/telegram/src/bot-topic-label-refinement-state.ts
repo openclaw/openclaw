@@ -1,9 +1,10 @@
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   resolveSessionTitleSource,
   SESSION_TITLE_SOURCE_MAX_CHARS,
-} from "../../sessions/session-title-source.js";
-import type { SkillCommandSpec } from "../../skills/types.js";
+} from "openclaw/plugin-sdk/reply-dispatch-runtime";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+
+type SessionTitleSkillCommands = NonNullable<Parameters<typeof resolveSessionTitleSource>[1]>;
 
 export type ConversationLabelRefinementState = {
   sessionId: string;
@@ -20,7 +21,7 @@ export type ConversationLabelRefinementState = {
 
 export function resolveConversationLabelTaskSource(
   message: string,
-  skillCommands: SkillCommandSpec[],
+  skillCommands: SessionTitleSkillCommands,
 ): string | null {
   const trimmed = message.trim();
   if (/^\/[^\s/]+\/\S*/u.test(trimmed)) {
@@ -38,7 +39,7 @@ export function advanceConversationLabelRefinement(params: {
   currentNameRevision: number;
   messageId?: string;
   userMessage: string;
-  skillCommands: SkillCommandSpec[];
+  skillCommands: SessionTitleSkillCommands;
 }): ConversationLabelRefinementState | undefined {
   const { state } = params;
   if (

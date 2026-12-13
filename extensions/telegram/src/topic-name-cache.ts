@@ -3,10 +3,10 @@ import { normalizeAccountId } from "openclaw/plugin-sdk/account-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
-import type { ConversationLabelRefinementState } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
+import type { ConversationLabelRefinementState } from "./bot-topic-label-refinement-state.js";
 import { getTelegramRuntime } from "./runtime.js";
 
 const TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES = 2_048;
@@ -226,6 +226,7 @@ export async function getTopicLabelMetadata(
       name: string;
       nameRevision: number;
       isNameImplicit?: boolean;
+      legacyUnnamed?: true;
       refinement?: ConversationLabelRefinementState;
     }
   | undefined
@@ -238,6 +239,12 @@ export async function getTopicLabelMetadata(
         name: entry.name,
         nameRevision: entry.nameRevision ?? 0,
         isNameImplicit: entry.isNameImplicit,
+        ...(entry.name === "New Thread" &&
+        entry.nameRevision === undefined &&
+        entry.isNameImplicit === undefined &&
+        !entry.refinement
+          ? { legacyUnnamed: true as const }
+          : {}),
         ...(entry.refinement ? { refinement: entry.refinement } : {}),
       }
     : undefined;

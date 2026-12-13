@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canGenerateTelegramTopicLabel,
+  canRecoverLegacyTelegramTopicLabel,
   hasSafeTelegramTopicDisplayName,
   isCurrentTelegramTopicLabelSession,
 } from "./bot-topic-label-policy.js";
@@ -45,6 +46,45 @@ describe("Telegram automatic topic label priority", () => {
     },
   ])("checks an existing user name", ({ entry, name, implicit, observed, allowed }) => {
     expect(canGenerateTelegramTopicLabel(entry, name, implicit, observed)).toBe(allowed);
+  });
+
+  it("recovers only an old unnamed row without claiming implicit-name eligibility", () => {
+    const entry = {
+      sessionId: "s1",
+      systemSent: true,
+      displayName: "New Thread",
+      topicName: "New Thread",
+    };
+    const legacy = { name: "New Thread", nameRevision: 0, legacyUnnamed: true as const };
+    expect(canRecoverLegacyTelegramTopicLabel(entry, legacy)).toBe(true);
+    expect(hasSafeTelegramTopicDisplayName(entry, legacy)).toBe(true);
+    expect(canRecoverLegacyTelegramTopicLabel({ ...entry, topicName: undefined }, legacy)).toBe(
+      true,
+    );
+    expect(hasSafeTelegramTopicDisplayName({ ...entry, topicName: undefined }, legacy)).toBe(true);
+    expect(
+      canRecoverLegacyTelegramTopicLabel(
+        { ...entry, topicName: undefined, displayName: undefined },
+        legacy,
+      ),
+    ).toBe(true);
+    expect(canGenerateTelegramTopicLabel(entry, legacy.name, undefined, true)).toBe(false);
+    expect(canRecoverLegacyTelegramTopicLabel({ ...entry, systemSent: false }, legacy)).toBe(false);
+    expect(canRecoverLegacyTelegramTopicLabel({ ...entry, label: "New Thread" }, legacy)).toBe(
+      false,
+    );
+    expect(canRecoverLegacyTelegramTopicLabel({ ...entry, displayName: "Manual" }, legacy)).toBe(
+      false,
+    );
+    expect(canRecoverLegacyTelegramTopicLabel({ ...entry, topicName: "Manual" }, legacy)).toBe(
+      false,
+    );
+    expect(canRecoverLegacyTelegramTopicLabel(entry, { ...legacy, nameRevision: 1 })).toBe(false);
+    expect(canRecoverLegacyTelegramTopicLabel(entry, { name: "New Thread", nameRevision: 0 })).toBe(
+      false,
+    );
+    expect(canRecoverLegacyTelegramTopicLabel(entry, { ...legacy, name: "Manual" })).toBe(false);
+    expect(canRecoverLegacyTelegramTopicLabel(entry, undefined)).toBe(false);
   });
 
   it("only accepts generated display mirrors with matching topic, session, lifecycle and name revision", () => {

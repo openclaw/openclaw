@@ -20,6 +20,7 @@ import {
   composeSessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { cancelSelfSnooze, isOriginalVisibleUserInput } from "./session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
@@ -113,6 +114,20 @@ export function createUserTurnTranscriptRecorder(
   const logicalTurnId = randomUUID();
   let requesterOrigin = captureRequesterOrigin({ requesterOrigin: params.input?.requesterOrigin });
   let message = resolvePersistedUserTurnMessage(params);
+  // Capture a value, not the mutable message: a write hook can edit it in place.
+  const observerText = (source: PersistedUserTurnMessage) =>
+    extractTextFromChatContent(source.content, {
+      joinWith: "\n",
+      normalizeText: (value) => value,
+    }) ?? "";
+  let acceptedObserverText =
+    params.onApprovedMessagePersisted &&
+    params.inputAlreadyAccepted &&
+    !params.resolveInput &&
+    !params.pendingInputSources?.length &&
+    message
+      ? observerText(message)
+      : undefined;
   let blocked = false;
   let runtimePersisted = false;
   let persistedResult: UserTurnTranscriptPersistResult | undefined;
@@ -236,7 +251,9 @@ export function createUserTurnTranscriptRecorder(
 
   const notifyMessagePersisted = createUserTurnPersistedNotifier({
     ...params,
-    submittedText: (): string | undefined => admissionOwner.submittedText,
+    submittedText: (): string | undefined =>
+      admissionOwner.submittedText ??
+      (pendingInput || acceptedPendingInputId ? undefined : acceptedObserverText),
     committed: () => persistedResult?.message,
     fallback: () => message,
     original: () => [resolvedSourceMessage ?? pendingInput?.message ?? message, blocked],
@@ -640,6 +657,9 @@ export function createUserTurnTranscriptRecorder(
       message = applyMessageOverrides(message);
       resolvedMessagePromise = undefined;
       admissionOwner.invalidateSubmittedText();
+      if (acceptedObserverText !== undefined && message) {
+        acceptedObserverText = observerText(message);
+      }
     },
     confirmSteerTargetRunIdForPersistence: async (targetRunId, identity) => {
       const runId = normalizePersistedSteerTargetRunId(targetRunId);

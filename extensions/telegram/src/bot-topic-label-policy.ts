@@ -4,12 +4,14 @@ type TopicLabelSession = {
   label?: string;
   displayName?: string;
   topicName?: string;
+  systemSent?: boolean;
 };
 
 type TopicLabelMetadata = {
   name: string;
   nameRevision: number;
   isNameImplicit?: boolean;
+  legacyUnnamed?: true;
   refinement?: {
     sessionId: string;
     lifecycleRevision?: string;
@@ -18,6 +20,25 @@ type TopicLabelMetadata = {
     implicitDisplayName?: string;
   };
 };
+
+/** The old cache could not record implicit provenance; recover only its unnamed retry. */
+export function canRecoverLegacyTelegramTopicLabel(
+  entry: TopicLabelSession | undefined,
+  metadata: TopicLabelMetadata | undefined,
+): boolean {
+  const display = entry?.displayName?.trim();
+  return Boolean(
+    entry?.systemSent === true &&
+    !entry.label?.trim() &&
+    metadata?.legacyUnnamed === true &&
+    metadata.name === "New Thread" &&
+    metadata.nameRevision === 0 &&
+    !metadata.isNameImplicit &&
+    !metadata.refinement &&
+    (!entry.topicName || entry.topicName === metadata.name) &&
+    (!display || display === metadata.name),
+  );
+}
 
 /** Accept only a recorded Telegram-implicit or owned generated display mirror. */
 export function hasSafeTelegramTopicDisplayName(
@@ -28,7 +49,13 @@ export function hasSafeTelegramTopicDisplayName(
   if (!display) {
     return true;
   }
-  if (!metadata || entry.topicName !== metadata.name) {
+  if (!metadata) {
+    return false;
+  }
+  if (canRecoverLegacyTelegramTopicLabel(entry, metadata)) {
+    return true;
+  }
+  if (entry.topicName !== metadata.name) {
     return false;
   }
   if (metadata.isNameImplicit && display === metadata.name) {

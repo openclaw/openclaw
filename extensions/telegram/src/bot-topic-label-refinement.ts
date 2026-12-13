@@ -1,12 +1,7 @@
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "openclaw/plugin-sdk/agent-runtime";
 import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
-import {
-  advanceConversationLabelRefinement,
-  generateConversationLabel,
-  buildConversationLabelRefinementSource,
-  resolveConversationLabelTaskSource,
-} from "openclaw/plugin-sdk/reply-dispatch-runtime";
+import { generateConversationLabel } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { prepareSkillCommandsForWorkspace } from "openclaw/plugin-sdk/skill-commands-runtime";
 import { resolveAutoTopicLabelConfig } from "./auto-topic-label-config.js";
@@ -17,9 +12,15 @@ import type {
 } from "./bot-message-dispatch.types.js";
 import {
   canGenerateTelegramTopicLabel,
+  canRecoverLegacyTelegramTopicLabel,
   hasSafeTelegramTopicDisplayName,
   isCurrentTelegramTopicLabelSession,
 } from "./bot-topic-label-policy.js";
+import {
+  advanceConversationLabelRefinement,
+  buildConversationLabelRefinementSource,
+  resolveConversationLabelTaskSource,
+} from "./bot-topic-label-refinement-state.js";
 import { getTopicLabelMetadata, updateTopicNameIfRevision } from "./topic-name-cache.js";
 
 const topicLabelQueue = new KeyedAsyncQueue();
@@ -106,6 +107,7 @@ export function createTelegramTopicLabelScheduler(params: TopicLabelSchedulerPar
           return;
         }
         const state = metadata?.refinement;
+        const legacyRecovery = canRecoverLegacyTelegramTopicLabel(before.entry, metadata);
         if (
           (before.entry.topicName?.trim() && before.entry.topicName !== metadata?.name) ||
           (!state &&
@@ -152,12 +154,13 @@ export function createTelegramTopicLabelScheduler(params: TopicLabelSchedulerPar
           currentName = metadata?.name ?? before.entry.topicName ?? params.topicNameBeforeLabel;
           const implicitName = metadata?.isNameImplicit ? metadata.name : undefined;
           if (
-            !canGenerateTelegramTopicLabel(
-              before.entry,
-              currentName,
-              implicitName,
-              Boolean(metadata),
-            ) ||
+            (!legacyRecovery &&
+              !canGenerateTelegramTopicLabel(
+                before.entry,
+                currentName,
+                implicitName,
+                Boolean(metadata),
+              )) ||
             (metadata && metadata.name !== currentName) ||
             (before.entry.systemSent && currentName !== "New Thread" && !implicitName)
           ) {
@@ -194,50 +197,72 @@ export function createTelegramTopicLabelScheduler(params: TopicLabelSchedulerPar
           logVerbose("auto-topic-label: session or topic changed, skipping rename");
           return;
         }
-        if (label !== currentName) {
+        if (currentRevision === undefined) {
+          return;
+        }
+        const nativeEdited = label !== currentName;
+        if (nativeEdited) {
           await bot.api.editForumTopic(dispatchContext.chatId, threadId, { name: label });
+        } else if (legacyRecovery) {
+          // An unchanged legacy placeholder should remain eligible for retry.
+          return;
         }
         const afterEdit = await getTopicLabelMetadata(dispatchContext.chatId, threadId, scope);
+        if (
+          afterEdit?.nameRevision !== currentRevision ||
+          (afterEdit && afterEdit.name !== currentName)
+        ) {
+          return;
+        }
         loadFreshSessionEntry.clear();
         const afterSession = await loadFreshSessionEntry(
           dispatchContext.route.agentId,
           input.sessionKey,
-        );
-        if (
-          params.isDispatchSuperseded() ||
-          afterEdit?.nameRevision !== currentRevision ||
-          (afterEdit && afterEdit.name !== currentName) ||
-          !isCurrentTelegramTopicLabelSession(before.entry, afterSession.entry)
-        ) {
+        ).catch((error: unknown) => {
+          logVerbose(`auto-topic-label: session reload failed: ${String(error)}`);
+          return undefined;
+        });
+        const sessionCurrent =
+          !params.isDispatchSuperseded() &&
+          isCurrentTelegramTopicLabelSession(before.entry, afterSession?.entry);
+        if (!nativeEdited && !sessionCurrent) {
           return;
         }
+        // An accepted Telegram edit is a native fact even when the session was
+        // renamed or reset. Only the matching session can own refinement.
         if (
-          currentRevision === undefined ||
           !(await updateTopicNameIfRevision(
             dispatchContext.chatId,
             threadId,
             {
               name: label,
-              refinement: {
-                sessionId: before.entry.sessionId,
-                ...(before.entry.lifecycleRevision
-                  ? { lifecycleRevision: before.entry.lifecycleRevision }
-                  : {}),
-                generatedName: label,
-                generatedNameRevision: (currentRevision ?? 0) + 1,
-                ...(state?.implicitDisplayName
-                  ? { implicitDisplayName: state.implicitDisplayName }
-                  : metadata?.isNameImplicit && before.entry.displayName === metadata.name
-                    ? { implicitDisplayName: metadata.name }
-                    : {}),
-                remainingMessages: state ? 0 : 6,
-                seenMessageIds: state ? nextState?.seenMessageIds : [sourceMessageId],
-              },
+              ...(sessionCurrent && !legacyRecovery
+                ? {
+                    refinement: {
+                      sessionId: before.entry.sessionId,
+                      ...(before.entry.lifecycleRevision
+                        ? { lifecycleRevision: before.entry.lifecycleRevision }
+                        : {}),
+                      generatedName: label,
+                      generatedNameRevision: currentRevision + 1,
+                      ...(state?.implicitDisplayName
+                        ? { implicitDisplayName: state.implicitDisplayName }
+                        : metadata?.isNameImplicit && before.entry.displayName === metadata.name
+                          ? { implicitDisplayName: metadata.name }
+                          : {}),
+                      remainingMessages: state ? 0 : 6,
+                      seenMessageIds: state ? nextState?.seenMessageIds : [sourceMessageId],
+                    },
+                  }
+                : {}),
             },
             currentRevision,
             scope,
           ))
         ) {
+          return;
+        }
+        if (!sessionCurrent) {
           return;
         }
         // Telegram may not echo the successful edit; record its thread label only
