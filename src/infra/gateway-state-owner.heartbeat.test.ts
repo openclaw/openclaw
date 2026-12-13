@@ -395,7 +395,6 @@ it.each([
 ] as const)(
   "preserves unmarked $clock custody with seed age $age",
   async ({ clock, age, renew }) => {
-    // Bun workers have independent hrtime origins, so unmarked monotonic custody is refused.
     const shouldRenew = renew && !(process.versions.bun && clock === "monotonic");
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
@@ -459,7 +458,6 @@ it("keeps the failure deadline ahead of mtime expiry after a slow successful tou
       throw Object.assign(new Error("synthetic EIO after slow touch"), { code: "EIO" });
     }
     first = false;
-    // The syscall completes later, but the mtime remains the timestamp supplied at entry.
     vi.advanceTimersByTime(40_000);
     touch(lockPath, atime, mtime);
   });
@@ -595,12 +593,10 @@ it("renews retained custody during synchronous work and never touches a successo
       before: fs.statSync(lockPath, { bigint: true }),
     }));
     await gateway.release();
-    // Real synchronous blocking is the regression: a parent timer cannot run here.
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_500);
     retained.assertCurrent();
     const namespace = readGatewayLockProcessNamespace();
     expect(namespace).not.toBeNull();
-    // Give the production classifier a two-second freshness window without changing its API.
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + GATEWAY_OWNER_HEARTBEAT_STALE_MS - 2_000);
     for (const file of files) {
       const after = fs.statSync(file.lockPath, { bigint: true });
@@ -756,7 +752,6 @@ it("stops a cold heartbeat before it can renew a lock", async () => {
   };
   try {
     expect(await Promise.all(ready)).toEqual([["loading"]]);
-    // Let the real worker run after stop wins, rather than relying on native termination timing.
     vi.spyOn(heartbeat.worker, "terminate").mockImplementationOnce(
       () =>
         new Promise<number>((resolve) => {
@@ -815,7 +810,6 @@ it("bounds an unresponsive heartbeat close and warns before forced termination",
     expect(await Promise.all(ready)).toEqual([[null]]);
     const closing = once(heartbeat.worker, "message");
     const stopped = heartbeat.stop();
-    // The worker actually closes its descriptors; only acknowledgment is withheld.
     expect(await closing).toEqual(["close withheld"]);
     await vi.advanceTimersByTimeAsync(RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS - 1);
     expect(heartbeat.worker.threadId).not.toBe(-1);
