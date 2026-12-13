@@ -30,7 +30,7 @@ import { activeCronJobNoticeIds } from "../cron/active-jobs.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { ScheduledRequesterRef } from "../cron/execution-context.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
-import { isJobEnabled } from "../cron/service/jobs-scheduling.js";
+import { isJobEnabled, isRecurringTimeSchedule } from "../cron/service/jobs-scheduling.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
 import { preparesCronSessionEvents } from "../cron/service/timer-session-route.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
@@ -40,6 +40,7 @@ import { resolveMainScopedEventSessionKey } from "../infra/event-session-routing
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import {
+  automationEndsAfterSuccess,
   enqueueSystemEvent,
   enqueueAutomationSystemEvent,
   withdrawAutomationSystemEvents,
@@ -224,6 +225,10 @@ export function createGatewayCronTargetResolver(
     });
   const turns = new KeyedAsyncQueue();
   const adopted = new Map<string, Set<string>>();
+  const waitingForRun = (job: CronStoredJob, key: string, id: string, notice: Notice) =>
+    notice.custody?.kind === "scheduled" &&
+    !adopted.get(key)?.has(id) &&
+    !interruptedNotice(job, notice);
   const dispatched = new Map<
     string,
     { key: string; runAtMs: number; cancel: () => void; settled: Promise<unknown> }
@@ -351,10 +356,7 @@ export function createGatewayCronTargetResolver(
         if (
           pending.some(
             ({ key: id, value }) =>
-              value.conversation === absent &&
-              value.custody?.kind === "scheduled" &&
-              !adopted.get(owner)?.has(id) &&
-              !interruptedNotice(receiver, value),
+              value.conversation === absent && waitingForRun(receiver, owner, id, value),
           )
         ) {
           if (incoming.notice.custody?.kind === "manual") {
@@ -922,6 +924,42 @@ export function createGatewayCronTargetResolver(
     resolveCronAgent,
     resolveCronTarget,
     deferSessionEvent,
+    async deferredNoticeWarning(previous: CronStoredJob, job: CronStoredJob) {
+      if (
+        !isRecurringTimeSchedule(previous.schedule) ||
+        automationEndsAfterSuccess(previous) ||
+        !automationEndsAfterSuccess(job) ||
+        !isJobEnabled(job)
+      ) {
+        return undefined;
+      }
+      const key = jobKey(job.id);
+      try {
+        const saved = await inbox(key).entries();
+        if (!saved.length) {
+          return undefined;
+        }
+        const { agentId, sessionKey } = resolveReceiver(job);
+        if (!agentId || !sessionKey) {
+          return undefined;
+        }
+        const target = await captureSessionEventTargetForHost(agentId, sessionKey, { env });
+        const conversation = conversationFor(job, target, target);
+        if (
+          saved.some(
+            ({ key: id, value }) =>
+              value.revision !== undefined &&
+              value.conversation === conversation &&
+              waitingForRun(job, key, id, value),
+          )
+        ) {
+          return "Saved. A single run may not deliver all waiting webhook notices.";
+        }
+      } catch (error) {
+        log.warn({ jobId: job.id, error: String(error) }, "cron: could not check waiting notices");
+      }
+      return undefined;
+    },
     async postScriptNotice(text: string, target: SessionEventTarget, assertCurrent: () => void) {
       const { agentId, sessionKey, storePath } = target;
       if (!agentId || !sessionKey || !storePath) {

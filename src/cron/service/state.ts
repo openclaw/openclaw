@@ -239,6 +239,10 @@ export type CronServiceDeps = {
    * with them. Settlement waits for cleanup without changing the started run's outcome.
    */
   restoreDeferredSessionEvents?: (job: CronStoredJob) => Promise<(() => Promise<void>) | undefined>;
+  deferredNoticeWarning?: (
+    previous: CronStoredJob,
+    job: CronStoredJob,
+  ) => Promise<string | undefined>;
   /** Release same-process requester holds after the scheduler stops. Saved notices remain. */
   releaseDeferredSessionEvents?: () => Promise<void>;
   rescheduleDeferredSessionEvents?: (
@@ -700,7 +704,7 @@ type CronDeclarativeAddResult = CronStoredJob & {
   job: CronStoredJob;
 };
 export type CronAddResult = CronStoredJob | CronDeclarativeAddResult;
-export type CronUpdateResult = CronJob;
+export type CronUpdateResult = CronJob & { warning?: string };
 
 export type CronListResult = CronJob[];
 export type CronAddInput = CronJobCreate;

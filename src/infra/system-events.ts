@@ -545,12 +545,15 @@ export function withdrawAutomationSystemEvents(field: "durableKey" | "receiverKe
   }
 }
 
+export function automationEndsAfterSuccess(job: Pick<CronJob, "schedule" | "trigger">) {
+  return job.schedule.kind === "at" || job.trigger?.once === true;
+}
+
 export async function prepareAutomationSystemEvents(
   sessionKey: string,
   job: Pick<CronJob, "id" | "schedule" | "trigger">,
   runAtMs?: number,
 ) {
-  const endsAfterSuccess = job.schedule.kind === "at" || job.trigger?.once === true;
   let selected: SystemEvent[] = [];
   let overflowIds: Set<string> | undefined;
   let promptChars = 0;
@@ -566,7 +569,7 @@ export async function prepareAutomationSystemEvents(
     }
     const nextChars = promptChars + (selected.length ? 1 : 0) + estimateStringChars(event.text);
     if (overflowIds || nextChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
-      if (selected.length === 0 || endsAfterSuccess) {
+      if (selected.length === 0 || automationEndsAfterSuccess(job)) {
         throw new Error(AUTOMATION_NOTICE_PROMPT_LIMIT_ERROR);
       }
       overflowIds ??= new Set();

@@ -391,7 +391,7 @@ async function updateLoadedJob(params: {
     });
   }
   source.assertCurrent();
-  return await persistUpdatedJob({
+  const committedJob = await persistUpdatedJob({
     state,
     previousJob,
     nextJob,
@@ -407,6 +407,8 @@ async function updateLoadedJob(params: {
     jobMutation: mutation,
     jobMutationSnapshot: mutationSnapshot,
   });
+  const warning = await state.deps.deferredNoticeWarning?.(previousJob, committedJob);
+  return warning ? { ...committedJob, warning } : committedJob;
 }
 
 /** Updates a cron job patch in-place, recomputes affected schedule state, and persists it. */

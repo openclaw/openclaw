@@ -80,6 +80,16 @@ function editJob(
   return { request, state, submit };
 }
 
+it("shows a successful edit warning only as feedback for the saved job", async () => {
+  const job = makeJob();
+  const { request, state, submit } = editJob(job);
+  const warning = "Some waiting webhook notices may not be delivered.";
+  request.mockResolvedValueOnce({ ...job, warning });
+  await submit();
+  expect(getCronFeedback(state, "cronNotice")).toBe(warning);
+  expect(state.cronEditingJob).not.toHaveProperty("warning");
+});
+
 function cloneJob(source: CronJob, overrides: Partial<CronState> = {}) {
   const request = requestFor("clone");
   const state = createState(request, {

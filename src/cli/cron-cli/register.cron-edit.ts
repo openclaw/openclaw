@@ -703,12 +703,15 @@ export function registerCronEditCommand(cron: Command) {
             patch.failureAlert = failureAlert;
           }
 
-          const res = await callGatewayFromCli("cron.update", opts, {
+          const { warning, ...res } = await callGatewayFromCli("cron.update", opts, {
             id,
             patch,
             ...(expectedConfigRevision !== undefined ? { expectedConfigRevision } : {}),
           });
           defaultRuntime.writeJson(res);
+          if (typeof warning === "string" && warning) {
+            defaultRuntime.error(`warning: ${warning}`);
+          }
           if (droppedEnvKeys.length > 0) {
             defaultRuntime.error(
               `warning: --command-env replaces the whole command environment; removed ${droppedEnvKeys.join(", ")}. Repeat every variable you want to keep.`,

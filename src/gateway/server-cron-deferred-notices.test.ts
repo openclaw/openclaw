@@ -271,6 +271,52 @@ it("retains the notice until adoption, not preparation, and never replays it aft
   }
 });
 
+it.each(["every", "cron", "at"] as const)(
+  "warns only on the switch to a single %s run with a waiting webhook",
+  async (kind) => {
+    const adapter = gateway();
+    const cron = new CronService(
+      cronTestDeps({
+        storePath: resolveDefaultCronStorePath(process.env),
+        ...adapter,
+        resolveSessionEventTarget: adapter.resolveCronTarget,
+      }),
+    );
+    try {
+      const schedule =
+        kind === "cron"
+          ? { kind: "cron" as const, expr: "0 9 * * *", tz: "UTC" }
+          : { kind: "every" as const, everyMs: 120_000 };
+      const job = await cron.add(cronTestInput({ ...receiver, schedule }));
+      const once =
+        kind === "at"
+          ? { schedule: { kind: "at" as const, at: new Date(Date.now() + 60_000).toISOString() } }
+          : { trigger: { script: "return { fire: true };", once: true } };
+      expect(
+        await cron.deferHookWake({
+          agentId: "main",
+          hookAction: "wake",
+          text: "Bring the umbrella",
+          expectedTarget: await captureSessionEventTargetForHost("main", SESSION),
+          commitGuard() {},
+        }),
+      ).toMatchObject({ eventOutcome: "queued" });
+      expect(await cron.update(job.id, { name: "Weather" })).not.toHaveProperty("warning");
+      resetSystemEventsForTest();
+      expect(await cron.update(job.id, once)).toHaveProperty(
+        "warning",
+        expect.stringContaining("waiting webhook notices"),
+      );
+      expect(cron.getJob(job.id)).not.toHaveProperty("warning");
+      expect(await cron.update(job.id, { name: "Forecast" })).not.toHaveProperty("warning");
+      const empty = await cron.add(cronTestInput({ ...receiver, schedule }));
+      expect(await cron.update(empty.id, once)).not.toHaveProperty("warning");
+    } finally {
+      cron.stop();
+    }
+  },
+);
+
 const scheduleEdits = [
   ["at", "at"],
   ["cron", "cron"],
