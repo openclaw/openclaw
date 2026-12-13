@@ -32,6 +32,7 @@ export type { ReplyCompletion, ReplyExpectation } from "./reply-completion.types
 export function isRequiredReplyExpectation(expectation: ReplyExpectation | undefined): boolean {
   return expectation === "required" || expectation === "result-required";
 }
+export type CommandReplyExpectation = ReplyExpectation | "allow-authored-silence";
 export type ReplyDeliveryState = "delivered" | "pending" | "missing";
 export type ReplyDeliveryObserver = (
   minimumAssistantMessageIndex?: number,
@@ -81,18 +82,24 @@ export function resolveCommandReplyExpectation(params: {
     lane?: string;
     privateCompletion?: true;
     inputProvenance?: InputProvenance;
-    replyExpectation?: ReplyExpectation;
+    replyExpectation?: CommandReplyExpectation;
   };
 }): ReplyExpectation | undefined {
+  const inputExpectation = params.opts.replyExpectation;
+  if (inputExpectation === "allow-authored-silence") {
+    return params.opts.privateCompletion ||
+      isSubagentSessionFromEntry(params.sessionKey ?? "", params.sessionEntry)
+      ? "result-required"
+      : "required";
+  }
   const provenance = params.opts.inputProvenance;
   if (
     provenance?.kind === "inter_session" &&
     (provenance.sourceTool === "subagent_announce" || provenance.sourceTool === "subagent_settle")
   ) {
     // Completion processing is optional unless the caller assigns a reply obligation.
-    return params.opts.replyExpectation ?? "optional";
+    return inputExpectation ?? "optional";
   }
-  const inputExpectation = params.opts.replyExpectation;
   if (inputExpectation === "optional" || inputExpectation === "result-required") {
     return inputExpectation;
   }

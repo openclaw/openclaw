@@ -37,6 +37,7 @@ type SubagentRunParams = {
   lane?: string;
   lightContext?: boolean;
   deliver?: boolean;
+  replyExpectation?: "optional";
   /** Deliver the completion to the authenticated requester of the current hook invocation. */
   completionDelivery?: "current-requester";
   idempotencyKey?: string;

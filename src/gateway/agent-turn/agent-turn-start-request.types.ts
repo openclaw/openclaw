@@ -1,4 +1,4 @@
-import type { ReplyExpectation } from "../../agents/reply-completion.js";
+import type { CommandReplyExpectation } from "../../agents/reply-completion.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
 import type { SubagentCompletion } from "../../shared/subagent-completion.js";
@@ -10,7 +10,7 @@ export type AgentTurnStartRequest = {
   controllerInput?: SessionControllerInput;
   privateCompletion?: true;
   /** Trusted input-owner policy; not accepted from the wire request. */
-  replyExpectation?: ReplyExpectation;
+  replyExpectation?: CommandReplyExpectation;
   settleWakeReplay?: RequesterSettleWakeReplay;
   subagentCompletions?: readonly SubagentCompletion[];
   assertAdmissionCurrent?: () => void;

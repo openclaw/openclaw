@@ -583,6 +583,13 @@ closes. This does not sandbox trusted in-process plugin code.
     defaults, operator-installed model routing hooks, and automatic model fallbacks
     retain their own selection policies.
 
+    For a background check that does not owe a result, pass `deliver: false` and
+    `replyExpectation: "optional"`. A completed `NO_REPLY` then ends the turn
+    silently; ordinary text is still available and an empty or failed turn is
+    not a silent success. Omitting `replyExpectation` keeps the normal policy.
+    The option does not waive a spawned child's result, requester completion,
+    or an accepted user's reply obligation.
+
     `toolsAlsoAllow` adds exact, uniquely owned tools registered by the calling plugin to the worker's normal tool surface. The runtime rejects core tools and names shared with another plugin. Profiles and operator tool policies still apply, including explicit allowlists and denies.
 
     Owner-authorized command launches can pass their captured assertion as

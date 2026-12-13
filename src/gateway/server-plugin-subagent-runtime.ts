@@ -657,6 +657,11 @@ export function createGatewaySubagentRuntime(
           allowSyntheticModelOverride,
           sessionMutationCommitGuard,
           agentRunTracking: "plugin_subagent",
+          ...(params.replyExpectation === "optional" &&
+          params.deliver === false &&
+          !pluginSubagentRequester
+            ? { replyExpectation: "allow-authored-silence" }
+            : {}),
           ...(!scope?.client ? { operatorRoleActor: { kind: "system" as const } } : {}),
           ...(pluginId ? { pluginRuntimeOwnerId: pluginId } : {}),
           ...(pluginSubagentRequester ? { pluginSubagentRequester } : {}),

@@ -13,7 +13,7 @@ import {
 import type { ExecElevatedDefaults } from "../../agents/bash-tools.exec-types.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import type { RuntimeContextFragment } from "../../agents/internal-runtime-context.js";
-import type { ReplyExpectation } from "../../agents/reply-completion.js";
+import type { CommandReplyExpectation } from "../../agents/reply-completion.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
 import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
@@ -62,7 +62,7 @@ import type { AgentTurnContext, AgentTurnIo, AgentTurnPrincipal } from "./types.
 export type PreparedAgentRunUserTurn = {
   privateCompletion?: true;
   /** Trusted input-owner policy; not accepted from the wire request. */
-  replyExpectation?: ReplyExpectation;
+  replyExpectation?: CommandReplyExpectation;
   bashElevated?: ExecElevatedDefaults;
   claimedExecApprovalFollowupHandoffId?: string;
   execApprovalFollowupHandoffClaimId: string;
@@ -150,7 +150,7 @@ export async function prepareAgentRunUserTurn(params: {
   assertCompletionCurrent?: () => void;
   onTranscriptCommitted?: (runId: string) => void | Promise<void>;
   privateCompletion?: true;
-  replyExpectation?: ReplyExpectation;
+  replyExpectation?: CommandReplyExpectation;
   settleWakeReplay?: RequesterSettleWakeReplay;
   subagentCompletions?: readonly SubagentCompletion[];
   abortSignal?: AbortSignal;
