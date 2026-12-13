@@ -135,7 +135,7 @@ it("keeps a new human turn separate from the completed workflow moved out of thi
     sessionId: "original",
     updatedAt: 42,
     spawnedBy: run.requesterSessionKey,
-    backgroundTurn: { runId: run.runId, endedAt: 42 },
+    $backgroundTurn: { runId: run.runId, endedAt: 42 },
   };
   expect(
     await reactivate({

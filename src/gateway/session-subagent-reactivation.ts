@@ -55,8 +55,8 @@ export async function reactivateCompletedSubagentSession(params: {
     !existing ||
     typeof existing.execution.endedAt !== "number" ||
     (!params.continuesPausedTask &&
-      admittedEntry?.backgroundTurn &&
-      isSameSubagentTask(existing, admittedEntry.backgroundTurn))
+      admittedEntry?.$backgroundTurn &&
+      isSameSubagentTask(existing, admittedEntry.$backgroundTurn))
   ) {
     return false;
   }

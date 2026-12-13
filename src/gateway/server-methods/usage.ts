@@ -386,7 +386,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           let workflowRunning = false;
           const source = selectedEntries[0];
           if (throughMovedRunId && source) {
-            const moved = source.storeEntry?.backgroundTurn;
+            const moved = source.storeEntry?.$backgroundTurn;
             if (
               !moved ||
               !matchesPersistedClientRunId(moved.runId, throughMovedRunId) ||

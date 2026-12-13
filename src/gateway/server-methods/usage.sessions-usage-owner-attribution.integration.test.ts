@@ -500,8 +500,8 @@ it("limits a workflow copy to the original's usage through settlement", async ()
     const endedAt = Math.floor(Date.now() / 60_000) * 60_000 - 30_000;
     const forkSource = { sessionKey: "agent:main:dashboard:earlier", sessionId: "earlier" };
     await upsertSessionEntryCore(scope, { sessionId, updatedAt: endedAt - 1, forkSource });
-    expect(loadSessionEntryReadOnly(scope)?.backgroundTurn).toBeUndefined();
-    const entry = await patchSessionEntryCore(scope, () => ({ backgroundTurn: { runId } }));
+    expect(loadSessionEntryReadOnly(scope)?.$backgroundTurn).toBeUndefined();
+    const entry = await patchSessionEntryCore(scope, () => ({ $backgroundTurn: { runId } }));
     const query = { key, range: "all", groupBy: "instance" };
     const moved = { ...query, throughMovedRunId: runId };
     await writeUsage({ ...scope, sessionId }, state.workspaceDir, 20, endedAt, 2);
@@ -535,7 +535,7 @@ it("limits a workflow copy to the original's usage through settlement", async ()
     expect(loadSessionEntryReadOnly(scope)).toMatchObject({
       sessionId,
       forkSource,
-      backgroundTurn: { runId, endedAt },
+      $backgroundTurn: { runId, endedAt },
     });
     await warmTarget(scope, sessionId);
     expect((await readUsage(query)).totals).toMatchObject({ input: 60, totalCost: 6 });

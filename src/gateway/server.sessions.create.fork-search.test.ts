@@ -117,15 +117,15 @@ test("sessions.create attaches the running workflow before replying to the fork"
   expect(copy.payload).not.toHaveProperty("runError");
   expect(copy.payload).toMatchObject({ entry: { movedRunId: runId } });
   const key = requireNonEmptyString(copy.payload?.key, "copy key");
-  expect(loadSessionEntry({ sessionKey: key, storePath })?.movedRunId).toBe(runId);
+  expect(loadSessionEntry({ sessionKey: key, storePath })?.$movedRunId).toBe(runId);
   expect(registration?.requesterSessionKey).toBe(key);
   expect(source).toMatchObject({
     sessionId: "warehouse",
     spawnedBy: key,
     forkSource,
-    backgroundTurn: { runId },
+    $backgroundTurn: { runId },
   });
-  expect(source?.movedRunId).toBeUndefined();
+  expect(source?.$movedRunId).toBeUndefined();
 });
 
 test.each<[string, Partial<SessionEntry>]>([
@@ -201,7 +201,7 @@ test.each(["existing", "cross-agent"])(
           sessionId: existing.sessionId,
           forkSource: existing.forkSource,
         });
-        expect(destination?.movedRunId).toBeUndefined();
+        expect(destination?.$movedRunId).toBeUndefined();
       } else {
         expect(destination).toBeUndefined();
       }

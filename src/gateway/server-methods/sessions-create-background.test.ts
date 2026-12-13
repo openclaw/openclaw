@@ -1,5 +1,5 @@
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, onTestFinished } from "vitest";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import { loadSubagentRegistryFromSqlite } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { getSubagentRunByRunId } from "../../agents/subagents/registry/subagent-registry.js";
@@ -10,16 +10,17 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { consumeRunSkillUsage, recordRunSkillUsage } from "../../skills/runtime/run-usage.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerBackgroundTurn } from "../session-background-turn.js";
 
 const fault = useSqliteWorkerFault([
-  ...["backgroundTurn", "movedRunId"].map((field) => ({
+  ...["$backgroundTurn", "$movedRunId"].map((field) => ({
     name: "reject_marker",
     match: /^(?:update|insert into) session_nodes\b/u,
     sql: `CREATE TEMP TRIGGER reject_marker BEFORE UPDATE ON main.session_nodes
-      WHEN json_extract(NEW.entry_json, '$.${field}') IS NOT NULL
+      WHEN json_extract(NEW.entry_json, '$."${field}"') IS NOT NULL
       BEGIN SELECT RAISE(ABORT, 'marker rejected'); END`,
   })),
   {
@@ -41,8 +42,9 @@ it.each([
   ["source", 0],
   ["copy", 1],
   ["registry", 2],
+  ["withdrawn", -2],
   ["success", -1],
-] as const)("keeps the saved handoff consistent (%s)", async (_stage, index) => {
+] as const)("keeps the saved handoff consistent (%s)", async (stage, index) => {
   await withOpenClawTestState({}, async (state) => {
     const agentId = "main";
     const storePath = path.join(state.sessionsDir(), "sessions.json");
@@ -69,13 +71,27 @@ it.each([
     if (index >= 0) {
       fault.enable(index);
     }
+    let withdrawn = false;
+    if (stage === "withdrawn") {
+      onTestFinished(
+        sessionChanges.subscribe((change) => {
+          if ("sessionKey" in change && change.sessionKey === key) {
+            withdrawn = true;
+          }
+        }),
+      );
+    }
     const saved = registerBackgroundTurn({
       cfg,
       turn: { sessionKey, runId, skillName: "stock" },
       copy: { agentId, key, entry, storePath, isNew: true },
-      assertCurrent: () => {},
+      assertCurrent: () => {
+        if (withdrawn) {
+          throw new Error("registration rejected after withdrawal");
+        }
+      },
     });
-    const active = index < 0;
+    const active = stage === "success";
     if (active) {
       await saved;
     } else {
@@ -91,8 +107,8 @@ it.each([
       registry: loadSubagentRegistryFromSqlite().get(runId)?.requesterSessionKey,
       resident: getSubagentRunByRunId(runId)?.requesterSessionKey,
       owner: original?.spawnedBy,
-      sourceRun: original?.backgroundTurn?.runId,
-      copyRun: copy?.movedRunId,
+      sourceRun: original?.$backgroundTurn?.runId,
+      copyRun: copy?.$movedRunId,
     }).toStrictEqual({
       registry: active ? key : undefined,
       resident: active ? key : undefined,

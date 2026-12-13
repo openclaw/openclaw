@@ -182,7 +182,7 @@ export async function persistSubagentSessionTiming(
     }
 
     next.status = status;
-    const moved = sessionEntry.backgroundTurn;
+    const moved = sessionEntry.$backgroundTurn;
     if (
       status &&
       endedAt !== undefined &&
@@ -191,7 +191,7 @@ export async function persistSubagentSessionTiming(
       isSameSubagentTask(entry, moved) &&
       !isSubagentRunPausedForContinuation(entry)
     ) {
-      next.backgroundTurn = { ...moved, endedAt };
+      next.$backgroundTurn = { ...moved, endedAt };
     }
     if (status && next.lifecycleRunId === entry.runId) {
       next.lifecycleRunId = undefined;

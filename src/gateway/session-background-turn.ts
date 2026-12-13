@@ -111,17 +111,17 @@ export async function registerBackgroundTurn(params: {
       }
       if (
         from.spawnedBy === copy.key &&
-        matchesRun(from.backgroundTurn?.runId) &&
-        matchesRun(to.movedRunId) &&
+        matchesRun(from.$backgroundTurn?.runId) &&
+        matchesRun(to.$movedRunId) &&
         reportsToCopy(turn, copy.key)
       ) {
         return { result: false };
       }
       if (
         from.spawnedBy ||
-        from.backgroundTurn ||
+        from.$backgroundTurn ||
         from.completionOwnerSessionKey ||
-        to.movedRunId
+        to.$movedRunId
       ) {
         throw new Error("This workflow is no longer available to move.");
       }
@@ -132,8 +132,11 @@ export async function registerBackgroundTurn(params: {
       return {
         result: true,
         replacements: [
-          { sessionKey: turn.sessionKey, entry: { ...from, spawnedBy: copy.key, backgroundTurn } },
-          { sessionKey: copy.key, entry: { ...to, movedRunId: turn.runId } },
+          {
+            sessionKey: turn.sessionKey,
+            entry: { ...from, spawnedBy: copy.key, $backgroundTurn: backgroundTurn },
+          },
+          { sessionKey: copy.key, entry: { ...to, $movedRunId: turn.runId } },
         ],
       };
     },
@@ -179,7 +182,6 @@ export async function registerBackgroundTurn(params: {
     await applySessionEntryReplacements({
       ...pair,
       assertCommitAllowed() {
-        assertCurrent();
         if (reportsToCopy(turn, copy.key)) {
           throw error;
         }
@@ -192,17 +194,17 @@ export async function registerBackgroundTurn(params: {
             sessionKey === turn.sessionKey &&
             isSameSessionOccurrence(original, entry) &&
             entry.spawnedBy === copy.key &&
-            matchesRun(entry.backgroundTurn?.runId)
+            matchesRun(entry.$backgroundTurn?.runId)
           ) {
             delete entry.spawnedBy;
-            delete entry.backgroundTurn;
+            delete entry.$backgroundTurn;
             replacements.push(row);
           } else if (
             sessionKey === copy.key &&
             isSameSessionOccurrence(copy.entry, entry) &&
-            matchesRun(entry.movedRunId)
+            matchesRun(entry.$movedRunId)
           ) {
-            delete entry.movedRunId;
+            delete entry.$movedRunId;
             replacements.push(row);
           }
         }
