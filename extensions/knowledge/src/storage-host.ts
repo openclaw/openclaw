@@ -58,7 +58,6 @@ export const operations = {
     s.chronicleLastSeen(input, a),
   recent: (s: Storage, a: Access, input: In<Storage["recent"]>) => s.recent(input, a),
   attach: (s: Storage, a: Access, input: In<Storage["attach"]>) => s.attach(input, a),
-  attachMany: (s: Storage, a: Access, input: In<Storage["attachMany"]>) => s.attachMany(input, a),
   save: (s: Storage, a: Access, input: { value: In<Storage["save"]>; actor: string }) =>
     budgeted(s.save(input.value, a, input.actor)),
   createClaim: (

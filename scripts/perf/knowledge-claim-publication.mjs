@@ -318,8 +318,8 @@ async function measure() {
         final: true,
       }));
       const originals = [];
-      if (group.length > 1 && operations.attachMany) {
-        originals.push(...(await operations.attachMany(storage, access, chunks)));
+      if (group.length > 1 && storage.attachMany) {
+        originals.push(...(await storage.attachMany(chunks, access)));
       } else {
         for (const chunk of chunks) {
           originals.push(await operations.attach(storage, access, chunk));
@@ -421,8 +421,12 @@ async function measure() {
       execFileSync("git", args, { cwd: config.root, encoding: "utf8" }).trim();
     const tree = git("rev-parse", "HEAD^{tree}");
     assert.equal(git("diff", "--name-only", "HEAD", "--", "private"), "");
+    const committed = new Set(
+      git("ls-tree", "-rz", "--name-only", "HEAD", "--", "private/claims").split("\0"),
+    );
     const hash = createHash("sha256");
     for (const record of claims.toSorted((a, b) => a.path.localeCompare(b.path))) {
+      assert(committed.has(`private/${record.path}`), `Missing claim in HEAD: ${record.path}`);
       const raw = await readFile(path.join(config.root, "private", record.path), "utf8");
       assert.equal(raw, record.raw);
       hash.update(JSON.stringify([record.path, raw]));

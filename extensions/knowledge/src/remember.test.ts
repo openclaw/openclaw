@@ -112,7 +112,18 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     pending: [input.sessionKey],
     covered: [{ ...legacy, through: legacy.updatedAt }],
   });
+  await expect(
+    f
+      .stopAt("attachment-after-chunk")
+      .finishConversation(input, accessFor(f.owner, true), updatedAt),
+  ).rejects.toThrow("interrupted");
   const result = await f.service.finish_conversation(input, f.owner);
+  const state = new SqliteIdentityStore(f.config.statePath);
+  expect(
+    state.withDatabase(
+      (db) => db.prepare("SELECT count(data) AS retained FROM attachment_chunks").get()?.retained,
+    ),
+  ).toBe(0);
   const coveredWindow = {
     sessionKey: input.sessionKey,
     through: input.through,

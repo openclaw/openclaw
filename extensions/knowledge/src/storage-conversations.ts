@@ -3,6 +3,7 @@ import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import type { BatchInput } from "./ingestion-contract.js";
 import { requestId as requestIdSchema, type Receipt } from "./mutation-contract.js";
+import { publicationRequestId } from "./publication-request-id.js";
 import {
   type ConversationPlan,
   ConversationPlanInput,
@@ -314,8 +315,8 @@ export class StorageConversations extends StorageIngestion {
       return item.duplicateOf || item.sameAs !== undefined ? [] : [{ lesson, item, n }];
     });
     const uploads = await this.attachMany(
-      fresh.map(({ lesson }) => ({
-        requestId: randomUUID(),
+      fresh.map(({ lesson, n }) => ({
+        requestId: publicationRequestId(canonical(["conversation-excerpt", requestId, intent, n])),
         filename: "excerpt.txt",
         mediaType: "text/plain",
         attribution,
