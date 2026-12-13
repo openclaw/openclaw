@@ -311,7 +311,6 @@ export function createDiscordDraftPreviewController(params: {
       };
       const retainedCompositor = createChannelProgressDraftCompositor({
         preparedItems: true,
-        replaceDispatchedParentRows: true,
         entry: retainedEntry,
         mode: "progress",
         active: true,
