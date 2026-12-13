@@ -138,7 +138,7 @@ export async function loadSessionFiles(
   assertSourceCurrent: () => void,
   assertReaderCurrent: () => void,
   filePath?: string,
-  options: { touchedFiles?: boolean } = {},
+  options: { touchedFiles?: boolean; deviceActivity?: boolean } = {},
 ): Promise<
   LoadedSessionFiles & {
     repository?: SessionWorkspaceAccess;
@@ -179,7 +179,7 @@ export async function loadSessionFiles(
     });
   };
   if (entry.deviceFolder) {
-    const files = await touchedFiles();
+    const files = options.deviceActivity ? await touchedFiles() : [];
     return {
       files,
       repository: await resolveSessionWorkspaceAccess(loaded, context, assertSourceCurrent),

@@ -947,6 +947,74 @@ it("lists device-folder write and read activity resolved on the device", async (
   }
 });
 
+it("binds device activity rows to the device-resolved file and keeps exact reads free of history", async () => {
+  using connection = createSessionFileDownloadClient();
+  sessionKey = "agent:main:dashboard:device-folder-activity-actions";
+  writeFile("report.txt", "plain report\n");
+  writeFile("notes.txt", "device notes\n");
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: workspace },
+      spawnedCwd: gatewayRoot,
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  mocks.visibleMessages = [
+    assistantToolCall("read", { path: "x".repeat(4097) }),
+    assistantToolCall("read", { path: "@report.txt" }),
+    assistantToolCall("write", { path: "notes.txt", content: "x" }),
+  ];
+  const inputs = () =>
+    run.mock.calls.map(
+      ([command]) => JSON.parse(command.input!) as { operation: string; files?: unknown[] },
+    );
+  const bytes = async (target: string) => {
+    const download = await files.ok("download", target, undefined, connection);
+    return Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString();
+  };
+  const activityRow = async (kind: string) => {
+    const listed = await files.ok("list");
+    const row = listed.files.find((file: { kind: string }) => file.kind === kind);
+    expect(row).toBeDefined();
+    return row as { path: string; workspacePath: string };
+  };
+  try {
+    const read = await activityRow("read");
+    expect(read).toMatchObject({ path: "report.txt", workspacePath: "report.txt" });
+    expect((await files.ok("get", read.path)).file.content).toBe("plain report\n");
+    expect(await bytes(read.path)).toBe("plain report\n");
+    expect((await activityRow("modified")).path).toBe("notes.txt");
+
+    writeFile("@report.txt", "literal at\n");
+    const resolved = await activityRow("read");
+    const opened = (await files.ok("get", resolved.path)).file;
+    expect(opened.workspacePath).toBe(resolved.workspacePath);
+    expect(await bytes(resolved.path)).toBe(opened.content);
+    expect((await files.ok("get", "report.txt")).file.content).toBe("plain report\n");
+    expect((await files.ok("get", "@report.txt")).file.content).toBe("literal at\n");
+
+    run.mockClear();
+    expect((await files.ok("get", "notes.txt")).file.content).toBe("device notes\n");
+    await files.ok("assets", { path: "notes.txt", refs: [] });
+    expect(await bytes("notes.txt")).toBe("device notes\n");
+    for (const input of inputs()) {
+      expect(input.files ?? []).toEqual([]);
+    }
+    run.mockClear();
+    await files.ok("list");
+    const listInput = inputs().find((input) => input.operation === "list");
+    expect(listInput?.files).toEqual([
+      { path: "notes.txt", kind: "modified" },
+      { path: "@report.txt", kind: "read" },
+    ]);
+  } finally {
+    mocks.visibleMessages = [];
+  }
+});
+
 it("opens home-relative files in a device folder below an @ directory", async () => {
   using connection = createSessionFileDownloadClient();
   sessionKey = "agent:main:dashboard:device-folder-at-parent";

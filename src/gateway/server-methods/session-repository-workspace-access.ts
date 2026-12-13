@@ -15,6 +15,7 @@ import { assertRepositoryWorkspaceDiskIdentity } from "../../state/session-repos
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import {
   parseWorkspaceInspectionResult,
+  projectWorkspaceInspectionActivity,
   WORKSPACE_INSPECTION_COMMAND,
   type WorkspaceInspectionInput,
   type WorkspaceInspectionResult,
@@ -156,7 +157,14 @@ export async function resolveDeviceFolderWorkspaceAccess(
     }
   };
   assertCurrent();
-  const inspect: WorkspaceInspection = async (operation, request, authorize, signal) => {
+  const inspect: WorkspaceInspection = async (operation, query, authorize, signal) => {
+    const request =
+      "files" in query && Array.isArray(query.files)
+        ? {
+            ...query,
+            files: operation === "list" ? projectWorkspaceInspectionActivity(query.files) : [],
+          }
+        : query;
     const assertOperation = () => {
       signal?.throwIfAborted();
       assertCurrent();
@@ -267,6 +275,16 @@ export async function resolveDeviceFolderWorkspaceAccess(
         browserEntry.path = literalName(browserEntry.path);
       }
     };
+    const reusableActivity = (
+      files: { path: string; workspacePath?: string; missing?: boolean }[],
+    ) => {
+      for (const file of files) {
+        if (file.workspacePath && !file.missing) {
+          file.workspacePath = literalName(file.workspacePath);
+          file.path = file.workspacePath;
+        }
+      }
+    };
     if (!literalPath) {
       const result = await run(operation, request);
       assertListed("browser" in result ? result.browser : undefined);
@@ -275,6 +293,9 @@ export async function resolveDeviceFolderWorkspaceAccess(
       }
       if ("browser" in result && result.browser) {
         reusableEntries(result.browser.entries);
+      }
+      if (operation === "list" && "files" in result && Array.isArray(result.files)) {
+        reusableActivity(result.files);
       }
       return result;
     }
@@ -336,6 +357,9 @@ export async function resolveDeviceFolderWorkspaceAccess(
     }
     if ("browser" in result && result.browser) {
       reusableEntries(result.browser.entries);
+    }
+    if (operation === "list" && "files" in result && Array.isArray(result.files)) {
+      reusableActivity(result.files);
     }
     return result;
   };

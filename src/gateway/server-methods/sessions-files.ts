@@ -163,6 +163,7 @@ async function handleSessionFilesRead(
           retainedTransport ? () => read?.assertCurrent() : assertSourceCurrent,
           assertReaderCurrent,
           request.kind === "list" ? undefined : request.params.path,
+          { deviceActivity: request.kind === "list" },
         );
         assertReadCurrent = loaded.readPath?.assertCurrent;
         const repository = loaded.repository;
