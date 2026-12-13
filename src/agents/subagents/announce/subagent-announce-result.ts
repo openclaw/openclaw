@@ -44,6 +44,8 @@ export type PreparedAnnounceResult = {
    */
   continuationParts?: string[];
   turnTainted?: true;
+  /** True when the durable transcript could not be read; distinct from a verified bracket-free reply. */
+  authoritativeSourceUnavailable?: true;
 };
 
 type SubagentFinalAnswerDeps = Omit<SubagentAnnounceResultDeps, "readSubagentRun">;
@@ -95,6 +97,7 @@ export async function readSubagentRunAnnounceResultUsing(
     return {
       text: `[truncated-by-retention: complete child answer unavailable]\n${terminalReply.text}`,
       isCurrent,
+      authoritativeSourceUnavailable: true,
     };
   }
   return {

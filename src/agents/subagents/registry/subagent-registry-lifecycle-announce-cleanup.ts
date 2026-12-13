@@ -213,7 +213,13 @@ export const startSubagentAnnounceCleanupFlow = (
       skipAnnounce: true,
       ...options,
     });
-  if (!checkDescendants && alreadyDelivered() && !needsContinuationElectionCheck(entry)) {
+  const continuationEnabled =
+    params.getRuntimeConfig().agents?.defaults?.continuation?.enabled === true;
+  if (
+    !checkDescendants &&
+    alreadyDelivered() &&
+    !needsContinuationElectionCheck(entry, continuationEnabled)
+  ) {
     runCleanup(() => finalizeDelivered());
     return true;
   }
@@ -248,7 +254,7 @@ export const startSubagentAnnounceCleanupFlow = (
   };
   if (
     (entry.expectsCompletionMessage === false || skipRequesterDelivery) &&
-    !needsContinuationElectionCheck(entry)
+    !needsContinuationElectionCheck(entry, continuationEnabled)
   ) {
     runCleanup(async () => {
       // This driver is detached. Yield once so synchronous successor
@@ -276,7 +282,11 @@ export const startSubagentAnnounceCleanupFlow = (
         }
         return;
       }
-      if (checkDescendants && alreadyDelivered() && !needsContinuationElectionCheck(entry)) {
+      if (
+        checkDescendants &&
+        alreadyDelivered() &&
+        !needsContinuationElectionCheck(entry, continuationEnabled)
+      ) {
         await finalizeDelivered();
         return;
       }
@@ -598,6 +608,11 @@ export const startSubagentAnnounceCleanupFlow = (
             childSessionIdentity: entry.childSessionIdentity,
             ...(hasUnresolvedContinuationElection(entry)
               ? { hasPendingContinuationElection: true }
+              : {}),
+            ...(alreadyDelivered() ||
+            entry.expectsCompletionMessage === false ||
+            skipRequesterDelivery
+              ? { suppressRequesterPost: true }
               : {}),
             onContinuationElectionUnresolved: async () => {
               announceOutcome = "election_unresolved";
