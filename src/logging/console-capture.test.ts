@@ -25,6 +25,7 @@ import {
 } from "./console.js";
 import { createSuiteLogPathTracker } from "./log-test-helpers.js";
 import { applyLoggingConfig, flushLogger, resetLogger, setLoggerOverride } from "./logger.js";
+import { redactText } from "./redact.js";
 import { loggingState, withoutFileLogging } from "./state.js";
 import { createSubsystemLogger } from "./subsystem.js";
 import {
@@ -65,6 +66,38 @@ afterEach(() => {
 
 afterAll(async () => {
   await logPathTracker.cleanup();
+});
+
+it("projects a later edit after overlapping, nested and touching spans", () => {
+  const source = "0123456789 | tail";
+  const spans = [
+    [0, 6],
+    [1, 3],
+    [4, 8],
+    [8, 10],
+  ] as const;
+  const actual = redactText(
+    source,
+    [
+      {
+        source: "synthetic spans",
+        *exec(input) {
+          for (const [start, end] of spans) {
+            yield {
+              match: input.slice(start, end),
+              groups: [],
+              input,
+              offset: start,
+              replacement: "#",
+            };
+          }
+        },
+      },
+      /tail/g,
+    ],
+    { independentPatterns: [] },
+  );
+  expect(actual).toBe("***# | ***");
 });
 
 describe("enableConsoleCapture", () => {

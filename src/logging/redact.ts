@@ -12,6 +12,7 @@ import { replacePatternBounded, visitPatternBounded } from "./redact-bounded.js"
 import {
   applyRedactionEdits,
   composeRedactionEdits,
+  mergeRedactionEdits,
   type RedactionEdit,
 } from "./redact-edit-composition.js";
 import { isPlainRedactableObject, serializeRedactionRecord } from "./redact-json-tokens.js";
@@ -716,8 +717,15 @@ function collectTextPatternEdits(text: string, patterns: ResolvedRedactPattern[]
       }
     });
     if (added.length > 0) {
-      value = applyRedactionEdits(value, added);
-      edits = composeRedactionEdits(text.length, edits, added);
+      const merged = mergeRedactionEdits(added);
+      const parts: string[] = [];
+      let offset = 0;
+      for (const { start, end, replacement } of merged) {
+        parts.push(value.slice(offset, start), replacement);
+        offset = end;
+      }
+      value = parts.join("") + value.slice(offset);
+      edits = composeRedactionEdits(text.length, edits, merged);
     }
   }
   return edits;
