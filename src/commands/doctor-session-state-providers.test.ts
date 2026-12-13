@@ -634,6 +634,7 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
       discord: {
         "chan-openai": "openai/gpt-5",
         "chan-ollama": "ollama/gemma4:26b",
+        "chan-anthropic": "anthropic/claude-opus-4-6",
       },
     },
   };
@@ -682,7 +683,32 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
     modelOverrideFallbackOriginProvider: "ollama",
     modelOverrideFallbackOriginModel: "gemma4:26b",
     agentRuntimeOverride: "claude-cli",
-    agentRuntimeOverrideSource: "auto",
+  });
+  const sourcelessAnthropicStaleRuntime = entry({
+    sessionId: "session-channel-anthropic-stale-runtime",
+    channel: "discord",
+    groupId: "chan-anthropic",
+    providerOverride: "anthropic",
+    modelOverride: "claude-sonnet-4-6",
+    modelOverrideFallbackOriginProvider: "ollama",
+    modelOverrideFallbackOriginModel: "gemma4:26b",
+    agentRuntimeOverride: "claude-cli",
+    authProfileOverride: "anthropic:work",
+    authProfileOverrideSource: "auto",
+    authProfileOverrideCompactionCount: 3,
+  });
+  const sourcelessAnthropicUserRuntime = entry({
+    sessionId: "session-channel-anthropic-user-runtime",
+    channel: "discord",
+    groupId: "chan-anthropic",
+    providerOverride: "anthropic",
+    modelOverride: "claude-sonnet-4-6",
+    modelOverrideFallbackOriginProvider: "ollama",
+    modelOverrideFallbackOriginModel: "gemma4:26b",
+    agentRuntimeOverride: "claude-cli",
+    agentRuntimeOverrideSource: "user",
+    authProfileOverride: "anthropic:work",
+    authProfileOverrideSource: "auto",
   });
   const lockedAuto = entry({
     sessionId: "session-locked-auto",
@@ -702,6 +728,8 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
       "agent:main:channel-openai-auth": sourcelessChannelOpenAiAutoAuth,
       "agent:main:channel-ollama-matching": sourcelessChannelOllamaMatching,
       "agent:main:channel-ollama-marked-auto": markedAutoChannelOllamaMatching,
+      "agent:main:channel-anthropic-stale-runtime": sourcelessAnthropicStaleRuntime,
+      "agent:main:channel-anthropic-user-runtime": sourcelessAnthropicUserRuntime,
       "agent:main:locked-auto": lockedAuto,
     },
   });
@@ -715,12 +743,17 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
   expect(explicitWarning).not.toContain("agent:main:locked-auto");
   expect(result.warnings.join("\n")).not.toContain("agent:main:locked-auto");
   expect(result.changes).toContain(
-    "- Cleared stale automatic fallback session routing state for 2 sessions.",
+    "- Cleared stale automatic fallback session routing state for 4 sessions.",
   );
   expect(result.changes).toContain(
-    "- Cleared stale Anthropic session routing state for 1 session.",
+    "- Cleared stale Anthropic session routing state for 2 sessions.",
   );
-  for (const key of ["agent:main:sourceless", "agent:main:channel-openai-auth"] as const) {
+  for (const key of [
+    "agent:main:sourceless",
+    "agent:main:channel-openai-auth",
+    "agent:main:channel-anthropic-stale-runtime",
+    "agent:main:channel-anthropic-user-runtime",
+  ] as const) {
     for (const field of [
       "providerOverride",
       "modelOverride",
@@ -752,6 +785,32 @@ it("repairs source-less stale fallback pins, preserves channel auth and matching
   });
   expect(repairedMarkedMatching).not.toHaveProperty("agentRuntimeOverride");
   expect(repairedMarkedMatching).not.toHaveProperty("agentRuntimeOverrideSource");
+  const repairedStaleRuntime = result.store["agent:main:channel-anthropic-stale-runtime"];
+  expect(repairedStaleRuntime).not.toHaveProperty("agentRuntimeOverride");
+  expect(repairedStaleRuntime).not.toHaveProperty("agentRuntimeOverrideSource");
+  expect(repairedStaleRuntime).toMatchObject({
+    authProfileOverride: "anthropic:work",
+    authProfileOverrideSource: "auto",
+    authProfileOverrideCompactionCount: 3,
+  });
+  expect(result.store["agent:main:channel-anthropic-user-runtime"]).toMatchObject({
+    agentRuntimeOverride: "claude-cli",
+    agentRuntimeOverrideSource: "user",
+    authProfileOverride: "anthropic:work",
+    authProfileOverrideSource: "auto",
+  });
   const { updatedAt: _omitLocked, ...expectedLocked } = lockedAuto;
   expect(result.store["agent:main:locked-auto"]).toMatchObject(expectedLocked);
+
+  const repairedStore = Object.fromEntries(
+    Object.entries(result.store).filter((pair): pair is [string, SessionEntry] => pair[1] != null),
+  );
+  const secondPass = await runDoctor({
+    agentId: "main",
+    sqliteAgentId: "main",
+    cfg,
+    store: repairedStore,
+  });
+  expect(secondPass.changes).toEqual([]);
+  expect(secondPass.warnings.join("\n")).not.toContain("Found stale");
 });

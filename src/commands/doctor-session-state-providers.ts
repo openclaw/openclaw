@@ -294,9 +294,19 @@ function scanEntryForOwner(params: {
   }
 
   const explicitOwnedOverride =
-    directOverrideIsOwned && directOverrideSource !== undefined && directOverrideSource !== "auto";
+    directOverrideIsOwned &&
+    directOverrideSource !== undefined &&
+    directOverrideSource !== "auto" &&
+    !staleLegacyAutoFallback;
   if (!routeAllowsOwnerRuntime && !explicitOwnedOverride) {
     for (const key of ["agentHarnessId", "agentRuntimeOverride"]) {
+      if (
+        key === "agentRuntimeOverride" &&
+        params.entry.agentRuntimeOverrideSource === "user" &&
+        routeAllowsOwner
+      ) {
+        continue;
+      }
       const runtime = normalizeString(params.entry[key]);
       if (runtime && runtimeIds.has(normalizeProviderId(runtime))) {
         addReason(reasons, "pinned runtime");
