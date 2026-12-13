@@ -293,6 +293,8 @@ export type ContinuationFoldAnnotationInput = {
   cohortId: string;
   amount: number;
   records: readonly { recordId: string; expectedRevision: number }[];
+  targetSessionId?: string;
+  targetChainId?: string;
   now: number;
 };
 

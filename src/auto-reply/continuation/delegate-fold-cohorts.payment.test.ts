@@ -389,15 +389,17 @@ describe("fold payment across the state and agent databases", () => {
     const sessionKey = "agent:main:subagent:fold-replaced-session";
     await seedChild(sessionKey);
     const row = await queuedWithCohort(sessionKey);
-    await claimContinuationFoldPayment({
-      ownerSessionKey: sessionKey,
-      recordIds: [row.recordId],
-      cohortIds: [],
-      excludeCohortIds: [],
-      payer: "payer-of-a-dead-process",
-      targetSessionId: "a-session-since-replaced",
-      now: Date.now(),
-    });
+    await deadPayerIntent(sessionKey, [row.recordId]);
+    await upsertSessionEntryCore(
+      { ...chargeScope(sessionKey), agentId: "main" },
+      {
+        sessionId: "a-replacement-session",
+        continuationChainId: "chain-replacement",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: BASE_TOKENS,
+      },
+    );
 
     await restart();
 
@@ -684,12 +686,22 @@ describe("fold payment across the state and agent databases", () => {
     await maintainContinuationCustody({ aliveSince: Date.now() });
     expect(await cohortStates()).toEqual([]);
 
-    // Pay 64+ later events on the same entry.
+    // Pay 64+ later events on the same entry: 63 fit (with A = 64), the rest are refused.
+    let acceptedLater = 0;
+    let refusedLater = 0;
     for (let index = 0; index < CONTINUATION_CHAIN_FOLD_RECEIPT_LIMIT + 2; index += 1) {
-      await chargeContinuationChainFold(chargeScope(sessionKey), [
+      const res = await chargeContinuationChainFold(chargeScope(sessionKey), [
         { cohortId: `continuation-fold-later-${index}`, amount: 1 },
       ]);
+      if (res.freshCohortIds.length === 1) {
+        acceptedLater += 1;
+      } else {
+        expect(res.refusalReason).toBe("receipt-window-full");
+        refusedLater += 1;
+      }
     }
+    expect(acceptedLater).toBe(CONTINUATION_CHAIN_FOLD_RECEIPT_LIMIT - 1);
+    expect(refusedLater).toBe(3);
     const tokensBeforeReplay = expectDefined(
       entry(sessionKey),
       "entry before replay",
@@ -806,15 +818,17 @@ describe("fold payment across the state and agent databases", () => {
       originRunId: "run-h",
     });
     await annotateQueuedDelegatesChainTokensFold(heldKey, 500, {}, "continuation-fold-held-budget");
-    await claimContinuationFoldPayment({
-      ownerSessionKey: heldKey,
-      recordIds: [heldRow.recordId],
-      cohortIds: [],
-      excludeCohortIds: [],
-      payer: "payer-of-a-dead-process",
-      targetSessionId: "replaced-session-id",
-      now: Date.now(),
-    });
+    await deadPayerIntent(heldKey, [heldRow.recordId]);
+    await upsertSessionEntryCore(
+      { ...chargeScope(heldKey), agentId: "main" },
+      {
+        sessionId: "replacement-session-for-held",
+        continuationChainId: "chain-replacement-held",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: BASE_TOKENS,
+      },
+    );
     await restart();
     expect(await cohortStates()).toContainEqual(["continuation-fold-held-budget", "held"]);
     const heldDispatch = await dispatchToolDelegates({
@@ -861,5 +875,283 @@ describe("fold payment across the state and agent databases", () => {
 
     expect(result).toMatchObject({ dispatched: 2, rejected: 0, appliedChainTokensFold: 500 });
     expect(warnings("[continuation:fold-payment-failed]")).toHaveLength(1);
+  });
+
+  // --- r5b4 Round 2 controls (Astra exact-head HOLD items) ---
+
+  it("refuses replacement created after annotation and before first claim, including chain-state persist", async () => {
+    const sessionKey = "agent:main:subagent:fold-replace-before-claim";
+    await upsertSessionEntryCore(
+      { ...chargeScope(sessionKey), agentId: "main" },
+      {
+        sessionId: "session-orig",
+        continuationChainId: "chain-orig",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: BASE_TOKENS,
+      },
+    );
+    await enqueuePendingDelegate(sessionKey, { task: "A", originRunId: "run-a" });
+    await annotateQueuedDelegatesChainTokensFold(
+      sessionKey,
+      500,
+      { queuedCreatedAtOrBefore: 0, queuedOriginRunIds: ["run-a"] },
+      COHORT,
+    );
+    // Replace session & chain BEFORE any payer claims intent.
+    await upsertSessionEntryCore(
+      { ...chargeScope(sessionKey), agentId: "main" },
+      {
+        sessionId: "session-replacement",
+        continuationChainId: "chain-replacement",
+        continuationChainCount: 0,
+        continuationChainStartedAt: 1_700_000_999_000,
+        continuationChainTokens: 200,
+      },
+    );
+
+    await restart();
+
+    expect(entry(sessionKey)).toMatchObject({
+      sessionId: "session-replacement",
+      continuationChainId: "chain-replacement",
+      continuationChainTokens: 200,
+    });
+    expect(entry(sessionKey)?.continuationChainFoldReceipts ?? []).toEqual([]);
+    expect(await cohortStates()).toEqual([[COHORT, "held"]]);
+  });
+
+  it("preserves original target identity when releasing an unapplied intent back to unpaid", async () => {
+    const sessionKey = "agent:main:subagent:fold-release-keeps-target";
+    await upsertSessionEntryCore(
+      { ...chargeScope(sessionKey), agentId: "main" },
+      {
+        sessionId: "session-orig",
+        continuationChainId: "chain-orig",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: BASE_TOKENS,
+      },
+    );
+    const row = await queuedWithCohort(sessionKey);
+    await deadPayerIntent(sessionKey, [row.recordId]);
+    const { releaseContinuationFoldPayment } = await import("./custody/custody-store.js");
+    await releaseContinuationFoldPayment({
+      cohortIds: [COHORT],
+      payer: "payer-of-a-dead-process",
+      to: "unpaid",
+      now: Date.now(),
+    });
+    const [unpaid] = await listContinuationFoldCohorts({ states: ["unpaid"] });
+    expect(unpaid).toMatchObject({
+      cohortId: COHORT,
+      targetSessionId: "session-orig",
+      targetChainId: "chain-orig",
+    });
+
+    // Replace the session before re-drive; re-drive must hold, not charge the replacement.
+    await upsertSessionEntryCore(
+      { ...chargeScope(sessionKey), agentId: "main" },
+      {
+        sessionId: "session-replacement",
+        continuationChainId: "chain-replacement",
+        continuationChainCount: 0,
+        continuationChainStartedAt: 1_700_000_999_000,
+        continuationChainTokens: 200,
+      },
+    );
+    await restart();
+    expect(entry(sessionKey)?.continuationChainTokens).toBe(200);
+    expect(await cohortStates()).toEqual([[COHORT, "held"]]);
+  });
+
+  it("refuses conflicting-binding receipts (changed amount or legacy B3 bare receipt) below capacity", async () => {
+    const sessionKey = "agent:main:subagent:fold-conflicting-receipt";
+    await seedChild(sessionKey);
+    await chargeContinuationChainFold(chargeScope(sessionKey), [{ cohortId: COHORT, amount: 500 }]);
+    expect(entry(sessionKey)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+
+    // Replay same cohortId with a different amount (550 vs 500) below the 64-receipt cap.
+    const conflictAmount = await chargeContinuationChainFold(chargeScope(sessionKey), [
+      { cohortId: COHORT, amount: 550 },
+    ]);
+    expect(conflictAmount.freshCohortIds).toEqual([]);
+    expect(conflictAmount.refusalReason).toBe("conflicting-receipt");
+    expect(entry(sessionKey)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+
+    // Legacy B3 bare cohortId receipt below capacity must also never charge again.
+    const legacyKey = "agent:main:subagent:fold-legacy-b3-receipt";
+    await upsertSessionEntryCore(
+      { ...chargeScope(legacyKey), agentId: "main" },
+      {
+        continuationChainId: "chain-legacy",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: BASE_TOKENS + 500,
+        continuationChainFoldReceipts: [COHORT],
+      },
+    );
+    const replayLegacy = await chargeContinuationChainFold(chargeScope(legacyKey), [
+      { cohortId: COHORT, amount: 500 },
+    ]);
+    expect(replayLegacy.freshCohortIds).toEqual([]);
+    expect(entry(legacyKey)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+  });
+
+  it("records durable held debt and child budget owed when direct accounting hits a full receipt window", async () => {
+    const { prepareSubagentContinuationAccounting } =
+      await import("../../agents/subagent-announce.continuation.accounting.js");
+    const sessionKey = "agent:main:subagent:fold-direct-full";
+    const requesterKey = "agent:main:main";
+    await seedChild(requesterKey);
+    await upsertSessionEntryCore(
+      { ...chargeScope(sessionKey), agentId: "main" },
+      {
+        continuationChainId: "chain-direct-full",
+        continuationChainCount: 1,
+        continuationChainStartedAt: 1_700_000_000_000,
+        continuationChainTokens: BASE_TOKENS,
+        inputTokens: 300,
+        outputTokens: 200,
+      },
+    );
+    await chargeContinuationChainFold(
+      chargeScope(sessionKey),
+      Array.from({ length: CONTINUATION_CHAIN_FOLD_RECEIPT_LIMIT }, (_, index) => ({
+        cohortId: `continuation-fold-fill-${index}`,
+        amount: 1,
+      })),
+    );
+    const tokensBefore = expectDefined(entry(sessionKey), "full entry").continuationChainTokens;
+
+    const accounting = await prepareSubagentContinuationAccounting({
+      enabled: true,
+      childSessionKey: sessionKey,
+      childRunId: "run-direct-full",
+      requesterSessionKey: requesterKey,
+      task: "[continuation:chain-hop:2] keep going",
+      queueCutoff: {},
+      cfg: {},
+      loadEntry: (key) => entry(key),
+      invalidateSessionEntry: () => {},
+    });
+
+    expect(entry(sessionKey)?.continuationChainTokens).toBe(tokensBefore);
+    expect(accounting.childChainTokensToFold).toBe(500);
+    expect(accounting.childChainFold?.owed()).toBe(500);
+    expect(await cohortStates()).toContainEqual([
+      expectDefined(accounting.childChainFold, "childChainFold").cohortId,
+      "held",
+    ]);
+  });
+
+  it("pays an unpaid cohort on restart even after custody-exception fallback terminalized its carriers", async () => {
+    const sessionKey = "agent:main:subagent:fold-fallback-restart";
+    await seedChild(sessionKey);
+    await enqueuePendingDelegate(sessionKey, { task: "A", originRunId: "run-a" });
+    await enqueuePendingDelegate(sessionKey, { task: "B", originRunId: "run-a" });
+    await annotateQueuedDelegatesChainTokensFold(sessionKey, 500, {}, COHORT);
+
+    sessionGates.failNextFoldClaimFor = sessionKey;
+    const fallback = await dispatchToolDelegates({
+      sessionKey,
+      chainState: {
+        currentChainCount: 1,
+        chainStartedAt: 1_700_000_000_000,
+        accumulatedChainTokens: BASE_TOKENS,
+      },
+      ctx: { sessionKey },
+      maxChainLength: 10,
+      config: continuationConfig(),
+      applyDelegateChainTokensFold: true,
+      chainTokensFoldScope: chargeScope(sessionKey),
+    });
+    expect(fallback).toMatchObject({ dispatched: 2, rejected: 0 });
+    expect(entry(sessionKey)?.continuationChainTokens).toBe(BASE_TOKENS);
+
+    // Carriers are now terminal (succeeded), but COHORT is still unpaid: restart must pay it once.
+    await restart();
+    await maintainContinuationCustody({ aliveSince: Date.now() + 1 });
+
+    expect(entry(sessionKey)).toMatchObject({
+      continuationChainTokens: BASE_TOKENS + 500,
+      continuationChainFoldReceipts: [receipt(sessionKey, COHORT, 500)],
+    });
+    expect(warnings("[continuation:fold-cohort-dropped]")).toHaveLength(0);
+  });
+
+  it("does not double-count a skipped paying cohort in budget when the agent entry already carries its receipt", async () => {
+    const sessionKey = "agent:main:subagent:fold-budget-post-commit";
+    await seedChild(sessionKey);
+    const rowA = await enqueuePendingDelegate(sessionKey, { task: "A", originRunId: "run-a" });
+    await enqueuePendingDelegate(sessionKey, { task: "B", originRunId: "run-b" });
+    await annotateQueuedDelegatesChainTokensFold(sessionKey, 500, {}, COHORT);
+
+    // Payer 1 recorded intent AND committed +500 + receipt to the agent entry, but has not settled yet.
+    await deadPayerIntent(sessionKey, [rowA.recordId]);
+    await chargeContinuationChainFold(chargeScope(sessionKey), [{ cohortId: COHORT, amount: 500 }]);
+    expect(entry(sessionKey)?.continuationChainTokens).toBe(BASE_TOKENS + 500);
+
+    // Dispatch 2 reads the updated basis (1500) with cap 1750: must NOT add 500 again to 2000.
+    const second = await dispatchToolDelegates({
+      sessionKey,
+      chainState: {
+        currentChainCount: 1,
+        chainStartedAt: 1_700_000_000_000,
+        accumulatedChainTokens: BASE_TOKENS + 500,
+        chainId: `chain-${sessionKey}`,
+      },
+      ctx: { sessionKey },
+      maxChainLength: 10,
+      config: continuationConfig({ costCapTokens: BASE_TOKENS + 750 }),
+      applyDelegateChainTokensFold: true,
+      chainTokensFoldScope: chargeScope(sessionKey),
+      queuedCreatedAtOrBefore: 0,
+      queuedOriginRunIds: ["run-b"],
+    });
+
+    expect(second).toMatchObject({ dispatched: 1, rejected: 0 });
+  });
+
+  it("does not re-add a paid running row's scalar fold on a custody exception", async () => {
+    const sessionKey = "agent:main:subagent:fold-paid-running-exception";
+    await seedChild(sessionKey);
+    const row = await enqueuePendingDelegate(sessionKey, { task: "R", originRunId: "run-r" });
+    await annotateQueuedDelegatesChainTokensFold(sessionKey, 500, {}, COHORT);
+    // Claim the row (status=running), then pay & settle COHORT: running row keeps scalar 500 + paid membership.
+    const { claimContinuationSpawnAttempt } = await import("./custody/custody-store.js");
+    const bound = expectDefined(await readCustodyRecordForTest(row.recordId), "queued row");
+    const claimed = await claimContinuationSpawnAttempt({
+      recordId: bound.recordId,
+      ownerSessionKey: sessionKey,
+      expectedRevision: bound.revision,
+      now: Date.now(),
+    });
+    expect(claimed.outcome).toBe("claimed");
+    await deadPayerIntent(sessionKey, [row.recordId]);
+    await chargeContinuationChainFold(chargeScope(sessionKey), [{ cohortId: COHORT, amount: 500 }]);
+    await settleContinuationFoldPayment({ cohortIds: [COHORT], now: Date.now() });
+    expect(await cohortStates()).toEqual([[COHORT, "paid"]]);
+
+    // Now inject a custody exception when resolving the unresolved running claim: must NOT add scalar 500 again.
+    sessionGates.failNextFoldClaimFor = sessionKey;
+    const result = await dispatchToolDelegates({
+      sessionKey,
+      chainState: {
+        currentChainCount: 1,
+        chainStartedAt: 1_700_000_000_000,
+        accumulatedChainTokens: BASE_TOKENS + 500,
+        chainId: `chain-${sessionKey}`,
+      },
+      ctx: { sessionKey },
+      maxChainLength: 10,
+      config: continuationConfig({ costCapTokens: BASE_TOKENS + 750 }),
+      recoverRunningDelegates: true,
+      includeRunningUpdatedAtOrBefore: Date.now() + 1,
+      applyDelegateChainTokensFold: true,
+      chainTokensFoldScope: chargeScope(sessionKey),
+    });
+
+    expect(result.appliedChainTokensFold).toBeUndefined();
   });
 });

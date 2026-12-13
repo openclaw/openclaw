@@ -903,7 +903,9 @@ describe("fold-cohort schema admission", () => {
          cohort_id TEXT NOT NULL REFERENCES continuation_fold_cohorts(cohort_id),
          record_revision INTEGER NOT NULL CHECK (record_revision >= 0),
          PRIMARY KEY (record_id, cohort_id)
-       ) STRICT, WITHOUT ROWID;`,
+       ) STRICT, WITHOUT ROWID;
+       CREATE INDEX idx_continuation_fold_cohort_members_cohort
+         ON continuation_fold_cohort_members(cohort_id, record_id);`,
     ],
     [
       "membership single-column PK instead of composite (record_id, cohort_id)",
@@ -912,7 +914,9 @@ describe("fold-cohort schema admission", () => {
          record_id TEXT NOT NULL PRIMARY KEY REFERENCES continuation_records(record_id) ON DELETE CASCADE,
          cohort_id TEXT NOT NULL REFERENCES continuation_fold_cohorts(cohort_id) ON DELETE CASCADE,
          record_revision INTEGER NOT NULL CHECK (record_revision >= 0)
-       ) STRICT, WITHOUT ROWID;`,
+       ) STRICT, WITHOUT ROWID;
+       CREATE INDEX idx_continuation_fold_cohort_members_cohort
+         ON continuation_fold_cohort_members(cohort_id, record_id);`,
     ],
     [
       "partial fold side table (cohorts without members)",

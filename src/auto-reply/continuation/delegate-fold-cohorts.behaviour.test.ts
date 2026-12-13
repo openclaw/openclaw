@@ -63,9 +63,14 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => {
     updateSessionEntry: async (...args: Parameters<typeof actual.updateSessionEntry>) => {
       const [scope, update] = args;
       if (scope.sessionKey === sessionFaults.loseNextCostWriteAnswerFor) {
-        const preview = await update(
-          {} as Awaited<ReturnType<typeof actual.updateSessionEntry>> & {},
-        );
+        const current =
+          actual.loadSessionEntry({
+            hydrateSkillPromptRefs: false,
+            readConsistency: "latest",
+            sessionKey: scope.sessionKey,
+            storePath: scope.storePath,
+          }) ?? ({} as Awaited<ReturnType<typeof actual.updateSessionEntry>> & {});
+        const preview = await update(current);
         if (preview && "continuationChainTokens" in preview) {
           sessionFaults.loseNextCostWriteAnswerFor = undefined;
           await actual.updateSessionEntry(...args);

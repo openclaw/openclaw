@@ -84,7 +84,7 @@ export type ContinuationCustodyWorkerOperations = {
     output: { releasedCohortIds: readonly string[] };
   };
   "continuationCustody.listFoldCohorts": {
-    input: { states: ContinuationFoldCohortState[]; unboundOnly?: boolean };
+    input: { states: ContinuationFoldCohortState[]; reconcilableUnpaidOnly?: boolean };
     output: ContinuationFoldCohort[];
   };
   "continuationCustody.pruneOrphanFoldCohorts": {

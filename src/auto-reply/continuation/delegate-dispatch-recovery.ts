@@ -60,10 +60,22 @@ function formatErrorMessage(err: unknown): string {
  * delayed delegates see the advancing basis instead of the stale pre-dispatch entry.
  */
 function sessionRowChainState(sessionKey: string, storePath: string, entry: SessionEntry) {
+  const expectedSessionId = entry.sessionId;
+  const expectedChainId = entry.continuationChainId;
   const persistChainState = async (nextState: ChainState): Promise<void> => {
+    let targetMismatch = false;
     const updated = await updateSessionEntry(
       { sessionKey, storePath },
       (sessionEntry) => {
+        if (
+          (expectedSessionId && sessionEntry.sessionId !== expectedSessionId) ||
+          (expectedChainId !== undefined &&
+            sessionEntry.continuationChainId !== undefined &&
+            sessionEntry.continuationChainId !== expectedChainId)
+        ) {
+          targetMismatch = true;
+          return null;
+        }
         persistContinuationChainState({
           sessionEntry,
           count: nextState.currentChainCount,
@@ -75,6 +87,9 @@ function sessionRowChainState(sessionKey: string, storePath: string, entry: Sess
       },
       { requireWriteSuccess: true },
     );
+    if (targetMismatch) {
+      return;
+    }
     if (!updated) {
       throw new Error(`session entry disappeared during recovery: ${sessionKey}`);
     }

@@ -202,6 +202,7 @@ export async function dispatchToolDelegates(
   // counted once in this dispatch's budget basis.
   let appliedChainTokensFold = 0;
   let budgetChainTokensFold = 0;
+  let committedEntryTokens: number | undefined;
   if (params.applyDelegateChainTokensFold && params.chainTokensFoldScope) {
     try {
       const payment = await payContinuationFoldCohorts({
@@ -213,12 +214,13 @@ export async function dispatchToolDelegates(
       });
       appliedChainTokensFold = payment.addedTokens + sumFoldCohorts(payment.uncharged);
       budgetChainTokensFold = appliedChainTokensFold + sumFoldCohorts(payment.skippedOwed);
+      committedEntryTokens = payment.committedEntryTokens;
     } catch (error) {
       const excluded = new Set(params.chainTokensFoldCountedCohortIds ?? []);
       const distinctCohorts = new Map<string, number>();
       let unidentifiedFallback = 0;
       for (const delegate of foldBearingDelegates) {
-        if (delegate.foldCohorts && delegate.foldCohorts.length > 0) {
+        if (delegate.foldCohorts !== undefined) {
           for (const cohort of delegate.foldCohorts) {
             if (!excluded.has(cohort.cohortId)) {
               distinctCohorts.set(cohort.cohortId, cohort.amount);
@@ -237,7 +239,11 @@ export async function dispatchToolDelegates(
       );
     }
   }
-  let currentAccumulatedTokens = chainState.accumulatedChainTokens + budgetChainTokensFold;
+  const baseAccumulatedTokens =
+    committedEntryTokens !== undefined
+      ? Math.max(chainState.accumulatedChainTokens, committedEntryTokens)
+      : chainState.accumulatedChainTokens;
+  let currentAccumulatedTokens = baseAccumulatedTokens + budgetChainTokensFold;
   let currentChainId = chainState.chainId;
   let chainStatePersistedBeforeTerminalCommit = false;
   const terminalChainStateForDelegate = (delegate: PendingContinuationDelegate): ChainState =>

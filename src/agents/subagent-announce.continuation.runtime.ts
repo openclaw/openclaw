@@ -105,6 +105,8 @@ async function drainChildContinuationQueue(params: {
     let chainStateFloor = chainState;
     const loadFreshChainState = () =>
       mergeContinuationChainStateFloor(loadContinuationChainState(childEntry), chainStateFloor);
+    const expectedSessionId = childEntry?.sessionId;
+    const expectedChainId = childEntry?.continuationChainId;
     const persistAdvancedChainState = async (
       advanced: ContinuationChainState,
     ): Promise<boolean> => {
@@ -113,16 +115,31 @@ async function drainChildContinuationQueue(params: {
       chainStateFloor = mergeContinuationChainStateFloor(advanced, chainStateFloor);
       try {
         await params.fold?.charge();
+        let targetMismatch = false;
         const persisted = await updateSessionEntry(
           { agentId, sessionKey: params.childSessionKey, storePath },
-          (entry) => ({
-            continuationChainCount: advanced.currentChainCount,
-            continuationChainStartedAt: advanced.chainStartedAt,
-            continuationChainTokens: committedContinuationChainTokens(entry, advanced),
-            ...(advanced.chainId ? { continuationChainId: advanced.chainId } : {}),
-          }),
+          (entry) => {
+            if (
+              (expectedSessionId && entry.sessionId !== expectedSessionId) ||
+              (expectedChainId !== undefined &&
+                entry.continuationChainId !== undefined &&
+                entry.continuationChainId !== expectedChainId)
+            ) {
+              targetMismatch = true;
+              return null;
+            }
+            return {
+              continuationChainCount: advanced.currentChainCount,
+              continuationChainStartedAt: advanced.chainStartedAt,
+              continuationChainTokens: committedContinuationChainTokens(entry, advanced),
+              ...(advanced.chainId ? { continuationChainId: advanced.chainId } : {}),
+            };
+          },
           { requireWriteSuccess: true },
         );
+        if (targetMismatch) {
+          return false;
+        }
         if (!persisted) {
           defaultRuntime.error?.(
             `[continuation:drain-persist-missing-entry] child=${params.childSessionKey} advanced chain state was not durably written`,

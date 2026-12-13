@@ -164,23 +164,45 @@ export async function prepareSubagentContinuationAccounting(params: {
         cohortId: continuationFoldEventCohortId(params.childSessionKey, params.childRunId),
         amount: accumulatedChildTokens,
       };
+      const expectedTarget = childEntry?.sessionId
+        ? {
+            sessionId: childEntry.sessionId,
+            chainId: childEntry.continuationChainId,
+          }
+        : undefined;
       try {
         const chargeResult = await chargeContinuationChainFold(
           childScope,
           [cohort],
-          childEntry?.sessionId
-            ? {
-                expectedTarget: {
-                  sessionId: childEntry.sessionId,
-                  chainId: childEntry.continuationChainId,
-                },
-              }
-            : undefined,
+          expectedTarget ? { expectedTarget } : undefined,
         );
         if (!chargeResult.entry) {
           throw new Error(`child entry not found: ${params.childSessionKey}`);
         }
-        if (chargeResult.refusalReason) {
+        if (chargeResult.refusalReason === "receipt-window-full") {
+          // Record durable held debt in shared state and keep the deficit in the live child budget.
+          await annotateQueuedDelegatesChainTokensFold(
+            params.childSessionKey,
+            accumulatedChildTokens,
+            params.queueCutoff,
+            cohort.cohortId,
+            expectedTarget,
+          );
+          await payContinuationFoldCohorts({
+            scope: childScope,
+            cohortIds: [cohort.cohortId],
+            ...(expectedTarget ? { expectedTarget } : {}),
+          });
+          childChainTokensToFold = accumulatedChildTokens;
+          childChainFold = {
+            cohortId: cohort.cohortId,
+            owed: () => accumulatedChildTokens,
+            charge: async () => {},
+          };
+          defaultRuntime.log(
+            `[subagent-chain-hop] Held child chain cost ${cohort.cohortId} for ${params.childSessionKey} (${chargeResult.refusalReason}); recorded durable held debt and counted in child budget`,
+          );
+        } else if (chargeResult.refusalReason) {
           defaultRuntime.log(
             `[subagent-chain-hop] Refused child chain cost ${cohort.cohortId} for ${params.childSessionKey} (${chargeResult.refusalReason}); not charging again`,
           );
@@ -201,6 +223,7 @@ export async function prepareSubagentContinuationAccounting(params: {
               const payment = await payContinuationFoldCohorts({
                 scope: childScope,
                 cohortIds: [cohort.cohortId],
+                ...(expectedTarget ? { expectedTarget } : {}),
               });
               if (payment.charged.some((charged) => charged.cohortId === cohort.cohortId)) {
                 owed = 0;
@@ -217,6 +240,7 @@ export async function prepareSubagentContinuationAccounting(params: {
           accumulatedChildTokens,
           params.queueCutoff,
           cohort.cohortId,
+          expectedTarget,
         );
         defaultRuntime.log(
           `[subagent-chain-hop] Failed to persist child chain cost for ${params.childSessionKey}; folding ${accumulatedChildTokens} into the live drain cost basis and annotating ${annotated.length} queued delegate(s) for restart recovery: ${String(error)}`,

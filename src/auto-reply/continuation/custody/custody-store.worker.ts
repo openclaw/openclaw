@@ -116,7 +116,7 @@ export function ensureContinuationCustodySchema(
 
 function withFoldCohorts(db: EngineConnection, record: ContinuationRecord): ContinuationRecord {
   const foldCohorts = readBoundUnpaidCohorts(db, record);
-  return foldCohorts ? { ...record, foldCohorts } : record;
+  return foldCohorts !== undefined ? { ...record, foldCohorts } : record;
 }
 
 /**

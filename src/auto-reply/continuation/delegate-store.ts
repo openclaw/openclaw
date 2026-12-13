@@ -5,8 +5,12 @@
 
 import crypto from "node:crypto";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { getRuntimeConfig } from "../../config/config.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { readContinuationLiveWork } from "./custody/custody-projection.js";
 import {
   annotateContinuationFoldCohort,
@@ -666,9 +670,29 @@ export async function annotateQueuedDelegatesChainTokensFold(
   chainTokensFold: number,
   cutoff: QueuedDelegateCutoff,
   cohortId: string,
+  target?: { sessionId?: string; chainId?: string },
 ): Promise<readonly string[]> {
   if (!(chainTokensFold > 0)) {
     return [];
+  }
+  let targetSessionId = target?.sessionId;
+  let targetChainId = target?.chainId;
+  if (targetSessionId === undefined) {
+    try {
+      const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, {
+        agentId: parseAgentSessionKey(sessionKey)?.agentId,
+      });
+      const currentEntry = loadSessionEntry({
+        hydrateSkillPromptRefs: false,
+        readConsistency: "latest",
+        sessionKey,
+        storePath,
+      });
+      targetSessionId = currentEntry?.sessionId;
+      targetChainId = currentEntry?.continuationChainId;
+    } catch {
+      // Best-effort target capture; callers with an already-loaded entry pass `target`.
+    }
   }
   const records = (await listQueuedPendingFlows(sessionKey)).filter(
     (record) => isQueuedDelegateWithinCutoff(record, cutoff) && decodeDelegateState(record),
@@ -681,6 +705,8 @@ export async function annotateQueuedDelegatesChainTokensFold(
       recordId: record.recordId,
       expectedRevision: record.revision,
     })),
+    ...(targetSessionId !== undefined ? { targetSessionId } : {}),
+    ...(targetChainId !== undefined ? { targetChainId } : {}),
     now: Date.now(),
   });
   return result.outcome === "minted" ? result.annotatedRecordIds : [];

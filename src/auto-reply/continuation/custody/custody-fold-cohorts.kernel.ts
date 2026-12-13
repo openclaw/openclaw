@@ -114,7 +114,10 @@ function readCohort(db: EngineConnection, cohortId: string): ContinuationFoldCoh
 
 function insertCohort(
   db: EngineConnection,
-  cohort: Pick<ContinuationFoldCohort, "cohortId" | "ownerSessionKey" | "amount" | "origin">,
+  cohort: Pick<
+    ContinuationFoldCohort,
+    "cohortId" | "ownerSessionKey" | "amount" | "origin" | "targetSessionId" | "targetChainId"
+  >,
   now: number,
 ): void {
   executeSqliteQuerySync(
@@ -128,8 +131,8 @@ function insertCohort(
         origin: cohort.origin,
         state: "unpaid",
         payer: null,
-        target_session_id: null,
-        target_chain_id: null,
+        target_session_id: cohort.targetSessionId ?? null,
+        target_chain_id: cohort.targetChainId ?? null,
         created_at: now,
         updated_at: now,
       })
@@ -165,7 +168,11 @@ function boundCohorts(db: EngineConnection, record: ContinuationRecord): Continu
   ).rows.map(decodeCohortRow);
 }
 
-/** Bound not-yet-paid cohorts on a delegate row at its current revision (runtime metadata only). */
+/**
+ * Bound not-yet-paid cohorts on a delegate row at its current revision (runtime metadata only).
+ * Returns `[]` when the row has bound memberships that are all `paid`, and `undefined` only when
+ * no bound membership exists (so a paid running row is never mistaken for a legacy scalar fold).
+ */
 export function readBoundUnpaidCohorts(
   db: EngineConnection,
   record: ContinuationRecord,
@@ -177,10 +184,13 @@ export function readBoundUnpaidCohorts(
   ) {
     return undefined;
   }
-  const unpaid = boundCohorts(db, record)
+  const bound = boundCohorts(db, record);
+  if (bound.length === 0) {
+    return undefined;
+  }
+  return bound
     .filter((cohort) => cohort.state !== "paid")
     .map((cohort) => ({ cohortId: cohort.cohortId, amount: cohort.amount }));
-  return unpaid.length > 0 ? unpaid : undefined;
 }
 
 /**
@@ -243,6 +253,8 @@ export function annotateFoldCohortInDatabase(
       ownerSessionKey: input.ownerSessionKey,
       amount: input.amount,
       origin: "event",
+      ...(input.targetSessionId !== undefined ? { targetSessionId: input.targetSessionId } : {}),
+      ...(input.targetChainId !== undefined ? { targetChainId: input.targetChainId } : {}),
     },
     input.now,
   );
@@ -306,6 +318,11 @@ export function claimFoldPaymentInDatabase(
       skipped.push(cohort);
       continue;
     }
+    // Preserve an existing bound target from annotation or an earlier intent; never overwrite it
+    // with a replacement session or chain observed later.
+    const boundTargetSessionId = cohort.targetSessionId ?? input.targetSessionId;
+    const boundTargetChainId =
+      cohort.targetSessionId !== undefined ? cohort.targetChainId : input.targetChainId;
     executeSqliteQuerySync(
       db,
       custodyDb(db)
@@ -313,8 +330,8 @@ export function claimFoldPaymentInDatabase(
         .set({
           state: "paying",
           payer: input.payer,
-          target_session_id: input.targetSessionId ?? null,
-          target_chain_id: input.targetChainId ?? null,
+          target_session_id: boundTargetSessionId ?? null,
+          target_chain_id: boundTargetChainId ?? null,
           updated_at: input.now,
         })
         .where("cohort_id", "=", cohortId)
@@ -341,8 +358,8 @@ export function claimFoldPaymentInDatabase(
       ...cohort,
       state: "paying",
       payer: input.payer,
-      ...(input.targetSessionId !== undefined ? { targetSessionId: input.targetSessionId } : {}),
-      ...(input.targetChainId !== undefined ? { targetChainId: input.targetChainId } : {}),
+      ...(boundTargetSessionId !== undefined ? { targetSessionId: boundTargetSessionId } : {}),
+      ...(boundTargetChainId !== undefined ? { targetChainId: boundTargetChainId } : {}),
       updatedAt: input.now,
       olderBuildCopies,
     });
@@ -434,6 +451,8 @@ export function releaseFoldPaymentInDatabase(
     ) {
       continue;
     }
+    // Preserve target_session_id and target_chain_id on release to `unpaid` so a later re-drive
+    // can never rebind this debt to a replacement session or chain.
     executeSqliteQuerySync(
       db,
       custodyDb(db)
@@ -443,8 +462,6 @@ export function releaseFoldPaymentInDatabase(
             ? {
                 state: "unpaid",
                 payer: null,
-                target_session_id: null,
-                target_chain_id: null,
                 updated_at: input.now,
               }
             : { state: "held", updated_at: input.now },
@@ -456,9 +473,56 @@ export function releaseFoldPaymentInDatabase(
   return { releasedCohortIds: released };
 }
 
+function hasLiveBoundMember(db: EngineConnection, cohortId: string): boolean {
+  return (
+    executeSqliteQueryTakeFirstSync(
+      db,
+      custodyDb(db)
+        .selectFrom(CONTINUATION_FOLD_COHORT_MEMBERS_TABLE)
+        .innerJoin(
+          CONTINUATION_RECORDS_TABLE,
+          `${CONTINUATION_RECORDS_TABLE}.record_id`,
+          `${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.record_id`,
+        )
+        .select(`${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.record_id`)
+        .where(`${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.cohort_id`, "=", cohortId)
+        .whereRef(
+          `${CONTINUATION_RECORDS_TABLE}.revision`,
+          "=",
+          `${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.record_revision`,
+        )
+        .where(`${CONTINUATION_RECORDS_TABLE}.status`, "in", LIVE_STATUSES)
+        .limit(1),
+    ) !== undefined
+  );
+}
+
+function hasStaleMember(db: EngineConnection, cohortId: string): boolean {
+  return (
+    executeSqliteQueryTakeFirstSync(
+      db,
+      custodyDb(db)
+        .selectFrom(CONTINUATION_FOLD_COHORT_MEMBERS_TABLE)
+        .innerJoin(
+          CONTINUATION_RECORDS_TABLE,
+          `${CONTINUATION_RECORDS_TABLE}.record_id`,
+          `${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.record_id`,
+        )
+        .select(`${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.record_id`)
+        .where(`${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.cohort_id`, "=", cohortId)
+        .whereRef(
+          `${CONTINUATION_RECORDS_TABLE}.revision`,
+          "<>",
+          `${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.record_revision`,
+        )
+        .limit(1),
+    ) !== undefined
+  );
+}
+
 export function listFoldCohortsInDatabase(
   db: EngineConnection,
-  query: { states: readonly ContinuationFoldCohortState[]; unboundOnly?: boolean },
+  query: { states: readonly ContinuationFoldCohortState[]; reconcilableUnpaidOnly?: boolean },
 ): ContinuationFoldCohort[] {
   if (!tableExists(db, CONTINUATION_FOLD_COHORTS_TABLE) || query.states.length === 0) {
     return [];
@@ -472,28 +536,24 @@ export function listFoldCohortsInDatabase(
       .orderBy("created_at")
       .orderBy("cohort_id"),
   ).rows.map(decodeCohortRow);
-  if (!query.unboundOnly || !tableExists(db, CONTINUATION_FOLD_COHORT_MEMBERS_TABLE)) {
+  if (!query.reconcilableUnpaidOnly || !tableExists(db, CONTINUATION_FOLD_COHORT_MEMBERS_TABLE)) {
     return rows;
   }
+  // An unpaid cohort with no live bound carrier and no stale (older-build rewritten) membership
+  // either had zero queued members at annotation or its carriers terminalized via exception
+  // fallback; reconciliation owns paying or holding it.
   return rows.filter(
-    (cohort) =>
-      executeSqliteQueryTakeFirstSync(
-        db,
-        custodyDb(db)
-          .selectFrom(CONTINUATION_FOLD_COHORT_MEMBERS_TABLE)
-          .select("record_id")
-          .where("cohort_id", "=", cohort.cohortId)
-          .limit(1),
-      ) === undefined,
+    (cohort) => !hasLiveBoundMember(db, cohort.cohortId) && !hasStaleMember(db, cohort.cohortId),
   );
 }
 
 /**
- * A cohort no live row carries at its current revision can never be claimed: an
- * older build rewrote or cleared every copy, or every carrier ended. Unpaid ones
- * with no member rows belong to boot/upkeep reconciliation (never dropped here);
- * unpaid ones whose carrier memberships all went stale qualify only from an earlier
- * process; paid ones once their last claimed copy ends; held ones once retention expires.
+ * A cohort no live row carries at its current revision can never be claimed by a
+ * live delegate: an older build rewrote or cleared every copy (stale membership),
+ * or every carrier ended. Unpaid cohorts without stale memberships belong to
+ * boot/upkeep reconciliation (never dropped here); unpaid ones with stale
+ * memberships qualify only from an earlier process; paid ones once their last
+ * claimed copy ends; held ones once retention expires.
  */
 export function pruneOrphanFoldCohortsInDatabase(
   db: EngineConnection,
@@ -512,41 +572,14 @@ export function pruneOrphanFoldCohortsInDatabase(
       ) {
         return false;
       }
-      if (cohort.state === "unpaid") {
-        // An unpaid event cohort with zero memberships is owned by reconciliation, not pruning.
-        const hasAnyMembership =
-          executeSqliteQueryTakeFirstSync(
-            db,
-            custodyDb(db)
-              .selectFrom(CONTINUATION_FOLD_COHORT_MEMBERS_TABLE)
-              .select("record_id")
-              .where("cohort_id", "=", cohort.cohortId)
-              .limit(1),
-          ) !== undefined;
-        if (!hasAnyMembership) {
-          return false;
-        }
+      if (hasLiveBoundMember(db, cohort.cohortId)) {
+        return false;
       }
-      return (
-        executeSqliteQueryTakeFirstSync(
-          db,
-          custodyDb(db)
-            .selectFrom(CONTINUATION_FOLD_COHORT_MEMBERS_TABLE)
-            .innerJoin(
-              CONTINUATION_RECORDS_TABLE,
-              `${CONTINUATION_RECORDS_TABLE}.record_id`,
-              `${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.record_id`,
-            )
-            .select(`${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.record_id`)
-            .where(`${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.cohort_id`, "=", cohort.cohortId)
-            .whereRef(
-              `${CONTINUATION_RECORDS_TABLE}.revision`,
-              "=",
-              `${CONTINUATION_FOLD_COHORT_MEMBERS_TABLE}.record_revision`,
-            )
-            .where(`${CONTINUATION_RECORDS_TABLE}.status`, "in", LIVE_STATUSES),
-        ) === undefined
-      );
+      if (cohort.state === "unpaid") {
+        // Only drop an unpaid cohort whose carrier was rewritten by an older build (stale membership).
+        return hasStaleMember(db, cohort.cohortId);
+      }
+      return true;
     },
   );
   for (const cohort of dropped) {
