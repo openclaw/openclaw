@@ -217,8 +217,7 @@ export function selectPendingRequesterCompletionRuns(
         child.continuationElectionPending === true ||
         (continuationEnabled &&
           typeof child.execution.endedAt === "number" &&
-          child.cleanupCompletedAt === undefined &&
-          child.continuationBracketPresence !== "absent") ||
+          child.cleanupCompletedAt === undefined) ||
         child.requesterSettleWake !== undefined ||
         child.delivery?.status === "pending" ||
         child.delivery?.status === "in_progress" ||

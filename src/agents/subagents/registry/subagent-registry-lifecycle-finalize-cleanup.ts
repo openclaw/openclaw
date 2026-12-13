@@ -87,10 +87,10 @@ export function needsContinuationElectionCheck(
   if (entry.continuationElectionPending === true) {
     return true;
   }
-  if (!continuationEnabled || entry.cleanupCompletedAt !== undefined) {
-    return false;
+  if (entry.continuationBracketPresence === "present" && entry.cleanupCompletedAt === undefined) {
+    return true;
   }
-  return entry.continuationBracketPresence !== "absent";
+  return continuationEnabled && entry.cleanupCompletedAt === undefined;
 }
 
 function clearUnresolvedContinuationElection(draft: SubagentRunRecord): void {

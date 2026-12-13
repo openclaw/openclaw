@@ -1,3 +1,4 @@
+import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
 import { isSilentReplyText } from "../../../auto-reply/tokens.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -114,8 +115,8 @@ async function runSubagentAnnounceFlowBound(
   const reviewedFinal = initialChildRun?.completion?.reviewedFinal;
   const bracketCheckNeeded = () =>
     Boolean(params.hasPendingContinuationElection) ||
-    (getRuntimeConfig().agents?.defaults?.continuation?.enabled === true &&
-      initialChildRun?.continuationBracketPresence !== "absent");
+    initialChildRun?.continuationBracketPresence === "present" ||
+    getRuntimeConfig().agents?.defaults?.continuation?.enabled === true;
   const childSessionEffectsAllowed = () =>
     params.suppressChildSessionEffects !== true &&
     params.isChildSessionEffectsAllowed?.() !== false;
@@ -349,23 +350,6 @@ async function runSubagentAnnounceFlowBound(
         await params.onContinuationElectionUnresolved?.();
         return { kind: "unavailable" as const };
       }
-      if (
-        initialChildRun?.continuationBracketPresence === "absent" &&
-        !params.hasPendingContinuationElection &&
-        (params.terminalReply?.disposition === "silent" ||
-          params.terminalReply?.disposition === "empty")
-      ) {
-        return {
-          kind: "coordinated" as const,
-          continuation: {
-            findings: candidateText || "(no output)",
-            skipAnnounceDelivery: prepared.skipAnnounceDelivery,
-            continuationEnabled: false,
-            isContinuationChainDelegate: false,
-            ownerAgentId: params.childAgentId ?? "main",
-          },
-        };
-      }
       const continuationRuntime = await loadSubagentContinuationRuntime();
       failureStage = "terminal-token-admission";
       const continuation = await continuationRuntime.coordinateSubagentContinuation({
@@ -426,9 +410,20 @@ async function runSubagentAnnounceFlowBound(
           childSessionEffectsAllowed,
           followUpActive,
         });
+        const preWakeRawHasDelegateBracket =
+          !preWakePreparedReply.silent &&
+          (
+            preWakePreparedReply.ownResult?.continuationParts ??
+            (preWakePreparedReply.reply ? [preWakePreparedReply.reply] : [])
+          ).some((part) => stripContinuationSignal(part).signal?.kind === "delegate");
+        const mustResolveBeforeWake =
+          Boolean(params.hasPendingContinuationElection) ||
+          initialChildRun?.continuationBracketPresence === "present" ||
+          preWakeRawHasDelegateBracket;
         if (preWakePreparedReply.silent) {
-          if (params.hasPendingContinuationElection) {
+          if (mustResolveBeforeWake) {
             shouldDeleteChildSession = false;
+            await params.onContinuationElectionUnresolved?.();
             return "election_unresolved";
           }
         } else {
@@ -443,10 +438,7 @@ async function runSubagentAnnounceFlowBound(
           if (preWakeContinuation.continuation.bracketElectionResolved) {
             continuationCoordinated = true;
             params.onContinuationElectionResolved?.();
-          } else if (
-            params.hasPendingContinuationElection ||
-            initialChildRun?.continuationBracketPresence === "present"
-          ) {
+          } else if (mustResolveBeforeWake) {
             shouldDeleteChildSession = false;
             await params.onContinuationElectionUnresolved?.();
             return "election_unresolved";
@@ -864,9 +856,14 @@ async function prepareChildAnnounceReply(
     fallbackReply && !isSilentReplyText(fallbackReply) ? fallbackReply : undefined;
 
   const childRun = subagentRuns.get(params.childRunId);
+  const continuationEnabled = getRuntimeConfig().agents?.defaults?.continuation?.enabled === true;
+  const requiresAuthoritativeReply =
+    outcome.status === "ok" &&
+    (params.terminalReply?.disposition === "visible" ||
+      (continuationEnabled &&
+        (params.terminalReply?.disposition === "empty" ||
+          params.terminalReply?.disposition === "silent")));
   if (
-    params.terminalReply?.disposition !== "silent" &&
-    params.terminalReply?.disposition !== "empty" &&
     childRun?.childSessionKey === params.childSessionKey &&
     (completionDeliveryAllowed() ||
       params.hasPendingContinuationElection ||
@@ -874,11 +871,7 @@ async function prepareChildAnnounceReply(
   ) {
     ownResult = await readSubagentRunAnnounceResult(childRun);
     reply = ownResult.text;
-  } else if (
-    (!childRun || childRun.childSessionKey !== params.childSessionKey) &&
-    params.terminalReply?.disposition === "visible" &&
-    outcome.status === "ok"
-  ) {
+  } else if (requiresAuthoritativeReply) {
     ownResult = {
       text: reply,
       isCurrent: () => false,
@@ -886,7 +879,14 @@ async function prepareChildAnnounceReply(
     };
   }
 
-  if (params.terminalReply?.disposition === "silent") {
+  const rawHasDelegateBracket = (ownResult?.continuationParts ?? []).some(
+    (part) => stripContinuationSignal(part).signal?.kind === "delegate",
+  );
+  if (
+    params.terminalReply?.disposition === "silent" &&
+    !rawHasDelegateBracket &&
+    !ownResult?.authoritativeSourceUnavailable
+  ) {
     if (!expectsCompletionMessage) {
       return { silent: true as const };
     }
