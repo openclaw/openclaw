@@ -552,6 +552,7 @@ export async function prepareAutomationSystemEvents(
   schedule?: CronSchedule,
 ) {
   let selected: SystemEvent[] = [];
+  let overflowIds: Set<string> | undefined;
   let promptChars = 0;
   for (const event of getSessionQueue(sessionKey)?.queue ?? []) {
     const owner = turnOwners.get(event)?.automation;
@@ -564,11 +565,15 @@ export async function prepareAutomationSystemEvents(
       continue;
     }
     const nextChars = promptChars + (selected.length ? 1 : 0) + estimateStringChars(event.text);
-    if (nextChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
+    if (overflowIds || nextChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
       if (selected.length === 0 || schedule?.kind === "at") {
         throw new Error(AUTOMATION_NOTICE_PROMPT_LIMIT_ERROR);
       }
-      break;
+      overflowIds ??= new Set();
+      if (owner.durableKey) {
+        overflowIds.add(owner.durableKey);
+      }
+      continue;
     }
     selected.push(event);
     promptChars = nextChars;
@@ -629,6 +634,7 @@ export async function prepareAutomationSystemEvents(
   }
   return {
     events: selected.map(cloneSystemEvent),
+    overflowIds,
     assertCurrent,
     release,
     bindCreation(operation: SessionEntryCreationOperation) {

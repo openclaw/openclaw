@@ -6,6 +6,7 @@ import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-ev
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import { clearCronJobActive, markCronJobActive } from "../cron/active-jobs.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
+import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
 import {
   cronTestDeps,
   cronTestInput,
@@ -29,6 +30,15 @@ installRequesterCronAuthorityTestHooks();
 
 const receiver = { agentId: "main", sessionTarget: `session:${SESSION}` } as const;
 const gateway = () => createGatewayCronTargetResolver(process.env, { warn: vi.fn() });
+
+function noticeStore(jobId: string) {
+  return createCorePluginStateKeyedStore<{ custody?: unknown; [key: string]: unknown }>({
+    ownerId: "core:cron-deferred-notices",
+    namespace: sha256Hex(JSON.stringify([resolveDefaultCronStorePath(process.env), jobId])),
+    retention: "retained",
+    env: process.env,
+  });
+}
 
 async function occurrenceNotices(
   job: ReturnType<typeof cronTestJob>,
@@ -194,6 +204,26 @@ it("drains accepted notices in order when their combined text no longer fits one
   expect(await occurrenceNotices(job, 200)).toEqual([older]);
   expect(await occurrenceNotices(job, 300)).toEqual([newer]);
   expect(await occurrenceNotices(job, 400)).toEqual([]);
+});
+
+it("recovers only the overflow when adoption cleanup was interrupted", async () => {
+  const adapter = gateway();
+  const job = cronTestJob({ ...receiver, id: "interrupted" });
+  const older = "a".repeat(1200);
+  const newer = "b".repeat(1200);
+  await adapter.deferSessionEvent(older, job, undefined, () => {}, 100);
+  await adapter.deferSessionEvent(newer, job, undefined, () => {}, 200);
+  const operations = await import("../plugin-state/plugin-state-operation.js");
+  const store = noticeStore(job.id);
+  {
+    using _ = vi.spyOn(operations, "deletePluginStateKeys").mockRejectedValue(new Error("busy"));
+    expect(await occurrenceNotices(job, 250)).toEqual([older]);
+    expect(await store.count()).toBe(2);
+  }
+  resetSystemEventsForTest();
+  job.state.lastError = STARTUP_INTERRUPTED_ERROR;
+  expect(await occurrenceNotices(job, 300)).toEqual([newer]);
+  expect(await store.count()).toBe(0);
 });
 
 it("retains the notice until adoption, not preparation, and never replays it after restart", async () => {
@@ -394,12 +424,7 @@ it.each([false, true])("refuses a historical notice across compaction: %s", asyn
   const job = cronTestJob({ ...receiver, id: "historical-reminder" });
   const slot = Date.now() + 60_000;
   await gateway().deferSessionEvent("Old saved request", job, undefined, () => {}, slot);
-  const store = createCorePluginStateKeyedStore<{ custody?: unknown; [key: string]: unknown }>({
-    ownerId: "core:cron-deferred-notices",
-    namespace: sha256Hex(JSON.stringify([resolveDefaultCronStorePath(process.env), job.id])),
-    retention: "retained",
-    env: process.env,
-  });
+  const store = noticeStore(job.id);
   const rows = await store.entries();
   expect(rows).toHaveLength(1);
   const { key, value } = rows[0]!;

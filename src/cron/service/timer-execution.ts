@@ -191,6 +191,7 @@ export async function executeJobCore(
         sessionKey: resolveCronSessionTargetSessionKey(job.sessionTarget),
       });
       if (target?.agentId && target.sessionKey) {
+        const { runningAtMs } = job.state;
         settleSavedNotices = await state.deps.restoreDeferredSessionEvents?.(job);
         const { prepareAutomationSystemEvents } = await import("../../infra/system-events.js");
         sessionPreparation = {
@@ -199,10 +200,14 @@ export async function executeJobCore(
           notices: await prepareAutomationSystemEvents(
             resolveSystemEventQueueKey(target.sessionKey, target.agentId),
             job.id,
-            job.state.runningAtMs,
+            runningAtMs,
             job.schedule,
           ),
         };
+        const { overflowIds } = sessionPreparation.notices;
+        if (overflowIds?.size && runningAtMs !== undefined) {
+          await state.deps.rescheduleDeferredSessionEvents?.(job.id, overflowIds, runningAtMs + 1);
+        }
         assertCurrent();
         sessionPreparation.notices.assertCurrent();
       }
