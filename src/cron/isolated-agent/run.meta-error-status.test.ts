@@ -394,6 +394,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
             await import("../../agents/embedded-agent-runner/run/payloads.js")
           ).buildEmbeddedRunPayloads({
             ...ctx,
+            sessionKey: "cron:rate-limit",
             assistantTexts: [],
             lastAssistant: assistant,
             currentAssistant: assistant,
