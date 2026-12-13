@@ -165,11 +165,13 @@ to create a child session using normal delegation rules. The child keeps a
 parent link. A named worker can still use tools the coordinator lacks if
 the host grants them.
 
-Use `asUser: true` to require this permission and receive an error when it is
-unavailable. Omit `user` when acting as the owner. If someone steers the agent
-while it works, ordinary creation follows the usual delegation rules and an explicit `asUser: true` request
-is refused. Messages from other sessions cannot grant this permission. Leave out
-the flag when starting the Gateway to turn it off.
+Omit `user` when acting as the owner. A coordinator running in a sandbox
+cannot start a session as you. The same applies if someone steers the
+coordinator during the turn or the request comes from another session.
+In these cases, omitting `asUser` requests a child under normal delegation
+rules. Set `asUser: true` to require a top-level session and get an error
+if the coordinator cannot create one. To turn the feature off, restart
+the Gateway without the flag.
 
 ## Listing and reading sessions
 
