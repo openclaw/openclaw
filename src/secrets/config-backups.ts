@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { listLegacyTtsConfigMoves } from "../commands/doctor/shared/legacy-config-migrations.runtime.tts.js";
@@ -5,6 +6,7 @@ import { listLegacyWebConfigMoves } from "../commands/doctor/shared/legacy-web-t
 import { ConfigBackupInspectionError, rewriteConfigBackups } from "../config/backup-rotation.js";
 import {
   isInternalIncludeWriteTarget,
+  readConfigIncludeFileWithGuards,
   resolveConfigIncludesForTopLevelKey,
   resolveConfigIncludeWritePath,
 } from "../config/includes.js";
@@ -264,6 +266,44 @@ function scrubSecretsConfigBackupSource(
   const { config, targets } = parseSecretsConfigBackup(params);
   let changed = false;
   let restored: OpenClawConfig | undefined;
+  const root = params.source.prefix.length === 0;
+  function preserveProvider(ref: SecretRef) {
+    const authored = params.snapshot.authoredConfig;
+    restored ??= root
+      ? coerceConfig(
+          resolveConfigIncludesForTopLevelKey(config, params.source.path, "secrets", undefined, {
+            allowedRoots: resolveIncludeRoots(params.env),
+          }),
+        )
+      : (authored ?? params.snapshot.config);
+    const existing = restored.secrets?.providers?.[ref.provider];
+    const provider =
+      params.providerUpserts?.[ref.provider] ?? authored?.secrets?.providers?.[ref.provider];
+    if (
+      isBuiltInDefaultSecretProviderRef(restored, ref) ||
+      (provider && isDeepStrictEqual(existing, provider))
+    ) {
+      return;
+    }
+    if (root && provider?.source === ref.source && existing === undefined) {
+      if (
+        provider.source === "exec" &&
+        "env" in provider &&
+        Object.values(provider.env ?? {}).some((value) => value.length > 0)
+      ) {
+        throw new ConfigBackupInspectionError(
+          `Cannot copy recovery provider "${ref.provider}" into ${params.backupPath} because it contains literal environment values. Use passEnv or reconcile the backup's provider settings before applying this plan.`,
+        );
+      }
+      setPathCreateStrict(config, ["secrets", "providers", ref.provider], provider);
+      changed = true;
+      restored = undefined;
+      return;
+    }
+    throw new ConfigBackupInspectionError(
+      `Cannot preserve recovery provider "${ref.provider}" in ${params.backupPath}. Choose a distinct provider name or reconcile the backup's provider settings before applying this plan.`,
+    );
+  }
   for (const target of targets) {
     const ref = params.backupRefs.get(JSON.stringify(target.pathSegments));
     if (
@@ -293,40 +333,49 @@ function scrubSecretsConfigBackupSource(
       } else {
         changed = setPathExistingStrict(config, target.sourcePath, ref) || changed;
       }
-      const root = params.source.prefix.length === 0;
-      const authored = params.snapshot.authoredConfig;
-      restored ??= root
-        ? coerceConfig(
-            resolveConfigIncludesForTopLevelKey(config, params.source.path, "secrets", undefined, {
-              allowedRoots: resolveIncludeRoots(params.env),
-            }),
-          )
-        : (authored ?? params.snapshot.config);
-      const existing = restored.secrets?.providers?.[ref.provider];
-      const provider =
-        params.providerUpserts?.[ref.provider] ?? authored?.secrets?.providers?.[ref.provider];
-      if (
-        isBuiltInDefaultSecretProviderRef(restored, ref) ||
-        (provider && isDeepStrictEqual(existing, provider))
-      ) {
-        continue;
+      preserveProvider(ref);
+    }
+  }
+  if (root && params.sources.some((source) => source !== params.source)) {
+    const selectedRoots = new Set<string>();
+    for (const key of params.backupRefs.keys()) {
+      const segments: unknown = JSON.parse(key);
+      if (Array.isArray(segments) && typeof segments[0] === "string") {
+        selectedRoots.add(segments[0]);
       }
-      if (root && provider?.source === ref.source && existing === undefined) {
-        if (
-          provider.source === "exec" &&
-          "env" in provider &&
-          Object.values(provider.env ?? {}).some((value) => value.length > 0)
-        ) {
-          throw new ConfigBackupInspectionError(
-            `Cannot copy recovery provider "${ref.provider}" into ${params.backupPath} because it contains literal environment values. Use passEnv or reconcile the backup's provider settings before applying this plan.`,
-          );
-        }
-        setPathCreateStrict(config, ["secrets", "providers", ref.provider], provider);
-        continue;
-      }
-      throw new ConfigBackupInspectionError(
-        `Cannot preserve recovery provider "${ref.provider}" in ${params.backupPath}. Choose a distinct provider name or reconcile the backup's provider settings before applying this plan.`,
-      );
+    }
+    for (const key of selectedRoots) {
+      resolveConfigIncludesForTopLevelKey(config, params.source.path, key, {
+        readFile: (file) => fs.readFileSync(file, "utf8"),
+        readFileWithGuards: readConfigIncludeFileWithGuards,
+        parseJson: parseJsonWithJson5Fallback,
+        onIncludeResolved: (ownership) => {
+          const paths = ownership.targetPaths ?? (ownership.targetPath ? [ownership.targetPath] : []);
+          if (
+            !params.sources.some(
+              (source) =>
+                source !== params.source &&
+                isDeepStrictEqual(source.prefix, ownership.path) &&
+                paths.some(
+                  (file) =>
+                    source.path === (realpathViaExistingPrefixSync(file) ?? path.resolve(file)),
+                ),
+            )
+          ) {
+            return;
+          }
+          const prefix = JSON.stringify(ownership.path);
+          for (const [key, ref] of params.backupRefs) {
+            if (
+              ownership.path.length === 0 ||
+              key === prefix ||
+              key.startsWith(`${prefix.slice(0, -1)},`)
+            ) {
+              preserveProvider(ref);
+            }
+          }
+        },
+      }, { allowedRoots: resolveIncludeRoots(params.env) });
     }
   }
   if (!changed) {

@@ -33,6 +33,7 @@ import { getRuntimeAuthProfileStoreSnapshot } from "../agents/auth-profiles/stor
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { normalizeCompatibilityConfigValues } from "../commands/doctor/shared/legacy-config-core-migrate.js";
 import { migrateLegacyConfigForTest } from "../commands/doctor/shared/legacy-config-migrate.apply.test-support.js";
+import { createConfigIO } from "../config/io.js";
 import { resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { resolveDatabaseEngineInput } from "../infra/database-engine/config.js";
@@ -474,6 +475,32 @@ describe("secrets apply", () => {
       await expect(fs.stat(file + ".bak")).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
+
+  it("restores a named provider with an older root and its rewritten include", async () => {
+    const include = path.join(fixture.stateDir, "providers.json");
+    const root = { models: { $include: "providers.json" } };
+    const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "recovery" };
+    const provider = { source: "env" as const, allowlist: [ref.id] };
+    await writeConfig({ ...root, secrets: { providers: { recovery: provider } } });
+    await writeJsonFile(include, providerConfig("synthetic-current").models);
+    await writeJsonFile(include + ".bak.1", providerConfig("synthetic-old").models);
+    await writeJsonFile(fixture.configPath + ".bak.1", root);
+    const files = [fixture.configPath, include, include + ".bak.1", fixture.configPath + ".bak.1"];
+    const before = await contents(files);
+    const plan = targetPlan(createOpenAiProviderTarget({ ref }));
+    await apply(plan, false);
+    expect(await contents(files)).toEqual(before);
+    await apply(plan);
+
+    await fs.copyFile(include + ".bak.2", include);
+    await fs.copyFile(fixture.configPath + ".bak.1", fixture.configPath);
+    const restored = await createConfigIO({ env: fixture.env }).readConfigFileSnapshot();
+    expect(restored.valid).toBe(true);
+    expect(restored.config.models?.providers?.openai?.apiKey).toEqual(ref);
+    await expect(resolveSecretRefValue(ref, { config: restored.config, env: fixture.env })).resolves.toBe(
+      fixture.env.OPENAI_API_KEY,
+    );
+  });
 
   it("cleans retired memory and TTS keys without migrating unrelated settings", async () => {
     const ref = OPENAI_API_KEY_ENV_REF;
