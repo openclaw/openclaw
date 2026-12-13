@@ -5,9 +5,9 @@ import { OLLAMA_DEFAULT_BASE_URL } from "./defaults.js";
 import { readProviderBaseUrl } from "./provider-base-url.js";
 import { resolveOllamaApiBase } from "./provider-models.js";
 
-export const OLLAMA_PULL_START_METHOD = "ollama.pull.start";
-export const OLLAMA_PULL_CANCEL_METHOD = "ollama.pull.cancel";
-export const OLLAMA_PULL_PROGRESS_EVENT = "plugin.ollama.pull.progress";
+const OLLAMA_PULL_START_METHOD = "ollama.pull.start";
+const OLLAMA_PULL_CANCEL_METHOD = "ollama.pull.cancel";
+const OLLAMA_PULL_PROGRESS_EVENT = "plugin.ollama.pull.progress";
 
 // llmman and Ollama share the `/api/pull` stream, so one pull owner serves both. The llmman
 // default mirrors extensions/llmman/index.ts; a configured provider baseUrl wins for either.

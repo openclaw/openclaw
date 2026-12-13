@@ -170,17 +170,8 @@ function applyPageGatewayEvent(
           const sessionMatches = Boolean(
             payload && visibleSessionMatches(state, payload.sessionKey, payload.agentId),
           );
-          const finalMessage =
-            payload?.state === "final" ? asNullableRecord(payload.message) : null;
-          // Retired source text can remain on the wire with an empty display projection.
-          // Like an omitted final, it still needs the durable reply if publication was missed.
           const recoveryRunId =
-            (payload?.state === "error" ||
-              (payload?.state === "final" &&
-                (!finalMessage ||
-                  !readSessionProjectionFinalMessageIdentity(
-                    projectAssistantDisplayContent(finalMessage),
-                  )))) &&
+            (payload?.state === "error" || payload?.state === "final") &&
             sessionMatches &&
             typeof payload.runId === "string" &&
             (!state.chatRunId || state.chatRunId === payload.runId)
@@ -218,14 +209,22 @@ function applyPageGatewayEvent(
           if (shouldRefreshPullRequests && payload) {
             refreshPullRequestsForFinalReply(state, payload.runId, payload.message);
           }
-          const shouldRecoverMissingTerminal = Boolean(
-            recoveryRunId &&
-            recoveryScope &&
-            (payload?.state === "error"
-              ? state.chatRunError?.runId === recoveryRunId
-              : getChatSessionProjection(state, recoveryScope).runs[recoveryRunId]?.status ===
-                "completed"),
-          );
+          let shouldRecoverMissingTerminal = false;
+          if (recoveryRunId && recoveryScope) {
+            if (payload?.state === "error") {
+              shouldRecoverMissingTerminal = state.chatRunError?.runId === recoveryRunId;
+            } else {
+              const run = getChatSessionProjection(state, recoveryScope).runs[recoveryRunId];
+              if (run?.status === "completed") {
+                const message = asNullableRecord(payload?.message);
+                const display = message && projectAssistantDisplayContent(message);
+                const accepted =
+                  display === run.message && run.acceptedFinalMessageIdentities?.length;
+                shouldRecoverMissingTerminal =
+                  !display || (!accepted && !readSessionProjectionFinalMessageIdentity(display));
+              }
+            }
+          }
           if (
             shouldRecoverMissingTerminal &&
             recoveryRunId &&
