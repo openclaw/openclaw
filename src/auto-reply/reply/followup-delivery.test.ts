@@ -2,12 +2,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
 import { createChatSendLateFollowupDisposition } from "../../gateway/server-methods/chat-send-late-followup.js";
-import {
-  readSessionTurnHealth,
-  recordResolvedSessionTurn,
-  startSessionTurnHealth,
-  stopSessionTurnHealth,
-} from "../../logging/session-turn-health.js";
 import type * as ProviderRuntime from "../../plugins/provider-runtime.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
@@ -1016,14 +1010,10 @@ describe("deliverFollowupDecision", () => {
     }
   });
 
-  it.each(["suppressed", "mixed", "failed-run", "fallback-veto"] as const)(
-    "settles the drained followup's sample from channel receipts: %s",
+  it.each(["suppressed", "mixed", "fallback-veto"] as const)(
+    "observes only delivered followup answers from channel receipts: %s",
     async (kind) => {
-      using cleanup = new DisposableStack();
-      startSessionTurnHealth();
-      cleanup.defer(stopSessionTurnHealth);
-      const runId = "drained-followup";
-      recordResolvedSessionTurn(runId, kind === "failed-run" ? "error" : "completed", 245);
+      const onObservedReplyDelivery = vi.fn();
       deliveryState.routeReply.mockReset().mockResolvedValue({
         ok: true,
         delivered: false,
@@ -1040,15 +1030,12 @@ describe("deliverFollowupDecision", () => {
         defaults: createDefaults(async () => {
           setBlockReplyDelivery(Promise.resolve({ outcome: "channel-transform" }));
         }),
-        runId,
+        runId: "drained-followup",
+        onObservedReplyDelivery,
         decision: { kind: "deliver", payloads: [{ text: "first" }, { text: "second" }] },
       });
       expect(deliveryState.routeReply).toHaveBeenCalledTimes(2);
-      expect(readSessionTurnHealth()).toEqual({
-        turnErrors: kind === "failed-run" ? 1 : 0,
-        replyLatency:
-          kind === "mixed" ? { p95Ms: 245, sampleCount: 1 } : { p95Ms: null, sampleCount: 0 },
-      });
+      expect(onObservedReplyDelivery.mock.calls).toEqual(kind === "mixed" ? [[true]] : []);
     },
   );
 

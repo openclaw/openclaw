@@ -27,6 +27,7 @@ export function createChatSendLateFollowupDisposition(params: {
   ) => void | Promise<void>;
   deliver: (params: {
     runId: string;
+    onAnswerDelivered?: QueuedFollowupReplyBatch["onAnswerDelivered"];
     clientRunId: string;
     payloads: ReplyPayload[];
     completion: QueuedFollowupReplyBatch["completion"];

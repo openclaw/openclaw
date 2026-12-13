@@ -466,6 +466,43 @@ describe("terminal resolution", () => {
     }
   });
 
+  it.each(["compaction pause", "abort with stream error"] as const)(
+    "excludes a terminal %s from both chat latency and errors",
+    async (kind) => {
+      using cleanup = new DisposableStack();
+      startSessionTurnHealth();
+      cleanup.defer(stopSessionTurnHealth);
+      const paused = kind === "compaction pause";
+      const runId = paused ? "pause" : "abort-with-stream-error";
+      const resolved = await resolveTerminal({
+        assistant: paused
+          ? textAssistant("partial")
+          : emptyAssistant({ stopReason: "error", errorMessage: "stream ended" }),
+        attemptOverrides: {
+          terminal: paused
+            ? { kind: "timeout", phase: "compaction", source: "observation" }
+            : {
+                kind: "aborted",
+                source: "runtime",
+                failure: { source: "prompt", error: new Error("stream ended") },
+              },
+        },
+        payloadsWithToolMedia: paused ? [{ text: "partial" }] : [],
+        runParams: { runId, trigger: "user" },
+      });
+      expectComplete(resolved);
+      expect(resolved.result.meta).toMatchObject(
+        paused
+          ? { livenessState: "paused", terminalReply: { disposition: "visible" } }
+          : { aborted: true, error: expect.anything() },
+      );
+      expect(readSessionTurnHealth()).toEqual({
+        turnErrors: 0,
+        replyLatency: { p95Ms: null, sampleCount: 0 },
+      });
+    },
+  );
+
   it("keeps a harness error when the same embedded run ends in an external abort", async () => {
     using cleanup = new DisposableStack();
     startSessionTurnHealth();

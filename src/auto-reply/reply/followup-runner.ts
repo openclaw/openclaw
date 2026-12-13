@@ -21,6 +21,7 @@ import {
   formatErrorMessage,
   readErrorCauses,
 } from "../../infra/errors.js";
+import { recordResolvedSessionTurn } from "../../logging/session-turn-health.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
@@ -199,7 +200,12 @@ export function createFollowupRunner(
     let visibleReplySent = false;
     let deliveryPending = false;
     let sourceRetryPending = false;
-    const onObservedReplyDelivery = async () => {
+    let answerDelivered = false;
+    const confirmAnswer = () => {
+      answerDelivered = true;
+    };
+    const onObservedReplyDelivery = async (answer = true) => {
+      answerDelivered ||= answer;
       if (visibleReplySent) {
         return;
       }
@@ -362,7 +368,6 @@ export function createFollowupRunner(
         runId: execution.execution.runId,
         runFollowup,
         onObservedReplyDelivery,
-        visibleReplySent,
       });
       // Source recovery has its own queued callback; this execution still closes once.
       terminalPayloads = delivery.kind === "source-retry" ? [] : delivery.payloads;
@@ -547,6 +552,7 @@ export function createFollowupRunner(
               runId: admittedTurn?.runId ?? queued.sourceTurnId ?? queued.messageId ?? "",
               originatingChannel: (admittedTurn?.queued ?? queued).originatingChannel,
               payloads: terminalPayloads,
+              onAnswerDelivered: terminalPayloads.length ? confirmAnswer : undefined,
               completion,
             });
           } else if (
@@ -601,6 +607,9 @@ export function createFollowupRunner(
           );
           operation?.fail("run_failed", error);
         }
+      }
+      if (executionEntered && admittedTurn && !answerDelivered) {
+        recordResolvedSessionTurn(admittedTurn.runId, "interrupted");
       }
       try {
         if (admittedTurn) {

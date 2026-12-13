@@ -22,13 +22,9 @@ import {
   markReplyOperationExecutionStarted,
 } from "../../sessions/session-controller.state.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
-import {
-  hasVisibleAgentPayload,
-  hasCompletedSourceReplyDeliveryEvidence,
-} from "../embedded-agent-runner/delivery-evidence.js";
 import { isSignalTimeoutReason } from "../failover-error.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
-import { isInteractiveReplyRun } from "../run-trigger.js";
+import { recordAgentReplyHealth } from "../reply-turn-health.js";
 import {
   withGatewayToolCallerIdentity,
   getGatewayToolCallerIdentity,
@@ -131,30 +127,10 @@ export async function runWithCliTurn(
                 : run(admittedParams),
             ),
         );
-        const { meta } = result;
-        const timedOut =
-          meta.timeoutPhase !== undefined ||
-          meta.stopReason === "timeout" ||
-          (signal.aborted && isSignalTimeoutReason(signal.reason));
-        const failed = timedOut || (!meta.aborted && Boolean(meta.error));
-        const outcome = failed
-          ? "error"
-          : meta.aborted || meta.livenessState === "blocked"
-            ? "interrupted"
-            : "completed";
-        const replied =
-          outcome === "completed" &&
-          !meta.yielded &&
-          !meta.continuationPending &&
-          meta.livenessState !== "paused" &&
-          (hasCompletedSourceReplyDeliveryEvidence(result) ||
-            (meta.terminalReply
-              ? meta.terminalReply.disposition === "visible"
-              : hasVisibleAgentPayload(result)));
-        recordResolvedSessionTurn(
-          params.runId,
-          outcome,
-          replied && isInteractiveReplyRun(params) ? meta.durationMs : undefined,
+        recordAgentReplyHealth(
+          params,
+          result,
+          signal.aborted && isSignalTimeoutReason(signal.reason),
         );
         return result;
       } catch (error) {

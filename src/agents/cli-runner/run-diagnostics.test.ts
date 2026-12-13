@@ -172,6 +172,23 @@ describe("Claude CLI run diagnostics", () => {
         outcome: "completed",
         durationMs,
       });
+    it("excludes sessions_send on a chat session but counts a channel-less operator command", async () => {
+      await run("peer", async () => success("agent answer", 180_000), undefined, {
+        sessionKey: "agent:main:telegram:direct:42",
+        trigger: "user",
+        messageChannel: "telegram",
+        currentInboundEventKind: "user_request",
+        inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+      });
+      processed("peer", 180_001);
+      await run("operator", async () => success("manual answer", 42), undefined, {
+        trigger: "user",
+        messageChannel: undefined,
+      });
+      await waitForDiagnosticEventsDrained();
+      expect(readSessionTurnHealth().replyLatency).toEqual({ p95Ms: 42, sampleCount: 1 });
+    });
+
     it("keeps background summaries out of chat latency without hiding failures", async () => {
       const background = { trigger: "cron", jobId: "weekly", messageChannel: "telegram" } as const;
       await run("weekly", async () => success("weekly report", 180_000), undefined, background);

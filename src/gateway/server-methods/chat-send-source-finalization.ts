@@ -1,6 +1,7 @@
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  isAnswerPayload,
   isHostNoticePayload,
   isReplyPayloadStatusNotice,
 } from "../../auto-reply/reply-payload.js";
@@ -79,9 +80,10 @@ export function createChatSendLateReplyFinalizer(
     runId: runtimeRunId,
     clientRunId: runId,
     payloads: initialPayloads,
+    onAnswerDelivered,
     completion,
     isCurrent: isBatchCurrent,
-  }: Pick<QueuedFollowupReplyBatch, "runId" | "payloads" | "completion"> & {
+  }: Pick<QueuedFollowupReplyBatch, "runId" | "payloads" | "completion" | "onAnswerDelivered"> & {
     clientRunId: string;
     isCurrent: () => boolean;
   }): Promise<ChatSendAgentReplyFinalization> => {
@@ -151,6 +153,7 @@ export function createChatSendLateReplyFinalizer(
         isCurrent,
         session: { ...session, clientRunId: runId },
         suppressFinal: completion.kind === "failed" || completion.kind === "aborted",
+        onAnswerDelivered: completion.kind === "completed" ? onAnswerDelivered : undefined,
         publishMessage: (message, deliveryAuthorized, releaseAuthority) => {
           publicationStarted = true;
           if (completion.kind === "progress") {
@@ -265,6 +268,7 @@ async function finalizeChatSendAgentReplyPayloads(
   params: ChatSendReplyFinalizationParams & {
     inputs: readonly ReplyDispatchOperation[];
     suppressFinal?: boolean;
+    onAnswerDelivered?: () => void;
     publishMessage?: (
       message: Record<string, unknown> | undefined,
       deliveryAuthorized: () => boolean,
@@ -276,6 +280,7 @@ async function finalizeChatSendAgentReplyPayloads(
   const { context, emitFirstAssistantServerTiming, session } = params;
   const { agentId, backingSessionId, clientRunId, sessionKey, sessionLoadOptions } = session;
   let hasRuntimeOwnedReply = false;
+  let hasAnswer = false;
   const inputs = params.inputs.flatMap((input) => {
     const payload = readChatSendReplyPayload(input);
     const metadata = getReplyPayloadMetadata(payload);
@@ -289,6 +294,7 @@ async function finalizeChatSendAgentReplyPayloads(
     }
     // Session-message delivery owns model text. Late payloads may still carry media supplements.
     hasRuntimeOwnedReply = true;
+    hasAnswer ||= isAnswerPayload(payload);
     return replaceChatSendReplyPayload(
       input,
       copyReplyPayloadMetadata(payload, { ...payload, text: metadata?.responseUsageLine }),
@@ -351,9 +357,10 @@ async function finalizeChatSendAgentReplyPayloads(
           const contentStates: SourceReplyContentState[] = [];
           const broadcastContent: AssistantDisplayContentBlock[] = [];
           let preparedIndex = 0;
-          for (const [replyIndex] of agentRunReplyPayloads.entries()) {
+          for (const [replyIndex, original] of agentRunReplyPayloads.entries()) {
             const committedContent = committedSourceContent[replyIndex];
             if (committedContent) {
+              hasAnswer ||= isAnswerPayload(original);
               // The committed row already owns session.message/history delivery.
               // Re-emitting its blocks as an unkeyed terminal creates a second occurrence.
               contentStates[replyIndex] = {
@@ -379,6 +386,13 @@ async function finalizeChatSendAgentReplyPayloads(
               hasManagedOutgoingContent: hasManagedOutgoingAssistantContent(persistedContent),
               backedManagedOutgoingContent: false,
             };
+            hasAnswer ||=
+              isAnswerPayload(finalPayload) &&
+              Boolean(
+                persistedContent?.length ||
+                replyBroadcastContent?.length ||
+                finalPayload.text?.trim(),
+              );
             contentStates[replyIndex] = state;
             broadcastContent.push(...state.broadcastContent);
           }
@@ -507,6 +521,9 @@ async function finalizeChatSendAgentReplyPayloads(
           message,
         });
       }
+    }
+    if (hasAnswer) {
+      params.onAnswerDelivered?.();
     }
     return { kind: "delivered", hasSourceReplyTranscriptMirror };
   } catch (error) {

@@ -362,7 +362,9 @@ function collectReplyDisposition(
         }
         // The content owner publishes once; every consumed source receives the outcome.
         const results = await Promise.allSettled([
-          ...terminalRecipients.map(async (recipient) => recipient({ ...batch, payloads: [] })),
+          ...terminalRecipients.map(async (recipient) =>
+            recipient({ ...batch, payloads: [], onAnswerDelivered: undefined }),
+          ),
           Promise.resolve().then(() => deliver?.(batch)),
         ]);
         const failure = results.find((result) => result.status === "rejected");

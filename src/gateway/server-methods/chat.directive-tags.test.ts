@@ -3124,6 +3124,39 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     writeSavedPng,
   });
 
+  it.each(["answer", "notice", "empty"] as const)(
+    "acknowledges only a visible queued answer (%s)",
+    async (kind) => {
+      await createTranscriptFixture("openclaw-queued-answer-ack-");
+      const runId = "queued-health",
+        context = createChatContext(),
+        onAnswerDelivered = vi.fn();
+      const finalize = createChatSendLateReplyFinalizer({
+        context,
+        accountId: undefined,
+        terminalEntry: undefined,
+        session: {
+          cfg: readChatDirectiveConfig(mockState),
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          backingSessionId: mockState.sessionId,
+          clientRunId: runId,
+          sessionLoadOptions: { agentId: "main" },
+        },
+      });
+      await finalize({
+        runId,
+        clientRunId: runId,
+        payloads:
+          kind === "empty" ? [] : [{ text: "actual content", isStatusNotice: kind === "notice" }],
+        completion: { kind: "completed" },
+        onAnswerDelivered,
+        isCurrent: () => true,
+      });
+      expect(onAnswerDelivered).toHaveBeenCalledTimes(kind === "answer" ? 1 : 0);
+    },
+  );
+
   it("does not broadcast an error terminal after an internal-ui source reply final", async () => {
     await createTranscriptFixture("openclaw-chat-send-agent-source-reply-error-");
     const sourceReply = createMainSourceReply({

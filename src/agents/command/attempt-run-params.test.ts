@@ -49,6 +49,7 @@ it("selects the target session profile for internal command deliveries only", ()
     });
   // An unqualified turn in a session people talk to keeps the personal file out of the request.
   expect(run()).toMatchObject({
+    trigger: "user",
     bootstrapUserProfileId: undefined,
     sessionUserProfileId: undefined,
   });

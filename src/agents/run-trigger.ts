@@ -1,10 +1,6 @@
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import { CommandLane, SUBAGENT_LANE_PREFIX } from "../process/lanes.js";
-import {
-  type InputProvenance,
-  isHostGeneratedInputProvenance,
-  readSessionForkSource,
-} from "../sessions/input-provenance.js";
+import { type InputProvenance, readSessionForkSource } from "../sessions/input-provenance.js";
 import { isInternalNonDeliveryChannel } from "../utils/message-channel-constants.js";
 import type { BootstrapContextRunKind } from "./bootstrap-mode.js";
 import type { AgentRunExecutionContext } from "./command/execution-context.types.js";
@@ -58,8 +54,7 @@ export function isInteractiveReplyRun(
     !run.lane?.startsWith(SUBAGENT_LANE_PREFIX) &&
     run.currentInboundEventKind !== "room_event" &&
     !isInternalNonDeliveryChannel(run.messageChannel ?? run.messageProvider ?? "") &&
-    !isHostGeneratedInputProvenance(run.inputProvenance) &&
-    (!run.spawnedBy || run.inputProvenance?.kind === "external_user") &&
+    (run.inputProvenance ? run.inputProvenance.kind === "external_user" : !run.spawnedBy) &&
     (run.trigger
       ? run.trigger === "user" || run.trigger === "manual"
       : run.currentInboundEventKind === "user_request" ||

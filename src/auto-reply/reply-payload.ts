@@ -621,6 +621,10 @@ export function isHostNoticePayload(payload: ReplyPayload): boolean {
   );
 }
 
+export function isAnswerPayload(payload: ReplyPayload): boolean {
+  return isReplyPayloadTerminalContent(payload) && !isHostNoticePayload(payload);
+}
+
 /** Classifies terminal vs. supplemental reply lanes, not content, sendability, or authority. */
 export const isReplyPayloadTerminalContent = (payload: ReplyPayload): boolean => {
   const supplement = getReplyPayloadTtsSupplement(payload);

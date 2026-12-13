@@ -62,6 +62,25 @@ describe("session turn health", () => {
     });
   });
 
+  it("drops a provisional latency on a skipped receipt without erasing another run's error", () => {
+    const window = new SessionTurnHealthWindow();
+    const run = { type: "run.completed", ts: 100, durationMs: 50 } as const;
+    const skip = {
+      type: "message.processed",
+      ts: 101,
+      channel: "telegram",
+      outcome: "skipped",
+    } as const;
+    window.record({ ...run, outcome: "completed", runId: "skipped", seq: 1 });
+    window.record({ ...run, outcome: "error", runId: "failed", seq: 2 });
+    window.record({ ...skip, runId: "skipped", seq: 3 });
+    window.record({ ...skip, runId: "failed", seq: 4 });
+    expect(window.snapshot(102)).toEqual({
+      turnErrors: 1,
+      replyLatency: { p95Ms: null, sampleCount: 0 },
+    });
+  });
+
   it("removes only the provisional reply sample when a channel transform suppresses delivery", () => {
     const window = new SessionTurnHealthWindow();
     const run = { type: "run.completed", outcome: "completed", ts: 100, durationMs: 25 } as const;

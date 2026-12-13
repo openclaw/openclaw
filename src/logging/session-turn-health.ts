@@ -53,7 +53,7 @@ export class SessionTurnHealthWindow {
     if (
       event.type === "message.processed" &&
       event.outcome !== "error" &&
-      (event.outcome !== "completed" || prior?.durationMs === undefined)
+      prior?.durationMs === undefined
     ) {
       return;
     }

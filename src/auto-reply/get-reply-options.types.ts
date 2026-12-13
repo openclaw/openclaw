@@ -116,6 +116,8 @@ export type QueuedReplyDeliveryCorrelation = {
 
 export type QueuedFollowupReplyBatch = {
   kind: "queued-followup";
+  /** Report a confirmed visible answer before returning; accepting a batch alone is not delivery. */
+  onAnswerDelivered?: () => void;
   runId: string;
   originatingChannel: string | undefined;
   payloads: ReplyPayload[];
