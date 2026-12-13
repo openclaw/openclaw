@@ -497,7 +497,7 @@ describe("scheduled session execution custody", () => {
       expect(triggerTimeout).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(triggerTimeout).toHaveBeenCalledExactlyOnceWith(
-        "cron: agent setup timed out before runner start — check the next scheduled run before retrying.",
+        "cron: agent setup timed out before runner start — check this automation's run history for a later attempt before retrying.",
       );
     } finally {
       terminal.resolve({ status: "cancelled", executionStarted: false, delivered: false });
