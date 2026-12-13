@@ -84,6 +84,9 @@ presentation does not resume the run or recover an answer that was never saved.
 Archived sessions keep earlier messages and recorded failures readable in the
 transcript. Past run failures do not show a recovery banner above the archived
 composer; unarchive the session to continue the conversation.
+Archive waits for the session's remaining work, including the final save. If
+cleanup times out, the session stays unarchived. Try **Archive** again after
+cleanup finishes.
 Before you archive or delete a session with enabled linked automations, the
 confirmation shows their names and any available schedules in read-only cards.
 
