@@ -63,17 +63,21 @@ struct GatewayProcessManagerTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func `transport recovery restarts only after the attached Gateway leaves its port`(
-        listenerRemains: Bool) async throws
+    @Test(arguments: [false, true], [false, true])
+    func `transport recovery rechecks a service attachment or managed app Gateway before starting`(
+        listenerRemains: Bool, appHosting: Bool) async throws
     {
         let port = try self.availableGatewayPort()
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let supervisor = GatewayChildSupervisor(launcher: { _ in throw CocoaError(.userCancelled) })
+        let (_, connection, manager) = self.makeGatewayReadinessFixture(url: url, childSupervisor: supervisor) {
+            self.gatewayTask(healthSucceedsAfter: 0)
+        }
         try await self.withLaunchAgentEnvironment(port: port) {
             let appState = AppStateStore.shared
             let previousPause = appState.isPaused
             let previousMode = appState.connectionMode
             let previousHosting = AppDefaults.standard.object(forKey: GatewayHosting.defaultsKey)
-            let manager = self.manager
             appState.connectionMode = .local
             appState.isPaused = false
             defer {
@@ -82,18 +86,29 @@ struct GatewayProcessManagerTests {
                 appState.connectionMode = previousMode
                 AppDefaults.standard.set(previousHosting, forKey: GatewayHosting.defaultsKey)
             }
-            let attached = GatewayProcessManager.Status.attachedExisting(details: "pid 4343")
-            if listenerRemains {
-                await PortGuardian.shared.setTestingDescriptor(self.gatewayDescriptor(pid: 4343), forPort: port)
-            }
+            let hosting: GatewayHosting = appHosting ? .app : .service
+            AppDefaults.standard.set(hosting.rawValue, forKey: GatewayHosting.defaultsKey)
+            let attached: GatewayProcessManager.Status = appHosting
+                ? .running(details: "pid 4343") : .attachedExisting(details: "pid 4343")
             manager.desiredActive = true
-            manager.status = attached
+            if appHosting {
+                let instance = self.gatewayDescriptor(pid: 4343)
+                let context = manager.gatewayReadinessContext(
+                    purpose: .audit, port: port, generation: manager.gatewayStartGeneration, launchAgentInstalled: true)
+                let ready = await manager.publishGatewayReadinessTerminal(
+                    .ready(instance: instance, startingPID: instance.pid, snapshot: nil), context: context)
+                try #require(ready)
+                try #require(manager.status == attached)
+                try #require(manager.gatewayOwnership?.installation == .managed)
+            } else {
+                manager.setTestingStatus(attached)
+            }
+            manager.recoveryListenerPresence = { _ in listenerRemains ? .present : .absent }
             let generation = manager.gatewayStartGeneration
 
             manager.setActive(true, source: .recovery)
             // The recovery check runs as the start task; a restart replaces it with the next one.
             await manager.gatewayStartTask?.value
-            await PortGuardian.shared.setTestingDescriptor(nil, forPort: port)
 
             if listenerRemains {
                 #expect(manager.status == attached)
@@ -102,7 +117,202 @@ struct GatewayProcessManagerTests {
                 #expect(manager.status != attached)
                 #expect(manager.gatewayStartGeneration > generation)
             }
+            manager.setActive(false)
+            await manager.waitForStartupAttempt()
         }
+        await connection.shutdown()
+    }
+
+    @Test(arguments: [
+        "outage", "replacement", "failed-audit", "invalid-before-probe", "invalid-during-wait", "retry-during-wait",
+    ])
+    func `app recovery waits for an external Gateway to return without launching a child`(scenario: String) async throws {
+        let port = try self.availableGatewayPort()
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let clock = ManualTestClock()
+        var childStarts = 0
+        let supervisor = GatewayChildSupervisor(clock: clock, launcher: { _ in
+            childStarts += 1
+            throw CocoaError(.userCancelled)
+        })
+        let (_, connection, manager) = self.makeGatewayReadinessFixture(
+            url: url, clock: clock, childSupervisor: supervisor)
+        {
+            self.gatewayTask(healthSucceedsAfter: 0)
+        }
+        try await self.withLaunchAgentEnvironment(port: port) {
+            let appState = AppStateStore.shared
+            let previousMode = appState.connectionMode
+            let previousPause = appState.isPaused
+            let previousHosting = AppDefaults.standard.object(forKey: GatewayHosting.defaultsKey)
+            defer {
+                manager.desiredActive = false
+                appState.connectionMode = previousMode
+                appState.isPaused = previousPause
+                AppDefaults.standard.set(previousHosting, forKey: GatewayHosting.defaultsKey)
+            }
+            appState.connectionMode = .local
+            appState.isPaused = false
+            AppDefaults.standard.set(GatewayHosting.app.rawValue, forKey: GatewayHosting.defaultsKey)
+            #expect(manager.gatewayHosting == .app)
+            await PortGuardian.shared.setTestingDescriptor(self.gatewayDescriptor(pid: 4343), forPort: port)
+            #expect(await manager._testAttachExistingGatewayIfAvailable(port: port))
+            #expect(manager.installation == .external)
+            if scenario == "replacement" {
+                await PortGuardian.shared.setTestingDescriptor(self.gatewayDescriptor(pid: 4444), forPort: port)
+                #expect(await manager.waitForGatewayReady(timeout: 0.5))
+                #expect(manager.status == .running(details: "pid 4444"))
+                #expect(manager.gatewayOwnership?.installation == .external)
+            }
+            if scenario == "failed-audit" {
+                let failure = GatewayProcessManager.GatewayReadinessFailure.responsiveProbe("health rejected")
+                let audit = manager.gatewayReadinessContext(
+                    purpose: .audit, port: port, generation: manager.gatewayStartGeneration)
+                #expect(await !manager.publishGatewayReadinessTerminal(.failed(failure), context: audit))
+                #expect(manager.status == .failed(failure.reason))
+                #expect(manager.gatewayOwnership?.installation == .external)
+            }
+            var generation = manager.gatewayStartGeneration
+            let restartDeadline = clock.now.advanced(by: .seconds(60))
+            manager.recoveryListenerPresence = { _ in
+                guard clock.now >= restartDeadline else { return .absent }
+                return PortGuardian.recoveryListenerPresence(from: .init(
+                    stdout: "p4545\nf12\n", stderr: "", exitCode: 0, timedOut: false, success: true,
+                    errorMessage: nil, preflightError: nil, terminationSignal: nil))
+            }
+            await PortGuardian.shared.setTestingDescriptor(nil, forPort: port)
+
+            if scenario == "invalid-before-probe" || scenario == "invalid-during-wait" {
+                if scenario == "invalid-during-wait" {
+                    manager.setActive(true, source: .recovery)
+                    await manager.waitForStartupAttempt()
+                    #expect(manager.status == .stopped)
+                    #expect(manager.gatewayStartGeneration == generation)
+                }
+                // Exercise the actual endpoint-validation catch, not a directly injected failed status.
+                let path = try #require(ProcessInfo.processInfo.environment["OPENCLAW_CONFIG_PATH"])
+                let configURL = URL(fileURLWithPath: path)
+                let valid = try Data(contentsOf: configURL)
+                let invalid = try JSONSerialization.data(withJSONObject: [
+                    "gateway": ["mode": "local", "port": port, "bind": "custom", "customBindHost": "invalid host"],
+                ])
+                try invalid.write(to: configURL, options: .atomic)
+                manager.setActive(true, source: .recovery)
+                await manager.waitForStartupAttempt()
+                try valid.write(to: configURL, options: .atomic)
+                guard case let .failed(reason) = manager.status else {
+                    Issue.record("The invalid bind must exercise the recoverable configuration stop")
+                    return
+                }
+                #expect(reason.contains("gateway.customBindHost"))
+                #expect(manager.desiredActive)
+                #expect(manager.gatewayStartGeneration > generation)
+                #expect(childStarts == 0)
+                generation = manager.gatewayStartGeneration
+            }
+            for _ in 0..<3 {
+                manager.setActive(true, source: .recovery)
+                await manager.waitForStartupAttempt()
+                #expect(manager.status == .stopped)
+                #expect(manager.gatewayStartGeneration == generation)
+                #expect(childStarts == 0)
+                clock.advance(by: .seconds(20))
+            }
+
+            await PortGuardian.shared.setTestingDescriptor(self.gatewayDescriptor(pid: 4545), forPort: port)
+            manager.setActive(true, source: .recovery)
+            await manager.waitForStartupAttempt()
+            if case .attachedExisting = manager.status {
+                #expect(manager.installation == .external)
+            } else {
+                Issue.record("Recovery did not reattach to the returning external Gateway")
+            }
+            #expect(manager.gatewayStartGeneration == generation)
+            #expect(childStarts == 0)
+            // Stop while the replacement is away, not after the wait latch has cleared.
+            manager.recoveryListenerPresence = { _ in .absent }
+            await PortGuardian.shared.setTestingDescriptor(nil, forPort: port)
+            manager.setActive(true, source: .recovery)
+            await manager.waitForStartupAttempt()
+            #expect(manager.status == .stopped)
+            if scenario == "retry-during-wait" {
+                // A deliberate Retry must clear the wait even if stop() has never been called.
+                let waitingGeneration = manager.gatewayStartGeneration
+                manager.setActive(true, source: .request)
+                #expect(manager.gatewayStartGeneration > waitingGeneration)
+                manager.setActive(false)
+                await manager.waitForStartupAttempt()
+                return
+            }
+            manager.setActive(false)
+            await manager.waitForStartupAttempt()
+            manager.setActive(true, source: .recovery)
+            await manager.waitForStartupAttempt()
+            #expect(!manager.desiredActive)
+            #expect(manager.status == .stopped)
+            #expect(childStarts == 0)
+
+            // A new deliberate activation starts a fresh lifecycle, rather than another passive lookup.
+            let stoppedGeneration = manager.gatewayStartGeneration
+            manager.setActive(true)
+            #expect(manager.gatewayStartGeneration > stoppedGeneration)
+            manager.setActive(false)
+            await manager.waitForStartupAttempt()
+        }
+        await connection.shutdown()
+    }
+
+    @Test func `inconclusive listener checks leave attached Gateway recovery unchanged`() async throws {
+        let port = try self.availableGatewayPort()
+        let url = try #require(URL(string: "ws://example.invalid"))
+        let supervisor = GatewayChildSupervisor(launcher: { _ in throw CocoaError(.userCancelled) })
+        let (_, connection, manager) = self.makeGatewayReadinessFixture(url: url, childSupervisor: supervisor) {
+            self.gatewayTask(healthSucceedsAfter: 0)
+        }
+        try await self.withLaunchAgentEnvironment(port: port) {
+            let appState = AppStateStore.shared
+            let previousMode = appState.connectionMode
+            let previousPause = appState.isPaused
+            let previousHosting = AppDefaults.standard.object(forKey: GatewayHosting.defaultsKey)
+            defer {
+                manager.desiredActive = false
+                appState.isPaused = previousPause
+                appState.connectionMode = previousMode
+                AppDefaults.standard.set(previousHosting, forKey: GatewayHosting.defaultsKey)
+            }
+            AppDefaults.standard.set(GatewayHosting.app.rawValue, forKey: GatewayHosting.defaultsKey)
+            appState.connectionMode = .local
+            appState.isPaused = false
+            let attached = GatewayProcessManager.Status.attachedExisting(details: "pid 4343")
+            manager.setTestingStatus(attached)
+            manager.desiredActive = true
+            let generation = manager.gatewayStartGeneration
+            func result(
+                _ exit: Int?, stdout: String = "", stderr: String = "", timeout: Bool = false,
+                signal: Int? = nil) -> ShellExecutor.ShellResult
+            {
+                .init(
+                    stdout: stdout, stderr: stderr, exitCode: exit, timedOut: timeout,
+                    success: exit == 0, errorMessage: nil, preflightError: nil, terminationSignal: signal)
+            }
+            #expect(PortGuardian.recoveryListenerPresence(from: result(1)) == .absent)
+            #expect(PortGuardian.recoveryListenerPresence(from: result(0, stdout: "p4343\n")) == .present)
+            #expect(PortGuardian.recoveryListenerPresence(from: result(0, stdout: "p4343\nf12\n")) == .present)
+            for failed in [
+                result(nil, timeout: true), result(nil), result(1, stderr: "permission denied"),
+                result(1, signal: 1), result(2), result(0, stdout: "p?\n"), result(0),
+                result(0, stdout: "f12\n"), result(0, stdout: "p4343\nf?\n"),
+            ] {
+                manager.recoveryListenerPresence = { _ in PortGuardian.recoveryListenerPresence(from: failed) }
+                manager.setActive(true, source: .recovery)
+                await manager.waitForStartupAttempt()
+                #expect(manager.status == attached)
+                #expect(manager.gatewayStartGeneration == generation)
+            }
+            manager.setActive(false)
+            await manager.waitForStartupAttempt()
+        }
+        await connection.shutdown()
     }
 
     @Test(arguments: ["request", "recovery", "failed-recovery", "paused", "quit", "generation", "operator"])

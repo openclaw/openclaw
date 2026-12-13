@@ -144,6 +144,13 @@ final class GatewayProcessManager {
             retainedCLI: self.retainedServiceCLI)
     }
 
+    // Recovery may reattach to this external owner, but must not replace it with an app child.
+    // Passive recovery may reconnect to this port, but must not start a competing app child.
+    @ObservationIgnored private var externalRecoveryPort: Int?
+    @ObservationIgnored var recoveryListenerPresence: @MainActor (Int) async -> PortGuardian.RecoveryListenerPresence = {
+        await PortGuardian.shared.recoveryListenerPresence(on: $0)
+    }
+
     var desiredActive = false
     @ObservationIgnored var terminalChildFailureGeneration: UInt64?
     var isTerminating = false
@@ -222,7 +229,10 @@ final class GatewayProcessManager {
 
     func setActive(_ active: Bool, source: ActivationSource = .request) {
         guard !self.isTerminating else { return }
-        if source == .request { self.terminalChildFailureGeneration = nil }
+        if source == .request {
+            self.terminalChildFailureGeneration = nil
+            if !active || !self.reportsActiveGateway { self.externalRecoveryPort = nil }
+        }
         if active, source == .recovery {
             guard self.desiredActive, !AppStateStore.shared.isPaused else { return }
         }
@@ -255,7 +265,13 @@ final class GatewayProcessManager {
             } catch {
                 // Configuration can recover from a file edit. Only an ownership
                 // conflict may latch endpoint unavailability and withdraw activation intent.
-                if self.desiredActive { self.stop(preservingActivationIntent: true) }
+                if self.desiredActive {
+                    // The invalid configuration may not resolve the attached port. Keep its recorded
+                    // owner across this recoverable stop, not across an explicit request or pause.
+                    let externalPort = source == .recovery ? self.externalRecoveryPort : nil
+                    self.stop(preservingActivationIntent: true)
+                    self.externalRecoveryPort = externalPort
+                }
                 self.desiredActive = true
                 self.fail(error.localizedDescription)
                 Task { await GatewayEndpointStore.shared.refresh() }
@@ -538,8 +554,55 @@ final class GatewayProcessManager {
         self.launchAgentReadinessRevision &+= 1
     }
 
+    private var reportsActiveGateway: Bool {
+        switch self.status {
+        case .attachedExisting, .running: true
+        case .stopped, .starting, .failed: false
+        }
+    }
+
+    /// Transport recovery must not take over an externally hosted Gateway during its restart.
+    private func recheckActiveGatewayForRecovery() -> Bool {
+        let port = GatewayEnvironment.gatewayPort()
+        if self.externalRecoveryPort != port || self.gatewayHosting != .app {
+            self.externalRecoveryPort = nil
+        }
+        guard self.reportsActiveGateway || self.externalRecoveryPort == port else { return false }
+        guard !self.hasAppHostedGateway else { return false }
+        guard self.gatewayStartTask == nil else { return true }
+        let observed = self.status
+        let generation = self.gatewayStartGeneration
+        self.beginGatewayStartTask(generation: generation) { [weak self] in
+            guard let self else { return }
+            let presence = await self.recoveryListenerPresence(port)
+            guard self.status == observed, self.isCurrentGatewayStart(generation),
+                  port == GatewayEnvironment.gatewayPort()
+            else { return }
+            switch presence {
+            case .unknown:
+                return
+            case .present:
+                guard !self.reportsActiveGateway, self.externalRecoveryPort == port else { return }
+                _ = await self.attachExistingGatewayAfterPendingDisable(port: port, startGeneration: generation)
+            case .absent:
+                self.existingGatewayDetails = nil
+                if self.status != .stopped { self.status = .stopped }
+                guard self.externalRecoveryPort != port else { return }
+                self.startIfNeeded()
+            }
+        }
+        return true
+    }
+
     func startIfNeeded(appRuntime: BundledRuntime? = nil) {
         guard self.desiredActive, !self.isTerminating, !self.hostingChangeInProgress else { return }
+        if let port = self.externalRecoveryPort {
+            if self.gatewayHosting == .app, port == GatewayEnvironment.gatewayPort() {
+                if !self.reportsActiveGateway { _ = self.recheckActiveGatewayForRecovery() }
+                return
+            }
+            self.externalRecoveryPort = nil
+        }
         do {
             try self.loadRetainedServiceForResume()
         } catch {
@@ -630,6 +693,7 @@ final class GatewayProcessManager {
     {
         self.nodeMigrationCompleted = false
         self.nodeMigrationVersionUpdated = false
+        self.externalRecoveryPort = nil
         self.gatewayStartGeneration &+= 1
         let stopGeneration = self.gatewayStartGeneration
         if !preservingActivationIntent { self.terminalChildFailureGeneration = nil }
@@ -928,33 +992,6 @@ final class GatewayProcessManager {
 }
 
 extension GatewayProcessManager {
-    /// `startIfNeeded` returns while the status names a Gateway, so transport recovery alone
-    /// never notices that an attached or launchd Gateway exited. Re-check its port first; a
-    /// departed Gateway demotes the stale status and the normal start path, with its ownership
-    /// rules, decides what follows. App-hosted children are left to their supervisor's events.
-    private func recheckActiveGatewayForRecovery() -> Bool {
-        switch self.status {
-        case .running, .attachedExisting: break
-        case .stopped, .starting, .failed: return false
-        }
-        guard !self.hasAppHostedGateway else { return false }
-        guard self.gatewayStartTask == nil else { return true }
-        let observed = self.status
-        let generation = self.gatewayStartGeneration
-        let port = GatewayEnvironment.gatewayPort()
-        self.beginGatewayStartTask(generation: generation) { [weak self] in
-            let listener = await PortGuardian.shared.describe(port: port)
-            guard let self, listener == nil, self.status == observed,
-                  self.gatewayStartGeneration == generation, self.desiredActive, !self.isTerminating
-            else { return }
-            self.appendLog("[gateway] recovery found no gateway on port \(port); starting again\n")
-            self.existingGatewayDetails = nil
-            self.status = .stopped
-            self.startIfNeeded()
-        }
-        return true
-    }
-
     func gatewayReadinessContext(
         purpose: GatewayReadinessPurpose,
         port: Int,
@@ -1314,6 +1351,10 @@ extension GatewayProcessManager {
                 context.port,
                 ownedChild ? .managed : self.installation(
                     for: context.port, whenMissing: installed ? .managed : .external))
+            // Capture authority at the same point as ownership. A later audit can change the
+            // displayed status (including to failed) without making this process ours to launch.
+            self.externalRecoveryPort = self.gatewayHosting == .app && !self.hasAppHostedGateway
+                && self.gatewayOwnership?.installation == .external ? context.port : nil
             if case .attach = context.purpose {
                 self.existingGatewayDetails = details
                 self.status = .attachedExisting(details: details)

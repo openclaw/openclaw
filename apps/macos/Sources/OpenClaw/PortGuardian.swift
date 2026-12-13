@@ -360,6 +360,49 @@ actor PortGuardian {
         }
     }
 
+    enum RecoveryListenerPresence: Equatable, Sendable {
+        case present, absent, unknown
+    }
+
+    func recoveryListenerPresence(on port: Int) async -> RecoveryListenerPresence {
+        #if DEBUG
+        if self.testingDescriptors[port] != nil { return .present }
+        #endif
+        let result = await ShellExecutor.runDetailed(
+            command: ["lsof", "-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fp"],
+            cwd: nil,
+            env: nil,
+            timeout: 5)
+        return Self.recoveryListenerPresence(from: result)
+    }
+
+    nonisolated static func recoveryListenerPresence(from result: ShellExecutor.ShellResult) -> RecoveryListenerPresence {
+        guard !result.timedOut, result.preflightError == nil, result.terminationSignal == nil,
+              result.stderr.isEmpty, let exitCode = result.exitCode
+        else { return .unknown }
+
+        if exitCode == 1 { return result.stdout.isEmpty ? .absent : .unknown }
+        guard exitCode == 0, result.success, !result.stdout.isEmpty else { return .unknown }
+
+        var records = result.stdout.split(separator: "\n", omittingEmptySubsequences: false)
+        if records.last?.isEmpty == true { records.removeLast() }
+        guard !records.isEmpty else { return .unknown }
+        var sawPID = false
+        for record in records {
+            let digits = record.dropFirst()
+            guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }),
+                  let number = Int32(digits)
+            else { return .unknown }
+            switch record.first {
+            case "p" where number > 0: sawPID = true
+            // Darwin lsof can include the numeric socket FD even when only PIDs were requested.
+            case "f" where sawPID: continue
+            default: return .unknown
+            }
+        }
+        return sawPID ? .present : .unknown
+    }
+
     func describe(port: Int) async -> Descriptor? {
         #if DEBUG
         if let descriptor = self.testingDescriptors[port] {
