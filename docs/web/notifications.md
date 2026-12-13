@@ -295,7 +295,7 @@ For Discord:
 
 ### Tests arrive but approval requests do not
 
-Reconnect or reload the Control UI once so an older subscription is bound to the current paired device. The device must still have `operator.approvals` and `operator.read`. When Gateway roles are enabled, the current user profile's role must allow those scopes too. Approval visibility and session-sharing rules can intentionally exclude a request that the same Gateway sends to another operator.
+Reconnect or reload the Control UI once so an older subscription is bound to the current paired device. The device must still have `operator.approvals` and `operator.read`. With Gateway roles enabled, locally paired owner browsers whose device tokens were issued under the current shared Gateway credentials can receive enabled approval and session notifications within their device scopes. Browsers that rely on a named role also need that role to grant the relevant scopes. Approval visibility and session-sharing rules can intentionally exclude a request that the same Gateway sends to another operator.
 
 For a single PWA that switches among Gateways, also check two things. Every Gateway must use the same VAPID keypair. Every Gateway must have a browser-reachable `gateway.publicOrigin`. Separate PWA origins or base-path scopes do not need to share VAPID keys.
 

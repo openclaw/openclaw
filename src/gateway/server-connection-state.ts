@@ -36,6 +36,7 @@ export function createGatewayConnectionState(params: {
   resolveGatewayContext?: GatewayContextResolver;
   cfg: import("../config/config.js").OpenClawConfig;
   getRuntimeConfig?: () => import("../config/config.js").OpenClawConfig;
+  readSharedGatewaySessionGeneration?: () => string | undefined;
 }) {
   const loadRuntimeConfig = params.getRuntimeConfig ?? (() => params.cfg);
   let sessionRowProjection: SessionRowProjection | undefined;
@@ -120,6 +121,7 @@ export function createGatewayConnectionState(params: {
             sessionViewers?.isViewedOnDevice(deviceId, sessionKey) === true,
         },
         () => sessionRowProjection,
+        params.readSharedGatewaySessionGeneration,
       ),
     ],
     createNotificationSummarizer({ getRuntimeConfig: loadRuntimeConfig }),
