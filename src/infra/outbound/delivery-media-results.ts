@@ -13,6 +13,7 @@ export type RoutedDeliveryEvidence = {
   files?: readonly string[];
   textOnly?: boolean;
   caption?: "missing" | "rejected";
+  captionPlacement?: DeliveryPlacementEvidence;
   captionRemainder?: string;
 };
 
@@ -28,40 +29,43 @@ export function groupedMediaResults(params: {
   placement: DeliveryPlacementEvidence;
   threadId?: string | number | null;
   accepted: number;
-}): MediaSendResult[] {
+}): { media: MediaSendResult[]; captionPlacement?: DeliveryPlacementEvidence } {
   const { channel, receipt, progress, placement, threadId, accepted } = params;
   const mixedTargets = placement.targets.length > 1;
   const mixedThreads = placement.threads.length > 1;
-  if (accepted === 1 || (!mixedTargets && !mixedThreads)) {
-    return Array.from({ length: accepted }, () => placement);
-  }
-  const files = receipt.parts.filter((part) => part.kind === "media");
-  const ids = new Set(files.map((part) => part.platformMessageId));
-  if (files.length !== accepted || ids.size !== accepted || placement.invalid) {
-    return Array.from({ length: accepted }, () => "rejected" as const);
-  }
-  return files.map((part, index) => {
-    if (part.index !== index) {
-      return "rejected";
-    }
-    const messageId = part.platformMessageId;
+  const mixed = mixedTargets || mixedThreads;
+  const pages = receipt.parts.filter((part) => part.kind === "text");
+  const observe = (parts: MessageReceipt["parts"]) => {
+    const ids = new Set(parts.map((part) => part.platformMessageId));
     const recorder = createDeliveryPlacementEvidenceRecorder(channel);
     recorder.observe({
       channel,
-      messageId,
+      messageId: parts[0]!.platformMessageId,
       receipt: {
-        parts: [part],
-        platformMessageIds: [messageId],
+        parts,
+        platformMessageIds: [...ids],
         sentAt: receipt.sentAt,
         threadId: receipt.threadId,
-        raw: [
-          ...progress.filter((result) => result.messageId === messageId),
-          ...(receipt.raw ?? []).filter((result) => result.messageId === messageId),
-          ...(receipt.sourceResults ?? []).filter((result) => result.messageId === messageId),
-        ],
+        raw: [...progress, ...(receipt.raw ?? []), ...(receipt.sourceResults ?? [])].filter(
+          (result) => result.messageId && ids.has(result.messageId),
+        ),
       },
     });
-    const local = recorder.snapshot(threadId);
+    return recorder.snapshot(threadId);
+  };
+  const captionPlacement = pages.length ? (mixed ? observe(pages) : placement) : undefined;
+  if (!mixed || (accepted === 1 && !pages.length)) {
+    return { media: Array.from({ length: accepted }, () => placement), captionPlacement };
+  }
+  const files = receipt.parts.filter((part) => part.kind === "media");
+  const ids = new Set(files.map((part) => part.platformMessageId));
+  const identified = files.length === accepted && ids.size === accepted && !placement.invalid;
+  const media = Array.from({ length: accepted }, (_, index): MediaSendResult => {
+    const part = files[index];
+    if (!identified || !part || part.index !== index) {
+      return "rejected";
+    }
+    const local = observe([part]);
     return local.invalid ||
       local.targets.length > 1 ||
       local.threads.length > 1 ||
@@ -70,4 +74,5 @@ export function groupedMediaResults(params: {
       ? "rejected"
       : local;
   });
+  return { media, captionPlacement };
 }

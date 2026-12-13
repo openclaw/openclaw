@@ -421,6 +421,71 @@ describe("prepared reply routing", () => {
       }
     }
   });
+  it.each(["receipt only", "caption elsewhere", "prefix elsewhere", "photo elsewhere"])(
+    "credits the recipient of each accepted part with %s",
+    async (mode) => {
+      const other = "!other:example.invalid";
+      const photo = {
+        channel: "matrix",
+        messageId: "photo",
+        roomId: mode === "photo elsewhere" ? other : room.to,
+      };
+      const caption = {
+        channel: "matrix",
+        messageId: "caption",
+        roomId: mode === "photo elsewhere" ? room.to : other,
+      };
+      const results = mode === "receipt only" ? [photo] : [photo, caption];
+      const receipt = createMessageReceiptFromOutboundResults({ results, kind: "media" });
+      if (receipt.parts[1]) {
+        receipt.parts[1].kind = "text";
+      }
+      const partial = mode === "prefix elsewhere";
+      fixtures.register({
+        deliveryMode: "direct",
+        sendPayloadGroupsMedia: true,
+        deliveryCapabilities: { durableFinal: { payload: true } },
+        sendText: async () => caption,
+        sendMedia: async () => photo,
+        sendPayload: async ({ onDeliveryResult }) => {
+          if (mode !== "receipt only") {
+            for (const result of results) {
+              await onDeliveryResult?.(result);
+            }
+          }
+          throw createChannelPartialDeliveryError(
+            new PlatformMessageNotDispatchedError("not dispatched", {
+              cause: undefined,
+              retryable: true,
+            }),
+            {
+              visibleReplySent: true,
+              receipt,
+              content: partial ? "First " : "First page",
+              mediaProgress: { accepted: 1, attempted: partial ? 1 : 2 },
+            },
+          );
+        },
+      });
+      const delivered = vi.fn();
+      const result = await routePreparedReply({
+        ...destination,
+        assertCurrent: () => undefined,
+        plan: prepare({
+          text: "First page",
+          mediaUrls: ["https://example.invalid/a.png", "https://example.invalid/b.png"],
+        }),
+        onFinalDelivery: delivered,
+      });
+      expect(result.ok).toBe(false);
+      expect(delivered).toHaveBeenCalledExactlyOnceWith({
+        status: "pending",
+        route: mode === "receipt only" || mode === "photo elsewhere" ? room : undefined,
+        mediaRoutes: [mode === "photo elsewhere" ? undefined : room, undefined],
+      });
+    },
+  );
+
   it("delivers admitted final reasoning through the prepared transport", async () => {
     const result = await routePreparedReply({
       ...destination,

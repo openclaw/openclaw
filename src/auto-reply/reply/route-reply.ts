@@ -399,11 +399,16 @@ async function routeReplyOperation(
         files[index] = "";
         return physical[index];
       });
+      const captionRoute = evidence.captionPlacement
+        ? placed(evidence.captionPlacement)
+        : physical[0];
       params.onFinalDelivery({
         status,
-        route: evidence.caption === "missing" ? undefined : (evidence.caption ?? physical[0]),
+        route: evidence.caption === "missing" ? undefined : (evidence.caption ?? captionRoute),
         mediaRoutes,
-        ...(evidence.captionRemainder ? { captionRemainder: evidence.captionRemainder } : {}),
+        ...(evidence.captionRemainder && captionRoute
+          ? { captionRemainder: evidence.captionRemainder }
+          : {}),
       });
       return;
     }

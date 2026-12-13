@@ -380,6 +380,24 @@ describe("Telegram send recovery conformance over HTTP", () => {
     },
   );
 
+  it("retains the unsent caption when an album fallback stops after one photo", async () => {
+    rejections.push("Bad Request: PHOTO_INVALID_DIMENSIONS", "", {
+      error_code: 429,
+      description: "Too Many Requests: retry after 120",
+      parameters: { retry_after: 120 },
+    });
+    await expect(
+      sendMessageTelegram("123", "x".repeat(1200), {
+        ...mediaOptions(),
+        mediaUrls: photos.slice(0, 2),
+        retry: { attempts: 1 },
+      }),
+    ).rejects.toMatchObject({
+      deliveryResult: { content: "", mediaProgress: { accepted: 1, attempted: 2 } },
+    });
+    expectMethods("sendMediaGroup", "sendPhoto", "sendPhoto");
+  });
+
   it("reports a missing oversized caption without losing the accepted photo", async () => {
     let dispatch = 0;
     await expect(

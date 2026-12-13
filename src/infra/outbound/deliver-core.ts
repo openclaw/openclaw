@@ -49,6 +49,7 @@ import {
 import {
   createDeliveryPlacementEvidenceRecorder,
   isConcreteDeliveryMessageId,
+  type DeliveryPlacementEvidence,
 } from "./delivery-placement-evidence.js";
 import {
   assertStableMediaFanout,
@@ -388,6 +389,7 @@ export async function deliverOutboundPayloadsCore(
     let textOnly = false;
     let caption: "missing" | "rejected" | undefined;
     let captionRemainder: string | undefined;
+    let captionPlacement: DeliveryPlacementEvidence | undefined;
     let effectiveDeliveryKind: OutboundPayloadDeliveryKind | undefined;
     const recordPayloadOutcome = (outcome: OutboundPayloadDeliveryOutcome): void => {
       const recordedOutcome =
@@ -407,6 +409,7 @@ export async function deliverOutboundPayloadsCore(
           textOnly,
           caption,
           captionRemainder,
+          captionPlacement,
         });
       }
       payloadOutcomes.push(recordedOutcome);
@@ -686,6 +689,7 @@ export async function deliverOutboundPayloadsCore(
         }
       }
       const failedPayloadResults = results.slice(payloadResultStartIndex);
+      let acceptedByReceipt = false;
       adoptSuccessfulResultsSince(payloadResultStartIndex);
       if (isChannelPartialDeliveryError(err) && payloadSummary.mediaUrls.length) {
         observePartialReceipt(err, payloadEvidence.placement);
@@ -725,14 +729,15 @@ export async function deliverOutboundPayloadsCore(
               if (permanent && accepted === attempted) {
                 caption = "rejected";
               }
-              mediaResults = groupedMediaResults({
+              acceptedByReceipt = true;
+              ({ media: mediaResults, captionPlacement } = groupedMediaResults({
                 channel,
                 receipt,
                 progress: failedPayloadResults,
                 placement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
                 threadId: preparedTarget.threadId,
                 accepted,
-              });
+              }));
               if (permanent) {
                 while (mediaResults.length < attempted) {
                   mediaResults.push("rejected");
@@ -756,6 +761,7 @@ export async function deliverOutboundPayloadsCore(
         error: err,
         // A later pre-send failure cannot erase an earlier chunk's unknown result.
         sentBeforeError:
+          acceptedByReceipt ||
           failedPayloadResults.length > 0 ||
           payloadEvidence.suppressionReason === "adapter_returned_no_identity",
         stage: "platform_send",

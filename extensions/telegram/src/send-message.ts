@@ -88,6 +88,7 @@ export async function sendMessageTelegram(
     });
     const deliveryResults: TelegramSendResult[] = [];
     let finalMediaBatch = true;
+    let captionPending = false;
     let mediaProgress: { accepted: number; attempted: number } | undefined;
     const reportDelivery: TelegramDeliveryReporter = (params) =>
       reportTelegramProviderDelivery({
@@ -318,6 +319,7 @@ export async function sendMessageTelegram(
       mediaProgress = { accepted: first.index, attempted };
       finalMediaBatch = attempted === mediaUrls.length;
       const { htmlCaption, plainCaption, followUpText } = mediaPlan;
+      captionPending ||= Boolean(followUpText);
       // If text exceeds Telegram's caption limit, send media without caption
       // then send text as a separate follow-up message.
       // When splitting, put reply_markup only on the follow-up text (the "main" content),
@@ -462,6 +464,7 @@ export async function sendMessageTelegram(
 
       // Use HTML conversion so markdown renders like captions.
       if (followUpText) {
+        captionPending = false;
         const captionStart = sender.parts.length;
         let textResult: TelegramSendResult;
         try {
@@ -579,6 +582,7 @@ export async function sendMessageTelegram(
         return sender.fail(error, 0, {
           receipt: buildMediaReceipt(),
           mediaProgress,
+          ...(captionPending ? { content: "" } : {}),
         });
       }
     }
