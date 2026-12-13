@@ -1,5 +1,6 @@
 import {
   RETRY_AFTER_TEXT_RE,
+  hasAuthoritativeRetryHeader,
   parseGoogleRetryDelaySeconds,
   parseRetryAfterErrorTiming,
   parseRetryAfterTextSeconds,
@@ -127,6 +128,10 @@ export function resolveRetryAfterMs(
 ): number | undefined {
   const body = typeof errorBody === "string" ? safeParseJsonRecord(errorBody) : errorBody;
   const headers = parseRetryAfterErrorTiming(body, nowMs);
+  // The raw header survives here; text-only bridges parse the display copy below.
+  if (headers?.explicitSeconds !== undefined && hasAuthoritativeRetryHeader(errorBody)) {
+    return Math.ceil(headers.explicitSeconds * 1000);
+  }
   const seconds =
     maxDefined(
       headers?.explicitSeconds,

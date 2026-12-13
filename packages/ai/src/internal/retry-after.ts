@@ -36,6 +36,11 @@ function ownDataValue(value: unknown, key: string): unknown {
     : undefined;
 }
 
+/** Only an error producer can designate its HTTP header as the definitive retry instruction. */
+export function hasAuthoritativeRetryHeader(error: unknown): boolean {
+  return error instanceof Error && ownDataValue(error, "retryAfterPolicy") === "header-only";
+}
+
 // OpenAI and Anthropic publish each bucket's remaining capacity and full-refill time.
 const QUOTA_RESET_HEADERS = [
   ...["tokens", "requests", "project-tokens"].map((dimension) => ({
