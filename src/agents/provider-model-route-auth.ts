@@ -31,7 +31,6 @@ type ProviderModelRouteAuthAttempt =
       kind: "profile";
       source: ProviderModelAuthProfileSource;
       route: ProviderModelRouteCandidate;
-      /** Remaining exact-route candidates for this physical attempt. */
       sameRouteProfileIds: readonly string[];
     }
   | {
@@ -76,14 +75,12 @@ export type ProviderModelRouteAuthDecision =
       source?: ProviderModelAuthProfileSource;
       cooldownProfiles?: readonly ProviderModelAuthProfileSource[];
       route?: ProviderModelRouteCandidate;
-      /** Credential contracts cannot serve this route, independently of readiness. */
       authModeIncompatible?: true;
       userMessage?: string;
     };
 
 export type ProviderModelRouteMaterializationAuthMode = "api_key" | "aws-sdk" | "oauth" | "token";
 
-/** Normalizes stored/runtime auth syntax for profile-scoped model lookup. */
 export function resolveProviderModelMaterializationAuthMode(
   mode: string | undefined,
 ): ProviderModelRouteMaterializationAuthMode | undefined {
@@ -100,7 +97,6 @@ export function resolveProviderModelMaterializationAuthMode(
   }
 }
 
-/** Maps runtime/stored credential modes onto the provider route contract. */
 export function resolveProviderModelRouteAuthRequirement(
   mode: string | undefined,
   authRequirement?: ProviderModelRouteAuthRequirement | null,
@@ -127,7 +123,6 @@ export function providerModelRouteAcceptsAuthMode(params: {
   );
 }
 
-/** Preserves an exact credential mode while normalizing authored api-key syntax. */
 export function resolveProviderModelRouteMaterializationAuthMode(params: {
   mode?: string;
   requirement: ProviderModelRouteAuthRequirement;
@@ -152,7 +147,6 @@ function selectReadyProfile(
   return profiles.find((profile) => profile.readiness === "ready") ?? first;
 }
 
-/** Selects logical auth sources without resolving a provider-owned route. */
 export function selectProviderModelAuthSources(params: {
   provider: string;
   plan: ProviderModelAuthSourcePlan;
@@ -187,18 +181,6 @@ export function selectProviderModelAuthSources(params: {
       ...(profiles.kind === "all-unavailable" ? { source: profiles.first } : {}),
     };
   }
-  // An ambient credential — one config names nowhere — may serve a provider the
-  // operator left entirely unconfigured (the documented zero-config
-  // `PROVIDER_API_KEY` path), but it must never *succeed* a credential the
-  // operator did declare. Those can bill different accounts, so that transition
-  // needs a declaration, not a discovery. `auth.order` filtering already refuses
-  // to silently try a declared profile the operator omitted from an explicit
-  // order (docs/auth-credential-semantics.md, "Explicit auth order filtering");
-  // an undeclared credential cannot rank above that.
-  //
-  // `declaredProfileCount` rather than `profiles.kind`: route filtering rebuilds
-  // this plan from a narrowed profile list, so an operator who declared only
-  // route-incompatible profiles must not be treated as zero-config.
   const authorizedFallback =
     fallback?.authorization === "ambient" && params.plan.declaredProfileCount > 0
       ? undefined
@@ -301,15 +283,12 @@ function resolveDeferredRouteSupport(
   };
 }
 
-/** Selects one route and emits source-distinct, exact-route physical attempts. */
 export function selectProviderModelRouteAuth(params: {
   provider: string;
   resolution: Extract<ProviderModelRouteResolution, { kind: "routes" }>;
   sourcePlan: ProviderModelAuthSourcePlan;
   configuredAuthMode?: string;
-  /** Explicit native auth owner allowed to defer an otherwise unowned route. */
   runtimeAuthOwner?: { id: string };
-  /** True only when no provider transport or credentials were authored. */
   allowNativeAuthOnSingleRoute?: boolean;
 }): ProviderModelRouteAuthDecision {
   const requiredProfile =
@@ -369,9 +348,6 @@ export function selectProviderModelRouteAuth(params: {
           explicitOrder: params.sourcePlan.profiles.explicitOrder,
           preserveProfilePriority: params.sourcePlan.preserveProfilePriority,
           allowCooldown: params.sourcePlan.allowCooldown,
-          // Preserve what the operator actually declared. Filtering to a
-          // route-compatible subset must not make a configured provider look
-          // zero-config and thereby re-admit an ambient credential.
           declaredProfileCount: params.sourcePlan.declaredProfileCount,
           ...(params.sourcePlan.fallback &&
           (!preferredRequirement ||
@@ -389,7 +365,6 @@ export function selectProviderModelRouteAuth(params: {
     params.sourcePlan.kind === "automatic" &&
     params.sourcePlan.orderedProfiles.length > 0 &&
     params.sourcePlan.orderedProfiles.every((profile) => {
-      // Identity-only login explicitly denies inference on every route.
       if (profile.authRequirement === null) {
         return true;
       }
@@ -564,8 +539,6 @@ export function selectProviderModelRouteAuth(params: {
       params.sourcePlan.kind === "automatic" &&
       params.sourcePlan.orderedProfiles.length === 0 &&
       params.sourcePlan.fallback === undefined;
-    // An identity-only login is an explicit provider denial of inference. A
-    // native runtime must not replace that decision with another account.
     const hostHasDeniedCredential =
       params.sourcePlan.kind === "automatic" &&
       params.sourcePlan.orderedProfiles.some((source) => source.authRequirement === null);
@@ -602,7 +575,6 @@ export function selectProviderModelRouteAuth(params: {
         .map((candidate) => candidate.source.profileId),
     }),
   );
-  // A direct key may follow an ordered key profile, but cannot add a billing class to the order.
   if (
     directSource &&
     directRoute &&

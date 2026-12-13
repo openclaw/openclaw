@@ -27,8 +27,6 @@ import { buildGatewayTemplateAddPlan } from "./gateway-add-plan.js";
 import * as packageInstall from "./packages.js";
 import { readTemplateManifestFile } from "./reader.js";
 
-// No model call: exercise both ordinary workspace preparation owners, the shared
-// installer and the real seed-once owner. Adapter dispatch has separate coverage.
 it.each([
   { transport: "cli", failSeed: false },
   { transport: "gateway", failSeed: false },
@@ -137,7 +135,6 @@ it.each([
           },
           prepareAgentSession: async () => async () => {},
           waitForAgentRuntime: async () => {
-            // Offline runtime admission also prepares the ordinary command workspace.
             if (transport === "cli") {
               await prepare();
             }
@@ -165,14 +162,12 @@ it.each([
             installation,
             "Template Add settled before dependency installation",
           );
-          // Ordinary user turns do not carry the installer's explicit deferral flag.
           await prepare(false);
           if (failSeed) {
             await fs.writeFile(path.join(root, "BOOTSTRAP.md"), "Changed after consent.");
           }
         } finally {
           installFinished.resolve();
-          // Join installer cleanup even when the early-turn regression fails.
           await installation;
         }
         const result = await installation;
@@ -186,7 +181,6 @@ it.each([
               message: expect.stringContaining("changed after consent"),
             },
           });
-          // Retained failure must not hand bootstrap custody back to an ordinary turn.
           await prepare(false);
           const seedOptions = leaseSet ? { stateMode: "worker" as const, leaseSet } : {};
           await expect(seedTemplatePackageBootstrap(plan, seedOptions)).rejects.toThrow(
@@ -225,7 +219,6 @@ it.each([
       expect(await fs.readFile(path.join(plan.agent.workspace, "BOOTSTRAP.md"), "utf8")).toBe(
         bootstrap,
       );
-      // Durability is distinct from the primed host snapshot; do not clear that cache.
       expect(
         (await readWorkspaceStateSnapshot(plan.agent.workspace, { readOnly: true })).setup,
       ).toMatchObject({ bootstrapSeededAt: expect.any(String) });
@@ -312,7 +305,6 @@ it("retains package bootstrap custody through a fresh process after setup fails"
       agentRetained: true,
       error: { message: expect.stringContaining("Fixture dependency failure") },
     });
-    // The offline CLI gives the kept agent its default files; BOOTSTRAP.md stays held.
     await seedDeferredWorkspaceDefaults(plan.agent.workspace);
     await closeOpenClawStateDatabaseAsync();
     const script = [

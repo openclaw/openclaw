@@ -24,7 +24,6 @@ type OpenClawAgentDatabaseReader = Pick<OpenClawAgentDatabase, "agentId" | "db">
 export type ReadableSessionEntryRow = ResolvedSessionEntryRow["row"] &
   (CanonicalSessionValidationRow | { retained_window_id?: never });
 
-/** Single-key and cohort readers share the same row selection and ordering. */
 export function readSelectedSessionEntryRows(
   database: OpenClawAgentDatabaseReader,
   selection: string | readonly string[],
@@ -159,8 +158,6 @@ export function readSelectedSessionEntryRows(
             .then(eb.lit(true))
             .else(
               eb.or([
-                // A transcript holding only its session header has no row facts to derive;
-                // an unclassified (null) type still counts as history.
                 eb.exists(
                   eb
                     .selectFrom("transcript_events")
@@ -185,7 +182,6 @@ export function readSelectedSessionEntryRows(
         ),
   );
   const eb = expressionBuilder<OpenClawAgentKyselyDatabase, "session_nodes">();
-  // Old stores have no board tables until first use; branch before compiling SQL.
   const boardQuery = options?.includeBoardPresence
     ? transcriptQuery.select(
         (tableExists(database.db, "board_widgets")

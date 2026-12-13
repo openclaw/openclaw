@@ -13,12 +13,10 @@ const COMPLETION_SCHEMA = ["node_worker_launches", "node_worker_launch_cleanup"]
   .map((table) => getOpenClawStateFeatureSchemaSql(table))
   .join("\n");
 
-/** The anchor records root exit and positive lineage EOF before extinguishing its own group. */
 export function recordNodeWorkerLineageSettled(binding: NodeWorkerCleanupBinding): boolean {
   return recordCompletion(binding, "lineage");
 }
 
-/** Only the admitted Linux owner calls this after closing admission and kernel ECHILD. */
 export function recordNodeWorkerDescendantsReaped(binding: NodeWorkerCleanupBinding): boolean {
   return recordCompletion(binding, "descendants");
 }

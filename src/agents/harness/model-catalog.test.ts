@@ -405,7 +405,6 @@ describe("agent harness model catalog", () => {
       pluginRegistry: registry,
       providerIds: ["fixture"],
     };
-    // The ordinary picker can still discover from a runtime choice without a declaration.
     await augmentPreparedModelCatalogWithAgentHarness(params);
     expect(loadPicker).toHaveBeenCalledOnce();
     loadOwner.mockClear();
@@ -558,7 +557,6 @@ it("checks resident native readiness with linear catalog work and observes revoc
   };
   expect(isPreparedNativeModelCatalogReady(params)).toBe(true);
   expect(readModelCatalogReadiness).toHaveBeenCalledTimes(40);
-  // Bound row inspections, not elapsed time: a known member must not trigger a full rescan.
   expect(inspectedRows).toBeLessThan(rows.length * 2);
   ready = false;
   expect(isPreparedNativeModelCatalogReady(params)).toBe(false);

@@ -14,6 +14,7 @@ import {
   wrapPreparedCliRunWithTestAdmission,
 } from "./cli-runner/execute.test-support.js";
 import { createPreparedCliContext } from "./cli-runner/prepared-context.test-support.js";
+import { buildPromptImageFailureNotice } from "./embedded-agent-runner/run/images.js";
 
 vi.mock("../plugins/hook-runner-global.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/hook-runner-global.js")>()),
@@ -158,4 +159,111 @@ it("applies the same policy to steered structured images", async () => {
   );
   await inject(true).queueMessage("describe", { media: media.slice(1) }, () => {}, "run");
   expect(delivered).toEqual([fixture.bytes, fixture.bytes.slice(1)]);
+});
+
+it("continues the turn with the unavailable-image notice when the input gate cannot load an image", async () => {
+  const stateDir = tempDirs.make("openclaw-cli-image-degrade-");
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  const workspaceDir = path.join(stateDir, "workspace");
+  await fs.mkdir(workspaceDir, { recursive: true });
+  const backend = {
+    command: "agent-cli",
+    args: [],
+    output: "text" as const,
+    input: "arg" as const,
+    imageArg: "--image",
+    imageMode: "repeat" as const,
+    sessionMode: "none" as const,
+  };
+  const context = createPreparedCliContext(
+    {
+      provider: "claude-cli",
+      model: "model",
+      runId: "image-degrade-hook",
+      agentId: "mail",
+      sessionKey: "agent:mail:main",
+      workspaceDir,
+      prompt: "what is in this picture?",
+      media: [{ path: path.join(workspaceDir, "gone.png"), contentType: "image/png" }],
+    },
+    { id: "claude-cli", config: backend, bundleMcp: false },
+    { workspaceDir },
+  );
+  const gateEvents: PluginHookBeforeAgentRunEvent[] = [];
+  setHookRunnerForTest({
+    hasHooks: vi.fn((name: string) => name === "before_agent_run"),
+    runBeforeAgentRun: vi.fn(async (event: PluginHookBeforeAgentRunEvent) => {
+      gateEvents.push(event);
+      return { pluginId: "policy-plugin", decision: { outcome: "pass" as const } };
+    }),
+  });
+  supervisorSpawnMock.mockReset();
+  supervisorSpawnMock.mockResolvedValueOnce(
+    createManagedRun({ ...createSuccessfulProcessExit(), stdout: "done" }),
+  );
+
+  await runPreparedCliAgent(context);
+
+  const spawnInput = supervisorSpawnMock.mock.calls[0]?.[0];
+  if (!spawnInput || !("argv" in spawnInput)) {
+    throw new Error("expected direct CLI process argv");
+  }
+  expect(gateEvents[0]?.images).toEqual([]);
+  expect(spawnInput.argv.join(" ")).toContain("what is in this picture?");
+  expect(spawnInput.argv.join(" ")).toContain(buildPromptImageFailureNotice(1));
+  expect(spawnInput.argv).not.toContain("--image");
+});
+
+it("continues the turn with the unavailable-image notice when fork images open the gate and an image cannot be loaded", async () => {
+  const stateDir = tempDirs.make("openclaw-cli-image-degrade-fork-");
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  const workspaceDir = path.join(stateDir, "workspace");
+  await fs.mkdir(workspaceDir, { recursive: true });
+  const backend = {
+    command: "agent-cli",
+    args: [],
+    output: "text" as const,
+    input: "arg" as const,
+    imageArg: "--image",
+    imageMode: "repeat" as const,
+    sessionMode: "none" as const,
+  };
+  const context = createPreparedCliContext(
+    {
+      provider: "claude-cli",
+      model: "model",
+      runId: "image-degrade-fork",
+      agentId: "mail",
+      sessionKey: "agent:mail:main",
+      workspaceDir,
+      prompt: "what is in this picture?",
+      media: [{ path: path.join(workspaceDir, "gone.png"), contentType: "image/png" }],
+    },
+    { id: "claude-cli", config: backend, bundleMcp: false },
+    {
+      workspaceDir,
+      forkImages: [
+        {
+          type: "image",
+          data: createSolidPngBuffer(1, 1, { r: 9, g: 9, b: 9 }).toString("base64"),
+          mimeType: "image/png",
+        },
+      ],
+    },
+  );
+  setHookRunnerForTest(null);
+  supervisorSpawnMock.mockReset();
+  supervisorSpawnMock.mockResolvedValueOnce(
+    createManagedRun({ ...createSuccessfulProcessExit(), stdout: "done" }),
+  );
+
+  await runPreparedCliAgent(context);
+
+  const spawnInput = supervisorSpawnMock.mock.calls[0]?.[0];
+  if (!spawnInput || !("argv" in spawnInput)) {
+    throw new Error("expected direct CLI process argv");
+  }
+  expect(spawnInput.argv.join(" ")).toContain("what is in this picture?");
+  expect(spawnInput.argv.join(" ")).toContain(buildPromptImageFailureNotice(1));
+  expect(spawnInput.argv).not.toContain("--image");
 });

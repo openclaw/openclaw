@@ -1,12 +1,5 @@
 #!/usr/bin/env -S node --import tsx
 
-/**
- * Verifies that public plugin-sdk subpaths are present in the compiled dist output.
- *
- * Run after the package build to catch missing exports or leaked repo-only type aliases
- * before release.
- */
-
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -55,8 +48,6 @@ const requiredSubpathExports: Record<string, string[]> = {
   ],
 };
 
-// These private runtime facades have declarations only in the private-QA profile.
-// Do not require their types from ordinary public-package builds.
 const privateRuntimeConsumers = isPrivateQaPluginSdkBuild(process.env)
   ? `import { SessionManager, type SessionEntry } from "openclaw/plugin-sdk/agent-sessions";
 import type { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
@@ -486,10 +477,6 @@ export default defineChannelPluginEntry({
 `,
     );
     writeFileSync(join(consumerRoot, "package.json"), '{"private":true,"type":"module"}\n');
-    // Keep skipLibCheck on for this in-tree consumer: workspace @openclaw/ai
-    // declaration caches can omit .d.mts while still shipping .mjs, which makes
-    // skipLibCheck:false fail with TS7016 before the helper scan below. Packed
-    // release-check still uses skipLibCheck:false against a complete tarball.
     writeFileSync(
       join(consumerRoot, "tsconfig.json"),
       `{
@@ -576,8 +563,6 @@ for (const [entry, names] of Object.entries(requiredSubpathExports)) {
 
 const distDir = resolve(scriptDir, "..", "dist");
 const declarationPaths = new Set<string>();
-// Publication checks always start at public roots. Private QA entries are local-only,
-// but their unified-build chunk topology can still change declarations reachable here.
 const declarationQueue = publicPluginSdkEntrypoints.map((entry: string) =>
   resolve(distDir, "plugin-sdk", `${entry}.d.ts`),
 );
@@ -622,7 +607,6 @@ while (declarationQueue.length > 0) {
   }
 }
 
-// Only the public build is published; private entrypoints change its chunk topology.
 if (!isPrivateQaPluginSdkBuild(process.env)) {
   const declarationBytes = Array.from(declarationPaths).reduce<number>(
     (total, dtsPath) => total + statSync(dtsPath).size,
@@ -661,7 +645,6 @@ if (!isPrivateQaPluginSdkBuild(process.env)) {
     console.error("UNDECLARED BUNDLER HELPER DTS EXPORT: missing dist/ for helper export scan");
     missing += 1;
   } else {
-    // tsx's synchronous lexer misparses emitted `using` helpers with this shebang.
     const parser = createNativeTypeScriptParser({ cwd: repoRoot });
     try {
       const queue = [rootDist];

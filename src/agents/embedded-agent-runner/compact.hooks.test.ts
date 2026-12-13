@@ -1,4 +1,3 @@
-// Hook integration coverage for direct and queued embedded compaction.
 import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -458,7 +457,6 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       await started.promise;
       const reason = new Error("direct compaction cancelled during admission");
       controller.abort(reason);
-      // Releasing admission after cancellation must never enter model/session preparation.
       resume.resolve();
       expect(await stopped).toMatchObject({ name: "AbortError", cause: reason });
       expect(resolveModelAsyncMock).not.toHaveBeenCalled();
@@ -520,7 +518,6 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     const entered = createDeferred();
     createAgentSessionMock.mockImplementation(async (...args) => {
       const created = await createAgentSession(...args);
-      // The summary is ready; persistence then outlives the watchdog.
       created.session[agentSessionAutomaticCompaction] = vi.fn(
         async (_instructions, _state, options?: { onSummaryReady?: () => void }) => {
           options?.onSummaryReady?.();
@@ -1005,7 +1002,6 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
         },
       };
     });
-    // Model the resolver's raw-input contract with the real captured alias policy.
     resolveModelAsyncMock.mockImplementation(
       async (providerId, modelId, agentDir, config, options) => {
         const resolvedId =
@@ -1068,13 +1064,10 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
 
   describe("progress-aware compaction watchdog", () => {
     registerAgentSessionLoopTestLifecycle();
-    // The harness resolves every compaction watchdog to 30 s.
     const windowMs = 30_000;
     const ceilingMs = 10 * windowMs;
     const deltaEveryMs = 20_000;
 
-    // Real watchdog/delegate/session/summarizer; only the provider stream is scripted.
-    // prepMs starts the host watchdog before the summary watchdog.
     async function compactWhileStreaming(
       deltas: number,
       end: "done" | "silent" | "keepalive",
@@ -1541,7 +1534,6 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     );
     expect(abortEmbeddedAgentRun(TEST_SESSION_ID)).toBe(true);
 
-    // A session Stop is the user's choice: not compacted, not failed.
     await expect(pending).resolves.toMatchObject({ ok: true, compacted: false });
     expect(sourceController.signal.aborted).toBe(false);
     expect(admittedSignal.aborted).toBe(true);
@@ -2014,7 +2006,6 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
       await Promise.race([nativeStarted.promise, resultPromise]);
       expect(maybeCompactAgentHarnessSessionMock).toHaveBeenCalledOnce();
       expect(settled).toBe(false);
-      // The native terminal owner, not another host aggregate window, holds this lane.
       await vi.advanceTimersByTimeAsync(30_001);
       expect(settled).toBe(false);
 
@@ -2045,9 +2036,6 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
       await pending.started.promise;
       expect(isEmbeddedAgentRunHandleActive(TEST_SESSION_ID)).toBe(true);
 
-      // An unreadable compaction state fails closed: the caller keeps the same
-      // structured rejection a run that cannot take steering returns, and the probe
-      // exception never reaches the steering caller.
       await expect(steerTestSessionTurn("session-faulty-probe", "steer")).resolves.toMatchObject({
         status: "rejected",
         reason: "injection_unavailable",
@@ -2081,7 +2069,6 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
   });
 
   it.each([
-    // A user Stop reads as not compacted, not failed.
     { position: "primary", ownsCompaction: false, abortReason: "user_abort", resultOk: true },
     { position: "secondary", ownsCompaction: true, abortReason: "restart", resultOk: true },
   ] as const)(

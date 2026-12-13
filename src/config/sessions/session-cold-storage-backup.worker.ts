@@ -4,6 +4,7 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
+import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { readSessionColdChunks } from "./session-cold-storage-chunks.js";
@@ -17,7 +18,6 @@ type ColdSnapshotDatabase = Pick<
   sqlite_schema: { name: string | null; type: string };
 };
 
-/** Embed cold files into a private snapshot before its integrity check and publication. */
 export async function embedSessionColdArchivesInSnapshotInWorker(params: {
   database: DatabaseSync;
   sourceStorePath: string;
@@ -35,11 +35,9 @@ export async function embedSessionColdArchivesInSnapshotInWorker(params: {
   ) {
     return;
   }
-  // A portable snapshot embeds live payloads; it does not own the source's retired files.
   if (tableExists(params.database, "cache_entries")) {
     clearRetainedSessionColdFiles({ db: params.database });
   }
-  // Historical snapshots predate the chunk table and retain their single-file contract.
   const hasChunks = Boolean(
     executeSqliteQueryTakeFirstSync(
       params.database,
@@ -50,6 +48,49 @@ export async function embedSessionColdArchivesInSnapshotInWorker(params: {
         .where("name", "=", "session_transcript_cold_archive_chunks"),
     ),
   );
+
+  const pending: { sessionId: string; bytes: Buffer; chunkIndex?: number }[] = [];
+  const maxBatchBytes = 8 * 1024 * 1024;
+  let pendingBytes = 0;
+  function flush() {
+    if (!pending.length) {
+      return;
+    }
+    runSqliteImmediateTransactionSync(params.database, () => {
+      for (const { sessionId, bytes, chunkIndex } of pending) {
+        if (chunkIndex === undefined) {
+          executeSqliteQuerySync(
+            params.database,
+            db
+              .updateTable("session_transcript_cold_archives")
+              .set({ storage: "sqlite", archive_blob: bytes })
+              .where("session_id", "=", sessionId),
+          );
+        } else {
+          executeSqliteQuerySync(
+            params.database,
+            db
+              .updateTable("session_transcript_cold_archive_chunks")
+              .set({ archive_blob: bytes })
+              .where("session_id", "=", sessionId)
+              .where("chunk_index", "=", chunkIndex),
+          );
+        }
+      }
+    });
+    pending.length = 0;
+    pendingBytes = 0;
+  }
+  function enqueue(sessionId: string, bytes: Buffer, chunkIndex?: number) {
+    if (pendingBytes + bytes.length > maxBatchBytes) {
+      flush();
+    }
+    pending.push({ sessionId, bytes, chunkIndex });
+    pendingBytes += bytes.length;
+    if (pending.length === 128 || pendingBytes >= maxBatchBytes) {
+      flush();
+    }
+  }
 
   let previousSessionId: string | undefined;
   while (true) {
@@ -63,10 +104,9 @@ export async function embedSessionColdArchivesInSnapshotInWorker(params: {
     }
     const archive = executeSqliteQueryTakeFirstSync(params.database, query);
     if (!archive) {
+      flush();
       return;
     }
-    // The copied row fixes the generation. Immutable source files survive
-    // restoration, so a live restore cannot invalidate this snapshot's read.
     const chunks = hasChunks ? readSessionColdChunks(params.database, archive) : [];
     for (const chunk of chunks) {
       const embedded =
@@ -85,14 +125,7 @@ export async function embedSessionColdArchivesInSnapshotInWorker(params: {
         archive: { ...chunk, storage: archive.storage, archive_blob: embedded ?? null },
       });
       if (archive.storage === "file") {
-        executeSqliteQuerySync(
-          params.database,
-          db
-            .updateTable("session_transcript_cold_archive_chunks")
-            .set({ archive_blob: bytes })
-            .where("session_id", "=", archive.session_id)
-            .where("chunk_index", "=", chunk.chunk_index),
-        );
+        enqueue(archive.session_id, bytes, chunk.chunk_index);
       }
     }
     const bytes =
@@ -100,13 +133,7 @@ export async function embedSessionColdArchivesInSnapshotInWorker(params: {
         ? Buffer.alloc(0)
         : await readVerifiedSessionColdArchive({ storePath: params.sourceStorePath, archive });
     if (archive.storage === "file") {
-      executeSqliteQuerySync(
-        params.database,
-        db
-          .updateTable("session_transcript_cold_archives")
-          .set({ storage: "sqlite", archive_blob: bytes })
-          .where("session_id", "=", archive.session_id),
-      );
+      enqueue(archive.session_id, bytes);
     }
     previousSessionId = archive.session_id;
   }

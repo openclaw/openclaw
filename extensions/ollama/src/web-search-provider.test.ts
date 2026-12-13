@@ -112,7 +112,6 @@ describe("ollama web search provider", () => {
     expect(fetchRequest(1).init?.body).toBe(JSON.stringify({ query: "openclaw", max_results: 7 }));
   });
 
-  // A valid fallback stays available; only cancellation may prevent dispatch.
   it.each(["before dispatch", "between attempts"] as const)(
     "does not start requests after caller cancellation: %s",
     async (phase) => {

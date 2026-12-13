@@ -39,7 +39,6 @@ export async function recordMemoryFlushFailure(
 ): Promise<MemoryFlushResult> {
   let sessionEntry = initialSessionEntry;
   let outcome: MemoryFlushOutcome = "failed";
-  // Caller cancellation may use any reason, not only an AbortError instance.
   if (
     run.replyOperation?.abortSignal?.aborted ||
     run.abortSignal?.aborted ||

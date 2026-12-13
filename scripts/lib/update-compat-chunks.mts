@@ -33,8 +33,6 @@ const STANDALONE_CHUNK_PREFIXES = Object.keys(standaloneRuntimeProcessBuildEntri
   },
 );
 
-// These verified releases coalesced lifecycle declarations under the cache module's region.
-// Keep this provenance correction only while those releases remain in the supported upgrade window.
 const COALESCED_REGISTRY_RELEASES = [
   {
     version: "2026.9.1",
@@ -110,7 +108,6 @@ function moduleFiles(root: string): string[] {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const file = path.join(directory, entry.name);
       const relative = portable(path.relative(root, file));
-      // Independent graphs cannot supply updater bridges or record copied updater imports.
       if (
         standaloneFiles.has(relative) ||
         independentDirectories.has(relative) ||
@@ -119,14 +116,12 @@ function moduleFiles(root: string): string[] {
         continue;
       }
       if (entry.isDirectory()) {
-        // The UI publishes its independent browser graph by renaming these trees.
         if (
           directory === root &&
           (entry.name === "control-ui" || controlUiBuildSiblingPid(entry.name) !== null)
         ) {
           continue;
         }
-        // Plugin outputs and installed dependencies are independent runtime graphs.
         if (!["node_modules", "extensions", "plugin-sdk"].includes(entry.name)) {
           visit(file);
         }
@@ -154,8 +149,6 @@ function ownerAt(
 }
 
 function isPostSwapImport(owner: string, node: ts.CallExpression): boolean {
-  // The wizard starts the update, and cleanup-scope prepares its resources
-  // before running the command. Only its final drain can follow replacement.
   if (owner === "src/cli/update-cli/wizard.ts") {
     return false;
   }
@@ -249,7 +242,6 @@ function consumedExports(node: ts.CallExpression): string[] | undefined {
     awaited ||= ts.isAwaitExpression(expression.parent);
     expression = expression.parent;
   }
-  // A direct import() is a Promise; its properties are not namespace exports.
   if (!awaited) {
     return consumedPromiseAllExports(node);
   }
@@ -282,7 +274,6 @@ function consumedExports(node: ts.CallExpression): string[] | undefined {
   return undefined;
 }
 
-/** Record the package's emitted imports, without executing any package code. */
 export function recordUpdateCompatibilityRelease(params: {
   packageDir: string;
   integrity: string;
@@ -330,8 +321,6 @@ export function recordUpdateCompatibilityRelease(params: {
         if (owner && POST_SWAP_OWNER.test(owner) && isPostSwapImport(owner, node)) {
           const specifier = node.arguments[0];
           if (!specifier || !ts.isStringLiteralLikeNode(specifier)) {
-            // This inventory bridges literal dist imports. Computed package
-            // assets retain their package owner's installation contract.
             return;
           }
           if (specifier.text.startsWith(".")) {
@@ -538,15 +527,11 @@ function collectRequiredCompatibilityChunks(
   return [...requiredByPath.values()];
 }
 
-// Older updaters import these after package activation, while their module cache still
-// holds the older release's dependency instances. Their bridges run the current export
-// in a worker so current code never links against those cached modules.
 const ISOLATED_COMPATIBILITY_ORIGINS = new Set([
   "src/cli/update-cli/update-command-fresh-doctor.ts:runUpdateFinalizationDoctorInFreshProcess",
   "src/cli/update-cli/update-command-failure-recovery.ts:verifyUpdateFailureRecovery",
   "src/infra/update-triage.ts:prepareUpdateFailureTriage",
 ]);
-// Released recovery paths load these owners' imports after activation; keep them isolated.
 const POST_ACTIVATION_RECOVERY_OWNERS = new Set([
   "src/cli/update-cli/update-command-service-recovery.ts",
   "src/cli/update-cli/update-command-triage.ts",
@@ -572,10 +557,6 @@ export function listUpdateCompatibilityChunkPaths(
   ].toSorted();
 }
 
-/** The 2026.9.37 immutable updater predates leased handoffs and always denied authority.
- * This export is emitted inline, not imported from the current runtime. Remove it when
- * 2026.9.37 leaves the supported first-hop upgrade window.
- */
 export function isInlineUpdateCompatibilityExport(origin: UpdateCompatibilityOrigin): boolean {
   return (
     origin.module === "src/infra/update-managed-service-handoff-current.ts" &&
@@ -583,7 +564,6 @@ export function isInlineUpdateCompatibilityExport(origin: UpdateCompatibilityOri
   );
 }
 
-/** Follow the old owner's current lexical binding when its implementation moves. */
 export function resolveUpdateCompatibilityOrigin(
   origin: UpdateCompatibilityOrigin,
   sourceDir: string,
@@ -601,9 +581,6 @@ export function resolveUpdateCompatibilityOrigin(
   if (info.imports.has(origin.symbol) || info.exports.has(origin.symbol)) {
     throw new Error(`Cannot resolve current source binding ${origin.module}:${origin.symbol}`);
   }
-  // The published 9.36 dispatcher moved without a runtime
-  // re-export, keeping storage independent of dispatch. Remove this relocation
-  // when 9.36 leaves the supported first-hop inventory.
   if (
     origin.module === "src/state/openclaw-state-lease-worker-storage.ts" &&
     origin.symbol === "runWithOpenClawStateLeaseWorker"
@@ -616,7 +593,6 @@ export function resolveUpdateCompatibilityOrigin(
   return origin;
 }
 
-/** Generate only recorded hashed paths; existing public entrypoints remain build-owned. */
 export function writeUpdateCompatibilityChunks(params: {
   distDir: string;
   sourceDir: string;
@@ -679,7 +655,6 @@ export function writeUpdateCompatibilityChunks(params: {
       const matches = candidates.get(key) ?? new Map<string, { file: string; exported: string }>();
       const bindingKey = `${binding.file}:${binding.symbol}`;
       const previous = matches.get(bindingKey);
-      // Prefer the declaration's own export; sorted files/names break alias ties.
       if (!previous || (file === binding.file && previous.file !== relative)) {
         matches.set(bindingKey, { file: relative, exported });
       }
@@ -760,10 +735,6 @@ export function writeUpdateCompatibilityChunks(params: {
         chunk.path === STABLE_10_1_CLEANUP_FACADE &&
         entry.exported === "runCliDisposerAfterPending"
       ) {
-        // Published 10.1 loads the queue owner before updating, then imports this
-        // facade after replacement. Resolve through that original URL so Node uses
-        // its cached disposer queue, not the candidate's empty queue. Keep the owner
-        // path resolver-visible until upgrades from 10.1 are no longer supported.
         const owner = path.join(distDir, STABLE_10_1_CLEANUP_OWNER);
         if (!fs.existsSync(owner) || isUpdateCompatibilityChunk(fs.readFileSync(owner, "utf8"))) {
           outputs.set(
@@ -788,7 +759,6 @@ export function writeUpdateCompatibilityChunks(params: {
     const contents = `${lines.join("\n")}\n`;
     outputs.set(chunk.path, contents);
   }
-  // Finish all mappings before writing any compatibility output.
   if (params.dryRun) {
     return [...outputs.keys()].toSorted();
   }

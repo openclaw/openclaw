@@ -34,7 +34,6 @@ beforeEach(() => {
     clipboard = text;
   });
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-  // Both transports stay inside this page; these tests never write the OS clipboard.
   vi.spyOn(document, "execCommand").mockImplementation(() => {
     const input = document.activeElement;
     if (!(input instanceof HTMLTextAreaElement)) {
@@ -112,7 +111,6 @@ function delayFirstWrite() {
 }
 
 async function flushCopy() {
-  // Clipboard handlers update after the transport's rejection/fallback microtasks.
   await new Promise<void>((resolve) => {
     setTimeout(resolve, 0);
   });
@@ -202,7 +200,6 @@ describe("Markdown clipboard operation lifetime", () => {
       const code = await mountCopy("code");
       code.button.click();
       await copy();
-      // Binary ClipboardItem promises must be submitted during the click, before bytes arrive.
       expect(write).toHaveBeenCalledTimes(available ? 1 : 0);
       await rejectCopy(pendingText);
       snapshot.resolve(pngData);

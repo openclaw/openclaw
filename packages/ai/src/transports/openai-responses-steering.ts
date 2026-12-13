@@ -26,8 +26,6 @@ export async function projectResponsesSteeringInput<T extends { input?: Response
     return [];
   }
   const { input, ...settings } = cloneWireRequest(await project());
-  // Payload hooks and sanitizers own every submitted input. Rewriting the active
-  // prefix or settings requires ordinary queued delivery through a new request.
   if (
     !Array.isArray(input) ||
     !isDeepStrictEqual(settings, activeSettings) ||
@@ -39,7 +37,6 @@ export async function projectResponsesSteeringInput<T extends { input?: Response
   return projected.every((item) => isRecord(item) && item.role === "user") ? projected : [];
 }
 
-/** One response owns admission; accepted input stays on this connection until continuation. */
 export function createResponsesSteering(params: {
   onActiveResponse: NonNullable<StreamOptions["onActiveResponse"]>;
   toInput: (messages: readonly UserMessage[]) => ResponseInput | Promise<ResponseInput>;
@@ -59,7 +56,6 @@ export function createResponsesSteering(params: {
   const accepted = new Map<string, ResponseInput>();
   const acknowledged = new Set<string>();
   const seal = () => {
-    // Continuations need acknowledgements, not the completed request's callbacks.
     active = undefined;
     const cleanup = unsubscribe;
     unsubscribe = undefined;
@@ -109,7 +105,6 @@ export function createResponsesSteering(params: {
               callbacks.assertActive();
               return new Promise<boolean>((resolve, reject) => {
                 pending.push({ input, resolve, reject });
-                // Record before dispatch: a throwing send cannot prove the frame stayed local.
                 callbacks.send({
                   type: "response.steer",
                   previous_response_id: activeResponseId,
@@ -139,8 +134,6 @@ export function createResponsesSteering(params: {
         throw new Error("Responses steering acknowledgement has an unexpected identity");
       }
       if (event.type === "response.steer.failed" && steer.id === undefined) {
-        // Rejection before ID allocation returns the original input instead.
-        // Match it before consuming a submission; a different steer may still be pending.
         const index = pending.findIndex(
           (submission) => stableStringify(submission.input) === stableStringify(steer.input),
         );
@@ -185,7 +178,6 @@ export function createResponsesSteering(params: {
   };
 }
 
-/** Accepted steering is prepended by the server, so never repeat it in response.create. */
 export function omitAcceptedSteering(
   input: NonNullable<ResponsesContinuationRequest["input"]>,
   accepted: ResponseInput,

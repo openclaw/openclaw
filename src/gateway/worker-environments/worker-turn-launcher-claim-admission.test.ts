@@ -231,7 +231,6 @@ describe("worker turn launcher claim admission", () => {
       await expect(replacement).rejects.toThrow(
         `Active ${mode === "worker-turn" ? "worker" : "remote-exec"} placement does not match its attached environment`,
       );
-      // Both preparation facts must come from one worker request, even when claim admission loses a race.
       if (mode === "remote-exec") {
         expect(readsBeforeClaim).toBe(1);
       }
@@ -259,7 +258,6 @@ describe("worker turn launcher claim admission", () => {
     ]);
     expect(placements.get(SESSION_ID)?.turnClaim).toBeNull();
 
-    // Prove the wait boundary first: a resolved claim wait must not trigger a retry loop.
     await expect(waitForPendingWorkerResult({ placements, sessionId: SESSION_ID })).rejects.toThrow(
       "Workspace recovery is still pending",
     );
@@ -348,7 +346,6 @@ describe("worker turn launcher claim admission", () => {
 
     try {
       await cancellationStarted.promise;
-      // The session controller queues a follow-up while the current producer owns custody.
       replacement = executeTurn(provider, "run-after-cancellation");
       cancelled.abort(new Error("operator stopped the previous turn"));
       await transportCancelled.promise;
@@ -459,8 +456,6 @@ describe("worker turn launcher claim admission", () => {
             runLocal,
           );
           void queued.catch(() => undefined);
-          // A second caller waits in the session mailbox; cancelling that caller
-          // must not cancel or replace the already dispatched worker's exact claim.
           queuedController.abort(new Error("Queued duplicate cancelled"));
           await expect(queued).rejects.toThrow("Queued duplicate cancelled");
           expect(launchTurn).toHaveBeenCalledOnce();

@@ -571,7 +571,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               userTurnTranscriptRecorder,
               onCompactionAccounting: candidateAccounting.observe,
               onSuccessfulAuthProfile: (selection) => {
-                // Absence is a valid ambient-auth result; only an uncalled observer is unknown.
                 maintenanceProfiles = selection;
               },
               onLifecycleGenerationChanged: (nextLifecycleGeneration) => {
@@ -596,7 +595,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
       if (isAgentRunRestartAbortReason(params.opts.abortSignal?.reason)) {
         throw params.opts.abortSignal?.reason;
       }
-      // The embedded runtime can settle before the command's outer signal is aborted.
       if (terminal.outcome.stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON) {
         throw createAgentRunRestartAbortError();
       }
@@ -618,8 +616,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
         try {
           assertTrajectoryCurrent();
           deferredLifecycle.signal.throwIfAborted();
-          // Keep the execution failed, but give normal finalization custody of its
-          // visible failure notice and receipt before the recovery claim is retired.
           attemptLifecycleState.lifecycleError = message;
           result = {
             payloads: [
@@ -676,7 +672,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           await deferredLifecycle.complete();
           throw new Error(retryLimitMessage, { cause: caught });
         }
-        // The session writer already admitted this selection; retrying does not make a new choice.
         if (storedModelOverride || err.model !== model || err.provider !== provider) {
           storedModelOverride = err.model;
           storedModelOverrideSource = "user";

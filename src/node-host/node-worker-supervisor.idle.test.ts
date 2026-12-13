@@ -606,7 +606,6 @@ describe("node worker idle retention", () => {
         expect(owner.adapter.kill).toHaveBeenCalledTimes(2);
         expect(mocks.prepare).toHaveBeenCalledTimes(1);
       } else {
-        // Reach the admission boundary without firing unrelated retention timers.
         vi.spyOn(performance, "now").mockReturnValue(10_000);
       }
       cleanup.resolve();

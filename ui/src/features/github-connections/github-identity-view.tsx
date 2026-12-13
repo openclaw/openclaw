@@ -95,7 +95,6 @@ export function GitHubHealth(props: {
   );
 }
 
-/** Connection facts for one GitHub account, opened from that account's row. */
 export function GitHubDetails(props: { identity: GitHubIdentityFacts | null }) {
   return (
     <Show when={props.identity}>

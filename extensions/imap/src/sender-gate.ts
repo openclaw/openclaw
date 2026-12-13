@@ -42,8 +42,6 @@ function matchesImapSender(sender: string, entries: readonly string[]): boolean 
   });
 }
 
-// A domain URL parsing treats as structure rather than host spelling is compared as the
-// raw lowercased text, the strict direction, instead of being normalized through URL.
 const UNNORMALIZED_DOMAIN = /[/\\%?#@:\s]/u;
 
 function mailboxDomainKey(domain: string): string {
@@ -57,11 +55,6 @@ function mailboxDomainKey(domain: string): string {
   }
 }
 
-// An RFC 5322/6531 quoted local part whose content is a dot-atom, with or without
-// the UTF-8 that RFC 6532 allows, names the same mailbox as its unquoted spelling.
-// mailparser drops these optional quotes while mailauth keeps them, so both sides are
-// compared without them. Quotes hiding anything a local part cannot carry unquoted
-// (whitespace, "@", specials, control characters, escapes) stay as they are written.
 const QUOTED_DOT_ATOM = /^"([^.\s"(),:;<@[\\\]\p{Cc}]+(?:\.[^.\s"(),:;<@[\\\]\p{Cc}]+)*)"$/u;
 
 function unquotedLocalPart(local: string): string {
@@ -75,8 +68,6 @@ function authenticatesSenderMailbox(result: AuthenticateResult, sender: string):
   }
   const mailboxAt = mailbox.lastIndexOf("@");
   const senderAt = sender.lastIndexOf("@");
-  // mailparser hands the allowlist a Unicode domain, mailauth keeps the header spelling,
-  // so both are compared as their punycode A-label form
   return (
     mailboxAt > 0 &&
     senderAt > 0 &&
@@ -120,8 +111,6 @@ function matchingSenderToken(
 
 type AuthenticationHeader = { authservId: string; dmarc?: string; spf?: string };
 
-// Comments are CFWS, not tokens or result clauses. Preserve their boundary so
-// removing one cannot join fragments into a trusted identifier or a method.
 function normalizeImapAuthResults(value: string): string | undefined {
   let normalized = "";
   let depth = 0;
@@ -148,7 +137,6 @@ function normalizeImapAuthResults(value: string): string | undefined {
       quoted = !quoted;
       normalized += char;
     } else if (quoted) {
-      // Quoted property values may contain semicolons, but never result clauses.
       normalized += "_";
     } else if (char === "(") {
       depth = 1;
@@ -209,7 +197,6 @@ function mapImapAuthStrength(
   account: ImapAccountConfig,
 ): ImapAuthEvidence & { transient: boolean } {
   const dmarc = result?.dmarc && result.dmarc.status.result;
-  // mailauth omits alignment when no DMARC policy exists or its DNS lookup fails.
   if (result?.dmarc && result.dmarc.alignment?.dkim.underSized) {
     return { strength: "unverified", reason: "dkim-unsigned-body", transient: false };
   }
@@ -223,7 +210,6 @@ function mapImapAuthStrength(
   if (trusted && account.senderAuth.acceptTrustedAuthservId) {
     return { strength: "asserted", reason: "trusted-authserv-dmarc-pass", transient: false };
   }
-  // DMARC can fail when an aligned DKIM key lookup has a temporary DNS error.
   const transient =
     dmarc === "temperror" ||
     Boolean(result?.dkim.results.some((entry) => entry.status.result === "temperror"));
@@ -317,8 +303,6 @@ export async function evaluateImapSender(params: {
   if (!meetsIdentifierAuthentication(evidence.strength, params.account.senderAuth.min)) {
     return { accepted: false as const, sender, ...evidence };
   }
-  // The allowlist matched the mailbox mailparser read, DMARC aligned the one mailauth
-  // read; only an exact single-mailbox match proves the allowlisted sender was signed.
   if (!authenticatesSenderMailbox(result, sender)) {
     return {
       accepted: false as const,

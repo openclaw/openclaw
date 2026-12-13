@@ -9,7 +9,7 @@ export npm_config_loglevel=error
 export npm_config_fund=false
 export npm_config_audit=false
 
-# The same ordered inventory defines artifact paths and failure diagnostics.
+
 openclaw_release_scenario_logs() {
   OPENCLAW_RELEASE_DIAGNOSTIC_LOGS=()
   while [ "$#" -gt 0 ]; do

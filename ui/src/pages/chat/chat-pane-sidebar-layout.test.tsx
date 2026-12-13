@@ -286,7 +286,6 @@ describe("chat pane sidebar layout", () => {
       );
       expect(option).toBeDefined();
       option!.click();
-      // The user action must open the panel; a later owner update must not manufacture success.
       expect(isSidebarSlotVisible(state.sidebarLayout, slot)).toBe(true);
       await draw();
       expect(mounted.container.querySelector(".side-panel-launcher")).toBeNull();
@@ -314,7 +313,6 @@ describe("chat pane sidebar layout", () => {
     const checkbox = detail.querySelector("input")!;
     checkbox.checked = true;
 
-    // Native JSX content stays with its parent Solid owner when the DOM provider changes.
     container.setContext({} as ApplicationContext);
     await region.updateComplete;
     expect(container.querySelector("[data-detail]")).toBe(detail);

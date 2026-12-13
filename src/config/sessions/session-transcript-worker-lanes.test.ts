@@ -1,4 +1,3 @@
-// Register shared worker mocks before modules that consume them.
 // oxfmt-ignore
 import { input as baseInput, observed } from "./session-transcript-worker-lanes.test-support.js";
 import assert from "node:assert/strict";
@@ -287,7 +286,6 @@ it("keeps cold reads progressing while history searches await the same writer", 
     cold = request.read();
     releaseWriter.resolve();
     await writer;
-    // Cold schema admission must not queue behind searches needing the same admission turn.
     expect(await coldQueued.promise).toBe(false);
     allowStatus.resolve();
     expect(await cold).toBe(false);
@@ -776,7 +774,6 @@ it("releases pressure subscriptions after native settlement and rearms reopened 
     expect(pressure.hasSubscribers).toBe(true);
     expect(await owner.readEntryPresence(request.scope)).toBe(false);
   });
-  // A task cannot release reader custody held by another worker in the pool.
   expect(observed.unregister).not.toHaveBeenCalled();
   const retirement = createDeferredCore();
   observed.rotate.mockReturnValueOnce(retirement.promise);
@@ -802,7 +799,6 @@ it("releases pressure subscriptions after native settlement and rearms reopened 
   await withSessionHistoryWorkerReadCandidates(request.candidates, (scope) =>
     scope.readStoreTarget(request.targetInput),
   );
-  // Closing discovery readers also leaves their worker available for reuse.
   expect(pressure.hasSubscribers).toBe(true);
   const reopenedRetirement = createDeferredCore();
   observed.rotate.mockReturnValueOnce(reopenedRetirement.promise);
@@ -813,7 +809,6 @@ it("releases pressure subscriptions after native settlement and rearms reopened 
   const successor = request.read();
   reopenedRetirement.resolve();
   await Promise.all([reopenedRotation, successor]);
-  // The queued successor retains its newly opened native reader.
   expect(pressure.hasSubscribers).toBe(true);
   clock.mockReturnValue(3_000);
   pressure.publish(undefined);

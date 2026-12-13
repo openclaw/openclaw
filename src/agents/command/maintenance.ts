@@ -13,7 +13,6 @@ import type { PreparedAgentCommandExecution } from "./prepare.js";
 import type { EmbeddedSessionState } from "./session-preparation.js";
 import type { AgentCommandOpts } from "./types.js";
 
-/** Build a new system-owned request, without retaining foreground callbacks or writer custody. */
 export function createCommandMaintenanceFollowup(params: {
   prepared: PreparedAgentCommandExecution;
   sessionEntry: SessionEntry;
@@ -21,10 +20,8 @@ export function createCommandMaintenanceFollowup(params: {
   provider: string;
   model: string;
   thinkLevel: FollowupRun["run"]["thinkLevel"];
-  /** The selected route's catalog; maintenance budgets its declared context window. */
   thinkingCatalog: FollowupRun["run"]["thinkingCatalog"];
   profiles: CommandMaintenanceProfiles;
-  /** The command's trusted source owner status; it selects only the flush memory audience. */
   senderIsOwner: boolean | undefined;
   operatorAuthority?: FollowupRun["operatorAuthority"];
 }): FollowupRun {
@@ -68,7 +65,6 @@ type CommandPreflight = {
   lifecycleGeneration: string;
 };
 
-/** Bind recovery and runtime preparation to the session the command runs on. */
 export function prepareCommandForegroundRun(
   params: CommandPreflight & { ingress: AgentCommandAdmissionIngress },
 ) {
