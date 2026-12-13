@@ -64,14 +64,12 @@ export function claimUsageBillingPaths<T>(params: {
     params.markInherited(id);
     inherited = true;
   }
-  // A rewrite copy of inherited history re-records a turn the source counted.
   if (inherited) {
     params.markInheritedCopies();
   }
   return { active, flat };
 }
 
-/** Adds every rewrite copy of an inherited record, including copies of copies. */
 function addInheritedCopies<T extends Record<string, unknown>>(
   records: readonly T[],
   inherited: Set<T>,
@@ -83,7 +81,6 @@ function addInheritedCopies<T extends Record<string, unknown>>(
       ids.add(id);
     }
   }
-  // A copy follows the record it supersedes in transcript order.
   for (const record of records) {
     const supersedes = readNonBlankString(record.supersedesEntryId);
     if (supersedes && ids.has(supersedes)) {

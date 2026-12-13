@@ -37,7 +37,6 @@ const sum = (...parts: Totals[]): Totals => ({
   messages: parts.reduce((total, part) => total + part.messages, 0),
 });
 
-// Each turn is a user message and a reply that costs $0.01.
 const turn = (totalTokens: number): Totals => ({ totalTokens, totalCost: 0.01, messages: 2 });
 const PARENT = sum(turn(100), turn(10));
 const CHILD_TURN = turn(7);
@@ -147,9 +146,6 @@ it("recounts each live fork once after an upgrade and keeps other usage", async 
       );
       expect(written.numAffectedRows).toBe(1n);
     };
-    // Earlier builds charged a fork again for the history it copied, in rows its transcript
-    // appends then owned. Those rows are reproduced by recounting the forks with the
-    // inherited-history marker hidden from the header; the rebuilt rows are owned by appends again.
     const countAsEarlierBuild = async (sessionIds: string[]) => {
       for (const sessionId of sessionIds) {
         expect(source(sessionId).map((row) => row.applied_seq)).not.toContain(null);
@@ -200,8 +196,6 @@ it("recounts each live fork once after an upgrade and keeps other usage", async 
     const parentSource = source(scope.sessionId);
     expect(parentSource).not.toEqual([]);
 
-    // The stored state an upgrade finds: every fork charged the parent's history again, one of
-    // them is deleted with its usage retained, and no recount has completed.
     const liveForks = [childScope, siblingScope];
     const headers = liveForks.map((forkScope) => headerJson(forkScope.sessionId));
     const earlier = await countAsEarlierBuild([
@@ -226,7 +220,6 @@ it("recounts each live fork once after an upgrade and keeps other usage", async 
     expect(readForkRecountCompleteInDatabase(db)).toBe(false);
     expect(await report()).toEqual(inflated);
 
-    // A targeted refresh is a partial pass: it neither recounts the fork nor completes the recount.
     await refreshCostUsageCacheForAgent({
       config: getRuntimeConfig(),
       agentId: "main",
@@ -236,9 +229,6 @@ it("recounts each live fork once after an upgrade and keeps other usage", async 
     expect(await report()).toEqual(inflated);
     expect(readForkRecountCompleteInDatabase(db)).toBe(false);
 
-    // A background batch keeps its file budget: it recounts one fork and yields with the other
-    // outstanding, and its continuation recounts that one and completes the recount. The
-    // parent's rows and the deleted fork's retained usage keep their stored totals.
     const continuation: { files: string[]; forks?: string[] } = { files: [] };
     await refreshCostUsageCacheForAgent({
       config: getRuntimeConfig(),
@@ -271,15 +261,12 @@ it("recounts each live fork once after an upgrade and keeps other usage", async 
     expect(await refresh()).toEqual(repaired);
     expect(source(childScope.sessionId)).toEqual(childSource);
 
-    // A new turn counts once, live and after the next refresh.
     await child.appendMessageAsync(makeUserMessage("again", at + 7_000));
     await child.appendMessageAsync(usageMessage(5, at + 8_000));
     const withTurn = sum(repaired, NEW_TURN);
     expect(await report()).toEqual(withTurn);
     expect(await refresh()).toEqual(withTurn);
 
-    // A fork made now counts once; the completed recount never runs again, so even a fork
-    // whose stored rows charge copied history keeps them.
     const lateScope = await fork("late", at + 9_000);
     expect(await refresh()).toEqual(withTurn);
     const lateHeader = headerJson(lateScope.sessionId);

@@ -339,13 +339,6 @@ export function createUsageCostCollectionAccess(params: {
     return groups.values();
   };
 
-  /**
-   * Which markers name a live fork with warm history (`session-cost-usage-fork-recount`).
-   * Each window joins its first event by key: `everySession` reads each store once, otherwise
-   * only the markers' windows are read, on either engine. Plain headers that cannot list copied
-   * history stay in the database; headers are always stored uncompressed; cold windows keep
-   * their usage.
-   */
   const readLiveForks = async (
     markers: readonly SqliteSessionFileMarker[],
     everySession: boolean,
@@ -402,7 +395,6 @@ export function createUsageCostCollectionAccess(params: {
     return result;
   };
 
-  /** Last mutation time and rewrite generation, without scanning transcript events. */
   const readFreshness = async (markers: readonly SqliteSessionFileMarker[]) => {
     const result: Array<{ mtimeMs: number; generation: string | null; cold: boolean } | undefined> =
       Array(markers.length);

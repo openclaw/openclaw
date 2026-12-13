@@ -304,9 +304,6 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
             inherit.run(key(id), 1);
           },
           markInheritedCopies() {
-            // A copy follows the record it supersedes, so one walk in seq order also reaches
-            // copies of copies; every lookup uses a primary key or `final_node_sequence`.
-            // Prepared only for a copied transcript; other sessions never reach this phase.
             const copies = prepare(`
               SELECT r.seq, n.id, r.supersedes FROM records r JOIN nodes n USING (seq)
               WHERE r.supersedes IS NOT NULL ORDER BY r.seq

@@ -126,13 +126,9 @@ it.skipIf(!connection)(
               expect(rows).toHaveLength(1);
               return rows[0];
             };
-            // A fresh install's first full refresh lists the fork, counts it once and completes.
             expect(await totals()).toEqual([110, 7]);
             expect(await markerRows()).toEqual([["inherited-history-v1"]]);
 
-            // The rollup an earlier build stored: its recount billed the inherited turns again. Rebuild it with the header's marker renamed to a key of the same
-            // length, so the restored transcript keeps the stored checkpoint's size, event count,
-            // last sequence and mutation time.
             const [[header]] = (await query(
               `SELECT event_json FROM ${namespace}.transcript_events
               WHERE session_id = $1 AND seq = 0`,
@@ -157,14 +153,11 @@ it.skipIf(!connection)(
             await writeHeader(header);
             expect(await totals()).toEqual([110, 117]);
 
-            // With the recount complete, a refresh reuses the stale checkpoint without a rescan.
             const stale = await rollupRow(childScope.sessionId);
             await refresh();
             expect(await rollupRow(childScope.sessionId)).toEqual(stale);
             expect(await totals()).toEqual([110, 117]);
 
-            // The upgrade state: no completion row. One full refresh recounts the live fork from
-            // its transcript, keeps the parent's rollup, and only then writes the row.
             await databaseClient.query({
               text: `DELETE FROM ${namespace}.cache_entries WHERE scope = $1`,
               values: ["session-cost-usage-fork-recount"],
@@ -177,7 +170,6 @@ it.skipIf(!connection)(
             expect(await rollupRow(childScope.sessionId)).not.toEqual(stale);
             expect(await markerRows()).toEqual([["inherited-history-v1"]]);
 
-            // A new child turn counts once; the next refresh changes nothing.
             await child.appendMessageAsync(makeUserMessage("again", at + 7_000));
             await child.appendMessageAsync(usageMessage(5, at + 8_000));
             await refresh();
@@ -188,13 +180,11 @@ it.skipIf(!connection)(
             expect(await rollupRow(childScope.sessionId)).toEqual(settled);
             expect(await markerRows()).toEqual([["inherited-history-v1"]]);
           } finally {
-            // Close the agent store's report and writer connections before the database drops.
             await cleanupSessionStateForTest({ stateDir: state.stateDir });
           }
         },
       );
     } finally {
-      // SessionManager writes start the PostgreSQL I/O pool, whose workers keep their own backends.
       await closePostgresPool();
       resetDatabaseEngineSelectionForTest();
       try {

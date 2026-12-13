@@ -24,7 +24,6 @@ import { invokeUsage, usageMessage, usageReply } from "./usage.test-support.js";
 type Totals = { totalTokens: number; totalCost: number; messages: number };
 type SessionTotals = { totalTokens: number; messages: number };
 
-// The parent spends 100 + 10 over two turns and the child 7 over one: each charge once.
 const EXPECTED: Totals = { totalTokens: 117, totalCost: 0.03, messages: 6 };
 
 async function withParentFork(
@@ -175,7 +174,6 @@ it("bills a forked child's rewrites of its own and copied turns once", async () 
     async ({ child, childReplyId, parentReplyId, report, recount }) => {
       await rewriteReply(child, childReplyId, 7);
       expect(await liveAndRecounted(report, recount)).toEqual([EXPECTED, EXPECTED]);
-      // Rewriting copied history twice chains a copy of a copy of the parent's turn.
       let copied = parentReplyId;
       for (let round = 0; round < 2; round++) {
         await rewriteReply(child, copied, 100);
@@ -190,7 +188,6 @@ it("bills a forked child's rewrites of its own and copied turns once", async () 
 });
 
 it("keeps a fork's copied history skipped across insert chunks", async () => {
-  // Header and copied prefix exceed one 512-row insert chunk; filler turns carry no usage.
   const fillerTurns = 520;
   await withParentFork(
     "parent-fork-chunks",
@@ -206,12 +203,9 @@ it("bills a branch copied from an inactive path once, live and after a recount",
   await withParentFork(
     "parent-fork-inactive-branch",
     async ({ at, parent, parentReplyId, secondReplyId, report, reportSession, recount, scope }) => {
-      // The parent moves on from its first reply, leaving the second turn inactive.
       await parent.branchAsync(parentReplyId);
       await parent.appendMessageAsync(makeUserMessage("third", at + 6_000));
       await parent.appendMessageAsync(usageMessage(20, at + 7_000));
-      // Replies of 100, 10 and 20 in the parent and 7 in the child, each $0.01 and each
-      // billed once; every turn is a user message and a reply.
       const billed = { totalTokens: 137, totalCost: 0.04, messages: 8 };
       expect(await report()).toEqual(billed);
       const branchId = await parent.createBranchedSession(secondReplyId);
@@ -222,11 +216,7 @@ it("bills a branch copied from an inactive path once, live and after a recount",
         sessionId: branchId,
       };
       await upsertSessionEntryCore(branchScope, { sessionId: branchId, updatedAt: at + 8_000 });
-      // The branch copies the parent's path to its inactive second turn. No provider call
-      // happened, so the totals stay put.
       expect(await liveAndRecounted(report, recount)).toEqual([billed, billed]);
-      // The source counts the shared prefix through its first reply, so the branch owns only
-      // the copied second turn: one user message and the reply of 10.
       expect(await reportSession(branchScope.sessionKey)).toEqual({ totalTokens: 10, messages: 2 });
     },
   );

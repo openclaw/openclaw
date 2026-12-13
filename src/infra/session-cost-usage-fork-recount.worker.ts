@@ -6,16 +6,9 @@ import type { EngineConnection } from "./sql-connection.js";
 
 type CacheDatabase = Pick<DB, "cache_entries">;
 
-/**
- * Builds before this one charged a forked session again for the history it copied, so stored
- * usage of a live fork can count its source's turns twice. Every refresh that lists all
- * sources recounts each live fork from its transcript until one completes; this row then
- * records that the recount finished for the agent database.
- */
 const FORK_RECOUNT_SCOPE = "session-cost-usage-fork-recount";
 const FORK_RECOUNT_KEY = "inherited-history-v1";
 
-/** Whether a transcript's first event marks it as a fork of history another source counts. */
 export function isInheritedHistoryHeader(event: unknown): boolean {
   return isRecord(event) && event.type === "session" && readInheritedThrough(event).length > 0;
 }
@@ -33,7 +26,6 @@ export function readForkRecountCompleteInDatabase(db: EngineConnection): boolean
   );
 }
 
-/** Records the completed recount, after every recounted source committed. */
 export function writeForkRecountCompleteInDatabase(db: EngineConnection, completedAt: number) {
   executeSqliteQuerySync(
     db,

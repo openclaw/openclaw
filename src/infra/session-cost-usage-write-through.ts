@@ -82,7 +82,6 @@ function writeThroughReady(db: EngineConnection): boolean {
 export type TranscriptUsageCursor = {
   sourceId?: number | null;
   lastUserTimestamp?: number;
-  /** Header `inheritedThrough` tips of the copied history this batch is still writing. */
   copiedThrough?: Set<string>;
 };
 

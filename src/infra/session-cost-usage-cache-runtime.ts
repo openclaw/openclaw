@@ -66,7 +66,6 @@ type UsageCostRefreshState = {
   fullRefreshRequested: boolean;
   pendingSessionFiles: Map<string, { firstAt: number; lastAt: number } | null>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
-  /** Forks a full refresh listed that later batches still recount (`forkRecount`). */
   pendingForkRecount?: string[];
   storePath: string;
   dirtySessionFiles: Set<string>;

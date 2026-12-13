@@ -420,7 +420,6 @@ export function writeSessionCostUsageQuartersInDatabase(
   input: {
     quarters: readonly UsageCostQuarterBackfillRow[];
     usage: readonly SessionUsageRowsWrite[];
-    /** Set once every live fork's recount committed (`session-cost-usage-fork-recount`). */
     forkRecountCompletedAt?: number;
   },
 ): boolean {

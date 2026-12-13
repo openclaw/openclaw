@@ -111,7 +111,6 @@ export type UsageCostWorkerOperation =
       sessionFiles?: string[];
       startMs?: number;
       rebuildRows?: SessionCostUsageRollupRow[];
-      /** Forks a refresh of every source listed and has not yet recounted (`forkRecount`). */
       forkRecount?: string[];
     };
 
@@ -192,7 +191,6 @@ type UsageCostPreparedRollup = {
   removedDates?: string[];
   replacePartitions?: boolean;
   usage?: { pricingFingerprint: string; facts: string; untimestamped: SessionUsageRows };
-  /** See `SessionUsageRowsWrite.recount`. */
   recount?: true;
 };
 

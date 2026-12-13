@@ -509,8 +509,6 @@ export async function executeUsageCostWorker(
         Number(lagging.has(right)) - Number(lagging.has(left)),
     );
   const deferredSources = maxFiles ? selectedSources.splice(maxFiles) : [];
-  // A carried fork archived or cold-stored since it was listed keeps its usage; only this
-  // batch's forks are read again. Continuations name their batch in `sessionFiles`.
   if (forkRecount && operation.forkRecount) {
     const batch = operation.sessionFiles
       ? requestedFiles.map((file) => file.filePath)
@@ -853,9 +851,6 @@ export async function executeUsageCostWorker(
     completedFiles++;
   }
   await flush();
-  // The recount completes once every outstanding fork committed its recount. A full refresh
-  // also drops forks that are no longer live sources. A failure or cancellation before this
-  // leaves the row absent, and the next full refresh lists every fork again.
   const forkRecountPending =
     forkRecount &&
     [...forkRecount].filter(
@@ -863,7 +858,6 @@ export async function executeUsageCostWorker(
         !recounted.has(key) && (operation.sessionFiles !== undefined || sourcesByPath.has(key)),
     );
   if (forkRecountPending?.length === 0) {
-    // An uncommitted row stays absent, and the next full refresh lists every fork again.
     await host("write-quarters", { quarters: [], usage: [], forkRecountCompletedAt: Date.now() });
   }
   const remainingPaths = new Set(remaining.map((file) => file.filePath));

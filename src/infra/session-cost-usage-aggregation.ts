@@ -23,7 +23,6 @@ export async function refreshCostUsageCacheForAgent(params: {
   maxFiles?: number;
   onMissingTranscripts?: () => void;
   onRemaining?: (files: UsageCostPendingFile[]) => void;
-  /** Forks still to recount after a batch (`session-cost-usage-fork-recount`). */
   forkRecount?: string[];
   onForkRecount?: (forks: string[] | undefined) => void;
   storePath?: string;

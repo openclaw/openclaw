@@ -135,10 +135,6 @@ export type SessionUsageRowsWrite = {
   removedDates?: readonly string[];
   replace: boolean;
   untimestamped: SessionUsageRows;
-  /**
-   * A full recount whose rows replace the stored ones even when transcript appends own them:
-   * those rows can carry history an older build miscounted (`session-cost-usage-fork-recount`).
-   */
   recount?: true;
 };
 

@@ -446,7 +446,6 @@ describe("usage archive identity", () => {
       summaries: [{ totalTokens: 17, totalCost: 0.017 }],
       cacheStatus: { status: "fresh" },
     });
-    // A cold fork keeps its stored usage through the one-time fork recount, which still completes.
     const kysely = getNodeSqliteKysely<DB>(database.db);
     const header = executeSqliteQuerySync(
       database.db,
@@ -476,8 +475,6 @@ describe("usage archive identity", () => {
     expect(readRollups("main")).toEqual(rollups);
     expect(readForkRecountCompleteInDatabase(database.db)).toBe(true);
     expect(readCold(database.db, scope.sessionId)).toBeDefined();
-    // A continuation carrying a fork that was cold-stored after it was listed leaves it
-    // unread: with its archive away, a recount would fail, and the recount still completes.
     executeSqliteQuerySync(
       database.db,
       kysely.deleteFrom("cache_entries").where("scope", "=", "session-cost-usage-fork-recount"),

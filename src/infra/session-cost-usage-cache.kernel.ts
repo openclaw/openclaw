@@ -217,7 +217,6 @@ export function writeSessionCostUsageRollupsInDatabase(
     removedDates?: string[];
     replacePartitions?: boolean;
     usage?: { pricingFingerprint: string; facts: string; untimestamped: SessionUsageRows };
-    /** See `SessionUsageRowsWrite.recount`. */
     recount?: true;
   }[],
 ): boolean {
