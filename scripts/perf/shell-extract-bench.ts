@@ -1,10 +1,3 @@
-// Warm public shell explanation, including parsing, argv/risk extraction and wrapper offsets.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/shell-extract-bench.ts
-//   --mode timing --iterations 2000 [--module /absolute/path/to/extract.ts]
-// Run baseline/candidate in alternating order; use a separate --mode allocation pass.
-// Allocation sampling includes collected objects. The corpus fingerprint covers complete
-// outputs (argv, spans, risks, operators), while the timed loop only consumes counts.
-// Synthetic exec-tool inputs only; this measures the owner, not Gateway RPC latency.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";

@@ -544,8 +544,6 @@ async function runVitestJsonReport(params: RunVitestParams) {
     env: {
       ...process.env,
       ...params.env,
-      // The JSON reporter can stay silent for the entire config. The profiler
-      // owns the wall-clock timeout and process-group cleanup for this child.
       OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS: "0",
     },
     killGraceMs: params.killGraceMs,
@@ -830,11 +828,6 @@ function hasExplicitIsolationArg(args: string[]) {
   );
 }
 
-/**
- * Gives full-suite duration reports one process lifetime per test file.
- * This prevents unrelated retained module graphs and GC pauses from being
- * attributed to whichever assertion happens to run next in a shared worker.
- */
 export function resolveReportVitestArgs(
   args: Pick<TestGroupReportArgs, "fullSuite" | "vitestArgs">,
 ) {

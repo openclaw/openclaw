@@ -192,7 +192,6 @@ type BrowserSessionTabStoreRuntime = {
   system?: BrowserStateRuntime["system"];
 };
 
-/** Opens and publishes Browser's canonical durable tab store during plugin registration. */
 export function initializeBrowserSessionTabStore(runtime: BrowserSessionTabStoreRuntime) {
   const state: ReturnType<typeof getBrowserStateRuntime> = {
     sessionTabs: runtime.state.openKeyedStore<unknown>({
@@ -201,7 +200,6 @@ export function initializeBrowserSessionTabStore(runtime: BrowserSessionTabStore
       overflowPolicy: "reject-new",
     }),
     sessionTabOperations: new Map(),
-    // Metadata registration must not materialize the broad host runtime.
     get system() {
       return runtime.system;
     },
@@ -304,7 +302,6 @@ export async function withBrowserSessionTabOperation<T>(
   });
 }
 
-/** Hold same-process mutation admission through the fresh read and synchronous effect dispatch. */
 export async function dispatchBrowserSessionTabIfCurrent<T>(
   key: string,
   predicate: (current: unknown) => boolean,
@@ -317,7 +314,6 @@ export async function dispatchBrowserSessionTabIfCurrent<T>(
       return undefined;
     }
     assertBrowserSessionTabAuthority(captured);
-    // Do not retain admission while the network response is pending.
     return { result: dispatch() };
   });
   return await dispatched?.result;
@@ -345,7 +341,6 @@ function parseBrowserDashboardTab(key: string, value: unknown) {
     : undefined;
 }
 
-/** Discovery only; reconciliation rereads current authority after awaited work. */
 export async function readBrowserDashboardSessionOwners(): Promise<
   Array<{
     sessionKey: string;
@@ -364,7 +359,6 @@ export async function readBrowserDashboardSessionOwners(): Promise<
   return [...dashboards, ...stopIntents];
 }
 
-/** Ordinary close commands cannot discard a dashboard's retained page. */
 export function findRetainedBrowserDashboardTab(
   targetId: string,
   profile: string | undefined,
@@ -388,8 +382,6 @@ function withDashboardTabAdmission<T>(
 ): Promise<T> {
   const runtime = authority.runtime ?? getBrowserStateRuntime();
   const operations = runtime.sessionTabOperations;
-  // An unidentified close joins existing target admissions. Later mutations join
-  // that close; target keys are reserved together so neither side can wait on itself.
   const dependencies = targets
     ? [operations.get(unidentifiedDashboardCloseLane)].filter((entry) => entry !== undefined)
     : [...operations].flatMap(([key, pending]) =>
@@ -419,8 +411,6 @@ export async function dispatchBrowserTabClose<T>(
     }
     return await dispatch();
   }
-  // Join earlier registration preparation before reserving any close lane;
-  // registration still acquires storage, native identity, and target in order.
   const registrations = getPendingBrowserDashboardRegistrations(runtime, targetId, profile);
   if (registrations.length > 0) {
     await Promise.all(registrations.map(({ settled }) => settled));
@@ -521,11 +511,7 @@ async function retireColdNativeActivityIfUnowned(
   if (!identity || readColdNativeActivity(identity) === undefined) {
     return;
   }
-  // Only observed cold identities need a scan of the bounded canonical store.
-  // Retained dashboard rows and sibling generations still own their activity.
   const entries = await store.entries().catch((error: unknown) => {
-    // This read follows an accepted mutation. Preserve conservative activity on
-    // failure without turning the committed write into a retry or compensation.
     logger.warn(`Could not retire Browser tab activity: ${String(error)}`);
     return undefined;
   });

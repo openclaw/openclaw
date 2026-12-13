@@ -13,7 +13,6 @@ import {
   type SessionManagerMemoryBinding,
 } from "./session-manager-incognito-scope.js";
 
-/** Each read borrows admitted work or releases its own handle after taking a snapshot. */
 export function prepareSessionManagerMemoryRead(
   binding: SessionManagerMemoryBinding,
   signal?: AbortSignal,
@@ -35,8 +34,6 @@ export function prepareSessionManagerMemoryRead(
         if (selected) {
           return selected.storage.read({ type, input }, { ...binding.authority, assertCurrent });
         }
-        // Missing reads evaluate the ordinary history projection over a transient empty
-        // value; they never allocate an owner, session record, worker, or database.
         const state = createSessionActorMemoryState({
           sessionKey: binding.target.sessionKey,
           database: { kind: "memory", handle: "absent", incarnation: "absent" },

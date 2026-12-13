@@ -1,13 +1,3 @@
-/**
- * Measure route preparation with an already-established request override.
- * Run on each revision with the same Node version:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/provider-route-overrides.ts \
- *   --output .local/provider-route-overrides.json
- *
- * Synthetic fleet config: 40 plugins, 100 agents, 8 providers × 25 models.
- * Cloned runtime inputs exercise authored-source projection; captured inputs are
- * the existing constant-time control. Timing and allocation use separate passes.
- */
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";

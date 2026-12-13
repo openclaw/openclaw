@@ -1,6 +1,5 @@
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
-/** Adjusts cross-tool guidance from the final authorized tool set. */
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import {
   describeExecTool,
@@ -39,7 +38,6 @@ const TOOL_FOLLOWUPS = [
 
 function describeAvailableTool(tool: AnyAgentTool, availableTools: ReadonlySet<string>): string {
   let description = tool.description;
-  // Preserve byte-stable default prompt placement while gating every named sibling.
   for (const [sourceTool, requiredTool, original, expanded] of TOOL_FOLLOWUPS) {
     if (sourceTool === tool.name && availableTools.has(requiredTool)) {
       description = description.replace(original, expanded);
@@ -68,9 +66,6 @@ function describeAvailableTool(tool: AnyAgentTool, availableTools: ReadonlySet<s
         `No spawn for quick lookup/single read. Check spawns via ${guidance}.`,
       );
     }
-    // Only subagents exposes execution and delivery status; history is a transcript.
-    // Diagnose missing announcing results without routine polling or treating
-    // intentional cancellation as authority to restart work.
     if (availableTools.has("subagents")) {
       description = description.replace(
         "After spawn, do non-overlap work; follow the receipt's completion mode.",
@@ -81,7 +76,6 @@ function describeAvailableTool(tool: AnyAgentTool, availableTools: ReadonlySet<s
   return description;
 }
 
-/** Return tools with cross-tool guidance adjusted for the tools that survived filtering. */
 export function applyToolAvailabilityDescriptions(tools: AnyAgentTool[]): AnyAgentTool[] {
   finalizeAgentToolAvailability(tools);
   const availableTools = new Set(tools.map((tool) => tool.name));

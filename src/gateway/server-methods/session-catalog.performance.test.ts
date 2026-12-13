@@ -1,4 +1,3 @@
-// Register call-through counters before storage owners evaluate.
 // oxfmt-ignore
 import { createCatalogIoCounters } from "./session-catalog.performance-counters.test-support.js";
 import { expect, it } from "vitest";
@@ -122,11 +121,9 @@ it("keeps 100 composed catalog lists within CPU and I/O budgets against real sto
         sessionEntryReads: 0,
         sessionPayloadReads: 0,
       });
-      // Binding authority stays in the worker; warm reads reuse process-owned admission.
       for (const work of workPerList) {
         expect(work).toEqual(expectedWork);
       }
-      // Scale the latency budget to host CPU; SQL budgets alone miss composition CPU growth.
       expect(durations[49]).toBeLessThan(cpuReferenceP50Ms * 20);
     } finally {
       try {

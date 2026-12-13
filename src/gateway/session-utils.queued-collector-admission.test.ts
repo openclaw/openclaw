@@ -1,5 +1,5 @@
 import "../agents/subagents/spawn/subagent-spawn-model.mocks.shared.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { useQueuedCollectorFixture } from "./session-utils.queued-collector.test-support.js";
 import { once } from "node:events";
@@ -161,7 +161,6 @@ it.each([
       releaseKillWrite.resolve();
       await stopping;
       await dispatched.promise;
-      // This unadopted launch still owns its provisional session; join its real cleanup.
       await closeSwarmScheduler();
       const stopped = expectDefined(
         registryMemory.getCurrentSubagentRunOwner(registryMemory.subagentRuns, entry),

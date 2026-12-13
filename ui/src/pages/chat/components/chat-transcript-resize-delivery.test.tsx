@@ -43,7 +43,6 @@ it.each([false, true])(
     const before = transcriptSize(container);
 
     emitTranscriptResize(row, 800, 180);
-    // A microtask commit still runs inside the browser's resize delivery cycle.
     await flushDeferredRowPrune();
     expect(transcriptSize(container)).toBe(before);
 
@@ -62,7 +61,6 @@ it.each([false, true])(
 );
 
 it("defers replacement rows when resize delivery reads a pending native jump", async () => {
-  // Scroll idle must share the manually advanced frame clock.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   onTestFinished(() => {
     vi.useRealTimers();
@@ -84,8 +82,6 @@ it("defers replacement rows when resize delivery reads a pending native jump", a
   expect(before.length).toBeLessThan(rows.length);
   expect(container.querySelector('.chat-virtual-row[data-index="40"]')).toBeNull();
 
-  // Native scrolling can advance before its scroll event. The outgoing row's
-  // observer must not replace its own observed subtree during delivery.
   container.scrollTop = 4000;
   emitTranscriptResize(outgoing, 800, 120);
   expect(transcriptRows(container)).toEqual(before);

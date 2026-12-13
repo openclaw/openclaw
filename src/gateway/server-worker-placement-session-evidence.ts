@@ -40,8 +40,6 @@ function resolvePlacementSessionIdentities(
   if (!parsedKey || persistedAgentId === canonicalAgentId) {
     return [canonical];
   }
-  // A deleted legacy owner can still hold the exact persisted placement row.
-  // Probe it alongside the canonical owner and preserve current > unknown > absent.
   return [canonical, { placement, agentId: persistedAgentId, sessionKey: placement.sessionKey }];
 }
 
@@ -98,8 +96,6 @@ export async function createWorkerPlacementSessionEvidenceResolver(
     };
   } catch (error) {
     signal?.throwIfAborted();
-    // "unknown" keeps retirement fail-open, but a silent catch would hide a broken
-    // evidence pipeline (bad config, store corruption) behind indefinite retention.
     log.warn("worker placement session evidence resolution failed; treating all as unknown", {
       error,
     });

@@ -1,4 +1,3 @@
-// Smoke Common helper supports OpenClaw script workflows.
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { PROCESS_NODE_VERSION_CHECK } from "../../../node-version.mjs";
@@ -324,8 +323,6 @@ fi`;
 }
 
 export function posixStopGatewayScript(managedCommand?: string): string {
-  // Embedded turns require exclusive state ownership. Unmanaged stop sends
-  // SIGTERM without waiting; Darwin pads the run loop's process title with spaces.
   const stop = managedCommand
     ? `gateway_stop_args=(gateway stop)
 if ${managedCommand} gateway stop --help | grep -Eq '^[[:space:]]+--force([[:space:]]|$)'; then
@@ -431,7 +428,6 @@ fi`);
     say("Reuse supported guest Node, npm, and Git; install candidate directly");
     return;
   }
-  // Older pristine snapshots have no Node/npm; retain their installer bootstrap.
   say("Bootstrap missing or unsupported guest runtime prerequisites");
   input.bootstrap();
 }
@@ -449,8 +445,6 @@ export async function installSmokeRuntimeCompanions(input: {
     return;
   }
   const help = input.readCli(["plugins", "install", "--help"]);
-  // Stable 2026.7.1-2 predates capability consent and provisions its own
-  // companion version during onboarding; it must not receive the newer flag.
   if (!/^\s+--accept-capabilities(?:\s|$)/mu.test(help)) {
     say("Installed CLI predates capability consent; using its onboarding contract");
     return;
@@ -461,8 +455,6 @@ export async function installSmokeRuntimeCompanions(input: {
   if (!version) {
     throw new Error("could not resolve installed OpenClaw version for runtime companions");
   }
-  // Candidate registries bind reviewed companion artifacts to the core version.
-  // Only the selected provider's required packages receive explicit consent.
   for (const packageName of providerConfig.requiredCompanionPackages) {
     say(`Install reviewed runtime companion: ${packageName}@${version}`);
     await input.installCli([

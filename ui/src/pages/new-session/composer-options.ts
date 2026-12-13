@@ -17,7 +17,6 @@ export type NewSessionComposerOptions = {
   draftSource?: ComposerDraftSource;
   context: ApplicationContext | undefined;
   draftOwnerKey: string;
-  /** Registered project whose skills the Gateway may preview before the session exists. */
   commandProjectId?: string;
   isCatalogTarget: boolean;
   canSubmit: boolean;

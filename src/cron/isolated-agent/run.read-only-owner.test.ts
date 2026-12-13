@@ -105,7 +105,6 @@ it.each([
       payload: { kind: "agentTurn", message: "touch proof" },
       delivery: { mode: "none" },
     } satisfies CronJobCreate;
-    // The model schedules the job itself through the automations tool, as in the report.
     await inRun("read-only-creator", undefined, async (_identity, admitted) => {
       bindGatewayContextResolver(admitted, () => fixture.context);
       try {
@@ -145,7 +144,6 @@ it.each([
     expect(seen?.sessionKey).toContain(`agent:${agentId}:cron:`);
     expect(seen?.permissionMode).toBe(expected);
     if (expected === "read-only") {
-      // The tool surface the run builds from that mode has no managed mutation tools.
       const tools = createOpenClawCodingTools({
         config,
         agentId,

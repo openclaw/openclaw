@@ -135,7 +135,6 @@ async function closeRecordedSurface(surface: ApprovalSurface, targetName: string
     return;
   }
   await video.saveAs(path.join(suite.artifactDir, targetName));
-  // Remove raw footage only after the retained named copy succeeds.
   await video.delete();
   await rm(surface.rawVideoDir, { force: true, recursive: true });
 }

@@ -32,17 +32,14 @@ type FetchResult = {
   outputLimitExceeded?: boolean;
 };
 
-/** The caller keeps its checkout/ref mutation admission through repair and retry. */
 export async function withGitRepositoryRepair<T extends FetchResult>(params: {
   cwd: string;
   result: T;
   run: RepairCommand;
   retry: () => Promise<T>;
   remote: string;
-  /** Project refresh owns this mapping independently of checkout-local config. */
   canonicalTracking?: boolean;
   pruneTracking?: boolean;
-  /** Carry source-ref preservation through a caller's later publication. */
   onRepaired?: (protectedRefs: ReadonlySet<string>) => void;
   signal?: AbortSignal;
   assertCurrent?: () => void;
@@ -112,7 +109,6 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
         outcome.stdoutTruncatedBytes ||
         outcome.outputLimitExceeded
       ) {
-        // Remote diagnostics can contain credentials; keep the warning local and actionable.
         throw new Error(`repair ${args[0]} failed (${outcome.termination}, exit ${outcome.code})`);
       }
       return outcome.stdout;
@@ -179,7 +175,6 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
       params.canonicalTracking ||
       (await run(["config", "--get-all", "remote.origin.fetch"])).trim() ===
         "+refs/heads/*:refs/remotes/origin/*";
-    // A remapped tracking name need not equal its upstream branch name.
     const obsolete =
       canonicalTracking && params.pruneTracking !== false
         ? tracking.filter((ref) => !remoteRefs.has(ref) && !protectedRefs.has(ref))
@@ -219,7 +214,6 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
         (
           await run(["config", "--type=bool", "--default=false", "--get", "remote.origin.promisor"])
         ).trim() === "true";
-      // No ref updates or FETCH_HEAD: avoid connectivity walking the very refs being repaired.
       const fetchArgs = [
         "--no-auto-maintenance",
         "--no-tags",
@@ -234,12 +228,10 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
       ];
       const input = `${missing.join("\n")}\n`;
       await run(
-        // Repair can run in ref-less transport metadata sharing this object store.
         ["fetch", ...(negotiationTip ? [`--negotiation-tip=${negotiationTip}`] : []), ...fetchArgs],
         input,
         true,
       );
-      // A resident descendant can hide a missing ancestor from negotiation.
       if (
         (await run(["cat-file", "--batch-check=%(objectname) %(objecttype)"], input)).includes(
           " missing",

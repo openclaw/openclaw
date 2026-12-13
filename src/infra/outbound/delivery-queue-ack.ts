@@ -1,4 +1,3 @@
-// Settles exact outbound custody before releasing its queue-owned media.
 import { DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../../cron/run-id.js";
 import {
   captureDeliveryQueueStateContext,
@@ -18,7 +17,6 @@ import type {
   FailPendingDeliveryResult,
 } from "./delivery-queue-settlement.types.js";
 
-/** Retires an unsent live claim while its adapter preparation still owns resources. */
 export async function retireUnsentDelivery(
   params: Parameters<typeof retireUnsentDeliveryInDatabase>[1],
   context?: DeliveryQueueStateContext,
@@ -41,7 +39,6 @@ export async function retireUnsentDelivery(
   };
 }
 
-/** Remove a successfully delivered entry, or retain its producer-owned receipt. */
 export async function ackDelivery(
   id: string,
   requestedStateDir?: string,
@@ -50,7 +47,6 @@ export async function ackDelivery(
 ): Promise<void> {
   const captured = context ?? captureDeliveryQueueStateContext(requestedStateDir);
   const stateDir = captured.stateDir;
-  // Presence requests an exact-owner check even when the supplied value is undefined.
   const capturedOptions: AckDeliveryOptions | undefined = options
     ? {
         retainSpoolArtifacts: options.retainSpoolArtifacts,
@@ -89,7 +85,6 @@ export async function ackDelivery(
   }
 }
 
-/** Conditionally dead-letter a freshly re-read pending entry without a claimed state. */
 export async function failPendingDelivery(
   params: Parameters<typeof failPendingDeliveryInDatabase>[1],
   requestedStateDir?: string,

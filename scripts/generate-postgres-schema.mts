@@ -60,6 +60,7 @@ import {
   translatePostgresTriggers,
 } from "./lib/postgres-schema-triggers.mts";
 import { checkStateTaskIndexMigration } from "./lib/postgres-state-index-conformance.mts";
+import sqliteSchemaCatalogHistory from "./lib/sqlite-schema-catalog-history.json" with { type: "json" };
 import { generateSqliteSchemaCatalogs } from "./lib/sqlite-schema-generation.mts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -123,7 +124,6 @@ async function generateClientCredentialSource() {
   }
 }
 
-/** Shared metadata recipe; family owners supply canonical SQLite and generated PostgreSQL DDL. */
 function generateDatabasePortMetadata(
   db: import("node:sqlite").DatabaseSync,
   data: Catalog,
@@ -160,9 +160,7 @@ async function generatePluginPostgresSchema(source: {
   const db = new DatabaseSync(":memory:");
   try {
     db.exec(source.sqlite);
-    // Empty schema leaves qualification to the connection owner's search_path.
     const data = catalog(db, "");
-    // SQLite owns AUTOINCREMENT ledgers; port allocation metadata preserves them.
     const omissions = data.objects.filter(
       (item) =>
         item.sql === null && !(source.allowSqliteSequence && item.table === "sqlite_sequence"),
@@ -226,7 +224,6 @@ export async function generatePostgresSchemas(
     root === ROOT
       ? [
           ...listOpenClawStateFeatureSchemas(),
-          // Absence means lost history: retain it on port without recreating it on admission.
           ...DOCTOR_OWNED_STATE_TABLES.map((id) => ({
             id,
             tables: [id],
@@ -259,7 +256,6 @@ export async function generatePostgresSchemas(
         }
       }
       const namespace = `${prefix}_${name}`;
-      // Runtime DDL uses the owner's search_path; catalog checks target its chosen namespace.
       catalogs[name] = { ...catalog(db, ""), schema: namespace };
     } finally {
       db.close();
@@ -478,7 +474,14 @@ export async function generatePostgresSchemas(
             store,
             sql: fs.readFileSync(path.join(root, `src/state/openclaw-${store}-schema.sql`), "utf8"),
           }));
-    Object.assign(files, await generateSqliteSchemaCatalogs(inputs, ROOT));
+    Object.assign(
+      files,
+      await generateSqliteSchemaCatalogs(
+        inputs,
+        ROOT,
+        root === ROOT ? sqliteSchemaCatalogHistory : {},
+      ),
+    );
   }
   const pendingCapabilities = Object.entries(catalogs).flatMap(([database, data]) =>
     data.objects
@@ -699,7 +702,6 @@ async function generateTeamReportsPostgresSchema(verify: boolean) {
   }
 }
 
-/** Agent port metadata references canonical DDL; only SQLite-only projections need column facts. */
 function generateAgentPortMetadata(root: string, data: Catalog, postgres: string) {
   const sqlite = fs.readFileSync(path.join(root, "src/state/openclaw-agent-schema.sql"), "utf8");
   const db = new (process.getBuiltinModule("node:sqlite").DatabaseSync)(":memory:");
@@ -707,9 +709,10 @@ function generateAgentPortMetadata(root: string, data: Catalog, postgres: string
     db.exec(sqlite);
     const tables = portTables(data).map(({ name, identities }) => ({ name, identities }));
     const sqliteTables = db
-      .prepare("PRAGMA table_list")
+      .prepare(
+        "SELECT name FROM pragma_table_list WHERE type IN ('virtual', 'shadow') ORDER BY name",
+      )
       .all()
-      .filter((row) => row.type === "virtual" || row.type === "shadow")
       .map((row) => ({
         name: String(row.name),
         columns: db
@@ -734,7 +737,6 @@ function generateAgentPortMetadata(root: string, data: Catalog, postgres: string
   }
 }
 
-/** Only copy ordering, allocation policy and DDL slices are port-owned metadata. */
 function generateStatePortMetadata(
   root: string,
   data: Catalog,

@@ -9,7 +9,6 @@ import * as controllerStorage from "./session-controller.storage.js";
 
 function evictPriorLifecycleReplyRuns(): void {
   const errors: unknown[] = [];
-  // Capture owners before cleanup can mutate the controller or publish a successor.
   const capturedOwners = Array.from(activeSessionOperations());
   for (const operation of capturedOwners) {
     if (

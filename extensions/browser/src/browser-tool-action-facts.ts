@@ -7,7 +7,6 @@ type BrowserToolActionMetadata = {
   path?: true;
 };
 
-// Normal and run-bound action orders are both exposed in the tool description.
 const definitions = {
   doctor: { lifecycle: true },
   status: { lifecycle: true },

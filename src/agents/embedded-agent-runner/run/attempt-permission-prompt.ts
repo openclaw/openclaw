@@ -20,7 +20,6 @@ export type SystemPromptUpdatePreparation = (
   freshlyRendered?: boolean,
 ) => SystemPromptUpdate | Promise<SystemPromptUpdate>;
 
-/** Owns permission generations and their initial/continuing prompt admission. */
 export function installAttemptPermissionPrompt(input: {
   activeSession: AgentSession;
   attempt: Pick<
@@ -107,8 +106,6 @@ export function installAttemptPermissionPrompt(input: {
         return { systemPrompt, admitReplay: admit };
       } catch (error) {
         runSignal.throwIfAborted();
-        // Replacement wakes this boundary even if the old plugin never settles.
-        // Its late rejection cannot fail the newer permission generation.
         if (preparation !== permissionPreparation) {
           continue;
         }

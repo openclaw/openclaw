@@ -1,4 +1,3 @@
-// Regression: both adapter and subscription are active in embedded runs.
 import { expectDefined } from "@openclaw/normalization-core";
 import type { AgentTool } from "openclaw/plugin-sdk/agent-core";
 import { Type } from "typebox";
@@ -104,7 +103,6 @@ describe("after_tool_call fires exactly once in embedded runs", () => {
     expect(peekAdjustedParamsForToolCall(toolCallId, "integration-test")).toBeUndefined();
     const event = hookRunner.runAfterToolCall.mock.calls[0]?.[0];
     expect(event?.params).toEqual(adjusted);
-    // Plugin-owned hook inputs remain mutable without changing retained execution facts.
     event!.params!.path = "/tmp/plugin.txt";
     expect(terminal.executedArguments).toEqual({ path: "/tmp/adjusted.txt", mode: "safe" });
     expect(hookRunner.runAfterToolCall).toHaveBeenCalledTimes(1);

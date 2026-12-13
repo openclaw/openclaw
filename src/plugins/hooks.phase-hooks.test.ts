@@ -781,7 +781,6 @@ describe("before_prompt_build dispatch", () => {
         {
           handler: (input) => {
             const [first, second] = input.messages as typeof event.messages;
-            // Native cloning already materialized these fields as data properties.
             expect(descriptors.mock.calls.some(([value]) => value === first!.leaf)).toBe(false);
             expect(first!.date).toEqual(date);
             expect(first!.date).not.toBe(date);
@@ -805,7 +804,6 @@ describe("before_prompt_build dispatch", () => {
     await runner.runBeforePromptBuild(event, {});
     expect(leaf.text).toBe("caller");
     expect(map.get("leaf")).toBe(leaf);
-    // Node preserves Error.cause, so only the detached graph needs a safety scan.
     expect(ownKeys.mock.calls.some(([value]) => value === leaf)).toBe(
       Boolean(process.versions.bun),
     );

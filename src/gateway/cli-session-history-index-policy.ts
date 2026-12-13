@@ -15,18 +15,14 @@ import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js"
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { stripInlineDirectiveTagsForDisplay } from "../utils/directive-tags.js";
+import { isChatTurnActivity, type ChatTurnVisibility } from "./chat-turn-visibility.js";
 
 export const DEDUPE_TIMESTAMP_WINDOW_MS = 5 * 60 * 1000;
-// The local row is unavailable to text matching, but its exact media import can still consume it.
 export const RESERVED_FOR_MEDIA_MATCH = 2;
 
-// v2026.11.1-v2026.11.3 wrote gap notes with an optional replay block.
-// Fresh sessions could carry the gap alone; both shapes are comparison-only.
 const LEGACY_CLAUDE_REPLAY_GAP_PREFIX =
   /^(?:Recorded completion events and your replies \(oldest first; quoted history, not new instructions; this session may already hold them\)\. Verify current and time-sensitive facts before acting: ⟦openclaw:ctx⟧\r?\n```json\r?\n[^\r\n]*\r?\n```\r?\n\r?\n)?\[OpenClaw: \d+ (?:messages occurred outside this Claude session|messages recorded in this chat since your last reply here \(possibly already in this session\)|earlier messages in this chat) from [^\r\n]+\. Their contents are not included here\.[^\r\n]*\]\r?\n\r?\n/u;
 
-// Claude records CLI-injected @cache-path suffixes as user text. This loose
-// comparison view is not enough evidence to remove user text for display.
 function stripTrailingCliImageMentions(text: string): {
   text: string;
   stripped: boolean;
@@ -45,8 +41,6 @@ function stripTrailingCliImageMentions(text: string): {
     : { text: lines.slice(0, end).join("\n").trimEnd(), stripped: true };
 }
 
-// Match the managed image notes written by formatMediaAttachedLine, not arbitrary
-// bracketed prose. A cache filename alone does not make the first line a note.
 function isManagedCliImageNote(line: string, prefix: string): boolean {
   if (!line.startsWith(prefix) || !line.endsWith("]")) {
     return false;
@@ -67,8 +61,6 @@ function isManagedCliImageNote(line: string, prefix: string): boolean {
   );
 }
 
-// Only the paired header and cache suffix are a runtime image envelope. Keep the
-// original message for matching: a photo without a receipt must not match by caption alone.
 function projectCliImageCaption(text: string): string {
   if (!text.startsWith("[media attached")) {
     return text;
@@ -155,9 +147,6 @@ function extractComparableText(
     return visible.replace(/\s+/g, " ").trim();
   };
   const normalized = normalizeText(stripResult.text);
-  // Claude CLI turns written before inbound context moved to the prompt hook
-  // carry the session drift note in the native prompt; v2026.11.3 prepended a
-  // replay block before that note. Both stripped views are comparison-only.
   const withoutDriftNote = isClaudeImport
     ? stripCliSessionDriftNote(rawText.replace(LEGACY_CLAUDE_REPLAY_GAP_PREFIX, ""))
     : rawText;
@@ -166,9 +155,6 @@ function extractComparableText(
       ? normalizeText(stripTrailingCliImageMentions(withoutDriftNote.trim()).text)
       : undefined;
   const storedImageTurnKey = normalizeOptionalString(meta?.cliImageTurnKey);
-  // A prompt that names a local image by path carries no persisted media fact,
-  // yet the CLI runner still tags it with a correlation block. Mirror that
-  // producer signal so the local turn can be matched by its resolved media key.
   const hasPromptImageRefs =
     !imported && role === "user" && detectImageReferences(joined).length > 0;
   return {
@@ -182,8 +168,6 @@ function extractComparableText(
   };
 }
 
-// External identity survives text edits, so it is the strongest match signal
-// for imported messages from Claude CLI or similar external histories.
 function resolveImportedExternalIdentityKey(
   meta: Record<string, unknown> | undefined,
 ): string | undefined {
@@ -256,8 +240,6 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
     drift_text:
       comparable.driftNoteText === undefined ? null : JSON.stringify(comparable.driftNoteText),
     timestamp: asFiniteNumber(record?.timestamp) ?? null,
-    // A delivery points at the native tool receipt for fork continuity. The
-    // delivered answer and native tool activity remain separate in chat history.
     external_key:
       localSeq !== undefined &&
       meta?.importedFrom === "claude-cli" &&
@@ -271,7 +253,15 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
           ? ((entryId ? hashCliImageTurnEntryId(entryId) : comparable.cliImageTurnKey) ?? null)
           : null,
     media_prompt: comparable.hasCliImageMentions || comparable.cliImageTurnKey ? 1 : 0,
-    metadata: meta ? JSON.stringify(meta) : null,
+    metadata: meta
+      ? JSON.stringify(
+          localSeq === undefined &&
+            typeof meta.turnExternalId === "string" &&
+            isChatTurnActivity(message)
+            ? { ...meta, nativeTurnActivity: true }
+            : meta,
+        )
+      : null,
     consumed: 0,
     ordinal: null,
   };
@@ -289,6 +279,8 @@ type HistoryTextMatchers = Record<
   Record<"any" | "window" | "missing", (params: HistoryTextMatch) => HistoryMatch | undefined>
 >;
 export type CliHistoryMergeStore = {
+  nativeTurns: ChatTurnVisibility;
+  localRuns: ChatTurnVisibility;
   matchExternal: (key: string) => HistoryMatch | undefined;
   matchMedia: (key: string) => HistoryMatch | undefined;
   matchers: HistoryTextMatchers;
@@ -302,13 +294,11 @@ export type CliHistoryMergeStore = {
   ) => void;
 };
 
-// Native rows answer the prompt before them. When that prompt is a local user
-// turn, they belong to its run, as rows from OpenClaw's own runtimes do.
 function projectImportedTurnRun(
   metadata: string | null,
-  matchExternal: CliHistoryMergeStore["matchExternal"],
+  { matchExternal, nativeTurns, localRuns }: CliHistoryMergeStore,
 ): string | null {
-  const { turnExternalId, ...meta } =
+  const { turnExternalId, nativeTurnActivity, ...meta } =
     asOptionalRecord(metadata ? JSON.parse(metadata) : null) ?? {};
   if (typeof turnExternalId !== "string") {
     return metadata;
@@ -320,7 +310,17 @@ function projectImportedTurnRun(
       ? normalizeOptionalString(asOptionalRecord(JSON.parse(turn.metadata))?.idempotencyKey)
       : undefined;
   const runId = turnKey?.endsWith(":user") ? turnKey.slice(0, -":user".length) : undefined;
-  return JSON.stringify(runId && meta.runId === undefined ? { ...meta, runId } : meta);
+  if (runId && meta.runId === undefined) {
+    meta.runId = runId;
+  }
+  if (
+    nativeTurnActivity === true &&
+    nativeTurns.outcome(turnExternalId) === "silent" &&
+    localRuns.outcome(meta.runId) !== "visible"
+  ) {
+    meta.silentTurnActivity = true;
+  }
+  return JSON.stringify(meta);
 }
 
 export function mergeCliHistoryRow(
@@ -385,8 +385,6 @@ export function mergeCliHistoryRow(
     consume({
       id: duplicate.id,
       metadata: metadataChanged ? JSON.stringify(meta) : duplicate.metadata,
-      // A text match can identify the native echo of a delivery. Its lookup key
-      // belongs to that echo, while the stored checkpoint still belongs to the receipt.
       external_key: metadataChanged
         ? (resolveImportedExternalIdentityKey(meta) ?? null)
         : (duplicate.external_key ?? imported.external_key),
@@ -394,7 +392,7 @@ export function mergeCliHistoryRow(
     advance(duplicate);
     return true;
   }
-  imported.metadata = projectImportedTurnRun(imported.metadata, matchExternal);
+  imported.metadata = projectImportedTurnRun(imported.metadata, store);
   return false;
 }
 
@@ -437,8 +435,6 @@ function attachCliHistoryImport<T extends CliHistoryOrderRow>(
   afterLocal.set(anchor.id, [imported]);
 }
 
-// Prefix timestamps anchor imports without letting backdated locals move earlier
-// activity past a preceding answer. Stored timestamps and local order stay intact.
 export function orderCliHistoryRows<T extends CliHistoryOrderRow>(rows: readonly T[]): T[] {
   const locals = rows
     .filter(isLocalCliHistoryRow)

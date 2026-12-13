@@ -53,8 +53,6 @@ afterEach(async () => {
   started = gateway = dir = undefined;
 });
 
-// A stand-in for the Gateway's primary listener: records how the ingress
-// attribution owner classifies each request it receives.
 async function setup(authenticate = false) {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "ocid-ingress-"));
   const seen: Seen[] = [];
@@ -206,7 +204,6 @@ describe("OpenClaw ID ingress listener", () => {
       rateLimit: { subject: { key: `openclaw-id:${PEER_KEY}` } },
     });
     expect(isLocalDirectRequest(req)).toBe(false);
-    // The contract headers never reach Gateway handlers or anything they forward to.
     expect(req.headers["x-openclaw-id-proxy-token"]).toBeUndefined();
     expect(req.headers["x-openclaw-id-peer-key"]).toBeUndefined();
     expect(req.rawHeaders.map((name) => name.toLowerCase())).not.toContain(

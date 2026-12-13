@@ -1,6 +1,5 @@
 import { Type } from "typebox";
 import { TEXT_PAGE_MAX_CHARS } from "./limits.js";
-/** Shared bounded history/recovery text windows, independent of file capacity. */
 export const TextWindowInput = {
   offset: Type.Optional(Type.Integer({ minimum: 0 })),
   maxChars: Type.Optional(Type.Integer({ minimum: 256, maximum: TEXT_PAGE_MAX_CHARS })),

@@ -21,7 +21,6 @@ import { loadNewSessionPreference, replaceBrowserPreference } from "./preference
 const luna = { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", provider: "openai" };
 const sol = { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", provider: "openai", reasoning: true };
 
-// The trigger shows the OpenAI mark, so its visible name drops "GPT"; its accessible name stays full.
 function expectCompactTrigger(trigger: Element | null | undefined, full: string, visible: string) {
   expect(trigger?.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
   expect(trigger?.querySelector(".chat-controls__inline-select-label")?.textContent?.trim()).toBe(
@@ -50,7 +49,6 @@ function setup(
   const find = (attribute: string, value?: string) => controlElement(draw(), attribute, value);
   return { ...state, control, changed, targetSelected, draw, find };
 }
-// Keep cold picker compilation outside the interaction readiness checks.
 beforeAll(() =>
   Promise.all([
     import("../chat/components/chat-model-picker-panel.tsx"),
@@ -191,7 +189,6 @@ it("reuses runtime resolution until model inputs change, including mutable defau
 });
 
 it("does not borrow a provider for an ambiguous draft target", async () => {
-  // The model view test covers the first open of the lazy panel.
   await import("../chat/components/chat-model-picker-panel.tsx");
   const { control, context, changed } = setup([
     testModel("openai", "model", {
@@ -229,7 +226,6 @@ it("waits for selected-agent defaults after catalog hydration", async () => {
   expect(controlElement(ready, "model-default", "true")?.textContent).toContain(sol.name);
   expectCompactTrigger(controlElement(ready, "model-select"), sol.name, "5.6 Sol");
   expect(controlElement(ready, "thinking-select")?.textContent).toContain("High");
-  // The effort panel is lazy; its first chunk load can land after the synchronous draw.
   await vi.waitFor(() =>
     expect(
       controlElement(draw(effortAgent), "thinking-slider")?.dataset.chatThinkingValues,

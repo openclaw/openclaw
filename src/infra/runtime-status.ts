@@ -17,12 +17,7 @@ export function formatRuntimeStatusWithDetails({
     fullDetails.push(`pid ${pid}`);
   }
   const normalizedState = state?.trim();
-  if (
-    normalizedState &&
-    // State often mirrors status from different process managers; suppressing
-    // case-only duplicates keeps restart/status output readable.
-    normalizedState.toLowerCase() !== runtimeStatus.toLowerCase()
-  ) {
+  if (normalizedState && normalizedState.toLowerCase() !== runtimeStatus.toLowerCase()) {
     fullDetails.push(`state ${normalizedState}`);
   }
   for (const detail of details) {

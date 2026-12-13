@@ -520,12 +520,8 @@ describe("sessions page lifecycle", () => {
       const target = sessionRow("work", { key: "agent:writer:work" });
       const { page, sessions, connection, deleteRequest, query, setRows } =
         await createDeletionPage([target], "writer");
-      const started = createDeferred();
       const response = createDeferred<SessionDeleteOutcome>();
-      deleteRequest.mockImplementationOnce(() => {
-        started.resolve();
-        return response.promise;
-      });
+      deleteRequest.mockReturnValueOnce(response.promise);
       connection.emit({ sessionKey: target.key });
       vi.mocked(showConfirmDialog).mockResolvedValue(true);
       const selectRow = async () => {
@@ -543,7 +539,7 @@ describe("sessions page lifecycle", () => {
         const button = page.querySelector<HTMLButtonElement>(".sessions-selection__delete");
         expect(button).toBeDefined();
         button!.click();
-        await started.promise;
+        await waitForFast(() => expect(deleteRequest).toHaveBeenCalledOnce());
         expect(deleteRequest).toHaveBeenCalledExactlyOnceWith({
           key: target.key,
           deleteTranscript: true,
@@ -602,9 +598,7 @@ describe("sessions page lifecycle", () => {
     const target = sessionRow("gained-automation");
     const { page, sessions } = await mountMutation();
     page.result = sessionsResult([target], 1);
-    // Selecting captures a row copy through the page's real selection owner.
     selectRows(page, target);
-    // A refreshed row for the same incarnation keeps the captured selection copy.
     page.result = sessionsResult([{ ...target, hasAutomation: true }], 2);
     await page.deleteSelected();
     expect(showConfirmDialog).toHaveBeenCalledOnce();

@@ -101,7 +101,6 @@ describe("executeAgentTurn: authentication failures", () => {
 
     expect(result.kind).toBe("final");
     if (result.kind === "final") {
-      // Chat offers `/login`; the CLI-only `--profile-id` command stays out of the reply.
       expect(result.payload.text).toBe(
         "⚠️ Your model provider needs a new login. Send /login openai from a private chat or the OpenClaw app.",
       );
@@ -277,7 +276,6 @@ describe("executeAgentTurn: authentication failures", () => {
     expect(result.kind).toBe("final");
     if (result.kind === "final") {
       expect(result.payload.text).toContain("Couldn't sign in to OpenAI.");
-      // A chat reply names the app, never a terminal command.
       expect(result.payload.text).toContain("Open Models in the OpenClaw app to sign in again");
       expect(result.payload.text).not.toMatch(/openclaw (configure|models)/u);
       expect(result.payload.text).not.toContain("invalid_grant");
