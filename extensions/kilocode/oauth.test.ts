@@ -957,6 +957,20 @@ describe("gateway guard", () => {
     ).rejects.toThrow(/OrganizationId/u);
   });
 
+  it("accepts the host's versionless Kilo base only for Messages", async () => {
+    const baseUrl = "https://ai-gateway.kilo.ai/api";
+    const apiKey = "inference-access";
+    await expect(
+      prepareKilocodeRuntimeAuth({ apiKey, model: { api: "anthropic-messages", baseUrl } }),
+    ).resolves.toEqual({
+      apiKey,
+      request: { auth: { mode: "authorization-bearer", token: apiKey } },
+    });
+    await expect(
+      prepareKilocodeRuntimeAuth({ apiKey, model: { api: "openai-completions", baseUrl } }),
+    ).rejects.toThrow(/approved Kilo Gateway/u);
+  });
+
   it("sends Bearer auth for every OAuth model API", async () => {
     const bearerRequest = { auth: { mode: "authorization-bearer", token: "inference-access" } };
     await expect(
