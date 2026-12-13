@@ -43,6 +43,7 @@ const fixture = createModelGatewayFixture({
       providers: {
         "tencent-tokenhub": {
           baseUrl: `${base}/v1`,
+          remote: true,
           api: "openai-completions",
         },
       },

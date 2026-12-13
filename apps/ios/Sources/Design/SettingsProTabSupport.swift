@@ -13,6 +13,7 @@ enum SettingsRoute: Hashable {
     case permissions
     case accessories
     case chatPreferences
+    case coding
     case storage
     case sidebarPages
     case skills

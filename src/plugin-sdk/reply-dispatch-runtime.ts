@@ -14,6 +14,10 @@ import type { PublicReplyParams } from "./reply-options.js";
  */
 export { resolveChunkMode } from "../auto-reply/chunk.js";
 export { generateConversationLabel } from "../auto-reply/reply/conversation-label-generator.js";
+/**
+ * @deprecated Bundled channels build contexts through `runtime.channel.inbound.buildContext`.
+ * Third-party plugins should move to that host builder.
+ */
 export { finalizeInboundContextForSdk as finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 export type { CommandTurnContext } from "../auto-reply/command-turn-context.js";
 

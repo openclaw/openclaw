@@ -124,6 +124,17 @@ private struct ChatTypingRenderedComposer: View {
 /// XCTest keeps key-window checks outside Swift Testing's concurrent suites.
 @MainActor
 final class ChatTypingFocusTests: XCTestCase {
+    func testLongAgentPlaceholderFitsOneLineAtCompactWidth() {
+        let size = CGSize(width: 130, height: 300)
+        func height(_ text: String) -> CGFloat {
+            UIHostingController(rootView: ChatComposerPlaceholder(text: text, compactText: nil))
+                .sizeThatFits(in: size).height
+        }
+        let singleLine = height("Message")
+        XCTAssertGreaterThan(singleLine, 0)
+        XCTAssertEqual(height("Message Research assistant"), singleLine, accuracy: 0.5)
+    }
+
     private enum TalkDraft {
         case empty
         case text

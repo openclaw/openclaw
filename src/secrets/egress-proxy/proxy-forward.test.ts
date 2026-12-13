@@ -53,15 +53,24 @@ function forwarding(
   };
 }
 
-it("forwards stream headers before the upstream sends its first body byte", async () => {
+it("forwards headers early and completes writes without a response drain event", async () => {
   const ports = await acquireTestPortBlock({ offsets: [0, 1] });
   let sendBody!: () => void;
   const origin = http.createServer((_request, response) => {
-    sendBody = () => response.end("keepalive\n");
+    sendBody = () => {
+      response.write("keep");
+      void setImmediate().then(() => response.end("alive\n"));
+    };
     response.writeHead(200, { "content-type": "application/x-ndjson" });
     response.flushHeaders();
   });
   const proxy = http.createServer((request, response) => {
+    const write = response.write.bind(response);
+    // The transport completes each write, but its response never emits drain.
+    vi.spyOn(response, "write").mockImplementation((...args) => {
+      write(...args);
+      return false;
+    });
     forwardSecretEgressRequest({
       ...forwarding(request, response),
       host: "127.0.0.1",

@@ -409,18 +409,18 @@ describe("Feishu inbound debounce regressions", () => {
     ]);
   });
 
-  it("dispatches a bare abort trigger without flushing pending text", async () => {
+  it("dispatches /stop without flushing pending text", async () => {
     setDedupPassThroughMocks();
     const dispatcher = await setupDebounceMonitor();
     await enqueueText(dispatcher, { messageId: "om_1", text: "first" });
     expect(handleFeishuMessageMock).not.toHaveBeenCalled();
-    await enqueueText(dispatcher, { messageId: "om_stop", text: "stop" });
+    await enqueueText(dispatcher, { messageId: "om_stop", text: "/stop" });
     await Promise.resolve();
     await Promise.resolve();
     await vi.advanceTimersByTimeAsync(0);
     expect(handleFeishuMessageMock).toHaveBeenCalledTimes(1);
     expect(dispatchedMessage().event.message.message_id).toBe("om_stop");
-    expect(JSON.parse(dispatchedMessage().event.message.content)).toEqual({ text: "stop" });
+    expect(JSON.parse(dispatchedMessage().event.message.content)).toEqual({ text: "/stop" });
     await vi.advanceTimersByTimeAsync(25);
     expect(handleFeishuMessageMock).toHaveBeenCalledTimes(2);
     expect(dispatchedMessage(1).event.message.message_id).toBe("om_1");

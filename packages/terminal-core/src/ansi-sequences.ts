@@ -70,12 +70,13 @@ export class AnsiSequenceStripper {
   private compatParameterDigits: number | undefined;
   private csi: string | undefined;
 
-  constructor(private readonly onCsi?: (sequence: string) => void) {}
+  // Report the CSI body or the full ESC c reset, which is distinct from CSI c.
+  constructor(private readonly onControl?: (sequence: string) => void) {}
 
   private startCsi() {
     this.state = "csi";
     this.csiCompatPrefixOnly = true;
-    this.csi = this.onCsi ? "" : undefined;
+    this.csi = this.onControl ? "" : undefined;
   }
 
   write(input: string): string {
@@ -146,7 +147,7 @@ export class AnsiSequenceStripper {
           this.compatParameterDigits = undefined;
         } else if (code >= 0x40 && code <= 0x7e) {
           if (this.csi !== undefined) {
-            this.onCsi?.(this.csi + input.charAt(index));
+            this.onControl?.(this.csi + input.charAt(index));
           }
           this.state = "text";
         } else {
@@ -165,6 +166,9 @@ export class AnsiSequenceStripper {
           this.state = "compat";
           this.compatParameterDigits = 1;
         } else if (isCompatFinalCode(code)) {
+          if (code === 0x63) {
+            this.onControl?.("\x1bc");
+          }
           this.state = "text";
         } else {
           this.state = "text";

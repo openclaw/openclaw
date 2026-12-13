@@ -13,8 +13,8 @@ import {
   SqliteDatabaseGenerationSlot,
   readSqliteDatabaseAdmissionIdentity as identity,
   readSqliteDatabaseFactRevision,
-  readSqliteDatabaseGeneration,
   isSqliteDatabaseAdmissionFactCurrent as valid,
+  isSqliteDatabaseAdmissionRetired as isRetired,
   type Admission,
   type SqliteDatabaseDescriptorCustody,
   type AdmissionFactValue,
@@ -137,7 +137,10 @@ export class SqliteDatabaseCleanCloseSeals {
   markLoaded(record: Admission): void {
     const custody = this.references.descriptor(record) ?? record;
     const previous = this.loaded.get(custody);
-    if (previous && previous !== record.generation) {
+    if (previous === record.generation) {
+      return;
+    }
+    if (previous) {
       Atomics.store(
         new Int32Array(record.generation),
         SqliteDatabaseGenerationSlot.sealPresent,
@@ -240,6 +243,27 @@ export class SqliteDatabaseCleanCloseSeals {
             : policyChanged
               ? "policy-mismatch"
               : "feature-mismatch";
+          // A version migration checks every relation it changes. The seal reader already
+          // matched this descriptor's file, empty journals and expiry, so the untouched pages
+          // keep their full verification time. Same-version catalog changes do not.
+          const catalog = facts.find(([name]) => name === "sqlite-schema")?.[2];
+          if (
+            !policyChanged &&
+            !featuresChanged &&
+            expected.version !== undefined &&
+            catalog.userVersion < expected.version &&
+            facts.some(
+              ([name, , value]) =>
+                name === integrityVerificationKey.name && value === seal.verifiedAt,
+            )
+          ) {
+            this.publishFact(
+              record,
+              integrityVerificationKey,
+              { value: seal.verifiedAt },
+              readSqliteDatabaseFactRevision(record, false),
+            );
+          }
           return;
         }
       } else if (seal.schemaIdentity !== expected.schemaIdentity) {
@@ -336,7 +360,7 @@ export class SqliteDatabaseCleanCloseSeals {
     return () => {
       if (
         database.isOpen ||
-        readSqliteDatabaseGeneration(record, "retired") !== 0 ||
+        isRetired(record) ||
         facts.some(
           ([, fact]) =>
             Atomics.load(new Int32Array(fact.current), 0) !== 1 ||

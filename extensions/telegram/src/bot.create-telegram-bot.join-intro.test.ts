@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -42,7 +43,11 @@ type TelegramConfig = NonNullable<NonNullable<OpenClawConfig["channels"]>["teleg
 
 async function registerJoinHandler(config: TelegramConfig = { groupPolicy: "open" }) {
   getLoadConfigMock().mockReturnValue({ channels: { telegram: config } });
-  await createTelegramBotCore({ token: "tok", botInfo: telegramBotInfoForTest });
+  await createTelegramBotCore({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    botInfo: telegramBotInfoForTest,
+  });
   return getOnHandler("my_chat_member");
 }
 

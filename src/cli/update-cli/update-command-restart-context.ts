@@ -5,9 +5,13 @@ import {
   withDaemonRuntimePinMigration,
 } from "../../daemon/runtime-pin-state.js";
 import { ServiceStartRefusalError } from "../../daemon/service-inspection-error.js";
-import { resolveManagedGatewayServiceProcessEnv } from "../../daemon/service-types.js";
+import {
+  resolveManagedGatewayServiceProcessEnv,
+  type GatewayServiceCommandConfig,
+} from "../../daemon/service-types.js";
 import { resolveGatewayService } from "../../daemon/service.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { formatCliCommand } from "../command-format.js";
 import { gatewayMaintenanceBlock } from "./update-command-handoff.js";
 import { isPackageManagerUpdateMode } from "./update-command-service-command.js";
@@ -59,6 +63,7 @@ export async function prepareUpdateRestart(
       ? "signal"
       : "observe";
   let serviceStartRefused = false;
+  let stoppedStartupCommand: GatewayServiceCommandConfig | undefined;
   let gatewayPort = await resolveUpdatedGatewayRestartPort({
     config: restartConfigSnapshot.valid ? restartConfigSnapshot.config : undefined,
     processEnv: process.env,
@@ -154,6 +159,21 @@ export async function prepareUpdateRestart(
             ? serviceState.command
             : undefined,
       });
+      const command = serviceState.command;
+      // Only the strict native reader can select Startup after a confirmed missing task.
+      if (
+        packageUpdate &&
+        params.preManagedServiceStop?.stopped &&
+        command?.startupEntryPaths?.length &&
+        serviceState.runtime?.status === "stopped" &&
+        serviceUpdateVerdict.kind === "owned" &&
+        !serviceUpdateVerdict.requiresInstallRootRefresh &&
+        !params.serviceRuntimeRefreshRequired &&
+        restartConfigSnapshot.valid &&
+        (parseTcpPortFromArgs(command.programArguments) ?? gatewayPort) === gatewayPort
+      ) {
+        stoppedStartupCommand = command;
+      }
     } catch (err) {
       const refusal =
         err instanceof ServiceStartRefusalError
@@ -193,6 +213,7 @@ export async function prepareUpdateRestart(
     );
   }
   return {
+    stoppedStartupCommand,
     gitReleaseRestartMode,
     refreshGatewayServiceEnv,
     gatewayServiceEnv,

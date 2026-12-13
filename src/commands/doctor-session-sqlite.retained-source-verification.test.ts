@@ -29,7 +29,7 @@ import { ExitError } from "../runtime.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { readSessionSqliteMigrationWarnings } from "./doctor-session-sqlite-warnings.js";
+import { readSessionSqliteMigrationStatus } from "./doctor-session-sqlite-warnings.js";
 import {
   addDeferredPluginSessions,
   seedDeferredPluginSessionSource,
@@ -362,7 +362,7 @@ it.each(["none", "archived", "conflicting-archives", "live", "missing-index"] as
         expect(row?.status).toBe("completed");
         expect(row?.finished_at).not.toBeNull();
         if (history === "conflicting-archives") {
-          const warnings = readSessionSqliteMigrationWarnings(state.env);
+          const warnings = readSessionSqliteMigrationStatus(state.env).warnings;
           expect(warnings).toHaveLength(4);
           for (const agentId of ["main", "ops"]) {
             for (const historyId of historyIds) {

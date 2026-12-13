@@ -70,7 +70,7 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
     onResponse?: Parameters<typeof callGateway>[0]["onResponse"];
   },
 ) {
-  assertGatewayCliMessageContext(method, params);
+  assertGatewayCliMessageContext(method);
   const localPortOverride = resolveGatewayLocalPortOverride(opts);
   // Progress is disabled for JSON output so stdout stays parseable.
   const showProgress = extra?.progress ?? opts.json !== true;

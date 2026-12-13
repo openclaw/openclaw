@@ -8,10 +8,7 @@ import {
   type SessionScopeHost,
 } from "../../lib/sessions/navigation.ts";
 import {
-  isUiGlobalScopeConfigured,
-  isUiGlobalSessionKey,
   resolveUiConversationIdentity,
-  resolveUiGlobalAliasAgentId,
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
 
@@ -39,12 +36,7 @@ export type PendingChatAbort = ChatAbortIntentBase & {
   invitedSend?: true;
 };
 
-export type ChatAbortIntent =
-  | PendingChatAbort
-  | (ChatAbortIntentBase & {
-      runId: null;
-      clearQueued?: true;
-    });
+export type ChatAbortIntent = PendingChatAbort | (ChatAbortIntentBase & { runId: null });
 
 export type ChatAbortRequestResult =
   | { ok: true; noActiveRun: boolean }
@@ -54,7 +46,7 @@ export async function requestChatAbort(
   client: GatewayBrowserClient,
   intent: { sessionKey: string; agentId?: string; userInitiated?: true } & (
     | { runId: string; sessionAbortable?: boolean; discardPendingInput?: true }
-    | { runId: null; clearQueued?: true }
+    | { runId: null }
   ),
 ): Promise<ChatAbortRequestResult> {
   try {
@@ -70,9 +62,7 @@ export async function requestChatAbort(
               runId: intent.runId,
               ...(intent.discardPendingInput ? { discardPendingInput: true } : {}),
             }
-          : intent.clearQueued
-            ? { clearQueued: true }
-            : {}),
+          : {}),
       }),
     );
     return {
@@ -90,18 +80,6 @@ export async function requestChatAbort(
         : {}),
     };
   }
-}
-
-function queuedSessionAbortParams(
-  host: SessionScopeHost,
-  sessionKey: string,
-): { clearQueued?: true } {
-  // Agent main aliases reach the global stream only in global scope.
-  // Per-sender main sessions own queues that a full stop must clear explicitly.
-  const isGlobalSession =
-    isUiGlobalSessionKey(sessionKey) ||
-    (isUiGlobalScopeConfigured(host) && resolveUiGlobalAliasAgentId(host, sessionKey) !== null);
-  return isGlobalSession ? {} : { clearQueued: true };
 }
 
 export function chatAbortTargetSession(
@@ -141,9 +119,5 @@ export function currentChatAbortIntent(
         runId,
         ...(invitedSessionAccess(session) === "send" ? { invitedSend: true } : {}),
       }
-    : {
-        ...base,
-        runId: null,
-        ...queuedSessionAbortParams(state, state.sessionKey),
-      };
+    : { ...base, runId: null };
 }

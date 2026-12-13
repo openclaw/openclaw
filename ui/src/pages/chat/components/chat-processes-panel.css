@@ -268,10 +268,14 @@
   display: flex;
   width: 100%;
 }
-.chat-processes__panel button:focus-visible,
-.chat-processes__output:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
+:focus-visible {
+  .chat-processes__panel button&,
+  openclaw-chat-processes-panel&,
+  &.chat-processes__list,
+  &.chat-processes__output {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
 }
 /* The full desktop row opens output; Stop remains a separate sibling action. */
 .chat-processes__desktop-row .chat-processes__open::after {

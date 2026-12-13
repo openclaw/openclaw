@@ -287,7 +287,7 @@ it.each([
   expect(seeded.agentId).toBe(scenario.includes("without an agent id") ? undefined : "main");
   expect(resolveScheduledPrincipal(seeded, { trigger: "cron", agentId: "main" })).toEqual({
     kind: "unbound-parent",
-    parentSessionKey: SESSION,
+    parent: { agentId: "main", sessionKey: SESSION },
   });
   let bindResult: unknown;
   try {

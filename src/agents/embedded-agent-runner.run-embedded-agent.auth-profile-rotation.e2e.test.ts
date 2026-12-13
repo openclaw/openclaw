@@ -367,6 +367,9 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     await runTurn({
       authProfileId: "openai:p1",
       authProfileStateMode: "read-only",
+      sessionPersistence: "detached",
+      disableTools: true,
+      modelRun: true,
       runId: "run:read-only-auth-profile-state",
     });
 

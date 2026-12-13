@@ -3,7 +3,6 @@ import UIKit
 
 private let rootSidebarContentSpace = "RootSidebar.content"
 
-/// Keeps what is on screen still when the list changes above it: the top visible session row holds its place.
 @MainActor
 final class RootSidebarScrollAnchor {
     weak var scrollView: UIScrollView?
@@ -23,15 +22,27 @@ final class RootSidebarScrollAnchor {
         self.minY[id] = nil
     }
 
-    // ponytail: an anchor row that is removed in the pass gets no correction; fall back to the next
-    // row below it if that jump shows up in use.
-    /// The rows of one layout pass report one by one, so the correction waits for all of them.
     func moved(_ id: String, to y: CGFloat) {
         if !self.passScheduled {
             var anchor: (id: String, y: CGFloat)?
             if let scrollView, !self.isAtTop, !self.isScrolling {
                 let top = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-                anchor = self.minY.filter { $0.value >= top }.min { $0.value < $1.value }.map { ($0.key, $0.value) }
+                var hasTiedMinimum = false
+                for (id, y) in self.minY where y >= top {
+                    if let current = anchor {
+                        if y < current.y {
+                            anchor = (id, y)
+                            hasTiedMinimum = false
+                        } else if y == current.y {
+                            hasTiedMinimum = true
+                        }
+                    } else {
+                        anchor = (id, y)
+                    }
+                }
+                if hasTiedMinimum {
+                    anchor = self.minY.filter { $0.value >= top }.min { $0.value < $1.value }.map { ($0.key, $0.value) }
+                }
             }
             self.pass = anchor
             self.passScheduled = true
@@ -47,7 +58,6 @@ final class RootSidebarScrollAnchor {
         if let anchor, let y = self.minY[anchor.id], let scrollView, !self.isScrolling {
             let delta = y - anchor.y
             if delta != 0 {
-                // The recent list is capped: rows arriving above push rows out below, so stop at the end.
                 let contentBottom = scrollView.contentSize.height + scrollView.adjustedContentInset.bottom
                 let maxY = max(0, contentBottom - scrollView.bounds.height)
                 scrollView.contentOffset.y = min(maxY, max(0, scrollView.contentOffset.y + delta))

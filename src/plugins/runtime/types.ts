@@ -1,8 +1,10 @@
 // Plugin runtime types describe activated plugin capabilities exposed to core execution.
 // Owner schema module import keeps the ProtocolSchemas registry out of the
 // public plugin-sdk dts graph (check-plugin-sdk-exports guards this).
+import type { MentionPluginPage } from "../../../packages/gateway-protocol/src/schema/human-mentions.js";
 import type { NodePluginToolDescriptor } from "../../../packages/gateway-protocol/src/schema/nodes.js";
 import type { AgentWaitResult } from "../../agents/run-wait.types.js";
+import type { SessionPendingInputReceipt } from "../../config/sessions/session-history-read.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { OperatorScope } from "../../gateway/operator-scopes.js";
 import type { LlmCompleteUsage } from "./runtime-llm.types.js";
@@ -133,10 +135,12 @@ type SubagentWaitParams = {
 type SubagentGetSessionMessagesParams = {
   sessionKey: string;
   limit?: number;
+  inputRunIds?: string[];
 };
 
 type SubagentGetSessionMessagesResult = {
   messages: unknown[];
+  inputReceipts?: SessionPendingInputReceipt[];
 };
 
 type SubagentDeleteSessionParams = {
@@ -192,6 +196,8 @@ type RuntimeNodeDuplexChannel = {
 };
 
 export type RuntimeGatewayRequestOptions = {
+  /** Own this plugin-owned child's follow-up notice; throws outside tools.invoke sessions_send, never an access grant. */
+  completionOwner?: "caller";
   timeoutMs?: number;
   /** Cancel this request without extending the current caller or plugin lifetime. */
   signal?: AbortSignal;
@@ -251,6 +257,13 @@ export type PluginRuntime = PluginRuntimeCore & {
      * caller may write, without a model run. The caller is named as the Inbox sender.
      */
     appendAgentMessage: (params: RuntimeAgentMessage) => Promise<RuntimeAgentMessageResult>;
+    notifyPage: (params: {
+      sessionKey: string;
+      agentId?: string;
+      profileId: string;
+      page: Omit<MentionPluginPage, "pluginId">;
+      idempotencyKey: string;
+    }) => Promise<RuntimeAgentMessageResult>;
     /** Keyed fact invalidations; callers own unsubscribe. Broad store changes are excluded. */
     subscribeSessionChanges: (
       listener: (event: { agentId: string; sessionKey: string; factsInvalidated?: string }) => void,
@@ -298,6 +311,12 @@ export type PluginRuntime = PluginRuntimeCore & {
      */
     runForkedTurn: <T>(params: SubagentForkedTurnParams<T>) => Promise<SubagentForkedTurnResult<T>>;
     run: (params: SubagentRunParams) => Promise<SubagentRunResult>;
+    getCurrentExecution?: (params: {
+      sessionKey: string;
+      sessionId: string;
+      lifecycleRevision: string | null;
+      taskRunId: string;
+    }) => Promise<{ runId: string; generation: number } | null>;
     waitForRun: (params: SubagentWaitParams) => Promise<AgentWaitResult>;
     getSessionMessages: (
       params: SubagentGetSessionMessagesParams,

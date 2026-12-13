@@ -121,7 +121,7 @@ function createModelCandidateCollector() {
     if (!candidate.provider || !candidate.model) {
       return;
     }
-    const key = JSON.stringify([candidate.provider, candidate.model]);
+    const key = JSON.stringify([candidate.provider, candidate.model, configuredFallbackProfileId]);
     if (seen.has(key)) {
       return;
     }
@@ -332,6 +332,7 @@ function resolveFallbackCandidatesUncached(
       requestedRouteResolution === "resolved"
         ? { provider: normalizeProviderId(providerRaw), model: modelRaw }
         : normalizeModelRef(providerRaw, modelRaw, {
+            cfg: params.cfg,
             allowPluginNormalization:
               params.allowPluginNormalization !== false &&
               allowsPluginModelNormalization({

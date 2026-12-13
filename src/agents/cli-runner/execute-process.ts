@@ -13,7 +13,7 @@ import {
 } from "../../infra/event-session-routing.js";
 import { createModelCallStreamProgressReporter } from "../../logging/diagnostic-model-stream-progress.js";
 import { beginDiagnosticBackendActivity } from "../../logging/diagnostic-run-activity.js";
-import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
+import type { CliBackendConfig, CliBackendInputImage } from "../../plugins/cli-backend.types.js";
 import { appendCapturedOutput, createCapturedOutputBuffers } from "../../process/exec-output.js";
 import { withChildProcessOperation } from "../../process/spawn-diagnostics.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
@@ -43,10 +43,12 @@ import {
   createCliExitFailoverError,
   createCliFailoverError,
   createCliStreamRefusalError,
+  markCliReusedProcessAuthFailure,
   resolveCliResumeAtError,
 } from "./exit-error.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
 import type { createClaudeCliModelCallDiagnostics } from "./model-call-diagnostics.js";
+import { rememberNativeReplyPrompt } from "./native-session-system-prompt.js";
 import {
   createCliTimeoutError,
   resolveCliNoOutputTimeoutDecision,
@@ -82,6 +84,7 @@ export async function executeCliProcess(params: {
   resolveExecutionArgs: () => string[];
   env: Record<string, string>;
   prompt: string;
+  images: readonly CliBackendInputImage[];
   promptContext?: PreparedCliRunContext["promptContext"];
   argsPrompt?: string;
   stdin?: string;
@@ -166,6 +169,12 @@ export async function executeCliProcess(params: {
     });
   };
   const hasJsonlOutput = params.outputMode === "jsonl";
+  // Live turns pinned to a warm generation cannot move to a fresh process.
+  const requiredLiveGeneration = params.cliSessionIdToUse
+    ? context.requiredClaudeLiveSessionGeneration
+    : undefined;
+  let reusedLiveProcess = false;
+  let sawNativeReply = false;
   const eventDelivery =
     runParams.sourceReplyDeliveryMode === "message_tool_only" ||
     getAgentRunContext(runParams.runId)?.sessionEventDelivery === false
@@ -235,13 +244,17 @@ export async function executeCliProcess(params: {
             ? params.events.emitCliCommentaryText
             : undefined,
         onSessionId: params.observeForkSuccessor,
-        onNativeTools: context.preparedBackend.mcpClientGrantCapture?.captureNativeTools,
+        onNativeTools: params.toolTracking.onNativeTools,
         onAssistantMessage: (message) => {
           params.toolTracking.onAssistantRecord();
           params.diagnostics?.observeAssistantMessage(message);
         },
         onNativeReplyRejected: params.options?.onNativeReplyRejected,
         onNativeReply: (reply) => {
+          sawNativeReply = true;
+          if (!params.nodePlacement && !runParams.controlOperation) {
+            rememberNativeReplyPrompt(context, reply.cliSessionId, reply.externalId);
+          }
           if (!params.toolTracking.shouldSuppressAssistantOutput()) {
             params.options?.onNativeReply?.({
               ...reply,
@@ -378,6 +391,7 @@ export async function executeCliProcess(params: {
         executionArgs: [...params.executionLeadingArgv, ...params.resolveExecutionArgs()],
         env: params.env,
         prompt: params.prompt,
+        images: params.images,
         ...(params.promptContext ? { promptContext: params.promptContext } : {}),
         useResume: params.useResume,
         forceNewSession:
@@ -423,9 +437,10 @@ export async function executeCliProcess(params: {
         ...(params.useManagedClaudeLiveSession
           ? {
               liveSession: {
-                requiredGeneration: params.cliSessionIdToUse
-                  ? context.requiredClaudeLiveSessionGeneration
-                  : undefined,
+                requiredGeneration: requiredLiveGeneration,
+                onProcessReused: () => {
+                  reusedLiveProcess = true;
+                },
               },
             }
           : {}),
@@ -482,7 +497,7 @@ export async function executeCliProcess(params: {
             cwd: context.cwd ?? context.workspaceDir,
             env: params.env,
             input: params.stdin ?? "",
-            secretInput: runParams.nativeAuthOnly ? undefined : context.preparedBackend.secretInput,
+            secretInput: context.preparedBackend.secretInput,
             captureOutput: false,
             onStdout: consumeStdout,
             onStderr: consumeStderr,
@@ -713,6 +728,19 @@ export async function executeCliProcess(params: {
   const parsed = parsedStructuredOutput ?? parseOutput();
   const parsedError = createOutputFailoverError(parsed);
   if (parsedError) {
+    // A warm process keeps the credential it started with. When it is refused before the
+    // model or any tool ran, a fresh process can retry this turn with the current login.
+    if (
+      parsedError.reason === "auth" &&
+      reusedLiveProcess &&
+      !requiredLiveGeneration &&
+      params.useResume &&
+      !sawNativeReply &&
+      params.events.getToolSummary().calls === 0 &&
+      !params.events.hasObservedCliActivity()
+    ) {
+      markCliReusedProcessAuthFailure(parsedError);
+    }
     throw parsedError;
   }
   const rawText = parsed.text;

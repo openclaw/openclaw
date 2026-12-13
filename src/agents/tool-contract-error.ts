@@ -20,10 +20,6 @@ export function markToolContractFailure<T extends Error>(
   return error;
 }
 
-export function getToolContractFailureCode(error: unknown): ToolContractFailureCode | undefined {
-  return getToolContractFailure(error)?.code;
-}
-
 export function getToolContractFailure(error: unknown): ToolContractFailure | undefined {
   return error instanceof Error ? failures.get(error) : undefined;
 }

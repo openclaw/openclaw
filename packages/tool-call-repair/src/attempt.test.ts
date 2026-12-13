@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { detectToolCallShapedText, findPlainTextToolCallName } from "./attempt.js";
+import {
+  classifyPlainTextToolCall,
+  detectToolCallShapedText,
+  findPlainTextToolCallName,
+} from "./attempt.js";
 
 const hasToolName = (name: string) => name === "write" || name === "read";
 const call = '{"name":"write","arguments":{"path":"proof.txt","content":"OK"}}';
@@ -10,6 +14,8 @@ const wrappedXml =
   "<tool_call><function=read><parameter=path>proof.txt</parameter></function></tool_call>";
 const react = 'Action: read\nAction Input: {"path":"proof.txt"}';
 const legacy = '[TOOL_CALL]{tool => "read", args => {"path":"proof.txt"}}[/TOOL_CALL]';
+// Byte-for-byte what OpenAI-compatible replay renders for a call it cannot send natively.
+const replayed = '[tool call id=call_read name=read] {"path":"notes.txt"}';
 
 it.each([
   [call, "write"],
@@ -38,6 +44,8 @@ it.each([
   [react, "read"],
   ["Action: read\r\nAction Input: proof.txt", "read"],
   [legacy, "read"],
+  [replayed, "read"],
+  [`[tool call id=call_other name=unregistered] {"nested":{"text":"} ]"}}\n${replayed}`, "read"],
 ])("recognizes a structured attempt: %s", (text, expected) =>
   expect(findPlainTextToolCallName(text, hasToolName)).toBe(expected),
 );
@@ -58,7 +66,7 @@ it.each([
   `${fenced}\nThis is an example; it has not run.`,
   `\`\`\`text\ncall write proof.txt\n\`\`\``,
   '```json\n{"name":"write","arguments":{}}',
-  ...[wrappedXml, react, legacy].flatMap((text) => [
+  ...[wrappedXml, react, legacy, replayed].flatMap((text) => [
     text.replaceAll("read", "unregistered"),
     `Here is an example:\n${text}`,
     `Here is an example:\n\`\`\`\n${text}\n\`\`\``,
@@ -73,9 +81,40 @@ it.each([
   'Action: read\nAction Input: {"path":"proof.txt"}\nObservation: example result',
   '[TOOL_CALL]{tool => "read", args => {}}',
   '[TOOL_CALL]{tool => "read"}[/TOOL_CALL]',
+  "[tool call id=call_read name=read]",
+  '[tool call id=call_read name=read] {"path":"notes.txt"',
+  '[tool call id=call_read name=read] ["notes.txt"]',
+  `${replayed}\nThe call above is how history shows a tool call.`,
+  `${replayed}\n[tool result id=call_read name=read] contents`,
 ])("preserves prose, examples, and unknown tools: %s", (text) =>
   expect(findPlainTextToolCallName(text, hasToolName)).toBeUndefined(),
 );
+
+const historyCall = '[tool call id=r1 name=read] {"path":"notes.txt"}';
+const historyPair = historyCall + "\n[tool result id=r1 name=read] A fixture result.";
+it("preserves bounded native correction for a batch of bare replay calls", () => {
+  expect(
+    classifyPlainTextToolCall(
+      historyCall + "\n" + historyCall.replace("id=r1", "id=r2"),
+      new Set(["read"]),
+      () => "read",
+    ),
+  ).toEqual({ name: "read" });
+});
+it.each([
+  "Here is an example:\n" + historyPair,
+  "```\n" + historyPair + "\n```",
+  "> " + historyPair.replaceAll("\n", "\n> "),
+  historyCall + "\nThis is how a call is represented.",
+  historyPair.replace("result id=r1", "result id=r2"),
+  historyPair.replace("name=read] A", "name=other] A"),
+  historyPair.replace('{"path":"notes.txt"}', "{incomplete}"),
+  historyCall.replace("name=read", "name=unavailable"),
+])("keeps replay notation literal outside a standalone call or matching result: %s", (text) => {
+  expect(
+    classifyPlainTextToolCall(text, new Set(["read"]), (name) => (name === "read" ? name : null)),
+  ).toBeUndefined();
+});
 
 it("uses only the current offered tool names", () => {
   expect(findPlainTextToolCallName(fenced, (name) => name === "read")).toBeUndefined();
@@ -106,6 +145,14 @@ it("names the tool in a legacy bracketed call", () => {
   expect(detectToolCallShapedText('[TOOL_CALL]{tool => "read"}')).toBeNull();
 });
 
+it("names the tool in a replay-notation call", () => {
+  expect(detectToolCallShapedText(`note ${replayed}`)).toEqual({
+    kind: "bracketed_tool_call",
+    toolName: "read",
+  });
+  expect(detectToolCallShapedText("[tool call id=call_read name=read] done")).toBeNull();
+});
+
 // Each reply shape below took seconds on the former single-regex checks.
 it.each([
   [
@@ -122,6 +169,11 @@ it.each([
     "repeated legacy openers",
     () => detectToolCallShapedText(`{${'[TOOL_CALL]{TOOL=>"G"'.repeat(950)}a`),
     null,
+  ],
+  [
+    "repeated replay-notation openers",
+    () => findPlainTextToolCallName("[tool call id=a name=read] {".repeat(8_000), hasToolName),
+    undefined,
   ],
   [
     "an Action line before blank lines",

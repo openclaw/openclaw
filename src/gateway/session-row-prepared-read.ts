@@ -14,7 +14,7 @@ import type { createSessionRowChildVisibility } from "./session-row-child-visibi
 import * as records from "./session-row-projection-record.js";
 import type { SessionSharingTarget } from "./session-sharing-policy.js";
 import { prepareProjectedSessionSharing } from "./session-sharing-read.js";
-import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
+import { resolveIncognitoSessionStoreKey } from "./session-store-key.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
 import {
   projectGatewaySessionRunState,
@@ -39,6 +39,7 @@ export function projectPreparedSessionRunState(
   source: SessionRunSource,
   now: number,
   rowContext: Parameters<typeof projectGatewaySessionRunState>[0]["rowContext"],
+  visibleDescendantActivity?: boolean,
 ) {
   let prepared = preparedRunStates.get(source);
   if (!prepared) {
@@ -59,12 +60,15 @@ export function projectPreparedSessionRunState(
     now,
     rowContext,
     projectRunProgress: prepared.progress,
+    visibleDescendantActivity,
     cache: prepared.cache,
   });
 }
 
 export function toProjectedSessionSharingTarget(
   record: records.SelectionRow,
+  membership?: ReadonlySet<string>,
+  readMemberAccess?: SessionSharingTarget["readMemberAccess"],
 ): SessionSharingTarget {
   return {
     agentId: record.agentId,
@@ -73,14 +77,16 @@ export function toProjectedSessionSharingTarget(
     storeKey: record.key,
     storeKeys: [record.key],
     storePath: record.storeTarget.storePath,
+    ...(membership && { membership }),
+    readMemberAccess,
   };
 }
 
 export type SessionRowSelectionPreparationOptions = {
   metadataOnly?: boolean;
   includeCatalog?: boolean;
-  requireCurrentCatalog?: boolean;
-  catalogSignal?: AbortSignal;
+  scope?: { agentId?: string; configuredAgentsOnly?: boolean };
+  keys?: ReadonlyMap<string, ReadonlySet<string>>;
 };
 
 export type SessionRowPreparationOptions = {
@@ -89,6 +95,8 @@ export type SessionRowPreparationOptions = {
   metadataOnly?: boolean;
   /** Queries select canonical durable roster keys; private exact reads use the default path. */
   selection?: boolean | SessionRowSelectionPreparationOptions;
+  /** The caller authorizes from committed sharing facts read at request start. */
+  committedAccess?: boolean;
 };
 
 /** Synchronous selection reenters through the existing exact worker preparation owner. */
@@ -107,6 +115,9 @@ export class SessionRowCatalogPending extends Error {
 }
 
 export type SessionRowReadView = {
+  readLinkedSubagentWork: ReturnType<
+    typeof createSessionRowChildActivity
+  >["readLinkedSubagentWork"];
   readChildVisibility: ReturnType<typeof createSessionRowChildVisibility>["read"];
   readChildActivity(
     record: records.MaterializedRow,
@@ -128,6 +139,7 @@ export type SessionRowReadView = {
     agentId: string,
   ): boolean;
   memberAccess(
+    this: void,
     storePath: string,
     sessionKey: string,
     identityId: string,
@@ -145,21 +157,23 @@ export type SessionRowReadView = {
   }>;
 };
 
-/** Bind sharing to the selected row view without preparing display data. */
-export function prepareSessionRowSharing(
-  projection: SessionRowReadView,
-  client?: GatewayClient | null,
-) {
-  const state = projection.state;
-  const sharing = prepareProjectedSessionSharing({
-    cfg: state.policyConfig,
-    client: client ?? null,
-    memberAccess: (value, id) => projection.memberAccess(value.storePath, value.storeKey, id),
-    isMember: ({ agentId, storePath, storeKey }, identityId) =>
-      projection.describe({ agentId, storePath, key: storeKey })?.membership.has(identityId) ??
-      false,
-  });
-  return { state, sharing };
+const rowSharingOwners = new WeakMap<GatewayClient, object>();
+const rowSharingMembership = {
+  isMember: (
+    { membership, hasMembership, storePath, storeKey }: SessionSharingTarget,
+    id: string,
+  ) => membership?.has(id) ?? hasMembership?.(storePath, storeKey, id) ?? false,
+  memberAccess: ({ readMemberAccess, storePath, storeKey }: SessionSharingTarget, id: string) =>
+    readMemberAccess?.(storePath, storeKey, id),
+};
+
+export function prepareSessionRowSharing(cfg: OpenClawConfig, client: GatewayClient | null) {
+  let owner = client ? rowSharingOwners.get(client) : undefined;
+  if (client && !owner) {
+    owner = {};
+    rowSharingOwners.set(client, owner);
+  }
+  return prepareProjectedSessionSharing({ cfg, client, owner, ...rowSharingMembership });
 }
 
 export type PreparedPrivateSessionRepository = {
@@ -169,12 +183,8 @@ export type PreparedPrivateSessionRepository = {
 };
 
 export function privateSessionRowReadKey(cfg: OpenClawConfig, query: records.Lookup) {
-  const key = resolveStoredSessionKeyForAgentStore({
-    cfg,
-    agentId: query.agentId,
-    sessionKey: query.key,
-  });
-  return isIncognitoSessionKey(key) ? JSON.stringify([query.agentId, key]) : undefined;
+  const key = resolveIncognitoSessionStoreKey(cfg, query.agentId, query.key);
+  return key && JSON.stringify([query.agentId, key]);
 }
 
 export function readPreparedSessionRows<T>(
@@ -254,6 +264,10 @@ export function readPreparedSessionRows<T>(
     readChildVisibility(...args) {
       assertActive();
       return owner.readChildVisibility(...args);
+    },
+    readLinkedSubagentWork(...args) {
+      assertActive();
+      return owner.readLinkedSubagentWork(...args);
     },
     readChildActivity(...args) {
       assertActive();

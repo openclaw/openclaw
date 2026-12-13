@@ -9,6 +9,7 @@ export type GatewaySuspendAdmissionPhase = GatewaySuspension["phase"];
 export type GatewayShutdownTrigger =
   | "SIGTERM"
   | "SIGINT"
+  | "SIGHUP"
   | "SIGUSR2"
   | "hosted Gateway stop"
   | "process exit"

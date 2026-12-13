@@ -124,7 +124,7 @@ function publishedUpgradeSurvivorLane(
       "OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT=1500s",
       'export OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC="${OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:-openclaw@latest}"; export OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-2280s}"',
     )}`,
-    imageKind: "bare",
+    imageKind: scenario === "cron-requester-admission" ? "functional" : "bare",
     live: false,
     name,
     resources: ["docker", "npm"],
@@ -853,12 +853,14 @@ describe("scripts/lib/docker-e2e-plan", () => {
     { scenario: "projects-startup-migration", baselines: ["2026.9.4"] },
     { scenario: "dreaming-cron-doctor", baselines: ["2026.9.6"] },
     { scenario: "cron-owner-doctor", baselines: ["2026.9.4", "2026.9.7"] },
+    { scenario: "cron-requester-admission", baselines: ["2026.11.5", "2026.12.7"] },
   ])(
     "plans $scenario only for its exact supported published writers without registry or credential fixtures",
     ({ scenario, baselines }) => {
       const plan = planFor({
         selectedLaneNames: ["published-upgrade-survivor"],
-        upgradeSurvivorBaselines: "2026.9.3 2026.9.4 2026.9.5 2026.9.6 2026.9.7 latest",
+        upgradeSurvivorBaselines:
+          "2026.9.3 2026.9.4 2026.9.5 2026.9.6 2026.9.7 2026.11.5 2026.12.7 latest",
         upgradeSurvivorScenarios: scenario,
       });
       const expected = baselines.map((baseline) =>

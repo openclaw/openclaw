@@ -11,6 +11,8 @@ export const SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END = "\n<!-- /OPENCLAW-RELOCATA
 // Request conversion and egress observation strip the same session prompt every turn.
 const strippedSystemPrompts = new Map<string, string>();
 const MAX_STRIPPED_SYSTEM_PROMPTS = 32;
+const MAX_STRIPPED_SYSTEM_PROMPT_BYTES = 8 * 1024 * 1024;
+let strippedSystemPromptBytes = 0;
 
 /** Carry this fact with its session; interleaved sessions cannot evict a live revision. */
 export function prepareSystemPrompt(
@@ -76,13 +78,21 @@ export function stripSystemPromptCacheBoundary(text: string): string {
         .replaceAll(SYSTEM_PROMPT_CACHE_BOUNDARY, "\n")
         .replaceAll(SYSTEM_PROMPT_CACHE_BOUNDARY.trim(), ""),
     );
-    for (const oldest of strippedSystemPrompts.keys()) {
-      if (strippedSystemPrompts.size < MAX_STRIPPED_SYSTEM_PROMPTS) {
-        break;
+    const bytes = 2 * (text.length + stripped.length);
+    if (bytes <= MAX_STRIPPED_SYSTEM_PROMPT_BYTES) {
+      for (const [oldest, cached] of strippedSystemPrompts) {
+        if (
+          strippedSystemPrompts.size < MAX_STRIPPED_SYSTEM_PROMPTS &&
+          strippedSystemPromptBytes + bytes <= MAX_STRIPPED_SYSTEM_PROMPT_BYTES
+        ) {
+          break;
+        }
+        strippedSystemPrompts.delete(oldest);
+        strippedSystemPromptBytes -= 2 * (oldest.length + cached.length);
       }
-      strippedSystemPrompts.delete(oldest);
+      strippedSystemPrompts.set(text, stripped);
+      strippedSystemPromptBytes += bytes;
     }
-    strippedSystemPrompts.set(text, stripped);
   }
   return stripped ?? text;
 }
@@ -152,7 +162,6 @@ export function splitSystemPromptCacheBoundaryForWire(
     : { stablePrefix: wireText, dynamicSuffix: "" };
 }
 
-/** Keep explicit cache breakpoints while removing relocation metadata. */
 export function stripSystemPromptRelocatableBoundary(text: string): string {
   // The closing marker carries its own leading newline and is dropped whole:
   // the prompt builder closes the region on its last line, so substituting a

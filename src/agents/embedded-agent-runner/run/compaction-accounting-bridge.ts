@@ -1,6 +1,5 @@
 import type { ConversationRecord } from "../../../config/sessions/conversation-registry.types.js";
 import type { SessionTranscriptRuntimeTarget } from "../../../config/sessions/session-accessor.js";
-import type { PreparedCompactionSource } from "../../../config/sessions/session-compaction-prepared.types.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { ContextEngineRuntimeContext } from "../../../context-engine/types.js";
 import type { CompactionRequestConstraints } from "../../sessions/compaction/preparation.types.js";
@@ -33,7 +32,6 @@ export function publishClaimedSessionWriter(
 export type CompactionAccountingReceipt = {
   tokensBefore: number;
   tokensAfter: number | undefined;
-  compactionKind: "context-engine" | "server-endpoint";
   details?: unknown;
 };
 
@@ -41,7 +39,6 @@ export type CompactionAccountingReceipt = {
 export type PreparedCompactionSession = {
   sessionTarget: SessionTranscriptRuntimeTarget;
   entry: InternalSessionEntry;
-  source?: PreparedCompactionSource;
   memoryTranscript?: CompactionMemoryTranscript;
   primaryConversation?: ConversationRecord;
 };
@@ -59,8 +56,6 @@ type CompactionAccountingRecorder = CompactionRequestConstraints & {
   hostOwnsCompactionLifecycle?: boolean;
   /** A precheck can require budget recovery while its user request is still pending. */
   pendingRequestState?: "unresolved";
-  /** Recovery that prepares as `/compact` does and keeps only the minimum tail (keepRecentTokens 0). */
-  manualPreparation?: true;
   preparedSession?: PreparedCompactionSession;
   withCompactionPersistenceAsync?: CompactionAppendPersistenceAsync;
   /** The caller's buffer owns recovery; its portable identity grants no durable access. */

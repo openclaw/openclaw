@@ -15,8 +15,6 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
 import { supportsOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
-import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
-import { resolveStateDir } from "../paths.js";
 import type { SqliteLifecycleTargetSnapshot } from "./session-accessor.sqlite-entry-equality.js";
 import { toDatabaseOptions, type ResolvedSqliteScope } from "./session-accessor.sqlite-scope.js";
 import type {
@@ -79,12 +77,7 @@ export type SqliteSessionEntrySnapshotPatchParams = {
 export function captureSessionEntryPatchSource(params: SqliteSessionEntrySnapshotPatchParams) {
   const { resolved: scope, capturedSource: captured, options } = params;
   const { retainedExecution } = options;
-  // Queueing and either cold open must retain the same registration and lease owner.
-  const resolved = {
-    ...scope,
-    env: cloneEnvWithPlatformSemantics(scope.env ?? process.env),
-  };
-  resolved.env.OPENCLAW_STATE_DIR = resolveStateDir(resolved.env);
+  const resolved = { ...scope };
   const databaseOptions = toDatabaseOptions(resolved);
   assertAgentSessionWriteAdmission(databaseOptions, resolved.agentId);
   const databasePath = resolveOpenClawAgentSqlitePath(databaseOptions);

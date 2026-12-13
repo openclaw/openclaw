@@ -29,10 +29,10 @@ const enAccess = {
     sandboxRequired: "Sandbox required",
     ownSandboxRequired: "Sandbox required for their own sessions",
     sandboxInherited: "Sandbox follows agent settings",
-    sandboxNotReady: "Sandbox required · not set up yet",
+    sandboxNotReady: "Required sandbox unavailable",
     sandboxNeeded: "The {role} role needs a sandbox.",
-    sandboxEngineUnavailable: "{engine} isn't running on the computer that hosts this claw.",
-    sandboxImageMissing: "Its sandbox isn't installed on this claw yet.",
+    sandboxEngineUnavailable: "OpenClaw can’t check this role’s sandbox with {engine}.",
+    sandboxImageMissing: "The image this role needs to start its sandbox is missing.",
     sandboxAskBody: "OpenClaw can set this up for you.",
     sandboxAsk: "Ask OpenClaw to set it up",
     sandboxAsked:
@@ -42,7 +42,7 @@ const enAccess = {
     noRoles:
       "No roles are defined on this claw. Add a role in gateway.roles.definitions before inviting someone.",
     invalidRoleName:
-      "Unavailable for members: use 1–64 lowercase letters, digits, - or _, starting with a letter. Rename this role in config.",
+      "You can’t invite someone with this role because of its name. Choose another role, or have this role renamed in the config file to 1–64 characters (a–z, 0–9, hyphens, or underscores), starting with a letter.",
     noUsableRoles:
       "No roles have a valid member role name. Use 1–64 lowercase letters, digits, - or _, starting with a letter, in gateway.roles.definitions.",
     adminConfirm:

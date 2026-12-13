@@ -256,7 +256,7 @@ describe("SessionDiffPanel", () => {
     await settlePanel(panel);
 
     expect(panel.textContent).not.toContain("No changes yet in this session’s checkout.");
-    expect(panel.textContent).toContain("Some changes could not be displayed.");
+    expect(panel.textContent).toContain("This view doesn’t show all changes.");
     expect(panel.querySelector(".session-diff__file")).toBeNull();
 
     update({
@@ -271,8 +271,8 @@ describe("SessionDiffPanel", () => {
     await settlePanel(panel);
 
     expect(panel.querySelector(".session-diff__filename")?.textContent).toBe("example.txt");
-    expect(panel.textContent).toContain("Diff preview is unavailable.");
-    expect(panel.textContent).toContain("Some changes could not be displayed.");
+    expect(panel.textContent).toContain("There’s no change preview for this file.");
+    expect(panel.textContent).toContain("This view doesn’t show all changes.");
     expect(panel.textContent).not.toContain("No changes yet in this session’s checkout.");
 
     update({ loader: async () => ({ ...fileResult(SNAPSHOT_PATCH), truncated: true }) });
@@ -280,15 +280,15 @@ describe("SessionDiffPanel", () => {
 
     expect(panel.querySelector(".session-diff__filename")?.textContent).toBe("example.txt");
     expect(panel.textContent).toContain("snapshot line");
-    expect(panel.textContent).not.toContain("Diff preview is unavailable.");
-    expect(panel.textContent).toContain("Some changes could not be displayed.");
+    expect(panel.textContent).not.toContain("There’s no change preview for this file.");
+    expect(panel.textContent).toContain("This view doesn’t show all changes.");
     expect(panel.textContent).not.toContain("No changes yet in this session’s checkout.");
 
     update({ loader: async () => result("feature/test") });
     await settlePanel(panel);
 
     expect(panel.textContent).toContain("No changes yet in this session’s checkout.");
-    expect(panel.textContent).not.toContain("Some changes could not be displayed.");
+    expect(panel.textContent).not.toContain("This view doesn’t show all changes.");
     expect(panel.querySelector(".session-diff__file")).toBeNull();
   });
 

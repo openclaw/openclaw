@@ -1,8 +1,16 @@
+import { randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import fs from "node:fs";
 import { prependShellPath } from "../infra/login-shell-path-carrier.js";
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
 import { carryShellScript } from "../infra/shell-script-carrier.js";
-import { runCommandWithTimeout } from "../process/exec.js";
+import {
+  appendCapturedOutput,
+  createCapturedOutputBuffers,
+  finalizeCapturedOutput,
+} from "../process/exec-output.js";
+import { resolveCommandEnv, runCommandWithTimeout } from "../process/exec.js";
+import { getProcessSupervisor } from "../process/supervisor/index.js";
 import type { RunResult } from "./invoke-types.js";
 
 const OUTPUT_CAP = 200_000;
@@ -48,6 +56,7 @@ export async function runCommand(
   timeoutMs: number | undefined,
   signal?: AbortSignal,
   assertCurrent?: () => void,
+  pty = false,
 ): Promise<RunResult> {
   assertCurrent?.();
   try {
@@ -63,6 +72,44 @@ export async function runCommand(
         servicePath && flag === "-lc" ? prependShellPath(script, shellEnv, servicePath) : script;
       launch.argv = [shell, flag, carryShellScript(shell, carried, shellEnv)];
       childEnv = shellEnv;
+    }
+    if (pty && process.platform === "linux") {
+      const supervisor = getProcessSupervisor();
+      const runId = randomUUID();
+      const output = createCapturedOutputBuffers();
+      signal?.throwIfAborted();
+      using _ = signal ? addAbortListener(signal, () => supervisor.cancel(runId)) : undefined;
+      const run = await supervisor.spawn({
+        mode: "pty",
+        argv: launch.argv,
+        executionIntent: "agent-tool",
+        runId,
+        cwd,
+        env: resolveCommandEnv({ argv: launch.argv, baseEnv: childEnv }),
+        beforeSpawn: assertCurrent,
+        timeoutMs,
+        captureOutput: false,
+        onStdout: (chunk) => appendCapturedOutput(output, chunk, OUTPUT_CAP, "head"),
+      });
+      // Foreground node exec has no input channel. Send terminal EOF, not typed shell input.
+      try {
+        run.stdin?.end();
+      } catch (error) {
+        run.cancel();
+        await run.wait();
+        throw error;
+      }
+      const exit = await run.wait();
+      return {
+        pty: true,
+        exitCode: exit.reason === "exit" ? (exit.exitCode ?? undefined) : undefined,
+        timedOut: exit.timedOut,
+        success: exit.reason === "exit" && exit.exitCode === 0,
+        stdout: finalizeCapturedOutput(output, "head").toString("utf8"),
+        stderr: "",
+        error: exit.exitSignal ? `Command terminated by signal ${exit.exitSignal}` : null,
+        truncated: output.truncatedBytes > 0,
+      };
     }
     const result = await runCommandWithTimeout(launch.argv, {
       executionIntent: "agent-tool",

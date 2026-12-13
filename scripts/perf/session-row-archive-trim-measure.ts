@@ -144,7 +144,6 @@ async function measure(factory: typeof createSessionRowProjectionArchive, count:
     indexes: { byKey: new Map(), byParent: new Map() },
     dirty: new Set(),
     publishFacts: noop,
-    invalidateTranscript: noop,
     put: (row) => rows.set(identity(row), row),
     release: (id) => evictions.update(id),
     invalidateFacts: noop,

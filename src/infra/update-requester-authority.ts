@@ -168,6 +168,9 @@ async function captureManagedUpdateRequester(
             import("../commands/doctor/legacy-config-repair.js"),
             import("../plugins/doctor-contract-registry.js"),
             import("../plugins/plugin-setup-module.js"),
+            import("../commands/doctor-automatic-heartbeat-repair.js"),
+            import("../commands/doctor-heartbeat-legacy.js"),
+            import("../config/validation.js"),
           ])
         : undefined;
       const readCurrentConfig = () =>
@@ -179,7 +182,8 @@ async function captureManagedUpdateRequester(
                 if (!isRecord(snapshot.parsed)) {
                   return undefined;
                 }
-                const [repair, registry, setup] = doctor;
+                const [repair, registry, setup, heartbeatRepair, heartbeatLegacy, validation] =
+                  doctor;
                 // Doctor defers repairs of plugins whose source is unavailable, such as during a
                 // pending state migration. Plan the same way: owners are core config.
                 const deferred: string[] = [];
@@ -190,7 +194,22 @@ async function captureManagedUpdateRequester(
                           repair.planLegacyConfigForUpdateChannel(snapshot),
                         )
                       : repair.planLegacyConfigForUpdateChannel(snapshot);
-                    return plan?.changes.length ? plan.config : undefined;
+                    if (plan?.changes.length) {
+                      return plan.config;
+                    }
+                    // Heartbeat retirement stays Doctor-owned and out of the update-channel
+                    // migration chain; project it read-only so owners survive the policy read.
+                    const migrated = heartbeatRepair.normalizeHeartbeatRepairSource(snapshot);
+                    const projected = heartbeatLegacy.tryProjectRetiredHeartbeatConfig(
+                      migrated.sourceConfig,
+                    );
+                    if (projected && !isDeepStrictEqual(projected, snapshot.sourceConfig)) {
+                      const validated = validation.validateConfigObjectRawWithPlugins(projected);
+                      if (validated.ok) {
+                        return validated.config;
+                      }
+                    }
+                    return undefined;
                   } catch (error) {
                     if (
                       !(error instanceof setup.PluginSetupPreparationRequiredError) ||

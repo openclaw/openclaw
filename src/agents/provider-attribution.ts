@@ -9,7 +9,6 @@ import type {
 } from "../plugins/manifest.js";
 import {
   isPluginProviderEndpointClass,
-  matchesPluginProviderEndpoint,
   normalizePluginProviderBaseUrl,
 } from "../plugins/plugin-metadata-provider-facts.js";
 import {
@@ -17,6 +16,7 @@ import {
   loadPluginMetadataSnapshotRuntime as loadPluginMetadataSnapshot,
 } from "../plugins/plugin-metadata-snapshot-required.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
+import { matchesPluginProviderEndpoint } from "../plugins/provider-endpoint-match.js";
 import { asBoolean } from "../utils/boolean.js";
 import type { RuntimeVersionEnv } from "../version.js";
 import { resolveRuntimeServiceVersion } from "../version.js";

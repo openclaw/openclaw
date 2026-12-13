@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import fs from "node:fs/promises";
 import path from "node:path";
 import { isPathInside } from "openclaw/plugin-sdk/file-access-runtime";
 import {
@@ -8,6 +7,8 @@ import {
   type MemoryPluginPublicArtifact,
 } from "openclaw/plugin-sdk/memory-host-core";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
+import { FsSafeError, root as fsRoot } from "openclaw/plugin-sdk/security-runtime";
+import { lowercasePreservingWhitespace } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawConfig } from "../api.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
 import { createWikiPageFilename, slugifyWikiSegment } from "./markdown.js";
@@ -21,12 +22,20 @@ import { resolveArtifactKey } from "./source-path-shared.js";
 import { assertMemoryWikiSourceSyncStateCapacity } from "./source-sync-state.js";
 
 type BridgeArtifact = {
+  sourceRoot: Awaited<ReturnType<typeof fsRoot>>;
+  sourceRelativePath: string;
   syncKey: string;
   artifactType: "markdown" | "memory-events";
   workspaceDir: string;
   relativePath: string;
   absolutePath: string;
 };
+
+function isUnavailableBridgeSource(error: unknown): boolean {
+  return (
+    error instanceof FsSafeError && (error.category === "policy" || error.code === "not-found")
+  );
+}
 
 export function resolveMemoryWikiVaultAgentId(
   config: Pick<ResolvedMemoryWikiConfig, "agentId" | "vault">,
@@ -91,16 +100,46 @@ async function collectBridgeArtifacts(
   artifacts: MemoryPluginPublicArtifact[],
 ): Promise<BridgeArtifact[]> {
   const collected = new Map<string, BridgeArtifact>();
+  const workspaceRoots = new Map<string, BridgeArtifact["sourceRoot"] | undefined>();
   const vaultRootKey = await resolveArtifactKey(vaultRoot);
   for (const artifact of artifacts) {
     if (!shouldImportArtifact(artifact, bridgeConfig)) {
       continue;
     }
-    const syncKey = await resolveArtifactKey(artifact.absolutePath);
+    let sourceRoot = workspaceRoots.get(artifact.workspaceDir);
+    if (!workspaceRoots.has(artifact.workspaceDir)) {
+      sourceRoot = await fsRoot(artifact.workspaceDir, {
+        symlinks: "reject",
+        hardlinks: "allow",
+      }).catch((error: unknown) => {
+        if (isUnavailableBridgeSource(error)) {
+          return undefined;
+        }
+        throw error;
+      });
+      workspaceRoots.set(artifact.workspaceDir, sourceRoot);
+    }
+    if (!sourceRoot) {
+      continue;
+    }
+    const absolutePath = path.resolve(artifact.absolutePath);
+    const sourceBase = isPathInside(sourceRoot.rootDir, absolutePath)
+      ? sourceRoot.rootDir
+      : sourceRoot.rootReal;
+    if (!isPathInside(sourceBase, absolutePath)) {
+      continue;
+    }
+    // A mutable source link must not claim another workspace's synchronization key.
+    const sourceRelativePath = path.relative(sourceBase, absolutePath);
+    const sourcePath = path.resolve(sourceRoot.rootReal, sourceRelativePath);
+    const syncKey =
+      process.platform === "win32" ? lowercasePreservingWhitespace(sourcePath) : sourcePath;
     if (isPathInside(vaultRootKey, syncKey)) {
       continue;
     }
     collected.set(syncKey, {
+      sourceRoot,
+      sourceRelativePath,
       syncKey,
       artifactType: artifact.kind === "event-log" ? "memory-events" : "markdown",
       workspaceDir: artifact.workspaceDir,
@@ -186,13 +225,29 @@ export async function syncMemoryWikiBridgeSources(params: {
       const results: Array<{ pagePath: string; changed: boolean; created: boolean }> = [];
       const activeKeys = new Set<string>();
       for (const artifact of artifacts) {
-        const stats = await fs.stat(artifact.absolutePath);
-        activeKeys.add(artifact.syncKey);
+        await using source = await artifact.sourceRoot
+          .open(artifact.sourceRelativePath)
+          .catch((error: unknown) => {
+            if (isUnavailableBridgeSource(error)) {
+              return undefined;
+            }
+            throw error;
+          });
+        if (!source) {
+          continue;
+        }
         const agentIds = agentIdsByWorkspace.get(artifact.workspaceDir) ?? [];
         const { pageId, pagePath } = resolveBridgePagePath({
           workspaceDir: artifact.workspaceDir,
           relativePath: artifact.relativePath,
         });
+        const previous = state.entries[artifact.syncKey];
+        if (previous?.group === "bridge" && previous.pagePath !== pagePath) {
+          // A legacy realpath key can belong to another workspace's page. Let
+          // normal pruning recover its Notes before reusing the key next sync.
+          continue;
+        }
+        activeKeys.add(artifact.syncKey);
         const title = resolveBridgeTitle(artifact, agentIds);
         const renderFingerprint = createHash("sha1")
           .update(
@@ -209,8 +264,9 @@ export async function syncMemoryWikiBridgeSources(params: {
             vaultRoot: params.config.vault.path,
             syncKey: artifact.syncKey,
             sourcePath: artifact.absolutePath,
-            sourceUpdatedAtMs: stats.mtimeMs,
-            sourceSize: stats.size,
+            sourceUpdatedAtMs: source.stat.mtimeMs,
+            sourceSize: source.stat.size,
+            readSource: () => source.handle.readFile(),
             renderFingerprint,
             pagePath,
             group: "bridge",
@@ -253,7 +309,7 @@ export async function syncMemoryWikiBridgeSources(params: {
       return {
         results,
         activeKeys,
-        artifactCount: artifacts.length,
+        artifactCount: activeKeys.size,
         workspaces,
       };
     },

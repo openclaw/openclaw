@@ -1,5 +1,4 @@
 export {
-  buildChannelInboundEventContext,
   dispatchChannelInboundTurn,
   isChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";

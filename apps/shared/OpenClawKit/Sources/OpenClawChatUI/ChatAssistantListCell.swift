@@ -15,6 +15,30 @@ struct ChatAssistantListCell: Identifiable {
     let joinsAbove: Bool
     let joinsBelow: Bool
 
+    /// The messages and tool calls the cell shows. An older page can re-identify a surviving cell:
+    /// an activity run is named by its first call, and a tool result merges into its call's row.
+    /// The reading position finds the cell again by what it still shows.
+    var readingMembers: Set<String> {
+        guard case let .row(row)? = self.part else { return [] }
+        switch row {
+        case let .message(message): return Self.readingMembers(of: [message])
+        case let .completedWork(work): return Self.readingMembers(of: work.messages)
+        default: return ["row:\(row.id)"]
+        }
+    }
+
+    private static func readingMembers(of messages: [OpenClawChatMessage]) -> Set<String> {
+        var members = Set<String>()
+        for message in messages {
+            members.insert("message:\(message.presentationID)")
+            if let call = message.toolCallId { members.insert("call:\(call)") }
+            for block in message.content where block.isToolCall || block.isToolResult {
+                if let call = block.id { members.insert("call:\(call)") }
+            }
+        }
+        return members
+    }
+
     private static func rowID(_ row: ChatTranscriptRow) -> ID {
         #if os(iOS)
         if case let .completedWork(work) = row, work.isActivityRun, let first = work.messages.first,
@@ -33,7 +57,8 @@ struct ChatAssistantListCell: Identifiable {
         private struct Snapshot {
             let owner: ObjectIdentifier
             let target: OpenClawChatSessionTarget
-            let sessionID: String?
+            let generation: UInt64
+            var sessionID: String?
             let rows: [ChatTranscriptRow]
             let liveRunID: String?
             let hasLive: Bool
@@ -42,6 +67,11 @@ struct ChatAssistantListCell: Identifiable {
         }
 
         private var last: Snapshot?
+
+        /// The cells last projected, as the List shows them.
+        var cells: [ChatAssistantListCell] {
+            self.last?.cells ?? []
+        }
 
         func project(
             rows: [ChatTranscriptRow],
@@ -52,13 +82,19 @@ struct ChatAssistantListCell: Identifiable {
         {
             let owner = ObjectIdentifier(model), target = model.currentSessionTarget, sessionID = model.sessionId
             let previous = self.last.flatMap {
-                $0.owner == owner && $0.target == target && $0.sessionID == sessionID && $0.search == search ? $0 : nil
+                $0.owner == owner && $0.target == target && $0.generation == model.sessionGeneration &&
+                    $0.search == search ? $0 : nil
             }
-            if let previous, previous.hasLive == hasLive, previous.liveRunID == liveRunID, previous.rows == rows {
+            if let previous, previous.sessionID == sessionID || previous.sessionID == nil,
+               previous.hasLive == hasLive, previous.liveRunID == liveRunID, previous.rows == rows
+            {
+                if previous.sessionID != sessionID { self.last?.sessionID = sessionID }
                 return previous.cells
             }
             let next: [ChatAssistantListCell]
-            if !hasLive, let previous, let settled = self.settled(previous, rows: rows) {
+            if !hasLive, let previous, previous.sessionID == sessionID,
+               let settled = self.settled(previous, rows: rows)
+            {
                 next = settled
             } else {
                 let groups = ChatAssistantRunGroup.build(
@@ -71,6 +107,7 @@ struct ChatAssistantListCell: Identifiable {
             self.last = Snapshot(
                 owner: owner,
                 target: target,
+                generation: model.sessionGeneration,
                 sessionID: sessionID,
                 rows: rows,
                 liveRunID: liveRunID,

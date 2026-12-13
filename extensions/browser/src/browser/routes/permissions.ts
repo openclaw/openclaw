@@ -103,7 +103,7 @@ export function registerBrowserPermissionRoutes(
                 const page = await pw.getPageForTargetId({
                   cdpUrl: profileCtx.profile.cdpUrl,
                   targetId,
-                  ssrfPolicy: cdpPolicy,
+                  cdpPolicy,
                 });
                 if (assertCurrent) {
                   await assertInteractionCurrent({ assertCurrent });

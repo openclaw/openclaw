@@ -44,6 +44,11 @@ export async function retainGatewayOperatorRun(
   const authority = captured?.authority;
   const signal = authority?.signal;
   try {
+    if (!params.systemTurn && authority && params.entry && isRpcSourceRegistered(params.entry)) {
+      // Direct agent inputs can reach model preparation before binding tool participants.
+      // Their existing source owner retains the actual caller, never a session-owner fallback.
+      params.entry.adapter.admittedOperatorAuthority = authority;
+    }
     if (
       !params.systemTurn &&
       authority &&

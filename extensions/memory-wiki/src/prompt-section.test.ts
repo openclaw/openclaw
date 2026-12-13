@@ -66,7 +66,6 @@ describe("Memory Wiki prompt section", () => {
     for (const text of [
       "`memory_search` with `corpus=all`",
       "`memory_get` with `corpus=wiki` or `corpus=all`",
-      "wiki-specific ranking or provenance details",
     ]) {
       expect(prompt).toContain(text);
     }
@@ -111,7 +110,6 @@ describe("Memory Wiki prompt section", () => {
     const lines = await createStaticPreparer(config)({ availableTools: new Set() });
     const prompt = lines.join("\n");
 
-    expect(prompt).toContain("## Compiled Wiki Snapshot");
     expect(prompt).toContain(retained);
     expect(prompt).not.toContain(omitted);
     expect(prompt.length).toBeLessThanOrEqual(2_800);

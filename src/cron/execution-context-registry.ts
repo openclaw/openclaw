@@ -180,14 +180,16 @@ export function resolveScheduledRunMemoryReceipt(
 }
 
 // In-session runs keep their session turn's own command-owner check, and ingress
-// turns keep their existing surface; neither takes the bit from the context.
+// turns keep their existing surface; neither takes the bit from the context. A
+// script runs no session turn, so the context decides its bit in-session too.
 function senderBitOf(
   facts: Pick<ScheduledExecutionFacts, "authority" | "placement" | "principal">,
+  sessionTurn = true,
 ): Readonly<{ senderIsOwner?: false }> | undefined {
   if (facts.authority.basis === "operator-source" && !facts.authority.owner) {
     return { senderIsOwner: false };
   }
-  if (facts.placement === "in-session" || facts.principal.kind === "ingress") {
+  if ((sessionTurn && facts.placement === "in-session") || facts.principal.kind === "ingress") {
     return undefined;
   }
   return facts.authority.owner ? {} : { senderIsOwner: false };
@@ -214,4 +216,21 @@ export function readScheduledSenderBit(
   const run = owner?.operationalRunInstance;
   const context = run ? contextsByRun.get(run) : undefined;
   return context ? senderBitOf(context) : undefined;
+}
+
+/** The sender bit for a scheduled script's tools; no session turn runs for a script. */
+export function readScheduledScriptSenderBit(
+  owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
+): Readonly<{ senderIsOwner?: false }> | undefined {
+  const run = owner?.operationalRunInstance;
+  const context = run ? contextsByRun.get(run) : undefined;
+  return context ? senderBitOf(context, false) : undefined;
+}
+
+/** The requester role ceiling for the run its caller names, when its admission minted one. */
+export function readScheduledRequesterCeiling(
+  owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
+) {
+  const run = owner?.operationalRunInstance;
+  return run ? contextsByRun.get(run)?.requesterCeiling : undefined;
 }

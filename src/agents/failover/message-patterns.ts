@@ -1,6 +1,33 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 type ErrorPattern = RegExp | string;
 
+// These backend signatures identify model memory exhaustion, not an arbitrary
+// hosted 500 or OpenClaw's storage-worker memory failure. Allocation failures
+// need model loading/inference context; oMLX prefill guards remain separate.
+const MODEL_MEMORY_SIGNATURE_RE =
+  /\bmodel requires more system memory\b|\bCUDA(?: error:)? out of memory\b/i;
+const MODEL_EXECUTION_CONTEXT_RE =
+  /\b(?:(?:load(?:ing)?|run(?:ning)?) (?:the |a )?model|model (?:load(?:ing)?|loader|inference)|llama(?:\.cpp|-server|_[a-z_]+)|ggml_[a-z0-9_]+)\b/gi;
+const MODEL_MEMORY_FAILURE_RE =
+  /\bout[ -]of[ -]memory\b|\b(?:insufficient|not enough) (?:(?:system|GPU|device|host) )?memory\b|\b(?:failed|unable) to allocate\b[^\r\n]{0,80}\b(?:memory|buffers?|graph)\b/i;
+
+export function isModelLoadMemoryErrorMessage(raw: string): boolean {
+  if (MODEL_MEMORY_SIGNATURE_RE.test(raw)) {
+    return true;
+  }
+  // A loader banner may match before the model context next to the failure.
+  for (const context of raw.matchAll(MODEL_EXECUTION_CONTEXT_RE)) {
+    const nearby = raw.slice(
+      Math.max(0, context.index - 160),
+      context.index + context[0].length + 160,
+    );
+    if (MODEL_MEMORY_FAILURE_RE.test(nearby)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const EXECUTION_APPROVAL_FAILURE_MESSAGES = new Set([
   "Codex node execution approval expired before a decision. Retry the action and approve the new request.",
   "Codex node execution was denied. Retry the action and choose Allow once or Allow always to continue.",
@@ -94,6 +121,7 @@ const HIGH_CONFIDENCE_AUTH_PERMANENT_PATTERNS = [
   "key has been revoked",
   "account has been deactivated",
   "not allowed for this organization",
+  "organization has disabled claude subscription access",
 ] as const satisfies readonly ErrorPattern[];
 // Providers use both "invalid API key" and "API key is/not valid" word order.
 // Keep them in one matcher so every result/exception classifier agrees on auth failover.
@@ -391,9 +419,37 @@ export function isBillingErrorMessage(raw: string): boolean {
 export function isAuthPermanentErrorMessage(raw: string): boolean {
   return matchesErrorPatterns(raw, ERROR_PATTERNS.authPermanent);
 }
+// Auth edges can wrap an upstream auth-service 5xx/429 or concurrency overload inside
+// HTTP 401/403 (e.g. `401: authentication failed (status=503): {"error":"Too many concurrent requests"}`).
+const AUTH_WRAPPED_UPSTREAM_TRANSIENT_STATUS_RE =
+  /\b(?:authentication\s+failed|failed\s+to\s+authenticate)\s*\(\s*(?:(?:http\s+)?status\s*[:=]\s*)?(429|5\d{2})\s*\)/i;
+const TOO_MANY_CONCURRENT_REQUESTS_RE = /\btoo many concurrent requests\b/i;
+
+export function extractAuthWrappedTransientHttpStatus(raw: string | undefined): number | undefined {
+  if (!raw || isAuthPermanentErrorMessage(raw)) {
+    return undefined;
+  }
+  const match = AUTH_WRAPPED_UPSTREAM_TRANSIENT_STATUS_RE.exec(raw);
+  if (!match) {
+    return undefined;
+  }
+  const code = Number(match[1]);
+  return Number.isInteger(code) && (code === 429 || (code >= 500 && code <= 599))
+    ? code
+    : undefined;
+}
+
+export function isTooManyConcurrentRequestsErrorMessage(raw: string | undefined): boolean {
+  return Boolean(
+    raw && !isAuthPermanentErrorMessage(raw) && TOO_MANY_CONCURRENT_REQUESTS_RE.test(raw),
+  );
+}
 export function isAuthErrorMessage(raw: string): boolean {
   return (
-    !resolveExecutionApprovalFailureMessage(raw) && matchesErrorPatterns(raw, ERROR_PATTERNS.auth)
+    !resolveExecutionApprovalFailureMessage(raw) &&
+    extractAuthWrappedTransientHttpStatus(raw) === undefined &&
+    !isTooManyConcurrentRequestsErrorMessage(raw) &&
+    matchesErrorPatterns(raw, ERROR_PATTERNS.auth)
   );
 }
 export function isOverloadedErrorMessage(raw: string): boolean {

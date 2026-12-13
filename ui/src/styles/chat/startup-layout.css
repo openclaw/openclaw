@@ -366,19 +366,35 @@ div.chat-thread:where(.chat-thread--annotations) {
   --chat-group-inset: 0px;
 }
 
-@media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-  .chat-group {
-    --chat-message-column-max: 82%;
+@container chat-conversation (max-width: 768px) {
+  .sidebar-region__primary[data-region="side"] .chat-group {
     --chat-group-inset: 0px;
-  }
-
-  .chat-group:not(.chat-group--inter-session) {
     --chat-avatar-column: 0px;
     --chat-avatar-gap: 0px;
   }
 
-  .chat-group:not(:where(.chat-group--inter-session)) .chat-avatar,
-  .chat-group:not(:where(.chat-group--inter-session)) .chat-avatar-slot {
+  .sidebar-region__primary[data-region="side"]
+    :is(.chat-group, .chat-message--reply, .chat-message-avatar-anchor)
+    > .chat-avatar,
+  .sidebar-region__primary[data-region="side"]
+    :is(.chat-group, .chat-message--reply, .chat-message-avatar-anchor)
+    > .chat-avatar-slot,
+  .sidebar-region__primary[data-region="side"] .chat-reply-connector {
+    display: none;
+  }
+}
+
+@media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+  /* Narrow rows carry identity in text: a sender name or another session's source line. */
+  .chat-group {
+    --chat-message-column-max: 82%;
+    --chat-group-inset: 0px;
+    --chat-avatar-column: 0px;
+    --chat-avatar-gap: 0px;
+  }
+
+  .chat-group .chat-avatar,
+  .chat-group .chat-avatar-slot {
     display: none;
   }
 }
@@ -1162,10 +1178,12 @@ openclaw-chat-sidebar-region,
 .sidebar-column__divider::after {
   inset-inline: auto 0;
   transform: none;
+  transform-origin: calc(100% - var(--resize-handle-inline-origin)) bottom;
 }
 
 .sidebar-region--left .sidebar-column__divider::after {
   inset-inline: 0 auto;
+  transform-origin: var(--resize-handle-inline-origin) bottom;
 }
 
 .sidebar-column__divider[orientation="horizontal"]::after {
@@ -1362,7 +1380,14 @@ openclaw-chat-sidebar-region,
 
   &::after {
     inset-inline: 0 auto;
+    transform-origin: var(--resize-handle-inline-origin) bottom;
   }
+}
+
+.sidebar-region__primary[data-region="side"]:not([hidden])
+  ~ .chat-mobile-host
+  .sidebar-column__divider {
+  background: none;
 }
 
 .sidebar-region--desktop.sidebar-region--left {

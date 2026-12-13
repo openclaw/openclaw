@@ -14,7 +14,10 @@ import { resolveEligibleNodeFromList } from "../shared/node-resolve.js";
 import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import { getBeforeToolCallFailureDisposition } from "./agent-tools.before-tool-call.js";
 import { redactCodeModeCatalogIds, type CodeModeCatalogProjection } from "./code-mode-catalog.js";
-import type { CodeModeNamespaceRuntime } from "./code-mode-namespaces.js";
+import {
+  McpNamespaceSchemaInputError,
+  type CodeModeNamespaceRuntime,
+} from "./code-mode-namespaces.js";
 import type { CodeModeReplyLease } from "./code-mode-program-data.js";
 import type { CodeModeResultsAccess } from "./code-mode-results.js";
 import { CODE_MODE_EXEC_YIELD_MARGIN_MS, type PendingBridgeRequest } from "./code-mode-runtime.js";
@@ -340,6 +343,7 @@ export async function runBridgeRequest(params: {
                 namespaceId: mcp.namespaceId,
                 path: mcp.path,
                 apiPath: mcp.apiPath,
+                closedWorld: mcp.closedWorld,
                 name: entry.mcp?.toolName ?? entry.name,
                 source: "mcp",
                 description: truncateUtf16Safe(entry.description, 512),
@@ -442,10 +446,8 @@ export async function runBridgeRequest(params: {
             }
             return guestResult;
           },
+          () => params.runtime.observeNetworkContent(params.parentToolCallId),
         );
-        if (namespaceId === "mcp" && pathLocal.at(-1) === "$api") {
-          params.runtime.observeNetworkContent(params.parentToolCallId);
-        }
         break;
       }
       case "agentSpawn":
@@ -558,6 +560,9 @@ export async function runBridgeRequest(params: {
     }
     params.reply.settle(true, value);
   } catch (error) {
+    if (error instanceof McpNamespaceSchemaInputError) {
+      params.runtime.observeNetworkContent(params.parentToolCallId);
+    }
     const classified =
       getBeforeToolCallFailureDisposition(error) !== undefined && error instanceof Error
         ? (error.cause ?? error)

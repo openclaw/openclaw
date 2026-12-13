@@ -20,15 +20,15 @@ import {
 import type { AssistantTextSnapshot } from "./agent-event-assistant-text.js";
 import { stripAssistantMediaDirectivesForDisplay } from "./chat-display-projection.helpers.js";
 
-const MAX_LIVE_CHAT_BUFFER_CHARS = 500_000;
+export const MAX_LIVE_CHAT_BUFFER_CHARS = 500_000;
 
 /** Cap live display text without letting later snapshots resurrect the retired prefix. */
 export function capLiveAssistantText(snapshot: AssistantTextSnapshot): string {
   const { text, scope } = snapshot;
-  const capped =
-    text.length > MAX_LIVE_CHAT_BUFFER_CHARS
-      ? sliceUtf16Safe(text, -MAX_LIVE_CHAT_BUFFER_CHARS)
-      : text;
+  if (text.length <= MAX_LIVE_CHAT_BUFFER_CHARS) {
+    return text;
+  }
+  const capped = sliceUtf16Safe(text, -MAX_LIVE_CHAT_BUFFER_CHARS);
   if (scope) {
     const retired = text.length - capped.length;
     const retiredAfterPrefix = Math.max(0, retired - scope.prefix.length);

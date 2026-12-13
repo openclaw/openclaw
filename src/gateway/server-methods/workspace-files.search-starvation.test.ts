@@ -4,19 +4,6 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { searchWorkspaceEntries } from "./workspace-files.js";
 
-/**
- * The Control UI resolves a bare filename by searching the session workspace. In the old
- * depth-first walk, a large early subtree could exhaust the shared visited-entry budget
- * before the search reached a later root-level file. The breadth-first walk gives each
- * search its own MAX_SEARCH_VISITED_ENTRIES budget.
- *
- * Keep these cases distinct:
- *   - early-subtree starvation (a deep, alphabetically early subtree wins the budget)
- *   - skipped content directories (a directory that is never entered at all)
- *   - ignored VCS metadata (.git/.hg are excluded from the walk)
- *   - incomplete duplicate-name searches (a truncated result must stay incomplete)
- */
-
 const roots: string[] = [];
 
 function makeRoot(): string {
@@ -32,153 +19,76 @@ function writeFile(root: string, relativePath: string): void {
 }
 
 afterEach(() => {
-  while (roots.length) {
-    const root = roots.pop();
-    if (!root) {
-      continue;
-    }
+  for (const root of roots.splice(0)) {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
+// The Control UI can only trust a bare filename match when the search is complete.
 describe("searchWorkspaceEntries budget fairness", () => {
-  it("still finds a root-level file when an alphabetically earlier subtree exhausts the budget", async () => {
+  it("finds shallow and deep matches before the walk cap even after another search caps", async () => {
     const root = makeRoot();
-
-    // A deep subtree whose names sort before the root-level target, so the
-    // depth-first walk reaches it first and keeps descending.
-    for (let dir = 0; dir < 60; dir += 1) {
-      const dirName = `aaa-${String(dir).padStart(3, "0")}`;
+    // This early subtree exceeds the walk budget by itself. Put the sparse deep
+    // match about 3,000 entries in, well after the broad query's 500-match cap.
+    for (let dir = 0; dir < 51; dir += 1) {
+      const dirName = `aaa-wide/${String(dir).padStart(2, "0")}`;
       for (let file = 0; file < 100; file += 1) {
-        writeFile(root, `${dirName}/nested-${String(file).padStart(3, "0")}.txt`);
+        const name = dir === 29 && file === 0 ? "depth-target.txt" : `nested-${file}.txt`;
+        writeFile(root, `${dirName}/${name}`);
       }
     }
-
-    // The target sorts after every one of those directories.
     writeFile(root, "zzz-target.txt");
+    writeFile(root, "zzz-late-dir/inside.txt");
 
-    const results = await searchWorkspaceEntries(root, ["zzz-target.txt"]);
+    const [broad, ...sparse] = await searchWorkspaceEntries(root, [
+      "nested-",
+      "zzz-target.txt",
+      "inside.txt",
+      "depth-target.txt",
+    ]);
 
-    const [result] = results;
-    expect(result).toBeDefined();
-    // The defect is not the truncated flag: this tree genuinely exceeds the
-    // visited-entry budget, so `truncated` is the honest signal here. The
-    // defect is that the root-level file was never visited at all. A
-    // breadth-first walk reaches the shallow entry before the deep subtree
-    // can spend the budget.
-    expect(result?.entries.map((entry) => entry.name)).toContain("zzz-target.txt");
+    expect(broad?.entries).toHaveLength(500);
+    expect(broad?.truncated).toBe(true);
+    expect(
+      sparse.map(({ entries, truncated }) => ({
+        paths: entries.map((entry) => entry.path),
+        truncated,
+      })),
+    ).toEqual([
+      { paths: ["zzz-target.txt"], truncated: true },
+      { paths: ["zzz-late-dir/inside.txt"], truncated: true },
+      { paths: ["aaa-wide/29/depth-target.txt"], truncated: true },
+    ]);
   });
 
-  it("does not let one search consume the shared budget and starve the next search", async () => {
+  it("completes both searches when they fold to the same query", async () => {
     const root = makeRoot();
-
-    // The first query matches a large early subtree. The walk spends its whole
-    // shared budget there, so the second query never gets a fair share.
-    for (let dir = 0; dir < 60; dir += 1) {
-      const dirName = `eee-${String(dir).padStart(3, "0")}`;
-      for (let file = 0; file < 100; file += 1) {
-        writeFile(root, `${dirName}/aaa-${String(file).padStart(3, "0")}.txt`);
-      }
-    }
-    writeFile(root, "zzz-second-query.txt");
-
-    const results = await searchWorkspaceEntries(root, ["aaa-000", "zzz-second-query.txt"]);
-
-    const second = results[1];
-    expect(second).toBeDefined();
-    // The second query was never reached because the first one ate the shared
-    // visited-entry budget. Reporting it as incomplete is honest about the
-    // walk, but the starvation itself is the defect: one query must not decide
-    // whether another query can be answered.
-    expect(second?.entries.map((entry) => entry.name)).toContain("zzz-second-query.txt");
-  });
-
-  it("marks the search incomplete when the walk stops early, so a partial result is never trusted", async () => {
-    const root = makeRoot();
-
-    for (let dir = 0; dir < 60; dir += 1) {
-      const dirName = `bbb-${String(dir).padStart(3, "0")}`;
-      for (let file = 0; file < 100; file += 1) {
-        writeFile(root, `${dirName}/nested-${String(file).padStart(3, "0")}.txt`);
-      }
-    }
-    writeFile(root, "zzz-only-match.txt");
-
-    const results = await searchWorkspaceEntries(root, ["zzz-only-match.txt"]);
-
-    const [result] = results;
-    expect(result).toBeDefined();
-    // The truncated flag reports whether the walk covered the whole workspace.
-    // It is independent of whether a match was already seen: a budget-limited
-    // walk may legitimately return both the match and `truncated: true`. The
-    // signal that must never lie is the reverse direction - a complete walk
-    // (truncated === false) must never hide a match that exists.
-    const found = result?.entries.some((entry) => entry.name === "zzz-only-match.txt") ?? false;
-    if (result?.truncated === false) {
-      expect(found).toBe(true);
-    }
-  });
-
-  it("visits a directory that sorts after a large sibling subtree", async () => {
-    const root = makeRoot();
-
-    for (let dir = 0; dir < 40; dir += 1) {
-      const dirName = `ccc-${String(dir).padStart(3, "0")}`;
-      for (let file = 0; file < 100; file += 1) {
-        writeFile(root, `${dirName}/nested-${String(file).padStart(3, "0")}.txt`);
-      }
-    }
-    writeFile(root, "ddd-late-dir/inside.txt");
-
-    const results = await searchWorkspaceEntries(root, ["inside.txt"]);
-
-    const [result] = results;
-    expect(result).toBeDefined();
-    expect(result?.entries.map((entry) => entry.name)).toContain("inside.txt");
-  });
-
-  it("gives two searches that fold to the same query their own budget", async () => {
-    const root = makeRoot();
-
-    // 30 * 100 = 3000 files plus 30 directories: a walk that stays inside
-    // MAX_SEARCH_VISITED_ENTRIES (5000) when each visited entry is charged
-    // once, and exceeds it when every entry is charged twice.
+    // The target is beyond half the walk budget but the whole tree fits in one walk.
     for (let dir = 0; dir < 30; dir += 1) {
-      const dirName = `fff-${String(dir).padStart(3, "0")}`;
+      const dirName = `fff-${String(dir).padStart(2, "0")}`;
       for (let file = 0; file < 100; file += 1) {
-        writeFile(root, `${dirName}/aaa-${String(file).padStart(3, "0")}.txt`);
+        const name = dir === 29 && file === 0 ? "ZZZ.md" : `aaa-${file}.txt`;
+        writeFile(root, `${dirName}/${name}`);
       }
     }
-    writeFile(root, "ZZZ.md");
 
-    // "ZZZ.md" and "zzz.md" fold to the same comparison text. The visited-entry
-    // budget is per SEARCH, so each of them must still reach the same depth a
-    // lone search reaches. Sharing one counter by folded query charged that
-    // counter twice per entry and cut the pair's effective budget in half.
     const results = await searchWorkspaceEntries(root, ["ZZZ.md", "zzz.md"]);
 
     expect(results).toHaveLength(2);
     for (const result of results) {
-      expect(result.entries.map((entry) => entry.name)).toContain("ZZZ.md");
-      // The pair must be exactly as complete as a lone search over the same
-      // tree. Reporting the pair as truncated made the Control UI refuse the
-      // link it had found - the very failure this PR removes.
+      expect(result.entries.map((entry) => entry.path)).toEqual(["fff-29/ZZZ.md"]);
       expect(result.truncated).toBe(false);
     }
   });
 
-  it("skips VCS metadata directories in the walk", async () => {
+  it("skips VCS metadata directories without marking the search incomplete", async () => {
     const root = makeRoot();
-
     writeFile(root, ".git/objects/deadbeef.txt");
     writeFile(root, ".hg/store/deadbeef.txt");
     writeFile(root, "visible.txt");
 
-    const results = await searchWorkspaceEntries(root, ["deadbeef.txt"]);
-
-    const [result] = results;
-    expect(result).toBeDefined();
-    expect(result?.entries.map((entry) => entry.name)).not.toContain("deadbeef.txt");
-    expect(result?.truncated).toBe(false);
+    expect(await searchWorkspaceEntries(root, ["deadbeef.txt"])).toEqual([
+      { entries: [], truncated: false },
+    ]);
   });
 });

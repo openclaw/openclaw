@@ -71,10 +71,13 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     expect(client.connected).toBe(true);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(probes(ws)).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(9_999);
+    await vi.advanceTimersByTimeAsync(4_999);
     expect(ws.lastClose).toBeNull();
     expect(probes(ws)).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
+    expect(probes(ws)).toHaveLength(2);
+    expect(ws.lastClose).toBeNull();
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(ws.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
     expect(client.connected).toBe(false);
     expect(client.hello).toBeNull();
@@ -99,20 +102,39 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
   it.each([
     { type: "event", event: "tick", seq: 1, payload: {} },
     { type: "res", id: "unrelated-response", ok: true, payload: {} },
-  ])("accepts other inbound traffic during the probe: $type", async (frame) => {
+  ])("keeps probing when unrelated inbound traffic arrives: $type", async (frame) => {
     const client = createClient();
     const ws = await connect(client);
-    await vi.advanceTimersByTimeAsync(65_000);
+    await vi.advanceTimersByTimeAsync(62_500);
     expect(probes(ws)).toHaveLength(1);
     ws.emitMessage(frame);
-    await vi.advanceTimersByTimeAsync(59_999);
-    expect(ws.lastClose).toBeNull();
-    expect(probes(ws)).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(2_500);
     expect(probes(ws)).toHaveLength(2);
+    expect(ws.lastClose).toBeNull();
+    ws.emitMessage({ type: "res", id: "not-a-probe", ok: true, payload: {} });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(ws.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
   });
 
-  it("probes five seconds after an unanswered send and reconnects within sixteen seconds", async () => {
+  it("keeps a slow socket through one lost probe and allows for its measured round trip", async () => {
+    const client = createClient();
+    const ws = await connect(client);
+    client.checkInboundSilence(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(probes(ws)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(4_500);
+    ws.emitMessage({ type: "res", id: probes(ws)[1]!.id, ok: true, payload: {} });
+    await vi.advanceTimersByTimeAsync(0);
+    client.checkInboundSilence(true);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(probes(ws)).toHaveLength(4);
+    ws.emitMessage({ type: "res", id: probes(ws)[2]!.id, ok: true, payload: {} });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(ws.lastClose).toBeNull();
+    expect(wsInstances).toHaveLength(1);
+  });
+
+  it("starts probing after an unanswered send and confirms silence after its request times out", async () => {
     const client = createClient();
     const ws = await connect(client);
     await vi.advanceTimersByTimeAsync(5_001);
@@ -125,7 +147,35 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     expect(probes(ws)).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(await request).toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true });
+    expect(probes(ws)).toHaveLength(2);
+    expect(ws.lastClose).toBeNull();
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(ws.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
+  });
+
+  it("recovers an unanswered send even while gateway events keep arriving", async () => {
+    const client = createClient();
+    const ws = await connect(client);
+    const list = client.request("sessions.list", {});
+    const listId = JSON.parse(ws.sent.at(-1)!).id;
+    const send = client
+      .request(
+        "chat.send",
+        { sessionKey: "main", message: "hello", idempotencyKey: "once" },
+        { timeoutMs: 10_000 },
+      )
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(500);
+    ws.emitMessage({ type: "res", id: listId, ok: true, payload: {} });
+    await list;
+    for (let seq = 1; seq <= 15; seq++) {
+      await vi.advanceTimersByTimeAsync(2_000);
+      ws.emitMessage({ type: "event", event: "tick", seq, payload: {} });
+    }
+    expect(await send).toMatchObject({ code: "CLIENT_TIMEOUT", requestSent: true });
+    expect(probes(ws)).toHaveLength(2);
+    expect(ws.lastClose).toEqual({ code: 4000, reason: "inbound silence probe timeout" });
+    expect(wsInstances).toHaveLength(2);
   });
 
   it("does not probe early after a sent request is answered quickly", async () => {

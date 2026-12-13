@@ -149,7 +149,11 @@ export class RelayService {
     };
   }
 
-  async pair(assertCommandCurrent?: () => void, authority?: RelayGrantAuthority) {
+  async pair(
+    assertCommandCurrent?: () => void,
+    authority?: RelayGrantAuthority,
+    issuerGrantId?: string,
+  ) {
     this.#requireReady();
     const selected = authority ?? {
       principal: { kind: "owner" as const },
@@ -168,6 +172,7 @@ export class RelayService {
       this.#options.scheduler.now(),
       assertCommandCurrent,
       selected,
+      issuerGrantId,
     );
     assertCommandCurrent?.();
     this.#requireReady();

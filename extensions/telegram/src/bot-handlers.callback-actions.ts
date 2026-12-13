@@ -149,6 +149,7 @@ export async function sendTelegramQuestionFeedback(params: {
 export async function handleTelegramQuestionCallback(params: {
   callback: TelegramQuestionCallback;
   cfg: ResolveQuestionParams["cfg"];
+  accountId: string;
   senderId: string;
   feedback: (text: string, mode: QuestionFeedbackMode) => Promise<unknown>;
 }): Promise<void> {
@@ -159,9 +160,16 @@ export async function handleTelegramQuestionCallback(params: {
       ...(params.callback.intent === "custom-input"
         ? { customInput: true }
         : { optionIndex: params.callback.optionIndex }),
-      senderId: params.senderId,
+      version: 2,
+      caller: { channelId: "telegram", accountId: params.accountId, senderId: params.senderId },
       clientDisplayName: "Telegram question",
     });
+    if (result.status === "denied") {
+      await params
+        .feedback("Only the person who started this turn can answer this question.", "retry")
+        .catch(() => {});
+      return;
+    }
     if (params.callback.intent === "custom-input") {
       const terminal = result.status === "already-terminal";
       await params.feedback(

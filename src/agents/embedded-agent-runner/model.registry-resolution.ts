@@ -98,6 +98,7 @@ export function resolveExplicitModelWithRegistry(params: {
   const inlineMatch = findInlineModelMatch({
     providers: cfg?.models?.providers ?? {},
     preparedModels: params.preparedInlineProviderModels,
+    useListing: cfg?.models?.mode !== "replace",
     provider,
     modelId,
   });

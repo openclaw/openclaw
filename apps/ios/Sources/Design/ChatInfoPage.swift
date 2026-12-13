@@ -13,6 +13,7 @@ struct ChatInfoPage: View {
     @State private var newName = ""
     @State private var confirmsReset = false
     @State private var transcriptShareItem: TranscriptShareItem?
+    @State private var transcriptExportTask: Task<Void, Never>?
 
     private struct TranscriptShareItem: Identifiable {
         let id = UUID()
@@ -47,7 +48,13 @@ struct ChatInfoPage: View {
                    let error { self.appModel.toasts.post(.failure(error)) }
             }
             .sheet(item: self.$transcriptShareItem) { item in
-                OpenClawChatFileShareSheet(fileURL: item.fileURL)
+                OpenClawChatFileShareSheet(fileURL: item.fileURL) {
+                    Task { await Self.removeTranscript(at: item.fileURL) }
+                }
+            }
+            .onDisappear { self.transcriptExportTask?.cancel() }
+            .onChange(of: self.isCurrent) { _, current in
+                if !current { self.transcriptExportTask?.cancel() }
             }
             .alert(Text("Rename chat"), isPresented: self.$renaming) {
                 TextField(String(localized: "Chat name"), text: self.$newName).font(OpenClawType.body)
@@ -211,7 +218,8 @@ struct ChatInfoPage: View {
     }
 
     private var canExport: Bool {
-        self.isCurrent && (!self.visit.model.isLoading || !self.visit.model.messages.isEmpty)
+        self.transcriptExportTask == nil && self.isCurrent &&
+            (!self.visit.model.isLoading || !self.visit.model.messages.isEmpty)
     }
 
     private func exportTranscript() {
@@ -224,27 +232,57 @@ struct ChatInfoPage: View {
             directory = URL(fileURLWithPath: "/dev/null/OpenClawTranscripts", isDirectory: true)
         }
         #endif
-        do {
-            let fileURL = try Self.writeTranscript(for: self.visit.model, in: directory)
-            self.transcriptShareItem = TranscriptShareItem(fileURL: fileURL)
-        } catch {
-            self.appModel.toasts.post(.failure(
-                String(localized: "Couldn’t export this chat."),
-                retry: { self.exportTranscript() }))
+        self.transcriptExportTask = Task {
+            defer { self.transcriptExportTask = nil }
+            guard self.isCurrent else { return }
+            do {
+                let fileURL = try await Self.writeTranscript(for: self.visit.model, in: directory)
+                guard !Task.isCancelled, self.isCurrent else {
+                    await Self.removeTranscript(at: fileURL)
+                    return
+                }
+                self.transcriptShareItem = TranscriptShareItem(fileURL: fileURL)
+            } catch {
+                guard !Task.isCancelled, self.isCurrent else { return }
+                self.appModel.toasts.post(.failure(
+                    String(localized: "Couldn’t export this chat."),
+                    retry: { self.exportTranscript() }))
+            }
         }
     }
 
-    static func writeTranscript(for viewModel: OpenClawChatViewModel, in directory: URL) throws -> URL {
+    static func writeTranscript(for viewModel: OpenClawChatViewModel, in directory: URL) async throws -> URL {
         let title = viewModel.activeSessionEntry()?.displayName
         let key = viewModel.sessionKey
-        let filename = ChatTranscriptExporter.filename(sessionTitle: title, sessionKey: key)
-        let markdown = ChatTranscriptExporter.markdown(
-            sessionTitle: title,
-            sessionKey: key,
-            messages: viewModel.messages)
-        let fileURL = directory.appendingPathComponent(filename, isDirectory: false)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try markdown.write(to: fileURL, atomically: true, encoding: .utf8)
-        return fileURL
+        let messages = viewModel.messages
+        try Task.checkCancellation()
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let filename = ChatTranscriptExporter.filename(sessionTitle: title, sessionKey: key)
+            let markdown = ChatTranscriptExporter.markdown(sessionTitle: title, sessionKey: key, messages: messages)
+            try Task.checkCancellation()
+            let exportDirectory = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let fileURL = exportDirectory.appendingPathComponent(filename, isDirectory: false)
+            do {
+                try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
+                try markdown.write(to: fileURL, atomically: true, encoding: .utf8)
+                try Task.checkCancellation()
+                return fileURL
+            } catch {
+                try? FileManager.default.removeItem(at: exportDirectory)
+                throw error
+            }
+        }
+        return try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    private nonisolated static func removeTranscript(at fileURL: URL) async {
+        await Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+        }.value
     }
 }

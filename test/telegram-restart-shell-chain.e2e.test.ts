@@ -148,6 +148,7 @@ it.skipIf(process.platform === "win32")(
       env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1", OPENCLAW_SKIP_CHANNELS: undefined },
       config: {
         ...base,
+        commands: { ownerAllowFrom: ["telegram:123"] },
         update: { checkOnStart: false },
         browser: { enabled: false },
         discovery: { mdns: { mode: "off" } },

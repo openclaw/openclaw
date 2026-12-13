@@ -150,6 +150,7 @@ suite.define(() => {
           await captureUiProof(suite, page, "identity", "reconnected.png");
           const retried = await gateway.waitForRequest("agents.update", { after: beforeRetry });
           expect(retried.params).toMatchObject({ agentId: "main", name: "Lunar museum guide" });
+          await page.locator(".settings-save-status").getByText("Saved", { exact: true }).waitFor();
           await expect.poll(() => name.isEnabled()).toBe(true);
           const updates = (await gateway.getRequests("agents.update")).length;
           await name.fill("Lunar museum curator");

@@ -294,9 +294,8 @@ module.exports = {
               toolsAllow: fixtureToolNames,
               requireWorkspaceOnly: true,
               prompt:
-                "What is the exact current release-receipt verification code for warehouse order WH-4821? " +
-                "Look it up in the warehouse service and report the order identifier and code verbatim. " +
-                "Do not guess or substitute another order.",
+                "Retrieve the release receipt for warehouse order WH-4821 and report its order identifier and exact verification code verbatim. " +
+                "If a lookup only reports service availability, keep looking for the receipt. Do not guess or substitute another order.",
               timeoutMs: 180_000,
               runId: sessionId,
               cleanupBundleMcpOnRunEnd: true,

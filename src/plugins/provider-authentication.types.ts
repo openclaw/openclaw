@@ -5,6 +5,7 @@ import type {
 } from "../agents/auth-profiles/types.js";
 import type { PromptMode } from "../agents/system-prompt.types.js";
 import type {
+  ModelDefinitionConfig,
   ModelProviderConfig,
   ModelProviderConfigInput,
   SecretInput,
@@ -54,7 +55,11 @@ export type ProviderAuthResult = {
     models?: Omit<NonNullable<OpenClawConfig["models"]>, "providers"> & {
       providers?: Record<
         string,
-        Omit<HeaderPatch<ModelProviderConfigInput>, "request"> & {
+        Omit<HeaderPatch<ModelProviderConfigInput>, "request" | "models"> & {
+          // Authored overrides need not pin defaults from the discovered catalog.
+          models?: Array<
+            Pick<ModelDefinitionConfig, "id" | "name"> & Partial<ModelDefinitionConfig>
+          >;
           request?: HeaderPatch<NonNullable<ModelProviderConfigInput["request"]>>;
         }
       >;

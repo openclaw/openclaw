@@ -328,11 +328,12 @@ Groups:
 
 - `channels.signal.groupPolicy = open | allowlist | disabled`.
 - `channels.signal.groupAllowFrom` controls which groups or senders can trigger group replies when `allowlist` is set; entries can be Signal group IDs (raw, `group:<id>`, or `signal:group:<id>`), sender phone numbers, `uuid:<id>` values, or `*`.
-- `channels.signal.groups["<group-id>" | "*"]` can override group behavior with `requireMention`, `tools`, and `toolsBySender`.
-- Use `channels.signal.accounts.<id>.groups` for per-account overrides in multi-account setups.
+- `channels.signal.groups["<group-id>" | "*"]` can override group behavior with `requireMention`, `tools`, `toolsBySender`, `ingest`, and `includeOtherMembersHistoryImages`. The image-history setting applies only to an exact group ID; `"*"` cannot enable it everywhere.
+- Use `channels.signal.accounts.<id>.groups` for per-account overrides in multi-account setups. A populated account `groups` map replaces `channels.signal.groups` for that account instead of merging entries, so a wildcard defined only at the channel level does not carry over. A single account with an empty `groups` map still inherits the channel map.
 - Allowlisting a Signal group through `groupAllowFrom` does not disable mention gating by itself. A specifically configured `channels.signal.groups["<group-id>"]` entry processes every group message unless `requireMention=true` is set.
 - With `requireMention=true`, Signal native @mentions are matched from structured mention metadata against the bot account phone or `accountUuid`. Plain-text matching uses `agents.entries.*.groupChat.mentionPatterns`, then `messages.groupChat.mentionPatterns`; when neither is set, it derives patterns from the routed agent's `identity.name` and `identity.emoji`. An explicit `mentionPatterns: []` at the selected level disables this text fallback without disabling native @mentions.
 - Quote-only replies stay quiet in mention-gated groups by default. To let an allowed sender's native reply to an OpenClaw message count as a mention, set `channels.signal.implicitMentions.quotedBot: true` for the `default` account or `channels.signal.accounts.<id>.implicitMentions.quotedBot: true` for a named account. OpenClaw must have a record of sending the quoted message from that account in the same group. Use an explicit @mention when quoting a human message from a shared account or when the send record is unavailable, for example after it expires. Setting `channels.defaults.implicitMentions.quotedBot: false` disables this trigger for all Signal accounts.
+- A group message skipped by mention gating never starts an agent turn. It is kept in the pending group history only when `historyLimit` is greater than zero. Set `ingest: true` on that group entry to also publish those skipped messages to the internal `message:received` hook; they still do not start a turn. A group entry without `ingest` falls back to the `"*"` entry's value, so an explicit `false` on the group overrides an `ingest: true` wildcard. History and hook delivery are independent: with `historyLimit: 0` the hook can still fire. When neither the group nor `"*"` sets `ingest`, the hook stays silent.
 - Runtime note: if `channels.signal` is completely missing, runtime falls back to `groupPolicy="allowlist"` for group checks (even if `channels.defaults.groupPolicy` is set).
 
 Mention-gated group with bounded context:
@@ -571,7 +572,7 @@ Provider options:
 - `channels.signal.aliases`: OpenClaw-side aliases for DM or group delivery targets.
 - `channels.signal.groupPolicy`: `open | allowlist | disabled` (default: allowlist).
 - `channels.signal.groupAllowFrom`: group allowlist; accepts Signal group IDs (raw, `group:<id>`, or `signal:group:<id>`), sender E.164 numbers, or `uuid:<id>` values.
-- `channels.signal.groups`: per-group overrides keyed by Signal group ID (or `"*"`). Supported fields: `requireMention`, `tools`, `toolsBySender`.
+- `channels.signal.groups`: per-group overrides keyed by Signal group ID (or `"*"`). Supported fields: `requireMention`, `tools`, `toolsBySender`, `ingest`, and `includeOtherMembersHistoryImages`. The image-history setting applies only to an exact group ID; `"*"` cannot enable it everywhere.
 - `channels.signal.accounts.<id>.groups`: per-account version of `channels.signal.groups` for multi-account setups.
 - `channels.signal.accounts.<id>.aliases`: per-account aliases, merged with top-level aliases.
 - `channels.signal.implicitMentions.quotedBot`, `channels.signal.accounts.<id>.implicitMentions.quotedBot`: opt in to quote-reply activation for the `default` or named Signal account (default: disabled).

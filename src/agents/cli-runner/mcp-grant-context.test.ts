@@ -127,9 +127,15 @@ describe("buildCliMcpGrantContext", () => {
 
   it("leaves the grant shape untouched for ordinary runs", () => {
     const grant = buildGrant();
-    for (const field of ["delegationCapability", "bashElevated", "requesterModel"]) {
+    for (const field of [
+      "delegationCapability",
+      "bashElevated",
+      "requesterModel",
+      "nativeChannelId",
+    ]) {
       expect(grant).not.toHaveProperty(field);
     }
+    expect(buildGrant({ chatId: " D01234567 " }).nativeChannelId).toBe("D01234567");
     expect(buildGrant({}, "full")).not.toHaveProperty("delegationCapability");
   });
 });

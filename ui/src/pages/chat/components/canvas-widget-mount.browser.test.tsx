@@ -146,12 +146,22 @@ it.each(["commit", "retirement"])(
     const { width, height } = frame.getBoundingClientRect();
     expect(width).toBeGreaterThan(0);
     expect(height).toBeGreaterThan(0);
+    // Let the real observer deliver the size before retiring the row.
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+    const readLayout = vi.spyOn(frame, "getBoundingClientRect");
     root.unmount();
-    expect(onElement).toHaveBeenLastCalledWith(undefined);
-    expect(frame.isConnected).toBe(true);
-    expect(frame.getBoundingClientRect()).toMatchObject({ width, height });
+    const readsOnUnmount = readLayout.mock.calls.length;
+    readLayout.mockRestore();
+    const connectedWhileParked = frame.isConnected;
+    const parkedSize = frame.getBoundingClientRect();
     vi.advanceTimersByTime(1_001);
-    expect(frame.isConnected).toBe(false);
     sessions.dispose();
+    expect(onElement).toHaveBeenLastCalledWith(undefined);
+    expect(readsOnUnmount).toBe(0);
+    expect(connectedWhileParked).toBe(true);
+    expect(parkedSize).toMatchObject({ width, height });
+    expect(frame.isConnected).toBe(false);
   },
 );

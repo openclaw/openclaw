@@ -138,6 +138,215 @@ it("treats auth-profile-source changes as no-op when no auth profile is selected
   ).toBeUndefined();
 });
 
+it("treats auto auth profiles and default openclaw runtime as matching an unpinned model patch", async () => {
+  const openClawEntry: Record<string, unknown> = {
+    liveModelSwitchPending: true,
+    providerOverride: "anthropic",
+    modelOverride: "claude-sonnet-4-6",
+  };
+  state.loadSessionStoreMock.mockReturnValue({ main: openClawEntry });
+  expect(
+    await mod.shouldSwitchToLiveModel(
+      makeShouldSwitchParams({
+        currentProvider: "anthropic",
+        currentModel: "claude-sonnet-4-6",
+        currentAgentRuntimeOverride: "openclaw",
+        currentAuthProfileId: "anthropic:auto-1",
+        currentAuthProfileIdSource: "auto",
+      }),
+    ),
+  ).toBeUndefined();
+  await state.updateSessionStoreMock.mock.results[0]?.value;
+  expect(openClawEntry.liveModelSwitchPending).toBeUndefined();
+
+  const openAiEntry: Record<string, unknown> = {
+    liveModelSwitchPending: true,
+    providerOverride: "openai",
+    modelOverride: "gpt-5.4",
+  };
+  state.loadSessionStoreMock.mockReturnValue({ main: openAiEntry });
+  expect(
+    await mod.shouldSwitchToLiveModel(
+      makeShouldSwitchParams({
+        currentProvider: "openai",
+        currentModel: "gpt-5.4",
+        currentAuthProfileId: "openai:auto-1",
+        currentAuthProfileIdSource: "auto",
+      }),
+    ),
+  ).toBeUndefined();
+  await state.updateSessionStoreMock.mock.results[1]?.value;
+  expect(openAiEntry.liveModelSwitchPending).toBeUndefined();
+});
+
+it("treats same-profile user-vs-auto source delta as already applied", async () => {
+  expect(
+    await resolvePendingSelection(
+      {
+        providerOverride: "openai",
+        modelOverride: "gpt-5.4",
+        authProfileOverride: "openai:work",
+        authProfileOverrideSource: "user",
+      },
+      {
+        currentProvider: "openai",
+        currentModel: "gpt-5.4",
+        currentAuthProfileId: "openai:work",
+        currentAuthProfileIdSource: "auto",
+      },
+    ),
+  ).toBeUndefined();
+});
+
+it("still switches when a user-pinned auth profile changes or a user lock is cleared", async () => {
+  expect(
+    await resolvePendingSelection(
+      {
+        providerOverride: "openai",
+        modelOverride: "gpt-5.4",
+        authProfileOverride: "openai:work",
+        authProfileOverrideSource: "user",
+      },
+      {
+        currentProvider: "openai",
+        currentModel: "gpt-5.4",
+        currentAuthProfileId: "openai:personal",
+        currentAuthProfileIdSource: "auto",
+      },
+    ),
+  ).toEqual({
+    provider: "openai",
+    model: "gpt-5.4",
+    authProfileId: "openai:work",
+    authProfileIdSource: "user",
+  });
+
+  expect(
+    await resolvePendingSelection(
+      {
+        providerOverride: "openai",
+        modelOverride: "gpt-5.4",
+      },
+      {
+        currentProvider: "openai",
+        currentModel: "gpt-5.4",
+        currentAuthProfileId: "openai:work",
+        currentAuthProfileIdSource: "user",
+      },
+    ),
+  ).toEqual({
+    provider: "openai",
+    model: "gpt-5.4",
+    authProfileId: undefined,
+    authProfileIdSource: undefined,
+  });
+});
+
+it("still switches between openclaw and codex when the effective runtime differs", async () => {
+  expect(
+    await resolvePendingSelection(
+      {
+        providerOverride: "openai",
+        modelOverride: "gpt-5.4",
+        agentRuntimeOverride: "openclaw",
+      },
+      {
+        currentProvider: "openai",
+        currentModel: "gpt-5.4",
+        currentAgentRuntime: "codex",
+      },
+    ),
+  ).toEqual({
+    provider: "openai",
+    model: "gpt-5.4",
+    agentRuntimeOverride: "openclaw",
+    authProfileId: undefined,
+    authProfileIdSource: undefined,
+  });
+
+  expect(
+    await resolvePendingSelection(
+      {
+        providerOverride: "anthropic",
+        modelOverride: "claude-sonnet-4-6",
+      },
+      {
+        cfg: {
+          ...completionParams.cfg,
+          agents: {
+            defaults: {
+              models: {
+                "anthropic/claude-sonnet-4-6": { agentRuntime: { id: "codex" } },
+              },
+            },
+          },
+        },
+        currentProvider: "anthropic",
+        currentModel: "claude-sonnet-4-6",
+        currentAgentRuntimeOverride: "openclaw",
+      },
+    ),
+  ).toEqual({
+    provider: "anthropic",
+    model: "claude-sonnet-4-6",
+    authProfileId: undefined,
+    authProfileIdSource: undefined,
+  });
+
+  expect(
+    await resolvePendingSelection(
+      {
+        providerOverride: "openai",
+        modelOverride: "gpt-5.4",
+      },
+      {
+        cfg: {
+          ...completionParams.cfg,
+          agents: {
+            defaults: {
+              models: {
+                "openai/gpt-5.4": { agentRuntime: { id: "openclaw" } },
+              },
+            },
+          },
+        },
+        currentProvider: "openai",
+        currentModel: "gpt-5.4",
+        currentAgentRuntimeOverride: "openclaw",
+      },
+    ),
+  ).toBeUndefined();
+
+  expect(
+    await resolvePendingSelection(
+      {
+        providerOverride: "openai",
+        modelOverride: "gpt-5.4",
+      },
+      {
+        cfg: {
+          ...completionParams.cfg,
+          agents: {
+            defaults: {
+              models: {
+                "openai/gpt-5.4": { agentRuntime: { id: "codex" } },
+              },
+            },
+          },
+        },
+        currentProvider: "openai",
+        currentModel: "gpt-5.4",
+        currentAgentRuntimeOverride: "openclaw",
+      },
+    ),
+  ).toEqual({
+    provider: "openai",
+    model: "gpt-5.4",
+    authProfileId: undefined,
+    authProfileIdSource: undefined,
+  });
+});
+
 it("returns undefined when sessionKey is missing", async () => {
   expect(
     await mod.shouldSwitchToLiveModel(makeShouldSwitchParams({ sessionKey: undefined })),

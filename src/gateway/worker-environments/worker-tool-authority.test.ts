@@ -18,6 +18,7 @@ import {
   type DiagnosticSkillUsedEvent,
 } from "../../infra/diagnostic-events.js";
 import { registerDiagnosticTracePropagationBridge } from "../../infra/diagnostic-trace-propagation.js";
+import * as logger from "../../logger.js";
 import { consumeRunSkillUsage } from "../../skills/runtime/run-usage.js";
 import { createFixtureSkillEntry } from "../../skills/test-support/test-helpers.js";
 import { createWorkerPlacementTools } from "../../worker/worker-placement-tools.js";
@@ -115,6 +116,17 @@ afterEach(() => {
 });
 
 describe("resolveWorkerToolAuthority", () => {
+  it.each([
+    { deny: ["code-mode-quickjs"] },
+    { entries: { "code-mode-quickjs": { enabled: false } } },
+  ])("refuses a denied executor before exporting the tool presentation: %j", async (plugins) => {
+    await expect(
+      resolvedAuthority({
+        config: { tools: { codeMode: { enabled: true, executor: "quickjs" } }, plugins },
+      }),
+    ).rejects.toThrow('Code Mode executor "quickjs" is unavailable or disabled');
+  });
+
   it.each<[string, TurnOverrides]>([
     ["default", {}],
     [
@@ -134,7 +146,6 @@ describe("resolveWorkerToolAuthority", () => {
       const overrides: TurnOverrides = { config: { tools: { exec: { host: "gateway", mode } } } };
       const result = await resolvedAuthority(overrides);
       expect(result.exec).toMatchObject({ mode });
-      expect(result.execUnavailable).toBe(false);
       expect(await authority(overrides)).toEqual(expect.arrayContaining(["exec", "process"]));
     },
   );
@@ -289,21 +300,77 @@ describe("resolveWorkerToolAuthority", () => {
     },
   );
 
-  it.each(["sandbox", "node"] as const)(
-    "withholds exec and process when the captured host is %s",
-    async (host) => {
-      expect(
-        await resolvedAuthority({
-          config: { tools: { exec: { host, mode: "full" } } },
-          toolsAllow: ["exec", "process"],
-        }),
-      ).toMatchObject({
-        exec: { host, security: "full", ask: "off" },
-      });
-      const tools = await authority({ config: { tools: { exec: { host, mode: "full" } } } });
+  it.each([
+    [
+      "global node",
+      "node",
+      "global tools.exec.host",
+      { config: { tools: { exec: { host: "node" } } } },
+    ],
+    [
+      "global sandbox",
+      "sandbox",
+      "global tools.exec.host",
+      { config: { tools: { exec: { host: "sandbox" } } } },
+    ],
+    [
+      "agent node",
+      "node",
+      "agent tools.exec.host",
+      { config: { agents: { entries: { main: { tools: { exec: { host: "node" } } } } } } },
+    ],
+    ["session node", "node", "session override", { execSession: sessionNode }],
+    ["turn node", "node", "turn override", { execOverrides: { host: "node" } }],
+    [
+      "scheduled node",
+      "node",
+      "global tools.exec.host",
+      {
+        config: { tools: { exec: { host: "node" } } },
+        scheduledToolPolicy: {
+          version: 1,
+          mode: "account",
+          ownerSessionKey: placement.sessionKey,
+          ownerAccountId: "default",
+          execTarget: { host: "gateway" },
+        },
+      },
+    ],
+  ] satisfies Array<[string, string, string, TurnOverrides]>)(
+    "keeps patch-only tools and warns once for %s",
+    async (_name, host, source, overrides) => {
+      const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+      const tools = await authority(overrides);
+      expect(tools).toEqual(expect.arrayContaining(["read", "apply_patch"]));
       expect(tools.filter((name) => name === "exec" || name === "process")).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining(`Worker exec/process withheld: effective exec host "${host}"`),
+      );
+      expect(warn.mock.calls[0]?.[0]).toContain(source);
+      expect(warn.mock.calls[0]?.[0]).toContain("/exec host=gateway");
     },
   );
+
+  it.each(["gateway", "auto"] as const)(
+    "keeps full shell tools without a withholding warning for host=%s",
+    async (host) => {
+      const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+      expect(await authority({ config: { tools: { exec: { host } } } })).toEqual(
+        expect.arrayContaining(["exec", "process"]),
+      );
+      expect(warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it("restores hosted shell tools when the session overrides node exec with gateway", async () => {
+    expect(
+      await authority({
+        config: { tools: { exec: { host: "node" } } },
+        execSession: { execHost: "gateway" },
+      }),
+    ).toEqual(expect.arrayContaining(["exec", "process"]));
+  });
 
   it.each([
     ["deny", { security: "deny", ask: "off" }],

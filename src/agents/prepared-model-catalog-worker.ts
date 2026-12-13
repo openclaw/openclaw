@@ -19,6 +19,7 @@ import {
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { overlayPluginNativeAdmissions } from "../plugins/plugin-native-admission-state.js";
 import type { NativeReferenceProgress } from "../plugins/plugin-native-reference.js";
+import { invalidateLiveCatalogResponses } from "../plugins/provider-live-catalog-cache.js";
 import {
   captureProfileDefaultBindings,
   captureProfileDefaultSources,
@@ -702,6 +703,9 @@ export function createPreparedModelCatalogWorker(
         assertCurrent();
       }
       // The request has passed its current-generation fence; restore only its captured sources.
+      if (message.refreshedResponseKeys?.size) {
+        invalidateLiveCatalogResponses(message.refreshedResponseKeys);
+      }
       restoreProfileDefaultBindings(
         workerInput.profileDefaultSources ?? [],
         message.profileDefaultBindings ?? [],
@@ -712,6 +716,7 @@ export function createPreparedModelCatalogWorker(
         authModes: message.authModes,
         credentials: message.credentials,
         providerAuthLabels: message.providerAuthLabels,
+        oauthRefreshProviders: message.oauthRefreshProviders,
       });
       return {
         modelCatalog,

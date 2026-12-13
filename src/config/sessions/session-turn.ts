@@ -7,10 +7,6 @@ import {
 } from "../../infra/sqlite-lifecycle-errors.js";
 import { retainSqliteWorkerErrorCode } from "../../infra/sqlite-worker-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
-import {
-  assertSessionGoalOperationTime,
-  prepareSessionTurnGoalMessage,
-} from "./goals-operation-policy.js";
 import { captureSessionPendingInputWorkerCustody } from "./session-accessor.sqlite-pending-inputs.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
 import {
@@ -92,10 +88,6 @@ export async function appendSessionTurnInWorker(
     execution?.assertCurrent();
     inputActor?.storageAuthority?.assertCurrent();
     options.assertCurrent?.();
-    options.sessionTurnMutation?.assertCurrent?.();
-    if (options.sessionTurnMutation) {
-      assertSessionGoalOperationTime(options.sessionTurnMutation.operation, Date.now());
-    }
     for (const guard of freshCommitGuards) {
       guard();
     }
@@ -104,7 +96,6 @@ export async function appendSessionTurnInWorker(
     onMessageCommitted: _onMessageCommitted,
     onCommittedSource: _onCommittedSource,
     assertCurrent: _assertCurrent,
-    sessionTurnMutation,
     messages,
     config: _config,
     ownerSource: _ownerSource,
@@ -119,14 +110,6 @@ export async function appendSessionTurnInWorker(
         ? structuredClone(options.initialSessionEntry)
         : undefined,
       messages: [],
-      sessionTurnMutation: sessionTurnMutation
-        ? {
-            kind: sessionTurnMutation.kind,
-            operation: sessionTurnMutation.operation,
-            runId: sessionTurnMutation.runId,
-            routingPredicate: sessionTurnMutation.routingPredicate,
-          }
-        : undefined,
     },
     ownerSources: ownerSource?.checks.map(({ predicate }) => predicate),
     custody: custody?.facts,
@@ -157,7 +140,6 @@ export async function appendSessionTurnInWorker(
     !actor &&
     !memory &&
     !custody &&
-    !options.sessionTurnMutation &&
     !options.sessionLifecyclePatch &&
     !options.initialSessionEntry &&
     messages.every(
@@ -177,7 +159,6 @@ export async function appendSessionTurnInWorker(
     !fixedVoiceTranscript &&
     !messages.some((append) => append.shouldAppend) &&
     ((actor && options.resolveRuntimeTarget) ||
-      Boolean(sessionTurnMutation) ||
       messages.some(
         (append) =>
           append.workerPreparation ||
@@ -330,7 +311,6 @@ export async function appendSessionTurnInWorker(
         // Keyed user messages may already own accepted bytes and skip host preparation.
         const needsPreparation =
           actor ||
-          sessionTurnMutation ||
           accepted.some(
             (append) =>
               append.workerPreparation ||
@@ -399,7 +379,6 @@ export async function appendSessionTurnInWorker(
             }
           }
         }
-        plan.options.preparedGoalId = preparation?.goalId;
         phase.mark("persist.turn.message");
         for (const [index, append] of plan.options.messages.entries()) {
           const hooks = accepted[index]!.workerPreparation;
@@ -407,11 +386,7 @@ export async function appendSessionTurnInWorker(
           const prepare =
             hooks?.prepareMessageAfterIdempotencyCheckAsync ??
             hooks?.prepareMessageAfterIdempotencyCheck;
-          let message = prepareSessionTurnGoalMessage(
-            append.message,
-            sessionTurnMutation,
-            preparation?.goalId,
-          );
+          let message = append.message;
           if (!facts?.pending && !facts?.existing && prepare) {
             if (hooks?.prepareMessageAfterIdempotencyCheckAsync) {
               append.preparationVersion = preparation?.version;

@@ -209,6 +209,8 @@ export type ActivateSetupInferenceParams = {
   automaticSetup?: true;
   /** Enable and verify access without changing the agent's selected model. */
   selectModel?: boolean;
+  /** First sign-in may select a default only while the target has none. */
+  requireUnconfiguredPrimary?: true;
   /** Acknowledge utility-only activation; older clients must not promote it as primary-ready. */
   modelTarget?: "utility";
   /** Configured agent that owns the route being tested and persisted. */

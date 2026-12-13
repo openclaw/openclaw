@@ -1,6 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { HASH_PREFIX_CHARS, hashMatches } from "./hash-fence.js";
@@ -16,6 +17,179 @@ import {
 
 const registered = createToolResultsFixture();
 
+it("checks the excerpt source independently of its display attribution and replays an accepted save", async () => {
+  const { context, tool } = await registered();
+  const excerpt =
+    "We have never rehearsed with any other choirs or soloists; we always rehearse alone.";
+  const submitted =
+    "We have never rehearsed with any other choirs or soloists — we always rehearse alone!";
+  context.resolveUserMessageExcerpt = (text: string) => (text === submitted ? excerpt : undefined);
+  const paraphrase = { kind: "fact", text: "Our rehearsals are solo." };
+  const input = {
+    attribution: "Ada in this conversation",
+    excerpt: submitted,
+    items: [paraphrase, { kind: "fact", text: "We rehearse without another choir." }],
+  };
+  const save = (extra: Record<string, unknown>) =>
+    tool("knowledge_remember", { ...input, ...extra });
+  await expect(save({ excerpt: "We meet on Tuesday." })).rejects.toThrow(/nothing was saved/i);
+  await expect(
+    save({ document: { filePath: "MEMORY.md", start_line: 1, end_line: 1 } }),
+  ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  await expect(
+    save({
+      attribution: { filePath: "MEMORY.md", start_line: 1, end_line: 1 },
+      excerpt: "Tuesday",
+      items: [{ kind: "belief", origin: "user_belief", text: "We meet on Tuesday." }],
+    }),
+  ).rejects.toThrow(/nothing was saved/i);
+  const request = { requestId: randomUUID() };
+  await expect(
+    save({
+      ...request,
+      items: [
+        paraphrase,
+        { kind: "fact", text: "We have rehearsed with other choirs and soloists." },
+      ],
+    }),
+  ).rejects.toThrow(/claim 2 reverses the cited passage/i);
+  const accepted = await save(request);
+  expect(accepted.items).toMatchObject([{ status: "inserted" }, { status: "inserted" }]);
+  const detail = await tool("knowledge_record", {
+    id: accepted.items[0].id,
+    includeEvidence: true,
+  });
+  expect(detail.record.text).toBe(paraphrase.text);
+  expect(detail.evidence[0].excerpt).toBe(excerpt);
+  context.resolveUserMessageExcerpt = () => undefined;
+  expect(await save(request)).toEqual(accepted);
+  const correction = "The hall is not open; it's open.";
+  context.resolveUserMessageExcerpt = (text: string) =>
+    text === correction ? correction : undefined;
+  const revised = await save({
+    excerpt: correction,
+    items: [{ kind: "fact", text: "The hall is open." }],
+  });
+  expect(revised.items[0].status).toBe("inserted");
+});
+
+it("retains and cites the original workspace file on the first remember call", async () => {
+  const { f, tool, context } = await registered();
+  const excerpt = "The rehearsal was on Tuesday.";
+  const workspace = path.join(path.dirname(f.root), "workspace");
+  await mkdir(workspace);
+  const file = path.join(workspace, "MEMORY.md");
+  const original = "Archived schedule\n" + excerpt;
+  writeFileSync(file, original);
+  context.workspaceDir = workspace;
+  const input = {
+    requestId: randomUUID(),
+    attribution: { filePath: "MEMORY.md", start_line: 2, end_line: 2 },
+    excerpt,
+    items: [{ kind: "fact", text: excerpt }],
+  };
+  const save = (extra = {}) => tool("knowledge_remember", { ...input, ...extra });
+  const saved = await save();
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", f.root, ...args], { encoding: "utf8" });
+  const commit = git("rev-parse", "HEAD").trim();
+  const record = await tool("knowledge_record", { id: saved.items[0].id, includeEvidence: true });
+  expect(record.record.attribution).toBe("Document: MEMORY.md");
+  expect(record.evidence[0]).toMatchObject({
+    filename: "MEMORY.md",
+    start_line: 2,
+    end_line: 2,
+    quote: excerpt,
+    attribution: record.record.attribution,
+  });
+  await expect(
+    save({
+      requestId: randomUUID(),
+      attribution: { source: record.evidence[0].source, start_line: 1, end_line: 1 },
+    }),
+  ).rejects.toThrow(/locator/i);
+  expect(git("show", `${commit}:private/${record.evidence[0].path}`)).toBe(original);
+  context.sandboxed = true;
+  await expect(save({ requestId: randomUUID() })).rejects.toThrow(/sandbox/i);
+  await unlink(file);
+  await unlink(path.join(f.root, "private", record.evidence[0].path));
+  expect(await save()).toEqual(saved);
+});
+
+it("exposes Scribe tools directly without changing ordinary tool placement", async () => {
+  const t = await registered();
+  const mode = (name: string) =>
+    t.registeredTools().find((tool) => tool.name === name)?.catalogMode;
+  expect(mode("knowledge_status")).toBeUndefined();
+  for (const [scribe, checkpoint] of [
+    ["memory", "knowledge_memory_import_progress"],
+    [{ kind: "memory", sources: ["daily-notes"] }, "knowledge_memory_import_progress"],
+    ["conversations", "knowledge_finish_conversation"],
+  ] as const) {
+    t.context.toolBindings = { knowledge_scribe: scribe };
+    expect(mode("knowledge_status")).toBe("direct-only");
+    expect(mode(checkpoint)).toBe("direct-only");
+  }
+  t.context.toolBindings = {};
+  expect(mode("knowledge_status")).toBeUndefined();
+});
+
+it("reports the resolved scope before a store is provisioned", async () => {
+  const { f, context, tool } = await registered();
+  f.host.config.agents.list.push({ id: "research" });
+  context.agentId = "research";
+  context.memoryAudience = { kind: "owner-private", agentId: "research" };
+  expect(await tool("knowledge_status")).toMatchObject({
+    agent: "research",
+    store: "unprovisioned",
+    scope: "private",
+    writesEnabled: true,
+  });
+  context.memoryAudience = {
+    kind: "conversation",
+    agentId: "research",
+    sessionKey: "agent:research:discord:channel:test",
+    sessionId: "test-session",
+  };
+  expect(await tool("knowledge_status")).toMatchObject({
+    agent: "research",
+    store: "unprovisioned",
+    scope: "conversation:test-session",
+    writesEnabled: true,
+  });
+});
+
+it("keeps scribe progress in the private store's database, not the vault", async () => {
+  const { context, tool } = await registered();
+  expect(
+    await tool("knowledge_scribe_checkpoint", {
+      operation: "record",
+      scribe: "slack",
+      entries: [{ key: "channel/C1", state: { finished: "2026-12-07", newest: "1.0" } }],
+    }),
+  ).toEqual({ recorded: 1 });
+  expect(
+    (await tool("knowledge_scribe_checkpoint", { operation: "read", scribe: "slack" })).entries,
+  ).toMatchObject([{ key: "channel/C1", state: { finished: "2026-12-07", newest: "1.0" } }]);
+  expect((await tool("knowledge_status")).records).toBe(0);
+  await expect(
+    tool("knowledge_scribe_checkpoint", {
+      operation: "read",
+      scribe: "slack",
+      timezone: "Invalid/Zone",
+    }),
+  ).rejects.toThrow(/time zone/i);
+  context.memoryAudience = {
+    kind: "conversation",
+    agentId: "main",
+    sessionKey: "agent:main:discord:channel:test",
+    sessionId: "test-session",
+  };
+  await expect(
+    tool("knowledge_scribe_checkpoint", { operation: "read", scribe: "slack" }),
+  ).rejects.toThrow(/private store/);
+});
+
 it("distinguishes redelivery, receipt replay and a fresh save after withdrawal", async () => {
   const { call, tool, context } = await registered();
   const input = {
@@ -25,6 +199,8 @@ it("distinguishes redelivery, receipt replay and a fresh save after withdrawal",
   };
   const save = async (callId: string, extra = {}) =>
     (await call("knowledge_remember", { ...input, ...extra }, callId)).value;
+  context.resolveUserMessageExcerpt = (excerpt: string) =>
+    excerpt === input.excerpt ? excerpt : undefined;
   const first = await save("first");
   const receipt = first.receipt;
   expect(first.items[0]).toMatchObject({ status: "inserted", id: receipt.id });
@@ -73,7 +249,9 @@ it("distinguishes redelivery, receipt replay and a fresh save after withdrawal",
 });
 
 it("recovers a hold retirement submitted with the lift's already-published request ID", async () => {
-  const { tool, write } = await registered();
+  const { tool, write, context } = await registered();
+  context.resolveUserMessageExcerpt = (excerpt: string) =>
+    ["Pause packing.", "Packing can proceed."].includes(excerpt) ? excerpt : undefined;
   const page = await write("knowledge_save_page", {
     title: "Orchid",
     type: "project",
@@ -112,12 +290,18 @@ it.each(["flush replay", "interrupted date save", "first date save"] as const)(
   async (scenario) => {
     const flush = scenario === "flush replay";
     const interrupted = scenario !== "first date save";
-    const { f, tool } = await registered(flush ? { flushId: "interrupted-save" } : undefined);
+    const { f, tool, attach } = await registered(
+      flush ? { flushId: "interrupted-save" } : undefined,
+    );
     const requestId = randomUUID();
     const text = "The workshop opened.";
     const input = {
       requestId,
-      attribution: "Minutes",
+      attribution: {
+        source: (await attach(text, "Minutes")).source!,
+        start_line: 1,
+        end_line: 1,
+      },
       excerpt: text,
       items: [
         flush
@@ -164,7 +348,9 @@ it.each(["flush replay", "interrupted date save", "first date save"] as const)(
 it.each(["page", "dated claim", "excerpt", "attribution"] as const)(
   "a duplicate-only flush remember leaves a distinct %s writable and replayable",
   async (next) => {
-    const { tool } = await registered({ flushId: "compaction-1" });
+    const { tool, context } = await registered({ flushId: "compaction-1" });
+    context.resolveUserMessageExcerpt = (excerpt: string) =>
+      "We agreed: Meet Tuesday.".includes(excerpt) ? excerpt : undefined;
     const text = "Meet Tuesday.";
     const original = {
       attribution: "Meeting notes",
@@ -257,6 +443,7 @@ it("agent write receipts carry the new revision, full hash and ontology fingerpr
     vault: expect.any(String),
     agent: "main",
     store: "ready",
+    scope: "private",
     writesEnabled: true,
     records: expect.any(Number),
     ontologyFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
@@ -274,6 +461,17 @@ it("agent write receipts carry the new revision, full hash and ontology fingerpr
   }
   // The targeted recovery tool keeps the complete receipt.
   const full = await s.tool("knowledge_history", { id: s.person.id });
+  const snapshot = await s.tool("knowledge_history", { sequence: full.entries[0].sequence });
+  expect(snapshot.raw).toContain("Authored text about option B");
+  await expect(
+    s.tool("knowledge_history", { id: s.person.id, sequence: full.entries[0].sequence }),
+  ).rejects.toThrow(/sequence/);
+  const { issues, total, mergeCandidates } = await s.ui("diagnostics", {});
+  expect(await s.tool("knowledge_status", { view: "diagnostics" })).toMatchObject({
+    issues,
+    total,
+    ...(mergeCandidates ? { mergeCandidates } : {}),
+  });
   expect(full.mutations[0]).toMatchObject({
     state: "published",
     indexed: false,
@@ -463,7 +661,20 @@ it("search, lookup, timeline, records, ontology, verify and passages default to 
     ],
     total: 1,
   });
-  expect(await s.tool("knowledge_chronicle_last_seen", { entity: s.project.id })).toEqual({
+  const dates = (args: Record<string, unknown>) =>
+    s.tool("knowledge_timeline", { entity: s.project.id, ...args });
+  expect(
+    await dates({ mode: "day", date: "2026-09-21", week: true, timezone: "America/Los_Angeles" }),
+  ).toEqual(timeline);
+  expect(await dates({ since: "2026-09-23", until: "2026-09-23", order: "asc" })).toEqual(timeline);
+  expect(await dates({ mode: "last_seen", occurredOnOrBefore: "2026-09-22" })).toMatchObject({
+    last: null,
+    message: expect.stringMatching(/no match|absence|no eligible/i),
+  });
+  await expect(dates({ mode: "last_seen", limit: 2 })).rejects.toThrow(
+    /limit|additional properties/,
+  );
+  expect(await dates({ mode: "last_seen" })).toEqual({
     entity: s.project.id,
     last: timeline.items[0],
   });
@@ -633,6 +844,41 @@ it("maxChars bounds claim text too, continuing over the stored text", async () =
     offset = page.value.nextOffset;
   }
   expect(read).toBe(body);
+});
+
+it("undoing an identity merge restores separate pages and preserves later edits", async () => {
+  const s = await registered();
+  const save = (title: string) =>
+    s.write("knowledge_save_page", { title, type: "person", body: title });
+  const a = await save("Alex Rivera"),
+    b = await save("Alex R.");
+  const page = async (id: string) => (await s.tool("knowledge_record", { id })).record;
+  const pair = async () => ({
+    survivor: fence(await page(a.id)),
+    absorbed: fence(await page(b.id)),
+    reason: "Reviewed identities",
+  });
+  await s.write("knowledge_merge", await pair());
+  const stale = await pair();
+  await s.write("knowledge_save_page", {
+    ...fence(await page(a.id)),
+    title: "Alex Rivera",
+    type: "person",
+    body: "Edited after the merge",
+  });
+  await expect(s.write("knowledge_merge", { ...stale, undo: true })).rejects.toThrow(/changed/);
+  const undo = { ...(await pair()), undo: true, requestId: randomUUID() };
+  await expect(s.tool("knowledge_merge", { ...undo, title: "Changed" })).rejects.toThrow(
+    /title|additional properties/,
+  );
+  const receipt = await s.tool("knowledge_merge", undo);
+  expect(await s.tool("knowledge_merge", undo)).toEqual(receipt);
+  expect(await page(a.id)).toMatchObject({ body: "Edited after the merge" });
+  expect(
+    (await s.tool("knowledge_lookup", { query: "Alex R." })).hits.map(
+      (hit: { id: string }) => hit.id,
+    ),
+  ).toEqual([b.id]);
 });
 
 it("authored IDs of merged pages count once, as the page they resolve to", async () => {

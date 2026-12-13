@@ -4,7 +4,7 @@ const mocks = {
   run: vi.fn(),
   list: vi.fn(async () => []),
   migrations: vi.fn(async () => []),
-  sessionWarnings: vi.fn(() => [] as string[]),
+  sessionMigration: vi.fn(() => ({ warnings: [] as string[], historicalNotices: [] as string[] })),
   writeJson: vi.fn(),
   log: vi.fn(),
 };
@@ -42,7 +42,7 @@ const overrides = {
     formatDeferredPluginMigration: () => "",
   },
   "../../commands/doctor-session-sqlite-warnings.js": {
-    readSessionSqliteMigrationWarnings: mocks.sessionWarnings,
+    readSessionSqliteMigrationStatus: mocks.sessionMigration,
   },
   "../../gateway/call.js": { callGateway: async () => ({}) },
   "../../infra/device-identity-async.js": { loadDeviceIdentityIfPresentAsync: async () => null },
@@ -62,7 +62,7 @@ afterEach(() => {
   vi.clearAllMocks();
   mocks.list.mockResolvedValue([]);
   mocks.migrations.mockResolvedValue([]);
-  mocks.sessionWarnings.mockReturnValue([]);
+  mocks.sessionMigration.mockReturnValue({ warnings: [], historicalNotices: [] });
 });
 const lastRun = { runId: "completed-run", status: "succeeded" };
 const delayed = <T>(value: T, ms: number) =>
@@ -111,7 +111,10 @@ it("retains completed history when owed-step enrichment exceeds the overall dead
     started.resolve();
     return new Promise(() => {});
   });
-  mocks.sessionWarnings.mockReturnValue(["Retained migration needs repair."]);
+  mocks.sessionMigration.mockReturnValue({
+    warnings: ["Retained migration needs repair."],
+    historicalNotices: [],
+  });
   vi.useFakeTimers();
   const pending = updateStatusCommand({ json: true });
   await started.promise;
@@ -137,7 +140,10 @@ it("retains history and settled warnings when another migration reader exceeds t
     started.resolve();
     return new Promise(() => {});
   });
-  mocks.sessionWarnings.mockReturnValue(["Retained migration needs repair."]);
+  mocks.sessionMigration.mockReturnValue({
+    warnings: ["Retained migration needs repair."],
+    historicalNotices: [],
+  });
   vi.useFakeTimers();
   const pending = updateStatusCommand({ json: true });
   await started.promise;

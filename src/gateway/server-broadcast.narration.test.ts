@@ -6,14 +6,14 @@ import { chatWireProjection } from "./server-chat-live-text.js";
 import { createSessionMessageSubscriberRegistry } from "./server-chat-state.js";
 
 const key = "agent:main:narrated";
-const peer = (id: string) =>
+const peer = (id: string, extraCaps: string[] = []) =>
   createBroadcastPeer<{
     runId: string;
     sessionKey?: string;
     agentId?: string;
     text?: string;
     state?: string;
-  }>(id, true, { caps: [GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS] });
+  }>(id, true, { caps: [GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS, ...extraCaps] });
 const activity = (stream: string, data: unknown, runId = "run") => ({
   sessionKey: key,
   runId,
@@ -31,10 +31,10 @@ function chat(text: string, state = "delta", runId = "run") {
   };
 }
 
-function harness() {
+function harness(narrationCaps: string[] = []) {
   vi.useFakeTimers();
   vi.setSystemTime(0);
-  const narration = peer("narration");
+  const narration = peer("narration", narrationCaps);
   const foreground = peer("foreground");
   const subscribers = createSessionMessageSubscriberRegistry();
   subscribers.subscribe("narration", key, { mode: "narration" });
@@ -108,6 +108,27 @@ describe("narration delivery through the Gateway broadcaster", () => {
         payload,
         payload,
       ]);
+    },
+  );
+
+  it.each(["agent", "session.tool"])(
+    "gives narration precedence over compact %s progress, and a live-output lease over both",
+    (event) => {
+      const h = harness([GATEWAY_CLIENT_CAPS.COMPACT_TOOL_EVENTS]);
+      const identity = { phase: "update", name: "exec", toolCallId: "call" };
+      const payload = activity("tool", {
+        ...identity,
+        args: { command: "printf progress" },
+        partialResult: { text: "progress" },
+      });
+      h.broadcast(event, payload);
+      expect(h.narration.frames[0]?.payload).toEqual(activity("tool", identity));
+      h.subscribers.subscribe("narration", key, {
+        subscriptionId: "chat",
+        includeLiveToolOutput: true,
+      });
+      h.broadcast(event, payload);
+      expect(h.narration.frames[1]?.payload).toEqual(payload);
     },
   );
 

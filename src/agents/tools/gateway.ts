@@ -27,6 +27,7 @@ import {
   type OperatorScope,
 } from "../../gateway/method-scopes.js";
 import { getOperatorApprovalRuntimeToken } from "../../gateway/operator-approval-runtime-token.js";
+import { readOperatorToolGatewayAuthority } from "../../gateway/operator-tool-gateway-authority.js";
 import {
   claimAgentRunApprovalAuthority,
   getActiveAgentRunDelegatedAuthority,
@@ -54,7 +55,8 @@ export type GatewayCallOptions = {
 
 /** Presentation hint from the admitted operator source; RPC admission remains authoritative. */
 export function readGatewayToolOperatorScopes(): readonly string[] | undefined {
-  const authority = getGatewayToolCallerIdentity()?.operatorAuthority;
+  const authority =
+    getGatewayToolCallerIdentity()?.operatorAuthority ?? readOperatorToolGatewayAuthority();
   return authority ? [...authority.scopes] : undefined;
 }
 
@@ -484,6 +486,11 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     throw new Error("Gateway dispatch authority requires version 2 and a synchronous assertion");
   }
   const inProcess = hasInProcessGatewayToolCaller();
+  // A direct operator tool call runs inside the Gateway that admitted it. A new connection
+  // would carry the configured credential instead of the caller's own scopes.
+  if (!inProcess && readOperatorToolGatewayAuthority()) {
+    throw new Error(`The Gateway that admitted this tool call is unavailable for ${method}.`);
+  }
   const gateway = resolveGatewayOptions(opts);
   const resolveGatewayContext = getGatewayToolCallerIdentity()?.gatewayContextResolver;
   const callParams = attachNodeInvokeTurnSource(method, params);

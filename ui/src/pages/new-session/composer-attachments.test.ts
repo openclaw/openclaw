@@ -110,7 +110,7 @@ it.each(["owner", "tile"] as const)(
     expect([...container.querySelectorAll(".chat-attachment-thumb")]).toEqual([tiles[0], tiles[2]]);
     expect(container.querySelector(".chat-attachment-error")).toBeNull();
     expect(notify).toHaveBeenCalledExactlyOnceWith({
-      message: "Could not attach file. Try again.",
+      message: "Couldn’t attach this file. Try adding it again.",
       placement: "top-center",
       severity: "error",
     });

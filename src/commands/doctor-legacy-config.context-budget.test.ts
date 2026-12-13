@@ -2,11 +2,15 @@
 // oxfmt-ignore
 import { useDoctorLegacyConfigFixture } from "./doctor/shared/legacy-config-fixture.test-support.js";
 import { expect, it } from "vitest";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { applyLegacyDoctorMigrations } from "./doctor/shared/legacy-config-compat.js";
 import { normalizeCompatibilityConfigValues as normalizeConfig } from "./doctor/shared/legacy-config-core-migrate.js";
 
 async function migrateConfig(config: unknown) {
-  const early = applyLegacyDoctorMigrations(config, { sourceConfigBeforeMigrations: config });
+  const early = applyLegacyDoctorMigrations(config, {
+    sourceConfigBeforeMigrations: config,
+    pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+  });
   const normalized = await normalizeConfig(early.next ?? config);
   return {
     ...normalized,

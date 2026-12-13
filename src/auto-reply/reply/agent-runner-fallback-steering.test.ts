@@ -364,6 +364,7 @@ describe("ordinary steering into automatic model fallback", () => {
     "collaborative-automatic",
     "collaborative-pinned-selection",
     "collaborative-locked-selection",
+    "collaborative-bot-sender",
     "explicit-steer-same-requester",
     "explicit-steer-cross-profile",
     "policy-fallback",
@@ -613,6 +614,7 @@ describe("ordinary steering into automatic model fallback", () => {
                   : "shared-steering-chat",
                 SenderId: run.run.senderId,
                 SenderName: run.run.senderName,
+                SenderIsBot: scenario === "collaborative-bot-sender" ? true : undefined,
                 GatewayClientCaps: run.run.clientCaps,
                 GatewayUiCommandTarget: run.run.gatewayUiCommandTarget,
                 // The command handler rewrites the prompt but retains the explicit turn facts.
