@@ -115,6 +115,36 @@ describe("managed orphan branch cleanup", () => {
     ]);
   });
 
+  it("skips automatic branch inventory in a source a sandbox can write", async () => {
+    await materialize("attached");
+    await git(repo, "branch", "openclaw/orphan");
+    const writable = new ManagedWorktreeService({
+      env,
+      getConfig: () => ({
+        worktreeAcceleration: false,
+        agents: {
+          entries: {
+            main: { workspace: repo, sandbox: { mode: "all", workspaceAccess: "rw" } },
+          },
+        },
+      }),
+    });
+    const execute = vi.spyOn(gitExec, "executeGitCommand");
+    const inventoried = () =>
+      execute.mock.calls.some(
+        ([cwd, args]) =>
+          path.resolve(cwd) === path.resolve(repo) && args.includes("refs/heads/openclaw/"),
+      );
+
+    await writable.gc({ automatic: true });
+    expect(inventoried()).toBe(false);
+    expect(await git(repo, "branch", "--list", "openclaw/orphan")).toBe("openclaw/orphan");
+
+    await writable.gc();
+    expect(inventoried()).toBe(true);
+    expect(await git(repo, "branch", "--list", "openclaw/orphan")).toBe("");
+  });
+
   it("revalidates caller authority after awaited Git admission", async () => {
     await git(repo, "branch", "openclaw/late");
     const reached = createDeferred();
