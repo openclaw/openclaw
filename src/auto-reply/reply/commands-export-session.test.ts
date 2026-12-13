@@ -1,4 +1,3 @@
-// Tests session and trajectory export command packaging, filesystem writes, and approval routing.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
