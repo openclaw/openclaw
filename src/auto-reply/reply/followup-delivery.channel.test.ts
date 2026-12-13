@@ -541,6 +541,14 @@ describe("follow-up delivery channel boundary", () => {
       expected: "11",
     },
     {
+      name: "old WhatsApp queue entry retains its allowed reply anchor",
+      origin: "whatsapp",
+      mode: "batched",
+      policy: { implicitCurrentMessage: "allow" },
+      legacyUnknownIdChannel: true,
+      expected: "11",
+    },
+    {
       name: "channel-owned policy with a foreign ID",
       origin: "imessage",
       source: "discord",
@@ -561,7 +569,13 @@ describe("follow-up delivery channel boundary", () => {
     };
     const slack = createChannelPlugin("slack");
     slack.threading = owned.threading;
-    register(owned, slack, createChannelPlugin("telegram"), createChannelPlugin("tlon"));
+    register(
+      owned,
+      slack,
+      createChannelPlugin("telegram"),
+      createChannelPlugin("tlon"),
+      createChannelPlugin("whatsapp"),
+    );
     const channel = testCase.origin ?? "telegram";
     const turn = createTurn(testCase.source ?? channel, channel);
     turn.queued.originatingTo = "123";

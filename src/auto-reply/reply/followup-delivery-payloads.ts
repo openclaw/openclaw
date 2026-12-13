@@ -12,7 +12,10 @@ import type { OriginatingChannelType } from "../templating.js";
 import type { ReplyPayload, ReplyThreadingPolicy } from "../types.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
 import { resolveFollowupReplyOrigin, resolveOriginMessageProvider } from "./origin-routing.js";
-import { resolveFollowupReplyAnchor } from "./queue/delivery-context.js";
+import {
+  resolveFollowupReplyAnchor,
+  resolveFollowupSourceMessageId,
+} from "./queue/delivery-context.js";
 import { applyReplyTagsToPayload } from "./reply-payloads-base.js";
 import { filterMessagingToolReplyPayload } from "./reply-payloads-dedupe.js";
 import {
@@ -70,14 +73,19 @@ export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
     (channel && getChannelPlugin(channel)?.threading?.resolveReplyTransport
       ? origin.transportCurrentMessageId
       : undefined);
+  const anchorMessageId =
+    origin.currentMessageId ??
+    (turn.queued.messageIdChannel === undefined && !turn.queued.run.inputProvenance?.sourceChannel
+      ? resolveFollowupSourceMessageId(turn.queued)
+      : undefined);
   return {
     cfg: turn.config,
     currentMessageId,
     // Resolve standalone anchors before dedupe and first-mode consumption, not on every send.
     implicitReplyToId:
-      turn.queued.prepareQueuedOriginReply && currentMessageId
-        ? currentMessageId
-        : !turn.queued.originatingReplyToId && currentMessageId
+      turn.queued.prepareQueuedOriginReply && anchorMessageId
+        ? anchorMessageId
+        : !turn.queued.originatingReplyToId && anchorMessageId
           ? resolveFollowupReplyAnchor(turn.queued)
           : undefined,
     messageProvider: turn.queued.run.messageProvider,
