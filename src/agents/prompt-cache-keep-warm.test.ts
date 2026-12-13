@@ -295,7 +295,6 @@ describe("keep-warm eligibility", () => {
     delegationInput?: "none" | "run tagged";
     batchYielded?: true;
     pings?: number;
-    /** The earlier replies wrote this many tokens to a 5-minute cache. */
     earlierCacheWrite5m?: number;
     direct?: true;
     awaiting?: "none" | "command" | "retired";
@@ -1058,9 +1057,7 @@ describe("keep-warm eligibility", () => {
     baseUrl: "https://api.anthropic.com",
   };
   it.each([
-    // Replies on this route show a documented lifetime, but its transport sends no prewarm.
     ["a transport without prewarm", { api: "openai-completions" as const }, undefined, 0],
-    // Earlier replies wrote a 5-minute cache; another transport would answer a prewarm.
     [
       "a transport without prewarm after cache writes",
       { api: "bedrock-converse-stream" as const },
@@ -1068,10 +1065,8 @@ describe("keep-warm eligibility", () => {
       10,
     ],
     ["disabled retention", {}, { cacheRetention: "none" }, 0],
-    // Without cache markers a prewarm renews nothing, whatever earlier replies wrote.
     ["disabled retention after cache writes", anthropic, { cacheRetention: "none" }, 10],
     ["a lifetime longer than an hour", {}, { promptCacheTtl: "12h" }, 0],
-    // The control: Anthropic Messages renews the tier its replies wrote.
     ["anthropic-messages after cache writes", anthropic, { cacheRetention: "short" }, 10],
   ])("decides the prewarm on %s", async (label, modelOverride, params, earlierCacheWrite5m) => {
     await withSessionState("keep-warm-unrenewable", async ({ scope, state: fixtureState }) => {
@@ -1102,7 +1097,6 @@ describe("keep-warm eligibility", () => {
           },
         });
         vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
-        // Written 5-minute caches come due one minute before they expire.
         vi.spyOn(Date, "now").mockReturnValue(
           replyTs + (earlierCacheWrite5m ? 4 : 28) * 60_000 + 1_000,
         );

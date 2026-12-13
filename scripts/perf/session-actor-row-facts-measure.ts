@@ -1,4 +1,3 @@
-// Run on the approved benchmark host with Node 26 and --import ./scripts/tsx.mjs.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -14,7 +13,6 @@ import type { InternalSessionEntry } from "../../src/config/sessions/types.js";
 import type { SamplingProfile } from "../../src/logging/diagnostic-heap-profile.js";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
-// Node's declarations omit samples that the current V8 protocol always returns.
 declare module "node:inspector" {
   namespace HeapProfiler {
     interface SamplingHeapProfile {
@@ -244,7 +242,6 @@ try {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
   const allBytes = allocatedBytes(profile.head);
   const attributedBytes = ownerBytes(profile.head);
-  // Separate timings from allocation sampling overhead, which scales with allocation volume.
   const latency = Array.from({ length: iterations }, () => 0);
   await inspector.post("HeapProfiler.collectGarbage");
   const gc = new GCProfiler();
