@@ -6,6 +6,7 @@ import {
   type SessionFileEntry,
   type SessionsFilesAssetsResult,
 } from "../../../packages/gateway-protocol/src/schema/sessions.js";
+import { resolveToCwd } from "../../agents/sessions/tools/path-utils.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import { resolveSessionFileReadTarget, type SessionFileReadBoundary } from "./session-file-read.js";
 import { resolveRepositoryArtifactPath } from "./session-repository-artifacts.js";
@@ -93,7 +94,7 @@ async function readAsset(
   if (!params.root) {
     return "not_found";
   }
-  const documentDirectory = path.dirname(path.resolve(params.root, params.path));
+  const documentDirectory = path.dirname(resolveToCwd(params.path, params.root));
   const target = await resolveSessionFileReadTarget(
     params,
     path.resolve(documentDirectory, relativePath),

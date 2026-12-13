@@ -43,10 +43,11 @@ export function deviceFolderAssetPath(
 ): string | undefined {
   const document =
     folderPath(folder) === path.win32 ? documentPath.replaceAll("\\", "/") : documentPath;
-  const joined = path.posix.join(path.posix.dirname(document), relativePath);
   if (deviceFolderHomeReference(documentPath, folder)) {
-    return /^~\/./.test(joined) ? joined : undefined;
+    const fromHome = path.posix.join(path.posix.dirname(document.slice(2)), relativePath);
+    return fromHome === "." ? undefined : `~/${fromHome}`;
   }
+  const joined = path.posix.join(path.posix.dirname(document), relativePath);
   return path.posix.isAbsolute(joined) ||
     path.win32.isAbsolute(joined) ||
     joined === ".." ||

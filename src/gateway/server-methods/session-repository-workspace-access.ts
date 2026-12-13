@@ -292,6 +292,7 @@ export async function resolveDeviceFolderWorkspaceAccess(
         : Boolean(
             opened &&
             (expectedPath === opened ||
+              opened.endsWith(`/${expectedPath}`) ||
               (expectedPath.endsWith(`/${opened}`) &&
                 folderPath.endsWith(`/${expectedPath.slice(0, -opened.length - 1)}`))),
           );

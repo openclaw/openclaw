@@ -911,9 +911,56 @@ it("opens a home reference that leaves home for the device folder", async () => 
     );
   });
   expect((await files.ok("get", `${home}@report.txt`)).file.content).toBe("literal at\n");
+  fs.mkdirSync(workspaceFile("docs"));
+  writeFile("docs/index.html", '<link rel="stylesheet" href="style.css">');
+  writeFile("docs/style.css", "body { color: teal; }\n");
+  const { assets } = await files.ok("assets", {
+    path: `${home}docs/index.html`,
+    refs: ["style.css"],
+  });
+  expect(assets).toEqual([
+    expect.objectContaining({ content: Buffer.from("body { color: teal; }\n").toString("base64") }),
+  ]);
   const download = await files.ok("download", `${home}@report.txt`, undefined, connection);
   expect(Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString()).toBe(
     "literal at\n",
+  );
+});
+
+it("opens a home @ file in a device folder that contains home", async () => {
+  using connection = createSessionFileDownloadClient();
+  sessionKey = "agent:main:dashboard:device-folder-contains-home";
+  placementDir = "/home";
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey },
+    {
+      sessionId,
+      deviceFolder: { deviceId: "paired-device", path: placementDir },
+      lifecycleRevision,
+      updatedAt: Date.now(),
+    },
+  );
+  fs.mkdirSync(workspaceFile("alex"));
+  writeFile("alex/@report.txt", "literal at\n");
+  writeFile("alex/report.txt", "sibling\n");
+  const currentReader = run.getMockImplementation()!;
+  const homeReader = (target: string) => async (command: Parameters<typeof currentReader>[0]) => {
+    const input = JSON.parse(command.input!);
+    return currentReader(
+      input.path === "~/@report.txt"
+        ? { ...command, input: JSON.stringify({ ...input, path: target }) }
+        : command,
+    );
+  };
+  run.mockImplementation(homeReader("./alex/@report.txt"));
+  expect((await files.ok("get", "~/@report.txt")).file.content).toBe("literal at\n");
+  const download = await files.ok("download", "~/@report.txt", undefined, connection);
+  expect(Buffer.from((await connection.fetch(download.url)).body as Uint8Array).toString()).toBe(
+    "literal at\n",
+  );
+  run.mockImplementation(homeReader("./alex/report.txt"));
+  await expect(files.request("get", "~/@report.txt")).rejects.toThrow(
+    "rename the file without the leading @",
   );
 });
 

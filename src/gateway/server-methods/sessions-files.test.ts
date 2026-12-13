@@ -670,6 +670,26 @@ describe("sessions.files RPC handlers", () => {
     );
   });
 
+  it("reads a home document's assets from home, and a literal ~ document's beside it", async () => {
+    const project = path.basename(workspaceRoot);
+    const html = '<link rel="stylesheet" href="style.css">';
+    writeWorkspaceFile(workspaceRoot, "docs/index.html", html);
+    writeWorkspaceFile(workspaceRoot, "docs/style.css", "home\n");
+    writeWorkspaceFile(workspaceRoot, `~/${project}/docs/index.html`, html);
+    writeWorkspaceFile(workspaceRoot, `~/${project}/docs/style.css`, "literal\n");
+    await withEnvAsync(
+      { HOME: path.dirname(workspaceRoot), OPENCLAW_HOME: path.dirname(workspaceRoot) },
+      async () => {
+        const css = async (document: string) =>
+          (await files.ok("assets", { path: document, refs: ["style.css"] })).assets.map(
+            (asset: { content: string }) => Buffer.from(asset.content, "base64").toString(),
+          );
+        expect(await css(`~/${project}/docs/index.html`)).toEqual(["home\n"]);
+        expect(await css(`./~/${project}/docs/index.html`)).toEqual(["literal\n"]);
+      },
+    );
+  });
+
   it("saves a literal ~ folder file without writing its home sibling", async () => {
     writeWorkspaceFile(workspaceRoot, "report.txt", "same\n");
     writeWorkspaceFile(workspaceRoot, "~/report.txt", "same\n");

@@ -361,7 +361,9 @@ describe("session workspace file reference resolution", () => {
         `${prefix}docs\\archive/report.md`,
         expect.anything(),
       );
-      expect((await loadedSidebarContent(state)).rawText).toBe("# Literal folder report");
+      expect(await loadedSidebarContent(state)).toMatchObject({
+        rawText: "# Literal folder report",
+      });
     },
   );
 
