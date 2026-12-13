@@ -1,5 +1,39 @@
-import { expect, it } from "vitest";
-import { createCleanupExpiryError } from "./service-child-cleanup-deadline.js";
+import { performance } from "node:perf_hooks";
+import { expect, it, vi } from "vitest";
+import {
+  createCleanupExpiryError,
+  createServiceChildCleanupDeadline,
+} from "./service-child-cleanup-deadline.js";
+
+it.each([false, true])(
+  "bounds hard retirement to a live shutdown budget (settled=%s)",
+  (settled) => {
+    vi.useFakeTimers();
+    const clock = vi.spyOn(performance, "now").mockImplementation(Date.now);
+    try {
+      const events: string[] = [];
+      const deadline = createServiceChildCleanupDeadline({
+        enabled: () => true,
+        force: () => events.push("soft"),
+        forceHard: () => events.push("hard"),
+        expire: () => events.push("expired"),
+      });
+      deadline.begin({ deadline: Date.now() + 4_000, warn() {} });
+      vi.advanceTimersByTime(2_001);
+      expect(events).toEqual(["soft"]);
+      if (settled) {
+        deadline.clear();
+      }
+      vi.advanceTimersByTime(1_010);
+      expect(events).toEqual(settled ? ["soft"] : ["soft", "hard"]);
+      vi.advanceTimersByTime(1_000);
+      expect(events).toEqual(settled ? ["soft"] : ["soft", "hard", "expired"]);
+    } finally {
+      clock.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it.each([false, true])(
   "retains structured cleanup diagnostics without widening serialized payloads (signal=%s)",

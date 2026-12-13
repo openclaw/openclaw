@@ -1,7 +1,37 @@
-import type { Readable } from "node:stream";
+import type { ChildProcess } from "node:child_process";
+import type { Readable, Writable } from "node:stream";
 import { createAwaitedDecodedOutput, onDecodedOutput } from "../decoded-output.js";
+import { pipeProcessOutput } from "../pipe-output.js";
 
 const PUSHED_OUTPUT_BUFFER_LIMIT_BYTES = 256 * 1024;
+
+/** Bind the host's output callbacks to its exact relay streams. */
+export function createServiceChildHostOutput(
+  child: Pick<ChildProcess, "stdout" | "stderr">,
+  params: { stdoutConsumption?: "awaited"; stderrDestination?: Writable },
+  outputFailure: (stream: "stdout" | "stderr", error: Error) => void,
+  forceAfterDrainFailure: () => void,
+) {
+  const stdoutRelay = createOutputRelay(
+    child.stdout ?? undefined,
+    false,
+    params.stdoutConsumption === "awaited" ? forceAfterDrainFailure : undefined,
+    (error) => outputFailure("stdout", error),
+  );
+  const stderrRelay = createOutputRelay(
+    child.stderr ?? undefined,
+    Boolean(params.stderrDestination),
+    undefined,
+    (error) => outputFailure("stderr", error),
+  );
+  const unpipeStderr =
+    child.stderr && params.stderrDestination
+      ? pipeProcessOutput(child.stderr, params.stderrDestination, (error) =>
+          outputFailure("stderr", error),
+        )
+      : undefined;
+  return { stdoutRelay, stderrRelay, unpipeStderr };
+}
 
 export function createOutputRelay(
   stream?: Readable,

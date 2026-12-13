@@ -6,7 +6,6 @@ import { toErrorObject } from "../../infra/errors.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { sleep } from "../../utils/sleep.js";
 import { joinProcessCompletionAndOutput } from "../decoded-output.js";
-import { pipeProcessOutput } from "../pipe-output.js";
 import {
   createServiceChildControlSender,
   spawnServiceChildRelay,
@@ -18,7 +17,7 @@ import {
 } from "./service-child-cleanup-deadline.js";
 import { readServiceChildControl } from "./service-child-control-reader.js";
 import { isOwnedProcessGroupGone } from "./service-child-group-ownership.js";
-import { createOutputRelay } from "./service-child-output-relay.js";
+import { createServiceChildHostOutput } from "./service-child-output-relay.js";
 import {
   readServiceChildMessage,
   type ServiceChildAnchorMessage,
@@ -36,6 +35,7 @@ import {
 import {
   createServiceChildRelayRetirement,
   retainServiceChildNativeCustody,
+  retireUnresponsiveDirectAnchor,
   stopServiceChildOwner,
 } from "./service-child-relay-retirement.js";
 import type { AwaitedStdoutConsumer, ProcessAdapterStartup } from "./types.js";
@@ -86,26 +86,12 @@ export async function createServiceChildRelayAdapter(
     events.emitError(error, stream);
     settleWait();
   };
-  const stdoutRelay = createOutputRelay(
-    child.stdout ?? undefined,
-    false,
-    params.stdoutConsumption === "awaited"
-      ? () => requestedSignal !== "SIGKILL" && kill("SIGKILL")
-      : undefined,
-    (error) => outputFailure("stdout", error),
+  const { stdoutRelay, stderrRelay, unpipeStderr } = createServiceChildHostOutput(
+    child,
+    params,
+    outputFailure,
+    () => requestedSignal !== "SIGKILL" && kill("SIGKILL"),
   );
-  const stderrRelay = createOutputRelay(
-    child.stderr ?? undefined,
-    Boolean(params.stderrDestination),
-    undefined,
-    (error) => outputFailure("stderr", error),
-  );
-  const unpipeStderr =
-    child.stderr && params.stderrDestination
-      ? pipeProcessOutput(child.stderr, params.stderrDestination, (error) =>
-          events.emitError(error, "stderr"),
-        )
-      : undefined;
   if (!params.terminateOnHostLoss) {
     child.stdin?.on("error", (error) => events.emitError(error, "stdin"));
   }
@@ -250,6 +236,17 @@ export async function createServiceChildRelayAdapter(
     enabled: () => !useWindowsJobAnchor && !completionSettled,
     expire: expireCleanup,
     force: () => kill("SIGKILL"),
+    // The direct Linux native anchor was spawned into its own group. Neither a
+    // relay's diagnostic PID nor custody handed to another owner carries that authority.
+    ...(useLinuxSubreaper && !custody && !params.ownedWorker && !params.releaseOnRootExit
+      ? {
+          forceHard: () => {
+            if (!handOff.receipt && !completionSettled) {
+              retireUnresponsiveDirectAnchor(child, anchorPid, state, control, loseIdentity);
+            }
+          },
+        }
+      : {}),
   });
   const recordControlError = (error: unknown) => {
     // A broken write cannot replace the receipt and native extinction join.

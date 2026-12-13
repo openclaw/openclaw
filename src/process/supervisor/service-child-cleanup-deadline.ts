@@ -7,6 +7,7 @@ export function createServiceChildCleanupDeadline(params: {
   enabled: () => boolean;
   expire: () => void;
   force: () => void;
+  forceHard?: () => void;
 }) {
   let deadline: number | undefined;
   let startedAt: number | undefined;
@@ -14,6 +15,8 @@ export function createServiceChildCleanupDeadline(params: {
   let expiryTimer: NodeJS.Timeout | undefined;
   let expiryPoll: NodeJS.Immediate | undefined;
   let escalationTimer: NodeJS.Timeout | undefined;
+  let hardTimer: NodeJS.Timeout | undefined;
+  let hardPoll: NodeJS.Immediate | undefined;
   const clear = () => {
     clearTimeout(expiryTimer);
     expiryTimer = undefined;
@@ -21,6 +24,10 @@ export function createServiceChildCleanupDeadline(params: {
     expiryPoll = undefined;
     clearTimeout(escalationTimer);
     escalationTimer = undefined;
+    clearTimeout(hardTimer);
+    hardTimer = undefined;
+    clearImmediate(hardPoll);
+    hardPoll = undefined;
   };
   const begin = (shutdownBudget?: ProcessCleanupBudget) => {
     // Shutdown may adopt cleanup already started by a receipt. Accept that
@@ -36,8 +43,30 @@ export function createServiceChildCleanupDeadline(params: {
     const remainingMs = budget ? Math.max(0, deadline - now) : GRACEFUL_CANCEL_TIMEOUT_MS;
     if (budget) {
       // Leave time to observe native exit after escalation on a short stop budget.
+      const forceHard = params.forceHard;
       escalationTimer = setTimeout(
-        params.force,
+        () => {
+          if (forceHard && deadline !== undefined) {
+            const untilExpiry = Math.max(0, deadline - performance.now());
+            if (untilExpiry > 0) {
+              hardTimer = setTimeout(
+                () => {
+                  hardPoll = setImmediate(() => {
+                    if (
+                      deadline !== undefined &&
+                      performance.now() < deadline &&
+                      params.enabled()
+                    ) {
+                      forceHard();
+                    }
+                  });
+                },
+                Math.min(GRACEFUL_CANCEL_TIMEOUT_MS, untilExpiry / 2),
+              );
+            }
+          }
+          params.force();
+        },
         Math.min(GRACEFUL_CANCEL_TIMEOUT_MS, remainingMs / 2),
       );
     }

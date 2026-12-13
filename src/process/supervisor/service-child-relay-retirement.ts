@@ -3,6 +3,7 @@ import { performance } from "node:perf_hooks";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { BrokerChild } from "../spawn-broker/child.js";
 import { sendServiceChildMessage } from "./service-child-protocol.js";
 import type { ProcessCleanupResult } from "./types.js";
 
@@ -48,6 +49,39 @@ export function retainServiceChildNativeCustody(params: {
         signal: "SIGKILL",
       }),
   };
+}
+
+/** Retire only a still-owned direct anchor; this cannot certify descendant extinction. */
+export function retireUnresponsiveDirectAnchor(
+  owner: ChildProcess,
+  anchorPid: number | undefined,
+  state: "starting" | "active" | "closing" | "closed" | "identity-lost",
+  control: { destroy(): unknown } | null,
+  loseIdentity: (message: string) => void,
+): void {
+  const pid = owner.pid;
+  if (
+    owner instanceof BrokerChild ||
+    !pid ||
+    pid !== anchorPid ||
+    owner.exitCode !== null ||
+    owner.signalCode !== null ||
+    (state !== "starting" && state !== "active")
+  ) {
+    return;
+  }
+  try {
+    loseIdentity("anchor did not answer forced cancellation");
+  } finally {
+    control?.destroy();
+    owner.stdout?.destroy();
+    owner.stderr?.destroy();
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      owner.kill("SIGKILL");
+    }
+  }
 }
 
 /** Retain admitted transport for cancellation; transport loss asks the native owner to drain. */

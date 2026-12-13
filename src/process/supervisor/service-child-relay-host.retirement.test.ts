@@ -15,6 +15,26 @@ import type {
   ServiceChildControlMessage,
 } from "./service-child-protocol.js";
 import { createServiceChildRelayAdapter } from "./service-child-relay-host.js";
+import { retireUnresponsiveDirectAnchor } from "./service-child-relay-retirement.js";
+
+it("hard-retires only a still-owned direct anchor and closes its streams", () => {
+  const groupKill = vi.spyOn(process, "kill").mockImplementation(() => true);
+  const control = { destroy: vi.fn() };
+  const stdout = { destroy: vi.fn() };
+  const stderr = { destroy: vi.fn() };
+  const child = { pid: 4242, exitCode: null, signalCode: null, stdout, stderr, kill: vi.fn() };
+  const loseIdentity = vi.fn();
+  retireUnresponsiveDirectAnchor(child as never, 4243, "active", control, loseIdentity);
+  retireUnresponsiveDirectAnchor(child as never, 4242, "closing", control, loseIdentity);
+  expect(groupKill).not.toHaveBeenCalled();
+  expect(loseIdentity).not.toHaveBeenCalled();
+  retireUnresponsiveDirectAnchor(child as never, 4242, "active", control, loseIdentity);
+  expect(loseIdentity).toHaveBeenCalledOnce();
+  expect(control.destroy).toHaveBeenCalledOnce();
+  expect(stdout.destroy).toHaveBeenCalledOnce();
+  expect(stderr.destroy).toHaveBeenCalledOnce();
+  expect(groupKill).toHaveBeenCalledExactlyOnceWith(-4242, "SIGKILL");
+});
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
