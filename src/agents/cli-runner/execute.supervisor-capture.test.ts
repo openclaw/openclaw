@@ -1,5 +1,3 @@
-// Covers CLI execution paths where the process supervisor keeps stdout capture
-// disabled and the runner must parse streamed chunks without relying on tails.
 import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { buildExternalRunFailureReply } from "../../auto-reply/reply/agent-runner-failure-reply.js";
@@ -271,8 +269,7 @@ beforeEach(() => {
   vi.unstubAllEnvs();
   resetAgentEventsForTest();
   resetDiagnosticEventsForTest();
-  supervisorSpawnMock.mockReset(); // These contexts bypass preparation, which normally loads the provider owner.
-  // Unknown CLI errors must not materialize bundled plugins inside this fixture.
+  supervisorSpawnMock.mockReset();
   const registry = createEmptyPluginRegistry();
   registry.providers.push({
     pluginId: "fixture-cli-provider",
@@ -321,7 +318,6 @@ function createDiagnosticFixture() {
     },
   };
 }
-// Restore process-global state before the next isolate=false test file observes it.
 async function withDiagnosticsEnabled<T>(
   run: (fixture: ReturnType<typeof createDiagnosticFixture>) => Promise<T>,
 ): Promise<T> {
@@ -623,8 +619,7 @@ it("rejects fragmented text one byte over the parse limit", async () => {
 it("parses oversized resume JSONL output from the effective resume output mode", async () => {
   const largeToolEvent = streamDelta({ type: "tool_delta", text: "x".repeat(2 * 1024 * 1024) });
   const resultEvent = terminal("resumed answer", "resume-jsonl-session");
-  const context = buildPreparedCliRunContext({ output: "text", provider: "resume-jsonl-cli" }); // Resume can switch the backend from text to JSONL, so the executor must
-  // derive parser mode from the effective resume config instead of the base.
+  const context = buildPreparedCliRunContext({ output: "text", provider: "resume-jsonl-cli" });
   Object.assign(context.preparedBackend.backend, {
     jsonlDialect: "claude-stream-json" as const,
     resumeArgs: ["resume", "{sessionId}"],
@@ -637,8 +632,6 @@ it("parses oversized resume JSONL output from the effective resume output mode",
 });
 
 it("classifies failed stderr from the retained prefix (clipped UTF-8: true)", async () => {
-  // The error classifier needs the retained parse buffer; the human-facing
-  // diagnostic tail may contain only noise once stdout grows large.
   const errorPrefix = "429 rate limit exceeded: ";
   const noisyTail = "x".repeat(1024 * 1024 - Buffer.byteLength(errorPrefix) - 1);
   const expectedMessage = `${errorPrefix}${noisyTail}\uFFFD`;
@@ -647,7 +640,7 @@ it("classifies failed stderr from the retained prefix (clipped UTF-8: true)", as
     emit?.(errorPrefix);
     for (let offset = 0; offset < noisyTail.length; offset += 4093) {
       emit?.(noisyTail.slice(offset, offset + 4093));
-    } // Only the first byte of this code point fits in the retained prefix.
+    }
     emit?.("🙂");
     emit?.("discarded after the prefix");
     input.onStdout?.("Credit balance is too low");
@@ -874,7 +867,6 @@ it("composes plugin-owned JSONL parsing into the production executor", async () 
       usage: { input: 4, output: 2, total: 6 },
     },
   ];
-  // Only the plugin parser understands these opaque JSONL records.
   const events = new Map(parsed.map((event, index) => [JSON.stringify({ index }), event]));
   const parseJsonlEvent: CliBackendParseJsonlEvent = (line) => events.get(line);
   mockOutput([...events.keys()].map((line) => `${line}\n`));
@@ -929,8 +921,6 @@ it("composes plugin-owned JSONL parsing into the production executor", async () 
 });
 
 it("streams native thinking snapshots and text with supervisor capture disabled", async () => {
-  // Streaming events are emitted from live chunks, not from the final captured
-  // stdout string, so users still see deltas when captureOutput is false.
   const agentEvents = captureAgentEvents(["assistant", "thinking"]);
   const chunks = [
     jsonl({ type: "init", session_id: "session-jsonl" }),
@@ -1704,7 +1694,7 @@ it("revokes MCP capture at the supervisor deadline before native exit", async ()
   supervisorSpawnMock.mockImplementationOnce(async (input) => {
     if (input.mode !== "child") {
       throw new Error("Expected the CLI child transport");
-    } // The shared execution fixture already expands the deferred arguments.
+    }
     const { resolveArgs: _resolveArgs, ...spawnInput } = input;
     const managed = await supervisor.spawn(spawnInput);
     spawned.resolve(managed);
@@ -1725,7 +1715,7 @@ it("revokes MCP capture at the supervisor deadline before native exit", async ()
     adapter.killMock.mockImplementation(() => {
       expect(assertCaptureCurrent).toThrow("The CLI process was stopped");
     });
-    await vi.advanceTimersByTimeAsync(context.params.timeoutMs); // Deadline decisions wait one timer turn for pending child exit notifications.
+    await vi.advanceTimersByTimeAsync(context.params.timeoutMs);
     await vi.advanceTimersToNextTimerAsync();
     expect(adapter.killMock).toHaveBeenCalledOnce();
     expect(managed.activity.resultSettled).toBe(false);
