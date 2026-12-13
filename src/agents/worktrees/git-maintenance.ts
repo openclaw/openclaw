@@ -36,6 +36,7 @@ const operation: GitProcessOperation = "worktree.maintenance";
 const WORKTREE_GIT_MAINTENANCE_TIMEOUT_MS = 30 * 60 * 1000;
 const PACK_BATCH_MEMORY_BYTES = 256 * 1024 * 1024;
 const PACK_BATCH_COUNT = 1024;
+const PACK_GROUPS = ["promisor", "ordinary"] as const;
 const PACK_RETIREMENT_BUDGET_MS = 250;
 const PACK_RETRY_DELAY_MS = 15 * 60_000;
 const OBJECT_REPAIR_TIMEOUT_MS = 5 * 60 * 1000;
@@ -51,11 +52,13 @@ type MaintenanceParams = {
   checkpoint?: (progress: ManagedWorktreeGcResult) => Promise<void>;
 };
 
+type PackGroup = (typeof PACK_GROUPS)[number];
+type Pack = { name: string; size: number; memoryBytes: number };
 type PackSchedule = {
   at: number;
   retirementPending: boolean;
-  skippedPackSet?: string;
-  retry?: { at: number; budget: number; reason: string };
+  skipped: Partial<Record<PackGroup, { key: string; retryable: boolean }>>;
+  retry?: { at: number; budget: number; reason: string; group: PackGroup; key: string };
 };
 
 async function repairWorktreeObjects(
@@ -364,9 +367,9 @@ async function consolidatePacks(
     await writeConfigMachineStateAsync(retirementKey, null, { env });
     pending = null;
   }
-  const packs: Array<{ name: string; size: number; memoryBytes: number; promisor: boolean }> = [];
-  const packSet = () => createHash("sha256").update(JSON.stringify(packs)).digest("hex");
-  const budget = schedule.retry?.budget ?? PACK_BATCH_MEMORY_BYTES;
+  const groups: Record<PackGroup, Pack[]> = { promisor: [], ordinary: [] };
+  const packSet = (group: PackGroup) =>
+    createHash("sha256").update(JSON.stringify(groups[group])).digest("hex");
   if (!pending) {
     for (const name of names) {
       if (!/^(?:pack|loose)-[a-f0-9]+\.pack$/.test(name)) {
@@ -386,39 +389,44 @@ async function consolidatePacks(
         continue;
       }
       const index = await fs.stat(path.join(directory, `${stem}.idx`));
-      packs.push({
+      groups[present.has(`${stem}.promisor`) ? "promisor" : "ordinary"].push({
         name,
         size: stat.size,
         memoryBytes: stat.size + 32 * index.size,
-        promisor: present.has(`${stem}.promisor`),
       });
     }
     if (
       onlyIfBacklogged &&
-      ![true, false].some(
-        (promisor) =>
-          packs.filter(
-            (pack) =>
-              pack.promisor === promisor &&
-              pack.memoryBytes <= PACK_BATCH_MEMORY_BYTES / PACK_BATCH_COUNT,
+      !PACK_GROUPS.some(
+        (group) =>
+          groups[group].filter(
+            (pack) => pack.memoryBytes <= PACK_BATCH_MEMORY_BYTES / PACK_BATCH_COUNT,
           ).length >=
           PACK_BATCH_COUNT / 2,
       )
     ) {
       return null;
     }
-    packs.sort((a, b) => a.size - b.size || a.name.localeCompare(b.name));
+    for (const group of PACK_GROUPS) {
+      groups[group].sort((a, b) => a.size - b.size || a.name.localeCompare(b.name));
+      const skipped = schedule.skipped[group];
+      if (!skipped) {
+        continue;
+      }
+      if (skipped.key === packSet(group)) {
+        groups[group] = [];
+      } else {
+        delete schedule.skipped[group];
+      }
+    }
     if (
-      !schedule.retry &&
-      schedule.skippedPackSet &&
-      schedule.skippedPackSet === packSet() &&
+      PACK_GROUPS.every((group) => groups[group].length === 0) &&
       !present.has("multi-pack-index") &&
       (!present.has("multi-pack-index.d") ||
         !(await lstatIfExists(path.join(directory, "multi-pack-index.d/multi-pack-index-chain"))))
     ) {
       return null;
     }
-    schedule.skippedPackSet = undefined;
   }
   await withProjectCheckoutLifecycle(
     repoRoot,
@@ -433,16 +441,14 @@ async function consolidatePacks(
   if (pending) {
     retirementPending = await retire(pending);
   } else {
-    let overBudget = false;
-    let hasBatch = false;
-    for (const promisor of [true, false]) {
+    for (const group of PACK_GROUPS) {
+      const retry = schedule.retry?.group === group ? schedule.retry : undefined;
+      const budget = retry?.budget ?? PACK_BATCH_MEMORY_BYTES;
+      let overBudget = false;
       const batch = [];
       let memoryBytes = 0;
       let previousSize = 0;
-      for (const pack of packs) {
-        if (pack.promisor !== promisor) {
-          continue;
-        }
+      for (const pack of groups[group]) {
         if (pack.memoryBytes > budget) {
           overBudget = true;
           continue;
@@ -470,20 +476,34 @@ async function consolidatePacks(
         }
       }
       if (batch.length < 2) {
+        if (overBudget && (!retry || retry.key === packSet(group))) {
+          schedule.skipped[group] = { key: packSet(group), retryable: Boolean(retry) };
+          log.warn(
+            `Skipped Git pack consolidation in ${repoRoot}. No eligible ${group} fold fits the ${retry ? "reduced" : "256 MiB"} memory budget. Inputs retained.`,
+          );
+        }
         continue;
       }
-      hasBatch = true;
       const selected = batch.map((pack) => pack.name);
       const bytes = batch.reduce((total, pack) => total + pack.size, 0);
       let hash: string | undefined;
       try {
         await verify(selected);
-        hash = await writeConsolidatedPack(repoRoot, directory, selected, bytes, promisor, options);
+        hash = await writeConsolidatedPack(
+          repoRoot,
+          directory,
+          selected,
+          bytes,
+          group === "promisor",
+          options,
+        );
       } catch (error) {
         if (error instanceof GitPackResourceError) {
           const at = Date.now() + PACK_RETRY_DELAY_MS;
           schedule.retry = {
             at,
+            group,
+            key: packSet(group),
             budget: Math.floor(memoryBytes * 0.75),
             reason: `${error.message}. Inputs retained. Automatic retry after ${new Date(at).toISOString()} will look for a smaller batch.`,
           };
@@ -491,6 +511,7 @@ async function consolidatePacks(
         throw error;
       }
       if (!hash) {
+        schedule.skipped[group] = { key: packSet(group), retryable: true };
         continue;
       }
       if (!present.has(`pack-${hash}.pack`)) {
@@ -502,12 +523,6 @@ async function consolidatePacks(
       if (retirementPending) {
         break;
       }
-    }
-    if (!schedule.retry && !hasBatch && overBudget) {
-      schedule.skippedPackSet = packSet();
-      log.warn(
-        `Skipped Git pack consolidation in ${repoRoot}. No eligible fold fits the 256 MiB memory budget. Inputs retained.`,
-      );
     }
   }
   const remainingNames = await fs.readdir(directory);
@@ -576,7 +591,11 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
         await report("suspended");
         continue;
       }
-      const scheduled = schedules.get(repoRoot) ?? { at: 0, retirementPending: false };
+      const scheduled: PackSchedule = schedules.get(repoRoot) ?? {
+        at: 0,
+        retirementPending: false,
+        skipped: {},
+      };
       if (!params.retryDeferred && scheduled.retry && Date.now() < scheduled.retry.at) {
         progress.record("git-maintenance", "deferred", scheduled.retry.reason, repoRoot);
         await report("throttled");
@@ -618,6 +637,14 @@ export function createWorktreeGitMaintenance(env?: NodeJS.ProcessEnv) {
             };
             if (!onlyIfBacklogged) {
               scheduled.at = Date.now() + 60 * 60_000;
+            }
+            if (params.retryDeferred) {
+              scheduled.retry = undefined;
+              for (const group of PACK_GROUPS) {
+                if (scheduled.skipped[group]?.retryable) {
+                  delete scheduled.skipped[group];
+                }
+              }
             }
             schedules.set(repoRoot, scheduled);
             await report(state.stage);
