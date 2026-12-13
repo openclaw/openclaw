@@ -190,7 +190,7 @@ describe("Telegram topic transport payloads", () => {
         expect(isChannelPartialDeliveryError(failure)).toBe(true);
         expect(failure).toMatchObject({
           message: expect.stringContaining("Service Unavailable"),
-          deliveryResult: { messageIds: ["1"], visibleReplySent: true },
+          deliveryResult: { messageIds: ["101"], visibleReplySent: true },
         });
         expect(requests.map(({ method }) => method)).toEqual(["sendMessage", "sendMessage"]);
         return;
