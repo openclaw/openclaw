@@ -1,3 +1,4 @@
+import type { channelHistoryEdits } from "openclaw/plugin-sdk/reply-history";
 import { fetchAllGraphPages, fetchGraphJson } from "./graph.js";
 import { htmlToPlainText } from "./inbound.js";
 import type { MSTeamsRequestDeadline } from "./request-timeout.js";
@@ -105,6 +106,7 @@ type ThreadContextMessage = {
 export function buildThreadContext(
   messages: GraphThreadMessage[],
   currentMessageId?: string,
+  edits?: ReturnType<typeof channelHistoryEdits>,
 ): ThreadContextMessage[] {
   const context: ThreadContextMessage[] = [];
   for (const msg of messages) {
@@ -119,7 +121,9 @@ export function buildThreadContext(
     if (!content) {
       continue;
     }
-    context.push({ message_id: msg.id, sender, body: content });
+    const entry = { message_id: msg.id, sender, body: content };
+    edits?.track(entry, msg.from?.user?.id ?? msg.from?.application?.id);
+    context.push(entry);
   }
   return context;
 }

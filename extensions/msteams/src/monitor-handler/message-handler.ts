@@ -14,7 +14,11 @@ import { bindIngressLifecycleToReplyOptions } from "openclaw/plugin-sdk/channel-
 import { normalizeCommandBody } from "openclaw/plugin-sdk/command-surface";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
-import { createChannelHistoryWindow, type HistoryEntry } from "openclaw/plugin-sdk/reply-history";
+import {
+  channelHistoryEdits,
+  createChannelHistoryWindow,
+  type HistoryEntry,
+} from "openclaw/plugin-sdk/reply-history";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveMSTeamsAccountConfig } from "../accounts.js";
 import { formatUnknownError } from "../errors.js";
@@ -115,7 +119,8 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
 
     let currentCfg = readConfig();
     let isBotOwnedThread = false;
-    if (isChannel && facts.threadId && activity.recipient?.id) {
+    const isEdit = activity.type === "messageUpdate";
+    if (!isEdit && isChannel && facts.threadId && activity.recipient?.id) {
       const channelConfig = currentCfg.channels?.msteams;
       const routeConfig = resolveMSTeamsRouteConfig({
         cfg: channelConfig,
@@ -176,6 +181,17 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       isControlCommand,
       msteamsCfg: admittedMSTeamsCfg,
     } = admission;
+
+    const historyEdits = channelHistoryEdits(
+      conversationHistories,
+      JSON.stringify([conversationRef.tenantId, facts.historyKey]),
+    );
+    if (isEdit) {
+      if (historyBody) {
+        historyEdits.edit(activity.id, senderId, historyBody);
+      }
+      return;
+    }
 
     const pollVote = extractMSTeamsPollVote(activity);
     if (pollVote) {
@@ -300,12 +316,15 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
           createChannelHistoryWindow({ historyMap: conversationHistories }).record({
             historyKey: facts.historyKey,
             limit: historyLimit,
-            entry: {
-              sender: senderName,
-              body: historyBody,
-              timestamp: timestamp?.getTime(),
-              messageId: activity.id,
-            },
+            entry: historyEdits.track(
+              {
+                sender: senderName,
+                body: historyBody,
+                timestamp: timestamp?.getTime(),
+                messageId: activity.id,
+              },
+              senderId,
+            ),
           });
         }
         return;
@@ -335,6 +354,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
 
     const thread = await resolveMSTeamsThreadContext({
       route,
+      historyEdits,
       threadRootId,
       resolveTeamAadGroupId,
       context,
@@ -682,11 +702,25 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     context: MSTeamsTurnContext,
     turnAdoptionLifecycle?: MSTeamsIngressLifecycle,
   ) {
+    const { activity } = context;
+    if (activity.type === "messageUpdate") {
+      const eventType = activity.channelData?.eventType;
+      if (
+        historyLimit <= 0 ||
+        !activity.id ||
+        (eventType !== undefined && eventType !== "editMessage")
+      ) {
+        return;
+      }
+    }
     const entry = await prepareMSTeamsDebounceEntry({
       context,
       accountId,
       turnAdoptionLifecycle,
     });
+    if (activity.type === "messageUpdate") {
+      return handleTeamsMessageNow(entry);
+    }
     await inboundDebouncer.enqueue(entry);
     if (turnAdoptionLifecycle) {
       return { kind: "deferred" } as const;

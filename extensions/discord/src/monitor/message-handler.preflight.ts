@@ -13,7 +13,7 @@ import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runti
 import { normalizeCommandBody } from "openclaw/plugin-sdk/command-surface";
 import { mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
 import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
-import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
+import { channelHistoryEdits, createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { getChildLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { enqueueRoutedSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
 import { MessageType } from "../internal/discord.js";
@@ -362,7 +362,10 @@ export async function preflightDiscordMessage(
       historyMap: params.guildHistories,
     }).recordWithMedia({
       historyKey: messageChannelId,
-      entry: historyEntry,
+      entry: channelHistoryEdits(params.guildHistories, messageChannelId).track(
+        historyEntry,
+        author.id,
+      ),
       limit: params.historyLimit,
       mediaLimit: DISCORD_HISTORY_MEDIA_MAX_ATTACHMENTS,
       messageId: message.id,

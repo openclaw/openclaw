@@ -186,6 +186,9 @@ export function createMSTeamsActivityHandler(deps: MSTeamsMessageHandlerDeps) {
       return;
     }
 
+    if (activity?.type === "messageUpdate") {
+      return handleTeamsMessage(context);
+    }
     if (activity?.type === "message") {
       try {
         if (await maybeHandleMSTeamsApprovalCardSubmit({ context, deps })) {

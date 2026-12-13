@@ -2,6 +2,7 @@ import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { channelHistoryEdits } from "openclaw/plugin-sdk/reply-history";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -10,6 +11,7 @@ import {
   type ListenerDataByEvent,
   type DiscordMessageDispatchData,
   GuildCreateListener,
+  Message,
   ReadyListener,
 } from "../internal/discord.js";
 import { getDiscordRuntime } from "../runtime.js";
@@ -24,6 +26,8 @@ import {
 import { formatDiscordUserTag } from "./format.js";
 import { discordEventQueueLog, runDiscordListenerWithSlowLog } from "./listeners.queue.js";
 import type { DiscordLivePolicyReader } from "./live-policy.js";
+import type { DiscordHistoryEntry } from "./message-handler.history.js";
+import { resolveDiscordMessageHistoryText } from "./message-text.js";
 import { clearPresences, setPresence } from "./presence-cache.js";
 import { openDiscordPresenceCooldownStore } from "./presence-cooldown-store.js";
 import {
@@ -79,6 +83,21 @@ export class DiscordMessageListener {
       const logger = this.logger ?? discordEventQueueLog;
       logger.error(danger(`discord handler failed: ${String(err)}`));
     }
+  }
+}
+
+export class DiscordMessageUpdateListener {
+  readonly type = GatewayDispatchEvents.MessageUpdate;
+  constructor(private readonly guildHistories: Map<string, DiscordHistoryEntry[]>) {}
+
+  handle(data: ListenerDataByEvent[GatewayDispatchEvents.MessageUpdate], client: Client) {
+    if (!data.author?.id || typeof data.content !== "string" || data.edited_timestamp === null) {
+      return;
+    }
+    const body = resolveDiscordMessageHistoryText(new Message(client, data), {
+      includeForwarded: true,
+    });
+    channelHistoryEdits(this.guildHistories, data.channel_id).edit(data.id, data.author.id, body);
   }
 }
 

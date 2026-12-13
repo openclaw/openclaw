@@ -141,7 +141,27 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         if (senderId === selfUserId) {
           return undefined;
         }
-        const content = resolveMatrixCurrentContent(locationContent);
+        const relates = asOptionalRecord(locationContent["m.relates_to"]);
+        let replacedEventId: string | undefined;
+        let current = locationContent;
+        if (relates?.rel_type === RelationType.Replace) {
+          const replacement = asOptionalRecord(locationContent["m.new_content"]);
+          if (
+            historyLimit <= 0 ||
+            eventType !== EventType.RoomMessage ||
+            event.state_key !== undefined ||
+            typeof relates.event_id !== "string" ||
+            !relates.event_id.trim() ||
+            typeof replacement?.body !== "string" ||
+            (replacement.formatted_body !== undefined &&
+              typeof replacement.formatted_body !== "string")
+          ) {
+            return undefined;
+          }
+          replacedEventId = relates.event_id;
+          current = replacement;
+        }
+        const content = resolveMatrixCurrentContent(current);
 
         if (
           eventType === EventType.RoomMessage &&
@@ -159,10 +179,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
           content,
         });
 
-        const relates = asOptionalRecord(content["m.relates_to"]);
-        if (relates?.rel_type === RelationType.Replace) {
-          return undefined;
-        }
         if (hasBundledMatrixReplacementRelation(event)) {
           return undefined;
         }
@@ -171,7 +187,16 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
           senderId,
           selfUserId,
         });
-        return { content, isDirectMessage: directMessage, locationPayload, selfUserId };
+        if (replacedEventId && directMessage) {
+          return undefined;
+        }
+        return {
+          content,
+          isDirectMessage: directMessage,
+          locationPayload,
+          selfUserId,
+          replacedEventId,
+        };
       };
       const ingressContext = {
         handler: handlerConfig,

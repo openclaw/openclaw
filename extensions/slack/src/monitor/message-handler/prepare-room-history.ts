@@ -124,8 +124,12 @@ export async function resolveSlackRoomHistory(params: {
     const entries: HistoryEntry[] = [];
     const resolveHistoryMedia = createSlackHistoryMediaResolver(params);
     const edits = channelHistoryEdits(
-      params.ctx,
-      JSON.stringify([params.eventScope?.teamId ?? params.ctx.teamId, params.message.channel]),
+      params.ctx.app,
+      JSON.stringify([
+        params.ctx.accountId,
+        params.eventScope?.teamId ?? params.ctx.teamId,
+        params.message.channel,
+      ]),
     );
     for (const { message, sender } of permitted.slice(-params.ctx.historyLimit)) {
       const media = await toInboundMediaFactsWithMetadata(await resolveHistoryMedia(message), {

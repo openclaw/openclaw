@@ -26,6 +26,7 @@ import { createDiscordGatewaySupervisor } from "./gateway-supervisor.js";
 import { DiscordGuildJoinIntroductionListener } from "./listeners.guild-join.js";
 import {
   DiscordMessageListener,
+  DiscordMessageUpdateListener,
   DiscordPresenceGuildCreateListener,
   DiscordPresenceGuildDeleteListener,
   DiscordInteractionListener,
@@ -190,6 +191,7 @@ export function registerDiscordMonitorListeners(params: {
   guildEntries?: Record<string, DiscordGuildEntryResolved>;
   logger: NonNullable<ConstructorParameters<typeof DiscordMessageListener>[1]>;
   messageHandler: ConstructorParameters<typeof DiscordMessageListener>[0];
+  guildHistories?: ConstructorParameters<typeof DiscordMessageUpdateListener>[0];
   trackInboundEvent?: () => void;
 }) {
   const register = (...listeners: object[]) => {
@@ -201,6 +203,9 @@ export function registerDiscordMonitorListeners(params: {
     new DiscordInteractionListener(params.logger, params.trackInboundEvent),
     new DiscordMessageListener(params.messageHandler, params.logger, params.trackInboundEvent),
   );
+  if (params.guildHistories) {
+    register(new DiscordMessageUpdateListener(params.guildHistories));
+  }
   const listenerOptions = {
     readPolicy: params.readPolicy,
     cfg: params.cfg,

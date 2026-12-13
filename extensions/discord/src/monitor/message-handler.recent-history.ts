@@ -3,6 +3,7 @@ import { formatInboundMediaUnavailableText } from "openclaw/plugin-sdk/channel-i
 import { isRecentOutboundMessageIdentity } from "openclaw/plugin-sdk/channel-outbound";
 import type { ContextVisibilityMode } from "openclaw/plugin-sdk/config-contracts";
 import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
+import { channelHistoryEdits } from "openclaw/plugin-sdk/reply-history";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
 import { getGuildMember, Message, MessageType } from "../internal/discord.js";
 import {
@@ -50,6 +51,7 @@ export async function recoverDiscordChannelHistory(params: {
   const members = new Map<string, Pick<APIGuildMember, "roles" | "nick">>();
   const roleAllowList = ctx.channelConfig?.roles ?? ctx.guildInfo?.roles ?? [];
   const entries: DiscordHistoryEntry[] = [];
+  const edits = channelHistoryEdits(ctx.guildHistories, ctx.messageChannelId);
   try {
     while (remaining > 0 && isCurrent()) {
       const limit = Math.min(100, remaining);
@@ -160,14 +162,15 @@ export async function recoverDiscordChannelHistory(params: {
             notice: "[discord historical attachment unavailable]",
           });
         }
-        entries.push({
+        const entry: DiscordHistoryEntry = {
           sender: sender.label,
           body,
           timestamp,
           messageId: row.id,
           senderProvenance,
           ...(media?.length ? { media } : {}),
-        });
+        };
+        entries.push(edits.track(entry, row.author.id));
       }
       const nextBefore = window.at(-1)?.id;
       if (

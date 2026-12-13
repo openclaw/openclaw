@@ -1,6 +1,7 @@
 import { resolveAllowlistMatchSimple } from "openclaw/plugin-sdk/allow-from";
 import { resolveInboundSupplementalSenderAllowed } from "openclaw/plugin-sdk/channel-inbound";
 import { filterSupplementalContextItems } from "openclaw/plugin-sdk/context-visibility-runtime";
+import type { channelHistoryEdits } from "openclaw/plugin-sdk/reply-history";
 import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import { formatUnknownError } from "../errors.js";
 import {
@@ -27,6 +28,7 @@ import {
 
 export async function resolveMSTeamsThreadContext(params: {
   route: ResolvedAgentRoute;
+  historyEdits: ReturnType<typeof channelHistoryEdits>;
   threadRootId?: string;
   resolveTeamAadGroupId: (deadline: MSTeamsRequestDeadline) => Promise<string | undefined>;
   context: MSTeamsTurnContext;
@@ -149,7 +151,7 @@ export async function resolveMSTeamsThreadContext(params: {
         parentMsg?.from?.user?.displayName ??
         parentMsg?.from?.application?.displayName ??
         params.quoteInfo?.sender;
-      threadContext = buildThreadContext(threadMessages, activity.id);
+      threadContext = buildThreadContext(threadMessages, activity.id, params.historyEdits);
     } catch (err) {
       params.log.debug?.("failed to fetch thread history", {
         error: formatUnknownError(err),

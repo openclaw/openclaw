@@ -212,8 +212,12 @@ export function registerSlackMessageEvents(params: {
                     ctx.resolveUserName(id, eventScope, "cache-only"),
                   );
                   channelHistoryEdits(
-                    ctx,
-                    JSON.stringify([eventScope?.teamId ?? ctx.teamId, message.channel]),
+                    ctx.app,
+                    JSON.stringify([
+                      ctx.accountId,
+                      eventScope?.teamId ?? ctx.teamId,
+                      message.channel,
+                    ]),
                   ).edit(edited.ts, subtypeHandler.senderId, render(edited.text));
                 }
               }

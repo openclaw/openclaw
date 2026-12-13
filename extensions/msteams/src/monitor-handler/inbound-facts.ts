@@ -75,6 +75,7 @@ export async function prepareMSTeamsDebounceEntry(params: {
   const conversationId = normalizeMSTeamsConversationId(activity.conversation?.id ?? "");
   const replyToId = activity.replyToId;
   const implicitMentionKinds: Array<"reply_to_bot"> =
+    activity.type !== "messageUpdate" &&
     conversationId &&
     replyToId &&
     (await wasMSTeamsMessageSentWithPersistence({

@@ -48,9 +48,11 @@ export function historyBodyReader(entry: object): (() => string) | undefined {
   return Reflect.get(entry, source);
 }
 
-export function copyHistoryBinding(from: object, to: object) {
+export function copyHistoryBinding<T extends Row>(from: object, to: T): T {
   const read = historyBodyReader(from);
   if (read) {
+    to.body = read();
     Object.defineProperty(to, source, { value: read });
   }
+  return to;
 }

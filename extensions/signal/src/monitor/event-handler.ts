@@ -45,7 +45,7 @@ import {
   triggerInternalHook,
 } from "openclaw/plugin-sdk/hook-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
-import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
+import { channelHistoryEdits, createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { resolveBatchedReplyThreadingPolicy } from "openclaw/plugin-sdk/reply-reference";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -900,15 +900,9 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         : typeof dataMessage.timestamp === "number"
           ? dataMessage.timestamp
           : undefined;
-    const nativeReplyTargetTimestamp =
-      typeof envelope.editMessage?.targetSentTimestamp === "number"
-        ? envelope.editMessage.targetSentTimestamp
-        : inboundTimestamp;
     const messageId = typeof inboundTimestamp === "number" ? String(inboundTimestamp) : undefined;
-    const replyToId =
-      typeof nativeReplyTargetTimestamp === "number"
-        ? String(nativeReplyTargetTimestamp)
-        : undefined;
+    const editTarget = envelope.editMessage?.targetSentTimestamp;
+    const replyToId = typeof editTarget === "number" ? String(editTarget) : messageId;
     const signalToRaw = isGroup ? `group:${groupId}` : `signal:${senderRecipient}`;
     const signalTo = normalizeSignalMessagingTarget(signalToRaw) ?? signalToRaw;
     const { canDetectMention, effectiveWasMentioned, shouldSkip } =
@@ -928,7 +922,45 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       const contentType = attachment?.contentType ?? undefined;
       return { contentType, kind: kindFromMime(contentType) ?? "unknown" };
     });
-    if (shouldSkip) {
+    if (groupId && (shouldSkip || envelope.editMessage)) {
+      const edits = channelHistoryEdits(deps.groupHistories, groupId);
+      const uuid = envelope.sourceUuid?.trim().toLowerCase();
+      const authorId = uuid ? `uuid:${uuid}` : senderAllowId;
+      const body = messageText || visibleQuoteText;
+      if (envelope.editMessage) {
+        if (typeof editTarget !== "number" || dataMessage !== envelope.editMessage.dataMessage) {
+          return;
+        }
+        edits.edit(replyToId, authorId, body);
+      } else {
+        const entry = {
+          sender: envelope.sourceName ?? senderDisplay,
+          body,
+          media: toHistoryMediaEntries(mediaFacts),
+          timestamp: inboundTimestamp,
+          messageId,
+          imageSource: deps.ignoreAttachments
+            ? undefined
+            : rememberSignalHistoryImages(sender, dataMessage, deps.mediaMaxBytes),
+        };
+        createChannelHistoryWindow({ historyMap: deps.groupHistories }).record({
+          historyKey: groupId,
+          limit: deps.historyLimit,
+          entry: edits.track(entry, authorId),
+        });
+      }
+      await registerSignalReplyContext({
+        accountId: deps.accountId,
+        to: signalTo,
+        replyToId,
+        author: senderRecipient,
+        body,
+        media: mediaFacts,
+        sourceTimestamp: inboundTimestamp,
+      });
+      if (envelope.editMessage) {
+        return;
+      }
       logInboundDrop({
         log: deps.runtime.log,
         channel: "signal",
@@ -939,31 +971,6 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       });
       const pendingMediaText = formatSignalMediaText(mediaFacts);
       const pendingBodyText = messageText || pendingMediaText || visibleQuoteText;
-      const historyKey = groupId ?? "unknown";
-      createChannelHistoryWindow({ historyMap: deps.groupHistories }).record({
-        historyKey,
-        limit: deps.historyLimit,
-        entry: {
-          sender: envelope.sourceName ?? senderDisplay,
-          body: messageText || visibleQuoteText,
-          media: toHistoryMediaEntries(mediaFacts),
-          timestamp: inboundTimestamp,
-          messageId,
-          imageSource:
-            deps.ignoreAttachments || envelope.editMessage
-              ? undefined
-              : rememberSignalHistoryImages(sender, dataMessage, deps.mediaMaxBytes),
-        },
-      });
-      await registerSignalReplyContext({
-        accountId: deps.accountId,
-        to: signalTo,
-        replyToId,
-        author: senderRecipient,
-        body: messageText || visibleQuoteText,
-        media: mediaFacts,
-        sourceTimestamp: inboundTimestamp,
-      });
       const signalGroupPolicy = resolveChannelGroupPolicy({
         cfg,
         channel: "signal",

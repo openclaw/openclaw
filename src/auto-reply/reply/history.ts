@@ -149,13 +149,16 @@ export async function recordChannelHistoryEntryWithMedia<T extends HistoryEntry>
     const currentHistory = params.historyMap.get(params.historyKey);
     const entryIndex = currentHistory?.indexOf(recordedEntry) ?? -1;
     if (media.length > 0 && currentHistory && entryIndex >= 0) {
-      currentHistory[entryIndex] = { ...recordedEntry, media };
+      currentHistory[entryIndex] = copyHistoryBinding(recordedEntry, { ...recordedEntry, media });
     }
     return history;
   }
   return recordChannelHistoryEntryIfEnabled({
     ...params,
-    entry: media.length > 0 ? { ...params.entry, media } : params.entry,
+    entry:
+      media.length > 0
+        ? copyHistoryBinding(recordedEntry, { ...recordedEntry, media })
+        : recordedEntry,
   });
 }
 
@@ -221,8 +224,7 @@ export function buildInboundHistoryFromEntries(params: {
     if (entry.structuredContext?.length) {
       historyEntry.structuredContext = entry.structuredContext;
     }
-    copyHistoryBinding(entry, historyEntry);
-    return historyEntry;
+    return copyHistoryBinding(entry, historyEntry);
   });
 }
 

@@ -614,6 +614,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
       guildEntries,
       logger,
       messageHandler,
+      guildHistories: historyLimit > 0 ? guildHistories : undefined,
       trackInboundEvent,
     });
 
