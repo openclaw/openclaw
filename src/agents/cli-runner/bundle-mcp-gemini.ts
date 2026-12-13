@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
@@ -122,7 +121,11 @@ async function stageGeminiAttemptHome(sourceHome: string, settings: Record<strin
       fs.mkdir(path.join(sourceGeminiDir, name), { recursive: true, mode: 0o700 }),
     ),
   );
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-gemini-home-"));
+  // A sibling of the staged home stays on its filesystem, so entries kept on cleanup
+  // move with a rename instead of crossing volumes.
+  const root = await fs.mkdtemp(
+    path.join(path.dirname(sourceHome), `.${path.basename(sourceHome)}-attempt-`),
+  );
   const home = path.join(root, "home");
   const geminiDir = path.join(home, ".gemini");
   const remove = () => fs.rm(root, { recursive: true, force: true });

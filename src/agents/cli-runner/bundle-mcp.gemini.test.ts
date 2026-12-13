@@ -159,7 +159,10 @@ describe("prepareCliBundleMcpConfig gemini", () => {
   });
 
   async function stageBackendHome() {
-    const home = await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-gemini-home-");
+    const home = path.join(
+      await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-gemini-profiles-"),
+      "profile",
+    );
     const geminiDir = path.join(home, ".gemini");
     const userSettings = { security: { auth: { selectedType: "gemini-api-key" } } };
     await fs.mkdir(geminiDir, { recursive: true });
@@ -218,6 +221,9 @@ describe("prepareCliBundleMcpConfig gemini", () => {
       try {
         const homes = attempts.map((attempt) => attempt.env.GEMINI_CLI_HOME);
         expect(new Set([staged.home, ...homes]).size).toBe(4);
+        for (const home of homes) {
+          expect(path.dirname(path.dirname(home ?? ""))).toBe(path.dirname(staged.home));
+        }
         const firstUser = await readUser(homes[0]);
         expect(firstUser).toEqual({
           ...staged.userSettings,
@@ -251,6 +257,7 @@ describe("prepareCliBundleMcpConfig gemini", () => {
       for (const attempt of attempts) {
         await expect(fs.access(attempt.env.GEMINI_CLI_HOME ?? "")).rejects.toThrow();
       }
+      expect(await fs.readdir(path.dirname(staged.home))).toEqual([path.basename(staged.home)]);
       expect(await fs.readFile(path.join(staged.geminiDir, "projects.json"), "utf-8")).toBe(
         '{"projects":{}}',
       );
