@@ -232,15 +232,20 @@ export async function prepareCliSessionHistoryInput(
   let freshForkImageContext: string | undefined;
   if (retryCaptions?.length) {
     const captions = retryCaptions.map(({ caption }) => caption);
+    let firstReference = 0;
     let oversized: { index: number; fromEnd: number } | undefined;
     for (let i = captions.length - 1; i >= 0; i--) {
       const caption = captions[i]!;
       const message = retryCaptions[i]!.message;
       const end = message && positions?.get(message);
-      if (!end || !caption.reference || caption.content === IMAGE_ATTACHMENT_MARKER) {
+      if (!end || !caption.reference) {
         continue;
       }
       const at = end - caption.reference.length;
+      firstReference = at;
+      if (caption.content === IMAGE_ATTACHMENT_MARKER) {
+        continue;
+      }
       const size = tailRaw.length + caption.content.length + 1;
       if (size > tailBudget && size - at + truncationMarker.length + 1 > tailBudget) {
         oversized ??= { index: i, fromEnd: tailRaw.length - at };
@@ -249,7 +254,11 @@ export async function prepareCliSessionHistoryInput(
       tailRaw = tailRaw.slice(0, at) + caption.content + "\n" + tailRaw.slice(at);
       captions[i] = { ...caption, content: "" };
     }
-    const remaining = tailBudget - tailRaw.length - "…\n".length;
+    const olderHistory = Math.max(
+      0,
+      firstReference - MAX_CONTEXT_JSON_STRING_CHARS - truncationMarker.length - 1,
+    );
+    const remaining = tailBudget - tailRaw.length + olderHistory - "…\n".length;
     if (oversized && remaining > 0) {
       const { index, fromEnd } = oversized;
       const caption = captions[index]!;

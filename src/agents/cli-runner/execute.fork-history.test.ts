@@ -236,11 +236,12 @@ it.for([1, 2])(
       }
       if (retry && split === 1) {
         expect(request.prompt, "full correction fits in transcript").toContain(correctionText);
-      } else if (budget > maxHistoryChars) {
-        expect(request.prompt, "oversized correction uses spare history").toContain(
+      } else if (retry) {
+        expect(request.prompt, "oversized correction keeps its last instruction").toContain(
           correctionText.slice(-10_000) + "\n[Image message 2]",
         );
         expect(captions[1]?.content).toContain("Use these instead");
+        expect(captions[1]?.content).not.toContain(ending);
       } else {
         expect(captions[1]?.content).toContain(correction);
       }
@@ -261,6 +262,9 @@ it.for([1, 2])(
       expect(input.split("Inspect the table.")).toHaveLength(2);
       expect(input.split(directive)).toHaveLength(2);
       expect(input.split(correction)).toHaveLength(2);
+      if (retry) {
+        expect(input.split("Use row 42.")).toHaveLength(2);
+      }
       expect(request.promptContext?.appendContext).toContain(
         `Attached screenshots in order: ${order}. Other numbered screenshots are unavailable.`,
       );
