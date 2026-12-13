@@ -98,7 +98,6 @@ function runUnlinkedFanoutScenario() {
         }
         return { text };
       },
-      // Delete-cleanup retires these rows after the requester has consumed both results.
       readNativeQaSubagentRuns: async () => [],
       extractQaToolPayload: extractToolPayload,
       normalizeLowercaseStringOrEmpty,
