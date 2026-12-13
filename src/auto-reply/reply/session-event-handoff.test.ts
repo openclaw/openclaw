@@ -238,40 +238,88 @@ describe("session event target custody", () => {
     expect(ctx.OriginatingTo).toBe(deliveryContext.to);
   });
 
-  it.for(["111111111111111111", "222222222222222222"])(
-    "binds a shared DM completion to recipient %s without retaining another peer’s native ID",
-    async (recipient, { nativeState: { env, storePath } }) => {
+  it.for([
+    { channel: "discord", recipient: "111111111111111111", chatType: "direct" },
+    { channel: "discord", recipient: "222222222222222222", chatType: "direct" },
+    { channel: "slack", recipient: "team:T01234567:user:U01234567", chatType: "direct" },
+    { channel: "slack", recipient: "team:T01234567:channel:C01234567", chatType: "channel" },
+    {
+      channel: "slack",
+      recipient: "team:T01234567:user:U01234567",
+      chatType: "direct",
+      previousPeer: "team:T01234567:user:U01234567",
+      previousNativePeer: "team:T01234567:user:U01234567",
+    },
+    {
+      channel: "slack",
+      recipient: "team:T76543210:user:U01234567",
+      chatType: "direct",
+      previousPeer: "team:T01234567:user:U01234567",
+      previousNativePeer: "U01234567",
+      changedWorkspace: true,
+    },
+    {
+      channel: "slack",
+      recipient: "team:T76543210:user:U01234567",
+      chatType: "direct",
+      changedWorkspace: true,
+    },
+  ] as const)(
+    "binds a completion to its native conversation: %j",
+    async (testCase, { nativeState: { env, storePath } }) => {
+      const { channel, recipient, chatType } = testCase;
       const sharedKey = "agent:main:main";
-      const firstPeer = "111111111111111111";
-      const nativeChannelId = "123456789012345678";
+      const firstPeer = channel === "discord" ? "111111111111111111" : "U01234567";
+      const nativeChannelId = channel === "discord" ? "123456789012345678" : "D01234567";
+      const to = channel === "discord" ? `user:${recipient}` : recipient;
+      const previousTo =
+        channel === "slack" ? "team:T01234567:user:U01234567" : `user:${firstPeer}`;
+      const expectedNativeId =
+        "changedWorkspace" in testCase
+          ? undefined
+          : chatType === "channel"
+            ? "C01234567"
+            : channel === "slack" || recipient === firstPeer
+              ? nativeChannelId
+              : undefined;
       const database = openOpenClawAgentDatabase({ agentId: "main", env });
       writeSessionEntry(database, sharedKey, {
         sessionId: "shared-dm-session",
         updatedAt: 1,
         delivery: normalizeSessionDeliveryState({
-          context: { channel: "discord", to: `user:${firstPeer}`, accountId: "default" },
+          context: { channel, to: previousTo, accountId: "default" },
           origin: {
-            provider: "discord",
+            provider: channel,
             chatType: "direct",
-            from: `discord:${firstPeer}`,
-            to: `user:${firstPeer}`,
-            nativeDirectUserId: firstPeer,
-            nativeChannelId,
+            from: `${channel}:${"previousPeer" in testCase ? testCase.previousPeer : firstPeer}`,
+            to: previousTo,
+            nativeDirectUserId:
+              "previousNativePeer" in testCase
+                ? testCase.previousNativePeer
+                : channel === "discord"
+                  ? firstPeer
+                  : undefined,
+            nativeChannelId: chatType === "direct" ? nativeChannelId : undefined,
             accountId: "default",
           },
         }),
       });
       await bindOutboundSessionEntry({
         cfg: { session: { store: storePath, dmScope: "main" } },
-        channel: "discord",
+        channel,
         accountId: "default",
         route: {
           sessionKey: sharedKey,
           baseSessionKey: sharedKey,
-          peer: { kind: "direct", id: recipient },
-          chatType: "direct",
-          from: `discord:${recipient}`,
-          to: `user:${recipient}`,
+          peer: { kind: chatType, id: recipient },
+          chatType,
+          from: `${channel}:${recipient}`,
+          to,
+          ...(channel === "slack"
+            ? chatType === "direct"
+              ? { nativeDirectUserId: firstPeer }
+              : { nativeChannelId: "C01234567" }
+            : {}),
         },
       });
       const entry = loadSessionEntry({ agentId: "main", sessionKey: sharedKey, env });
@@ -287,12 +335,11 @@ describe("session event target custody", () => {
         target,
         assertCurrent() {},
       });
-      const expectedNativeId = recipient === firstPeer ? nativeChannelId : undefined;
-      expect(sessionDeliveryRoute(entry)?.target?.to).toBe(`user:${recipient}`);
+      expect(sessionDeliveryRoute(entry)?.target?.to).toBe(to);
       expect(sessionDeliveryOrigin(entry)?.nativeChannelId).toBe(expectedNativeId);
       expect(target.settings?.nativeChannelId).toBe(expectedNativeId);
       expect(ctx.ChatId).toBe(expectedNativeId);
-      expect(ctx.OriginatingTo).toBe(`user:${recipient}`);
+      expect(ctx.OriginatingTo).toBe(to);
     },
   );
 

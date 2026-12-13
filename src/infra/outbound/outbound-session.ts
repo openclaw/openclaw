@@ -56,6 +56,8 @@ export type OutboundSessionRoute = {
   to: string;
   threadId?: string | number;
   displayName?: string;
+  nativeChannelId?: string;
+  nativeDirectUserId?: string;
 };
 
 export type ResolveOutboundSessionRouteParams = {
@@ -345,8 +347,12 @@ async function persistOutboundSessionEntry(
     MessageThreadId: params.route.threadId,
     OriginatingChannel: params.channel,
     OriginatingTo: params.route.to,
-    NativeDirectUserId: params.route.peer.kind === "direct" ? params.route.peer.id : undefined,
-    NativeChannelId: params.route.peer.kind === "direct" ? undefined : params.route.peer.id,
+    NativeDirectUserId:
+      params.route.nativeDirectUserId ??
+      (params.route.peer.kind === "direct" ? params.route.peer.id : undefined),
+    NativeChannelId:
+      params.route.nativeChannelId ??
+      (params.route.peer.kind === "direct" ? undefined : params.route.peer.id),
     ConversationLabel: params.route.displayName,
     GroupSubject: params.route.peer.kind === "direct" ? undefined : params.route.displayName,
     SessionCreation: creation,
