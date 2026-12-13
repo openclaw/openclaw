@@ -1,10 +1,15 @@
 // Same-run locale transport only. Never read another run or write a shared cache.
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import {
+  CONTROL_UI_TRANSLATION_MEMORY_FILE,
+  loadControlUiTranslationMemory,
+  parseControlUiTranslationMemoryRows,
+  prepareControlUiTranslationMemoryWrite,
+} from "./lib/control-ui-i18n-catalog-values.ts";
 import { CONTROL_UI_LOCALE_ENTRIES } from "./lib/control-ui-i18n-config.ts";
 import { loadControlUiPluginCatalogs } from "./lib/control-ui-plugin-i18n-catalog.ts";
 
@@ -29,13 +34,19 @@ const metadataSchema = z.object({
   totalKeys: z.number().int().nonnegative(),
   translatedKeys: z.number().int().nonnegative(),
 });
+const entrySchema = z.object({
+  segment_id: z.string(),
+  text_hash: z.string(),
+  translated: z.string(),
+});
 const artifactSchema = identitySchema.extend({
-  version: z.literal(1),
+  version: z.literal(2),
   locale: z.string(),
+  // One locale's slice of each assets directory's shared translation memory.
   memories: z.array(
     z.object({
-      path: z.string(),
-      content: z.string(),
+      assets: z.string(),
+      entries: z.array(entrySchema),
       metadata: metadataSchema,
     }),
   ),
@@ -45,6 +56,20 @@ type Artifact = z.infer<typeof artifactSchema>;
 
 function git(root: string, args: string[]): string {
   return execFileSync("git", args, { cwd: root, encoding: "utf8" });
+}
+
+/** One locale's column of a shared memory file at a commit, as comparable text. */
+function localeSlice(root: string, commit: string, assets: string, locale: string): string {
+  let text: string;
+  try {
+    text = git(root, ["show", commit + ":" + assets + "/" + CONTROL_UI_TRANSLATION_MEMORY_FILE]);
+  } catch {
+    return "";
+  }
+  return parseControlUiTranslationMemoryRows(text)
+    .filter((row) => row.t[locale] !== undefined)
+    .map((row) => JSON.stringify([row.key, row.hash, row.t[locale]]))
+    .join("\n");
 }
 
 async function catalogAssets(root: string): Promise<string[]> {
@@ -76,18 +101,17 @@ function validateArtifact(value: unknown, locale: string, identity: Identity): A
   }
   const paths = new Set<string>();
   for (const memory of artifact.memories) {
-    const parts = memory.path.split("/");
-    const core = memory.path === "ui/src/i18n/.i18n/" + locale + ".tm.jsonl";
+    const parts = memory.assets.split("/");
+    const core = memory.assets === "ui/src/i18n/.i18n";
     const plugin =
       parts[0] === "extensions" &&
-      parts.length >= 5 &&
-      parts.at(-3) === "i18n" &&
-      parts.at(-2) === ".i18n" &&
-      parts.at(-1) === locale + ".tm.jsonl";
+      parts.length >= 4 &&
+      parts.at(-2) === "i18n" &&
+      parts.at(-1) === ".i18n";
     if (
       (!core && !plugin) ||
       parts.some((part) => !part || part === "." || part === ".." || part.includes("\\")) ||
-      paths.has(memory.path)
+      paths.has(memory.assets)
     ) {
       throw new Error("Locale artifact contains an invalid or duplicate memory path: " + locale);
     }
@@ -97,9 +121,9 @@ function validateArtifact(value: unknown, locale: string, identity: Identity): A
     ) {
       throw new Error("Locale artifact is not fully translated: " + locale);
     }
-    paths.add(memory.path);
+    paths.add(memory.assets);
   }
-  if (!paths.has("ui/src/i18n/.i18n/" + locale + ".tm.jsonl")) {
+  if (!paths.has("ui/src/i18n/.i18n")) {
     throw new Error("Locale artifact is missing core translation memory: " + locale);
   }
   return artifact;
@@ -121,21 +145,18 @@ export async function packControlUiLocaleArtifact(params: {
     throw new Error("Locale worker checkout differs from its resolved source");
   }
   const memories = await Promise.all(
-    (await catalogAssets(root)).map(async (assets) => {
-      const file = assets + "/" + locale + ".tm.jsonl";
-      return {
-        path: file,
-        content: existsSync(path.join(root, file))
-          ? await readFile(path.join(root, file), "utf8")
-          : "",
-        metadata: JSON.parse(
-          await readFile(path.join(root, file.replace(/\.tm\.jsonl$/u, ".meta.json")), "utf8"),
-        ) as unknown,
-      };
-    }),
+    (await catalogAssets(root)).map(async (assets) => ({
+      assets,
+      entries: [
+        ...(loadControlUiTranslationMemory(path.join(root, assets), locale)?.values() ?? []),
+      ],
+      metadata: JSON.parse(
+        await readFile(path.join(root, assets, locale + ".meta.json"), "utf8"),
+      ) as unknown,
+    })),
   );
   const artifact = validateArtifact(
-    { version: 1, locale, ...identity, memories },
+    { version: 2, locale, ...identity, memories },
     locale,
     identity,
   );
@@ -193,17 +214,24 @@ export async function restoreControlUiLocaleArtifacts(params: {
   const policyChanged = changed.some((file) => POLICY_PATHS.has(file));
   const assets = await catalogAssets(root);
   const invalidated: string[] = [];
-  const writes: Array<{ path: string; content: string }> = [];
+  const writes: Array<{
+    assets: string;
+    locale: string;
+    entries: Artifact["memories"][number]["entries"];
+  }> = [];
   for (const artifact of artifacts) {
     const locale = artifact.locale;
-    const expected = new Set(
-      assets.map((assetsDirectory) => assetsDirectory + "/" + locale + ".tm.jsonl"),
-    );
+    const expected = new Set(assets);
     const ownershipChanged =
       artifact.memories.length !== expected.size ||
-      artifact.memories.some((memory) => !expected.has(memory.path));
-    const canonicalChanged = changed.some(
-      (file) => expected.has(file) || expected.has(file.replace(/\.meta\.json$/u, ".tm.jsonl")),
+      artifact.memories.some((memory) => !expected.has(memory.assets));
+    const canonicalChanged = assets.some(
+      (assetsDirectory) =>
+        changed.includes(assetsDirectory + "/" + locale + ".meta.json") ||
+        changed.includes(assetsDirectory + "/" + locale + ".tm.jsonl") ||
+        (changed.includes(assetsDirectory + "/" + CONTROL_UI_TRANSLATION_MEMORY_FILE) &&
+          localeSlice(root, identity.sourceCommit, assetsDirectory, locale) !==
+            localeSlice(root, sourceCommit, assetsDirectory, locale)),
     );
     if (policyChanged || ownershipChanged || canonicalChanged) {
       // A current canonical correction or policy change wins over worker data.
@@ -211,13 +239,15 @@ export async function restoreControlUiLocaleArtifacts(params: {
       invalidated.push(locale);
       continue;
     }
-    writes.push(...artifact.memories);
+    for (const memory of artifact.memories) {
+      writes.push({ assets: memory.assets, locale, entries: memory.entries });
+    }
   }
   // Validate the complete fan-in before changing any canonical input files.
   for (const memory of writes) {
-    const file = path.join(root, memory.path);
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, memory.content);
+    const assetsDir = path.join(root, memory.assets);
+    await mkdir(assetsDir, { recursive: true });
+    prepareControlUiTranslationMemoryWrite(assetsDir, memory.locale, memory.entries).write();
   }
   return { sourceCommit, invalidated };
 }

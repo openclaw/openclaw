@@ -5,6 +5,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "tsdown";
 import { describe, expect, it, vi } from "vitest";
+import {
+  controlUiTranslationMemoryPath,
+  prepareControlUiTranslationMemoryWrite,
+} from "../../scripts/lib/control-ui-i18n-catalog-values.ts";
 import type { TranslationMemoryEntry } from "../../scripts/lib/control-ui-i18n-sync-plan.ts";
 import {
   createPublicSessionLocalesLoader,
@@ -17,60 +21,47 @@ import { createScriptTestHarness } from "./test-helpers.js";
 
 const { createTempDir } = createScriptTestHarness();
 
-function memoryEntry(
-  key: string,
-  text: string,
-  translated: string,
-  aliases?: string[],
-): TranslationMemoryEntry {
+function memoryEntry(key: string, text: string, translated: string): TranslationMemoryEntry {
   return {
-    cache_key: key,
     segment_id: key,
-    segment_ids: aliases,
-    source_path: "fixture.ts",
-    src_lang: "en",
-    tgt_lang: "fr",
-    text,
     text_hash: createHash("sha256").update(text).digest("hex"),
     translated,
-    updated_at: "2026-01-01T00:00:00Z",
   };
+}
+
+function writeMemory(root: string, locale: string, entries: TranslationMemoryEntry[]) {
+  const assets = path.join(root, "ui/src/i18n/.i18n");
+  fs.mkdirSync(assets, { recursive: true });
+  prepareControlUiTranslationMemoryWrite(assets, locale, entries).write();
+  return controlUiTranslationMemoryPath(assets);
 }
 
 describe("public reader locale build", () => {
   it("rebuilds runtime dictionaries when canonical memory changes, not locale reports", () => {
     const classifier = createRunNodePathClassifier();
-    expect(classifier.isBuildRelevantRunNodePath("ui/src/i18n/.i18n/fr.tm.jsonl")).toBe(true);
-    expect(classifier.isRestartRelevantRunNodePath("ui/src/i18n/.i18n/fr.tm.jsonl")).toBe(true);
+    const memory = "ui/src/i18n/.i18n/translations.tm.jsonl";
+    expect(classifier.isBuildRelevantRunNodePath(memory)).toBe(true);
+    expect(classifier.isRestartRelevantRunNodePath(memory)).toBe(true);
     expect(classifier.isBuildRelevantRunNodePath("ui/src/i18n/.i18n/fr.meta.json")).toBe(false);
   });
 
-  it("ships only current reader translations, including grouped aliases, without runtime files", async () => {
+  it("ships only current reader translations without runtime files", async () => {
     const root = createTempDir("public-reader-locales-");
     const entry = path.join(root, "src/gateway/control-ui-public-session-locales.ts");
     fs.mkdirSync(path.dirname(entry), { recursive: true });
     fs.copyFileSync("src/gateway/control-ui-public-session-locales.ts", entry);
-    const memoryPath = path.join(root, "ui/src/i18n/.i18n/fr.tm.jsonl");
-    fs.mkdirSync(path.dirname(memoryPath), { recursive: true });
     for (const locale of SUPPORTED_LOCALES) {
       if (locale !== DEFAULT_LOCALE) {
-        fs.writeFileSync(
-          path.join(path.dirname(memoryPath), locale + ".tm.jsonl"),
-          JSON.stringify(memoryEntry("common.unrelated", "Other UI", "Autre")) + "\n",
-        );
+        writeMemory(root, locale, [memoryEntry("common.unrelated", "Other UI", "Autre")]);
       }
     }
-    fs.writeFileSync(
-      memoryPath,
-      [
-        memoryEntry("common.copy", "Copy", "Copier", ["publicReader.copy"]),
-        memoryEntry("publicReader.logIn", "Log in", "Connexion"),
-        memoryEntry("publicReader.top", "Outdated source", "Obsolète"),
-        memoryEntry("common.unrelated", "Other UI", "Autre"),
-      ]
-        .map((record) => JSON.stringify(record))
-        .join("\n") + "\n",
-    );
+    const memoryPath = writeMemory(root, "fr", [
+      memoryEntry("common.copy", "Copy", "Copier"),
+      memoryEntry("publicReader.copy", "Copy", "Copier"),
+      memoryEntry("publicReader.logIn", "Log in", "Connexion"),
+      memoryEntry("publicReader.top", "Outdated source", "Obsolète"),
+      memoryEntry("common.unrelated", "Other UI", "Autre"),
+    ]);
     const inputs = [new Set<string>(), new Set<string>()];
     const outDir = path.join(root, "dist");
     const loadLocales = createPublicSessionLocalesLoader(root);
@@ -99,10 +90,7 @@ describe("public reader locale build", () => {
       read.mockRestore();
       syncBuiltinESMExports();
     }
-    fs.writeFileSync(
-      memoryPath,
-      JSON.stringify(memoryEntry("publicReader.copy", "Copy", "Copie")) + "\n",
-    );
+    writeMemory(root, "fr", [memoryEntry("publicReader.copy", "Copy", "Copie")]);
     expect(createPublicSessionLocalesLoader(root)().fr).toEqual({ copy: "Copie" });
     fs.rmSync(path.join(root, "ui"), { recursive: true });
     const { PUBLIC_SESSION_LOCALES: locales } = await import(
@@ -116,38 +104,30 @@ describe("public reader locale build", () => {
     expect(inputs[1]!.has(memoryPath)).toBe(true);
   });
 
-  it("keeps incomplete projections fresh when a memory appears or becomes corrupt", () => {
+  it("keeps a projection fresh until its memory appears", () => {
     const root = createTempDir("public-reader-arriving-locale-");
     const loadLocales = createPublicSessionLocalesLoader(root);
     expect(loadLocales().fr).toEqual({});
-    const memoryPath = path.join(root, "ui/src/i18n/.i18n/fr.tm.jsonl");
-    fs.mkdirSync(path.dirname(memoryPath), { recursive: true });
-    fs.writeFileSync(
-      memoryPath,
-      JSON.stringify(memoryEntry("publicReader.copy", "Copy", "Copier")) + "\n",
-    );
+    const memoryPath = writeMemory(root, "fr", [
+      memoryEntry("publicReader.copy", "Copy", "Copier"),
+    ]);
     const inputs = new Set<string>();
     expect(
       loadLocales((file) => {
         inputs.add(file);
         if (file === memoryPath) {
-          fs.writeFileSync(
-            memoryPath,
-            JSON.stringify(memoryEntry("publicReader.copy", "Copy", "Copie")) + "\n",
-          );
+          writeMemory(root, "fr", [memoryEntry("publicReader.copy", "Copy", "Copie")]);
         }
       }).fr,
     ).toEqual({ copy: "Copie" });
     expect(inputs.has(memoryPath)).toBe(true);
-    fs.writeFileSync(memoryPath, "not-json");
-    expect(() => loadLocales()).toThrow();
   });
 
   it.each(["", "not-json"])("does not hide existing corrupt memory (%j)", (contents) => {
     const root = createTempDir("public-reader-invalid-locales-");
     const directory = path.join(root, "ui/src/i18n/.i18n");
     fs.mkdirSync(directory, { recursive: true });
-    fs.writeFileSync(path.join(directory, "fr.tm.jsonl"), contents);
+    fs.writeFileSync(controlUiTranslationMemoryPath(directory), contents);
     expect(() => loadPublicSessionLocales(root)).toThrow();
   });
 });

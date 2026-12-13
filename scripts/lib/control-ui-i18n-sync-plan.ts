@@ -1,21 +1,15 @@
 import type { TranslationMap } from "../../ui/src/i18n/lib/types.ts";
+import { translationMemoryKey } from "./control-ui-i18n-catalog-values.ts";
 import type controlUiLocaleEntries from "./control-ui-i18n-config.json";
 
 export type { TranslationMap };
 export type LocaleEntry = (typeof controlUiLocaleEntries)[number];
 
+/** One locale's translation of one source key at one English text hash. */
 export type TranslationMemoryEntry = {
-  cache_key: string;
   segment_id: string;
-  // Aliases share their primary segment's source hash and translated text.
-  segment_ids?: string[];
-  source_path: string;
-  src_lang: string;
-  text: string;
   text_hash: string;
-  tgt_lang: string;
   translated: string;
-  updated_at: string;
 };
 
 export type LocaleMeta = {
@@ -29,7 +23,6 @@ export type LocaleMeta = {
 };
 
 export type TranslationBatchItem = {
-  cacheKey: string;
   key: string;
   text: string;
   textHash: string;
@@ -61,7 +54,6 @@ export function flattenTranslations(
 
 export function createControlUiLocaleSyncPlan(input: {
   allowTranslate: boolean;
-  cacheKeyFor: (key: string, textHash: string) => string;
   entry: LocaleEntry;
   existingFlat: ReadonlyMap<string, string>;
   authoredFlat?: ReadonlyMap<string, string>;
@@ -71,7 +63,6 @@ export function createControlUiLocaleSyncPlan(input: {
   previousMeta: LocaleMeta | null;
   sourceFlat: ReadonlyMap<string, string>;
   sourceHash: string;
-  sourcePath: string;
   translationMemory: ReadonlyMap<string, TranslationMemoryEntry>;
 }) {
   for (const key of input.refreshKeys ?? []) {
@@ -81,17 +72,9 @@ export function createControlUiLocaleSyncPlan(input: {
   }
   const previousFallbackKeys = new Set(input.previousMeta?.fallbackKeys ?? []);
   const translationMemory = new Map(input.translationMemory);
-  const translationMemoryBySegment = new Map(
-    [...translationMemory.values()].flatMap((entry) =>
-      [entry.segment_id, ...(entry.segment_ids ?? [])].map((key) => [key, entry] as const),
-    ),
-  );
   const translationMemoryByTextHash = new Map(
     [...translationMemory.values()]
-      .filter(
-        (entry) =>
-          entry.tgt_lang === input.entry.locale && entry.text_hash && entry.translated.trim(),
-      )
+      .filter((entry) => entry.translated.trim())
       .map((entry) => [entry.text_hash, entry]),
   );
   const nextFlat = new Map<string, string>();
@@ -107,15 +90,11 @@ export function createControlUiLocaleSyncPlan(input: {
       continue;
     }
     const textHash = input.hashText(text);
-    const segmentCacheKey = input.cacheKeyFor(key, textHash);
     if ((input.force || input.refreshKeys?.has(key)) && input.allowTranslate) {
-      pending.push({ cacheKey: segmentCacheKey, key, text, textHash });
+      pending.push({ key, text, textHash });
       continue;
     }
-    const exactSegment = translationMemoryBySegment.get(key);
-    const cached =
-      translationMemory.get(segmentCacheKey) ??
-      (exactSegment?.text_hash === textHash ? exactSegment : undefined);
+    const cached = translationMemory.get(translationMemoryKey(key, textHash));
     const cachedByText = translationMemoryByTextHash.get(textHash);
     const existing = input.existingFlat.get(key);
     const shouldRefreshFallback = previousFallbackKeys.has(key);
@@ -123,15 +102,6 @@ export function createControlUiLocaleSyncPlan(input: {
 
     if (cached && shouldReuse) {
       nextFlat.set(key, cached.translated);
-      if (cached.segment_id !== key) {
-        // Retain reused aliases before a selected primary overwrites their grouped record.
-        const { segment_ids: _aliases, ...retained } = cached;
-        translationMemory.set(segmentCacheKey, {
-          ...retained,
-          cache_key: segmentCacheKey,
-          segment_id: key,
-        });
-      }
       if (shouldRefreshFallback) {
         fallbackKeys.push(key);
       }
@@ -140,12 +110,10 @@ export function createControlUiLocaleSyncPlan(input: {
 
     if (cachedByText && (shouldRefreshFallback || existing === undefined)) {
       nextFlat.set(key, cachedByText.translated);
-      const { segment_ids: _aliases, ...cachedTranslation } = cachedByText;
-      translationMemory.set(segmentCacheKey, {
-        ...cachedTranslation,
-        cache_key: segmentCacheKey,
+      translationMemory.set(translationMemoryKey(key, textHash), {
         segment_id: key,
-        source_path: input.sourcePath,
+        text_hash: textHash,
+        translated: cachedByText.translated,
       });
       continue;
     }
@@ -158,7 +126,7 @@ export function createControlUiLocaleSyncPlan(input: {
       continue;
     }
 
-    pending.push({ cacheKey: segmentCacheKey, key, text, textHash });
+    pending.push({ key, text, textHash });
   }
 
   return {
@@ -167,10 +135,6 @@ export function createControlUiLocaleSyncPlan(input: {
     recordTranslations(
       batch: readonly TranslationBatchItem[],
       translated: ReadonlyMap<string, string>,
-      metadata: {
-        sourceLocale: string;
-        updatedAt: () => string;
-      },
     ): void {
       for (const item of batch) {
         const value = translated.get(item.key);
@@ -178,16 +142,10 @@ export function createControlUiLocaleSyncPlan(input: {
           continue;
         }
         nextFlat.set(item.key, value);
-        translationMemory.set(item.cacheKey, {
-          cache_key: item.cacheKey,
+        translationMemory.set(translationMemoryKey(item.key, item.textHash), {
           segment_id: item.key,
-          source_path: input.sourcePath,
-          src_lang: metadata.sourceLocale,
-          text: item.text,
           text_hash: item.textHash,
-          tgt_lang: input.entry.locale,
           translated: value,
-          updated_at: metadata.updatedAt(),
         });
       }
     },
@@ -234,12 +192,11 @@ export function createControlUiLocaleSyncPlan(input: {
         fallbackCount: sortedFallbackKeys.length,
         meta: renderJson(nextMeta),
         nextFlat,
-        translationMemory: renderTranslationMemory(
+        translationMemory: canonicalTranslationMemory(
           translationMemory,
           input.sourceFlat,
           nextFlat,
           input.hashText,
-          input.cacheKeyFor,
           input.authoredFlat,
         ),
       };
@@ -251,75 +208,32 @@ export function compareStringArrays(left: readonly string[], right: readonly str
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
-function renderTranslationMemory(
+/** Keeps only translations the memory can vouch for, one per current source key. */
+function canonicalTranslationMemory(
   entries: ReadonlyMap<string, TranslationMemoryEntry>,
   sourceFlat: ReadonlyMap<string, string>,
   translatedFlat: ReadonlyMap<string, string>,
   hashText: (text: string) => string,
-  cacheKeyFor: (key: string, textHash: string) => string,
   authoredFlat?: ReadonlyMap<string, string>,
-): string {
-  const bySegment = new Map(
-    [...entries.values()].flatMap((entry) =>
-      [entry.segment_id, ...(entry.segment_ids ?? [])].map((key) => [key, entry] as const),
-    ),
+): TranslationMemoryEntry[] {
+  const known = new Set(
+    [...entries.values()].map((entry) => JSON.stringify([entry.text_hash, entry.translated])),
   );
-  const byTranslation = new Map(
-    [...entries.values()].map((entry) => [
-      JSON.stringify([entry.text_hash, entry.translated]),
-      entry,
-    ]),
-  );
-  const canonical = new Map<string, TranslationMemoryEntry>();
-
+  const canonical: TranslationMemoryEntry[] = [];
   for (const [key, text] of sourceFlat) {
     const translated = translatedFlat.get(key);
     if (translated === undefined) {
       continue;
     }
     const textHash = hashText(text);
-    const direct = bySegment.get(key);
-    if (
-      authoredFlat?.has(key) &&
-      (direct?.text_hash !== textHash || direct.translated !== translated)
-    ) {
-      // Matching another key's text does not verify this authored translation.
+    const verified = entries.get(translationMemoryKey(key, textHash))?.translated === translated;
+    // Matching another key's text does not verify an authored translation.
+    if (authoredFlat?.has(key) ? !verified : !known.has(JSON.stringify([textHash, translated]))) {
       continue;
     }
-    const groupKey = JSON.stringify([textHash, translated]);
-    const existing = canonical.get(groupKey);
-    if (existing) {
-      (existing.segment_ids ??= []).push(key);
-      continue;
-    }
-    const source =
-      direct?.text_hash === textHash && direct.translated === translated
-        ? direct
-        : byTranslation.get(groupKey);
-    if (!source) {
-      continue;
-    }
-    // Project only public fields, including for reused legacy records. Cache
-    // keys must not fingerprint private model configuration either.
-    canonical.set(groupKey, {
-      cache_key: cacheKeyFor(key, textHash),
-      segment_id: key,
-      source_path: source.source_path,
-      src_lang: source.src_lang,
-      text,
-      text_hash: textHash,
-      tgt_lang: source.tgt_lang,
-      translated,
-      updated_at: source.updated_at,
-    });
+    canonical.push({ segment_id: key, text_hash: textHash, translated });
   }
-
-  const ordered = [...canonical.values()].toSorted((left, right) =>
-    left.cache_key.localeCompare(right.cache_key),
-  );
-  return ordered.length === 0
-    ? ""
-    : `${ordered.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
+  return canonical;
 }
 
 function renderJson(value: unknown): string {

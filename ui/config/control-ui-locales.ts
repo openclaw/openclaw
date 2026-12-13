@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runnerImport, type Alias, type Plugin } from "vite";
 import {
+  controlUiTranslationMemoryFiles,
   loadControlUiTranslationMemory,
   materializeControlUiLocaleCatalog,
   setControlUiCatalogValue,
@@ -88,14 +88,13 @@ async function loadControlUiLocaleCatalogPartition(
   locale: string,
   sourceCatalog: TranslationMap,
   startupKeys: ReadonlySet<string>,
-  memoryPath: string,
 ): Promise<ControlUiLocaleCatalogPartition> {
   // Source PRs omit generated memory until the post-merge refresh runs.
   // Existing empty or malformed memory stays fatal below so drift cannot hide.
-  if (!existsSync(memoryPath)) {
+  const memory = loadControlUiTranslationMemory(i18nAssetsDir, locale);
+  if (!memory) {
     return partitionControlUiLocaleCatalog(sourceCatalog, startupKeys);
   }
-  const memory = loadControlUiTranslationMemory(memoryPath);
   if (memory.size === 0) {
     throw new Error(`Control UI ${locale} translation memory is missing or empty`);
   }
@@ -229,7 +228,6 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
         if (!request) {
           return null;
         }
-        const memoryPath = path.join(i18nAssetsDir, `${request.locale}.tm.jsonl`);
         while (true) {
           const activeCache = catalogCache;
           activeCache.sourceCatalogLoad ??= loadCurrentSourceCatalog(sourceAliases).catch(
@@ -257,7 +255,7 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
           }
           // Vite turns watched files into imports during dev transforms. A source-only
           // locale has no memory file yet, so importing that path would fail.
-          if (existsSync(memoryPath)) {
+          for (const memoryPath of controlUiTranslationMemoryFiles(i18nAssetsDir, request.locale)) {
             this.addWatchFile(memoryPath);
             buildInputs?.add(memoryPath);
           }
@@ -267,7 +265,6 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
               request.locale,
               sourceCatalogResult.catalog,
               sourceCatalogResult.startupKeys,
-              memoryPath,
             );
             activeCache.partitionLoads.set(request.locale, partitionLoad);
           }

@@ -3,6 +3,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { syncControlUiCatalogFallbackBaseline } from "../../scripts/control-ui-i18n-verify.ts";
+import {
+  controlUiTranslationMemoryPath,
+  parseControlUiTranslationMemoryRows,
+  renderControlUiTranslationMemory,
+} from "../../scripts/lib/control-ui-i18n-catalog-values.ts";
 import type {
   LocaleEntry,
   TranslationMap,
@@ -108,32 +113,32 @@ const assetsDir = path.resolve(
   "../../ui/src/i18n/.i18n",
 );
 const baselinePath = path.join(assetsDir, "catalog-fallbacks.json");
-const memoryPath = (locale: string) => path.join(assetsDir, `${locale}.tm.jsonl`);
+const memoryPath = controlUiTranslationMemoryPath(assetsDir);
+const legacyPaths = ["fr", "de"].map((locale) => path.join(assetsDir, `${locale}.tm.jsonl`));
 const abcHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 const emptyHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const writeOptions = { checkOnly: false, write: true };
+const memory = new Map<string, TranslationMemoryEntry[]>();
 
 function row(overrides: Partial<TranslationMemoryEntry> = {}): TranslationMemoryEntry {
-  return {
-    cache_key: "shared",
-    segment_id: "group.first",
-    segment_ids: ["group.second", "retired"],
-    source_path: "ui/src/i18n/locales/fr.ts",
-    src_lang: "en",
-    text: "abc",
-    text_hash: abcHash,
-    tgt_lang: "fr",
-    translated: "Partage",
-    updated_at: "2026-01-01T00:00:00.000Z",
-    ...overrides,
-  };
+  return { segment_id: "group.first", text_hash: abcHash, translated: "Partage", ...overrides };
 }
 
 function setMemory(locale: string, rows: readonly TranslationMemoryEntry[]) {
-  fixture.files.set(
-    memoryPath(locale),
-    `${rows.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
-  );
+  memory.set(locale, [...rows]);
+  let text = "";
+  for (const [name, entries] of memory) {
+    text = renderControlUiTranslationMemory(
+      parseControlUiTranslationMemoryRows(text),
+      name,
+      entries,
+    );
+  }
+  if (text) {
+    fixture.files.set(memoryPath, text);
+  } else {
+    fixture.files.delete(memoryPath);
+  }
 }
 
 function baseline(fallbacks: Record<string, string[]>) {
@@ -144,7 +149,8 @@ beforeEach(() => {
   fixture.assetsDir = assetsDir;
   fixture.baselinePath = baselinePath;
   fixture.paths.clear();
-  for (const file of [baselinePath, memoryPath("fr"), memoryPath("de")]) {
+  memory.clear();
+  for (const file of [baselinePath, memoryPath, ...legacyPaths]) {
     fixture.paths.add(file);
   }
   fixture.files.clear();
@@ -153,9 +159,11 @@ beforeEach(() => {
   fixture.loadSource.mockReturnValue({ group: { first: "abc", second: "abc" }, missing: "abc" });
   setMemory("fr", [
     row(),
-    row({ cache_key: "stale", segment_id: "missing", segment_ids: [], text_hash: emptyHash }),
+    row({ segment_id: "group.second" }),
+    row({ segment_id: "retired" }),
+    row({ segment_id: "missing", text_hash: emptyHash }),
   ]);
-  setMemory("de", [row({ segment_ids: [], translated: "Geteilt" })]);
+  setMemory("de", [row({ translated: "Geteilt" })]);
 });
 
 afterEach(() => {
@@ -185,34 +193,30 @@ describe("syncControlUiCatalogFallbackBaseline", () => {
     expect(fixture.writes).toEqual([]);
   });
 
-  it("keeps an empty first memory as fallbacks and rejects missing hashes from parsed rows", async () => {
-    fixture.files.set(memoryPath("fr"), "\n");
-    fixture.files.set(
-      memoryPath("de"),
-      [
-        JSON.stringify(row({ segment_ids: [], translated: "Geteilt" })),
-        '{"cache_key":"no-hash","segment_id":"missing","segment_ids":["retired"],"translated":"Invalid"}',
-        '{"cache_key":"retired-no-hash","segment_id":"retired","translated":"Invalid"}',
-      ].join("\n"),
-    );
+  it("keeps rows for another source hash as fallbacks", async () => {
+    setMemory("fr", [row({ text_hash: emptyHash }), row({ segment_id: "group.second" })]);
+    setMemory("de", [
+      row({ translated: "Geteilt" }),
+      row({ segment_id: "missing", text_hash: emptyHash }),
+    ]);
     await syncControlUiCatalogFallbackBaseline(writeOptions);
     expect(fixture.files.get(baselinePath)).toBe(
       baseline({
         "group.first": ["fr"],
-        "group.second": ["de", "fr"],
+        "group.second": ["de"],
         missing: ["de", "fr"],
       }),
     );
   });
 
   it("lets scoped sync bootstrap around absent memory but keeps it fatal otherwise", async () => {
-    fixture.files.delete(memoryPath("fr"));
+    setMemory("fr", []);
     await expect(syncControlUiCatalogFallbackBaseline(writeOptions)).rejects.toThrow(
-      "ui/src/i18n/.i18n/fr.tm.jsonl does not contain fr translations",
+      "ui/src/i18n/.i18n/translations.tm.jsonl does not contain fr translations",
     );
     await expect(
       syncControlUiCatalogFallbackBaseline({ checkOnly: true, write: false }),
-    ).rejects.toThrow("ui/src/i18n/.i18n/fr.tm.jsonl does not contain fr translations");
+    ).rejects.toThrow("ui/src/i18n/.i18n/translations.tm.jsonl does not contain fr translations");
     expect(fixture.writes).toEqual([]);
 
     await syncControlUiCatalogFallbackBaseline({ ...writeOptions, allowCatalogDrift: true });
@@ -222,8 +226,7 @@ describe("syncControlUiCatalogFallbackBaseline", () => {
   });
 
   it("rejects malformed memory during scoped sync", async () => {
-    fixture.files.set(memoryPath("fr"), "{");
-    fixture.files.delete(memoryPath("de"));
+    fixture.files.set(memoryPath, "{");
     await expect(
       syncControlUiCatalogFallbackBaseline({ ...writeOptions, allowCatalogDrift: true }),
     ).rejects.toBeInstanceOf(SyntaxError);
@@ -235,12 +238,11 @@ describe("syncControlUiCatalogFallbackBaseline", () => {
     setMemory("fr", [
       row({
         segment_id: "greeting",
-        segment_ids: [],
         text_hash: createHash("sha256").update("Hello {count}", "utf8").digest("hex"),
         translated: "Bonjour",
       }),
     ]);
-    setMemory("de", []);
+    setMemory("de", [row({ segment_id: "other" })]);
 
     await expect(syncControlUiCatalogFallbackBaseline(writeOptions)).rejects.toThrow(
       "fr:greeting expected {count} got {}",
@@ -252,10 +254,9 @@ describe("syncControlUiCatalogFallbackBaseline", () => {
 
   it("rejects terminology errors before later locale errors during scoped sync", async () => {
     fixture.loadSource.mockReturnValue({ sessionsView: { subagentPrefix: "abc" } });
-    setMemory("fr", [
-      row({ segment_id: "sessionsView.subagentPrefix", segment_ids: [], translated: "Cron" }),
-    ]);
-    fixture.files.set(memoryPath("de"), "{");
+    const cron = row({ segment_id: "sessionsView.subagentPrefix", translated: "Cron" });
+    setMemory("fr", [cron]);
+    setMemory("de", [cron]);
     await expect(
       syncControlUiCatalogFallbackBaseline({ ...writeOptions, allowCatalogDrift: true }),
     ).rejects.toThrow("fr: sessionsView.subagentPrefix");

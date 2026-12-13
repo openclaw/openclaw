@@ -1,12 +1,17 @@
 import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
   packControlUiLocaleArtifact,
   restoreControlUiLocaleArtifacts,
 } from "../../scripts/control-ui-locale-artifacts.ts";
+import {
+  controlUiTranslationMemoryPath,
+  loadControlUiTranslationMemory,
+  prepareControlUiTranslationMemoryWrite,
+} from "../../scripts/lib/control-ui-i18n-catalog-values.ts";
 import { CONTROL_UI_LOCALE_ENTRIES } from "../../scripts/lib/control-ui-i18n-config.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
@@ -23,24 +28,23 @@ const assetRoots = ["ui/src/i18n/.i18n", "extensions/example/browser/i18n/.i18n"
 const original = new Map(Object.entries({ keep: "Keep", edit: "Old {count}", remove: "Removed" }));
 const current = new Map(Object.entries({ keep: "Keep", edit: "New {name}", add: "Added" }));
 const core = assetRoots[0]!;
-const svMemory = core + "/sv.tm.jsonl";
 const svMetadata = core + "/sv.meta.json";
-const workerMemory = (locale: string) =>
-  `${JSON.stringify({
-    cache_key: "fixture",
-    segment_id: "keep",
-    source_path: "ui/src/i18n/locales/en.ts",
-    src_lang: "en",
-    tgt_lang: locale,
-    text: "Keep",
-    text_hash: hash("sha256", "Keep", "hex"),
-    translated: "Behåll",
-    updated_at: "2026-10-19T00:00:00Z",
-  })}\n`;
+const workerMemory = (translated = "Behåll") => [
+  { segment_id: "keep", text_hash: hash("sha256", "Keep", "hex"), translated },
+];
+const writeMemory = (root: string, assets: string, locale: string, translated?: string) =>
+  prepareControlUiTranslationMemoryWrite(
+    path.join(root, assets),
+    locale,
+    workerMemory(translated),
+  ).write();
+const memory = (root: string, assets: string, locale: string) => [
+  ...(loadControlUiTranslationMemory(path.join(root, assets), locale)?.values() ?? []),
+];
 const artifactCli = path.resolve("scripts/control-ui-locale-artifacts.ts");
 const workflow = readWorkflow(".github/workflows/control-ui-locale-refresh.yml");
 type Artifact = Record<"sourceCommit" | "runId" | "runAttempt", string> & {
-  memories: Array<{ path: string; metadata: { fallbackKeys: string[] } }>;
+  memories: Array<{ assets: string; metadata: { fallbackKeys: string[] } }>;
 };
 const corruptions: Array<[string, (artifact: Artifact) => void]> = [
   ["source", (a) => Object.assign(a, { sourceCommit: "a".repeat(40) })],
@@ -50,7 +54,7 @@ const corruptions: Array<[string, (artifact: Artifact) => void]> = [
     "path",
     (a) =>
       Object.assign(a.memories[1]!, {
-        path: "extensions/example/../../.github/workflows/evil.yml",
+        assets: "extensions/example/../../.github/workflows",
       }),
   ],
   ["duplicate", (a) => a.memories.push(a.memories[0]!)],
@@ -62,7 +66,6 @@ function put(root: string, file: string, value: unknown) {
   mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
   writeFileSync(path.join(root, file), typeof value === "string" ? value : JSON.stringify(value));
 }
-const read = (root: string, file: string) => readFileSync(path.join(root, file), "utf8");
 const metadata = (locale: string, overrides = {}) => ({
   locale,
   fallbackKeys: [],
@@ -107,7 +110,6 @@ async function createFixture() {
   put(root, "source/input.txt", [...original]);
   for (const locale of locales) {
     for (const assets of assetRoots) {
-      put(root, assets + "/" + locale + ".tm.jsonl", "");
       put(root, assets + "/" + locale + ".meta.json", metadata(locale));
     }
   }
@@ -115,8 +117,8 @@ async function createFixture() {
   const identity = { sourceCommit, runId: "123", runAttempt: "1" };
   for (const locale of locales) {
     for (const assets of assetRoots) {
-      // Artifact transport owns opaque bytes; actual translation is proved by the finalizer suite.
-      put(root, assets + "/" + locale + ".tm.jsonl", workerMemory(locale));
+      // Artifact transport owns locale slices; actual translation is proved by the finalizer suite.
+      writeMemory(root, assets, locale);
       put(
         root,
         assets + "/" + locale + ".meta.json",
@@ -127,6 +129,9 @@ async function createFixture() {
   }
   // A new finalizer checkout has canonical metadata and memory, never workers' files.
   runGit(root, ["restore", "--worktree", "--", ...assetRoots]);
+  for (const assets of assetRoots) {
+    rmSync(controlUiTranslationMemoryPath(path.join(root, assets)));
+  }
   return {
     root,
     directory,
@@ -159,7 +164,7 @@ it("runs the workflow restore CLI with the bound attempt and exposes its fresh s
   expect(result.status, result.stdout + result.stderr).toBe(0);
   expect(readFileSync(output, "utf8")).toBe("sha=" + fresh + "\ninvalidated=[]\n");
   for (const assets of assetRoots) {
-    expect(read(f.root, assets + "/sv.tm.jsonl")).toBe(workerMemory("sv"));
+    expect(memory(f.root, assets, "sv")).toEqual(workerMemory());
   }
 });
 
@@ -172,7 +177,7 @@ it("retains completed workers when only the finalizer is retried in the same run
       identity: { ...f.identity, runAttempt: "2" },
     }),
   ).resolves.toEqual({ sourceCommit: f.identity.sourceCommit, invalidated: [] });
-  expect(read(f.root, svMemory)).toBe(workerMemory("sv"));
+  expect(memory(f.root, core, "sv")).toEqual(workerMemory());
 });
 
 it("rejects a replacement history before importing matching artifact envelopes", async () => {
@@ -188,7 +193,7 @@ it.each(["canonical", "metadata", "policy", "ownership"])(
   async (change) => {
     const f = await createFixture();
     if (change === "canonical") {
-      put(f.root, svMemory, workerMemory("sv").replace("Behåll", "Korrigerad"));
+      writeMemory(f.root, core, "sv", "Korrigerad");
     } else if (change === "metadata") {
       put(f.root, svMetadata, metadata("sv", { fallbackKeys: ["keep"] }));
     } else if (change === "policy") {
@@ -200,12 +205,12 @@ it.each(["canonical", "metadata", "policy", "ownership"])(
       });
     }
     commit(f.root, "canonical correction");
-    const before = read(f.root, svMemory);
+    const before = memory(f.root, core, "sv");
     const result = await f.restore();
     expect(result.invalidated).toEqual(
       change === "policy" || change === "ownership" ? locales : ["sv"],
     );
-    expect(read(f.root, svMemory)).toBe(before);
+    expect(memory(f.root, core, "sv")).toEqual(before);
   },
 );
 
@@ -219,7 +224,7 @@ it.each(corruptions)(
     writeFileSync(target, JSON.stringify(artifact));
     await expect(f.restore()).rejects.toThrow(/artifact/iu);
     expect(runGit(f.root, ["status", "--porcelain"])).toBe("");
-    expect(existsSync(path.join(f.root, ".github/workflows/evil.yml"))).toBe(false);
+    expect(existsSync(path.join(f.root, ".github"))).toBe(false);
   },
 );
 

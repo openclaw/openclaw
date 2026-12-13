@@ -10,6 +10,7 @@ import { JSDOM } from "jsdom";
 import { build, createServer, type Alias } from "vite";
 import { expect, it, onTestFinished, vi } from "vitest";
 import {
+  controlUiTranslationMemoryFiles,
   hashControlUiTranslationText,
   loadControlUiTranslationMemory,
 } from "../../../scripts/lib/control-ui-i18n-catalog-values.ts";
@@ -783,14 +784,14 @@ it("defers page and config-hint translations until their namespace loads", async
   const { catalog, loadNamespace } = await executeLocale(load, baseSource, true);
   expect(flattenTranslations(catalog).has("activity.currentWork.title")).toBe(false);
   expect(catalog.configHints).toBeUndefined();
-  const memoryPath = path.join(repoRoot, "ui/src/i18n/.i18n/fr.tm.jsonl");
+  const assetsDir = path.join(repoRoot, "ui/src/i18n/.i18n");
   const loadingText = flattenTranslations(en).get("common.loading");
   if (typeof loadingText !== "string") {
     throw new Error("Expected English loading source");
   }
-  const loadingEntry = [...loadControlUiTranslationMemory(memoryPath).values()].find(
+  const loadingEntry = [...(loadControlUiTranslationMemory(assetsDir, "fr")?.values() ?? [])].find(
     (entry) =>
-      (entry.segment_id === "common.loading" || entry.segment_ids?.includes("common.loading")) &&
+      entry.segment_id === "common.loading" &&
       entry.text_hash === hashControlUiTranslationText(loadingText),
   );
   expect(loadingEntry).toBeDefined();
@@ -807,7 +808,9 @@ it("defers page and config-hint translations until their namespace loads", async
   expect(catalog.nativeDeviceEditError).toBeUndefined();
   await loadNamespace("configHints");
   expect(catalog.configHints).toBeTypeOf("object");
-  expect(addWatchFile).toHaveBeenCalledWith(memoryPath);
+  for (const memoryPath of controlUiTranslationMemoryFiles(assetsDir, "fr")) {
+    expect(addWatchFile).toHaveBeenCalledWith(memoryPath);
+  }
   const watchedFiles = watchedPaths(addWatchFile);
   for (const source of [
     "scripts/lib/control-ui-i18n-catalog.ts",
@@ -963,14 +966,8 @@ it("omits stale config and Settings translations so runtime English can resolve 
       [staleHintKey, staleHintText, "Eski ağ geçidi belirteci", true],
     ] as const
   )
-    .map(([segment_id, text, translated, hint]) =>
-      JSON.stringify({
-        cache_key: segment_id,
-        segment_id,
-        ...(hint ? { text } : {}),
-        text_hash: hashControlUiTranslationText(text),
-        translated,
-      }),
+    .map(([key, text, translated]) =>
+      JSON.stringify({ key, hash: hashControlUiTranslationText(text), t: { fr: translated } }),
     )
     .join("\n");
   await withMemory(memory, async () => {

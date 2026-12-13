@@ -1,32 +1,21 @@
-import { expect, it } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, expect, it } from "vitest";
 import * as values from "../../scripts/lib/control-ui-i18n-catalog-values.ts";
 import * as sync from "../../scripts/lib/control-ui-i18n-sync-plan.ts";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const date = "2026-01-01T00:00:00.000Z";
 const hashText = values.hashControlUiTranslationText;
-const cacheKeyFor = (key: string, hash: string) => `${key}:${hash}`;
 const strings = (entries: Record<string, string>) => new Map(Object.entries(entries));
-function entry(
+const entry = (
   segment_id: string,
   text: string,
   translated: string,
-  extra: Partial<sync.TranslationMemoryEntry> = {},
-): sync.TranslationMemoryEntry {
-  return {
-    cache_key: cacheKeyFor(segment_id, hashText(text)),
-    segment_id,
-    text,
-    translated,
-    text_hash: hashText(text),
-    source_path: "fr.ts",
-    src_lang: "en",
-    tgt_lang: "fr",
-    updated_at: date,
-    ...extra,
-  };
-}
+): sync.TranslationMemoryEntry => ({ segment_id, text_hash: hashText(text), translated });
 const memory = (...entries: sync.TranslationMemoryEntry[]) =>
-  new Map(entries.map((row) => [row.cache_key, row]));
+  new Map(entries.map((row) => [values.translationMemoryKey(row.segment_id, row.text_hash), row]));
 const meta = (extra: Partial<sync.LocaleMeta> = {}): sync.LocaleMeta => ({
   fallbackKeys: [],
   generatedAt: date,
@@ -42,9 +31,7 @@ function plan(
   extra: Partial<Parameters<typeof sync.createControlUiLocaleSyncPlan>[0]>,
 ) {
   return sync.createControlUiLocaleSyncPlan({
-    sourcePath: "fr.ts",
     allowTranslate: false,
-    cacheKeyFor,
     hashText,
     entry: { exportName: "fr", fileName: "fr.ts", languageKey: "fr", locale: "fr" },
     existingFlat: new Map(),
@@ -57,16 +44,8 @@ function plan(
   });
 }
 const render = (p: ReturnType<typeof plan>) => p.render({ generatedAt: "new-date", workflow: 1 });
-const records = (text: string): sync.TranslationMemoryEntry[] =>
-  text
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line));
 function translate(p: ReturnType<typeof plan>, translated: Record<string, string>) {
-  p.recordTranslations(p.pending, strings(translated), {
-    sourceLocale: "en",
-    updatedAt: () => date,
-  });
+  p.recordTranslations(p.pending, strings(translated));
   return render(p);
 }
 
@@ -79,23 +58,16 @@ it("preserves authored plugin copy under force without inventing provenance", ()
       refreshKeys: new Set(["authored"]),
       previousMeta: null,
       authoredFlat: strings({ authored: "Identique", verified: "Identique" }),
-      sourcePath: "extensions/example/browser/i18n/locales/en.ts",
       translationMemory: memory(entry("verified", "Same", "Identique")),
     },
   );
   expect(p.pending.map(({ key }) => key)).toEqual(["new"]);
   const result = translate(p, { new: "Nouveau {count}" });
   expect(result.nextFlat.get("authored")).toBe("Identique");
-  const rows = records(result.translationMemory);
-  expect(rows.flatMap((row) => [row.segment_id, ...(row.segment_ids ?? [])]).toSorted()).toEqual([
-    "new",
-    "verified",
+  expect(result.translationMemory).toEqual([
+    entry("verified", "Same", "Identique"),
+    entry("new", "New {count}", "Nouveau {count}"),
   ]);
-  expect(rows.find((row) => row.segment_id === "new")).toMatchObject({
-    source_path: "extensions/example/browser/i18n/locales/en.ts",
-    text_hash: hashText("New {count}"),
-    translated: "Nouveau {count}",
-  });
   expect(result.fallbackCount).toBe(0);
 });
 
@@ -120,8 +92,10 @@ it("refreshes selected keys without replaying aliases or dropping pending work",
     existingFlat: strings(existing),
     refreshKeys: new Set(["refresh"]),
     translationMemory: memory(
-      entry("refresh", "Shared", "Partage", { segment_ids: ["alias"] }),
-      entry("group", "Shared", "Autre", { segment_ids: ["other"] }),
+      entry("refresh", "Shared", "Partage"),
+      entry("alias", "Shared", "Partage"),
+      entry("group", "Shared", "Autre"),
+      entry("other", "Shared", "Autre"),
       entry("changed", "Old", "Old"),
     ),
   });
@@ -130,10 +104,7 @@ it("refreshes selected keys without replaying aliases or dropping pending work",
   expect(Object.fromEntries(result.nextFlat)).toEqual({ ...existing, ...replacements });
   expect(result.fallbackCount).toBe(0);
   expect(
-    values.materializeControlUiLocaleCatalog(
-      strings(source),
-      memory(...records(result.translationMemory)),
-    ),
+    values.materializeControlUiLocaleCatalog(strings(source), memory(...result.translationMemory)),
   ).toEqual(Object.fromEntries(result.nextFlat));
 });
 
@@ -168,7 +139,7 @@ it("fills lazy anchors in source order without mutation or lost siblings", () =>
 
 it("reuses cached copy and renders deterministic public artifacts", () => {
   const cached = entry("cached", "Cached", "En cache");
-  const shared = entry("legacy", "Shared", "Partage", { cache_key: "legacy-cache" });
+  const shared = entry("legacy", "Shared", "Partage");
   const p = plan(
     { cached: "Cached", existing: "Existing", pending: "Pending", reused: "Shared" },
     {
@@ -194,19 +165,14 @@ it("reuses cached copy and renders deterministic public artifacts", () => {
       translatedKeys: 2,
     }),
   );
-  expect(records(result.translationMemory)).toEqual([cached, entry("reused", "Shared", "Partage")]);
-  expect(result.translationMemory + result.meta).not.toContain("private-");
+  expect(result.translationMemory).toEqual([cached, entry("reused", "Shared", "Partage")]);
+  expect(JSON.stringify(result.translationMemory) + result.meta).not.toContain("private-");
 });
 
-it("keeps aliases independent, source order, and the last valid write", () => {
-  const abcHash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-  const grouped = entry("group.second", "Stored text is not the freshness authority", "Partagé", {
-    segment_ids: ["group.first", "removed", "changed"],
-    text_hash: abcHash,
-  });
+it("matches each key to its own source hash in source order", () => {
   const rows = memory(
-    grouped,
-    entry("group.first", "abc", "Dernier", { text_hash: abcHash }),
+    entry("group.second", "abc", "Partagé"),
+    entry("group.first", "abc", "Dernier"),
     entry("group.first", "old", "Obsolète"),
   );
   const materialize = (source: Record<string, string>, entries = rows) =>
@@ -220,15 +186,57 @@ it("keeps aliases independent, source order, and the last valid write", () => {
     changed: "Changed",
     unused: "abc",
   });
-  expect(catalog).toEqual({ group: { first: "Dernier", second: "Partagé" } });
   expect([...sync.flattenTranslations(catalog)]).toEqual([
     ["group.first", "Dernier"],
     ["group.second", "Partagé"],
   ]);
   expect(materialize({ "group.first": "abc" }, new Map())).toEqual({});
-  expect(materialize({ "group.first": "abc" }, memory(grouped))).toEqual({
-    group: { first: "Partagé" },
-  });
+});
+
+it("stores every locale in one file and converts per-locale memory on write", () => {
+  const assets = tempDirs.make("control-ui-tm-");
+  const legacy = {
+    segment_id: "a",
+    segment_ids: ["b"],
+    text_hash: hashText("Shared"),
+    translated: "Partagé",
+    cache_key: "old",
+    updated_at: date,
+  };
+  fs.writeFileSync(path.join(assets, "fr.tm.jsonl"), JSON.stringify(legacy) + "\n");
+  const fr = values.loadControlUiTranslationMemory(assets, "fr")!;
+  expect([...fr.values()]).toEqual([
+    entry("a", "Shared", "Partagé"),
+    entry("b", "Shared", "Partagé"),
+  ]);
+  expect(values.loadControlUiTranslationMemory(assets, "de")).toBeUndefined();
+
+  const frWrite = values.prepareControlUiTranslationMemoryWrite(assets, "fr", fr.values());
+  expect(frWrite).toMatchObject({ changed: false, converts: true });
+  frWrite.write();
+  values
+    .prepareControlUiTranslationMemoryWrite(assets, "de", [entry("b", "Shared", "Geteilt")])
+    .write();
+  expect(fs.readdirSync(assets)).toEqual([values.CONTROL_UI_TRANSLATION_MEMORY_FILE]);
+  const shared = hashText("Shared");
+  expect(fs.readFileSync(values.controlUiTranslationMemoryPath(assets), "utf8")).toBe(
+    [
+      { key: "a", hash: shared, t: { fr: "Partagé" } },
+      { key: "b", hash: shared, t: { de: "Geteilt", fr: "Partagé" } },
+    ]
+      .map((row) => JSON.stringify(row) + "\n")
+      .join(""),
+  );
+  expect(values.loadControlUiTranslationMemory(assets, "fr")).toEqual(fr);
+  expect(values.prepareControlUiTranslationMemoryWrite(assets, "fr", fr.values()).changed).toBe(
+    false,
+  );
+
+  values.prepareControlUiTranslationMemoryWrite(assets, "fr", []).write();
+  expect(values.loadControlUiTranslationMemory(assets, "fr")).toBeUndefined();
+  expect([...values.loadControlUiTranslationMemory(assets, "de")!.values()]).toEqual([
+    entry("b", "Shared", "Geteilt"),
+  ]);
 });
 
 it("refreshes recorded fallback copy when forced without a provider", () => {
