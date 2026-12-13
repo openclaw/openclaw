@@ -155,7 +155,7 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
         ),
       };
     },
-    select(visibleOnly = false) {
+    select(mode: "rollup" | "timeline" | "visibility") {
       flush();
       const lookup = prepare("SELECT parent FROM nodes WHERE id = ? AND control = 1");
       const exists = prepare("SELECT 1 FROM nodes WHERE id = ?");
@@ -250,7 +250,7 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
           SELECT n.seq, n.parent FROM nodes n JOIN reachable f USING (seq) WHERE n.id = ? AND ${missing}
           UNION ALL
           SELECT n.seq, n.parent FROM path p JOIN nodes n ON n.id = p.parent
-          JOIN reachable f USING (seq) WHERE ${missing}
+          JOIN reachable f ${mode === "rollup" ? "USING (seq)" : "ON f.seq = n.seq"} WHERE ${missing}
         )
         UPDATE reachable SET ${column} = ? WHERE seq IN (SELECT seq FROM path)
       `);
@@ -259,7 +259,7 @@ export function createSqliteUsageSelection(database: DatabaseSync, checkProgress
       const leaf = key(nav.leafId);
       // sqlite-allow-raw: bulk selection uses the same billing phases as memory sessions.
       database.exec("CREATE UNIQUE INDEX final_node_sequence ON nodes(seq)");
-      if (visibleOnly) {
+      if (mode === "visibility") {
         runTranscriptSelectionScratchTransaction(database, () => bill.run(leaf, 0));
         const hasPath =
           prepare(

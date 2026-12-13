@@ -626,7 +626,7 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
     }
     const { entries, timing, visibleLeafId } = continuation
       ? { ...continuation, timing: undefined }
-      : selection.select();
+      : selection.select("rollup");
     const scan = createUsageRollupScan({ ...params, appendOnly: continuation !== undefined });
     const mode = params.sqliteRollup;
     if (mode.kind === "quarters") {

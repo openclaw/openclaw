@@ -27,6 +27,7 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { canAccess } from "./path-existence.js";
 import {
   loadCapturedSessionCostSummariesFromCache,
@@ -179,7 +180,7 @@ async function readUsageDetail(
   if (!marker) {
     const prepared = prepareUsageCostWorker({
       ...scoped,
-      sessionsDir: path.dirname(operation.sessionFile),
+      storePath: resolveOpenClawAgentSqlitePath({ agentId: scoped.agentId }),
     });
     return runUsageCostWorker(prepared, operation);
   }

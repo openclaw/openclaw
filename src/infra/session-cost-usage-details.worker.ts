@@ -292,7 +292,7 @@ export async function readUsageDetailInWorker(params: {
     };
     function* selectedLogIds(): Generator<number> {
       flush();
-      const visibility = selection?.select(true).visibility;
+      const visibility = selection?.select("visibility").visibility;
       if (visibility === "empty") {
         return;
       }
@@ -416,7 +416,7 @@ export async function readUsageDetailInWorker(params: {
       return buildLogs(chosen);
     }
     if (selection) {
-      for (const entry of selection.select().entries) {
+      for (const entry of selection.select("timeline").entries) {
         appendPoint(entry);
       }
     }
