@@ -51,20 +51,22 @@ export function createCliRuntimeModelAuthEvaluator(
     configuredRuntimePolicy?: ReturnType<typeof resolveModelRuntimePolicy>,
   ): ModelAuthAvailabilityEvaluation | undefined => {
     const selectedProfileId = ref.pinnedProfileId?.trim() || ref.preferredProfileId?.trim();
-    // An explicit CLI owns native-login readiness; selected accounts keep their provider result.
+    const strictRuntime =
+      ref.runtimeId && resolveBundledCliBackendAuthPolicy(ref.runtimeId)?.strictSelectedProfile;
+    // A strict CLI must validate its owner and account before trusting provider readiness.
+    // Other runtimes can retain a usable provider account even without a route artifact.
     if (
       ref.runtimeId === "openclaw" ||
-      // Preserve a usable provider account even without a route artifact. A native-only pin
-      // can still be resolved by the CLI when the provider evaluator found no usable account.
-      (ref.runtimeId &&
-        ref.runtimeId !== "auto" &&
-        evaluation.availability === true &&
-        evaluation.selectedProfileId) ||
-      (evaluation.routeResolution !== null &&
-        (!ref.runtimeId ||
-          ref.runtimeId === "auto" ||
-          selectedProfileId ||
-          evaluation.selectedProfileId))
+      (!strictRuntime &&
+        ((ref.runtimeId &&
+          ref.runtimeId !== "auto" &&
+          evaluation.availability === true &&
+          evaluation.selectedProfileId) ||
+          (evaluation.routeResolution !== null &&
+            (!ref.runtimeId ||
+              ref.runtimeId === "auto" ||
+              selectedProfileId ||
+              evaluation.selectedProfileId))))
     ) {
       return undefined;
     }
