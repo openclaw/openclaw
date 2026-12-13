@@ -724,8 +724,8 @@ export function createSessionMessageSubscriberRegistry(
       }
     },
     unsubscribeObserver: (subscriptionId) => {
-      for (const [connId, states] of [...connections]) {
-        for (const [sessionKey, owners] of [...states]) {
+      for (const [connId, states] of connections) {
+        for (const [sessionKey, owners] of states) {
           if (owners.has(subscriptionId)) {
             registry.unsubscribe(connId, sessionKey, subscriptionId);
           }
