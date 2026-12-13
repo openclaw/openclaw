@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { MessageImageAction } from "./chat-message-images-solid.tsx";
+import { MessageImageAction } from "./chat-message-image-action.tsx";
 import type { MessageMediaAction } from "./chat-message-media-actions.ts";
 import { imageResponse, managedSource, stubObjectUrls } from "./chat-message-media.test-helpers.ts";
 
