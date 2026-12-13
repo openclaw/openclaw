@@ -3,6 +3,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../config/config.js";
+import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
@@ -1620,6 +1621,15 @@ describe("keep-warm eligibility", () => {
       historyLimit: 1,
       slot: "summary",
     },
+    // Only the observed peer resolves this DM key's per-peer window, as the foreground reads it.
+    {
+      name: "a large DM whose per-peer history window excludes another model's answer",
+      promptTokens: 160_000,
+      pings: 2,
+      firstAnswer: { provider: "anthropic", bytes: 200_000 },
+      routePeer: "direct:peer",
+      slot: "summary",
+    },
     // Another model answered earlier, but the history fits the switch cap: this route replays it
     // whole, so the idle summary reuses its prefix.
     {
@@ -1786,7 +1796,9 @@ describe("keep-warm eligibility", () => {
       const sessionKey =
         "historyLimit" in row
           ? "agent:main:telegram:group:slot-group"
-          : "agent:main:dashboard:slot-session";
+          : "routePeer" in row
+            ? "agent:main:telegram:direct:direct:peer"
+            : "agent:main:dashboard:slot-session";
       const target = captureSessionTranscriptTargetBinding({
         ...scope,
         ...("receipt" in row
@@ -1940,7 +1952,20 @@ describe("keep-warm eligibility", () => {
           ...("historyLimit" in row
             ? { channels: { telegram: { historyLimit: row.historyLimit } } }
             : {}),
+          ...("routePeer" in row
+            ? {
+                channels: {
+                  telegram: { dmHistoryLimit: 50, dms: { [row.routePeer]: { historyLimit: 1 } } },
+                },
+              }
+            : {}),
         });
+        if ("routePeer" in row) {
+          vi.spyOn(
+            conversationRegistry,
+            "resolveCurrentSessionPrimaryConversation",
+          ).mockResolvedValue({ routeContext: { peerId: row.routePeer } } as never);
+        }
         vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
         const now = vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
         const lateAt = replyTs + 3 * 3_600_000;

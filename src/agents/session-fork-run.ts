@@ -4,6 +4,7 @@ import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-
 import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
+import { resolveCurrentSessionPrimaryConversation } from "../config/sessions/conversation-registry.js";
 import { resolveInternalSessionEffectsIdentity } from "../config/sessions/internal-session-key.js";
 import { retainPreparedSessionEntryPredicate } from "../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
@@ -783,6 +784,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
   });
   try {
     abortSignal.throwIfAborted();
+    // The source conversation's peer: a fork reads the history window its turns read.
+    const routePeerId = (await resolveCurrentSessionPrimaryConversation(source))?.routeContext
+      ?.peerId;
+    abortSignal.throwIfAborted();
     const { runEmbeddedAgent } = await import("./embedded-agent.js");
     const result = await runEmbeddedAgent({
       agentId,
@@ -795,6 +800,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       sandboxSessionKey: sessionKey,
       sandboxAgentId: agentId,
       ...sessionConversationFacts(entry),
+      ...(routePeerId ? { conversationRoutePeerId: routePeerId } : {}),
       ...params.requester,
       ...(params.runtimePluginToolGrant
         ? { runtimePluginToolGrant: params.runtimePluginToolGrant }

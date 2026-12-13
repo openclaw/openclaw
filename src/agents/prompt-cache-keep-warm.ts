@@ -8,6 +8,7 @@ import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { filterHeartbeatTranscriptArtifacts } from "../auto-reply/heartbeat-filter.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { resolveCurrentSessionPrimaryConversation } from "../config/sessions/conversation-registry.js";
 import { observeSessionTranscriptDatabase } from "../config/sessions/prepared-session-store.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { isExplicitChatFork } from "../config/sessions/session-entry-lineage.js";
@@ -438,6 +439,7 @@ async function readPlan(
   // conversation's history-turn limit applied.
   const historyLimit = getHistoryLimitFromSessionKey(candidate.sessionKey, cfg, {
     accountId: deliveryContextFromSession(entry)?.accountId,
+    peerId: (await resolveCurrentSessionPrimaryConversation(scope))?.routeContext?.peerId,
     chatType: entry.chatType,
   });
   const groupConsecutiveUserTurns =
