@@ -1,5 +1,7 @@
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { runRetentionNodeScript } from "../../test/helpers/run-node-script.js";
 import { stopWorkStartedBy } from "../gateway/chat-abort-stop-work.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { bindWorkAccessStopOwner } from "../gateway/work-access-stop-owner.js";
@@ -21,6 +23,19 @@ import type { PluginRuntime } from "./runtime/types.js";
 import { bindPluginWorkAccessPolicy } from "./work-access-policy-registration.js";
 import { createTestPluginWorkAccess } from "./work-access-policy.test-support.js";
 import type { PluginWorkAccessLifetime } from "./work-access-policy.types.js";
+
+it("bounds collected-lineage cleanup without losing live Stop owners", async ({ signal }) => {
+  const result = await runRetentionNodeScript(
+    {
+      currentModuleUrl: import.meta.url,
+      sourceWorkerName: "work-access-policy-registration.retention.test-support",
+      distWorkerPath: "plugins/work-access-policy-registration.retention.test-support.js",
+    },
+    { cwd: fileURLToPath(new URL("../../", import.meta.url)), signal },
+  );
+  expect(result.error, result.stderr).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+}, 30_000);
 
 it("lets an admitted call attach during quiesce without admitting fresh calls", async () => {
   const host = createTestPluginWorkAccess("quiescing-resource-owner");

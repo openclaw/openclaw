@@ -36,6 +36,7 @@ export function bindPluginWorkAccessPolicy<Facts extends PluginJsonValue>(
     throw new Error("Work-access policy requires a plugin instance");
   }
   const lineages = new Set<WeakRef<ExecRequestAccessLossLineage>>();
+  let sweep = lineages.values();
   const registration = { lineages };
   const selectOwners = (losesAccess: (facts: Readonly<Facts>) => boolean) => {
     const selected = new Set<ExecRequestOwner>();
@@ -135,6 +136,16 @@ export function bindPluginWorkAccessPolicy<Facts extends PluginJsonValue>(
               values = new Map();
               lineage.facts.set(registration, values);
               lineages.add(new WeakRef(lineage));
+              for (let checked = 0; checked < 32; checked++) {
+                const next = sweep.next();
+                if (next.done) {
+                  sweep = lineages.values();
+                  break;
+                }
+                if (!next.value.deref()) {
+                  lineages.delete(next.value);
+                }
+              }
             }
             values.set(encoded, snapshot);
           }
