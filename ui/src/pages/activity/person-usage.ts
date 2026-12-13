@@ -21,7 +21,7 @@ export type PersonUsage = {
 /** The longest period the profile offers; one report serves every shorter period. */
 export const PERSON_USAGE_REPORT_DAYS = 90;
 
-export function localDateKey(timestamp: number): string {
+function localDateKey(timestamp: number): string {
   const date = new Date(timestamp);
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
