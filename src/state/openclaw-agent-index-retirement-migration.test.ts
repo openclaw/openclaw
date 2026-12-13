@@ -22,7 +22,6 @@ import {
   seedVersion,
 } from "./schema-migration.test-support.js";
 
-// Frozen v27 plus the three published v28 DDL changes; independent of candidate transforms.
 const schemaV28 = OPENCLAW_AGENT_SCHEMA_V27_SQL.replace(
   "ON session_windows(primary_conversation_id, updated_at DESC, session_id)",
   "ON session_windows(primary_conversation_id)",
@@ -77,7 +76,6 @@ function indexDefinitions(database: DatabaseSync) {
 
 function retained(database: DatabaseSync) {
   return {
-    // v45 adds the nullable Archive Undo marker after this step; compare the retained columns.
     nodes: rows(database, "SELECT * FROM session_nodes ORDER BY session_key").map(
       ({ archive_undo_marker: _archiveUndoMarker, ...node }) => node,
     ),
