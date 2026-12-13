@@ -12,12 +12,9 @@ export type GcSample = {
     | "construct_retained"
     | "other";
   durationMs: number;
-  /** Positive native before/after heap drop, not total allocated bytes. */
   reclaimedBytes?: number;
   heapUsedBeforeBytes?: number;
-  /** Native full-heap epilogue, never a later JavaScript heap read. */
   heapUsedAfterMajorGcBytes?: number;
-  /** Unix observation time: GCProfiler has no per-collection timestamp. */
   heapUsedAfterMajorGcTimestampSeconds?: number;
 };
 
@@ -34,7 +31,6 @@ let profiler: GCProfiler | undefined;
 let timer: NodeJS.Timeout | undefined;
 let oldGenerationAfterGcBytes: number | undefined;
 
-/** Last native major-GC epilogue, not memory sampled when JavaScript drains the profile. */
 export function getOldGenerationAfterGcBytes(): number | undefined {
   return oldGenerationAfterGcBytes;
 }
@@ -50,7 +46,6 @@ function drain(restart: boolean): void {
     if (!kind) {
       continue;
     }
-    // GCProfiler reports microseconds but does not expose callback flags.
     const before = entry.beforeGC.heapStatistics.usedHeapSize;
     const sample: GcSample = {
       kind,
@@ -78,27 +73,21 @@ function drain(restart: boolean): void {
   }
 }
 
-/** Include collections from short tasks before their worker can be terminated. */
 export function flushGcSamples(): void {
   if (profiler) {
     drain(true);
   }
 }
 
-/** One native sampler per isolate; never enqueue JavaScript in response to a GC. */
 export function observeGcSamples(publish: (samples: GcSample[]) => void): (() => void) | undefined {
   if (process.versions.bun) {
     return undefined;
   }
   if (profiler) {
-    // Joining consumers must not receive collections preceding their activation.
     drain(true);
   } else {
     profiler = new GCProfiler();
     profiler.start();
-    // A per-GC PerformanceObserver wakes idle workers after every collection and
-    // can sustain a collection loop. Native profiling only wakes JS on this cadence.
-    // Each restart replaces Node's native profiler; keep idle-worker churn to one per second.
     timer = setInterval(() => drain(true), 1000).unref();
   }
   subscribers.add(publish);
