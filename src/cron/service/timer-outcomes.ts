@@ -799,8 +799,11 @@ export function applyOutcomeToAuthoritativeJob(
     scheduleOwnership === "current" ||
     (result.onceIntervalChangeId !== undefined &&
       result.onceIntervalChangeId === job.state.runningScheduleChangeId &&
-      resolveCronJobRunRevision({ ...job, schedule: result.job.schedule }) ===
-        resolveCronJobRunRevision(result.job));
+      resolveCronJobRunRevision({
+        ...job,
+        name: result.job.name,
+        schedule: result.job.schedule,
+      }) === resolveCronJobRunRevision(result.job));
   const shouldDelete = applyJobResult(state, job, result, {
     primaryDelivery: opts.primaryDelivery,
     scheduleMode:

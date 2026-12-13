@@ -591,7 +591,7 @@ describe("cron trigger evaluation", () => {
       const schedule = { kind: "cron", expr: "15 * * * *", ...timing } as const;
       await pending.h.cron.update(pending.jobId, { schedule });
       if ("staggerMs" in timing) {
-        await pending.h.cron.update(pending.jobId, { displayName: "Renamed watcher" });
+        await pending.h.cron.update(pending.jobId, { name: "Renamed watcher" });
       }
       await finishWatcherRun({ ...pending, recover: false });
       const job = pending.h.cron.getJob(pending.jobId);
