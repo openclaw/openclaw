@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   captureAgent,
   makeCall,
+  makeTool,
+  toolResultMessages,
 } from "../../../packages/agent-core/src/agent-loop.test-support.js";
 import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { TOOL_REPEAT_LIMIT_CODE } from "../../../packages/agent-core/src/tool-repeat-guard.js";
@@ -275,21 +277,69 @@ describe("sessions_yield under the tool repeat guard", () => {
     { ...makeCall("sessions_yield", `yield-${index}`), arguments: { waitFor: "message" } },
   ];
 
-  it("bounds identical no-pending yields instead of exempting them", async () => {
-    // claimYield reports nothing to wait for, so the real tool returns
-    // status:"nothing_pending" on every call — the loop shape from the report.
-    const claims = vi.fn(() => false);
-    const tool = createSessionsYieldTool({ sessionId: "s", onYield: vi.fn(), claimYield: claims });
-    const { agent } = captureAgent([tool], {}, [
-      ...Array.from({ length: 25 }, (_, index) => nothingPendingYield(index)),
+  it.each([
+    { status: "nothing_pending", batched: false, executed: 19 },
+    { status: "nothing_pending", batched: true, executed: 0 },
+    { status: "already_pending", batched: false, executed: 19 },
+    { status: "already_pending", batched: true, executed: 0 },
+  ])("bounds $status yields (batched: $batched)", async ({ status, batched, executed }) => {
+    const claims = vi.fn(() =>
+      status === "nothing_pending"
+        ? false
+        : {
+            pendingChildren: [
+              {
+                runId: "earlier-child",
+                childSessionKey: "agent:main:subagent:child",
+                state: "running" as const,
+                wakeArmed: true,
+              },
+            ],
+          },
+    );
+    const onYield = vi.fn();
+    const tool = createSessionsYieldTool({ sessionId: "s", onYield, claimYield: claims });
+    const calls = Array.from({ length: 25 }, (_, index) => nothingPendingYield(index));
+    const { agent, events } = captureAgent([tool], {}, [
+      ...(batched ? [calls.flat()] : calls),
       answer,
     ]);
 
     await agent.prompt("start");
 
-    // Before the fix `repeatable: true` reset the streak on every call, so all 25 ran
-    // to completion. Now the ordinary guard stops the twentieth identical call.
-    expect(claims.mock.calls.length).toBeLessThan(25);
+    // Batch preflight blocks every matching call once that batch reaches the limit.
+    expect(claims).toHaveBeenCalledTimes(executed);
+    expect(onYield).not.toHaveBeenCalled();
+    const results = toolResultMessages(events);
+    expect(results).toHaveLength(batched ? 25 : 20);
+    for (const result of results.slice(0, executed)) {
+      expect(result).toMatchObject({ details: { status } });
+    }
+    for (const result of results.slice(executed)) {
+      expect(result).toMatchObject({
+        details: { status: "blocked", deniedReason: TOOL_REPEAT_LIMIT_CODE, count: 20 },
+      });
+    }
+    expect(agent.state.messages.at(-1)).toMatchObject({ errorCode: TOOL_REPEAT_LIMIT_CODE });
+  });
+
+  it("preserves a later tool's repeat streak across mixed-batch result finalization", async () => {
+    const claims = vi.fn(() => false);
+    const tool = createSessionsYieldTool({ sessionId: "s", onYield: vi.fn(), claimYield: claims });
+    const executed: string[] = [];
+    const { agent } = captureAgent([tool, makeTool("read", executed)], {}, [
+      [
+        ...nothingPendingYield(0),
+        ...Array.from({ length: 19 }, (_, index) => makeCall("read", `read-${index}`)),
+      ],
+      [makeCall("read", "read-20")],
+      answer,
+    ]);
+
+    await agent.prompt("start");
+
+    expect(claims).toHaveBeenCalledTimes(1);
+    expect(executed).toHaveLength(19);
     expect(agent.state.messages.at(-1)).toMatchObject({ errorCode: TOOL_REPEAT_LIMIT_CODE });
   });
 });
