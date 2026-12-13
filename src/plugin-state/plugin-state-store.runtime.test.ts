@@ -86,10 +86,13 @@ vi.mock("../infra/sqlite-worker-store.js", async (importOriginal) => {
         prepare?: Parameters<typeof actual.createSqliteWorkerWriteAdmission>[3],
       ]
     ) =>
-      actual.createSqliteWorkerWriteAdmission((request) => {
-        replacementAdmission.observe?.(request.stage);
-        assertCurrent(request);
-      }, ...args),
+      actual.createSqliteWorkerWriteAdmission(
+        (request) => {
+          replacementAdmission.observe?.(request.stage);
+          assertCurrent(request);
+        },
+        ...args,
+      ),
   };
 });
 
