@@ -261,7 +261,7 @@ export async function reportStatusScanFailureUnlessInterrupted(
       checkDeadline,
     });
     if (!activeRoot) {
-      return;
+      return undefined;
     }
     const command = await resolveGatewayService().readCommand(process.env, {
       timeoutMs: Math.min(budget.timeoutMs ?? DEFAULT_SERVICE_PROBE_TIMEOUT_MS, checkDeadline()),
@@ -269,7 +269,7 @@ export async function reportStatusScanFailureUnlessInterrupted(
       ...(process.platform === "win32" ? { requireLoaded: true } : {}),
     });
     if (!command) {
-      return;
+      return undefined;
     }
     checkDeadline();
     const layout = await summarizeGatewayServiceLayout(command, checkDeadline);
