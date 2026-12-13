@@ -58,6 +58,7 @@ import {
 } from "../session-prompt-state.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
+import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
 import {
   createEngineRequestedCompactionBoundary,
   createRequestBoundaryCompaction,
@@ -292,6 +293,7 @@ async function fixture(
     history?: SessionManager;
     extension?: NonNullable<Parameters<typeof createTestSession>[0]>["extension"];
     model?: Model;
+    maxOutputTokens?: number;
     systemPrompt?: string;
     runtimeContext?: string;
     timeoutMs?: number;
@@ -362,6 +364,7 @@ async function fixture(
       : createRequestBoundaryCompaction({
           session,
           engineRequest: options.engineRequest,
+          maxOutputTokens: options.maxOutputTokens,
           contextTokenBudget: 8_000,
           reserveTokens: 2_000,
           isToolBoundarySafe: () => options.toolSafe ?? true,
@@ -438,22 +441,42 @@ const completedCompactions = (events: AgentSessionEvent[]) =>
 
 describe("warm text compaction at the request boundary", () => {
   it.each([
-    { recovery: false, maxTokens: 1_870, compact: false },
-    { recovery: true, maxTokens: 1_820, compact: false },
-    { recovery: true, maxTokens: 1_870, compact: true },
+    { retry: "plain", maxTokens: 1_870, compact: false },
+    { retry: "guided", maxTokens: 1_820, compact: false },
+    { retry: "guided", maxTokens: 1_870, compact: true },
+    { retry: "measured", maxTokens: 1_820, compact: true },
+    { retry: "zero override", maxTokens: 1_870, compact: true },
   ])(
-    "reserves reply space when tools alone reach the threshold (recovery $recovery, reply $maxTokens)",
-    async ({ recovery, maxTokens, compact }) => {
+    "reserves reply space when tools alone reach the threshold ($retry, reply $maxTokens)",
+    async ({ retry, maxTokens, compact }) => {
+      const recovery = retry !== "plain";
       const history = SessionManager.inMemory();
       await history.appendMessageAsync({ role: "user", content: "Look it up", timestamp: 1 });
       await history.appendMessageAsync(
         createAssistant(model, "Old detail. ".repeat(250), "stop", 6_100),
       );
+      const message = {
+        role: "user" as const,
+        content: "current request",
+        timestamp: 3,
+        idempotencyKey: "retry:user",
+        __openclaw: { modelPromptProjection: { version: 1, text: "current request" } },
+      };
+      await history.appendMessageAsync(message);
+      const recorder = createUserTurnTranscriptRecorder({ message, target: () => undefined });
+      recorder.markRuntimePersisted(message);
       const f = await fixture({
         history,
+        recorder,
         model: { ...model, maxTokens },
+        maxOutputTokens: retry === "zero override" ? 0 : undefined,
         replayCurrentTranscript: recovery ? "with_tool_failure_instruction" : true,
       });
+      if (retry === "measured") {
+        f.onModelRequest.mockImplementationOnce((active, context) =>
+          resolvePersistedRequestAnchor(context.messages, active),
+        );
+      }
       const description = "Read a record. ".repeat(1_400);
       f.session.agent.state.tools[0]!.description = description;
       replies = [compact ? "summary" : "done"];
@@ -466,6 +489,9 @@ describe("warm text compaction at the request boundary", () => {
         recovery && !compact,
       );
       expect(f.onCompacted).toHaveBeenCalledTimes(compact ? 1 : 0);
+      if (retry === "measured") {
+        expect(f.onModelRequest.mock.calls[1]?.[4]?.contextTokens).toBe(6_101);
+      }
     },
   );
 

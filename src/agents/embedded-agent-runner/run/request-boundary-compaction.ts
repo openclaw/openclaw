@@ -374,15 +374,15 @@ export function createRequestBoundaryCompaction(params: {
     if (conservativeInputTokens < softTriggerTokens) {
       return undefined;
     }
+    const requestedMaxTokens = options?.maxTokens ?? params.maxOutputTokens;
     const maxOutputTokens = resolveCompletionTokenReservation(
       model,
-      options?.thinkingBudgets
-        ? model.maxTokens
-        : (options?.maxTokens ?? params.maxOutputTokens ?? model.maxTokens),
+      options?.thinkingBudgets || !requestedMaxTokens ? model.maxTokens : requestedMaxTokens,
       options?.reasoning,
     );
     if (
       !requestAnchor &&
+      maxOutputTokens > 0 &&
       outgoing.estimatedPromptTokens + maxOutputTokens <= contextTokens &&
       createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
         messages: [],
@@ -422,6 +422,10 @@ export function createRequestBoundaryCompaction(params: {
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
+    const summaryAnchor =
+      requestAnchor && requestAnchor.messageCount <= historyMessages.length
+        ? requestAnchor
+        : undefined;
     const summaryPrefixTokens =
       historyMessages === context.messages
         ? outgoing.estimatedPromptTokens
@@ -429,6 +433,7 @@ export function createRequestBoundaryCompaction(params: {
             model,
             fixedTokenPressure,
             context: { ...context, messages: historyMessages },
+            previousRequest: summaryAnchor,
           }).estimatedPromptTokens;
     await compact(
       summaryPrefixTokens > windowTokens
@@ -463,7 +468,7 @@ export function createRequestBoundaryCompaction(params: {
                     ? AbortSignal.any([signal, requestOptions.signal])
                     : signal,
                 },
-                requestAnchor,
+                summaryAnchor,
               ),
               undefined,
               onProgress,

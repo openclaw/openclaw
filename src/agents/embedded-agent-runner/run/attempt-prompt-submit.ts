@@ -217,7 +217,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
               model,
               requestContext,
               options,
-              requestContext === context ? requestAnchor : undefined,
+              requestAnchor,
               fixedTokenPressure,
               assembledView,
               context.messages,
