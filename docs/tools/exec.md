@@ -404,12 +404,9 @@ itself in the content. An unquoted delimiter allows shell expansion before the
 receiving program sees the text; a Python raw string inside it does not prevent
 that expansion.
 
-Quoting is an authoring practice, not an execution-policy boundary. Quoted
-heredocs can still require approval or be denied. CMD and PowerShell do not use
-POSIX heredoc syntax. Exec still permits intentional shell expansion when the
-configured policy allows it. Keep
-[exec approvals](/tools/exec-approvals) and [sandboxing](/gateway/sandboxing)
-configured for the capabilities the agent should have.
+Quoting does not change [exec policy](/tools/exec-approvals) or
+[sandbox restrictions](/gateway/sandboxing): heredocs can still require approval
+or be denied. CMD and PowerShell do not use POSIX heredoc syntax.
 
 ## Examples
 
