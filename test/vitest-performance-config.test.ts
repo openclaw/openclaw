@@ -525,7 +525,15 @@ await withContext({}, { plugins: [plugin] }, async ctx => {
       `
 ${generationHelpers}
 fs.writeFileSync(path.join(root, "first.js"), "export const value = 1;");
+fs.writeFileSync(path.join(root, "first.test.js"), 'import { value } from "./first.js"; test("first", () => expect(value).toBe(1));');
+fs.writeFileSync(path.join(root, "pending.js"), "export const value = 3;");
+fs.writeFileSync(path.join(root, "next.test.js"), 'import { value } from "./next.ts"; test("next", () => expect(value).toBe(2));');
 fs.writeFileSync(path.join(root, "next.ts"), 'export const value = 2;\\nexport const version = "__DEPENDENCY_VERSION__";\\nexport function fail(): never {\\n  throw new Error("UTF-8: café 🦞");\\n}\\n');
+const cache = cacheConfig.fsModuleCachePath;
+const manifestModules = () => fs.globSync("_manifest-*.json", { cwd: cache }).flatMap(file => {
+  const { modules } = JSON.parse(fs.readFileSync(path.join(cache, file), "utf8"));
+  return Object.values(modules).flatMap(entries => Object.entries(entries));
+});
 const overrides = {
   plugins: [versionPlugin("fixture-clear-generation", root, { "next.ts": null })],
 };
@@ -535,20 +543,27 @@ const assertErrorStack = subject => assert.throws(() => subject.fail(), error =>
   assert.match(error.stack, /next\\.ts:4:9/u);
   return true;
 });
-await withContext({}, overrides, async ctx => {
-  assert.equal((await ctx.import("./first.js")).value, 1);
-  assert.ok(fs.readdirSync(cacheConfig.fsModuleCachePath).length > 1);
+await withContext({ globals: true }, overrides, async ctx => {
+  await ctx.start(["first.test.js"]);
+  assert.ok(manifestModules().some(([url]) => url.endsWith("first.js")));
+  assert.equal((await ctx.import("./pending.js")).value, 3);
+  assert.ok(fs.readdirSync(cache).length > 1);
   await ctx.waitForTestRunEnd();
   await ctx.clearCache();
-  assert.equal(fs.existsSync(cacheConfig.fsModuleCachePath), false);
+  assert.equal(fs.existsSync(cache), false);
   const next = await ctx.import("./next.ts");
   assert.equal(next.value, 2);
   assert.equal(next.version, "1.0.0");
   assertErrorStack(next);
-  assert.ok(fs.readdirSync(cacheConfig.fsModuleCachePath).length > 0);
+  assert.ok(fs.readdirSync(cache).length > 0);
+  await ctx.start(["next.test.js"]);
+  const modules = manifestModules();
+  assert.ok(modules.some(([url]) => url.endsWith("next.test.js")));
+  assert.deepEqual(modules.filter(([, target]) => !fs.existsSync(path.join(cache, target))), []);
+  assert.ok(!modules.some(([url]) => ["first.js", "first.test.js", "pending.js"].includes(path.basename(url))));
 });
 transitionLock("2.0.0");
-await withContext({}, overrides, async ctx => {
+await withContext({ globals: true }, overrides, async ctx => {
   const current = await ctx.import("./next.ts");
   assert.equal(current.value, 2);
   assert.equal(current.version, "2.0.0", "post-clear entries must use the current generation after restart");

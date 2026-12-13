@@ -17,7 +17,7 @@ index 6b708c792c1e9f7c2394f4b4b60ebf39de3dde0a..8cea77d7638c0d71f1d7c72137c52ff5
  	if (arrayArgs[2] === "run" && !options.watch) options.run = true;
  	if (arrayArgs[2] === "related") {
 diff --git a/dist/chunks/cli-api.9v9AxcPO.js b/dist/chunks/cli-api.9v9AxcPO.js
-index 69fcc12a1e00e69afa8eb421a4d69f21929d2c7d..686ccaeb6446956c6ec5e7af7e81c069b1ab329f 100644
+index 69fcc12a1e00e69afa8eb421a4d69f21929d2c7d..8ca968b2b5570a00bff5127199d475473da89227 100644
 --- a/dist/chunks/cli-api.9v9AxcPO.js
 +++ b/dist/chunks/cli-api.9v9AxcPO.js
 @@ -6033,6 +6033,7 @@ class FileSystemModuleCache {
@@ -28,17 +28,19 @@ index 69fcc12a1e00e69afa8eb421a4d69f21929d2c7d..686ccaeb6446956c6ec5e7af7e81c069
  	fsCacheRoots = /* @__PURE__ */ new WeakMap();
  	fsEnvironmentHashMap = /* @__PURE__ */ new WeakMap();
  	fsCacheKeyGenerators = /* @__PURE__ */ new WeakMap();
-@@ -6069,6 +6070,9 @@ class FileSystemModuleCache {
+@@ -6069,6 +6070,11 @@ class FileSystemModuleCache {
  		return false;
  	}
  	async clearCache(log = true) {
 +		// Disk deletion also retires paths retained by live module graphs.
 +		this.fsCacheRoots = /* @__PURE__ */ new WeakMap();
++		this.manifests.clear();
++		this.manifestEntries = /* @__PURE__ */ new WeakMap();
 +		this.vitest.clearAllCachePaths();
  		const fsCachePaths = [this.rootCache, ...this.vitest.projects.map((r) => r.config.fsModuleCachePath || this.rootCache)];
  		const uniquePaths = Array.from(new Set(fsCachePaths));
  		uniquePaths.forEach(forgetCacheDirTag);
-@@ -6170,6 +6174,11 @@ class FileSystemModuleCache {
+@@ -6170,6 +6176,11 @@ class FileSystemModuleCache {
  	invalidateAllCachePaths(environment) {
  		debugFs?.(`the ${environment.name} environment cache is invalidated`);
  		this.fsCacheKeys.get(environment)?.clear();
@@ -50,7 +52,7 @@ index 69fcc12a1e00e69afa8eb421a4d69f21929d2c7d..686ccaeb6446956c6ec5e7af7e81c069
  	}
  	getMemoryCachePath(environment, id) {
  		const result = this.fsCacheKeys.get(environment)?.get(id);
-@@ -6245,7 +6254,7 @@ class FileSystemModuleCache {
+@@ -6245,7 +6256,7 @@ class FileSystemModuleCache {
  				return value;
  			});
  			// everything in the key that does not depend on the module, as one digest
@@ -59,7 +61,7 @@ index 69fcc12a1e00e69afa8eb421a4d69f21929d2c7d..686ccaeb6446956c6ec5e7af7e81c069
  			this.fsEnvironmentHashMap.set(environment, environmentHash);
  		}
  		// cached code imports optimized deps from `cacheDir` with `?v=<browserHash>`;
-@@ -6381,25 +6390,23 @@ class FileSystemModuleCache {
+@@ -6381,25 +6392,23 @@ class FileSystemModuleCache {
  	// or a new version of vite/vitest is installed
  	// for the same reason we also cache config file content, but that won't catch changes made in external plugins
  	async ensureCacheIntegrity() {
@@ -101,7 +103,7 @@ index 69fcc12a1e00e69afa8eb421a4d69f21929d2c7d..686ccaeb6446956c6ec5e7af7e81c069
  	}
  }
  async function readManifestContent(path) {
-@@ -13228,6 +13235,7 @@ class Vitest {
+@@ -13228,6 +13237,7 @@ class Vitest {
  		// populate will merge all configs into every project,
  		// we don't want that when just listing tags
  		if (!resolved.listTags) populateProjectsTags(this.coreWorkspaceProject, this.projects);
@@ -109,7 +111,7 @@ index 69fcc12a1e00e69afa8eb421a4d69f21929d2c7d..686ccaeb6446956c6ec5e7af7e81c069
  		this.reporters = await createReporters(resolved.reporters, this);
  		// API setup (watch mode only). Must run after the reporters array is built
  		// above, since `setup()` appends the UI/API WebSocket reporter to it. For a
-@@ -13244,7 +13252,6 @@ class Vitest {
+@@ -13244,7 +13254,6 @@ class Vitest {
  				setup(this, browserServer);
  			}
  		}
@@ -117,7 +119,7 @@ index 69fcc12a1e00e69afa8eb421a4d69f21929d2c7d..686ccaeb6446956c6ec5e7af7e81c069
  		await Promise.all([...this._onSetServer.map((fn) => fn()), this._traces.waitInit()]);
  	}
  	/** @internal */
-@@ -13286,7 +13293,7 @@ class Vitest {
+@@ -13286,7 +13295,7 @@ class Vitest {
  		if (this.coverageProvider?.onFileTransform) this.clearAllCachePaths();
  	}
  	clearAllCachePaths() {
