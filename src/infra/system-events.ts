@@ -557,6 +557,7 @@ export async function prepareAutomationSystemEvents(
   let selected: SystemEvent[] = [];
   let overflowIds: Set<string> | undefined;
   let promptChars = 0;
+  const due: { event: SystemEvent; durableKey?: string }[] = [];
   for (const event of getSessionQueue(sessionKey)?.queue ?? []) {
     const owner = turnOwners.get(event)?.automation;
     if (
@@ -567,14 +568,20 @@ export async function prepareAutomationSystemEvents(
     ) {
       continue;
     }
+    due.push({ event, durableKey: owner.durableKey });
+  }
+  if (due.length > 1 && due.every(({ durableKey }) => durableKey !== undefined)) {
+    due.sort((a, b) => a.durableKey!.localeCompare(b.durableKey!));
+  }
+  for (const { event, durableKey } of due) {
     const nextChars = promptChars + (selected.length ? 1 : 0) + estimateStringChars(event.text);
     if (overflowIds || nextChars > AUTOMATION_NOTICE_PROMPT_CHARS) {
       if (selected.length === 0 || automationEndsAfterSuccess(job)) {
         throw new Error(AUTOMATION_NOTICE_PROMPT_LIMIT_ERROR);
       }
       overflowIds ??= new Set();
-      if (owner.durableKey) {
-        overflowIds.add(owner.durableKey);
+      if (durableKey) {
+        overflowIds.add(durableKey);
       }
       continue;
     }

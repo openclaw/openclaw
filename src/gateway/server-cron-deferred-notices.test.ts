@@ -212,6 +212,20 @@ it("drains accepted notices in order when their combined text no longer fits one
   expect(await occurrenceNotices(job, 400)).toEqual([]);
 });
 
+it("keeps overflow ahead of later notices still in the live queue", async () => {
+  const adapter = gateway();
+  const job = cronTestJob({ ...receiver, id: "overflow-order" });
+  const a = "a".repeat(1200);
+  const b = "b".repeat(1200);
+  const c = "c".repeat(1200);
+  await adapter.deferSessionEvent(a, job, undefined, () => {}, 100);
+  await adapter.deferSessionEvent(b, job, undefined, () => {}, 200);
+  await adapter.deferSessionEvent(c, job, undefined, () => {}, 300);
+  expect(await occurrenceNotices(job, 250, true, adapter)).toEqual([a]);
+  expect(await occurrenceNotices(job, 300, true, adapter)).toEqual([b]);
+  expect(await occurrenceNotices(job, 400, true, adapter)).toEqual([c]);
+});
+
 it("recovers only the overflow when adoption cleanup was interrupted", async () => {
   const adapter = gateway();
   const job = cronTestJob({ ...receiver, id: "interrupted" });
@@ -303,10 +317,14 @@ it.each(["every", "cron", "at"] as const)(
       ).toMatchObject({ eventOutcome: "queued" });
       expect(await cron.update(job.id, { name: "Weather" })).not.toHaveProperty("warning");
       resetSystemEventsForTest();
-      expect(await cron.update(job.id, once)).toHaveProperty(
-        "warning",
-        expect.stringContaining("waiting webhook notices"),
-      );
+      const edited = await cron.update(job.id, once);
+      expect(edited).toHaveProperty("warning", expect.stringContaining("waiting webhook notices"));
+      if (kind === "every") {
+        expect(edited.state.nextRunAtMs).toBeLessThan(job.state.nextRunAtMs!);
+        expect(await occurrenceNotices(edited, edited.state.nextRunAtMs!, false, adapter)).toEqual(
+          [],
+        );
+      }
       expect(cron.getJob(job.id)).not.toHaveProperty("warning");
       expect(await cron.update(job.id, { name: "Forecast" })).not.toHaveProperty("warning");
       const empty = await cron.add(cronTestInput({ ...receiver, schedule }));

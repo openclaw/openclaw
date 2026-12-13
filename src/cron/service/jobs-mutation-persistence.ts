@@ -168,7 +168,8 @@ export async function persistUpdatedJob(params: {
   } else if (
     isTimeScheduledJob(previousJob) &&
     isTimeScheduledJob(committedJob) &&
-    scheduleChanged &&
+    (!isDeepStrictEqual(previousJob.schedule, committedJob.schedule) ||
+      !isDeepStrictEqual(previousJob.pacing, committedJob.pacing)) &&
     toMs !== undefined
   ) {
     const fromMs =
