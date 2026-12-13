@@ -392,6 +392,7 @@ it("refills serially in maintenance context, coalescing bounded latest repositor
       entered.resolve();
       await release.promise;
     }
+    return true;
   });
   context.run("maintenance", () => fixture.start());
   context.run("request", () => {
@@ -429,6 +430,7 @@ it.each(["stop", "configuration"])("withdraws refill authority on %s", async (ch
       entered.resolve(guard);
       await release.promise;
       guard.commitGuard?.();
+      return true;
     });
   const owner = fixture.start();
   demand.notify("first");

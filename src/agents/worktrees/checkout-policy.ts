@@ -16,7 +16,7 @@ async function sandboxWritableHostRoots(
 ): Promise<string[]> {
   const [
     { listAgentIds, resolveAgentWorkspaceDir },
-    { resolveSandboxConfigForAgent },
+    { isLocalSandboxWorkspaceBackend, resolveSandboxConfigForAgent },
     { resolveSandboxBindMounts },
   ] = await Promise.all([
     import("../agent-scope-config.js"),
@@ -26,17 +26,18 @@ async function sandboxWritableHostRoots(
   const roots: string[] = [];
   for (const agentId of listAgentIds(cfg)) {
     const sandbox = resolveSandboxConfigForAgent(cfg, agentId);
-    if (sandbox.mode === "off") {
+    if (sandbox.mode === "off" || !isLocalSandboxWorkspaceBackend(sandbox.backend)) {
       continue;
     }
-    roots.push(resolveUserPath(sandbox.workspaceRoot, env));
+    roots.push(
+      sandbox.workspaceAccess === "rw"
+        ? resolveAgentWorkspaceDir(cfg, agentId, env)
+        : resolveUserPath(sandbox.workspaceRoot, env),
+    );
     for (const mount of resolveSandboxBindMounts(sandbox.docker.binds)) {
       if (!mount.readOnly) {
         roots.push(resolveUserPath(mount.hostPath, env));
       }
-    }
-    if (sandbox.workspaceAccess === "rw") {
-      roots.push(resolveAgentWorkspaceDir(cfg, agentId, env));
     }
   }
   return roots.filter(Boolean);
