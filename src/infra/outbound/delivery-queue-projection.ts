@@ -10,10 +10,6 @@ import type { QueuedDelivery, QueuedDeliveryPayload } from "./delivery-queue-typ
 
 /** Copies shared send options without transferring queue custody or process-local callbacks. */
 export function projectQueuedDeliveryOptions(params: QueuedDeliveryPayload) {
-  // Ignore authority accidentally persisted by an earlier version, including on recovery.
-  const { messageActionSource: _legacySource, ...session } = (params.session ?? {}) as NonNullable<
-    QueuedDeliveryPayload["session"]
-  > & { messageActionSource?: unknown };
   return {
     channel: params.channel,
     to: params.to,
@@ -26,7 +22,7 @@ export function projectQueuedDeliveryOptions(params: QueuedDeliveryPayload) {
     gifPlayback: params.gifPlayback,
     forceDocument: params.forceDocument,
     silent: params.silent,
-    session: params.session ? session : undefined,
+    session: params.session,
     transcriptProvenance: params.transcriptProvenance,
     gatewayClientScopes: params.gatewayClientScopes,
     preparedMessageId: params.preparedMessageId,
