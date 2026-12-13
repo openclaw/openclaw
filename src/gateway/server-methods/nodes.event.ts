@@ -128,19 +128,20 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
           );
           return;
         }
-        if (p.event === "voice.transcript" && typeof payload.text === "string") {
-          const { resolveVoiceTranscriptFingerprint, shouldDropDuplicateVoiceTranscript } =
-            await import("../server-node-events.js");
-          if (
-            shouldDropDuplicateVoiceTranscript({
-              sessionKey: payload.sessionKey,
-              fingerprint: resolveVoiceTranscriptFingerprint(payload, payload.text),
-              now: Date.now(),
-            })
-          ) {
-            respond(true, { ok: true, event: p.event, handled: true, reason: "dedupe" }, undefined);
-            return;
-          }
+        const transcript =
+          p.event === "voice.transcript" && typeof payload.text === "string"
+            ? await (
+                await import("../server-node-events.js")
+              ).preparePersonalVoiceTranscript({
+                cfg: context.getRuntimeConfig(),
+                payload,
+                text: payload.text,
+                sessionKey: payload.sessionKey,
+              })
+            : undefined;
+        if (transcript?.duplicate) {
+          respond(true, { ok: true, event: p.event, handled: true, reason: "dedupe" }, undefined);
+          return;
         }
         const subscription = p.event === "chat.subscribe" || p.event === "chat.unsubscribe";
         const link = p.event === "agent.request";
@@ -175,6 +176,9 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
             nodeSession?.connId === context.nodeRegistry.get(nodeId)?.connId &&
             nodeSession?.client.invalidated !== true,
           respond: (ok, _payload, error) => {
+            if (ok) {
+              transcript?.recordAdmitted();
+            }
             respond(
               ok,
               ok ? { ok: true, event: p.event, handled: true, reason: "accepted" } : undefined,

@@ -13,6 +13,7 @@ import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
 import { agentCommandFromGatewayIngress } from "../commands/agent.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { updatePairedDevicePresence } from "../infra/device-pairing.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
@@ -83,10 +84,7 @@ function normalizeFiniteInteger(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : null;
 }
 
-export function resolveVoiceTranscriptFingerprint(
-  obj: Record<string, unknown>,
-  text: string,
-): string {
+function resolveVoiceTranscriptFingerprint(obj: Record<string, unknown>, text: string): string {
   const eventId =
     normalizeOptionalString(obj.eventId) ??
     normalizeOptionalString(obj.providerEventId) ??
@@ -116,21 +114,51 @@ export function resolveVoiceTranscriptFingerprint(
   return `text:${text}`;
 }
 
-export function shouldDropDuplicateVoiceTranscript(params: {
-  sessionKey: string;
-  fingerprint: string;
-  now: number;
-}): boolean {
+type VoiceTranscriptReceipt = { sessionKey: string; fingerprint: string; now: number };
+
+function isRecentVoiceTranscript(params: VoiceTranscriptReceipt): boolean {
   // Voice providers can replay identical transcript fragments during reconnect.
-  // Keep only a bounded last fingerprint per session to avoid duplicate sends.
   const previous = recentVoiceTranscripts.get(params.sessionKey);
-  if (
+  return Boolean(
     previous &&
     previous.fingerprint === params.fingerprint &&
-    params.now - previous.ts <= VOICE_TRANSCRIPT_DEDUPE_WINDOW_MS
-  ) {
+    params.now - previous.ts <= VOICE_TRANSCRIPT_DEDUPE_WINDOW_MS,
+  );
+}
+
+function shouldDropDuplicateVoiceTranscript(params: VoiceTranscriptReceipt): boolean {
+  if (isRecentVoiceTranscript(params)) {
     return true;
   }
+  recordVoiceTranscript(params);
+  return false;
+}
+
+/** Personal-node transcripts share this dedupe; the caller records only after chat.send admits. */
+export async function preparePersonalVoiceTranscript(params: {
+  cfg: OpenClawConfig;
+  payload: Record<string, unknown>;
+  text: string;
+  sessionKey: string;
+}): Promise<{ duplicate: boolean; recordAdmitted: () => void }> {
+  const { canonicalKey } = await loadGatewaySessionEntryReadOnlyInWorker({
+    cfg: params.cfg,
+    key: params.sessionKey,
+    excludeInternalEffects: true,
+  });
+  const receipt = {
+    sessionKey: canonicalKey,
+    fingerprint: resolveVoiceTranscriptFingerprint(params.payload, params.text),
+    now: Date.now(),
+  };
+  return {
+    duplicate: isRecentVoiceTranscript(receipt),
+    recordAdmitted: () => recordVoiceTranscript(receipt),
+  };
+}
+
+function recordVoiceTranscript(params: VoiceTranscriptReceipt): void {
+  // Keep only a bounded last fingerprint per session to avoid duplicate sends.
   recentVoiceTranscripts.set(params.sessionKey, {
     fingerprint: params.fingerprint,
     ts: params.now,
@@ -148,8 +176,6 @@ export function shouldDropDuplicateVoiceTranscript(params: {
     }
     pruneMapToMaxSize(recentVoiceTranscripts, MAX_RECENT_VOICE_TRANSCRIPTS);
   }
-
-  return false;
 }
 
 type LoadedSessionEntry = Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>;

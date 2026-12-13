@@ -5,6 +5,7 @@ import { invokeNodeRequest } from "./nodes.invoke.test-support.js";
 import type { GatewayClient } from "./types.js";
 
 const forwarded = vi.hoisted(() => [] as { method: string; params: Record<string, unknown> }[]);
+const admission = vi.hoisted(() => ({ ok: true }));
 
 vi.mock("../server-methods.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../server-methods.js")>()),
@@ -17,9 +18,16 @@ vi.mock("../server-methods.js", async (importOriginal) => ({
       respond: (ok: boolean, payload?: unknown) => void;
     }) => {
       forwarded.push({ method: req.method, params: req.params });
-      respond(true, {});
+      respond(admission.ok, {});
     },
   ),
+}));
+
+vi.mock("../session-utils-store-worker.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../session-utils-store-worker.js")>()),
+  loadGatewaySessionEntryReadOnlyInWorker: async ({ key }: { key: string }) => ({
+    canonicalKey: key.toLowerCase(),
+  }),
 }));
 
 vi.mock("./gateway-personal-caller.js", async (importOriginal) => ({
@@ -38,6 +46,7 @@ function personalNode() {
     connect: { role: "operator", scopes: [], device: { id: "phone-1", publicKey: "phone-key" } },
   } as unknown as GatewayClient;
   Object.assign(harness.context, {
+    getRuntimeConfig: () => ({}),
     getClientConnIds: (match: (client: GatewayClient) => boolean) => {
       match(operator);
       return [];
@@ -74,6 +83,43 @@ it("forwards a personal node agent link's thinking and timeout to chat.send", as
       }),
     },
   ]);
+});
+
+it("records a personal node voice transcript only after chat.send admits it", async () => {
+  forwarded.length = 0;
+  const { send } = personalNode();
+  const transcript = { text: "lights off", sessionKey: "agent:main:refused", eventId: "e-2" };
+  admission.ok = false;
+  try {
+    await send("voice.transcript", transcript, "voice-refused");
+  } finally {
+    admission.ok = true;
+  }
+  const retried = await send("voice.transcript", transcript, "voice-restored");
+  expect(forwarded.map((entry) => entry.method)).toEqual(["chat.send", "chat.send"]);
+  expect(retried).toHaveBeenCalledWith(
+    true,
+    expect.objectContaining({ reason: "accepted" }),
+    undefined,
+  );
+});
+
+it("deduplicates personal node voice transcripts on the canonical session key", async () => {
+  forwarded.length = 0;
+  const { send } = personalNode();
+  const transcript = { text: "open the door", eventId: "e-3" };
+  await send("voice.transcript", { ...transcript, sessionKey: "Agent:Main:Door" }, "voice-a");
+  const replay = await send(
+    "voice.transcript",
+    { ...transcript, sessionKey: "agent:main:door" },
+    "voice-b",
+  );
+  expect(forwarded.map((entry) => entry.method)).toEqual(["chat.send"]);
+  expect(replay).toHaveBeenCalledWith(
+    true,
+    expect.objectContaining({ reason: "dedupe" }),
+    undefined,
+  );
 });
 
 it("sends a replayed personal node voice transcript only once", async () => {
