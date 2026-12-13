@@ -1,4 +1,4 @@
-import { resolve as resolvePath } from "node:path";
+import { posix, resolve as resolvePath } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   ErrorCodes,
@@ -80,6 +80,7 @@ import {
   listSessionWorkspaceFiles,
   setSessionWorkspaceFile,
 } from "./workspace-files.js";
+import { literalWorkspaceRelativePath } from "./workspace-fs.js";
 
 async function handleSessionFilesRead(
   options: GatewayRequestHandlerOptions,
@@ -192,7 +193,18 @@ async function handleSessionFilesRead(
               }
             : repository
               ? {
-                  repositoryAssetPath,
+                  repositoryAssetPath:
+                    repositoryAssetPath ??
+                    (repository.kind === "active"
+                      ? (document: string, relative: string) => {
+                          const asset = resolveRepositoryArtifactPath(
+                            posix.join(posix.dirname(document), relative),
+                          );
+                          return asset === undefined
+                            ? undefined
+                            : literalWorkspaceRelativePath(asset);
+                        }
+                      : undefined),
                   repositoryFile: async (assetPath: string) => {
                     const result =
                       repository.kind === "stored"

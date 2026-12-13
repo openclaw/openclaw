@@ -494,6 +494,23 @@ it.each(["reset", "archive", "lifecycle revision"])(
   },
 );
 
+it("reads a live repository document's assets beside its literal @ directory", async () => {
+  fs.mkdirSync(workspaceFile("@team"));
+  fs.mkdirSync(workspaceFile("team"));
+  writeFile("@team/index.html", '<link rel="stylesheet" href="style.css">');
+  writeFile("@team/style.css", "body { color: teal; }\n");
+  writeFile("team/style.css", "body { color: red; }\n");
+  const listed = await files.ok("list", { path: "./@team" });
+  const document = listed.browser.entries.find(
+    (entry: { name: string }) => entry.name === "index.html",
+  )!.path;
+  expect(document).toBe("./@team/index.html");
+  const { assets } = await files.ok("assets", { path: document, refs: ["style.css"] });
+  expect(assets).toEqual([
+    expect.objectContaining({ content: Buffer.from("body { color: teal; }\n").toString("base64") }),
+  ]);
+});
+
 it("searches stopped repository artifacts using equivalent sigma forms", async () => {
   const base = await capture();
   const retainedPath = "ΕΛΕΓΧΟΣ/README.md";
