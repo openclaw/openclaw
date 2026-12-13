@@ -6,7 +6,6 @@ import { REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS } from "./session-controller.contracts
 import { resolveReplyRunForCurrentSessionId } from "./session-controller.identity.js";
 import { producerCompletionByOperation } from "./session-controller.storage.js";
 
-/** Source release follows producer completion or the owner's terminal fencing receipt. */
 export function waitForReplyOperationSourceRelease(operation: ReplyOperation): Promise<unknown> {
   const producerCompletion = producerCompletionByOperation.get(operation);
   return producerCompletion
@@ -18,7 +17,6 @@ export function waitForReplyBarrierSettlement(
   barrier: PromiseLike<unknown>,
   timeout: number | ReplyFollowupAdmissionBarrierTimeoutPolicy = REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
 ): Promise<void> {
-  // Owners may extend this for bounded retry envelopes; all barriers retain a failsafe.
   return new Promise<void>((resolve) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout>;

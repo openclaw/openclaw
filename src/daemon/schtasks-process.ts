@@ -238,7 +238,6 @@ async function resolveScheduledTaskGatewayOwnership(
       assertProcessCurrent(pid);
       const current = await readGatewayOwnerLeaseAsync({ env: ownerEnv });
       assertProcessCurrent(pid);
-      // A released lease does not transfer authority over the captured PID incarnation.
       if (!current && (pid === undefined || !owner || starts.has(pid))) {
         return;
       }
@@ -261,7 +260,6 @@ async function resolveLegacyScheduledTaskOwnedGatewayPids(
   }
   const snapshot = readWindowsProcessSnapshot();
   if (process.platform === "win32" && snapshot) {
-    // Cancel the captured supervisor before its child so an intentional stop cannot restart it.
     const supervisorPid = findInstalledProcessPid(
       snapshot,
       port,
@@ -270,7 +268,6 @@ async function resolveLegacyScheduledTaskOwnedGatewayPids(
     );
     const gatewayPid = findInstalledGatewayChildPid(snapshot, port, installedArguments);
     if (gatewayPid) {
-      // Capture only this snapshot; later discovery could adopt a replacement.
       const children = snapshot
         .filter((entry) => getSnapshotProcessId(entry) !== gatewayPid)
         .flatMap((row) => findInstalledGatewayChildPid([row], port, installedArguments) ?? []);
@@ -279,10 +276,8 @@ async function resolveLegacyScheduledTaskOwnedGatewayPids(
     if (supervisorPid) {
       return [supervisorPid];
     }
-    // A listener can be dual-stack or belong to another task; Windows control requires CIM argv proof.
     return [];
   }
-  // Per-PID fallback still requires the same port and persisted argv.
   const diagnostics = await inspectPortUsage(port, {
     probeHosts: probeHosts ?? (await resolveGatewayServiceProbeHosts({ env, command })),
   }).catch(() => null);
@@ -315,7 +310,6 @@ async function resolveLegacyScheduledTaskOwnedGatewayPids(
   return Array.from(ownedPids);
 }
 
-/** A completed native snapshot distinguishes no match from unavailable inspection. */
 export async function readBoundedScheduledTaskProcess(
   env: GatewayServiceEnv,
   deadlineMs: number,
@@ -332,8 +326,6 @@ export async function readBoundedScheduledTaskProcess(
   const command =
     installedCommand === undefined
       ? await awaitWithinDeadline(
-          // Best-effort command reading only reads/parses the launcher file. Do
-          // not race strict native queries or release their children unjoined.
           () =>
             readScheduledTaskCommand(env, { timeoutMs: remaining() }).catch(
               ignoreNonCleanupCommandError,
@@ -363,7 +355,6 @@ export async function readBoundedScheduledTaskProcess(
     ? findInstalledGatewayChildPid(snapshot, port, command.programArguments, runtimeArguments)
     : findInstalledProcessPid(snapshot, port, command.programArguments, isNodeHostArgv);
   if (pid === null && gateway && parseTcpPortFromArgs(command.programArguments) === null) {
-    // Identical argv can serve different profiles/ports; an environment port needs its scoped owner.
     const candidates = snapshot.filter((entry) => {
       if (getSnapshotProcessId(entry) === null) {
         return false;
@@ -399,7 +390,6 @@ export async function readBoundedScheduledTaskProcess(
   if (pid === null && gateway && hasInstalledGatewayLauncher(snapshot, command.programArguments)) {
     return null;
   }
-  // An exact match proves presence; only a complete snapshot can prove absence.
   const complete =
     pid !== null || isCompleteWindowsProcessSnapshot(snapshot, command.programArguments[0]);
   remaining();
@@ -424,7 +414,6 @@ export async function terminateScheduledTaskNodeHost(
   if (!snapshot) {
     return [];
   }
-  // Match full persisted argv so a same-port OpenClaw process cannot impersonate this task.
   const pid = findInstalledProcessPid(snapshot, port, installedArguments, isNodeHostArgv);
   if (!pid) {
     return [];
@@ -462,8 +451,6 @@ export async function terminateScheduledTaskGatewayListeners(
     return [];
   }
   const exclusion = ownership.acquireTerminationExclusion();
-  // Authority checks read shared state while an ownerless Task is excluded.
-  // Keep those reads admitted across settlement awaits, then drain before release.
   const resources = exclusion
     ? createOpenClawDatabaseMaintenanceScope({
         assertOwnerCurrent: exclusion.assertCurrent,
@@ -476,8 +463,6 @@ export async function terminateScheduledTaskGatewayListeners(
     try {
       await stop?.beforeMutation?.();
       const owner = ownership.owner;
-      // Native recovery may lack the database engine selection. The file lock
-      // still targets a captured task process; the Gateway revalidates its owner.
       const lock =
         stop && windows && !owner && ownership.pids.length > 0
           ? await readActiveGatewayLockIdentity({
@@ -510,7 +495,6 @@ export async function terminateScheduledTaskGatewayListeners(
             },
           });
         } catch (error) {
-          // A lost reply can follow acceptance; only a correlated rejection rules it out.
           if (isGatewayProtocolResponseError(error)) {
             dispatched = false;
           }
@@ -586,7 +570,6 @@ export async function terminateScheduledTaskGatewayListeners(
     stop.warn(`Gateway replacement or unverified process preserved during stop. ${error.message}`);
     return null;
   } finally {
-    // Failed drainage is terminal for native CLI control; retain exclusion until process exit.
     try {
       await resources?.close();
       exclusion?.release();
@@ -681,7 +664,6 @@ export async function terminateGatewayProcessTree(
   assertGatewayServiceUpdateCurrent();
   assertCurrent?.();
   if (process.platform !== "win32") {
-    // These PIDs come from argv/port ownership; leader verification avoids signaling our group.
     killProcessTree(pid, { graceMs });
     return;
   }
@@ -694,7 +676,6 @@ export async function terminateGatewayProcessTree(
       windowsHide: true,
     });
   const graceful = taskkill(false);
-  // Direct PID probes avoid signaling an exited owner despite a lagging CIM snapshot.
   if (await waitForProcessExit(pid, graceful.status === 0 && !graceful.error ? graceMs : 0)) {
     return;
   }

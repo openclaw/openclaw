@@ -5,7 +5,6 @@ import { redactToolPayloadText } from "../../logging/redact.js";
 import { truncateUtf8Suffix } from "../../utils/utf8-truncate.js";
 import { SpawnBrokerError } from "./protocol.js";
 
-/** Capture the final stderr tail before the owner reports the child's exit. */
 export function observeBrokerChildDiagnostics(child: ChildProcess): () => Promise<Error> {
   const execPath = process.execPath;
   let started = false;

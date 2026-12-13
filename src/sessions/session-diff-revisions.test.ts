@@ -105,7 +105,6 @@ it.skipIf(process.platform === "win32").each([false, true])(
       vi.spyOn(gitWorkerContext, "gitFilesystemEnvironmentRevision").mockReturnValue(
         createHash("sha256").update(JSON.stringify(environment)).digest("hex"),
       );
-      // Only the admission heuristic is synthetic; Git reads the real index and files.
       const lstat = fsSync.lstatSync;
       vi.spyOn(fsSync, "lstatSync").mockImplementation((file, options) => {
         const stat = lstat(file, options);
@@ -426,11 +425,11 @@ it.skipIf(process.platform === "win32")(
       const withheld = await read();
       expect(withheld.files[0]?.truncated).toBe(true);
       expect(withheld.files[0]?.patch).toBeUndefined();
-      await read(); // Admit the clean committed file's displayed path.
+      await read();
       await fs.unlink(linked);
       const full = await read();
       expect(full.files[0]?.patch).toContain("+after");
-      await read(); // Admit displayed paths' attribute dependencies.
+      await read();
       const commands = vi.spyOn(execRunner, "runCommandBuffersWithTimeout");
       expect(await read()).toEqual(full);
       expect(commands.mock.calls.length).toBe(0);

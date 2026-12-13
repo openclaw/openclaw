@@ -7,7 +7,6 @@ import { CronSessionLifecycleClaimError } from "./run-authority.js";
 
 export type CronWorkspaceLease = { release: () => Promise<void> };
 
-/** Retain the persisted conversation's managed checkout through scheduled execution. */
 export async function prepareCronSessionWorktree(params: {
   sessionKey: string;
   entry?: SessionEntry;
@@ -57,7 +56,6 @@ export async function prepareCronSessionWorktree(params: {
   await validateWorktree();
   const lease = await acquireWorktreeRunLease(binding.id);
   try {
-    // Admission fences removal; re-read the binding after acquiring its owner-held lease.
     await validateWorktree();
     return { workspaceDir, cwd, lease };
   } catch (error) {

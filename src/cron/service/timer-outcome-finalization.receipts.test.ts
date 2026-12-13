@@ -181,7 +181,6 @@ describe("cron outcome receipt finalization", () => {
       job.state.runningAtMs = startedAt;
       await saveCronStore(storePath, { version: 1, jobs: [job] });
       if (shape === "legacy definition") {
-        // Runtime settlement preserves legacy definitions rather than inserting defaults.
         openOpenClawStateDatabase()
           .db.prepare(
             "UPDATE cron_jobs SET job_json = json_remove(job_json, '$.enabled') WHERE store_key = ? AND job_id = ?",

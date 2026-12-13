@@ -1,29 +1,17 @@
 export const DEFAULT_MAX_LINES = 2000;
-export const DEFAULT_MAX_BYTES = 50 * 1024; // 50KB
+export const DEFAULT_MAX_BYTES = 50 * 1024;
 
-/** Result metadata for content truncated by line count, byte count, or both. */
 export interface TruncationResult {
-  /** The truncated content */
   content: string;
-  /** Whether truncation occurred */
   truncated: boolean;
-  /** Which limit was hit: "lines", "bytes", or null if not truncated */
   truncatedBy: "lines" | "bytes" | null;
-  /** Total number of lines in the original content */
   totalLines: number;
-  /** Total number of bytes in the original content */
   totalBytes: number;
-  /** Number of complete lines in the truncated output */
   outputLines: number;
-  /** Number of bytes in the truncated output */
   outputBytes: number;
-  /** Whether the text-page owner retained a partial display line. */
   lastLinePartial: boolean;
-  /** Whether the first line exceeded the byte limit (for head truncation) */
   firstLineExceedsLimit: boolean;
-  /** The max lines limit that was applied */
   maxLines: number;
-  /** The max bytes limit that was applied */
   maxBytes: number;
 }
 
@@ -35,7 +23,6 @@ interface RuntimeBuffer {
 const runtimeBuffer = (globalThis as { Buffer?: RuntimeBuffer }).Buffer;
 
 export function copyString(content: string): string {
-  // Copy selected code units without normalizing lone surrogates or retaining the source backing.
   return runtimeBuffer ? runtimeBuffer.from(content, "utf16le").toString("utf16le") : content;
 }
 
@@ -80,9 +67,6 @@ function utf8ByteLength(content: string): number {
   return bytes;
 }
 
-/**
- * Format byte counts for compact tool-output diagnostics.
- */
 export function formatSize(bytes: number): string {
   if (bytes < 1024) {
     return `${bytes}B`;
@@ -128,7 +112,6 @@ function buildTruncationResult(
   }
   const truncated = truncatedBy !== null;
   return {
-    // One-element joins can retain a source slice; multiline joins build their own text.
     content: truncated && outputLines === 1 ? copyString(params.content) : params.content,
     truncated,
     truncatedBy,
@@ -143,12 +126,6 @@ function buildTruncationResult(
   };
 }
 
-/**
- * Keep the beginning of content while respecting independent line and byte ceilings.
- *
- * Head truncation preserves complete lines; a first line that exceeds the byte
- * ceiling produces empty output and sets firstLineExceedsLimit.
- */
 export function truncateHead(content: string, maxBytes: number): TruncationResult {
   const input = resolveTruncationInput(content, maxBytes);
 

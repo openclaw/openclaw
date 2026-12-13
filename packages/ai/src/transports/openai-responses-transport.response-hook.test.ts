@@ -456,8 +456,6 @@ describe("managed ChatGPT OAuth response model", () => {
 
 describe.each(Object.values(fixtures))("$name non-success response hooks", ({ createStream }) => {
   it("reports the rejection before body consumption while another request completes", async () => {
-    // The embedded runner owns transient retries; the transport must expose
-    // the first non-success response to the hook and then fail the stream.
     const response = new Response("overloaded", {
       status: 503,
       headers: { "retry-after-ms": "0" },

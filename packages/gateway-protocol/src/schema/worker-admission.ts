@@ -60,7 +60,6 @@ export {
   WORKER_PROVIDER_REPLAY_MAX_DATA_BYTES,
 } from "./worker-protocol-primitives.js";
 
-// Additive RPCs require exact build-bound features; bump only for an incompatible base set.
 export const WORKER_RPC_SET_VERSION = 1;
 export const WORKER_BUNDLE_PREWARM_VERSION = 1;
 export const WORKER_HEARTBEAT_INTERVAL_MS = 15_000;
@@ -82,12 +81,10 @@ export const WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE = "worker-execution-conte
 export const WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE = "worker-execution-authority-v1";
 export const WORKER_LINEAGE_START_PROTOCOL_FEATURE = "worker-lineage-start-v1";
 export const WORKER_NATIVE_PROCESS_OWNER_PROTOCOL_FEATURE = "worker-native-process-owner-v1";
-// V1 workers couple an inherited native owner to Linux subreaper ownership.
 export const WORKER_NATIVE_PROCESS_OWNER_V2_PROTOCOL_FEATURE = "worker-native-process-owner-v2";
 export const NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE = "node-worker-idle-retention-v1";
 export const WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE = "worker-requester-process-stop-v1";
 export const NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE = "node-worker-process-changes-v1";
-// v1 launch parsers reject the optional per-tool question grant.
 export const WORKER_LOCAL_MCP_PROTOCOL_FEATURE = "worker-local-mcp-v2";
 export const WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE = "worker-local-inference-v1";
 export const WORKER_PROTOCOL_FEATURES = [
@@ -103,8 +100,6 @@ export const WORKER_PROTOCOL_FEATURES = [
   WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
   WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
-  // Execution context is a build-bound V2 dialect. Do not advertise legacy
-  // launch V2: an older gateway would adopt this worker and send the old shape.
   WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE,
   WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE,
   WORKER_LINEAGE_START_PROTOCOL_FEATURE,
@@ -140,7 +135,6 @@ const WorkerBundleHashSchema = Type.String({
   pattern: "^[a-f0-9]{64}$",
 });
 
-/** Build identity presented by a worker before the gateway admits it. */
 export const WorkerAdmissionHandshakeSchema = withSince(
   "2026.7",
   closedObject({
@@ -175,7 +169,6 @@ const WorkerConnectAdmissionSchema = Type.Union([
   }),
 ]);
 
-/** Dedicated first-frame payload accepted only on the worker ingress. */
 const WorkerConnectParamsSchema = closedObject({
   minProtocol: Type.Integer({ minimum: 1 }),
   maxProtocol: Type.Integer({ minimum: 1 }),
@@ -194,7 +187,6 @@ export const WorkerConnectRequestFrameSchema = workerRequestSchema(
   WorkerConnectParamsSchema,
 );
 
-/** Minimal admission response; workers never receive the general gateway snapshot. */
 const WorkerHelloOkSchema = closedObject({
   type: Type.Literal("worker-hello-ok"),
   environmentId: WorkerIdentifierSchema,
