@@ -8,6 +8,7 @@ import {
   cacheChatSessionSnapshot,
   clearChatMessagesFromCache,
   createChatWidgetLayout,
+  MAX_CACHED_CHAT_SNAPSHOT_WEIGHT,
   observeChatCache,
   readChatMessagesFromCache,
   readChatSessionSnapshot,
@@ -79,6 +80,57 @@ describe("session message cache", () => {
     expect(JSON.stringify(read())).not.toContain("synthetic-requester-code");
     expect(message.content[0]?.text).toBe("synthetic-requester-code");
   });
+
+  it("reweighs changed reactions without walking retained messages again after append", () => {
+    const { cache, write, read, append } = createCacheContext();
+    write(widgetSnapshot([{ role: "user", content: "first" }]));
+    append("home", { role: "assistant", content: "second", __openclaw: { id: "reply" } });
+    const snapshot = read()!;
+    const iterate = vi.spyOn(snapshot.messages, Symbol.iterator);
+    const publish = vi.fn();
+    observeChatCache(cache, { write: publish, delete: vi.fn() });
+    const messageReactions = { reply: [{ emoji: "👍", count: 1, identities: [{ id: "viewer" }] }] };
+    write({ ...snapshot, messageReactions });
+    write({ ...snapshot, messageReactions });
+    expect(iterate).not.toHaveBeenCalled();
+    expect(read()?.messageReactions).toBe(messageReactions);
+    expect(publish).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      read(),
+      JSON.stringify(read()).length,
+    );
+  });
+
+  it("trims a whole sequence on reaction overflow and reuses the reduced weight", () => {
+    const { cache, write, read } = createCacheContext();
+    const latest = { role: "assistant", content: "latest", __openclaw: { id: "reply", seq: 2 } };
+    const messages = [
+      {
+        role: "assistant",
+        content: "x".repeat(MAX_CACHED_CHAT_SNAPSHOT_WEIGHT - 4096),
+        __openclaw: { id: "first", seq: 1 },
+      },
+      { role: "assistant", content: "sibling", __openclaw: { id: "sibling", seq: 1 } },
+      latest,
+    ];
+    write(widgetSnapshot(messages));
+    const warm = read()!;
+    expect(warm.messages).toHaveLength(3);
+    const publish = vi.fn((_key: string, value: ChatSessionSnapshot, weight: number) => {
+      expect(weight).toBe(JSON.stringify(value).length);
+    });
+    observeChatCache(cache, { write: publish, delete: vi.fn() });
+    const identities = [{ id: "v".repeat(4096) }];
+    write({ ...warm, messageReactions: { reply: [{ emoji: "👍", count: 1, identities }] } });
+    const trimmed = read()!;
+    expect(trimmed.messages).toEqual([latest]);
+    expect(trimmed.pagination).toMatchObject({ hasMore: true, needsBoundary: true });
+
+    write({ ...trimmed, messageReactions: {} });
+    expect(read()?.messages).toBe(trimmed.messages);
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
+
   it("publishes changed older edges without inventing numeric coverage", () => {
     const { cache, write, read } = createCacheContext();
     const persisted = vi.fn();
