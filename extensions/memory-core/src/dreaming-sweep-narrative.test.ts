@@ -711,10 +711,19 @@ describe("dreaming sweep diary publication", () => {
     expect(await fs.readFile(primary)).toEqual(malformed);
   });
 
-  const rankCases = ["quarantined", "mixed", "denied", "unreadable"];
+  const rankCases = [
+    "quarantined",
+    "mixed",
+    "denied",
+    "unreadable",
+    "fallback EIO",
+    "quarantined fallback",
+    "missing provenance",
+  ];
   it.each(rankCases)("keeps rank and budget (%s)", async (scenario) => {
-    const mixed = scenario === "mixed" || scenario === "denied";
-    const deepOnly = scenario === "unreadable";
+    const inaccessible = scenario === "denied" || scenario === "fallback EIO";
+    const mixed = scenario === "mixed" || inaccessible || scenario === "quarantined fallback";
+    const deepOnly = scenario === "unreadable" || scenario === "missing provenance";
     const sweep = await createSweep({
       promote: true,
       empty: true,
@@ -755,10 +764,21 @@ describe("dreaming sweep diary publication", () => {
         });
       }
     }
-    if (scenario !== "denied") {
+    if (scenario === "missing provenance") {
+      const store = await shortTermTestState.readRecallStore(
+        sweep.workspaceDir,
+        new Date(NOW_MS).toISOString(),
+      );
+      for (const entry of Object.values(store.entries)) {
+        if (entry.path === recallPath) {
+          delete entry.provenance;
+        }
+      }
+      await shortTermTestState.writeRawRecallStore(sweep.workspaceDir, store);
+    } else if (!inaccessible) {
       vi.mocked(listMemoryArtifactProvenance).mockResolvedValue([
         {
-          relativePath: recallPath,
+          relativePath: scenario === "quarantined fallback" ? quarantinedPath : recallPath,
           provenance: { fileHash: "quarantined", originClass: "untrusted", observedAt: NOW_MS },
         },
       ]);
@@ -766,7 +786,7 @@ describe("dreaming sweep diary publication", () => {
     const readWorkspaceFile = memoryWorkspaceFiles.readWorkspaceFile;
     vi.spyOn(memoryWorkspaceFiles, "readWorkspaceFile").mockImplementation((workspaceDir, file) => {
       if (file === path.join(sweep.workspaceDir, quarantinedPath)) {
-        const code = deepOnly ? "EIO" : "EACCES";
+        const code = deepOnly || scenario === "fallback EIO" ? "EIO" : "EACCES";
         return Promise.reject(Object.assign(new Error("Unavailable recall"), { code }));
       }
       return readWorkspaceFile(workspaceDir, file);
@@ -783,7 +803,7 @@ describe("dreaming sweep diary publication", () => {
     expect(memory).not.toContain("detailed operational record");
     expect(memory.length).toBeLessThanOrEqual(1_000);
     expect(await sweep.readReport("deep")).toContain(
-      scenario === "denied" ? "source rehydration" : "origin",
+      inaccessible ? "source rehydration" : "origin",
     );
     if (mixed) {
       for (const phase of ["light", "rem"]) {

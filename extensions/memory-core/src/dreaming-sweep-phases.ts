@@ -55,7 +55,8 @@ export function createDreamingSourceFiles(
       return undefined;
     }
     try {
-      return (await sourceReader.read(sourcePath))?.text;
+      const file = await sourceReader.resolve(sourcePath);
+      return (await file?.read())?.text;
     } catch (error) {
       if (extractErrorCode(error) === "ENOENT") {
         return undefined;
@@ -77,9 +78,12 @@ export function createDreamingSourceFiles(
       preparedCandidates.clear();
     },
     async isSourceExcluded(candidate, phase) {
+      if (phase === "deep" && (await sourceReader.isQuarantined(candidate.path))) {
+        return false;
+      }
       const prepared = preparedCandidates.get(candidate.key);
       if (prepared && promotionSourceCandidateMatches(prepared.candidate, candidate)) {
-        return prepared.invalidUtf8;
+        return prepared.invalidUtf8 || (phase !== "deep" && prepared.source === "quarantined");
       }
       let invalidUtf8 = false;
       try {
@@ -94,9 +98,16 @@ export function createDreamingSourceFiles(
         );
         invalidUtf8 &&= source === null;
         preparedCandidates.set(candidate.key, { candidate, source, invalidUtf8 });
+        return invalidUtf8 || (phase !== "deep" && source === "quarantined");
       } catch (error) {
         const code = extractErrorCode(error);
-        if (code !== "EACCES" && code !== "EPERM" && code !== "EISDIR" && code !== "ENOTDIR") {
+        if (
+          code !== "EACCES" &&
+          code !== "EPERM" &&
+          code !== "EISDIR" &&
+          code !== "ENOTDIR" &&
+          !(invalidUtf8 && code === "EIO")
+        ) {
           throw error;
         }
         if (phase === "deep" && invalidUtf8) {
@@ -105,7 +116,6 @@ export function createDreamingSourceFiles(
         }
         return invalidUtf8;
       }
-      return invalidUtf8;
     },
   };
 }

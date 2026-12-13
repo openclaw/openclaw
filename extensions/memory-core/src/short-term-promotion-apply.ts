@@ -301,7 +301,7 @@ export async function applyShortTermPromotions(
   }
 
   const rehydratedSelected: PromotionCandidate[] = [];
-  const sourceReader = createPromotionSourceReader(workspaceDir);
+  const sourceReader = createPromotionSourceReader(workspaceDir, dailyProvenanceByPath);
   const plannedSources = new Map<string, RehydratedPromotionCandidate>();
   for (const candidate of selected) {
     const prepared = options.rehydratedCandidates?.get(candidate.key);
@@ -317,6 +317,7 @@ export async function applyShortTermPromotions(
     if (!rehydrated) {
       reject(candidate.key, "source rehydration", "source rehydration failed");
     } else if (
+      rehydrated === "quarantined" ||
       isPromotionOriginBlocked(
         withDailyFileQuarantine(candidate, dailyProvenanceByPath, rehydrated.sourceRelativePath),
       )

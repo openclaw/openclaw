@@ -56,8 +56,9 @@ memory budget. A malformed note with an inaccessible fallback is rejected withou
 stopping other promotions in that window.
 
 The error reply contains only a summary. Check the affected workspace's `DREAMS.md`,
-phase reports, or failed events for the file path and repair steps. If today's
-inline note or the diary is malformed, Dreaming saves a separate report under
+phase reports, or failed events for the file path and repair steps. If a skipped
+note's report cannot be written to today's note or the diary because that file
+also has invalid UTF-8, Dreaming saves the report under
 `memory/dreaming/` instead of overwriting the file. Preserve the original and
 convert a copy to UTF-8. Dreaming retries the corrected note on the next sweep.
 It never rewrites malformed `MEMORY.md` or `DREAMS.md`.

@@ -3,8 +3,10 @@ import {
   asPositiveFiniteNumber,
   resolveNonNegativeIntegerOption,
 } from "openclaw/plugin-sdk/number-runtime";
-import { isPromotionOriginBlocked } from "./dreaming-consolidation-candidates.js";
-import { readDailyFileProvenance } from "./memory-workspace-files.js";
+import {
+  isConsolidationCandidateEligible,
+  isPromotionOriginBlocked,
+} from "./dreaming-consolidation-candidates.js";
 import { readPhaseSignalStore, readStore } from "./short-term-promotion-store.js";
 import type {
   PromotionCandidate,
@@ -197,14 +199,15 @@ export async function rankShortTermPromotionCandidates(
   if (!options.isSourceExcluded) {
     return sorted.slice(0, limit);
   }
-  const provenance = await readDailyFileProvenance(workspaceDir);
   const selected: PromotionCandidate[] = [];
   for (const candidate of sorted) {
     if (selected.length >= limit) {
       break;
     }
-    const record = provenance.get(candidate.path.replaceAll("\\", "/"));
-    if (record?.originClass === "untrusted" || !(await options.isSourceExcluded(candidate))) {
+    if (
+      !isConsolidationCandidateEligible(candidate) ||
+      !(await options.isSourceExcluded(candidate))
+    ) {
       selected.push(candidate);
     }
   }
