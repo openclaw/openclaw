@@ -31,6 +31,17 @@ type Row = { event: unknown; seq: number };
 
 export const ACTIVITY_SUMMARY_MAX_BYTES = 128 * 1024;
 
+function activityText(message: Record<string, unknown>) {
+  const content = message.content ?? message.text;
+  return extractProjectedText(
+    Array.isArray(content)
+      ? content.filter((block) => isAssistantTextContentBlockType(asOptionalRecord(block)?.type))
+      : content,
+  )
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
 export function selectActivitySummaryBatch(params: {
   previous: SessionActivitySummaryBatchInput["previous"];
   snapshot: Batch["snapshot"];
@@ -81,8 +92,15 @@ export function selectActivitySummaryBatch(params: {
       if (source && source.seq < seq) {
         const original = projectTranscriptEntryMessage(source.event, source.seq);
         const pair = projectChatDisplayMessages([original, message], display);
-        if (!pair.some((entry) => readChatHistoryMessageSeq(entry) === seq)) {
+        const delivered = pair.findLast((entry) => readChatHistoryMessageSeq(entry) === seq);
+        if (!delivered) {
           return [];
+        }
+        if (mirror?.kind === "channel-final" && mirror.sourceAssistantMessageId) {
+          const answer = pair.findLast((entry) => readChatHistoryMessageSeq(entry) === source.seq);
+          if (answer?.role === "assistant" && activityText(answer) === activityText(delivered)) {
+            return [];
+          }
         }
       }
     }
@@ -121,12 +139,7 @@ export function selectActivitySummaryBatch(params: {
     if (seq === undefined || (message.role !== "user" && message.role !== "assistant")) {
       continue;
     }
-    const content = message.content ?? message.text;
-    const text = extractProjectedText(
-      Array.isArray(content)
-        ? content.filter((block) => isAssistantTextContentBlockType(asOptionalRecord(block)?.type))
-        : content,
-    ).trim();
+    const text = activityText(message);
     if (!text) {
       continue;
     }
@@ -143,7 +156,7 @@ export function selectActivitySummaryBatch(params: {
   }
   const notes: string[] = [];
   for (const { role, answer, progress } of entries.values()) {
-    const cleaned = (answer ?? progress.join(" ")).replace(/\s+/gu, " ");
+    const cleaned = answer ?? progress.join(" ");
     const excerpt =
       cleaned.length <= 800
         ? cleaned

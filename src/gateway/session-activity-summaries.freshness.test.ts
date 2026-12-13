@@ -198,6 +198,33 @@ it.each([5, 63])(
   },
 );
 
+it("keeps a failure when a different delivery of an older reply arrives in the next batch", async () => {
+  await messages(63);
+  await append([
+    transcriptMessage("failed", "message-62", streamFailure),
+    delivery("late", "failed", "Sent by courier."),
+  ]);
+  await ensure();
+  expect(JSON.parse(complete.mock.calls[0]![0].prompt).messages.at(-1)).toBe(
+    "assistant: The agent run failed before producing a reply.",
+  );
+  expectPrompt(2, recap, ["assistant: Sent by courier."]);
+});
+
+it("counts a linked image caption once even when the copy arrives later", async () => {
+  await append([
+    transcriptMessage("message-3", null, {
+      role: "assistant",
+      content: "Outcome 3",
+      __openclaw: { media: [{ path: "media://inbound/booking", contentType: "image/png" }] },
+    }),
+  ]);
+  await ensure();
+  await append([delivery("copy", "message-3")]);
+  await ensure();
+  expectPrompt(1, "", ["assistant: Outcome 3"]);
+});
+
 it("counts a delivered answer once and refreshes only for different delivery text", async () => {
   await messages(5);
   const deliver = async (id: string, parent: string, content?: string) => {

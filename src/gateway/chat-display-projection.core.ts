@@ -415,6 +415,7 @@ export function createChatHistoryRecoveryProjection(options?: ChatHistoryRecover
     }
     if (
       (!unseenPending && pendingIndexes.length === 0) ||
+      asOptionalRecord(message.openclawDeliveryMirror)?.kind === "channel-final" ||
       !hasVisibleAssistantDisplayContent(message)
     ) {
       return;
