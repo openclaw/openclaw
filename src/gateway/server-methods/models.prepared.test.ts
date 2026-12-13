@@ -369,6 +369,39 @@ it("publishes catalog status and policy changes while retaining a retired owner 
   );
 });
 
+it("does not revalidate account-only fields for every ordinary warm catalog row", async () => {
+  await withOpenClawTestState(
+    { layout: "state-only", prefix: "model-list-read-work-" },
+    async () => {
+      const config = { agents: { entries: { main: {} } } };
+      const catalog = Array.from({ length: 24 }, (_, index) =>
+        providerCatalogEntry("test", `model-${index}`),
+      );
+      const context = createModelsListTestContext({ cfg: config, catalog });
+      const harness = createChatMetadataHarness(config, { useDefaultProjection: true });
+      const isCurrent = vi.fn(() => true);
+      harness.setOwner({
+        ...createChatMetadataOwner(config, "first"),
+        isCurrent,
+        modelCatalog: { entries: catalog, routeVariants: catalog },
+      });
+      context.readPreparedModelsList = harness.runtime.readModelsList;
+      try {
+        await harness.runtime.refresh();
+        const read = modelsReader(context, { agentId: "main", view: "all" });
+        const first = await read();
+        expect(first?.models).toHaveLength(catalog.length);
+        isCurrent.mockClear();
+        expect(await read()).toEqual(first);
+        // Generation/admission still validate the read, not every unavailable field on every row.
+        expect(isCurrent.mock.calls.length).toBeLessThan(catalog.length);
+      } finally {
+        await harness.runtime.stop();
+      }
+    },
+  );
+});
+
 it("isolates saved account and runtime choices between sessions", async () => {
   await withOpenClawTestState(
     {
