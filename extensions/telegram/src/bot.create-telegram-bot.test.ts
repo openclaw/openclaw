@@ -45,6 +45,7 @@ vi.mock("openclaw/plugin-sdk/conversation-runtime", { spy: true });
 vi.mock("openclaw/plugin-sdk/conversation-binding-runtime", { spy: true });
 
 const harness = await import("./bot.create-telegram-bot.test-harness.js");
+const debounce = await import("openclaw/plugin-sdk/channel-inbound-debounce");
 const pluginStateTestRuntime = await import("openclaw/plugin-sdk/plugin-state-test-runtime");
 const conversationRuntime = await import("openclaw/plugin-sdk/conversation-runtime");
 const bindingRuntime = await import("openclaw/plugin-sdk/conversation-binding-runtime");
@@ -2192,6 +2193,32 @@ describe("createTelegramBot", () => {
     await runMiddlewareChain({ update: { update_id: 502 } }, async () => {});
     await flushTelegramTestMicrotasks();
     expect(onUpdateId.mock.calls.map((call) => call[0])).toEqual([501, 502]);
+  });
+
+  it("replays an immediate command once when the first flush cannot start", async () => {
+    configureOpenDm();
+    const create = debounce.createInboundDebouncer;
+    vi.spyOn(debounce, "createInboundDebouncer").mockImplementationOnce((params) =>
+      create({
+        ...params,
+        onFlush: vi.fn(params.onFlush).mockImplementationOnce(() => {
+          throw new Error("gateway draining");
+        }),
+      }),
+    );
+    const { onUpdateId } = await setupUpdateOffsetTracker({ lastUpdateId: 701 });
+    const handler = getMessageHandler();
+    const replay = () =>
+      dispatchSpooledPrivateText(handler, { updateId: 702, messageId: 702, text: "/usage cost" });
+    const first = await replay();
+    await expect(first.deferredWork?.task).resolves.toMatchObject({ kind: "failed-retryable" });
+    expect(onUpdateId).not.toHaveBeenCalled();
+    expect(sendMessageSpy).not.toHaveBeenCalled();
+    replySpy.mockResolvedValueOnce({ text: "recovered" });
+    const retry = await replay();
+    await expect(retry.deferredWork?.task).resolves.toEqual({ kind: "completed" });
+    await replay();
+    expect(sendMessageSpy.mock.calls.map((call) => call[1])).toEqual(["recovered"]);
   });
 
   it("retries a deferred spooled update after its queued turn is abandoned", async () => {
