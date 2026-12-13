@@ -54,8 +54,11 @@ function createStateArchive(output: string): Promise<BackupCreateResult> {
 }
 
 function expectArchivePath(entries: string[], suffix: string, present: boolean): void {
+  // tar writes directory entries with a trailing slash, so compare both spellings;
+  // otherwise an assertion on a pruned cache root would pass without the archive
+  // ever being checked for that root.
   expect(
-    entries.some((entry) => entry.endsWith(suffix)),
+    entries.some((entry) => entry.endsWith(suffix) || entry.endsWith(`${suffix}/`)),
     suffix,
   ).toBe(present);
 }
