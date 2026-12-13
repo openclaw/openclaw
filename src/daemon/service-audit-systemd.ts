@@ -346,7 +346,7 @@ export async function auditSystemdUnit(
     }
     if (upstream.length) {
       advice.push(
-        `${managerUnit} lacks ${upstream.join(", ")}. A Gateway service drop-in cannot supply them. For example, on stock Ubuntu add a system-level drop-in at /etc/systemd/system/${managerUnit}.d/override.conf with [Service] Delegate=pids memory cpu io, run sudo systemctl daemon-reload, then reboot; the running user manager applies a newly delegated controller only after it restarts.`,
+        `${managerUnit} lacks ${upstream.join(", ")}. A Gateway service drop-in cannot supply them. Check host controller support and enclosing slice policy. On stock Ubuntu, if the packaged user manager omits io, add a system-level drop-in at /etc/systemd/system/${managerUnit}.d/override.conf with [Service] Delegate=pids memory cpu io. Run sudo systemctl daemon-reload and recheck delegation. If the controller is still absent despite host support and the new policy, reboot during planned downtime.`,
       );
     } else if (missing.length && !needsSettings) {
       advice.push(
