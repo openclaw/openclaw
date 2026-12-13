@@ -111,7 +111,6 @@ export function createNativeGitHubReadFixture(branch: string, sourceHead: string
         selected === graph
           ? { nodes: (variables.ids ?? []).map(lookup), repository: { pullRequest: graph } }
           : { node: selected };
-      // owner (or the query's sole check rollup) receives the requested page.
       return respond({ data }, function (this: unknown, key, value: unknown) {
         const first =
           (this === selected || key === "contexts") &&
