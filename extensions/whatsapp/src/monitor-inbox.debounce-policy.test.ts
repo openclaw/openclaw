@@ -197,6 +197,7 @@ it.each(["single", "broadcast"])(
           const history = replyOptions!.pendingGroupHistory!;
           if (restart) {
             recovered.push([
+              ctx.SessionKey?.split(":")[1],
               ctx.MessageSid,
               ctx.RawBody,
               ctx.InboundHistory ?? [],
@@ -236,7 +237,8 @@ it.each(["single", "broadcast"])(
       }
     }
     expect(arrivals.toSorted()).toEqual(["missing", "original"]);
-    expect(recovered).toEqual([["original", "Friday @123", [], { entries: [] }]]);
+    const agent = route === "broadcast" ? "alice" : "main";
+    expect(recovered).toEqual([[agent, "original", "Friday @123", [], { entries: [] }]]);
   },
 );
 
