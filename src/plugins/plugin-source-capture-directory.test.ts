@@ -826,6 +826,24 @@ it("retains bytes until metadata and artifact release", async () => {
   exists(instanceRoot);
 });
 
+it("retries native instance retirement after the last staging reader leaves", async () => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  const native = createPluginNativeCaptureRoot();
+  const root = path.dirname(path.dirname(native.directory));
+  const release = acquireSqliteStagingToken(root, "read");
+  try {
+    await expect(native.disposeAsync()).rejects.toSatisfy(isSqliteLockError);
+    expect(() => createPluginNativeCaptureRoot()).toThrow();
+    exists(root, true);
+  } finally {
+    release();
+  }
+  const next = createPluginNativeCaptureRoot();
+  cleanups.push(() => next.disposeAsync());
+  exists(root, false);
+  exists(next.directory, true);
+});
+
 it.skipIf(process.platform === "win32").each([
   { removed: "directory", closeFails: false },
   { removed: "token", closeFails: false },

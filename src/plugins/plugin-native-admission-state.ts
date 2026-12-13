@@ -427,14 +427,25 @@ function pruneObsoleteAdmissionState(
   const candidateRoots = new Set(candidates.roots);
 
   if (state.receiptInventoryComplete && candidates.files) {
+    const receipts = [...state.receipts.values()];
     for (const source of candidates.files) {
-      if (![...state.receipts.values()].some((receipt) => source in receipt.nativeArtifacts)) {
-        const removed = state.files.get(source);
+      const previous = state.files.get(source);
+      const retained = receipts.findLast((receipt) => source in receipt.nativeArtifacts)
+        ?.nativeArtifacts[source];
+      if (
+        previous?.capturedPath === retained?.capturedPath &&
+        previous?.namespace === retained?.namespace
+      ) {
+        continue;
+      }
+      if (retained) {
+        state.files.set(source, { ...retained });
+      } else {
         state.files.delete(source);
-        if (removed) {
-          candidatePaths.add(removed.capturedPath);
-          candidateNamespaces.add(removed.namespace);
-        }
+      }
+      if (previous) {
+        candidatePaths.add(previous.capturedPath);
+        candidateNamespaces.add(previous.namespace);
       }
     }
   }
@@ -682,9 +693,14 @@ export function queuePluginNativeAdmissionPublication(
   const replaced = state.publications.get(data.key);
   state.publications.set(data.key, publication);
   if (replaced) {
-    disposeNativeRoots(
-      pruneObsoleteAdmissionState(state, collectReceiptCandidates([replaced.data.receipt]), false),
+    const obsolete = pruneObsoleteAdmissionState(
+      state,
+      collectReceiptCandidates([replaced.data.receipt]),
+      false,
     );
+    if (obsolete.length > 0) {
+      void trackBackgroundPromise(state, disposeNativeRootsAsync(obsolete));
+    }
   }
   startNativeAdmissionPublication(state, data.key);
 }

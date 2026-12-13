@@ -47,7 +47,7 @@ type Instance = {
   storage: PluginSourceCaptureStorage;
   references: Set<{ scheduler: GatewayScheduler | null }>;
   pendingNative: Set<string>;
-  closing?: boolean;
+  closing?: "pending" | "busy";
   scheduler?: GatewayScheduler;
   cleanupScope?: GatewaySchedulerScope;
   root?: string;
@@ -88,12 +88,16 @@ export {
 
 function retireInstanceForExit(key: string, instance: Instance): void {
   try {
-    const root = retireInstance(key, instance);
-    if (root) {
-      removeInstanceSync(root, instance.pendingNative);
-    }
+    retireInstanceSync(key, instance);
   } catch (error) {
     process.stderr.write(`Plugin source capture exit cleanup failed: ${String(error)}\n`);
+  }
+}
+
+function retireInstanceSync(key: string, instance: Instance): void {
+  const root = retireInstance(key, instance);
+  if (root) {
+    removeInstanceSync(root, instance.pendingNative);
   }
 }
 
@@ -103,11 +107,15 @@ function retireInstance(key: string, instance: Instance): string | undefined {
     scheduleCaptureCleanup(key, instance);
     return undefined;
   }
-  instance.closing = true;
+  instance.closing = "pending";
   let removalRoot = instance.root;
   try {
     instance.token?.(true);
   } catch (error) {
+    if (isSqliteLockError(error)) {
+      instance.closing = "busy";
+      throw error;
+    }
     ignoreMissingPath(error);
     instance.token?.();
     removalRoot = undefined;
@@ -430,7 +438,7 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
       } catch (releaseError) {
         instance.root = directory;
         instance.token = token;
-        instance.closing = true;
+        instance.closing = "pending";
         if (directory) {
           ownedRoots.add(directory);
         }
@@ -513,6 +521,10 @@ export function retainPluginSourceCaptureInstance(
   const scheduler = maintenance?.scheduler;
   scheduler?.signal.throwIfAborted();
   let instance = instances.get(key);
+  if (instance?.closing === "busy") {
+    retireInstanceSync(key, instance);
+    instance = instances.get(key);
+  }
   if (instance?.closing) {
     throw new Error(
       "Plugin source instance cleanup is incomplete; retry cleanup before creating captures",
@@ -539,7 +551,7 @@ export function retainPluginSourceCaptureInstance(
   const retained = instance;
   let released = false;
   const retire = () => {
-    if (released) {
+    if (released || !retained.references.has(reference)) {
       return undefined;
     }
     if (retained.references.size > 1) {
