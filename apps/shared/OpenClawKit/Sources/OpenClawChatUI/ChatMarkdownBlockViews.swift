@@ -194,6 +194,9 @@ struct ChatMarkdownTableView: View {
 
     /// Width the reply proposes to this card, so 0 until the first layout pass reports it.
     @State private var cardWidth: CGFloat = 0
+    #if os(iOS)
+    @State private var expanded = false
+    #endif
     /// The enclosing message's file labels; nil where file links are off.
     @Environment(\.openClawChatMarkdownFileLabels) private var fileLabels
 
@@ -203,9 +206,43 @@ struct ChatMarkdownTableView: View {
         // Each cell is therefore bounded to a column width derived from the reply's own width, which
         // is what makes the text wrap; only a table whose columns cannot stay readable at that width
         // scrolls, and then with its indicator visible as the cue that columns continue off-screen.
-        ChatContentBlock {
-            self.tableLayout
-                .padding(Self.cardPadding)
+        Group {
+            #if os(iOS)
+            if self.scrollsHorizontally {
+                ChatContentBlock {
+                    Button { self.expanded = true } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .frame(width: ChatCopyButton.controlSize, height: ChatCopyButton.controlSize)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Expand table")
+                    .chatContentBlockAction()
+                    ChatCopyButton(text: self.table.copyText, label: "Copy table").chatContentBlockAction()
+                } content: {
+                    ScrollView(.horizontal) {
+                        self.tableGrid.padding(Self.cardPadding)
+                    }
+                    .scrollIndicators(.visible)
+                }
+                .fullScreenCover(isPresented: self.$expanded) {
+                    NavigationStack {
+                        ChatZoomableTable(grid: self.tableGrid.padding(Self.cardPadding))
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button("Close table", systemImage: "xmark") { self.expanded = false }
+                                }
+                                ToolbarItem(placement: .topBarTrailing) {
+                                    ChatCopyButton(text: self.table.copyText, label: "Copy table")
+                                }
+                            }
+                    }
+                }
+            } else {
+                self.compactTable
+            }
+            #else
+            self.compactTable
+            #endif
         }
         // Accept the parent proposal even while cells still carry the previous wider layout.
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -214,6 +251,12 @@ struct ChatMarkdownTableView: View {
         } action: {
             guard !self.alwaysScrolls else { return }
             self.cardWidth = $0
+        }
+    }
+
+    private var compactTable: some View {
+        ChatContentBlock {
+            self.tableLayout.padding(Self.cardPadding)
         }
     }
 
