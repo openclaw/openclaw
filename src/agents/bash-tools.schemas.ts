@@ -23,7 +23,7 @@ export const execSchema = Type.Object({
   title: executionTitleSchema(),
   command: Type.String({
     description:
-      "Shell command. For literal Markdown/JSON, use file tools only when they write to the intended destination; otherwise quote POSIX heredoc delimiters (<<'EOF') to prevent shell expansion.",
+      "Shell command. For literal Markdown/JSON, prefer file tools that can write to the intended destination. If the destination shell and exec policy allow POSIX heredocs, quote the delimiter (<<'EOF') to suppress expansion.",
   }),
   workdir: Type.Optional(
     Type.String({

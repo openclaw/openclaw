@@ -343,7 +343,7 @@ it("produces no raw dictionary findings for the default core tools", () => {
     properties: {
       command: {
         description: expect.stringContaining(
-          "file tools only when they write to the intended destination; otherwise quote POSIX heredoc delimiters (<<'EOF')",
+          "file tools that can write to the intended destination. If the destination shell and exec policy allow POSIX heredocs, quote the delimiter (<<'EOF')",
         ),
       },
     },

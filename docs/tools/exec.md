@@ -387,8 +387,8 @@ For full policy details and examples, see [Exec approvals](/tools/exec-approvals
 
 Use file tools to write literal Markdown, JSON, or source code only when they can
 write to the intended destination. A workspace file tool may not reach a connected
-node. When embedding literal text in a POSIX shell command, quote the heredoc
-delimiter:
+node. If the destination shell supports POSIX heredocs and the execution policy
+permits them, quote the delimiter to pass literal text:
 
 ```bash
 cat <<'OPENCLAW_LITERAL'
@@ -404,8 +404,10 @@ itself in the content. An unquoted delimiter allows shell expansion before the
 receiving program sees the text; a Python raw string inside it does not prevent
 that expansion.
 
-Quoting is an authoring practice, not an execution-policy boundary. Exec still
-permits intentional shell expansion when the configured policy allows it. Keep
+Quoting is an authoring practice, not an execution-policy boundary. Quoted
+heredocs can still require approval or be denied. CMD and PowerShell do not use
+POSIX heredoc syntax. Exec still permits intentional shell expansion when the
+configured policy allows it. Keep
 [exec approvals](/tools/exec-approvals) and [sandboxing](/gateway/sandboxing)
 configured for the capabilities the agent should have.
 
