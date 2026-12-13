@@ -115,7 +115,6 @@ function loadPluginEntryModule(params: { rootDir: string; entryPath: string }): 
 }
 
 export async function loadToolPlugin(params: { rootDir: string; entryPath: string }) {
-  // Tool and feature helpers publish the same static authoring metadata.
   const loaded = loadPluginEntryModule(params);
   const mod =
     loaded && typeof loaded === "object"
@@ -199,8 +198,6 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
     syncTempFile: true,
     syncParentDir: true,
   });
-  // Retire the derived pointer before publishing the authored declaration;
-  // failed retirement must leave the previous authored pointer and assets usable.
   if (browserSource) {
     await (
       await root(realRootDir, { symlinks: "reject" })
@@ -337,7 +334,6 @@ export async function runPluginsInitCommand(
   if (type === "feature") {
     writeFeaturePluginScaffold({ rootDir, id, name });
   } else if (type === "provider") {
-    // Model references reserve `/` as the provider/model separator.
     const providerId = id.startsWith("@") ? id.slice(1).replace("/", "-") : id;
     const envVar = `${providerId
       .replace(/[^a-z0-9]+/giu, "_")

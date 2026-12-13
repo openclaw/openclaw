@@ -21,7 +21,7 @@ import { inspectOwnGitHubPullRequest } from "./github-publication-inspect.js";
 import { assertExistingPullRequestWriteAccess } from "./github-publication-pr-preflight.js";
 import {
   captureGitHubPublicationActionAuthority,
-  prepareGitHubPublicationRequesterV2,
+  admitGitHubPublicationRequester,
 } from "./github-publication-requester.js";
 import { prepareSelectedGitHubPullRequestReader } from "./github-publication-selected-read.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
@@ -102,7 +102,7 @@ export async function performSessionGitHubAction(options: Options): Promise<void
     agentId: loaded.agentId,
     lifecycleRevision: entry.lifecycleRevision ?? null,
   };
-  const admitted = await prepareGitHubPublicationRequesterV2(options, session);
+  const admitted = await admitGitHubPublicationRequester(session, { request: options });
   resources.defer(admitted.release);
   // Rights come from the tool caller's turn grant (or this direct request's admission).
   if (

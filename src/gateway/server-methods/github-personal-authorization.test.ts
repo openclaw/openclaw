@@ -52,7 +52,7 @@ vi.mock("../session-utils-store-worker.js", () => ({
 }));
 // mock-isolation: Admit the requester without opening profile or session stores.
 vi.mock("../github-publication-requester.js", () => ({
-  prepareGitHubPublicationRequesterV2: async () => ({
+  admitGitHubPublicationRequester: async () => ({
     requester: {
       signal: new AbortController().signal,
       prepareSource: () => {

@@ -11,7 +11,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readAgentDeletionRecoveryHoldsInWorker } from "../state/agent-deletion-journal.read.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 
-/** Doctor's restore-first guidance for one store it holds back after deletion history was lost. */
 export function formatHeldAgentStoreGuidance(
   target: { agentId: string; path: string },
   cfg: OpenClawConfig,
@@ -36,7 +35,6 @@ export function formatHeldAgentStoreGuidance(
   );
 }
 
-/** Doctor's guidance for each of the agent's stores in its recorded recovery holds. */
 export async function describeHeldAgentStores(
   cfg: OpenClawConfig,
   agentId: string,

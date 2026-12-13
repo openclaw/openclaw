@@ -12,7 +12,6 @@ import type {
 import type { SqliteSessionTurnOptions } from "./session-turn.types.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Capture ordinary transcript admission state; execution authority remains live. */
 export function buildSessionTranscriptTurnExpectedState(
   entry: SessionEntry,
 ): SessionTranscriptTurnExpectedState {
@@ -105,24 +104,17 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
       const previousProjected = previousTranscriptMessage
         ? projectAssistantDisplayContent(previousTranscriptMessage)
         : undefined;
-      // History drops an ACP delivery that repeats the row before it; the unread stamp
-      // follows the same disposition so the sidebar never points at an invisible row.
       if (isAcpDeliveryDuplicateAssistantMessage(projected, previousProjected)) {
         previousTranscriptMessage = message;
         continue;
       }
     }
     if (!message || message.display !== false) {
-      // Model history and chat display can disagree: a queued media supplement keeps an
-      // empty model content array while its attachments stay visible in chat. Count the
-      // row when either representation is visible; require both to hide it.
       hasVisibleAppendedMessage ||=
         !message ||
         [message, projectAssistantDisplayContent(message)].some(
           (candidate) =>
             !isSilentAssistantTranscriptMessage(candidate) &&
-            // Heartbeat acknowledgements are hidden from history projection; they must not
-            // make an already-read session point at a message the transcript cannot show.
             !isHeartbeatOkResponse(candidate as { role: string; content?: unknown }),
         );
     }
@@ -151,17 +143,12 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
           ),
         }
       : {}),
-    // A visible fresh append is conversation activity, so its unread stamp must
-    // commit with the transcript instead of a second write that could fail after
-    // the transcript landed. Hidden bookkeeping (private completions, delivery
-    // mirrors) keeps the previous activity timestamp: it has no visible message.
     ...(touchActivityAt > 0
       ? { lastActivityAt: Math.max(params.currentEntry.lastActivityAt ?? 0, touchActivityAt) }
       : {}),
   };
 }
 
-/** Prepare the shared entry-selection policy without opening a database. */
 export function prepareSessionTranscriptTurnEntry(options: SqliteSessionTurnOptions) {
   const initialEntry = options.initialSessionEntry
     ? structuredClone(options.initialSessionEntry)
@@ -185,7 +172,6 @@ export function prepareSessionTranscriptTurnEntry(options: SqliteSessionTurnOpti
     ) {
       return undefined;
     }
-    // A prepared creation cannot adopt a row that appeared while admission was awaiting work.
     if (initialEntry) {
       return selected ? undefined : initialEntry;
     }

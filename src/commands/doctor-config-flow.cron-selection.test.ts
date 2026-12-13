@@ -198,7 +198,6 @@ it.each([false, true])(
           expect(ctx.configResult.warnings?.join("\n")).toContain(
             "cron and heartbeat data migration is deferred",
           );
-          // Doctor can retire cached handles; observe state through its current owner.
           const db = openOpenClawStateDatabase().db;
           expect(
             db

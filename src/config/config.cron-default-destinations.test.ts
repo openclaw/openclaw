@@ -1,4 +1,3 @@
-// Load-time validation for cron default destinations: channel existence and agent keys.
 import { describe, expect, it } from "vitest";
 import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
 import type { CronConfig } from "./types.cron.js";

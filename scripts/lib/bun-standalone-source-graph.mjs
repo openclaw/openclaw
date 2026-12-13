@@ -65,6 +65,7 @@ export function createStandaloneSourceGraph({
   const files = new Map();
   const roots = new Set();
   const loaded = new Map();
+  const discoveredImports = new Set();
   const sourcePrefix = path.join(runtimeRoot, ".typed-source");
   const dependencyPackages = new Map();
   const dependencyDirectories = new Map();
@@ -285,6 +286,7 @@ export function createStandaloneSourceGraph({
         "scripts",
         "test",
         "config",
+        "crates",
         ".artifacts/kysely",
       ]) {
         const source = path.join(sourceRoot, name);
@@ -681,6 +683,19 @@ export function createStandaloneSourceGraph({
     },
     resolveOriginal,
     resolve,
+    // Native compilation follows constants through import helpers and Function strings.
+    // Discovery, like the completed build, leaves those imports to the runtime loader.
+    isRuntimeImport({ importer, path: specifier, kind }, { native }) {
+      if (kind !== "dynamic-import") {
+        return false;
+      }
+      const edge = `${importer}\0${specifier}`;
+      if (native) {
+        return !discoveredImports.has(edge);
+      }
+      discoveredImports.add(edge);
+      return false;
+    },
     recordLoaded(filename, contents) {
       const file = files.get(filename);
       if (file) {

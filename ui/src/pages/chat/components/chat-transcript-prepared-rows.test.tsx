@@ -43,6 +43,40 @@ async function settle() {
   }
 }
 
+function guardedRow(
+  group: ReturnType<typeof createMessageGroup>,
+  completedFrame: boolean,
+  frameKey = group.key,
+) {
+  return new GuardedTranscriptItem(
+    [group],
+    completedFrame
+      ? {
+          kind: "frame",
+          frame: {
+            kind: "agent-run-frame",
+            key: frameKey,
+            runId: group.key,
+            boundaryId: group.key,
+            outcome: { kind: "completed", actionOwner: group.messages.at(-1)! },
+            parts: [group],
+          },
+          options: {
+            streamOptions: {},
+            partDependencies: (part) => [part],
+            renderGroupOptions: () => ({ showReasoning: false }),
+            isWorkExpanded: () => false,
+            onToggleWork: () => {},
+          },
+        }
+      : {
+          kind: "group",
+          group,
+          options: { showReasoning: false },
+        },
+  );
+}
+
 async function transcriptFixture(
   initialOffset: number | null = 0,
   idlePreparation = false,
@@ -159,33 +193,7 @@ async function transcriptFixture(
       return <span>Message {row.kind === "item" ? row.item : ""}</span>;
     }
     const group = groups[row.kind === "item" ? row.item : 0]!;
-    return new GuardedTranscriptItem(
-      [group],
-      completedFrame
-        ? {
-            kind: "frame",
-            frame: {
-              kind: "agent-run-frame",
-              key: `frame:${group.key}`,
-              runId: group.key,
-              boundaryId: group.key,
-              outcome: { kind: "completed", actionOwner: group.messages.at(-1)! },
-              parts: [group],
-            },
-            options: {
-              streamOptions: {},
-              partDependencies: (part) => [part],
-              renderGroupOptions: () => ({ showReasoning: false }),
-              isWorkExpanded: () => false,
-              onToggleWork: () => {},
-            },
-          }
-        : {
-            kind: "group",
-            group,
-            options: { showReasoning: false },
-          },
-    );
+    return guardedRow(group, Boolean(completedFrame), `frame:${group.key}`);
   });
   let renderer = renderRow;
   const draw = vi.fn(() => {
@@ -376,32 +384,8 @@ it.each(["group", "frame"] as const)(
       expect(prewarmGroupedMessage(message, {}, "html")).toBe(true);
     }
     const renderer = new ChatTranscriptRenderer();
-    renderer.contentFor(
-      [{ kind: "item", key: group.key, item: group }],
-      () =>
-        new GuardedTranscriptItem(
-          [group],
-          kind === "group"
-            ? { kind, group, options: { showReasoning: false } }
-            : {
-                kind,
-                frame: {
-                  kind: "agent-run-frame",
-                  key: group.key,
-                  runId: group.key,
-                  boundaryId: group.key,
-                  outcome: { kind: "completed", actionOwner: group.messages.at(-1)! },
-                  parts: [group],
-                },
-                options: {
-                  streamOptions: {},
-                  partDependencies: (part) => [part],
-                  renderGroupOptions: () => ({ showReasoning: false }),
-                  isWorkExpanded: () => false,
-                  onToggleWork: () => {},
-                },
-              },
-        ),
+    renderer.contentFor([{ kind: "item", key: group.key, item: group }], () =>
+      guardedRow(group, kind === "frame"),
     );
     for (let source = 0; source < 8; source++) {
       expect(renderer.prewarmRow(0, "fragment")).toBe(true);
@@ -883,30 +867,7 @@ it.each(["group", "frame"] as const)(
         { kind: "item", key: group.key, item: group },
         { kind: "item", key: `${group.key}-neighbor`, item: group },
       ],
-      () =>
-        new GuardedTranscriptItem(
-          [group],
-          kind === "group"
-            ? { kind, group, options: { showReasoning: false } }
-            : {
-                kind,
-                frame: {
-                  kind: "agent-run-frame",
-                  key: group.key,
-                  runId: group.key,
-                  boundaryId: group.key,
-                  outcome: { kind: "completed", actionOwner: group.messages.at(-1)! },
-                  parts: [group],
-                },
-                options: {
-                  streamOptions: {},
-                  partDependencies: (part) => [part],
-                  renderGroupOptions: () => ({ showReasoning: false }),
-                  isWorkExpanded: () => false,
-                  onToggleWork: () => {},
-                },
-              },
-        ),
+      () => guardedRow(group, kind === "frame"),
     );
     let work = 0;
     while (work < 125 && renderer.prewarmRow(0, "fragment")) {
