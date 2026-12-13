@@ -14,6 +14,8 @@ export type SessionChannelReadTarget = {
   key: string;
   agentId: string;
   expectedSessionId?: string;
+  /** Physical requester session that made the cross-session admission decision. */
+  expectedRequesterSessionId?: string;
   storePath?: string;
 };
 
@@ -83,6 +85,9 @@ export function currentSessionChannelReadAccess(
     const current = scope(target);
     if (
       !requester ||
+      (params.channelAccess === "admitted" &&
+        (!target.expectedRequesterSessionId ||
+          requester.row.entry.sessionId !== target.expectedRequesterSessionId)) ||
       requester.row.entry.archivedAt !== undefined ||
       !current ||
       (!params.allowArchivedMetadata && current.row.entry.archivedAt !== undefined) ||

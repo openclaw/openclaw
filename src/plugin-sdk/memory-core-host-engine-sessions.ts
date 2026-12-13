@@ -194,7 +194,10 @@ export async function prepareSessionTranscriptChannelRead(params: {
                   requesterSessionKey: params.requesterSessionKey,
                   a2aPolicy,
                   channelAccess: "admitted",
-                  targets: captured.map((entry) => entry.target),
+                  targets: captured.map((entry) => ({
+                    ...entry.target,
+                    expectedRequesterSessionId: requesterRow.entry.sessionId,
+                  })),
                 },
                 currentRead,
               );

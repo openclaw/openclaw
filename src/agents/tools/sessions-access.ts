@@ -271,6 +271,7 @@ export async function resolveSessionToolAccess(params: {
     assertCurrent?: () => void;
     revalidateCurrent?: () => Promise<void>;
     admissionIdentities?: string[];
+    admittedRequesterSessionId?: string;
     basis?: "scoped-grant" | "parent-lineage" | "live-controller";
   }
 > {
@@ -358,6 +359,7 @@ export async function resolveSessionToolAccess(params: {
     return {
       allowed: true,
       ...(target?.sessionId ? { expectedSessionId: target.sessionId } : {}),
+      ...(requester?.sessionId ? { admittedRequesterSessionId: requester.sessionId } : {}),
       admissionIdentities: [params.requesterSessionKey, requester?.sessionId].filter(
         (identity): identity is string => Boolean(identity),
       ),

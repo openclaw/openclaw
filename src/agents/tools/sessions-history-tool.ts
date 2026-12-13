@@ -925,6 +925,9 @@ export function createSessionsHistoryTool(opts?: {
                   ...(access.expectedSessionId
                     ? { expectedSessionId: access.expectedSessionId }
                     : {}),
+                  ...(access.admittedRequesterSessionId
+                    ? { expectedRequesterSessionId: access.admittedRequesterSessionId }
+                    : {}),
                 },
               ],
             },

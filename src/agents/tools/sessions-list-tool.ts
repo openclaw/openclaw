@@ -739,6 +739,7 @@ export function createSessionsListTool(opts?: {
         a2aPolicy,
         allowArchivedMetadata,
         requireSessionReadOwner,
+        requesterSessionIdFor: channelAccess.requesterSessionIdFor,
         hasEnrichment: hydrateTranscriptFieldsAfterFiltering || messageLimit > 0,
         finalize,
       });

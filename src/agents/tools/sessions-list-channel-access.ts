@@ -142,6 +142,8 @@ export async function prepareSessionsListChannelAccess(params: {
 
   return {
     sessions,
+    requesterSessionIdFor: (entry: GatewaySessionListRow) =>
+      accessByEntry.get(entry)?.admittedRequesterSessionId,
     runWithCurrentAccess: async <T>(
       entry: GatewaySessionListRow,
       agentId: string,
@@ -182,6 +184,7 @@ export async function finalizeSessionsListChannelRead<T>(params: {
   a2aPolicy: AgentToAgentPolicy;
   allowArchivedMetadata: boolean;
   requireSessionReadOwner: boolean;
+  requesterSessionIdFor: (entry: GatewaySessionListRow) => string | undefined;
   hasEnrichment: boolean;
   finalize: (visible: readonly boolean[]) => T;
 }): Promise<T> {
@@ -195,6 +198,7 @@ export async function finalizeSessionsListChannelRead<T>(params: {
       key: entry.key,
       agentId: sessionAgentId,
       expectedSessionId: entry.sessionId,
+      expectedRequesterSessionId: params.requesterSessionIdFor(entry),
     })),
   };
   if (!params.requireSessionReadOwner && !params.hasEnrichment) {
