@@ -294,7 +294,7 @@ export async function pollProviderOperationJson<TPayload>(
         timeoutMs,
         fetchFn: params.fetchFn,
         requestFailedMessage: params.requestFailedMessage,
-        guardedOptions: resolveGuardedRequestOptions(params),
+        guardedOptions: resolveGuardedRequestOptions(params, init.headers),
       });
       try {
         return (await readProviderJsonObjectResponse(result.response, params.requestFailedMessage, {
@@ -467,9 +467,7 @@ export function resolveProviderHttpRequestConfigWithOriginTrust(params: {
 
   return {
     baseUrl: requestConfig.baseUrl,
-    ...(providerHeaders
-      ? { providerHeaderNames: Object.keys(providerHeaders).filter((name) => headers.has(name)) }
-      : {}),
+    ...(providerHeaders ? { providerHeaderNames: Object.keys(providerHeaders) } : {}),
     allowPrivateNetwork: requestConfig.allowPrivateNetwork,
     headers,
     dispatcherPolicy: buildProviderRequestDispatcherPolicy(requestConfig),
@@ -537,12 +535,14 @@ type GuardedProviderRequestOptions = NonNullable<Parameters<typeof fetchWithTime
 
 function resolveGuardedRequestOptions(
   params: GuardedProviderRequestParams,
+  headers: Headers,
 ): GuardedProviderRequestOptions | undefined {
+  const providerHeaderNames = params.providerHeaderNames?.filter((name) => headers.has(name));
   const ssrfPolicy = params.allowPrivateNetwork
     ? { ...params.ssrfPolicy, allowPrivateNetwork: true }
     : params.ssrfPolicy;
   const options = {
-    ...(params.providerHeaderNames ? { providerHeaderNames: params.providerHeaderNames } : {}),
+    ...(providerHeaderNames?.length ? { providerHeaderNames } : {}),
     ...(params.beforeRequest ? { beforeRequest: params.beforeRequest } : {}),
     ...(ssrfPolicy ? { ssrfPolicy } : {}),
     ...(params.pinDns !== undefined ? { pinDns: params.pinDns } : {}),
@@ -628,7 +628,7 @@ async function postGuardedRequest(params: GuardedPostRequestParams<BodyInit | un
     body: params.body,
     ...(params.signal ? { signal: params.signal } : {}),
   };
-  const guardedOptions = resolveGuardedRequestOptions(params);
+  const guardedOptions = resolveGuardedRequestOptions(params, params.headers);
   const operation = async () => {
     params.signal?.throwIfAborted();
     const result = await fetchWithTimeoutGuarded(

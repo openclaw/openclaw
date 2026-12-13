@@ -439,7 +439,7 @@ describe("fetchWithTimeoutGuarded", () => {
     expect(call.auditContext).not.toContain(String.fromCharCode(0xd83d));
   });
 
-  it.each(["transcription", "empty", "configured"])(
+  it.each(["transcription", "empty", "removed", "configured"])(
     "limits configured headers on redirects and in debug capture (%s)",
     async (mode) => {
       const { fetchWithSsrFGuard } = await vi.importActual<
@@ -451,11 +451,18 @@ describe("fetchWithTimeoutGuarded", () => {
         .mockResolvedValueOnce(Response.redirect("https://cdn.example/out", 303))
         .mockResolvedValueOnce(new Response());
       const scoped = mode === "configured";
+      const providerHeaders: Record<string, string> = {};
+      if (scoped) {
+        providerHeaders["User-Agent"] = "tenant-relay";
+      } else if (mode === "removed") {
+        providerHeaders["Content-Type"] = "text/plain";
+      }
       const config = resolveProviderHttpRequestConfig({
         defaultBaseUrl: "https://provider.example",
-        providerHeaders: scoped ? { "User-Agent": "tenant-relay" } : {},
+        providerHeaders,
         request: scoped ? undefined : { headers: { "User-Agent": "tenant-relay" } },
       });
+      config.headers.delete("Content-Type");
       const params = { ...config, url: config.baseUrl, fetchFn };
       const result =
         mode === "transcription"
