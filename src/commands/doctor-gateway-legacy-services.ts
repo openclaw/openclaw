@@ -3,37 +3,34 @@ import type { ExtraGatewayService } from "../daemon/inspect.js";
 import { uninstallLegacySystemdUnits } from "../daemon/systemd.js";
 import type { RuntimeEnv } from "../runtime.js";
 
-export function classifyLegacyServices(legacyServices: ExtraGatewayService[]): {
-  darwinUserServices: ExtraGatewayService[];
-  linuxUserServices: ExtraGatewayService[];
-  failed: string[];
-} {
-  const darwinUserServices: ExtraGatewayService[] = [];
+export function classifyLegacyServices(services: ExtraGatewayService[]) {
+  const darwinUserServices: { label: string; plistPath: string }[] = [];
   const linuxUserServices: ExtraGatewayService[] = [];
   const failed: string[] = [];
 
-  for (const svc of legacyServices) {
-    const userServices =
-      svc.platform === "darwin"
-        ? darwinUserServices
-        : svc.platform === "linux"
-          ? linuxUserServices
-          : undefined;
-    if (userServices && svc.scope === "user") {
-      if (
-        svc.platform === "linux" &&
-        !LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES.some((name) => svc.label === `${name}.service`)
-      ) {
-        failed.push(`${svc.label} (legacy unit name not recognized)`);
+  for (const svc of services) {
+    if (!svc.legacy) {
+      continue;
+    }
+    if (svc.scope !== "user" || svc.platform === "win32") {
+      failed.push(`${svc.label} (${svc.platform === "win32" ? svc.platform : svc.scope})`);
+    } else if (svc.platform === "darwin") {
+      if (svc.sourcePath) {
+        darwinUserServices.push({ label: svc.label, plistPath: svc.sourcePath });
       } else {
-        userServices.push(svc);
+        failed.push(`${svc.label} (missing plist path)`);
       }
+    } else if (
+      LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES.some((name) => svc.label === `${name}.service`)
+    ) {
+      linuxUserServices.push(svc);
     } else {
-      failed.push(`${svc.label} (${userServices ? svc.scope : svc.platform})`);
+      failed.push(`${svc.label} (legacy unit name not recognized)`);
     }
   }
 
-  return { darwinUserServices, linuxUserServices, failed };
+  const names = [...darwinUserServices, ...linuxUserServices].map((service) => service.label);
+  return { darwinUserServices, linuxUserServices, names, failed };
 }
 
 export async function cleanupLegacyLinuxUserServices(

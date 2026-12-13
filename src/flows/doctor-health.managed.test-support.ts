@@ -521,7 +521,8 @@ async function runManagedRepair(
       if (legacyService) {
         expect(mocks.confirm).toHaveBeenLastCalledWith(
           expect.objectContaining({
-            message: expect.stringContaining("Remove legacy gateway services now?"),
+            message: expect.stringContaining("Stop and remove clawdbot-gateway.service?"),
+            initialValue: false,
           }),
         );
         expect(mocks.confirm.mock.invocationCallOrder.at(-1)).toBeGreaterThan(

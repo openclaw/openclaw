@@ -4,6 +4,7 @@ import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { SUPPORTED_NODE_VERSIONS } from "../../node-version.mjs";
 import { note } from "../../packages/terminal-core/src/note.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatGatewayServiceInstallationDrift } from "../cli/daemon-cli/shared.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
@@ -179,31 +180,6 @@ async function cleanupLegacyLaunchdService(params: {
   } catch {
     return { status: "failed", reason: "could not move plist" };
   }
-}
-
-async function cleanupLegacyDarwinServices(
-  services: ExtraGatewayService[],
-): Promise<{ removed: string[]; failed: string[] }> {
-  const removed: string[] = [];
-  const failed: string[] = [];
-
-  for (const svc of services) {
-    if (!svc.sourcePath) {
-      failed.push(`${svc.label} (missing plist path)`);
-      continue;
-    }
-    const result = await cleanupLegacyLaunchdService({
-      label: svc.label,
-      plistPath: svc.sourcePath,
-    });
-    if (result.status === "removed") {
-      removed.push(result.destination ? `${svc.label} -> ${result.destination}` : svc.label);
-    } else {
-      failed.push(`${svc.label} (${result.reason})`);
-    }
-  }
-
-  return { removed, failed };
 }
 
 export async function maybeRepairGatewayServiceConfig(
@@ -698,46 +674,45 @@ export async function maybeScanExtraGatewayServices(
     "Other gateway-like services detected",
   );
 
-  const legacyServices = extraServices.filter((svc) => svc.legacy === true);
-  if (legacyServices.length > 0) {
-    const serviceRepairPolicy = resolveServiceRepairPolicy();
-    const serviceRepairDeferred = isServiceRepairDeferred(serviceRepairPolicy);
-    if (serviceRepairDeferred) {
-      note(formatServiceRepairDeferredNote(), "Legacy gateway cleanup skipped");
-    }
-    const shouldRemove = serviceRepairDeferred
-      ? false
-      : await confirmDoctorServiceRepair(
-          prompter,
-          {
-            message: "Remove legacy gateway services now?",
-            initialValue: true,
-          },
-          serviceRepairPolicy,
-        );
-    if (shouldRemove) {
+  const { darwinUserServices, linuxUserServices, names, failed } =
+    classifyLegacyServices(extraServices);
+  if (names.length > 0) {
+    const policy = resolveServiceRepairPolicy();
+    if (isServiceRepairDeferred(policy)) {
+      note(formatServiceRepairDeferredNote(policy), "Legacy gateway cleanup skipped");
+    } else if (
+      await confirmDoctorServiceRepair(
+        prompter,
+        {
+          message: terminalText`Stop and remove ${new Intl.ListFormat("en").format(names)}?`,
+          initialValue: false,
+          requiresInteractiveConfirmation: true,
+        },
+        policy,
+      )
+    ) {
       const removed: string[] = [];
-      const { darwinUserServices, linuxUserServices, failed } =
-        classifyLegacyServices(legacyServices);
-
-      for (const [services, cleanup] of [
-        [darwinUserServices, () => cleanupLegacyDarwinServices(darwinUserServices)],
-        [linuxUserServices, () => cleanupLegacyLinuxUserServices(linuxUserServices, runtime)],
-      ] as const) {
-        if (services.length > 0) {
-          const result = await cleanup();
-          removed.push(...result.removed);
-          failed.push(...result.failed);
+      for (const service of darwinUserServices) {
+        const result = await cleanupLegacyLaunchdService(service);
+        if (result.status === "removed") {
+          const { label } = service;
+          removed.push(result.destination ? `${label} -> ${result.destination}` : label);
+        } else {
+          failed.push(`${service.label} (${result.reason})`);
         }
       }
-
+      if (linuxUserServices.length > 0) {
+        const result = await cleanupLegacyLinuxUserServices(linuxUserServices, runtime);
+        removed.push(...result.removed);
+        failed.push(...result.failed);
+      }
       if (removed.length > 0) {
         note(removed.map((line) => `- ${line}`).join("\n"), "Legacy gateway removed");
       }
-      if (failed.length > 0) {
-        note(failed.map((line) => `- ${line}`).join("\n"), "Legacy gateway cleanup skipped");
-      }
     }
+  }
+  if (failed.length > 0) {
+    note(failed.map((line) => `- ${line}`).join("\n"), "Legacy gateway cleanup skipped");
   }
 
   const cleanupHints = renderGatewayServiceCleanupHints(

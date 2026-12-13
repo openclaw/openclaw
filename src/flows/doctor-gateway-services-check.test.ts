@@ -37,7 +37,11 @@ it.each([
         ? []
         : [
             service("linux", "custom-gateway.service", "user", false),
-            service("darwin", "ai.clawdbot.gateway"),
+            {
+              ...service("darwin", "com.clawdbot.gateway"),
+              sourcePath: "/Users/test/Library/LaunchAgents/com.clawdbot.gateway.plist",
+            },
+            service("darwin", "missing-plist"),
             service("linux", "clawdbot-gateway.service"),
             service("win32", "Clawdbot Gateway"),
             { ...service("linux", "clawdbot-gateway-custom.service"), marker: "clawdbot" },
@@ -72,7 +76,7 @@ it.each([
       changes: [],
       effects: empty
         ? []
-        : ["ai.clawdbot.gateway", "clawdbot-gateway.service"].map((target) => ({
+        : ["com.clawdbot.gateway", "clawdbot-gateway.service"].map((target) => ({
             kind: "service",
             action: "would-remove-legacy-gateway-service",
             target,

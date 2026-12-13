@@ -27,8 +27,8 @@ await vi.hoisted(() => import("./doctor-gateway-services.native.test-support.js"
 
 const originalPlatform = process.platform;
 
-const LEGACY_MAC_LABEL = "com.openclaw.gateway";
-const LEGACY_MAC_PLIST = "/Users/test/Library/LaunchAgents/com.openclaw.gateway.plist";
+const LEGACY_MAC_LABEL = "com.clawdbot.gateway";
+const LEGACY_MAC_PLIST = `/Users/test/Library/LaunchAgents/${LEGACY_MAC_LABEL}.plist`;
 
 function inventory(
   services: ExtraGatewayService[],
@@ -225,6 +225,26 @@ it("skips host-service discovery in containers without an OpenClaw service", asy
   expect(mocks.isSystemdUnitActive).not.toHaveBeenCalled();
 });
 
+it("names only removable LaunchAgents and defaults to keeping them", async () => {
+  mockProcessPlatform("darwin");
+  inventory([
+    fileService("darwin", LEGACY_MAC_LABEL, "user", true),
+    fileService("darwin", "com.clawdbot.system", "system", true),
+    { ...fileService("darwin", "missing", "user", true), sourcePath: undefined },
+    fileService("darwin", "com.clawdbot.work", "user", true),
+  ]);
+  const prompts = makeDoctorPrompts();
+  prompts.confirmRuntimeRepair.mockResolvedValue(false);
+  await scan(false, undefined, prompts);
+  expect(prompts.confirmRuntimeRepair).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      message: "Stop and remove com.clawdbot.gateway and com.clawdbot.work?",
+      initialValue: false,
+    }),
+  );
+  expect(mocks.execLaunchctl).not.toHaveBeenCalled();
+});
+
 it.each(["recognized", "unsupported", "external"])(
   "handles %s legacy Linux services without unrelated cleanup",
   async (kind) => {
@@ -239,9 +259,10 @@ it.each(["recognized", "unsupported", "external"])(
       },
     ]);
     const runtime = makeDoctorIo();
+    const prompts = makeDoctorPrompts();
     await withEnvAsync(
       { OPENCLAW_SERVICE_REPAIR_POLICY: kind === "external" ? "external" : undefined },
-      () => scan(false, runtime),
+      () => scan(false, runtime, prompts),
     );
     expectNoteContaining(label, "Other gateway-like services detected");
     if (kind === "recognized") {
@@ -251,6 +272,7 @@ it.each(["recognized", "unsupported", "external"])(
       });
       expectNoteContaining(label, "Legacy gateway removed");
     } else {
+      expect(prompts.confirmRuntimeRepair).not.toHaveBeenCalled();
       expect(mocks.uninstallLegacySystemdUnits).not.toHaveBeenCalled();
       expect(mocks.note.mock.calls.some(([, title]) => title === "Legacy gateway removed")).toBe(
         false,

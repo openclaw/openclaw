@@ -498,6 +498,18 @@ it.each([
   },
 );
 
+it("identifies old LaunchAgents by the Gateway they run, not the label or filename", async () => {
+  const { home, write, userDir } = nativeFixture("darwin");
+  const backup = "com.example.clawdbot.backup";
+  await write(
+    path.join(userDir, `${backup}.plist`),
+    `<plist><dict><key>Label</key><string>${backup}</string><key>Program</key><string>/usr/bin/true</string></dict></plist>`,
+  );
+  await write(path.join(userDir, "clawdbot.plist"), plist("org.example.clawdbot.current"));
+  const { services } = await findExtraGatewayServices({ HOME: home });
+  expect(services).toMatchObject([{ label: "org.example.clawdbot.current", legacy: false }]);
+});
+
 it("includes user and global launchd Gateways without admitting Node or legacy jobs", async () => {
   const { home, write, userDir } = nativeFixture("darwin", "managed-launchd-");
   const writePlist = (label: string, args?: string[], program?: string) =>

@@ -113,11 +113,7 @@ async function scanLaunchdDir(params: {
     const label = typeof plist.Label === "string" && plist.Label ? plist.Label : labelFromName;
     const executionMarker = detectLaunchdGatewayExecutionMarker(plist);
     const serviceMarker = hasGatewayServiceMarker(plist.EnvironmentVariables);
-    const legacyLabel = isLegacyLabel(labelFromName) || isLegacyLabel(label);
-    const marker =
-      label === params.managedLabel || serviceMarker
-        ? "openclaw"
-        : (executionMarker ?? (legacyLabel ? "clawdbot" : null));
+    const marker = label === params.managedLabel || serviceMarker ? "openclaw" : executionMarker;
     if (!marker) {
       continue;
     }
@@ -128,17 +124,12 @@ async function scanLaunchdDir(params: {
       sourcePath: fullPath,
       scope: params.scope,
       marker,
-      legacy: marker !== "openclaw" || isLegacyLabel(label),
+      legacy: marker === "clawdbot",
       managedGateway: marker === "openclaw" && (serviceMarker || executionMarker === "openclaw"),
       extra:
         params.scope === "system" ||
         (label !== resolveGatewayLaunchAgentLabel() &&
-          !(
-            marker === "openclaw" &&
-            !legacyLabel &&
-            params.scope === "user" &&
-            label === params.selectedName
-          ) &&
+          !(marker === "openclaw" && label === params.selectedName) &&
           !(
             marker === "openclaw" &&
             (serviceMarker || (executionMarker === "openclaw" && label.startsWith("ai.openclaw.")))
