@@ -66,7 +66,7 @@ type UsageCostRefreshState = {
   sessionActor?: SessionActorStorageBinding;
   fullRefreshRequested: boolean;
   error?: unknown;
-  lossReaders: Set<(error: MissingUsageTranscriptsError) => void>;
+  lossReaders: Set<(files: string[]) => void>;
   pendingSessionFiles: Map<string, { firstAt: number; lastAt: number } | null>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
   storePath: string;
@@ -142,7 +142,7 @@ function collectMissingTranscripts() {
 
 async function flushPendingUsageCostRefresh(
   prepared: PreparedUsageCostWorker,
-  onPublicationError: (error: unknown) => void,
+  record: (files: string[]) => void,
   sessionFiles?: string[],
   maxPublicationWaitMs = Infinity,
 ): Promise<void> {
@@ -153,10 +153,8 @@ async function flushPendingUsageCostRefresh(
   }
   const key = prepared.location.databasePath;
   const watching: UsageCostRefreshState[] = [];
-  const recordLoss = (error: MissingUsageTranscriptsError) => {
-    if (!sessionFiles || error.sessionFiles.some((file) => sessionFiles.includes(file))) {
-      onPublicationError(error);
-    }
+  const recordLoss = (files: string[]) => {
+    record(sessionFiles ? files.filter((file) => sessionFiles.includes(file)) : files);
   };
   const pending: Promise<void>[] = [];
   for (const refreshes of usageCostRefreshes.values()) {
@@ -182,7 +180,7 @@ async function flushPendingUsageCostRefresh(
       if (state.pendingSessionFiles.has(file)) {
         state.pendingSessionFiles.set(file, null);
       }
-      pending.push(completion.promise.catch(onPublicationError));
+      pending.push(completion.promise);
     }
     if (pending.length > before) {
       state.lossReaders.add(recordLoss);
@@ -269,7 +267,7 @@ async function loadAggregateCostUsageSummary(
   const losses = collectMissingTranscripts();
   let result: Awaited<ReturnType<typeof run>>;
   if (refreshFirst || params.requestRefresh === false) {
-    await flushPendingUsageCostRefresh(prepared, losses.handleMissing);
+    await flushPendingUsageCostRefresh(prepared, losses.record);
     if (refreshFirst) {
       const refresh = await refreshCostUsageCacheForAgent({
         config: params.config,
@@ -324,7 +322,7 @@ export async function runUsageReportAfterRefresh<
   prepared: PreparedUsageCostWorker,
   params: { config?: OpenClawConfig; agentId: string },
   run: () => Promise<T>,
-  { missing, handleMissing } = collectMissingTranscripts(),
+  { missing, record } = collectMissingTranscripts(),
 ): Promise<T> {
   const deadline = monotonicNow() + USAGE_REPORT_REFRESH_WAIT_MS;
   const remaining = () => Math.max(0, deadline - monotonicNow());
@@ -346,7 +344,7 @@ export async function runUsageReportAfterRefresh<
     }
     return result;
   };
-  await flushPendingUsageCostRefresh(prepared, handleMissing, undefined, remaining());
+  await flushPendingUsageCostRefresh(prepared, record, undefined, remaining());
   const first = await read();
   if (first.staleSessionFiles.length === 0 && first.invalidRows.length === 0) {
     return first;
@@ -354,7 +352,7 @@ export async function runUsageReportAfterRefresh<
   if (!request(first)) {
     return first;
   }
-  await flushPendingUsageCostRefresh(prepared, handleMissing, first.staleSessionFiles, remaining());
+  await flushPendingUsageCostRefresh(prepared, record, first.staleSessionFiles, remaining());
   const second = await read();
   if (second.staleSessionFiles.length > 0 || second.invalidRows.length > 0) {
     request(second);
@@ -404,10 +402,10 @@ export async function loadCapturedSessionCostSummariesFromCache(
   prepared: PreparedUsageCostWorker,
 ): Promise<Extract<UsageCostWorkerResult, { kind: "sessions" }>> {
   const { databasePath, storePath } = prepared.location;
-  const { missing, handleMissing } = collectMissingTranscripts();
+  const { missing, record } = collectMissingTranscripts();
   await flushPendingUsageCostRefresh(
     prepared,
-    handleMissing,
+    record,
     params.sessions.map((session) => session.sessionFile),
     params.maxPublicationWaitMs,
   );
@@ -861,7 +859,7 @@ async function runQueuedUsageCostRefresh(
                 continue;
               }
               missing.push(file);
-              state.readingSessionFiles.get(file)?.reject(error);
+              state.readingSessionFiles.get(file)?.resolve();
               state.readingSessionFiles.delete(file);
               state.dirtySessionFiles.delete(file);
               state.pendingRebuildRows.delete(file);
@@ -871,9 +869,8 @@ async function runQueuedUsageCostRefresh(
             return;
           }
           if (missing.length > 0) {
-            const error = new MissingUsageTranscriptsError(missing);
             for (const record of state.lossReaders) {
-              record(error);
+              record(missing);
             }
           }
           if (result === "busy") {

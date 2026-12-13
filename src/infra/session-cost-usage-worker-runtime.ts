@@ -364,7 +364,7 @@ async function runPreparedUsageCostWorker(
         { agentId: location.agentId, sessionFile, failedAt: Date.now(), reason },
         { assertCurrent },
       );
-    const uncommittedSessionFiles = new Set<string>();
+    const uncommittedSessionFiles = new Map<string, string>();
     const hostErrors = new Set<Error>();
     let result: UsageCostWorkerResult;
     try {
@@ -403,7 +403,10 @@ async function runPreparedUsageCostWorker(
               switch (request.kind) {
                 case "refresh-session":
                   requireLock("refresh sessions");
-                  uncommittedSessionFiles.add(request.input.sessionFile);
+                  uncommittedSessionFiles.set(
+                    request.input.sessionFile,
+                    request.input.sourcePath ?? request.input.sessionFile,
+                  );
                   break;
                 case "pricing":
                   resolveCost ??= await createUsageCostResolver(
@@ -485,7 +488,7 @@ async function runPreparedUsageCostWorker(
       const reason = isUsageCostMemoryFailure(failure)
         ? "Usage refresh reached the transcript worker memory limit. Cached totals may be incomplete. Check Gateway logs."
         : failureReason;
-      for (const sessionFile of signal?.aborted ? [] : uncommittedSessionFiles) {
+      for (const sessionFile of signal?.aborted ? [] : uncommittedSessionFiles.values()) {
         try {
           await recordFailure(sessionFile, reason);
         } catch (healthError) {

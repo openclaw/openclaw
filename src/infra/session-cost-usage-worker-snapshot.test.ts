@@ -243,13 +243,14 @@ it("identifies a transcript deleted after full refresh selection", async () => {
 });
 
 it.for([
-  { selected: false, scanMs: 11_000 },
-  { selected: false, scanMs: 11_000, loseFirst: true },
-  { selected: true, scanMs: 11_000 },
-  { selected: true, scanMs: 0 },
+  { selected: false, scanMs: 11_000, loss: "none" },
+  { selected: false, scanMs: 11_000, loss: "scan" },
+  { selected: false, scanMs: 0, loss: "checkpoint" },
+  { selected: true, scanMs: 11_000, loss: "none" },
+  { selected: true, scanMs: 0, loss: "none" },
 ])(
-  "batches whole transcripts and retains pending selectors ($selected, $scanMs ms, lost $loseFirst)",
-  async ({ selected, scanMs, loseFirst }) => {
+  "batches whole transcripts and retains pending selectors ($selected, $scanMs ms, loss: $loss)",
+  async ({ selected, scanMs, loss }) => {
     const root = tempDirs.make("usage-batch-quantum-");
     const entry = createUsageTranscriptEntry(7, { cost: 1 });
     Object.assign(entry.message.usage, { output: 3, totalTokens: 10 });
@@ -268,6 +269,16 @@ it.for([
         inode: stats.ino,
       };
     });
+    const open = fs.promises.open;
+    using _ =
+      loss === "checkpoint"
+        ? vi.spyOn(fs.promises, "open").mockImplementation((file, ...args) => {
+            if (file === files[0]!.filePath) {
+              fs.unlinkSync(file);
+            }
+            return open(file, ...args);
+          })
+        : undefined;
     fixture.inventory.mockResolvedValue(files);
     const requested = [
       files[0]!,
@@ -300,7 +311,7 @@ it.for([
             }
             output = true;
           } else if (isRecord(value) && value.kind === "refresh-session") {
-            if (loseFirst && now === 0) {
+            if (loss === "scan" && now === 0) {
               fs.unlinkSync(files[0]!.filePath);
             }
             now += scanMs;
@@ -311,14 +322,13 @@ it.for([
         },
       );
       expect(now).toBe(scanMs);
-      expect(batches).toEqual(loseFirst ? [] : scanMs ? [1] : [2]);
-      expect(written).toEqual(
-        loseFirst ? [] : (scanMs ? files.slice(0, 1) : files).map((file) => file.filePath),
-      );
+      const committed = files.slice(loss === "none" ? 0 : 1, scanMs ? 1 : 2);
+      expect(batches).toEqual(committed.length ? [committed.length] : []);
+      expect(written).toEqual(committed.map((file) => file.filePath));
       expect(result).toEqual({
         kind: "refresh",
-        changed: !loseFirst,
-        ...(loseFirst ? { disappearedDuringScan: [files[0]!.sourcePath] } : {}),
+        changed: committed.length > 0,
+        ...(loss !== "none" ? { disappearedDuringScan: [files[0]!.sourcePath] } : {}),
         ...(scanMs
           ? {
               remainingFiles: (selected ? requested.slice(1) : files.slice(1)).map((file) => ({
