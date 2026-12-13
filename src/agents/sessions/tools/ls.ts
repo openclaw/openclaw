@@ -67,9 +67,14 @@ export function createLsTool(
             .filter((entry) => after === undefined || entry.name > after)
             .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
           if (entries.length === 0) {
+            // The cursor filter ran first, so an empty page is not proof of an empty directory.
+            const text =
+              after === undefined
+                ? "(empty directory)"
+                : `(no more entries after ${JSON.stringify(after)})`;
             return {
-              content: [{ type: "text" as const, text: "(empty directory)" }],
-              details: { content: "(empty directory)" },
+              content: [{ type: "text" as const, text }],
+              details: { content: text },
             };
           }
           const fitsPage = (text: string) =>
