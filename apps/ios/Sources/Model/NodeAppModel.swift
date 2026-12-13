@@ -1818,18 +1818,26 @@ final class NodeAppModel {
                 + "disconnect=true"
         self.pushWakeLogger.info("\(suppressLogMessage, privacy: .public)")
         Task { [weak self] in
-            guard let self else { return }
-            await self.operatorGateway.disconnect()
-            await self.nodeGateway.disconnect()
-            await MainActor.run {
-                guard !self.isLocalGatewayFixtureEnabled else { return }
-                self.apply(.stopped, to: .operator, route: nil)
-                self.apply(.stopped, to: .node, route: nil)
-                self.talkMode.updateGatewayConnected(false)
-                if self.isBackgrounded {
-                    LiveActivityManager.shared.endActivity(reason: "background_idle")
-                }
+            guard let self, self.backgroundReconnectSuppressed else { return }
+            await self.disconnectGatewaySessionsForRetry()
+        }
+    }
+
+    private func disconnectGatewaySessionsForRetry() async {
+        let generation = self.gatewayRouteGeneration
+        await self.operatorGateway.disconnect()
+        guard self.gatewayRouteGeneration == generation else { return }
+        await self.nodeGateway.disconnect()
+        guard self.gatewayRouteGeneration == generation, !self.isLocalGatewayFixtureEnabled else { return }
+        if self.backgroundReconnectSuppressed {
+            self.apply(.stopped, to: .operator, route: nil)
+            self.apply(.stopped, to: .node, route: nil)
+            self.talkMode.updateGatewayConnected(false)
+            if self.isBackgrounded {
+                LiveActivityManager.shared.endActivity(reason: "background_idle")
             }
+        } else {
+            self.apply(.dropped, to: .node, route: nil)
         }
     }
 
@@ -2688,15 +2696,7 @@ final class NodeAppModel {
                 }
             },
             onFailure: { [weak self] _ in
-                guard let self else { return }
-                await self.operatorGateway.disconnect()
-                await self.nodeGateway.disconnect()
-                await MainActor.run {
-                    guard !self.isLocalGatewayFixtureEnabled else { return }
-                    self.apply(.dropped, to: .operator, route: nil)
-                    self.apply(.dropped, to: .node, route: nil)
-                    self.talkMode.updateGatewayConnected(false)
-                }
+                await self?.disconnectGatewaySessionsForRetry()
             })
     }
 
