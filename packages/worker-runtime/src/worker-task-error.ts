@@ -20,7 +20,16 @@ export function workerTaskUnavailableError<Input, Output>(
   cause?: unknown,
   task = slot.task,
 ): Error {
-  const stage = slot.ready === false ? "startup" : task?.exchange ? "exchange" : "running";
+  const progressObserved =
+    slot.ready === true || task?.inputConsumed === true || (task?.exchangeSequence ?? 0) > 0;
+  const stage =
+    slot.ready === false
+      ? "startup"
+      : task?.exchange
+        ? "exchange"
+        : progressObserved
+          ? "running"
+          : "unconfirmed";
   const detail = task?.diagnosticLabel
     ? ` [task=${task.diagnosticLabel} admittedInputBytes=${task.inputBytes} exchanges=${task.exchangeSequence} stage=${stage}]`
     : "";

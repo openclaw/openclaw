@@ -153,9 +153,9 @@ it("reclaims only its worker scratch after startup failure", async () => {
     restartOnError: false,
     prepareWorker: () => ({ temporaryDirectory: directory, options: {} }),
   });
-  await expect(pool.run({ label: "startup-error" }, {})).rejects.toMatchObject({
-    code: "unavailable",
-  });
+  const failure = pool.run({ label: "startup-error" }, {});
+  await expect(failure).rejects.toMatchObject({ code: "unavailable" });
+  await expect(failure).rejects.toThrow("stage=unconfirmed");
   await pool.close();
   expect(fs.existsSync(directory)).toBe(false);
   expect(fs.readFileSync(path.join(unrelated, "retained-module.js"), "utf8")).toBe(
@@ -354,6 +354,39 @@ it("keeps queued and reused tasks in their caller context through preparation an
   expect(first.threadId).toBe(queued.threadId);
   expect(reused.threadId).toBe(first.threadId);
   expect(observed).toHaveLength(18);
+});
+
+it("reports a running task when an ordinary worker acknowledges input before exiting", async () => {
+  const workerPath = path.join(directories.make("worker-acknowledged-exit-"), "worker.mjs");
+  const receipt = new Int32Array(new SharedArrayBuffer(4));
+  fs.writeFileSync(
+    workerPath,
+    `import { parentPort, workerData } from "node:worker_threads";
+    parentPort.on("message", ({ taskId }) => {
+      if (typeof taskId !== "number") return;
+      const receipt = new Int32Array(workerData);
+      parentPort.postMessage({ status: "consumed", taskId, id: 0 });
+      Atomics.wait(receipt, 0, 0);
+      process.exit(77);
+    });`,
+  );
+  const pool = createPool({
+    workerUrl: pathToFileURL(workerPath),
+    workerOptions: { workerData: receipt.buffer },
+    restartOnError: false,
+  });
+  await expect(
+    pool.run(
+      { label: "acknowledged-exit" },
+      {
+        timeoutMs: 10_000,
+        onInputConsumed() {
+          Atomics.store(receipt, 0, 1);
+          Atomics.notify(receipt, 0);
+        },
+      },
+    ),
+  ).rejects.toThrow(/worker exited with code 77.*exchanges=0 stage=running/);
 });
 
 it("rejects a clean exit before a response and recovers capacity", async () => {
