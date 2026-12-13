@@ -3409,7 +3409,6 @@
 ["src/commands/doctor/shared/preview-warnings.test.ts","../channel-capabilities.js","fae8a5b459323761d7aea997b501576962cd34be5299773bb5b184b098e21527",1]
 ["src/commands/doctor/shared/preview-warnings.test.ts","./codex-route-warnings.js","f75edeb1ae3c4c902cb9068a199c09bf0bd088fe2ed4d4a2eb1501a29363c659",1]
 ["src/commands/doctor/shared/preview-warnings.test.ts","./context-engine-host-compat.js","247882b7f07ee962aa89a9ae90da079ebd1b327b6133042927cff88f4182fce8",1]
-["src/commands/doctor/shared/preview-warnings.test.ts","./stale-auth-order.js","e6eb657e55cff8ff3e345c2eddee5366b7d1d183e2c4fcb60526014dca7d99d3",1]
 ["src/commands/doctor/shared/release-configured-plugin-installs.test.ts","../../../config/plugin-auto-enable.js","07a9bb7095af1ef72c246dae22f41fe83477e9f9f220a268e8bf5731244177a2",1]
 ["src/commands/doctor/shared/release-configured-plugin-installs.test.ts","../../../plugins/provider-install-catalog.js","1d457adee1c4656d80ef73ef282fa4c8ddb78e7da597ca0e47c2046a9a597ab0",1]
 ["src/commands/doctor/shared/release-configured-plugin-installs.test.ts","./missing-configured-plugin-install.js","d6cc3737214b82f7f83ba589f2e2cd4c1ee3239ce9e6ca93c485caf27380d3c9",1]
