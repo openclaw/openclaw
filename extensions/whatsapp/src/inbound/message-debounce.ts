@@ -14,49 +14,17 @@ export type WhatsAppQueuedInboundMessage = AdmittedWebInboundCallbackMessage & {
   receiveOrder?: number;
 };
 
-function partitionWhatsAppReplayBatches<T extends WhatsAppQueuedInboundMessage>(
-  entries: T[],
-): T[][] {
-  const byId = new Map(
-    entries.flatMap((entry) => {
-      const id = entry.turnAdoptionLifecycle?.groupHistory?.ingressId;
-      return id ? [[id, entry] as const] : [];
-    }),
-  );
-  const membership = new Map<T, T[]>();
-  for (const entry of entries) {
-    const ids = entry.turnAdoptionLifecycle?.groupHistory?.restoredIngressIds;
-    if (!ids?.length) {
-      continue;
-    }
-    const batch = ids.flatMap((id) => {
-      const member = byId.get(id);
-      return member ? [member] : [];
-    });
-    for (const member of batch) {
-      membership.set(member, batch);
-    }
-  }
-  const batches: T[][] = [];
-  const emitted = new Set<T[]>();
-  let ordinary: T[] | undefined;
-  for (const entry of entries) {
-    const batch = membership.get(entry);
-    if (batch) {
-      if (!emitted.has(batch)) {
-        emitted.add(batch);
-        batches.push(batch);
-        ordinary = undefined;
-      }
-    } else {
-      if (!ordinary) {
-        ordinary = [];
-        batches.push(ordinary);
-      }
-      ordinary.push(entry);
-    }
-  }
-  return batches;
+type BufferedMessage = WhatsAppQueuedInboundMessage & {
+  debounceMs: number;
+  replayId?: string;
+};
+
+function replayMembers(entries: readonly BufferedMessage[]) {
+  const ownerId = entries[0]?.replayId;
+  return ownerId
+    ? entries.find((entry) => entry.turnAdoptionLifecycle?.groupHistory?.ingressId === ownerId)
+        ?.turnAdoptionLifecycle?.groupHistory?.restoredIngressIds
+    : undefined;
 }
 
 export function createWhatsAppInboundMessageDebouncer(options: {
@@ -67,7 +35,10 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   onPendingWorkChanged: () => void;
   onError: (error: unknown) => void;
 }) {
-  const pendingKeys = new Map<string, { count: number; senderKey: string }>();
+  const pendingKeys = new Map<
+    string,
+    { count: number; senderKey: string; replayId?: string; expected?: number }
+  >();
   const activeFlushes = new Set<Promise<void>>();
   const workWaiters = new Set<() => void>();
   const notifyWork = () => {
@@ -124,49 +95,40 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     return messages;
   };
 
-  const debouncer = createInboundDebouncer<WhatsAppQueuedInboundMessage & { debounceMs: number }>({
+  const debouncer = createInboundDebouncer<BufferedMessage>({
     debounceMs: options.resolveDebounceMs(),
     resolveDebounceMs: (entry, pending) =>
+      !entry.replayId &&
       entry.event.isEdit &&
       (!pending ||
         (!isHistoryOnlyEdit(entry) && !pending.some((msg) => matchesBufferedEdit(msg, entry))))
         ? 0
         : entry.debounceMs,
     buildKey: (msg) => msg.debounceKey ?? buildKey(msg),
-    shouldDebounce,
-    onFlush: function flushBatch(entries, createFlush): ReturnType<typeof createFlush> {
-      const restoring = entries.some(
-        (entry) => entry.turnAdoptionLifecycle?.groupHistory?.restoredIngressIds?.length,
-      );
-      const batches = restoring ? partitionWhatsAppReplayBatches(entries) : [entries];
-      if (batches.length > 1) {
-        const first = flushBatch(batches[0]!, createFlush);
-        const next = () => flushBatch(batches.slice(1).flat(), createFlush);
-        const following = first.admission.then(next, next);
-        return {
-          admission: following.then((flush) => flush.admission),
-          completion: Promise.allSettled([
-            first.admission,
-            first.completion,
-            following.then((flush) => flush.completion),
-          ]).then((settled) => {
-            const errors = settled.flatMap((result) =>
-              result.status === "rejected" ? [result.reason] : [],
-            );
-            if (errors.length) {
-              throw new AggregateError(errors, "WhatsApp replay batch failed");
-            }
-          }),
-        };
+    shouldDebounce: (msg) => Boolean(msg.replayId) || shouldDebounce(msg),
+    maxWaitMs: (entry) =>
+      entry.replayId ? entry.turnAdoptionLifecycle?.deferredHeartbeatIntervalMs : undefined,
+    shouldHoldFlush: async (entries) => {
+      const last = entries.at(-1);
+      if (!last?.replayId) {
+        return false;
       }
-      const deliveries = restoring
-        ? (batches[0] ?? entries)
-        : entries.toSorted((a, b) => {
-            const timestampDiff = (a.event.timestamp ?? 0) - (b.event.timestamp ?? 0);
-            return timestampDiff !== 0
-              ? timestampDiff
-              : (a.receiveOrder ?? 0) - (b.receiveOrder ?? 0);
-          });
+      const ids = replayMembers(entries) ?? [last.replayId];
+      const backlog = await last.turnAdoptionLifecycle?.readLaneBacklog?.();
+      return backlog?.some((row) => ids.includes(row.id)) ?? false;
+    },
+    onFlush: (entries, createFlush) => {
+      const ids = replayMembers(entries);
+      const order = ids ? new Map(ids.map((id, index) => [id, index])) : undefined;
+      const position = (entry: BufferedMessage) =>
+        order?.get(entry.turnAdoptionLifecycle?.groupHistory?.ingressId ?? "") ?? 0;
+      const deliveries = entries.toSorted((a, b) => {
+        if (order) {
+          return position(a) - position(b);
+        }
+        const timestampDiff = (a.event.timestamp ?? 0) - (b.event.timestamp ?? 0);
+        return timestampDiff !== 0 ? timestampDiff : (a.receiveOrder ?? 0) - (b.receiveOrder ?? 0);
+      });
       for (const entry of entries) {
         if (!entry.debounceKey || entry.debounceKeyTracked !== true) {
           continue;
@@ -178,18 +140,22 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           pendingKeys.delete(entry.debounceKey);
         }
       }
-      const { lifecycle, settle, abandon } = fanInChannelIngressLifecycles(
+      const { lifecycle, settle, abandon, cancel } = fanInChannelIngressLifecycles(
         deliveries.map((entry) => entry.turnAdoptionLifecycle),
       );
-      const history = deliveries.at(-1)?.turnAdoptionLifecycle?.groupHistory;
-      const ingressIds = deliveries.flatMap((entry) => {
-        const id = entry.turnAdoptionLifecycle?.groupHistory?.ingressId;
-        return id ? [id] : [];
-      });
+      const histories = deliveries.flatMap(
+        (entry) => entry.turnAdoptionLifecycle?.groupHistory ?? [],
+      );
+      const history = histories.at(-1);
+      const ingressIds = histories.map((member) => member.ingressId);
       const flush = createFlush({
         lifecycle,
         dispatch: async (admissionLifecycle) => {
           try {
+            if (admissionLifecycle.abortSignal.aborted) {
+              await cancel();
+              return;
+            }
             const orderedEntries =
               deliveries.length > 1 && deliveries.some((entry) => entry.event.isEdit)
                 ? await applyBufferedEdits(deliveries)
@@ -201,11 +167,20 @@ export function createWhatsAppInboundMessageDebouncer(options: {
             const turnLifecycle: WhatsAppIngressLifecycle | undefined = admissionLifecycle
               ? {
                   ...admissionLifecycle,
+                  onCancelled: lifecycle?.onCancelled,
                   groupHistory: history
                     ? {
                         ...history,
-                        capture: (sessionKey, snapshot) =>
-                          history.capture(sessionKey, snapshot, ingressIds),
+                        capture: async (sessionKey, snapshot) => {
+                          await Promise.all(
+                            histories.map((member) =>
+                              member.capture(sessionKey, snapshot, ingressIds),
+                            ),
+                          );
+                        },
+                        settled: async () => {
+                          await Promise.all(histories.map((member) => member.settled()));
+                        },
                       }
                     : undefined,
                 }
@@ -301,7 +276,14 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   });
 
   const enqueue = async (input: WhatsAppQueuedInboundMessage) => {
-    const message = { ...input, debounceMs: options.resolveDebounceMs() };
+    const history = input.turnAdoptionLifecycle?.groupHistory;
+    const ids = history?.restoredIngressIds;
+    const replayId = ids?.at(-1);
+    const message: BufferedMessage = {
+      ...input,
+      replayId,
+      debounceMs: replayId ? (history?.replayPollMs ?? 0) : options.resolveDebounceMs(),
+    };
     const key = buildKey(message);
     message.debounceKey = key;
     const admission = message.admission;
@@ -314,21 +296,31 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           message.platform.senderName ??
           admission.sender.id)
         : admission.conversation.id;
-    const pending = pendingKeys.get(key);
-    const batchSender = pending && message.event.isEdit ? pending.senderKey : senderKey;
-    if (pending && pending.senderKey !== batchSender) {
+    let pending = pendingKeys.get(key);
+    const batchSender =
+      pending && message.event.isEdit && pending.replayId === replayId
+        ? pending.senderKey
+        : senderKey;
+    if (pending && (pending.senderKey !== batchSender || pending.replayId !== replayId)) {
       await debouncer.flushKey(key);
+      pending = pendingKeys.get(key);
     }
     if (message.debounceMs > 0 && debouncer.shouldBuffer(message)) {
       message.debounceKeyTracked = true;
       pendingKeys.set(key, {
-        count: (pendingKeys.get(key)?.count ?? 0) + 1,
+        count: (pending?.count ?? 0) + 1,
         senderKey: batchSender,
+        replayId,
+        expected: replayId === history?.ingressId ? ids?.length : pending?.expected,
       });
       options.onPendingWorkChanged();
       notifyWork();
     }
     await debouncer.enqueue(message);
+    const batch = pendingKeys.get(key);
+    if (replayId && batch && batch.count === batch.expected) {
+      await debouncer.flushKey(key);
+    }
   };
   const hasPendingWork = () => pendingKeys.size > 0 || activeFlushes.size > 0;
   const pendingWorkCount = () => pendingKeys.size + activeFlushes.size;

@@ -49,6 +49,7 @@ export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "adm
   groupHistory?: {
     ingressId: string;
     restoredIngressIds?: readonly string[];
+    replayPollMs?: number;
     read: (sessionKey: string) => GroupHistorySnapshot | undefined;
     capture: (
       sessionKey: string,
@@ -165,16 +166,27 @@ export function createWhatsAppIngressMonitor(params: {
         groupHistory: {
           ingressId: claim.id,
           restoredIngressIds: claim.metadata?.groupHistoryIngressIds,
+          replayPollMs: Math.max(1, params.pollIntervalMs),
           read: (sessionKey) => claim.metadata?.groupHistory?.[sessionKey],
           capture: (sessionKey, snapshot, ingressIds = [claim.id]) => {
             if (adopted) {
               return pending;
             }
-            const next = {
-              ...metadata,
-              groupHistory: { ...metadata.groupHistory, [sessionKey]: structuredClone(snapshot) },
-              groupHistoryIngressIds: [...ingressIds],
-            };
+            const ownerId = ingressIds.at(-1) ?? claim.id;
+            if (ownerId !== claim.id && metadata.groupHistoryIngressIds?.at(-1) === ownerId) {
+              return pending;
+            }
+            const next =
+              ownerId === claim.id
+                ? {
+                    ...metadata,
+                    groupHistory: {
+                      ...metadata.groupHistory,
+                      [sessionKey]: structuredClone(snapshot),
+                    },
+                    groupHistoryIngressIds: [...ingressIds],
+                  }
+                : { ...metadata, groupHistoryIngressIds: [ownerId] };
             metadata = next;
             pending = pending.then(async () => {
               if (!(await params.queue.refreshClaim!(claim, { metadata: next }))) {
