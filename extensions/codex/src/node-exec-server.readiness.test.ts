@@ -13,7 +13,6 @@ import * as transportLifecycle from "./app-server/transport.js";
 import { createCodexNodeExecServerCommand } from "./node-exec-server.js";
 import { createCodexNodeResourceReadiness } from "./node-resource-readiness.js";
 
-// Pinned Codex 0.154.0 transport.rs emits this line before entering its stdio loop.
 const READY = " INFO codex_exec_server::server::transport: codex-exec-server listening on stdio\n";
 const fixture = `
 const readline = require('node:readline');
@@ -232,7 +231,6 @@ describe("Codex node native readiness", () => {
       failedClose.mockRestore();
       failedTreeKill.mockRestore();
       await close(harness.child);
-      // The process owner releases the workspace after output and HOME cleanup settle.
       await withinTest(harness.released, signal);
       expect(harness.release).toHaveBeenCalledOnce();
       await expect(access(harness.privateHome)).rejects.toThrow();
@@ -307,10 +305,6 @@ describe("Codex node native readiness", () => {
   it("decodes the exec-server exit diagnostic without a U+FFFD when the retained byte tail splits a multi-byte sequence", async () => {
     const harness = await startFixture();
     try {
-      // 150 lines of 20 three-byte CJK chars + newline = 9150 bytes. The retained
-      // 4 KiB tail starts at byte 5054 (0x11e), a continuation byte inside a
-      // 3-byte char, so decoding the raw tail produced a leading U+FFFD.
-      // Each line is 61 bytes < 4 KiB, so it passes the per-line diagnostic check.
       await harness.stderr(("汉".repeat(20) + "\n").repeat(150));
       expect(harness.receiver).not.toHaveBeenCalled();
       harness.child.stdin.end(JSON.stringify({ exit: 1 }) + "\n");

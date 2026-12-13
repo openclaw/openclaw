@@ -28,7 +28,6 @@ export function resolveYamlOcPath(ast: YamlAst, path: OcPath): YamlOcPathMatch |
   return walkNode(ast.doc, ast.doc.contents, segments, 0, []);
 }
 
-/** Follow a YAML alias (`*name`) to its anchored node; other nodes pass through. */
 export function derefYamlNode(doc: Document | undefined, node: unknown): Node | null {
   if (isAlias(node)) {
     return doc === undefined ? null : (node.resolve(doc) ?? null);

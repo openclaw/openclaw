@@ -19,8 +19,6 @@ type ReservedTranscript = {
   text?: string;
 };
 
-// Keep exact identities for the connection: eviction could admit a late duplicate
-// final. This matches the WebRTC response/tool identity budget.
 const MAX_TRANSCRIPT_ITEM_IDENTITIES = 1_024;
 const MAX_TRANSCRIPT_ITEM_ID_CHARS = 1_024;
 
@@ -62,12 +60,9 @@ export class ClientVoiceTranscriptQueue {
       settled: item.role === null,
     };
     if (item.role !== null) {
-      // Each accepted identity owns a FIFO barrier and the maximum text budget.
-      // Its task drains predecessors too, so consult flushes still cover that identity.
       this.enqueue(
         () => this.writeThrough(reservation),
         VOICE_TRANSCRIPT_QUEUE_POLICY.maxEntryChars,
-        // writeThrough reports at the failed write, even if its target is still pending.
         () => undefined,
       );
     }
@@ -89,8 +84,6 @@ export class ClientVoiceTranscriptQueue {
       }
       return { ...entry, order: reservation.order };
     }
-    // Google Live and frameless transcripts have no GA item-creation contract.
-    // Their provider completion order continues to own unkeyed admission.
     if (entry.final) {
       const text = normalizeVoiceTranscriptText(entry.text);
       if (text) {
@@ -115,8 +108,6 @@ export class ClientVoiceTranscriptQueue {
         missing.add(reservation.previousItemId);
       }
     }
-    // On teardown there can be no more ancestry. Preserve known finals while
-    // reporting the missing links; normal operation never guesses their order.
     this.assignOrders(true);
     return [...missing];
   }
@@ -171,7 +162,6 @@ export class ClientVoiceTranscriptQueue {
         try {
           await this.write(String(next.order), next.role, text);
         } catch (error) {
-          // A failed predecessor must not discard this accepted successor.
           failure ??= { error };
           this.onFailure(error);
         }
@@ -236,8 +226,6 @@ const CLIENT_VOICE_TRANSCRIPT_DRAIN_TIMEOUT_MS = DEFAULT_GATEWAY_REQUEST_TIMEOUT
 const CLIENT_VOICE_SESSION_CLOSE_TIMEOUT_MS =
   CLIENT_VOICE_TRANSCRIPT_DRAIN_TIMEOUT_MS + DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS;
 
-// One client may own multiple split-pane calls, but route churn must not create
-// unbounded detached drains. Transcript and close each get one request deadline.
 const clientVoiceSessionOwnerCounts = new WeakMap<GatewayBrowserClient, Map<string, number>>();
 
 export function reserveClientVoiceSessionOwner(
@@ -303,8 +291,6 @@ export async function retryVoiceTranscriptPersistence(
   failureMessage: string,
 ): Promise<void> {
   let lastError: unknown;
-  // Transcript writes and logical close share retry timing, but retain their
-  // separate owner deadlines so accepted writes drain before close is attempted.
   for (const delayMs of [0, 500, 2_000]) {
     if (signal.aborted) {
       throw createAbortError("voice transcript persistence aborted");

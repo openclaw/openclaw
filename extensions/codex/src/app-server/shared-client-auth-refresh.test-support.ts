@@ -11,7 +11,6 @@ import {
 import { createClientHarness } from "./test-support.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
-/** Uses the shared-client suite's auth mocks and lifecycle cleanup. */
 export function registerSharedClientAuthRefreshTests() {
   it("joins refresh settlement after a retired shared client's transport exits", async () => {
     vi.useFakeTimers();
@@ -61,7 +60,6 @@ export function registerSharedClientAuthRefreshTests() {
       cleanup = clearSharedCodexAppServerClientAndWait().then(() => {
         cleanupSettled = true;
       });
-      // Flush scheduled close continuations without releasing the admitted refresh.
       await vi.advanceTimersByTimeAsync(0);
       expect(cleanupSettled).toBe(false);
       expect(refreshSettled).toBe(false);

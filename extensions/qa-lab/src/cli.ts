@@ -133,7 +133,6 @@ function validateQaRunMode(opts: QaRunCliOptions, command: Command) {
 }
 
 function validateQaScenarioSelection(opts: QaScenarioRunCliOptions, command: Command) {
-  // Keep omitted defaults distinct from an explicitly empty selection.
   if (command.getOptionValueSource("scenario") === "cli" && opts.scenario?.length === 0) {
     throw new Error("--scenario must name at least one non-empty scenario id.");
   }

@@ -24,12 +24,10 @@ export type ForwardedAttributionOptions = ForwardedAvatarOptions & {
 
 type ForwardedGroup = Pick<MessageGroup, "senderSession"> & Partial<Pick<MessageGroup, "messages">>;
 
-/** Main sessions name their agent; other-agent sessions prefix the session name. */
 function forwardedSource(group: ForwardedGroup, opts: ForwardedAttributionOptions) {
   const sourceSessionKey = group.senderSession?.sessionKey;
   const sourceParsed = sourceSessionKey ? parseAgentSessionKey(sourceSessionKey) : null;
   const sourceCronRun = /^cron:([^:]+):run:([^:]+)$/u.exec(sourceParsed?.rest ?? "");
-  // Session-bound jobs use a conversation key; the recorded run owns navigation.
   const automation = readAutomationRun(group.messages?.[0]?.message);
   const cronJobId = automation?.jobId ?? sourceCronRun?.[1];
   const cronRunSessionId = automation?.runId ?? sourceCronRun?.[2];
@@ -39,7 +37,6 @@ function forwardedSource(group: ForwardedGroup, opts: ForwardedAttributionOption
     sourceParsed &&
     Boolean(opts.agentId) &&
     sourceParsed.agentId !== opts.agentId;
-  // Only agent-prefixed keys are navigable; legacy keys stay plain text.
   const linkableSourceKey = sourceParsed ? sourceSessionKey : undefined;
   const sourceAgentDisplayName = sourceParsed
     ? opts.agents?.find((agent) => agent.id === sourceParsed.agentId)?.identity?.name?.trim() ||
@@ -76,7 +73,6 @@ function forwardedSource(group: ForwardedGroup, opts: ForwardedAttributionOption
 type ForwardedSource = ReturnType<typeof forwardedSource>;
 
 function ForwardedLink(props: { source: ForwardedSource; basePath?: string }) {
-  // The titler owns later label/href writes. Equal initial labels must not erase them.
   const initialLabel = createMemo(
     () => props.source.sourceLabel ?? props.source.linkableSourceKey ?? "",
   );

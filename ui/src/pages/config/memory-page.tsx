@@ -1,5 +1,4 @@
 import type { JSX } from "@solidjs/web";
-// The URL owns the active tab; Settings owners supply agent and configuration state.
 import {
   action,
   createMemo,
@@ -47,12 +46,10 @@ import type { ConfigRouteData, ConfigRouteSource } from "./route-data.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
-/** Explicit-off sentinel; resolveSlotSelection maps it to an `off` selection. */
 const MEMORY_SLOT_OFF = "none";
 const MEMORY_SLOT_PATH = ["plugins", "slots", "memory"];
 type GatewayClient = NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
 
-/** Object identity is the connection generation for both catalog and status reads. */
 type CatalogConnection = {
   client: GatewayClient | null;
   connected: boolean;
@@ -79,8 +76,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
   const gateway = projectGateway(application.gateway);
   const agentSelection = projectAgentSelection(application.settingsAgentSelection);
   const runtime = projectRuntimeConfig(application.runtimeConfig);
-  // The accepted receipt serves synchronous mutation and plugin-settings policy.
-  // Rendering observes only the owner-issued read, never a second data cache.
   const initialCatalog: MemoryCatalog = { kind: "unavailable" };
   const catalogState: {
     value: MemoryCatalog;
@@ -174,7 +169,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       retireMutationPresentation();
     }
     const connected = snapshot.phase === "connected";
-    // plugins.list and config.schema.lookup need operator.read; without it the catalog is unavailable.
     const readable = connected && hasOperatorReadAccess(snapshot.hello?.auth ?? null);
     const bootId = snapshot.hello?.server?.bootId;
     const generation = snapshot.pluginCapabilities?.generation;
@@ -224,7 +218,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
   }
 
   function refreshPluginReads(client: GatewayClient, connection: CatalogConnection) {
-    // Publication supersedes reads, not the connection or a mutation waiting on its receipt.
     retireSettingsReads();
     void loadCatalog(client, connection);
   }
@@ -383,7 +376,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         }
       }
     })();
-    // Publish the configuration owner's admission before starting optimistic presentation.
     await Promise.resolve();
     await addonMutation.run(view, enabled, pending, retired);
   }
@@ -464,10 +456,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
   onSettled(() => {
     active = true;
     const unsubscribe = [
-      // Retire pending reads on every connection transition, even within one render.
       application.gateway.subscribe(() => syncGateway(application.gateway.snapshot)),
-      // Config receipts retire obsolete support probes before their results can settle.
-      // Route receipts retire the plugin's settings scope before its pending reads settle.
       props.admittedRoute.subscribe(publishSettings),
     ];
     syncGateway(gateway.read().snapshot);
@@ -488,11 +477,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
   const agentId = () => agentSelection.read().state.selectedId;
   function readSettingsSnapshot(panel: "overview" | "memories"): ControlUiSettingsSnapshot | null {
     const routeData = props.admittedRoute.read();
-    // Retained rendering must not reactivate a plugin after its tab's owner has moved on.
     if (!routeData || memoryTabForRoute(routeData, application.basePath) !== panel) {
       return null;
     }
-    // Read authority directly from each live owner.
     const selection = resolveMemoryEngineSelection(
       currentConfigObject(application.runtimeConfig.state) ?? {},
     );
@@ -533,7 +520,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
 
   function subscribeSettings(listener: () => void) {
     settingsListeners.add(listener);
-    // The plugin bridge must retire its request scope synchronously, before a batched render.
     const stops = [agentSelection, application.gateway, runtime, application.agents, i18n].map(
       (source) => source.subscribe(listener),
     );
