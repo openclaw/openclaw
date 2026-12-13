@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
@@ -72,8 +72,13 @@ it.skipIf(process.platform === "win32")(
           raw: JSON.stringify({ session: { maintenance: { coldStorage: { enabled: true } } } }),
         });
         void client.request("sessions.storage.run", {}).catch(() => undefined);
-        await vi.waitFor(
-          () => expect(existsSync(flag("selection-entered")), instance.logs()).toBe(true),
+        const selectionPid = await vi.waitFor(
+          async () => {
+            expect(existsSync(flag("selection-entered")), instance.logs()).toBe(true);
+            const pid = Number(await readFile(flag("selection-entered"), "utf8"));
+            expect(pid).toBeGreaterThan(0);
+            return pid;
+          },
           { timeout: 20_000 },
         );
         await writeFile(flag("release"), "");
@@ -96,6 +101,10 @@ it.skipIf(process.platform === "win32")(
           { timeout: 2_000 },
         );
         expect(performance.now() - startedAt).toBeLessThan(2_000);
+        expect(selectionPid).not.toBe(pid);
+        expect(() => process.kill(selectionPid, 0)).toThrowError(
+          expect.objectContaining({ code: "ESRCH" }),
+        );
         expect(existsSync(flag("selection-returned"))).toBe(false);
         await vi.waitFor(
           () => {
@@ -104,6 +113,7 @@ it.skipIf(process.platform === "win32")(
           },
           { timeout: 30_000 },
         );
+        expect(existsSync(flag("selection-returned"))).toBe(false);
       },
       () => client?.stopAndWait(),
       () => instance.cleanup(),
@@ -113,10 +123,10 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "seals both databases after SIGUSR2 interrupts the cold archive writer's reference scan",
+  "seals both databases after SIGUSR2 revokes an in-flight cold archive transaction",
   { timeout: 120_000 },
   async ({ signal, onTestFinished }) => {
-    const fixture = tempDirs.make("gateway-cold-storage-cursor-");
+    const fixture = tempDirs.make("gateway-cold-storage-transaction-");
     const flag = (name: string) => path.join(fixture, name);
     const preload = new URL("./fixtures/gateway-cold-storage-cursor.mjs", import.meta.url);
     const sessionKey = "agent:main:archive-restart";
@@ -204,22 +214,6 @@ it.skipIf(process.platform === "win32")(
           raw: JSON.stringify({ session: { maintenance: { coldStorage: { enabled: true } } } }),
         });
         void client.request("sessions.storage.run", {}).catch(() => undefined);
-        await vi.waitFor(
-          () =>
-            expect(
-              existsSync(flag("preflight-entered")) || existsSync(flag("entered")),
-              instance.logs(),
-            ).toBe(true),
-          { timeout: 20_000 },
-        );
-        if (existsSync(flag("preflight-entered"))) {
-          await client.request("sessions.create", {
-            key: "agent:main:archive-revision",
-            agentId: "main",
-            permissionMode: "full",
-          });
-          await writeFile(flag("preflight-release"), "");
-        }
         await vi.waitFor(() => expect(existsSync(flag("entered")), instance.logs()).toBe(true), {
           timeout: 20_000,
         });
@@ -263,14 +257,19 @@ it.skipIf(process.platform === "win32")(
               { sessionKey },
             );
             expect(
-              JSON.stringify(history?.messages.filter((entry) => entry.role === "user")),
-            ).toContain(message);
-            expect(JSON.stringify(history?.messages)).toContain(result);
+              history?.messages.filter(
+                (entry) => entry.role === "user" && JSON.stringify(entry).includes(message),
+              ),
+            ).toHaveLength(1);
+            expect(
+              history?.messages.filter(
+                (entry) => entry.role === "assistant" && JSON.stringify(entry).includes(result),
+              ),
+            ).toHaveLength(1);
           },
           { timeout: 30_000 },
         );
       },
-      () => writeFile(flag("preflight-release"), ""),
       () => writeFile(flag("release"), ""),
       () => client?.stopAndWait(),
       () => instance.cleanup(),

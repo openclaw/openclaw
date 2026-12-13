@@ -56,7 +56,9 @@ export async function prepareColdArchiveInProcess(
     failure ??= new Error("Cold transcript preparation timed out");
     stop();
   }, SQLITE_ARCHIVE_TASK_TIMEOUT_MS);
-  const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
+  const closed = new Promise<number | null>((resolve) => {
+    child.once("close", resolve);
+  });
   signal.addEventListener("abort", stop, { once: true });
   try {
     if (signal.aborted) {
