@@ -215,9 +215,11 @@ jobs:
             /apps/**/*.plist
             /apps/**/*.swift
             /apps/**/*.xml
+            /config/tsconfig/
             /packages/
             /patches/
             /scripts/
+            /src/**/tsconfig.json
             /src/compat/
             /src/gateway/events.ts
             /src/gateway/methods/
@@ -229,6 +231,7 @@ jobs:
             /src/plugins/package-manifest.ts
             /src/shared/
             /src/state/*-schema.sql
+            /ui/tsconfig.json
             /ui/src/pages/chat/chat-transcript-metadata.ts
           sparse-checkout-cone-mode: false
           persist-credentials: false

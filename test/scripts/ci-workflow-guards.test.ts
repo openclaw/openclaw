@@ -4743,6 +4743,10 @@ server.listen(0, "127.0.0.1", () => {
       "**/package.json",
       "pnpm-lock.yaml",
       "pnpm-workspace.yaml",
+      // esbuild needs the inherited path aliases to resolve workspace source before dist exists.
+      "config/tsconfig",
+      ":(glob)src/**/tsconfig.json",
+      "ui/tsconfig.json",
       "patches",
       // Match the inventory scanner and the existing per-locale translation files.
       "apps/*.json",
