@@ -876,6 +876,12 @@ notice instead of a restore button and tells you to ask an administrator to
 recover the original workspace or start a new conversation. Invalid saved
 snapshots report an error and never silently fall back to a fresh checkout.
 
+A scheduled automation that targets such a conversation (`--session session:<key>`)
+does not start. Its run history records "Bound automation worktree is missing,
+retired, or mismatched." This also applies when the checkout folder was deleted
+while the registry still lists it. Restore the workspace, then run the automation
+again.
+
 The button uses the `worktrees.restore` operation. Administrators and the person
 who started the conversation see it; everyone else is asked to have an
 administrator restore the workspace or to start a new conversation.
