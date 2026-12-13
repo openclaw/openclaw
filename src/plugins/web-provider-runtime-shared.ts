@@ -5,7 +5,13 @@ import {
   createRuntimePluginManifestLookup,
   registryContainsRuntimePluginIds,
 } from "./active-runtime-registry.js";
-import { normalizePluginId } from "./config-state.js";
+import {
+  createPluginActivationSource,
+  normalizePluginId,
+  normalizePluginsConfig,
+  resolveEffectivePluginActivationState,
+} from "./config-state.js";
+import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import { createInstalledPluginEnabledPredicate } from "./installed-plugin-index.js";
 import { loadOpenClawPlugins, loadOpenClawPluginsAsync } from "./loader.js";
 import type { PluginLoadOptions } from "./loader.js";
@@ -197,23 +203,47 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
   const current = getCurrentPluginToolInspection(params.config, env, params.workspaceDir);
   let unrecordedPluginIds: string[] = [];
   if (!current && generationRegistry) {
-    if (candidatePluginIds && (params.onlyPluginIds || params.includeUnloadedCandidates)) {
+    const committed = getPluginRuntimeLoadContext(generationRegistry);
+    if (
+      committed &&
+      candidatePluginIds &&
+      (params.onlyPluginIds || params.includeUnloadedCandidates)
+    ) {
       const recorded = new Set(
         generationRegistry.plugins.map((plugin) => normalizePluginId(plugin.id)),
       );
-      const manifestOrder = new Map(
-        manifestRecords?.map(({ id }, index) => [normalizePluginId(id), index]),
+      const manifests = new Map(
+        (manifestRecords ?? committed.manifestRegistry?.plugins ?? []).map((manifest) => [
+          manifest.id,
+          manifest,
+        ]),
       );
-      const rank = (id: string) =>
-        manifestOrder.get(normalizePluginId(id)) ?? Number.MAX_SAFE_INTEGER;
-      unrecordedPluginIds = candidatePluginIds
-        .filter(
-          (id) =>
-            (!allowSet || allowSet.has(normalizePluginId(id))) &&
-            !recorded.has(normalizePluginId(id)) &&
-            !registryContainsRuntimePluginIds(generationRegistry, [id]),
-        )
-        .toSorted((left, right) => rank(left) - rank(right));
+      const committedPlugins = normalizePluginsConfig(committed.config.plugins);
+      const committedActivation = createPluginActivationSource({
+        config: committed.activationSourceConfig,
+      });
+      const enabledInGeneration = (id: string) => {
+        const manifest = manifests.get(id);
+        return (
+          manifest !== undefined &&
+          resolveEffectivePluginActivationState({
+            id: manifest.id,
+            origin: manifest.origin,
+            channelIds: manifest.channels,
+            config: committedPlugins,
+            rootConfig: committed.config,
+            enabledByDefault: isPluginEnabledByDefaultForPlatform(manifest),
+            activationSource: committedActivation,
+          }).enabled
+        );
+      };
+      unrecordedPluginIds = candidatePluginIds.filter(
+        (id) =>
+          (!allowSet || allowSet.has(normalizePluginId(id))) &&
+          !recorded.has(normalizePluginId(id)) &&
+          !registryContainsRuntimePluginIds(generationRegistry, [id]) &&
+          enabledInGeneration(id),
+      );
     }
     if (!unrecordedPluginIds.length) {
       return deps.mapRegistryProviders({ registry: generationRegistry, onlyPluginIds });
@@ -276,7 +306,11 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
   );
   if (generationRegistry && unrecordedPluginIds.length) {
     const scope = onlyPluginIds && new Set(onlyPluginIds.map(normalizePluginId));
-    const inScope = (pluginId: string) => !scope || scope.has(normalizePluginId(pluginId));
+    const recordedPluginIds = new Set(
+      generationRegistry.plugins
+        .filter((plugin) => !scope || scope.has(normalizePluginId(plugin.id)))
+        .map((plugin) => plugin.id),
+    );
     return selectEach(
       unrecordedPluginIds.map((id) => loadRegistry({ ...loadOptions, onlyPluginIds: [id] })),
       (supplements) => {
@@ -284,9 +318,11 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
           recorded: readonly T[],
           supplemental: readonly T[],
         ) =>
-          dedupeByKey(
-            [...recorded, ...supplemental].filter((entry) => inScope(entry.pluginId)),
-            ({ provider }) => provider.id.trim(),
+          mergeInspectedProviderEntries(
+            manifestRecords ?? [],
+            recordedPluginIds,
+            recorded,
+            supplemental,
           );
         return deps.mapRegistryProviders({
           registry: {

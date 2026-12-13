@@ -284,13 +284,12 @@ it("registers unrecorded web-search providers once per generation and only for t
     const before = { a: count("search-a"), b: count("search-b") };
     await inGeneration(listThenExplicit.cache, withoutB, async () => {
       expect(await list(withoutB)).toEqual(["pinned-broker", "search-a"]);
-      await expect(
-        pluginRuntime.webSearch.search({
-          config: withoutB,
-          providerId: "disabled-search",
-          args: { query: "q" },
-        }),
-      ).rejects.toThrow();
+      expect(await list(enabled)).toEqual(["pinned-broker", "search-a"]);
+      for (const providerId of ["search-b", "disabled-search"]) {
+        await expect(
+          pluginRuntime.webSearch.search({ config: enabled, providerId, args: { query: "q" } }),
+        ).rejects.toThrow();
+      }
     });
     expect({ a: count("search-a") - before.a, b: count("search-b") - before.b }).toEqual({
       a: 1,
