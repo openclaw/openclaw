@@ -3,6 +3,7 @@ import {
   isCloudModelRef,
   normalizeProviderId,
 } from "openclaw/plugin-sdk/model-ref-parse";
+import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import type {
   ProviderDefaultThinkingPolicyContext,
   ProviderNormalizeResolvedModelContext,
@@ -53,10 +54,21 @@ export function normalizeResolvedModel({
       findNormalizedProviderValue(config?.models?.providers, provider),
     ),
   });
-  if (model.api !== "ollama" || isHostedRoute({ provider, modelId: model.id, baseUrl })) {
+  if (model.api !== "ollama") {
     return undefined;
   }
-  return { ...model, compactionThinkingDefault: "off" as const };
+  const hosted = isHostedRoute({ provider, modelId: model.id, baseUrl });
+  const output = model.params?.num_predict;
+  if (hosted && output === undefined) {
+    return undefined;
+  }
+  return {
+    ...model,
+    ...(!hosted ? { compactionThinkingDefault: "off" as const } : {}),
+    ...(output !== undefined
+      ? { compactionOutputTokens: asPositiveFiniteNumber(output) ?? null }
+      : {}),
+  };
 }
 
 export function resolveToolSearchMode({

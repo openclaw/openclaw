@@ -292,7 +292,7 @@ async function fixture(
     ) => Parameters<typeof submitEmbeddedAttemptPrompt>[0]["compactBeforeRequest"];
     history?: SessionManager;
     extension?: NonNullable<Parameters<typeof createTestSession>[0]>["extension"];
-    model?: Model;
+    model?: Parameters<ReturnType<typeof createRequestBoundaryCompaction>>[1];
     maxOutputTokens?: number;
     systemPrompt?: string;
     runtimeContext?: string;
@@ -446,9 +446,11 @@ describe("warm text compaction at the request boundary", () => {
     { retry: "guided", maxTokens: 1_870, compact: true },
     { retry: "measured", maxTokens: 1_820, compact: true },
     { retry: "zero override", maxTokens: 1_870, compact: true },
+    { retry: "native cap", maxTokens: 1_820, compactionOutputTokens: 3_000, compact: true },
+    { retry: "unlimited", maxTokens: 1_820, compactionOutputTokens: null, compact: true },
   ])(
     "reserves reply space when tools alone reach the threshold ($retry, reply $maxTokens)",
-    async ({ retry, maxTokens, compact }) => {
+    async ({ retry, maxTokens, compactionOutputTokens, compact }) => {
       const recovery = retry !== "plain";
       const history = SessionManager.inMemory();
       await history.appendMessageAsync({ role: "user", content: "Look it up", timestamp: 1 });
@@ -468,7 +470,7 @@ describe("warm text compaction at the request boundary", () => {
       const f = await fixture({
         history,
         recorder,
-        model: { ...model, maxTokens },
+        model: { ...model, maxTokens, compactionOutputTokens },
         maxOutputTokens: retry === "zero override" ? 0 : undefined,
         replayCurrentTranscript: recovery ? "with_tool_failure_instruction" : true,
       });

@@ -220,10 +220,17 @@ describe("ollama compaction policy", () => {
     expected: undefined,
   } as const;
   it.each([
-    { ...localRoute, providerBaseUrl: cloudBaseUrl },
-    { ...localRoute, baseUrl: cloudBaseUrl, providerBaseUrl: localBaseUrl, expected: "off" },
+    { ...localRoute, providerBaseUrl: cloudBaseUrl, output: -1, reservation: null },
+    {
+      ...localRoute,
+      baseUrl: cloudBaseUrl,
+      providerBaseUrl: localBaseUrl,
+      expected: "off",
+      output: 3_000,
+      reservation: 3_000,
+    },
   ] as const)(
-    "prepares compaction thinking for $provider/$id at $baseUrl ($api)",
+    "prepares compaction thinking and output for $provider/$id at $baseUrl ($api)",
     ({ expected, ...route }) => {
       const provider = registerProviders({}).find((entry) => entry.id === route.provider);
       const model: ProviderRuntimeModel = {
@@ -231,7 +238,7 @@ describe("ollama compaction policy", () => {
         api: route.api,
         baseUrl: route.baseUrl,
         ...createModel(route.id, route.id, { reasoning: true, contextWindow: 32_768 }),
-        params: { think: true },
+        params: { think: true, num_predict: route.output },
       };
       const config =
         "providerBaseUrl" in route
@@ -247,6 +254,7 @@ describe("ollama compaction policy", () => {
           config,
         }) ?? model;
       expect(resolved.compactionThinkingDefault).toBe(expected);
+      expect(resolved.compactionOutputTokens).toBe(route.reservation);
       expect(resolved).toMatchObject(model);
       expect(model).not.toHaveProperty("compactionThinkingDefault");
     },

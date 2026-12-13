@@ -5,6 +5,7 @@ import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-ch
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
+import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import {
   deferBoundaryMaintenanceOnce,
@@ -123,7 +124,7 @@ export function createRequestBoundaryCompaction(params: {
   streamFn: (
     ...args: [...Parameters<StreamFn>, extendsRequest?: MeasuredRequestContext]
   ) => ReturnType<StreamFn>,
-  model: Model,
+  model: Model & Pick<ProviderRuntimeModel, "compactionOutputTokens">,
   context: Context,
   options: Parameters<StreamFn>[2],
   requestAnchor?: MeasuredRequestContext,
@@ -375,9 +376,13 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     }
     const requestedMaxTokens = options?.maxTokens ?? params.maxOutputTokens;
+    const defaultOutputTokens =
+      model.compactionOutputTokens === null
+        ? windowTokens
+        : (model.compactionOutputTokens ?? model.maxTokens);
     const maxOutputTokens = resolveCompletionTokenReservation(
       model,
-      options?.thinkingBudgets || !requestedMaxTokens ? model.maxTokens : requestedMaxTokens,
+      options?.thinkingBudgets || !requestedMaxTokens ? defaultOutputTokens : requestedMaxTokens,
       options?.reasoning,
     );
     if (
