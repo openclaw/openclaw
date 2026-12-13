@@ -198,8 +198,8 @@ function snapshotHistoryParts(parts: readonly HistoryPart[]): HistoryPart[] {
   const head = Math.floor(available * 0.6);
   const tail = length - (available - head);
   let offset = 0;
-  let remaining = MAX_CONTEXT_JSON_STRING_CHARS;
-  return parts.flatMap(({ id, structuredContext }, i) => {
+  let remaining = MAX_CONTEXT_JSON_STRING_CHARS - (parts.length - 1);
+  return parts.map(({ id, structuredContext }, i) => {
     const text = bodies[i]!;
     const start = offset;
     offset += text.length + 1;
@@ -213,23 +213,18 @@ function snapshotHistoryParts(parts: readonly HistoryPart[]): HistoryPart[] {
     const bounded =
       parts.length === 1
         ? truncateBodyHeadTail(sanitized)
-        : truncateUtf16Safe(sanitized, remaining);
-    if (parts.length > 1 && !bounded && !structuredContext?.length) {
-      return [];
-    }
-    remaining -= bounded.length + 1;
-    return [
-      {
-        id: sanitizeTranscriptText(id) === id ? id : undefined,
-        body: bounded,
-        structuredContext: structuredContext?.map(({ label, type, source, payload }) => ({
-          label: sanitizeTranscriptText(label) ?? "",
-          type: sanitizeTranscriptText(type),
-          source: sanitizeTranscriptText(source),
-          payload: JSON.parse(formatContextJson(payload ?? null)) as unknown,
-        })),
-      },
-    ];
+        : sliceUtf16Safe(sanitized, Math.max(0, sanitized.length - remaining));
+    remaining -= bounded.length;
+    return {
+      id: sanitizeTranscriptText(id) === id ? id : undefined,
+      body: bounded,
+      structuredContext: structuredContext?.map(({ label, type, source, payload }) => ({
+        label: sanitizeTranscriptText(label) ?? "",
+        type: sanitizeTranscriptText(type),
+        source: sanitizeTranscriptText(source),
+        payload: JSON.parse(formatContextJson(payload ?? null)) as unknown,
+      })),
+    };
   });
 }
 
