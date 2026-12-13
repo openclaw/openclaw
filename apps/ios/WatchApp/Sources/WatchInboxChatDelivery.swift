@@ -10,11 +10,7 @@ extension WatchInboxStore {
     var savedChatDeliveryReceipts: [OpenClawWatchChatDeliveryReceipt] {
         guard let latest = self.chatDeliveryEntries.lastIndex(where: { $0.receipt?.isFinal == true }) else { return [] }
         return self.chatDeliveryEntries[...latest].enumerated().compactMap { index, entry in
-            guard let receipt = entry.receipt else { return nil }
-            if index == latest { return receipt }
-            guard case .reply = receipt.outcome, entry.command.text.hasPrefix("/") else { return nil }
-            let command = entry.command.text.prefix { $0 != ":" && !$0.isWhitespace }.lowercased()
-            return command == "/btw" || command == "/side" ? receipt : nil
+            index == latest || entry.receipt?.terminal?.isSideAnswer == true ? entry.receipt : nil
         }
     }
 

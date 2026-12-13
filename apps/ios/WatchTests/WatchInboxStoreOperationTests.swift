@@ -647,8 +647,11 @@ struct WatchInboxStoreOperationTests {
             var snapshot = Self.snapshot(id: "side-answers")
             snapshot.chatDeliveryContext = context
             store.consume(appSnapshot: snapshot)
-            let messages = [("Hello", "Hi"), ("/btw peru", "Lima"), ("/SIDE: japan", "Tokyo"), ("/btw italy", "Rome")]
-            for (index, (text, reply)) in messages.enumerated() {
+            let messages = [
+                ("/btw", "Usage", false), ("/btw peru", "Lima", true),
+                ("/side japan", "Tokyo", true), ("Hello", "Hi", false),
+            ]
+            for (index, (text, reply, isSideAnswer)) in messages.enumerated() {
                 let now = Int64(1000 + index)
                 let id = "chat-\(index)"
                 try await store.chatDeliveryJournal.enqueue(.init(
@@ -656,12 +659,12 @@ struct WatchInboxStoreOperationTests {
                 _ = try await store.chatDeliveryJournal.record(.init(
                     context: context, commandId: id,
                     state: .terminal(.init(
-                        receiptId: id, outcome: .reply(text: reply),
-                        runId: id, completedAtMs: now))), nowMs: now)
+                        receiptId: OpenClawWatchChatDeliveryTerminal.makeReceiptID(isSideAnswer: isSideAnswer),
+                        outcome: .reply(text: reply), runId: id, completedAtMs: now))), nowMs: now)
             }
             try await store.reloadChatDeliveryEntries(nowMs: 1004)
             let outcomes = store.savedChatDeliveryReceipts.compactMap(\.outcome)
-            #expect(outcomes == [.reply(text: "Lima"), .reply(text: "Tokyo"), .reply(text: "Rome")])
+            #expect(outcomes == [.reply(text: "Lima"), .reply(text: "Tokyo"), .reply(text: "Hi")])
         }
     }
 
