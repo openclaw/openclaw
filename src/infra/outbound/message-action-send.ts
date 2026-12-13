@@ -679,10 +679,11 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     threadId: resolvedThreadId ?? undefined,
   });
 
-  // Local plugin acceptance commits through onSendAccepted. Gateway-relayed core
-  // sends may return no identified platform result locally; their successful
-  // return still commits the route unless the payload proves non-delivery.
-  if (send.handledBy === "core") {
+  const relayedThroughGateway =
+    send.sendResult?.via === "gateway" &&
+    input.gatewayOwnedDelivery !== true &&
+    !outboundRoute?.displayName;
+  if (send.handledBy === "core" && !relayedThroughGateway) {
     const coreDeliveryStatus = send.sendResult?.deliveryStatus;
     const deliveryFact = projectPluginMessageDeliveryFact(send.payload);
     if (
