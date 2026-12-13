@@ -247,8 +247,8 @@ export async function resolveDeviceFolderWorkspaceAccess(
       }
     };
     const reusableEntries = (entries: { path: string }[]) => {
-      for (const entry of entries) {
-        entry.path = literalName(entry.path);
+      for (const browserEntry of entries) {
+        browserEntry.path = literalName(browserEntry.path);
       }
     };
     if (!literalPath) {

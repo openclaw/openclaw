@@ -422,7 +422,7 @@ it("files literal ./ names under the root, not a separate dot folder", () => {
       ?.map((entry) => entry.path)
       .toSorted(),
   ).toEqual(["./@team", "./~", "report.txt"]);
-  expect(children.get("./~")?.map((entry) => entry.path)).toEqual(["./~/report.txt"]);
+  expect(children.get("./~")?.map((entry) => entry.workspacePath)).toEqual(["./~/report.txt"]);
   expect(catalog.project.has(".")).toBe(false);
 });
 
