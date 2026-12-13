@@ -95,8 +95,8 @@ extension OpenClawChatViewModel {
         if reconciled.changed { self.narration = narration }
         guard self.messages != reconciled.messages || reconciled.changed else { return }
         self.retireStreamingSource(for: reconciled.messages)
-        self.messages = reconciled.messages
         self.seedInputHistory(from: reconciled.messages, restoringCache: restoringCache)
+        self.messages = reconciled.messages
         self.flushPendingStreamingAssistantDisplay()
         self.markTimelineChanged()
     }
@@ -342,10 +342,8 @@ extension OpenClawChatViewModel {
         let photos = pending.content.filter { $0.mediaKind == .image }
         guard !photos.isEmpty else { return restored }
         let indices = restored.content.indices.filter { restored.content[$0].mediaKind == .image }
-        for (index, photo) in zip(indices, photos)
-            where OpenClawChatInboundMedia.canonicalSource(restored.content[index].url) == nil
-        {
-            restored.content[index] = photo
+        for (index, photo) in zip(indices, photos) {
+            restored.content[index].restorePendingImage(from: photo)
         }
         return restored
     }

@@ -392,33 +392,38 @@ struct ChatViewModelTranscriptCacheTests {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let now = Date().timeIntervalSince1970
-        let photo = OpenClawChatOutboxAttachment(
-            type: "image", mimeType: "image/jpeg", fileName: "photo.jpg", data: Data([0xFF, 0xD8, 0xFF, 0xD9]))
+        let photo = try OpenClawChatOutboxAttachment(
+            type: "image",
+            mimeType: "image/jpeg",
+            fileName: "photo.jpg",
+            data: makeChatAttachmentJPEG(width: 32, height: 24))
         let audio = OpenClawChatOutboxAttachment(
             type: "audio", mimeType: "audio/mp4", fileName: "clip.m4a", data: Data([1, 2]), durationSeconds: 4.5)
         let first = outboxCommand(id: "first", text: "Question", attachments: [photo, audio], createdAt: now)
-        let second = outboxCommand(id: "second", text: "Next", createdAt: now + 1)
+        let second = outboxCommand(id: "second", text: "Earlier", createdAt: now + 1)
         try #require(await store.enqueueCommand(first))
         try #require(await store.enqueueCommand(second))
-        var saved = cacheMessage(role: "user", text: first.text, timestamp: 1000, idempotencyKey: "first:user")
-        saved.content += first.attachments.map {
-            .sentAttachment(
-                type: $0.type,
-                mimeType: $0.mimeType,
-                fileName: $0.fileName,
-                data: $0.data,
-                durationSeconds: nil)
-        }
+        let saved = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+        {"role":"user","timestamp":1000,"content":[{"type":"text","text":"Question"}],"__openclaw":{
+          "idempotencyKey":"first:user","media":[
+            {"url":"media://inbound/photo.jpg","kind":"image","contentType":"image/jpeg"},
+            {"url":"media://inbound/clip.m4a","kind":"audio"}
+          ]}}
+        """.utf8))
         let history = [
             cacheMessage(role: "user", text: "Earlier", timestamp: 500),
             saved,
             cacheMessage(role: "assistant", text: "Answer", timestamp: 2000),
             cacheMessage(role: "user", text: "Later", timestamp: 3000),
+            cacheMessage(role: "user", text: "Question", timestamp: 4000, idempotencyKey: "repeat:user"),
         ]
         await store.storeCanonicalTranscript(
-            sessionKey: "main", agentID: nil, messages: history, canonicalMessageIdempotencyKeys: ["first:user"])
+            sessionKey: "main",
+            agentID: nil,
+            messages: history,
+            canonicalMessageIdempotencyKeys: ["first:user", "repeat:user"])
         let rows = await store.loadTranscript(sessionKey: "main")
-        try #require(rows.count == 4)
+        try #require(rows.count == 5)
         #expect(rows[1].content.allSatisfy { $0.content == nil })
         let gate = OutboxTestGate()
         let outbox = ScriptedOutbox(base: store)
@@ -440,32 +445,39 @@ struct ChatViewModelTranscriptCacheTests {
         let visibleIDs = vm.messages.map(\.id)
         vm.input = "Draft"
         #expect(vm.recallPreviousInput(caretOnFirstLine: true))
-        #expect(vm.input == (cacheFirst ? "Later" : "Next"))
+        if !cacheFirst {
+            #expect(vm.input == "Earlier")
+            #expect(vm.recallPreviousInput(caretOnFirstLine: true))
+        }
+        #expect(vm.input == "Question")
         await outbox.releaseSnapshot()
         await gate.release()
         try await waitForOutboxState { vm.hasRestoredOutboxMessages }
         await vm.transcriptCacheReadTask?.value
         await vm.bootstrapTask?.value
         #expect(vm.isShowingCachedTranscript)
-        #expect(await visibleTexts(vm) == ["Earlier", "Question", "Answer", "Later", "Next"])
+        #expect(await visibleTexts(vm) == ["Earlier", "Question", "Answer", "Later", "Question", "Earlier"])
         #expect(vm.messages.map(\.id).filter { visibleIDs.contains($0) } == visibleIDs)
         #expect(vm.messages.compactMap { vm.outboxState(for: $0.id) } == [.queued, .queued])
         let pending = try #require(vm.messages.first { $0.idempotencyKey == "first:user" })
         let image = try #require(pending.content.first { $0.mediaKind == .image })
-        #expect(image.content?.stringValue == photo.data.base64EncodedString())
+        #expect(image.url == "media://inbound/photo.jpg")
+        let bytes = try #require(image.content?.stringValue.flatMap { Data(base64Encoded: $0) })
+        #expect(bytes == photo.data)
+        #expect(ChatMediaImageDecoder.decodePixels(bytes, maxPixelSize: 32)?.width == 32)
         #if os(iOS)
         #expect(ChatUserImageSource(image)?.local?.data == photo.data)
         #endif
         #expect(pending.content.first { $0.mediaKind == .audio }?.durationSeconds == audio.durationSeconds)
         if cacheFirst {
-            #expect(vm.recallNextInput())
-            #expect(vm.input == "Next")
-        }
-        for expected in ["Later", "Question", "Earlier"] {
             #expect(vm.recallPreviousInput(caretOnFirstLine: true))
-            #expect(vm.input == expected)
+            #expect(vm.input == "Later")
+            #expect(vm.recallPreviousInput(caretOnFirstLine: true))
+            #expect(vm.input == "Question")
         }
-        for expected in ["Question", "Later", "Next", "Draft"] {
+        #expect(vm.recallPreviousInput(caretOnFirstLine: true))
+        #expect(vm.input == "Earlier")
+        for expected in ["Question", "Later", "Question", "Earlier", "Draft"] {
             #expect(vm.recallNextInput())
             #expect(vm.input == expected)
         }

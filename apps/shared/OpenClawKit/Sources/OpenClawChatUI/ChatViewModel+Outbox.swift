@@ -909,7 +909,7 @@ extension OpenClawChatViewModel {
             next.append(message)
             self.mapOutboxCommand(command, to: message.id)
         }
-        self.replaceMessages(next)
+        self.replaceMessages(next, restoringCache: self.isShowingCachedTranscript)
     }
 
     private static func outboxUserMessage(for command: OpenClawChatOutboxCommand) -> OpenClawChatMessage {

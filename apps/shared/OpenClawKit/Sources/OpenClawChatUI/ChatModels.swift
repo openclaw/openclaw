@@ -193,6 +193,14 @@ public struct OpenClawChatMessageContent: Codable, Hashable, Sendable {
     }
     #endif
 
+    mutating func restorePendingImage(from photo: Self) {
+        if OpenClawChatInboundMedia.canonicalSource(self.url) == nil {
+            self = photo
+        } else if self.payload == nil {
+            self.payload = photo.payload
+        }
+    }
+
     static func sentAttachment(
         type: String,
         mimeType: String,

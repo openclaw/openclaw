@@ -54,33 +54,26 @@ struct ChatInputHistory: Equatable, Sendable {
     /// absent from the transcript (notably local slash commands) remain recallable.
     /// Fresh launches use visible transcript text by contract; without web-style
     /// persistence, generated quote markup cannot be safely reverse-engineered.
-    mutating func seed(transcriptInputs: [String], restoringCache: Bool = false) {
+    mutating func seed(transcriptInputs: [String], restoringCache: Bool = false, selectedInput: Int? = nil) {
         var transcript: [String] = []
-        for input in transcriptInputs {
+        var selection: Int?
+        for (index, input) in transcriptInputs.enumerated() {
             let text = Self.normalized(input)
-            guard !text.isEmpty, transcript.last != text else { continue }
-            transcript.append(text)
+            guard !text.isEmpty else { continue }
+            if transcript.last != text { transcript.append(text) }
+            if index == selectedInput { selection = transcript.count - 1 }
         }
 
-        if restoringCache, !self.entries.isEmpty, self.pendingTranscriptEchoes.isEmpty,
-           self.entries.elementsEqual(self.transcriptSnapshot.reversed())
+        if restoringCache, self.pendingTranscriptEchoes.isEmpty,
+           self.entries.elementsEqual(self.transcriptSnapshot.reversed().prefix(Self.limit)),
+           self.cursor == nil || selection != nil
         {
-            let ordered = Array(transcript.reversed())
-            var start = 0
-            var selected: Int?
-            let containsQueue = self.entries.indices.allSatisfy { index in
-                guard let match = ordered[start...].firstIndex(of: self.entries[index]) else { return false }
-                if index == self.cursor { selected = match }
-                start = match + 1
-                return true
-            }
-            if containsQueue {
-                self.entries = ordered
-                self.cursor = selected
-                self.enforceLimit()
-                self.transcriptSnapshot = transcript
-                return
-            }
+            self.entries = Array(transcript.reversed())
+            self.cursor = selection.map { transcript.count - 1 - $0 }
+            self.enforceLimit()
+            self.transcriptSnapshot = transcript
+            self.hasSeededTranscript = true
+            return
         }
 
         let delta = self.hasSeededTranscript
@@ -315,19 +308,37 @@ extension OpenClawChatViewModel {
     }
 
     func seedInputHistory(from messages: [OpenClawChatMessage], restoringCache: Bool = false) {
-        let transcriptInputs = messages.compactMap { message -> String? in
+        func prompt(_ message: OpenClawChatMessage) -> String? {
             guard message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "user" else {
                 return nil
             }
-            let text = ChatMessageVisibleText.visibleText(in: message)
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !Self.isLegacyAttachmentOnlyText(text, in: message)
-            else { return nil }
+            let text = ChatMessageVisibleText.visibleText(in: message).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, !Self.isLegacyAttachmentOnlyText(text, in: message) else { return nil }
             return text
         }
         let key = self.visibleComposerKey
+        var selectedID: UUID?
+        if restoringCache, var cursor = self.inputHistoriesBySession[key]?.cursor {
+            var last: String?
+            for message in self.messages.reversed() {
+                guard let text = prompt(message), text != last else { continue }
+                if cursor == 0 {
+                    selectedID = message.id
+                    break
+                }
+                last = text
+                cursor -= 1
+            }
+        }
+        var inputs: [String] = []
+        var selectedInput: Int?
+        for message in messages {
+            guard let text = prompt(message) else { continue }
+            if message.id == selectedID { selectedInput = inputs.count }
+            inputs.append(text)
+        }
         self.inputHistoriesBySession[key, default: ChatInputHistory()].seed(
-            transcriptInputs: transcriptInputs, restoringCache: restoringCache)
+            transcriptInputs: inputs, restoringCache: restoringCache, selectedInput: selectedInput)
     }
 
     func noteComposerInputChanged() {

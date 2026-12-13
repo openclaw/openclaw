@@ -240,11 +240,11 @@ extension OpenClawChatViewModel {
         from existing: [OpenClawChatMessageContent]) -> [OpenClawChatMessageContent]
     {
         let localDurations = existing
-            .filter { $0.mimeType?.hasPrefix("audio/") == true }
+            .filter { $0.mediaKind == .audio }
             .map(\.durationSeconds)
         var audioIndex = 0
         return incoming.map { content in
-            guard content.mimeType?.hasPrefix("audio/") == true else { return content }
+            guard content.mediaKind == .audio else { return content }
             defer { audioIndex += 1 }
             guard content.durationSeconds == nil,
                   localDurations.indices.contains(audioIndex),
