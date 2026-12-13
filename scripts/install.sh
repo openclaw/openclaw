@@ -4060,9 +4060,12 @@ prepare_stopped_git_gateway() {
     elif [[ "$changes" == dirty ]]; then
         selection=dirty
     else
-        if ! selection="$("$node" -e '
-            const fs = require("node:fs"), path = require("node:path");
-            const [owner, revision, prefix, status] = process.argv.slice(1);
+        if ! selection="$(cd "$checkout" && "$node" --input-type=module -e '
+            import fs from "node:fs";
+            import path from "node:path";
+            import { spawnSync } from "node:child_process";
+            import { isDeepStrictEqual } from "node:util";
+            const [owner, revision, prefix, status, invocationCwd] = process.argv.slice(1);
             const read = file => fs.statSync(file, {throwIfNoEntry:false}) && JSON.parse(fs.readFileSync(file, "utf8"));
             const command = read(status)?.service?.command;
             const script = command?.programArguments?.find(arg => path.basename(arg) === "openclaw-launcher.mjs");
@@ -4088,12 +4091,41 @@ prepare_stopped_git_gateway() {
             }
             if (!matches()) {
                 if (!selected || revision.startsWith(selected)) process.exit(1);
-                const run = require("node:child_process").spawnSync(process.execPath,
-                    [path.join(owner, "dist/entry.js"), "update", "--sha", revision, "--no-restart", "--yes"], {stdio:["ignore",2,2]});
+                await import("tsx/esm");
+                const { readLaunchAgentProgramArguments } = await import("./src/daemon/launchd.ts");
+                const { resolveRuntimeScriptPosition } = await import("./src/daemon/runtime-binary.ts");
+                const { mergeGatewayServiceEnv } = await import("./src/daemon/service-env-merge.ts");
+                const { applyCliProfileEnv, parseCliProfileArgs } = await import("./src/cli/profile.ts");
+                const { resolveStateDir } = await import("./src/config/paths.ts");
+                const { resolveOwnedManagedUpdateEnv, resolveServiceRefreshEnv, stripGatewayServiceMarkerEnv } =
+                    await import("./src/cli/update-cli/update-command-service-env.ts");
+                let runtime;
+                const saved = await readLaunchAgentProgramArguments(process.env, {
+                    requireEffective: true, onEffectiveExecutable: value => { runtime = value; }
+                });
+                if (!saved || !runtime || !path.isAbsolute(runtime) || saved.sourcePath !== command.sourcePath ||
+                    !isDeepStrictEqual(saved.programArguments, command.programArguments)) process.exit(1);
+                const cwd = path.resolve("/", saved.workingDirectory || ".");
+                const args = [runtime, ...saved.programArguments.slice(1)];
+                const { position } = resolveRuntimeScriptPosition(args);
+                if (typeof position !== "number" || path.resolve(cwd, args[position]) !== entry) process.exit(1);
+                const profile = parseCliProfileArgs([runtime, ...args.slice(position)]);
+                if (!profile.ok) process.exit(1);
+                const serviceEnv = resolveServiceRefreshEnv(mergeGatewayServiceEnv(process.env, saved), cwd);
+                const env = stripGatewayServiceMarkerEnv(resolveOwnedManagedUpdateEnv({
+                    serviceEnv, serviceDefinitionEnv: saved.environment, invocationCwd
+                }));
+                if (profile.profile) applyCliProfileEnv({ profile: profile.profile, env });
+                if (fs.realpathSync(resolveStateDir(env)) !== path.dirname(prefix)) process.exit(1);
+                env.OPENCLAW_STATE_DIR = path.dirname(prefix);
+                env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED = "1";
+                const run = spawnSync(runtime,
+                    [path.join(owner, "dist/entry.js"), "update", "--sha", revision, "--no-restart", "--yes"],
+                    {cwd, env, stdio:["ignore",2,2]});
                 if (run.status !== 0 || !matches()) process.exit(1);
             }
             console.log("prepared");
-        ' "$owner" "$revision" "${owner%/releases/*}" "$current")"; then
+        ' "$owner" "$revision" "${owner%/releases/*}" "$current" "$invocation_dir")"; then
             ui_error "The installed updater could not confirm this Git revision. Run openclaw update status before retrying."
             return 1
         fi
