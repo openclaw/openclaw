@@ -539,7 +539,7 @@ index 9d3cebdca220b524b371f1d1674f69647f8eccf0..8388327020e8abea6a57d39ad059b93e
  		// but the server still belongs to the declaring config
  		project._sharedViteServer = !!entry.sharedServer;
 diff --git a/dist/chunks/index.C7Nn66Gy.js b/dist/chunks/index.C7Nn66Gy.js
-index c1f16ae09126e00f7183957867ff0d38d0aa6bbb..d1f9932317e64800896f3bb41072f786e35c6bf4 100644
+index c1f16ae09126e00f7183957867ff0d38d0aa6bbb..108da9795db5e2a150ef896a11a47168aa132235 100644
 --- a/dist/chunks/index.C7Nn66Gy.js
 +++ b/dist/chunks/index.C7Nn66Gy.js
 @@ -108,24 +108,27 @@ class BareModuleMocker {
@@ -586,7 +586,7 @@ index c1f16ae09126e00f7183957867ff0d38d0aa6bbb..d1f9932317e64800896f3bb41072f786
  		// group consecutive mocks of the same action type together,
  		// resolve in parallel inside each group, but run groups sequentially
  		// to preserve mock/unmock ordering
-@@ -133,13 +136,42 @@ class BareModuleMocker {
+@@ -133,13 +136,36 @@ class BareModuleMocker {
  		for (const group of groups) {
  			// apply in queue order: two mocks of the same path can resolve out of
  			// order, and the last queued one must win
@@ -605,7 +605,7 @@ index c1f16ae09126e00f7183957867ff0d38d0aa6bbb..d1f9932317e64800896f3bb41072f786
 +					if (registry.failures?.size) {
 +						const request = mockRequestId(mock.id, mock.importer);
 +						for (const [key, failure] of registry.failures) {
-+							if (await this.matchesMockFailure(key, failure, request, id, url)) registry.failures.delete(key);
++							if ((!failure.target && key === request) || (await this.resolveMockFailure(failure))?.id === id) registry.failures.delete(key);
 +						}
 +					}
 +				} catch (error) {
@@ -621,23 +621,20 @@ index c1f16ae09126e00f7183957867ff0d38d0aa6bbb..d1f9932317e64800896f3bb41072f786
  			}
  		}
  	}
-+	async matchesMockFailure(key, failure, request, file, url) {
-+		if (key === request) return true;
-+		if (!failure.target) {
-+			const target = await this.resolveId(failure.specifier, failure.importer).catch(() => null);
-+			if (target) failure.target = target;
-+		}
-+		const id = failure.target?.id ?? key;
-+		return id === request || id === file || (failure.target?.url ?? key) === url;
++	async resolveMockFailure(failure) {
++		return failure.target ??= await this.resolveId(failure.specifier, failure.importer).catch(() => null);
 +	}
  	// public method to avoid circular dependency
  	getMockContext() {
  		return this.mockContext;
-@@ -149,10 +181,21 @@ class BareModuleMocker {
+@@ -149,10 +175,28 @@ class BareModuleMocker {
  		return `mock:${dep}`;
  	}
  	getDependencyMock(id) {
 -		return this.getMockerRegistry().getById(fixLeadingSlashes(id));
+-	}
+-	getDependencyMockByUrl(url) {
+-		return this.getMockerRegistry().get(url);
 +		const registry = this.getMockerRegistry();
 +		const moduleId = fixLeadingSlashes(id);
 +		if (registry.failures?.size) {
@@ -646,30 +643,36 @@ index c1f16ae09126e00f7183957867ff0d38d0aa6bbb..d1f9932317e64800896f3bb41072f786
 +			}
 +		}
 +		return registry.getById(moduleId);
- 	}
--	getDependencyMockByUrl(url) {
--		return this.getMockerRegistry().get(url);
++	}
 +	async checkMockFailures(failures, url, importer) {
-+		const id = mockRequestId(url, importer);
-+		const file = url.startsWith("/") ? join(this.root, url) : id;
-+		for (const [request, failure] of failures) {
-+			if (await this.matchesMockFailure(request, failure, id, file, url)) throw failure.error;
++		const request = mockRequestId(url, importer);
++		const direct = failures.get(request);
++		if (direct) throw direct.error;
++		const raw = unwrapId(url);
++		const bare = isBareImport(raw) && !isBuiltin(raw);
++		const file = url.startsWith("/") ? join(this.root, url) : request;
++		for (const [key, failure] of failures) {
++			const target = await this.resolveMockFailure(failure);
++			const id = target?.id ?? key;
++			if (id === request || id === file || (!bare && target?.url === url)) throw failure.error;
++			if (bare && failure.specifier === raw && target && (await this.resolveId(raw, importer).catch(() => null))?.id === target.id) throw failure.error;
 +		}
  	}
  	findMockRedirect(mockPath, external, rawId) {
  		return findMockRedirect(this.root, mockPath, external, rawId);
-@@ -243,6 +286,10 @@ const windowsSlashRE = /\\/g;
+@@ -243,6 +287,11 @@ const windowsSlashRE = /\\/g;
  function slash(p) {
  	return p.replace(windowsSlashRE, "/");
  }
 +function mockRequestId(id, importer) {
 +	const raw = normalizeModuleId(unwrapId(id));
++	if (isBareImport(raw) && !isBuiltin(raw)) return `${normalizeModuleId(importer ?? "")}\0${raw}`;
 +	return importer && /^\.{1,2}\//.test(raw) ? join(normalizeModuleId(importer), "..", raw) : raw;
 +}
  function groupByConsecutiveAction(mocks) {
  	const groups = [];
  	for (const mock of mocks) {
-@@ -868,9 +915,11 @@ function startVitestModuleRunner(options) {
+@@ -868,9 +917,11 @@ function startVitestModuleRunner(options) {
  				const rawId = unwrapId(id);
  				resolvingModules.add(rawId);
  				try {

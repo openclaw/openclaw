@@ -259,3 +259,46 @@ it.each([
     }
   },
 );
+
+it("isolates a failed mock across installed copies of the same package", async () => {
+  const root = tempDirs.make("vitest-copies-", import.meta.dirname);
+  async function install(copy: string): Promise<{
+    register: () => void;
+    clear: () => void;
+    load: () => Promise<{ default: string }>;
+  }> {
+    const dir = path.join(root, copy);
+    const dep = path.join(dir, "node_modules", "example-dep");
+    fs.mkdirSync(dep, { recursive: true });
+    fs.writeFileSync(path.join(dep, "package.json"), '{"exports":"./index.mjs"}');
+    fs.writeFileSync(path.join(dep, "index.mjs"), `export default ${JSON.stringify(copy)};`);
+    const helper = path.join(dir, "helper.ts");
+    fs.writeFileSync(
+      helper,
+      `import { vi } from "vitest";
+       const id = "example-dep";
+       export const register = () => vi.doMock(id);
+       export const clear = () => vi.doUnmock(id);
+       export const load = () => import(id);`,
+    );
+    return import(helper);
+  }
+  const first = await install("first");
+  const second = await install("second");
+  const loadFirst = () => import(path.join(root, "first/node_modules/example-dep/index.mjs"));
+  const failure = new Error("first copy registration failed");
+  using resolver = vi.spyOn(__vitest_mocker__, "resolveId");
+  resolver.mockRejectedValueOnce(failure);
+  first.register();
+  try {
+    await expect(__vitest_mocker__.resolveMocks()).rejects.toBe(failure);
+    await expect.soft(second.load()).resolves.toMatchObject({ default: "second" });
+    second.clear();
+    await expect.soft(__vitest_mocker__.resolveMocks()).rejects.toBe(failure);
+    await expect.soft(loadFirst()).rejects.toThrow(failure.message);
+  } finally {
+    first.clear();
+    await __vitest_mocker__.resolveMocks();
+  }
+  await expect(loadFirst()).resolves.toMatchObject({ default: "first" });
+});
