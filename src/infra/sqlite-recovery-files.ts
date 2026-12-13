@@ -2,6 +2,11 @@
 import fs from "node:fs";
 import { resolveSqliteDatabaseFilePaths } from "./sqlite-files.js";
 
+type SqliteRecoveryMove = {
+  destinationPath: string;
+  sourcePath: string;
+};
+
 export function moveSqliteFilesAside(
   sqlitePath: string,
   assertCurrent: () => void,
@@ -62,6 +67,59 @@ export function moveSqliteFilesAside(
   };
 }
 
+export function restoreSqliteFilesAside(
+  sqlitePath: string,
+  movedFiles: readonly string[],
+  assertCurrent: () => void,
+): void {
+  const sourcePaths = resolveSqliteDatabaseFilePaths(sqlitePath);
+  const moves = movedFiles.map((destinationPath) => {
+    const sourcePath = sourcePaths.find((candidate) =>
+      destinationPath.startsWith(`${candidate}.corrupt-`),
+    );
+    if (!sourcePath) {
+      throw new Error(`Unknown preserved SQLite recovery path: ${destinationPath}`);
+    }
+    return { destinationPath, sourcePath };
+  });
+  const ordered = moves.toSorted((left, right) => {
+    if (left.sourcePath === sqlitePath) {
+      return -1;
+    }
+    if (right.sourcePath === sqlitePath) {
+      return 1;
+    }
+    return left.sourcePath.localeCompare(right.sourcePath);
+  });
+  const restoreErrors: unknown[] = [];
+  const preservedPaths: string[] = [];
+  for (let index = 0; index < ordered.length; index += 1) {
+    const move = ordered[index]!;
+    try {
+      assertCurrent();
+      if (fs.lstatSync(move.sourcePath, { throwIfNoEntry: false })) {
+        throw new Error(`restore source was recreated: ${move.sourcePath}`);
+      }
+      fs.renameSync(move.destinationPath, move.sourcePath);
+    } catch (error) {
+      restoreErrors.push(error);
+      preservedPaths.push(move.destinationPath);
+      if (move.sourcePath === sqlitePath) {
+        preservedPaths.push(
+          ...ordered.slice(index + 1).map((remaining) => remaining.destinationPath),
+        );
+        break;
+      }
+    }
+  }
+  if (restoreErrors.length > 0) {
+    const details = restoreErrors.map((error) => String(error)).join("; ");
+    throw new Error(
+      `Could not restore the preserved SQLite file set to ${sqlitePath}; restore failures: ${details}. Preserved recovery files: ${preservedPaths.join(", ")}`,
+    );
+  }
+}
+
 export function inspectSqliteRecoveryFiles(sqlitePath: string): {
   existing: string[];
   missing: string[];
@@ -81,9 +139,7 @@ export function inspectSqliteRecoveryFiles(sqlitePath: string): {
   return { existing, missing };
 }
 
-export function planSqliteRecoveryMoves(
-  sourcePaths: readonly string[],
-): Array<{ destinationPath: string; sourcePath: string }> {
+export function planSqliteRecoveryMoves(sourcePaths: readonly string[]): SqliteRecoveryMove[] {
   const timestampSuffix = `.corrupt-${Date.now()}`;
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const suffix = attempt === 0 ? timestampSuffix : `${timestampSuffix}.${attempt}`;

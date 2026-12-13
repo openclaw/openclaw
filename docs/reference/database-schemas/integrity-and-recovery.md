@@ -1639,6 +1639,25 @@ the underlying database error.
 
 A recorded corruption refusal makes opens fail fast instead of rescanning. Restore the database from a backup or repair it, then run `openclaw doctor --fix` to clear the quarantine record. Doctor reports an explicit error if the quarantine record itself cannot be cleared; rerun it until it reports clean.
 
+### Client credentials are preserved before replacement
+
+`client/credentials.sqlite` holds this host's private device identities and native
+client tokens. If it fails SQLite integrity verification, credential-backed requests
+are refused with an actionable repair message instead of repeating the raw integrity
+error on every request. `openclaw doctor --fix` inspects the file read-only first.
+With explicit repair approval (`--fix --yes`, or the interactive repair prompt),
+Doctor moves the complete file set aside with a `.corrupt-<timestamp>` suffix,
+writes a `.diagnostic.json` record beside it, and creates a fresh local store
+bound to the existing shared database. The damaged bytes are never deleted or
+edited.
+
+Replacement creates new local identities, so clients on this host must pair again.
+Pairing records for remote devices remain in the shared database. To roll back,
+stop the Gateway, remove the replacement store, and rename the preserved files
+back to their original names; the replacement's receipt is in the new store, not
+in the preserved file. Without repair approval, Doctor leaves the damaged file
+unchanged and reports the path and recovery command.
+
 If an agent database cannot be repaired by `doctor --fix`, stop the Gateway, back up
 the database and its SQLite sidecars, and run
 `openclaw doctor --session-sqlite recover --session-sqlite-agent <id>` against the

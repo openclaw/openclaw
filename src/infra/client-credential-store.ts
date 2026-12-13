@@ -32,8 +32,16 @@ import {
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
 } from "./sqlite-database-admission.js";
-import { isSqliteLockError, sqliteExtendedResultCode } from "./sqlite-error-diagnostics.js";
-import { assertSqliteIntegrity } from "./sqlite-integrity.js";
+import {
+  isSqliteCorruptionError,
+  isSqliteLockError,
+  sqliteExtendedResultCode,
+} from "./sqlite-error-diagnostics.js";
+import {
+  assertSqliteIntegrity,
+  isTerminalSqliteIntegrityError,
+  SqliteIntegrityError,
+} from "./sqlite-integrity.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { assertSqliteSchemaContains } from "./sqlite-schema-contract.js";
 import {
@@ -63,6 +71,42 @@ const admittedFiles = resolveGlobalSingleton(
   () => new Map<string, { identity: string; version: number }>(),
   (files) => files.clear(),
 );
+// A failed full integrity check must not run again on every credential request.
+const damagedFiles = resolveGlobalSingleton(
+  Symbol.for("openclaw.clientCredentialDamagedFiles"),
+  () => new Map<string, { identity: string; error: ClientCredentialStoreDamagedError }>(),
+  (files) => files.clear(),
+);
+
+/** The damaged-store refusal omits raw SQLite diagnostic text from client-visible errors. */
+export class ClientCredentialStoreDamagedError extends SqliteIntegrityError {
+  readonly path: string;
+
+  constructor(pathname: string, findings?: readonly unknown[], cause?: unknown) {
+    super(
+      `Client credentials at ${pathname} failed SQLite integrity verification. The Gateway cannot use credential-backed features until this store is repaired. Stop the Gateway and run "openclaw doctor --fix" to preserve and repair it. Repair may create new local identities that require pairing again.`,
+      cause,
+      findings,
+    );
+    this.name = "ClientCredentialStoreDamagedError";
+    this.path = pathname;
+  }
+}
+
+function readCredentialStoreFileIdentity(pathname: string): string | undefined {
+  const stat = fs.statSync(pathname, { bigint: true, throwIfNoEntry: false });
+  return stat
+    ? `${stat.dev}:${stat.ino}:${readDatabaseIdentityBirthtime(stat)}:${stat.size}:${stat.mtimeMs}`
+    : undefined;
+}
+
+function isDamagingIntegrityFailure(error: unknown): boolean {
+  return (
+    isSqliteCorruptionError(error) ||
+    (error instanceof SqliteIntegrityError && isTerminalSqliteIntegrityError(error))
+  );
+}
+
 class ClientCredentialBusyError extends Error {
   constructor() {
     super("Client credential owner is busy.");
@@ -222,6 +266,15 @@ function* openClientCredentialCustodySteps(
   if (retainedPaths.has(custodyKey)) {
     throw new ClientCredentialBusyError();
   }
+  {
+    const damaged = damagedFiles.get(custodyKey);
+    if (damaged) {
+      if (damaged.identity === readCredentialStoreFileIdentity(pathname)) {
+        throw damaged.error;
+      }
+      damagedFiles.delete(custodyKey);
+    }
+  }
   if (options.migration) {
     admittedFiles.delete(custodyKey);
   }
@@ -282,13 +335,25 @@ function* openClientCredentialCustodySteps(
           timeout: options.timeoutMs ?? 5000,
         });
     const database = db;
-    if (
-      // sqlite-allow-raw -- Read native journal policy before admission.
-      db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete"
-    ) {
-      throw new Error(
-        "Client credentials require DELETE journal mode for exclusive owner custody.",
-      );
+    try {
+      if (
+        // sqlite-allow-raw -- Read native journal policy before admission.
+        db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete"
+      ) {
+        throw new Error(
+          "Client credentials require DELETE journal mode for exclusive owner custody.",
+        );
+      }
+    } catch (error) {
+      if (!isDamagingIntegrityFailure(error)) {
+        throw error;
+      }
+      const damaged = new ClientCredentialStoreDamagedError(pathname, undefined, error);
+      damagedFiles.set(custodyKey, {
+        identity: readCredentialStoreFileIdentity(pathname) ?? identity,
+        error: damaged,
+      });
+      throw damaged;
     }
     physicalClose = () => {
       if (!closed) {
@@ -336,29 +401,47 @@ function* openClientCredentialCustodySteps(
             cached?.identity !== identity ||
             cached.version !== CLIENT_CREDENTIAL_SCHEMA_VERSION
           ) {
-            const version = readSqliteUserVersion(database);
-            if (
-              version === 0 &&
-              !database.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").get() // sqlite-allow-raw -- Bootstrap only an empty native catalog.
-            ) {
-              if (!createIfMissing) {
-                throw new Error("Client credential store is empty; run openclaw doctor --fix.");
-              }
-              database.exec(CLIENT_CREDENTIAL_SCHEMA_SQL); // sqlite-allow-raw -- Canonical first-use schema DDL.
-              initialized = true;
-              writeSqliteUserVersion(database, CLIENT_CREDENTIAL_SCHEMA_VERSION);
-            } else {
-              if (version !== CLIENT_CREDENTIAL_SCHEMA_VERSION) {
-                throw new Error(
-                  `Client credentials have unsupported schema version ${String(version)}. Use a compatible OpenClaw version.`,
+            try {
+              const version = readSqliteUserVersion(database);
+              if (
+                version === 0 &&
+                !database
+                  .prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")
+                  .get() // sqlite-allow-raw -- Bootstrap only an empty native catalog.
+              ) {
+                if (!createIfMissing) {
+                  throw new Error("Client credential store is empty; run openclaw doctor --fix.");
+                }
+                database.exec(CLIENT_CREDENTIAL_SCHEMA_SQL); // sqlite-allow-raw -- Canonical first-use schema DDL.
+                initialized = true;
+                writeSqliteUserVersion(database, CLIENT_CREDENTIAL_SCHEMA_VERSION);
+              } else {
+                if (version !== CLIENT_CREDENTIAL_SCHEMA_VERSION) {
+                  throw new Error(
+                    `Client credentials have unsupported schema version ${String(version)}. Use a compatible OpenClaw version.`,
+                  );
+                }
+                assertSqliteSchemaContains(
+                  database,
+                  "Client credentials",
+                  CLIENT_CREDENTIAL_SCHEMA_SQL,
                 );
+                assertSqliteIntegrity(database, "Client credentials");
               }
-              assertSqliteSchemaContains(
-                database,
-                "Client credentials",
-                CLIENT_CREDENTIAL_SCHEMA_SQL,
+            } catch (error) {
+              if (!isDamagingIntegrityFailure(error)) {
+                throw error;
+              }
+              const damaged = new ClientCredentialStoreDamagedError(
+                pathname,
+                error instanceof SqliteIntegrityError ? error.findings : undefined,
+                error,
               );
-              assertSqliteIntegrity(database, "Client credentials");
+              damagedFiles.set(custodyKey, {
+                identity: readCredentialStoreFileIdentity(pathname) ?? identity,
+                error: damaged,
+              });
+              throw damaged;
             }
             publishSqliteDatabaseAdmission(database, schemaAdmission, true);
           }
@@ -386,6 +469,7 @@ function* openClientCredentialCustodySteps(
         admit: () => transaction(() => execute(database)),
       };
     }
+    damagedFiles.delete(custodyKey);
     if (!options.migration) {
       admittedFiles.set(custodyKey, { identity, version: CLIENT_CREDENTIAL_SCHEMA_VERSION });
     }
