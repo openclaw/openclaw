@@ -49,7 +49,7 @@ import {
   createProbeProofConfig,
   probeProofAgentDir,
   writeProbeProofCooldown,
-} from "./repro-cooldown-probe-support.js";
+} from "./repro-cooldown-probe.test-support.js";
 import {
   WorkerRunnerCapacityError,
   WorkerRunnerUnavailableError,

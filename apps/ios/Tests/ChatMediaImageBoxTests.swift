@@ -259,6 +259,38 @@ struct ChatMediaImageBoxTests {
         #expect(viewer.chrome.strip[3] == nil)
     }
 
+    @Test(.testWaitLimit) func `restored local photo skips fallback after display declines`() async throws {
+        let items = (0..<3).map {
+            ChatImageViewerItem(artifactId: "sent:photo-\($0).jpg:100", label: "Photo", title: nil, pixelSize: nil)
+        }
+        let counter = Counter()
+        let revisit = AsyncStream<Void>.makeStream()
+        defer { revisit.continuation.finish() }
+        let viewer = ChatImageViewerController(
+            items: items,
+            index: 0,
+            thumbnail: nil,
+            usesReducedThumbnails: true,
+            display: { id, rendition, _ in
+                if case .original = rendition, id == items[0].artifactId,
+                   counter.loads > 0 { revisit.continuation.yield() }
+                return false
+            },
+            load: { id in
+                if id == items[0].artifactId { counter.loads += 1 }
+                return .data(.init(data: Self.png, mimeType: "image/png"))
+            })
+        viewer.loadViewIfNeeded()
+        let original = try await Self.loadedImage(in: viewer)
+        viewer.showPage(2)
+        _ = try await Self.loadedImage(in: viewer)
+        viewer.showPage(0)
+        var visits = revisit.stream.makeAsyncIterator()
+        _ = await visits.next()
+        #expect(viewer.chrome.shareImage === original)
+        #expect(counter.loads == 1)
+    }
+
     @Test func `returning to a discarded page reuses its completed image`() async throws {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
