@@ -176,9 +176,82 @@ describe("meeting transcript library", () => {
     refreshing = true;
     button(page, "Refresh").click();
     await waitForSolid(() => expect(page.textContent).toContain("Page too large"));
-    expect(reads.slice(3)).toEqual([[150, 100]]);
+    expect(reads.slice(3)).toEqual([
+      [150, 100],
+      [150, 50],
+    ]);
     expect(rows()).toHaveLength(151);
   });
+
+  it.each(["manual", "automatic"])(
+    "replaces an oversized accepted tail on %s refresh",
+    async (mode) => {
+      vi.useFakeTimers();
+      const secondHalf = deferred();
+      const reads: Array<[number, number]> = [];
+      const labels = Array.from({ length: 150 }, (_, i) => `Speech ${i}`);
+      let notes = "";
+      const request = vi.fn(async (method: string, params: { cursor?: string; limit?: number }) => {
+        if (method === "transcripts.list") {
+          return { sessions: [stoppedPage.session], nextCursor: null };
+        }
+        if (params.limit === undefined) {
+          return stoppedPage;
+        }
+        const start = Number(params.cursor ?? 0);
+        const end = start + params.limit;
+        reads.push([start, params.limit]);
+        const result = {
+          session: stoppedPage.session,
+          summary: { ...meetingPage.summary, markdown: notes },
+          utterances: labels.slice(start, end).map((label, i) => ({
+            sequence: start + i,
+            text: label + "|" + "x".repeat(10_300),
+          })),
+          nextCursor: end < labels.length ? String(end) : null,
+        };
+        if (new TextEncoder().encode(JSON.stringify(result)).byteLength > 1024 * 1024) {
+          throw oversizedSpeech();
+        }
+        if (start === 100) {
+          await secondHalf.promise;
+        }
+        return result;
+      });
+      const { page } = mount(request, "?selector=meeting&tab=transcript");
+      const rows = () =>
+        [...page.querySelectorAll(".transcripts-utterances p")].map(
+          (p) => p.textContent?.split("|", 1)[0],
+        );
+      const accepted = [...labels];
+      await waitForSolid(() => expect(rows()).toEqual(accepted));
+      expect(reads).toEqual([
+        [0, 50],
+        [50, 100],
+      ]);
+      notes = "n".repeat(24_000);
+      labels[50] = "Updated first half";
+      labels[149] = "Updated second half";
+      labels.push("New final utterance");
+      if (mode === "manual") {
+        button(page, "Refresh").click();
+      } else {
+        await vi.advanceTimersByTimeAsync(3_000);
+      }
+      await waitForSolid(() =>
+        expect(reads.slice(2)).toEqual([
+          [50, 100],
+          [50, 50],
+          [100, 50],
+        ]),
+      );
+      expect(rows()).toEqual(accepted);
+      secondHalf.resolve();
+      await waitForSolid(() => expect(rows()).toEqual(labels));
+      expect(reads.slice(5)).toEqual([[150, 50]]);
+      expect(page.textContent).not.toContain("Page too large");
+    },
+  );
 
   it("keeps smaller pages after an oversized continuation until the query changes", async () => {
     const reads: Array<[string | undefined, number]> = [];
