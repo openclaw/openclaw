@@ -102,31 +102,16 @@ struct ChatUserMessageStatus: View {
     }
 }
 
-/// An attachment on its way out. The ring covers transfer and message admission.
-struct ChatAttachmentSendOverlay: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let send: ChatUserSendPresentation
-    @State private var spins = false
+struct ChatAttachmentUploadIndicator: View {
+    static var label: Text {
+        Text("Uploading")
+    }
 
     var body: some View {
-        switch self.send.phase {
-        case .uploading:
-            Circle()
-                .trim(from: 0, to: 0.28)
-                .stroke(Color.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                .frame(width: 18, height: 18)
-                .rotationEffect(.degrees(self.spins ? 360 : 0))
-                .padding(7)
-                .background(Circle().fill(Color.black.opacity(0.45)))
-                .onAppear {
-                    guard !self.reduceMotion else { return }
-                    withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { self.spins = true }
-                }
-                .accessibilityElement()
-                .accessibilityLabel(Text("Uploading"))
-        case .sending, .queued, .notSent, .deliveryUnknown:
-            EmptyView()
-        }
+        ProgressView()
+            .controlSize(.mini)
+            .accessibilityLabel(Self.label)
+            .allowsHitTesting(false)
     }
 }
 #endif

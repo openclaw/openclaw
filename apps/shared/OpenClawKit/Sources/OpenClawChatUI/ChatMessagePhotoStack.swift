@@ -73,6 +73,7 @@ struct ChatMessagePhotoStack: View {
     @State private var failedPreviews: Set<String> = []
     @State private var retryGenerations: [String: Int] = [:]
     let album: ChatMessagePhotoAlbum
+    var isUploading = false
 
     /// Back cards turn the same way and peek only above and past the trailing edge of the cover,
     /// so the stack reads as one object leaning into the bubble's side.
@@ -139,13 +140,16 @@ struct ChatMessagePhotoStack: View {
                         }
                         .onDisappear { self.visits.removeValue(forKey: id)?.cancel() }
                 }
-                Text(label)
-                    .font(OpenClawChatTypography.footnote.weight(.medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.black.opacity(0.55), in: Capsule())
-                    .padding(10)
+                HStack(spacing: 5) {
+                    if self.isUploading { ChatAttachmentUploadIndicator().tint(.white) }
+                    Text(label)
+                        .font(OpenClawChatTypography.footnote.weight(.medium))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.black.opacity(0.55), in: Capsule())
+                .padding(10)
             }
             .padding(.trailing, Self.peek)
             .padding(.top, Self.peek)
@@ -153,6 +157,7 @@ struct ChatMessagePhotoStack: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+        .accessibilityValue(self.isUploading ? ChatAttachmentUploadIndicator.label : Text(verbatim: ""))
         .accessibilityHint(String(localized: "Opens the image full screen."))
     }
 

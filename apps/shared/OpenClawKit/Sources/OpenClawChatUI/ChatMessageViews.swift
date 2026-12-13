@@ -1047,9 +1047,6 @@ extension ChatMessageBubble {
             if let album {
                 self.photoStack(album)
                     .opacity(self.userBubbleAccessories?.send?.isPending == true ? ChatUIConstants.pendingOpacity : 1)
-                    .overlay {
-                        if let send = self.userBubbleAccessories?.send { ChatAttachmentSendOverlay(send: send) }
-                    }
             } else if images.count == 1 {
                 self.userAttachmentRow(images[0])
             } else if images.count > 1 {
@@ -1071,7 +1068,7 @@ extension ChatMessageBubble {
     }
 
     private func photoStack(_ album: ChatMessagePhotoAlbum) -> some View {
-        ChatMessagePhotoStack(album: album)
+        ChatMessagePhotoStack(album: album, isUploading: self.userBubbleAccessories?.send?.phase == .uploading)
             .id(album.pages.map(\.previewID))
             .id(self.inlineWidgetScope)
     }
@@ -1118,12 +1115,16 @@ extension ChatMessageBubble {
             imageTileSide: tileSide,
             messageAttachments: self.visibleInlineAttachments,
             localVideo: localVideo,
-            isSending: send != nil)
+            send: send)
             .opacity(send?.isPending == true ? ChatUIConstants.pendingOpacity : 1)
-            .overlay(alignment: isImage ? .center : .trailing) {
-                if let send {
-                    ChatAttachmentSendOverlay(send: send)
-                        .padding(.trailing, isImage ? 0 : 4)
+            .overlay(alignment: .bottomLeading) {
+                if isImage, send?.phase == .uploading {
+                    ChatAttachmentUploadIndicator()
+                        .tint(.white)
+                        .frame(width: 24, height: 22)
+                        .background(.black.opacity(0.55), in: Capsule())
+                        .padding(8)
+                        .allowsHitTesting(false)
                 }
             }
     }
@@ -1149,7 +1150,7 @@ private struct AttachmentRow: View {
     #if os(iOS)
     var localVideo: OpenClawPendingAttachment?
     /// The message is on its way out, so a photo without bytes is still preparing.
-    var isSending = false
+    var send: ChatUserSendPresentation?
     #endif
 
     /// Whether a user's attachment draws as an image (a managed artifact, or a sent photo) rather
@@ -1179,7 +1180,7 @@ private struct AttachmentRow: View {
             } else {
                 self.videoFileCard
             }
-        } else if self.isUser, self.isSending, self.att.mediaKind == .image,
+        } else if self.isUser, self.send != nil, self.att.mediaKind == .image,
                   !ChatUserImageSource.isRenderable(self.att)
         {
             // Still preparing: the photo's box, still, until the bytes arrive.
@@ -1309,10 +1310,15 @@ private struct AttachmentRow: View {
 
     private var fallbackRow: some View {
         HStack(spacing: 8) {
-            OpenClawChatPickerAttachmentMetadata.glyph(
-                mimeType: self.att.mimeType ?? "",
-                fileName: self.att.fileName ?? "")
-                .accessibilityHidden(true)
+            #if os(iOS)
+            if self.send?.phase == .uploading {
+                self.fileGlyph.hidden().overlay { ChatAttachmentUploadIndicator() }
+            } else {
+                self.fileGlyph
+            }
+            #else
+            self.fileGlyph
+            #endif
             VStack(alignment: .leading, spacing: 2) {
                 Text(self.isAudio && self.att.durationSeconds != nil && self.att.url == nil
                     ? String(localized: "Voice note") : self.attachmentLabel)
@@ -1338,6 +1344,11 @@ private struct AttachmentRow: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         // Name and size read as one card.
         .accessibilityElement(children: .combine)
+    }
+
+    private var fileGlyph: some View {
+        OpenClawChatPickerAttachmentMetadata.glyph(mimeType: self.att.mimeType ?? "", fileName: self.att.fileName ?? "")
+            .accessibilityHidden(true)
     }
 
     private var fallbackRowSurface: Color {
