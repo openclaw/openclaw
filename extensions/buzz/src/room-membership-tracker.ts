@@ -196,7 +196,8 @@ export async function createBuzzRoomMembershipTracker(params: {
   };
 
   const refreshMembership = async (room: Room, state: RefreshState): Promise<void> => {
-    const { channelId, signal } = room;
+    const { channelId, signal, restoring } = room;
+    const initial = memberships.get(channelId);
     let limit: BuzzRelayRateLimitError | undefined;
     for (const delayMs of MEMBERSHIP_REFRESH_DELAYS_MS) {
       const generation = state.generation;
@@ -214,17 +215,19 @@ export async function createBuzzRoomMembershipTracker(params: {
         if (signal.aborted) {
           throw error;
         }
-        if (room.restoring && error instanceof BuzzRelayRateLimitError) {
+        if (restoring && error instanceof BuzzRelayRateLimitError) {
           limit = error;
         }
-        continue;
       }
-      if (state.generation !== generation || !refreshed) {
+      if (state.generation !== generation) {
         continue;
       }
       const current = memberships.get(channelId);
-      if (current && isNewerBuzzRevision(current, refreshed)) {
+      if (current && isNewerBuzzRevision(current, refreshed ?? initial)) {
         refreshed = current;
+      }
+      if (!refreshed) {
+        continue;
       }
       reconcileMembership(refreshed);
       if (!pendingMemberships.has(channelId)) {
@@ -236,7 +239,7 @@ export async function createBuzzRoomMembershipTracker(params: {
     }
     const pending = pendingMemberships.get(channelId);
     const botPending = pending?.has(params.botPublicKey);
-    if (room.restoring?.phase === "confirming" && (limit || botPending)) {
+    if (restoring?.phase === "confirming" && (limit || botPending)) {
       stopRestoration(channelId, limit);
       return;
     }

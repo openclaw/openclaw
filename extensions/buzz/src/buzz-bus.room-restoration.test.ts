@@ -405,10 +405,18 @@ it.each(["before", "after"] as const)(
   },
 );
 
+function removeStoredRoster(roomId: string) {
+  const index = fixture.events.findIndex(
+    (row) => row.kind === 39002 && row.tags.some(([key, id]) => key === "d" && id === roomId),
+  );
+  expect(index).toBeGreaterThanOrEqual(0);
+  fixture.events.splice(index, 1);
+}
+
 async function exhaustRosterRetries(
   bus: Awaited<ReturnType<typeof startBus>>,
   snapshot: ReturnType<BuzzRelayFixture["pauseNextMembershipQuery"]>,
-  rateLimitedAttempts = 0,
+  final?: "stale" | "limited" | "empty" | "live",
 ) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   snapshot.release();
@@ -418,9 +426,12 @@ async function exhaustRosterRetries(
     const retry = fixture.pauseNextMembershipQuery();
     await vi.advanceTimersByTimeAsync(delay);
     await retry.started;
-    if (attempt < rateLimitedAttempts) {
+    if (final && (attempt < 3 || final === "limited")) {
       retry.close("rate-limited: retry after 250ms");
     } else {
+      if (final === "live") {
+        publishBotRole(fixture.roomId, "bot", skipped.createdAt + 3);
+      }
       retry.release();
     }
     await bus.refreshDirectory();
@@ -432,9 +443,6 @@ it.each(["delayed grant", "sender removal"] as const)(
   "retires only the restored room after empty roster confirmations with a %s",
   async (scenario) => {
     const { roomId, senderPublicKey } = fixture;
-    const roster = fixture.events.find(
-      (row) => row.kind === 39002 && row.tags.some(([key, id]) => key === "d" && id === roomId),
-    )!;
     const unavailable = vi.fn<(error: Error) => void>();
     const healthy = randomUUID();
     publishBotRole(healthy, "bot", skipped.createdAt);
@@ -460,7 +468,7 @@ it.each(["delayed grant", "sender removal"] as const)(
       await bus.refreshDirectory();
       expect(fatal).toEqual([]);
     }
-    fixture.events.splice(fixture.events.indexOf(roster), 1);
+    removeStoredRoster(roomId);
     const snapshot = fixture.pauseNextMembershipQuery();
     history.release();
     await snapshot.started;
@@ -491,8 +499,8 @@ it.each(["delayed grant", "sender removal"] as const)(
   },
 );
 
-it.each(["stale roster", "rate limit"])(
-  "keeps other rooms connected when the final Bot rejoin check returns a %s",
+it.each(["stale", "limited", "empty", "live"] as const)(
+  "keeps other rooms connected when the final Bot rejoin check is %s",
   async (last) => {
     const { roomId, botPublicKey } = fixture;
     const unavailable = vi.fn<(error: Error) => void>();
@@ -502,17 +510,27 @@ it.each(["stale roster", "rate limit"])(
     publishArchive(roomId);
     await bus.refreshDirectory();
     memberChange("member_joined", 2, botPublicKey);
+    fixture.sendMessage("held", skipped.createdAt + 4);
     const snapshot = await restoreToReconciliation(bus);
-    await exhaustRosterRetries(bus, snapshot, last === "rate limit" ? 4 : 3);
+    if (last === "empty" || last === "live") {
+      removeStoredRoster(roomId);
+    }
+    await exhaustRosterRetries(bus, snapshot, last);
     expect(fatal).toEqual([]);
-    expect(unavailable).toHaveBeenCalledOnce();
     await bus.sendText({ channelId: healthy, text: "still online" });
-    expect(fixture.hasSubscription(roomSubscriptionIds(roomId).at(-1)!)).toBe(false);
     expect(fixture.authenticatedSessions()).toBe(1);
+    expect(fixture.hasSubscription(roomSubscriptionIds(roomId).at(-1)!)).toBe(last === "live");
+    if (last === "live") {
+      expect(unavailable).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(messages).toEqual(["held"]));
+    } else {
+      expect(unavailable).toHaveBeenCalledOnce();
+      expect(messages).toEqual([]);
+    }
   },
 );
 
-it.each(["metadata", "roster", "rejoin", "subscription"] as const)(
+it.each(["metadata", "roster", "rejoin", "removal", "subscription"] as const)(
   "honors a %s rate limit without disconnecting other rooms",
   async (step) => {
     const { roomId } = fixture;
@@ -521,21 +539,24 @@ it.each(["metadata", "roster", "rejoin", "subscription"] as const)(
     const bus = await startBus({ channelIds: [healthy, roomId] });
     publishArchive(roomId);
     await bus.refreshDirectory();
-    fixture.sendMessage("held", skipped.createdAt + 2);
+    if (step !== "removal") {
+      fixture.sendMessage("held", skipped.createdAt + 2);
+    }
     const pause = {
       metadata: fixture.pauseNextRoomMetadata,
       roster: fixture.pauseNextMembershipQuery,
       rejoin: fixture.pauseNextMembershipQuery,
+      removal: fixture.pauseNextMembershipQuery,
       subscription: fixture.pauseNextRoomHistory,
     }[step];
     let snapshot: ReturnType<typeof pause>;
-    if (step === "rejoin") {
-      memberChange("member_joined", 2);
+    if (step === "rejoin" || step === "removal") {
+      memberChange(step === "removal" ? "member_removed" : "member_joined", 2);
       const confirmation = await restoreToReconciliation(bus);
       snapshot = pause();
       confirmation.release();
       await snapshot.started;
-      fixture.events.push(roomRoster(roomId, "bot", skipped.createdAt + 3));
+      fixture.events.push(roomRoster(roomId, "bot", skipped.createdAt + 3, step !== "removal"));
     } else if (step === "roster") {
       snapshot = await restoreToReconciliation(bus);
     } else if (step === "metadata") {
@@ -560,7 +581,12 @@ it.each(["metadata", "roster", "rejoin", "subscription"] as const)(
     await retry.started;
     vi.useRealTimers();
     retry.release();
-    await vi.waitFor(() => expect(messages).toEqual(["held"]));
+    if (step === "removal") {
+      await bus.refreshDirectory();
+      expect(bus.directory.isMember(roomId, fixture.senderPublicKey)).toBe(false);
+    } else {
+      await vi.waitFor(() => expect(messages).toEqual(["held"]));
+    }
     expect(fixture.authenticatedSessions()).toBe(1);
   },
 );
