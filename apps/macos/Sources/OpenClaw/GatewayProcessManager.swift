@@ -611,9 +611,13 @@ final class GatewayProcessManager {
             guard canAttach(), await self.recoveryListenerPresence(port) == .present, canAttach(),
                   let listener = await PortGuardian.shared.describe(port: port), canAttach()
             else { return }
-            if self.reportsActiveGateway, listener.pid == self.lastObservedGatewayPID {
-                self.pendingExternalSnapshot = nil
-                return
+            if self.reportsActiveGateway, let previousPID = self.lastObservedGatewayPID {
+                guard listener.pid != previousPID else {
+                    self.pendingExternalSnapshot = nil
+                    return
+                }
+                self.existingGatewayDetails = nil
+                self.status = .stopped
             }
             let context = self.gatewayReadinessContext(
                 purpose: .attach, port: port, generation: receipt.generation, readinessPID: listener.pid)

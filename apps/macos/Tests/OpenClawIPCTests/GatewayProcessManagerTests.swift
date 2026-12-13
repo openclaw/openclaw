@@ -124,7 +124,7 @@ struct GatewayProcessManagerTests {
     }
 
     @Test(.testWaitLimit, arguments: [
-        "outage", "replacement", "fast-return", "late-ready", "failed-audit",
+        "outage", "replacement", "fast-return", "late-ready", "fast-late-ready", "overlapping-absence", "failed-audit",
         "invalid-before-probe", "invalid-during-wait", "retry-during-wait",
     ])
     func `app recovery waits for an external Gateway to return without launching a child`(scenario: String) async throws {
@@ -136,6 +136,9 @@ struct GatewayProcessManagerTests {
             childStarts += 1
             throw CocoaError(.userCancelled)
         })
+        let lateReady = scenario == "late-ready" || scenario == "fast-late-ready"
+        let fastReturn = scenario == "fast-return" || scenario == "fast-late-ready"
+        let overlappingAbsence = scenario == "overlapping-absence"
         let replacementListening = Mutex(false)
         let firstReplacementHealth = AsyncTestGate()
         let replacementHealthRequests = Mutex(0)
@@ -143,7 +146,7 @@ struct GatewayProcessManagerTests {
             guard replacementListening.withLock({ $0 }) else { return self.gatewayTask(healthSucceedsAfter: 0) }
             return self.gatewayTask(
                 healthSucceedsAfter: 0,
-                coreReadyAfter: scenario == "late-ready" ? 1 : nil,
+                coreReadyAfter: lateReady ? 1 : nil,
                 firstHealthRequest: firstReplacementHealth,
                 onHealthRequest: { replacementHealthRequests.withLock { $0 += 1 } })
         }
@@ -202,10 +205,21 @@ struct GatewayProcessManagerTests {
             }
             var generation = manager.gatewayStartGeneration
             var emptyProbes = 0
-            manager.recoveryListenerPresence = { _ in
+            let absenceCaptured = AsyncTestGate()
+            let releaseAbsence = AsyncTestGate()
+            defer { releaseAbsence.open() }
+            manager.recoveryListenerPresence = { [weak manager] _ in
                 guard replacementListening.withLock({ $0 }) else {
                     emptyProbes += 1
+                    if overlappingAbsence {
+                        // The old lookup already saw an empty port; delay delivery, not the lookup itself.
+                        absenceCaptured.open()
+                        await releaseAbsence.wait()
+                    }
                     return .absent
+                }
+                if overlappingAbsence {
+                    #expect(manager?.status == .stopped, "The hello must join publication of the old absence")
                 }
                 return PortGuardian.recoveryListenerPresence(from: .init(
                     stdout: "p4545\nf12\n", stderr: "", exitCode: 0, timedOut: false, success: true,
@@ -242,7 +256,7 @@ struct GatewayProcessManagerTests {
                 generation = manager.gatewayStartGeneration
             }
             let outageSteps: [Int] = switch scenario {
-            case "fast-return": []
+            case "fast-return", "fast-late-ready", "overlapping-absence": []
             case "outage": [20, 20, 20]
             default: [60]
             }
@@ -257,6 +271,15 @@ struct GatewayProcessManagerTests {
                 clock.advance(by: .seconds(seconds))
             }
 
+            var priorAbsence: Task<Void, Never>?
+            if overlappingAbsence {
+                manager.setActive(true, source: .recovery)
+                priorAbsence = try #require(manager.gatewayStartTask)
+                try await absenceCaptured.wait("old recovery lookup to capture the absent listener")
+                try #require(emptyProbes == 1)
+                clock.advance(by: .seconds(60))
+            }
+
             // Retire the first hello before subscribing; only the replacement handshake can reattach.
             let originalSocket = try #require(session.latestTask())
             let originalSocketCount = session.snapshotMakeCount()
@@ -264,24 +287,49 @@ struct GatewayProcessManagerTests {
             #expect(!connection.hasConnectedServer)
             manager._testClearControlChannelRefreshForces()
             let control = ControlChannel(gateway: connection, processManager: manager, endpointRevision: { 1 })
-            await PortGuardian.shared.setTestingDescriptor(self.gatewayDescriptor(pid: 4545), forPort: port)
-            replacementListening.withLock { $0 = true }
             do {
-                if scenario == "fast-return" {
+                // The debug subscriber barrier uses a non-cancellable continuation. On suite timeout only,
+                // register a temporary subscriber to drain it; never issue a handshake after cancellation.
+                await withTaskCancellationHandler {
+                    await connection._test_waitForSubscriber()
+                } onCancel: {
+                    Task { _ = await connection.subscribe() }
+                }
+                try Task.checkCancellation()
+                await PortGuardian.shared.setTestingDescriptor(self.gatewayDescriptor(pid: 4545), forPort: port)
+                replacementListening.withLock { $0 = true }
+                if fastReturn {
                     try #require(displaysAttachedPID(4343))
                     #expect(emptyProbes == 0)
                 }
                 // A non-health request opens the replacement socket; its hello owns the first health probe.
                 _ = try await connection.request(method: "status", params: nil, retryTransportFailures: false)
-                if scenario == "late-ready" {
+                if let priorAbsence {
+                    try await TestWait.observed("live replacement hello delivered while the old lookup is held") {
+                        control.state == .connected
+                    }
+                    let helloProbe = try #require(manager.gatewayStartTask)
+                    try #require(helloProbe != priorAbsence)
+                    #expect(displaysAttachedPID(4343))
+                    #expect(replacementHealthRequests.withLock { $0 } == 0)
+                    releaseAbsence.open()
+                }
+                if lateReady {
                     try await firstReplacementHealth.wait("replacement hello's readiness probe")
                     if let probe = manager.gatewayStartTask {
                         try await TestWait.value(of: probe, "one-shot hello probe to finish")
                     }
                     await manager.waitForStartupAttempt()
+                    try #require(manager.status == .stopped)
+                    #expect(manager.existingGatewayDetails == nil)
+                    #expect(manager.gatewayOwnership?.installation == .external)
                     clock.advance(by: .seconds(7))
                     try #require(manager.status == .stopped)
+                    #expect(manager.existingGatewayDetails == nil)
+                    #expect(manager.gatewayOwnership?.port == port)
+                    #expect(manager.gatewayOwnership?.installation == .external)
                     #expect(childStarts == 0)
+                    if fastReturn { #expect(emptyProbes == 0) }
                     #expect(replacementHealthRequests.withLock { $0 } == 1)
                     // HealthStore reads this same lease later; no activation, retry or second hello.
                     let lease = try #require(await connection.captureServerLease())
@@ -296,17 +344,23 @@ struct GatewayProcessManagerTests {
                 #expect(connection.connectedEndpointRevision == 1)
                 #expect(control.state == .connected)
                 #expect(session.snapshotMakeCount() == originalSocketCount + 1)
-                #expect(replacementHealthRequests.withLock { $0 } == (scenario == "late-ready" ? 2 : 1))
+                #expect(replacementHealthRequests.withLock { $0 } == (lateReady ? 2 : 1))
+                if overlappingAbsence { #expect(emptyProbes == 1) }
                 #expect(manager.gatewayOwnership?.port == port)
                 #expect(manager._testControlChannelRefreshForces().isEmpty)
                 #expect(manager.gatewayOwnership?.installation == .external)
                 #expect(manager.gatewayStartGeneration == generation)
                 #expect(childStarts == 0)
             } catch {
+                releaseAbsence.open()
                 await control.disconnect()
                 throw error
             }
             await control.disconnect()
+            if overlappingAbsence || scenario == "fast-late-ready" {
+                await PortGuardian.shared.setTestingDescriptor(nil, forPort: port)
+                return
+            }
 
             // Exercise explicit Stop/Retry during a second outage, after the snapshot-driven return.
             manager.recoveryListenerPresence = { _ in .absent }
