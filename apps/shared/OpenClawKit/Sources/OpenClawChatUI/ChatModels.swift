@@ -574,6 +574,8 @@ public struct OpenClawChatInputProvenance: Codable, Hashable, Sendable {
     public let sourceSessionKey: String?
     public let sourceChannel: String?
     public let sourceTool: String?
+    public let jobId: String?
+    public let runId: String?
 
     // periphery:ignore - package tests construct provenance fixtures; app consumers decode this payload.
     public init(
@@ -581,8 +583,12 @@ public struct OpenClawChatInputProvenance: Codable, Hashable, Sendable {
         originSessionId: String? = nil,
         sourceSessionKey: String? = nil,
         sourceChannel: String? = nil,
-        sourceTool: String? = nil)
+        sourceTool: String? = nil,
+        jobId: String? = nil,
+        runId: String? = nil)
     {
+        self.jobId = jobId
+        self.runId = runId
         self.kind = kind
         self.originSessionId = originSessionId
         self.sourceSessionKey = sourceSessionKey

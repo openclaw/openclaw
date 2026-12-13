@@ -128,6 +128,32 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(model.forwardedSource(for: forwarded), ChatForwardedSource(name: "Field notes", link: link))
     }
 
+    func testForwardedOriginDistinguishesScheduledRunsAndKeepsTheMessageAuthor() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let key = "agent:main:cron:daily:run:today"
+        func row(_ metadata: String, role: String = "assistant") throws -> OpenClawChatMessage {
+            try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+            {"role":"\(role)","content":"Two reviews are ready.",\(metadata)}
+            """.utf8))
+        }
+        let sender = #""senderSession":{"sessionKey":"\#(key)","label":"Morning digest"}"#
+        let cron = try row("""
+        \(sender),"provenance":{"kind":"internal_system","sourceTool":"cron","jobId":"daily","runId":"today",\
+        "sourceSessionKey":"\(key)"}
+        """)
+        let source = try XCTUnwrap(model.forwardedSource(for: cron))
+        XCTAssertTrue(source.isAutomation)
+        XCTAssertEqual(source.name, "Morning digest")
+        XCTAssertEqual(source.link?.reference, .key(key))
+        let incomplete = try row(#""provenance":{"kind":"internal_system","sourceTool":"cron"}"#)
+        XCTAssertNil(model.forwardedSource(for: incomplete))
+        let person = try row(sender, role: "user")
+        XCTAssertEqual(model.forwardedSource(for: person)?.name, "Morning digest")
+        XCTAssertEqual(person.role, "user")
+        XCTAssertFalse(person.isForwardedTurnBoundary)
+    }
+
     func testHistoryReplayOnlyPublishesChangedNarration() {
         let model = self.model()
         defer { model.detachTransport() }
