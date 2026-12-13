@@ -1,18 +1,10 @@
-// Unlinking a claw (OCF-281): a ClawUnlink signed by the K_gw of the claw's current binding.
 import { hasValidSignature } from "./envelope.js";
 import type { ClawPin } from "./pin.js";
 import type { ClawUnlinkBody, ServerBindingBody, SignedStatement } from "./types.js";
 import { failure, type VerifyFailure } from "./verify.js";
 
-/** Result of {@link verifyClawUnlink} and {@link verifyClawUnlinkForPin}. */
 export type ClawUnlinkCheck = { ok: true; unlink: ClawUnlinkBody } | VerifyFailure;
 
-/**
- * Verifies a ClawUnlink against the claw's current binding, as Discovery stores it. Checks, in
- * order: signed by the binding's K_gw (`wrong_signer`, `bad_signature`); for the same claw
- * (`wrong_claw`); for exactly the current binding_seq: lower is a replay or an older key
- * (`rollback`), higher names a binding that was never published (`not_yet_valid`).
- */
 export async function verifyClawUnlink(
   statement: SignedStatement<"ClawUnlink">,
   binding: ServerBindingBody,
@@ -42,12 +34,6 @@ export async function verifyClawUnlink(
   return { ok: true, unlink: body };
 }
 
-/**
- * Verifies a ClawUnlink that Discovery serves with an `unlinked` error against a client pin:
- * signed by the K_gw the pin stored (`wrong_signer`, also for a pin without `k_gw`;
- * `bad_signature`), for the pinned claw (`wrong_claw`, also for a pin without `claw_id`), and not
- * for a binding older than the pin has seen (`rollback`). Only a verified unlink clears the pin.
- */
 export async function verifyClawUnlinkForPin(
   statement: SignedStatement<"ClawUnlink">,
   pin: ClawPin,

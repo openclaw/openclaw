@@ -62,7 +62,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // Removing the stylesheet banner leaves its document recovery waiting for browser events.
   cancelStaleChunkRecovery();
   await vi.advanceTimersByTimeAsync(0);
   vi.unstubAllGlobals();
@@ -363,7 +362,6 @@ describe("scheduleStaleChunkReload", () => {
 
   it("defers recovery in a reloaded document until the loop guard expires", async () => {
     const reload = vi.fn();
-    // A fresh document inherits only the persisted guard from the reload that created it.
     const storage = memoryStorage({ [GUARD_KEY]: guard(CONTROL_UI_BUILD_INFO.buildId) });
     const fetchMock = stubDocumentFetch(new Response(null, { status: 200 }));
     const pending = scheduleStaleChunkReload({ storage, reload });
@@ -730,7 +728,6 @@ describe("scheduleStaleChunkReload", () => {
     const dismissed = scheduleStaleChunkReload({ storage, reload });
     await vi.advanceTimersByTimeAsync(0);
     cancelStaleChunkRecovery(storage);
-    // The next failure arrives while the aborted probe is still in flight.
     const rearmed = scheduleStaleChunkReload({ storage, reload });
     heldProbe.resolve(new Response(null, { status: 503 }));
     await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_MS);
@@ -783,7 +780,6 @@ describe("retryStaleChunkReloadWhenReachable single-shot", () => {
       }
       const fetchMock = vi.fn<typeof fetch>(async (input) => {
         const target = new URL(input instanceof Request ? input.url : input, location);
-        // Canonical chat documents deliberately reject HEAD before reading a session.
         return new Response(null, {
           status: target.pathname === `${resourceBase}/index.html` ? 200 : 405,
         });
@@ -1014,8 +1010,6 @@ it("keeps probing past a wall-clock step before the wait deadline", async () => 
   const pending = retryStaleChunkReloadWhenReachable({ reload, timeoutMs: 5_000 });
   await vi.advanceTimersByTimeAsync(0);
   expect(probe).toHaveBeenCalledOnce();
-  // Wall time can move ahead while the tab is suspended, before its scheduled retry runs.
-  // The process-local wait window must survive the step; only its own deadline ends it.
   vi.setSystemTime(Date.now() + 10_000);
   await vi.advanceTimersByTimeAsync(1_000);
   expect(probe.mock.calls.length).toBeGreaterThan(1);

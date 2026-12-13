@@ -360,7 +360,6 @@ defineDiscordVoiceTests((h) => {
     await manager.autoJoin();
     await manager.destroy();
 
-    // The bot slot needs no REST lookup after the followed user was found.
     expect(client.rest.get).toHaveBeenCalledTimes(63);
     expect(h.joinVoiceChannelMock).toHaveBeenCalledWith(
       expect.objectContaining({ guildId: "g1", channelId: "1001" }),

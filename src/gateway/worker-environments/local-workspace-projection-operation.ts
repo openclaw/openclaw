@@ -43,7 +43,6 @@ export async function runLocalWorkspaceProjection<T>(
   owner.assertCurrent();
   options.onPhase?.("operation");
   let previous = store.get();
-  // A reset may recover its prior result; another session incarnation cannot adopt it.
   if (
     previous &&
     previous.session_id === owner.sessionId &&
@@ -90,7 +89,6 @@ export async function runLocalWorkspaceProjection<T>(
     (phase) => markPhase(phase),
   );
   if (options.archive && previous?.baseline_ref) {
-    // Integration and retirement share this lease. A recorded refusal needs no capture.
     await operations.assertArchiveReady();
   } else if (previous) {
     operations.current();
@@ -190,9 +188,6 @@ export async function runLocalWorkspaceProjection<T>(
     throw error;
   } finally {
     try {
-      // Retirement finished cleanup before removal could invalidate the old binding.
-      // Imports keep the guest frozen until journal settlement. Command exports may
-      // already have resumed after capture; their later journal touches canonical files only.
       if (!quiescence?.retired) {
         store.workerAuthority.assertCurrent?.();
       }
@@ -216,7 +211,6 @@ export async function runLocalWorkspaceProjection<T>(
       }
     } finally {
       if (previous && options.reason === "checkpoint") {
-        // Render the facts: plain journal output need not retain structured fields.
         log.info(
           `Local workspace checkpoint capture: worktree=${owner.worktree.id} path=${diagnostics.reason === "btrfs" ? "snapshot" : "paused"} reason=${diagnostics.reason}` +
             ` attemptedSnapshot=${diagnostics.copyMs !== undefined} cloneError=${diagnostics.cloneError ?? "-"}` +

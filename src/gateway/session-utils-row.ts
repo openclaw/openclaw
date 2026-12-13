@@ -98,7 +98,6 @@ export function readSessionRowInputs(params: {
   storePath: string;
   storeAgentId?: string;
   active?: boolean;
-  /** A supplied resident model avoids transcript reads; null uses only stored model facts. */
   activeModel?: { provider: string; model: string } | null;
   terminalModel?: { modelProvider: string; model: string } | null;
   store: Record<string, SessionEntry>;
@@ -171,7 +170,6 @@ export function readSessionRowInputs(params: {
         })
       : undefined;
   const { provider, model } = selectedModel ?? {};
-  // Display aliases do not change the selected route's catalog or runtime policy.
   const activeModel = resolveGatewaySessionActiveModel({
     cfg,
     active: params.active,
@@ -254,7 +252,6 @@ export function readSessionRowInputs(params: {
         thinkingProjection.agentRuntime,
       ),
       contextWindowProfile,
-      // Fast mode is a model property; a session without a model has none.
       fastModeState:
         provider && model
           ? resolveFastModeState({ cfg, provider, model, agentId, sessionEntry: entry })
@@ -329,8 +326,6 @@ export function materializeSessionRow(
   const { cfg, key, entry } = input;
   const observerDigest =
     entry?.observerDigest &&
-    // Strictly newer: a run end and restart can share a millisecond, and the
-    // prior run's digest must not project onto the replacement run.
     (entry.startedAt === undefined || entry.observerDigest.updatedAt > entry.startedAt)
       ? entry.observerDigest
       : undefined;
@@ -341,8 +336,6 @@ export function materializeSessionRow(
   const controlUiBasePath = normalizeControlUiBasePath(cfg.gateway?.controlUi?.basePath);
   const pinnedAt = isPinnableSessionEntry(key, entry) ? entry?.pinnedAt : undefined;
   const classification = sessionClassificationForRow(cfg, key, input.agentId, entry);
-  // Custody identifiers stay in storage for recovery; clients receive their friendly display name.
-  // Explicit human labels and ordinary conversations retain normal label precedence.
   const generatedPublicationLabel =
     classification.classification === "github-publication" &&
     /^github-publication-(?:[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/iu.test(
@@ -352,7 +345,6 @@ export function materializeSessionRow(
   const row: GatewaySessionRow = {
     key,
     sessionModelRevision: sessionModelRevision(entry, undefined, input.preparedRuntimeOwnership),
-    // Only explicitly requested summaries may clear swarm state in event merges.
     ...definedSessionRowField("swarm", input.includeSwarmSummary ? input.swarm : undefined),
     ...definedSessionRowField("visibility", entry ? (entry.visibility ?? "shared") : undefined),
     ...definedSessionRowField("incognito", entry?.incognito),
@@ -488,7 +480,6 @@ export function materializeSessionRow(
     ...definedSessionRowField("providerReview", projectSessionRowProviderReview(key, entry)),
     ...definedSessionRowField("lastRunId", entry?.lastRunId),
     ...definedSessionRowField("hasAutomation", input.hasAutomation),
-    // Navigation lineage is persisted; runtime control is exposed separately above.
     ...definedSessionRowField("parentSessionKey", entry?.parentSessionKey),
     ...definedSessionRowField("parentSessionId", entry?.parentSessionId),
     ...definedSessionRowField("responseUsage", entry?.responseUsage),
@@ -544,7 +535,6 @@ export function materializeSessionRow(
       parsedKey: parseAgentSessionKey(key),
       backgroundProcessScope: prepareGatewaySessionBackgroundProcessScope(input),
       storePath: input.storePath,
-      // Materialization already owns config and workspace-entry invalidation.
       unscopedHostRoot: Boolean(
         entry &&
         isUnscopedSessionHostWorkspace({ cfg, agentId: input.agentId, sessionKey: key, entry }),
@@ -566,7 +556,6 @@ export function materializeSessionRow(
       freshSessionTotalTokens: input.freshSessionTotalTokens,
       estimatedCostUsd: input.estimatedCostUsd,
       subagentRunInputs: input.subagentRunInputs,
-      // The relation reader returns the previous frozen list when its child facts match.
       childLinks:
         input.childLinks === previous?.source.childLinks
           ? previous?.source.childLinks
@@ -577,7 +566,6 @@ export function materializeSessionRow(
   });
 }
 
-/** Writers replace published facts; config and live indexes keep their own owners. */
 export function replaceSessionRowFacts(
   materialized: SessionRowMaterialization,
   row?: Partial<GatewaySessionRow>,
@@ -628,8 +616,6 @@ export function presentSessionRow(
   const { source } = materialized;
   const { entry, freshSessionTotalTokens } = source;
   const { now } = options;
-  // Stamp the temporal projection, not the reusable materialized inputs.
-  // Completed list caches retain this sample when they replay the finished row.
   row.snapshotAt = now;
   applySessionYieldWait(row, options.yieldWait ?? readSessionRowYieldWait(materialized));
   const subagentRuns =

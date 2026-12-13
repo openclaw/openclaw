@@ -23,7 +23,6 @@ import { setChatRunOwner } from "./history-merge.ts";
 import { cacheChatSessionSnapshot } from "./session-message-cache.ts";
 
 beforeEach(() => {
-  // jsdom has no Web Animations API; the browser suite owns motion proof.
   vi.stubGlobal("matchMedia", (query: string) =>
     createMediaQueryList(query, query === "(prefers-reduced-motion: reduce)"),
   );
@@ -118,7 +117,6 @@ async function createControlsFixture(
   const container = document.createElement("div");
   document.body.append(container);
   renderPaneModelControl(controls.composerControls, container, true);
-  // Await lazy module work before starting the DOM readiness deadline.
   await import("./components/chat-model-picker-panel.tsx");
   await waitForSolid(() =>
     expect(container.querySelector(".chat-controls__model-menu")).not.toBeNull(),

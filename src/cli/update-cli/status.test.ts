@@ -196,7 +196,6 @@ it.each([
   }
   vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(cli);
   vi.spyOn(restartHealthProbe, "confirmGatewayReachable").mockResolvedValue({
-    // The handshake identifies the serving build even without health-RPC scope.
     reachable: false,
     gatewayVersion: fixture.phase || fixture.name === "unknown build" ? null : "0.0.1",
     gatewayBuildId: "resident-build",
@@ -489,7 +488,6 @@ it.each([true, false])(
     const admissionKey = "openclaw.sqliteNativeRuntimeAdmission";
     const inheritedAdmission = workerThreads.getEnvironmentData(admissionKey);
     onTestFinished(() => workerThreads.setEnvironmentData(admissionKey, inheritedAdmission));
-    // Module resets retain worker admission; force this fixture to observe its unsafe library.
     workerThreads.setEnvironmentData(admissionKey, undefined);
     vi.resetModules();
     const sqlitePrototype: {
@@ -531,8 +529,6 @@ it.each([true, false])(
         throw error;
       }
     }).toThrow("SQLite support is unavailable or unsafe");
-    // The host SQLite spy cannot cross threads; deliver the same runtime refusal
-    // through the async read owner without replacing status or diagnostic logic.
     workerRead.mockRejectedValue(nativeFailure);
     await expect(command.updateStatusCommand({ json })).resolves.toBeUndefined();
     if (json) {

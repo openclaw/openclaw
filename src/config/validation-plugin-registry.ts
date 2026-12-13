@@ -14,7 +14,6 @@ function collectExplicitPluginReferencePaths(raw: unknown): Map<string, string |
     return references;
   }
   const { plugins } = raw;
-  // Later sources win: entries > allow > deny > the last matching slot.
   if (isRecord(plugins.slots)) {
     for (const [slotId, pluginId] of Object.entries(plugins.slots)) {
       if (typeof pluginId !== "string") {
@@ -51,7 +50,6 @@ function collectExplicitPluginReferencePaths(raw: unknown): Map<string, string |
   return references;
 }
 
-/** Classify one registry generation against its authored plugin references and deferred owners. */
 export function createPluginRegistryConfigValidator(params: {
   raw: unknown;
   deferredPluginIds: ReadonlySet<string>;

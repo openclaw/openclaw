@@ -12,7 +12,6 @@ export const fileIdentity = (file: string) => {
   return `${dev}:${ino}`;
 };
 
-// Only uid is synthetic; permissions, links, bytes and filesystem identities stay real.
 export function ownImmutableFixture(parent: string, includeParent = false) {
   const lstat = fs.lstatSync;
   vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {

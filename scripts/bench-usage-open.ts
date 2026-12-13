@@ -1,4 +1,3 @@
-/** Measure selected-agent Usage opens on built Control UI + Gateway, with synthetic state. */
 import assert from "node:assert/strict";
 import { execFileSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -514,8 +513,6 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
   assert.equal(failures, 0, "See retained per-sample errors");
 
   async function runSample(item: (typeof roles)[number], index: number, directory: string) {
-    // SQLite usage rollup keys contain the absolute physical database path.
-    // Restore to precisely the seed path; the cloned database must not be relocated.
     await cp(pristine, stateDir, {
       recursive: true,
       preserveTimestamps: true,
@@ -674,7 +671,6 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
             }
           : undefined,
       );
-      // Match the existing Usage bench: tsx keepNames helpers must exist in evaluated probes.
       await page.addInitScript("globalThis.__name = (fn) => fn");
       await page.addInitScript(
         ({ key, value }) => {
@@ -894,7 +890,6 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
           }),
         );
         if (phase === "cold" && !history) {
-          // Same-document history leaves the route without resetting browser or Gateway caches.
           await page.goBack({ waitUntil: "domcontentloaded" });
           await page.waitForURL("**/sessions");
           assert.equal(
@@ -908,7 +903,6 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
       }
       if (values.screenshots && index === 0) {
         const strip = page.locator(".usage-header-section .usage-summary-strip");
-        // The shared frame helper depends on Vitest; this is the standalone Chromium driver.
         await strip.waitFor({ state: "visible" });
         await page.evaluate(async () => {
           await document.fonts.ready;

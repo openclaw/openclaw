@@ -4,7 +4,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect } from "vitest";
 import { packControlUiLocaleArtifact } from "../../scripts/control-ui-locale-artifacts.ts";
+import { parseControlUiTranslationMemory } from "../../scripts/lib/control-ui-i18n-catalog-values.ts";
 import { CONTROL_UI_LOCALE_ENTRIES } from "../../scripts/lib/control-ui-i18n-config.ts";
+import { serializeControlUiTranslationMemory } from "../../scripts/lib/control-ui-i18n-sync-plan.ts";
 import { collectRuntimeImportClosure } from "../../scripts/lib/runtime-import-closure.mts";
 import { createTempDirTracker } from "../helpers/temp-dir.js";
 import {
@@ -50,8 +52,7 @@ function put(root: string, file: string, text: string) {
 const read = (file: string) => fs.readFileSync(file, "utf8");
 const lines = (text: string) => text.trim().split("\n");
 const memoryPath = (locale: string) => path.join(assets, locale + ".tm.jsonl");
-type Memory = { segment_id: string; translated: string; text: string };
-const parseMemory = (text: string): Memory[] => lines(text).map((line) => JSON.parse(line));
+const parseMemory = (text: string) => [...parseControlUiTranslationMemory(text).values()];
 function mapValues<T, V>(values: Record<string, T>, map: (value: T) => V) {
   return Object.fromEntries(Object.entries(values).map(([key, value]) => [key, map(value)]));
 }
@@ -379,11 +380,10 @@ export const readControlUiSourceCatalog = () =>
         verbatimSymlinks: true,
       });
       const svFile = at(memoryPath("sv"));
-      const canonicalSv = lines(read(svFile)).filter(
-        (line) =>
-          scenario.fullRefresh || !JSON.parse(line).segment_id.startsWith("localeWorkflowProof."),
+      const canonicalSv = parseMemory(read(svFile)).filter(
+        (row) => scenario.fullRefresh || !row.segment_id.startsWith("localeWorkflowProof."),
       );
-      fs.writeFileSync(svFile, canonicalSv.join("\n") + "\n");
+      fs.writeFileSync(svFile, serializeControlUiTranslationMemory(canonicalSv));
       commit(root, "canonical source before workers");
       runGit(root, ["push", "--quiet", "origin", "main"]);
       const resolved = execute(workflow.jobs["resolve-base"].steps[0]);
@@ -442,9 +442,15 @@ export const readControlUiSourceCatalog = () =>
         const kept = parseMemory(packed.memories[0].content).find(
           (entry) => entry.segment_id === "localeWorkflowProof.keep",
         );
-        fs.appendFileSync(
+        if (!kept) {
+          throw new Error("Missing worker translation for the canonical correction");
+        }
+        fs.writeFileSync(
           svFile,
-          JSON.stringify({ ...kept, translated: "Canonical correction" }) + "\n",
+          serializeControlUiTranslationMemory([
+            ...canonicalSv,
+            { ...kept, translated: "Canonical correction" },
+          ]),
         );
       }
       fresh = commit(root, "main advances while workers finish");

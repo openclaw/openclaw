@@ -47,7 +47,6 @@ it.runIf(process.platform === "win32")(
   },
 );
 
-// A Linux PID may belong to a container in another PID namespace sharing this directory.
 const platforms = [
   { platform: "win32", provable: true },
   { platform: "darwin", provable: true },

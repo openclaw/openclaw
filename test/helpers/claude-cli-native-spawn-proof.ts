@@ -24,8 +24,6 @@ export type ClaudeCliSpawnProof = {
   launches: unknown[];
 };
 
-// A controlled external CLI speaks the same initialize/user/result protocol as
-// the Anthropic transport fixtures. No provider request or real credential is used.
 const CLAUDE_CLI = String.raw`
 const fs = require("node:fs");
 const { createInterface } = require("node:readline");
@@ -137,7 +135,6 @@ const PROCESS_ENV: Record<string, true> = {
   PROGRAMW6432: true,
   ALLUSERSPROFILE: true,
   CI: true,
-  // The shared state fixture replaces these; extraEnv must not erase its replacements.
   HOME: true,
   USERPROFILE: true,
   HOMEDRIVE: true,
@@ -149,11 +146,8 @@ const PROCESS_ENV: Record<string, true> = {
   PI_CODING_AGENT_DIR: true,
 };
 
-// Cold csc.exe usually takes seconds but has exceeded 30s on loaded Windows
-// runners. Compilation is suite setup, not the launch contract under test.
 const NATIVE_LAUNCHER_COMPILE_TIMEOUT_MS = 120_000;
 
-/** Compile the native claude.exe once; it reads every fixture path from the proof env. */
 export async function compileClaudeCliNativeLauncher(outputDir: string): Promise<string> {
   const windowsRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT;
   if (!windowsRoot) {
@@ -179,7 +173,6 @@ export async function compileClaudeCliNativeLauncher(outputDir: string): Promise
   return launcher;
 }
 
-/** Run the ordinary shipped agent command, not the auth-binding/isolated-exec path. */
 export async function runClaudeCliNativeSpawnProof(
   launch: ClaudeCliSpawnProofLaunch,
 ): Promise<ClaudeCliSpawnProof> {

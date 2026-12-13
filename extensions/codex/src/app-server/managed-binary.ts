@@ -1,8 +1,3 @@
-/**
- * Resolves the managed Codex app-server binary before stdio startup: a newer
- * user-installed Codex from PATH when it passes the version policy and an
- * app-server handshake, otherwise the package shipped beside the Codex plugin.
- */
 import {
   closeSync,
   constants as fsConstants,
@@ -26,17 +21,9 @@ import { CODEX_APP_SERVER_VERSION, MANAGED_CODEX_APP_SERVER_PACKAGE } from "./ve
 
 export const CODEX_VERSION_TIMEOUT_MS = 5_000;
 const CODEX_VERSION_MAX_OUTPUT_BYTES = 64 * 1024;
-// The complete cold selection must leave room for bundled startup within the
-// default ten-second catalog deadline, including both version and initialize.
 export const INSTALLED_CODEX_PROBE_TIMEOUT_MS = 4_000;
-/**
- * Initialize allowance for a managed start of the already-probed installed
- * Codex while the bundled fallback remains; short enough that the fallback
- * fits the 10 second model-catalog deadline.
- */
 export const INSTALLED_CODEX_START_TIMEOUT_MS = 4_000;
 
-// Mirrors the official launcher; native startup remains owned by its npm entrypoint.
 const NATIVE_TARGET_TRIPLES = new Map([
   ["linux-x64", "x86_64-unknown-linux-musl"],
   ["linux-arm64", "aarch64-unknown-linux-musl"],
@@ -46,8 +33,6 @@ const NATIVE_TARGET_TRIPLES = new Map([
   ["win32-arm64", "aarch64-pc-windows-msvc"],
 ]);
 
-// Registration and lazy runtime artifacts can load separate module copies.
-// They must resolve dependencies from the same loader-owned plugin root.
 const registeredCodexPlugin = resolveGlobalSingleton<{ root?: string }>(
   Symbol.for("openclaw.codexManagedPluginRoot"),
   () => ({}),
@@ -56,13 +41,10 @@ const registeredCodexPlugin = resolveGlobalSingleton<{ root?: string }>(
 type ResolveManagedCodexAppServerOptions = {
   platform?: NodeJS.Platform;
   pluginRoot?: string;
-  /** False pins the shipped package, for callers that verify or mirror it. */
   preferInstalled?: boolean;
-  /** Remaining allowance for installed selection, before bundled startup. */
   selectionTimeoutMs?: number;
 };
 
-/** A user-installed Codex that passed the version policy and an app-server handshake. */
 type InstalledCodexAppServer = {
   command: string;
   nativeCommand: string;
@@ -73,12 +55,9 @@ type InstalledCodexAppServerState = {
   selection?: Promise<InstalledCodexAppServer | undefined>;
   pending?: boolean;
   selected?: InstalledCodexAppServer;
-  /** Launcher dropped after a failed start; concurrent starts of it still fall back. */
   rejected?: string;
 };
 
-// One decision per process, so model discovery and every managed start agree on
-// the binary. A Gateway restart drains the slot and the next start re-resolves.
 const installedCodex = resolveGlobalSingleton<InstalledCodexAppServerState>(
   Symbol.for("openclaw.codexInstalledAppServer"),
   () => ({}),
@@ -97,15 +76,10 @@ type ResolveManagedCodexNativeCommandOptions = {
   resolvePackageJson?: (packageName: string, root: string) => string | undefined;
 };
 
-/** Records the process-stable plugin root prepared by OpenClaw's plugin loader. */
 export function setManagedCodexPluginRoot(pluginRoot: string | undefined): void {
   registeredCodexPlugin.root = pluginRoot;
 }
 
-/**
- * Desktop-first starts that find a macOS desktop app run it with the bundled
- * package as fallback; they never wait on, start, or report a PATH Codex.
- */
 async function resolveInstalledCodexForOrder(
   order: CodexManagedCommandOrder,
   options: Pick<ResolveManagedCodexAppServerOptions, "platform" | "selectionTimeoutMs">,
@@ -121,9 +95,6 @@ async function resolveInstalledCodexForOrder(
   return resolveInstalledCodexAppServer(options.selectionTimeoutMs);
 }
 
-/**
- * Selects the installed Codex once per process; later callers reuse the decision.
- */
 async function resolveInstalledCodexAppServer(
   timeoutMs = INSTALLED_CODEX_PROBE_TIMEOUT_MS,
 ): Promise<InstalledCodexAppServer | undefined> {
@@ -174,12 +145,6 @@ async function resolveInstalledCodexAppServer(
   }
 }
 
-/**
- * Drops the selected installed Codex after it failed to start, so this process
- * uses the bundled package until the Gateway restarts. Returns true for that
- * launcher, including starts that captured it before another start dropped it,
- * and false for any other command. Only the first failure is logged.
- */
 export function rejectInstalledCodexAppServer(command: string, error: unknown): boolean {
   const selected = installedCodex.selected;
   if (selected?.command !== command) {
@@ -194,10 +159,6 @@ export function rejectInstalledCodexAppServer(command: string, error: unknown): 
   return true;
 }
 
-/**
- * Rejects an initialize answer from the selected installed Codex that names
- * another version, and any start of a launcher another start already rejected.
- */
 export function assertInstalledCodexAppServerVersion(
   command: string,
   serverVersion: string | undefined,
@@ -211,7 +172,6 @@ export function assertInstalledCodexAppServerVersion(
   }
 }
 
-/** Whether `command` is this process's selected installed Codex, or was until it failed. */
 export function readInstalledCodexAppServerStatus(
   command: string,
 ): "selected" | "rejected" | undefined {
@@ -261,8 +221,6 @@ async function decideInstalledCodexAppServer(): Promise<
   if (parsed.prerelease.length > 0) {
     return { reason: `installed ${found} ${version} is a prerelease` };
   }
-  // App-server has no negotiated protocol version; a major bump is Codex's
-  // signal that OpenClaw's generated client may no longer match.
   if (parsed.major !== bundled.major) {
     return { reason: `installed ${found} ${version} is a different major version` };
   }
@@ -272,7 +230,6 @@ async function decideInstalledCodexAppServer(): Promise<
   }
   let handshakeVersion: string | undefined;
   try {
-    // Lazy: the probe spawns through transport-stdio, which imports this module.
     handshakeVersion = await (
       await import("./installed-probe.js")
     ).probeCodexAppServerHandshake(launcher.command, handshakeTimeoutMs);
@@ -289,7 +246,6 @@ async function decideInstalledCodexAppServer(): Promise<
   return { found, selected: { ...launcher, version } };
 }
 
-/** Accepts native executables and the official npm launcher, never other script wrappers. */
 function resolveInstalledCodexLauncher(
   found: string,
   platform: NodeJS.Platform,
@@ -298,7 +254,6 @@ function resolveInstalledCodexLauncher(
   try {
     command = realpathSync(found);
     if (platform === "win32" && /\.(?:cmd|bat|ps1)$/iu.test(command)) {
-      // npm's Windows shims sit beside the global node_modules directory.
       command = realpathSync(
         path.join(path.dirname(command), "node_modules", "@openai", "codex", "bin", "codex.js"),
       );
@@ -331,14 +286,12 @@ function startsWithShebang(filePath: string): boolean {
   }
 }
 
-/** Extracts the semver from `codex --version` output such as `codex-cli 0.160.0`. */
 export function parseCodexVersion(output: string): string | undefined {
   return /(?:^|\s)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?:\s|$)/u.exec(
     output,
   )?.[1];
 }
 
-/** Runs `<native> --version` with bounded time and output; returns stdout and stderr. */
 export async function runCodexVersionCommand(
   nativeCommand: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -404,7 +357,6 @@ export async function resolveManagedCodexAppServerStartOptions(
     ) {
       commandPaths.push(commandPath);
     } else if (isInstalled) {
-      // Removed after selection: discovery must stop reporting its version too.
       rejectInstalledCodexAppServer(commandPath, new Error("executable is no longer available"));
     }
   }
@@ -427,7 +379,6 @@ export async function resolveManagedCodexAppServerStartOptions(
   };
 }
 
-/** Resolves the native artifact behind a successful managed launcher selection. */
 export function resolveManagedCodexNativeCommand(
   command: string,
   options: ResolveManagedCodexNativeCommandOptions = {},
@@ -451,8 +402,6 @@ export function resolveManagedCodexNativeCommand(
   }
   const resolvePackageJson = options.resolvePackageJson ?? resolvePackageJsonFromRoot;
   const pathExists = options.pathExists ?? existsSync;
-  // The npm entrypoint selects the platform package before checking its binary.
-  // An incomplete platform package must not attest a different embedded executable.
   const packageJsonPath =
     resolvePackageJson(`@openai/codex-${target}`, packageRoot) ??
     resolvePackageJson(MANAGED_CODEX_APP_SERVER_PACKAGE, packageRoot);
@@ -469,7 +418,6 @@ export function resolveManagedCodexNativeCommand(
   return pathExists(candidate) ? candidate : undefined;
 }
 
-/** Recognizes only the official npm entrypoint, not arbitrary configured wrappers. */
 export function resolvePackagedCodexNativeCommand(entrypoint: string): string | undefined {
   const packageRoot = path.dirname(path.dirname(entrypoint));
   if (
@@ -500,9 +448,7 @@ function resolveManagedCodexPackageRootForCommand(
   const commandPaths = [command];
   try {
     commandPaths.unshift(realpathSync(command));
-  } catch {
-    // Lexical .bin shims still identify their adjacent package root.
-  }
+  } catch {}
   for (const commandPath of commandPaths) {
     let current = pathApi.dirname(commandPath);
     while (true) {
@@ -541,8 +487,6 @@ function resolveManagedCodexAppServerCommandCandidates(
   installedCommand: string | undefined,
 ): string[] {
   const packageCommand = resolveManagedCodexPackageEntrypoint(pluginRoot);
-  // A newer installed Codex replaces the pinned package as the primary choice;
-  // the package stays next as the fallback for a failed first start.
   const packageCommandPaths = [installedCommand, packageCommand].filter(
     (command): command is string => command !== undefined,
   );
@@ -550,8 +494,6 @@ function resolveManagedCodexAppServerCommandCandidates(
     return packageCommandPaths;
   }
   const desktopCommandPaths = resolveMacOSDesktopCodexAppServerCommandCandidates(platform);
-  // Ordinary turns prefer the package selection. Computer Use opts into the
-  // desktop app owner because its macOS TCC permissions live there.
   return managedCommandOrder === "desktop-first"
     ? [...desktopCommandPaths, ...packageCommandPaths]
     : [...packageCommandPaths, ...desktopCommandPaths];
@@ -559,8 +501,6 @@ function resolveManagedCodexAppServerCommandCandidates(
 
 export function resolveManagedCodexPackageEntrypoint(pluginRoot: string): string | undefined {
   try {
-    // Use the pinned package's official launcher on every OS. It owns platform
-    // selection, manager environment markers, signal forwarding, and exit status.
     return createRequire(path.join(pluginRoot, "package.json")).resolve(
       `${MANAGED_CODEX_APP_SERVER_PACKAGE}/bin/codex.js`,
     );
@@ -569,7 +509,6 @@ export function resolveManagedCodexPackageEntrypoint(pluginRoot: string): string
   }
 }
 
-/** Activation-time presence only; version and initialize health are checked at startup. */
 export function hasManagedCodexAppServerBinary(): boolean {
   const root = registeredCodexPlugin.root;
   if (

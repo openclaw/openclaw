@@ -139,8 +139,6 @@ export function createAppleFmNative(pluginRoot: string) {
     if (await helperExists(command)) {
       return infoSchema.parse(await invoke(command, ["info"], "", options));
     }
-    // First-time discovery runs a disposable helper off-process. It must not install
-    // anything in OpenClaw state before the user selects this model.
     const directory = await fs.mkdtemp(
       path.join(resolvePreferredOpenClawTmpDir(), "openclaw-apple-fm-probe-"),
     );
@@ -151,7 +149,6 @@ export function createAppleFmNative(pluginRoot: string) {
       signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
     };
     try {
-      // Discovery only runs `info`; swiftc -O made cold setup detection several times slower.
       await compileHelper(temporary, probeOptions, "-Onone");
       return infoSchema.parse(await invoke(temporary, ["info"], "", probeOptions));
     } finally {
@@ -209,7 +206,6 @@ export function createAppleFmNative(pluginRoot: string) {
     }
   }
 
-  /** Setup and upgrade repair publish the helper matching the bundled source and host. */
   async function prepareAppleFm(options: NativeOptions = {}): Promise<AppleFmFacts> {
     options.signal?.throwIfAborted();
     if (!supportsNativeModel()) {

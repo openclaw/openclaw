@@ -1,4 +1,3 @@
-// Verifies package-owned catalog categories at the native plugin manifest boundary.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";

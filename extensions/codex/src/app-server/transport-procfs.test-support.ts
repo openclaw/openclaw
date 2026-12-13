@@ -1,4 +1,3 @@
-/** Supplies fixture bytes through the same async descriptor boundary as procfs. */
 export function createProcfsFixture(
   original: typeof import("node:fs/promises"),
   readFile: (file: string) => string | undefined | Promise<string | undefined>,
