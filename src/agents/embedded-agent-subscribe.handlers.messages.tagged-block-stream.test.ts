@@ -177,6 +177,18 @@ describe("tagged block reply streaming", () => {
     expect(stream.fast).toEqual([false, false, false, false]);
   });
 
+  it.each(phases)(
+    "reconciles a Markdown attachment completed by a later delta (phase %s)",
+    async (phase) => {
+      for (const url of ["file:///workspace/report.txt", "sandbox:/workspace/report.txt"]) {
+        const stream = createTaggedStream(phase);
+        await stream.delta(`<final>See [report](${url}`);
+        await stream.delta(")");
+        expect(stream.ctx.blockChunker.bufferedText.trimEnd()).toBe("See");
+      }
+    },
+  );
+
   it.each(phases)("reconciles possible MEDIA lines (phase %s)", async (phase) => {
     const stream = createTaggedStream(phase);
     for (const delta of ["<final>Intro", "\nM", "EDIA: /tmp/a.png", "\nmore", " text", " tail"]) {

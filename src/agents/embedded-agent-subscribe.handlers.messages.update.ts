@@ -59,8 +59,8 @@ import {
 import type { AgentEvent, AgentMessage } from "./runtime/index.js";
 
 // Text outside this set cannot open or close a tag, fence, code span, directive, or tool markup,
-// complete a MEDIA: token, or start a new line the media parser would see differently.
-const BLOCK_MARKUP_RE = /[<>[\]`~:\r]/;
+// finish a Markdown attachment link or MEDIA: token, or change media parsing at a line boundary.
+const BLOCK_MARKUP_RE = /[<>)[\]`~:\r]/;
 // The block preparer holds back a line that may become a MEDIA: directive.
 const MEDIA_LINE_START_RE = /\n\s*m/i;
 const MEDIA_BLANK_LINE_START_RE = /^\s*m|\n\s*m/i;
