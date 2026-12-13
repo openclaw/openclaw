@@ -1499,9 +1499,13 @@ test("keeps another person's personal device tokens out of a non-admin pairing m
       roles: {
         default: "member",
         definitions: {
-          member: { scopes: READ_WRITE, agents: "*", sessions: { others: "none" } },
+          member: {
+            scopes: ["operator.read", "operator.write"],
+            agents: "*",
+            sessions: { others: "none" },
+          },
           manager: {
-            scopes: [...READ_WRITE, "operator.pairing"],
+            scopes: ["operator.read", "operator.write", "operator.pairing"],
             agents: "*",
             sessions: { others: "none" },
           },
