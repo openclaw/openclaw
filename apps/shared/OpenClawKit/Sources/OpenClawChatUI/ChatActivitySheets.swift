@@ -902,13 +902,18 @@ private struct ChatActivitySubagentsPage: View {
             } else if children.isEmpty, activity.load == .pending {
                 ChatActivityLoadingRow().listRowBackground(Color.clear)
             } else if activity.load != .failed || !children.isEmpty {
-                Text(selected == .running ? LocalizedStringKey("No subagents running") :
-                    LocalizedStringKey("No finished subagents"))
-                    .font(OpenClawChatTypography.settingsBody)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                ContentUnavailableView {
+                    Label {
+                        Text(selected == .running ? LocalizedStringKey("No subagents running") :
+                            LocalizedStringKey("No finished subagents"))
+                            .font(OpenClawChatTypography.settingsBody)
+                    } icon: {
+                        Image(systemName: selected == .running ? "checkmark.circle" : "clock")
+                    }
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .accessibilityIdentifier("chat-activity-subagents-empty")
             }
             if activity.load == .failed {
                 ChatActivityFailedRow(text: String(localized: "Couldn’t load every subagent.")) {
@@ -1058,32 +1063,32 @@ private struct ChatActivityChildRow: View {
         self.child.modelProvider.flatMap(ChatProviderMarks.assetName(for:))
     }
 
+    /// A running child counts up; a finished one shows how long it ran, in the same units.
     @ViewBuilder
     private var rowMetadata: some View {
-        let isFinished = self.child.state.isFinished
-        if let timestamp = isFinished ? self.child.endedAt : self.child.startedAt {
-            TimelineView(.periodic(from: .now, by: isFinished ? 60 : 1)) { context in
-                self.metadata(time: self.timeLabel(since: timestamp, at: context.date))
+        if self.child.state.isFinished {
+            self.metadata(time: self.runLength.flatMap { ChatWorkingDurationFormatter.completed(milliseconds: $0) })
+        } else if let started = self.child.startedAt {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                self.metadata(time: ChatWorkingDurationFormatter.compact(
+                    milliseconds: context.date.timeIntervalSince1970 * 1000 - started))
             }
         } else {
             self.metadata(time: nil)
         }
     }
 
-    private func timeLabel(since timestamp: Double, at date: Date) -> String {
-        let elapsed = date.timeIntervalSince1970 * 1000 - timestamp
-        if !self.child.state.isFinished {
-            return ChatWorkingDurationFormatter.compact(milliseconds: elapsed)
-        }
-        let age = Duration.seconds(max(0, elapsed / 1000)).formatted(.units(
-            allowed: [.days, .hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 1))
-        return String(format: String(localized: "%@ ago"), age)
+    private var runLength: Double? {
+        if let runtime = self.child.runtimeMs { return runtime }
+        guard let started = self.child.startedAt, let ended = self.child.endedAt else { return nil }
+        return ended - started
     }
 
+    /// Every state but Working is named first, so each finished row says how it ended. Only Failed is red.
     private func metadata(time: String?) -> some View {
         let model = self.modelChoice?.name ?? self.child.model
         let facts = [model, time].compactMap(\.self).joined(separator: " · ")
-        let showsStatus = self.child.state != .done && self.child.state != .working
+        let showsStatus = self.child.state != .working
         let mark = model == nil ? nil : self.markAsset
         return HStack(spacing: 0) {
             if showsStatus {
