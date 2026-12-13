@@ -1,8 +1,11 @@
 import {
   DEFAULT_MISSING_TOOL_RESULT_TEXT,
+  escapeRuntimeContextFooter,
+  getRuntimeContextDataRanges,
   hasLegacyRuntimeContextEnvelope,
   isRuntimeContextMessage,
   labelRuntimeContextContent,
+  RUNTIME_CONTEXT_HEADER,
   setRuntimeContextDataRanges,
 } from "@openclaw/llm-core/types";
 import type { AiTransportHost } from "./host.js";
@@ -46,15 +49,25 @@ export function projectLegacyRuntimeContextMessage(
     typeof message.content === "string"
       ? message.content
       : message.content.map((block) => block.text).join("");
+  const alreadyFramed = hasLegacyRuntimeContextEnvelope(text);
   const projected = {
     ...message,
-    content: hasLegacyRuntimeContextEnvelope(text)
-      ? message.content
-      : labelRuntimeContextContent(message.content),
+    content: alreadyFramed ? message.content : labelRuntimeContextContent(message.content),
   };
   delete projected.operatorMessage;
-  // The shipped fallback discarded unlabelled offsets before framing its user content.
-  setRuntimeContextDataRanges(projected, []);
+  if (!alreadyFramed) {
+    const projectOffset = (offset: number) =>
+      RUNTIME_CONTEXT_HEADER.length + 1 + escapeRuntimeContextFooter(text.slice(0, offset)).length;
+    const ranges = getRuntimeContextDataRanges(message);
+    setRuntimeContextDataRanges(
+      projected,
+      ranges?.flatMap(({ start, end }) =>
+        start >= 0 && start < end && end <= text.length
+          ? [{ start: projectOffset(start), end: projectOffset(end) }]
+          : [],
+      ) ?? [],
+    );
+  }
   // Replay uses the same immutable framing across requests without retaining transcript rows.
   if (immutable?.isDeeplyFrozenPlainData(message)) {
     legacyRuntimeContextProjections.set(message, immutable.freezeJsonSnapshot(projected));
