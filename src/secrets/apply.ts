@@ -27,7 +27,7 @@ import {
   readRootBoundFileRawIfExists,
   resolveExpectedRootBoundIncludeFile,
 } from "../config/mutate.include-io.js";
-import { resolveIncludeOwnedWriteCandidate } from "../config/mutate.js";
+import { replaceMaskedAuthoredConfigInclude, resolveIncludeOwnedWriteCandidate } from "../config/mutate.js";
 import {
   collectEnvSecretRefIds,
   copyConfigResolutionFactsThroughRewrite,
@@ -48,6 +48,7 @@ import { resolveUserPath } from "../utils.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { listAuthProfileStoreTargets, type AuthProfileStoreTarget } from "./auth-store-paths.js";
 import {
+  createSecretsAuthoredIncludeTransforms,
   createSecretsConfigBackupTransform,
   listSecretsConfigBackupSources,
   scrubSecretsConfigBackups,
@@ -245,6 +246,7 @@ async function projectPlanState(params: {
 
   const options = normalizeSecretsPlanOptions(params.plan.options);
   const nextConfig = structuredClone(snapshot.config);
+  const credentialConfig = structuredClone(snapshot.config);
   const stateDir = resolveStateDir(params.env, os.homedir);
   const authStoreEnv = {
     ...params.env,
@@ -263,6 +265,7 @@ async function projectPlanState(params: {
     changedFiles.add(configPath);
   }
 
+  const providerOnlyConfig = providerConfigChanged ? structuredClone(nextConfig) : undefined;
   const authStores = new Map<string, ProjectedAuthStore>();
   const resolvedTargets = params.plan.targets.map((target) => ({
     target,
@@ -291,6 +294,7 @@ async function projectPlanState(params: {
     }
 
     backupRefs.set(JSON.stringify(resolved.pathSegments), target.ref);
+    applySecretRefTargetMutation(credentialConfig, target, resolved, scrubbedValues);
     if (applySecretRefTargetMutation(nextConfig, target, resolved, scrubbedValues)) {
       configChanged = true;
     }
@@ -433,11 +437,19 @@ async function projectPlanState(params: {
       includeFileTargetsForWrite: writeOptions.includeFileTargetsForWrite,
     }),
     backupRefs,
+    nextConfig,
     providerUpserts: params.plan.providerUpserts,
     changedFiles,
     warnings,
   };
-  if (liveFilesChanged && backupRefs.size) {
+  const providerPreparation = providerOnlyConfig &&
+    snapshot.includeProvenance?.length &&
+    resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig: credentialConfig, writeOptions, io }) &&
+    !resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig, writeOptions, io })
+      ? providerOnlyConfig
+      : undefined;
+  const authoredIncludes = createSecretsAuthoredIncludeTransforms(configBackups);
+  if ((liveFilesChanged || authoredIncludes.size > 0) && backupRefs.size) {
     const transform = createSecretsConfigBackupTransform(configBackups);
     const include = snapshot.includeProvenance?.length
       ? resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig, writeOptions, io })
@@ -531,6 +543,8 @@ async function projectPlanState(params: {
     authStoreEnv,
     configWriteOptions: writeOptions,
     configBackups,
+    authoredIncludes,
+    providerPreparation,
     liveFilesChanged,
     authStores,
     envRawByPath,
@@ -764,14 +778,33 @@ export async function runSecretsApply(params: {
       await runWithConfigBackupTransform(
         projected.configBackups.sources.map((source) => source.path),
         createSecretsConfigBackupTransform(projected.configBackups),
-        () =>
-          replaceConfigFile({
-            nextConfig: projected.nextConfig,
-            snapshot: projected.configBackups.snapshot,
-            writeOptions: projected.configWriteOptions,
-            io,
+        async () => {
+          let snapshot = projected.configBackups.snapshot;
+          let writeOptions = projected.configWriteOptions;
+          let baseHash: string | undefined;
+          if (projected.providerPreparation) {
+            const prepared = await replaceConfigFile({
+              nextConfig: projected.providerPreparation, snapshot, writeOptions, io,
+              afterWrite: { mode: "auto" },
+            });
+            if (!prepared.persistedHash) {
+              throw new Error("Cannot verify the committed recovery provider config. Read the config again.");
+            }
+            baseHash = prepared.persistedHash;
+            ({ snapshot, writeOptions } = await io.readConfigFileSnapshotForWrite());
+          }
+          return await replaceConfigFile({
+            nextConfig: projected.nextConfig, snapshot, writeOptions, io, baseHash,
             afterWrite: { mode: "auto" },
-          }),
+          });
+        },
+      );
+    }
+    for (const [includePath, transform] of projected.authoredIncludes) {
+      await runWithConfigBackupTransform(
+        projected.configBackups.sources.map((source) => source.path),
+        createSecretsConfigBackupTransform(projected.configBackups),
+        () => replaceMaskedAuthoredConfigInclude({ includePath, transform, io }),
       );
     }
     result.changedFiles = [...projected.changedFiles].toSorted();

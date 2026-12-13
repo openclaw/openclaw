@@ -34,7 +34,12 @@ import {
   resolveIncludeWriteBoundary,
   type IncludeWriteBoundary,
 } from "./include-write-boundary.js";
-import { hashConfigIncludeRaw, isInternalIncludeWriteTarget } from "./includes.js";
+import {
+  hashConfigIncludeRaw,
+  isInternalIncludeWriteTarget,
+  readConfigIncludeFileWithGuards,
+  resolveConfigIncludes,
+} from "./includes.js";
 import { createInvalidConfigError, formatInvalidConfigDetails } from "./io.invalid-config.js";
 import {
   resolveConfigSnapshotHash,
@@ -73,7 +78,7 @@ import {
 } from "./mutate.snapshot.js";
 import { ConfigMutationConflictError } from "./mutation-conflict.js";
 import type { ConfigMutationBase } from "./mutation-types.js";
-import { resolveConfigPath } from "./paths.js";
+import { resolveConfigPath, resolveIncludeRoots } from "./paths.js";
 import {
   finalizeRuntimeSnapshotWrite,
   hasManagedRuntimeConfigWriteOwner,
@@ -387,7 +392,36 @@ function snapshotProvesBrokenInclude(snapshot: ConfigFileSnapshot, includePath: 
   );
 }
 
+type AuthoredIncludeMutation = {
+  includePath: string;
+  boundaryPath: readonly string[];
+  value: unknown;
+};
+
+function assertAuthoredIncludeMutationIsMasked(params: {
+  snapshot: ConfigFileSnapshot;
+  mutation: AuthoredIncludeMutation;
+  env: NodeJS.ProcessEnv;
+}): void {
+  const root = parseJsonWithJson5Fallback(params.snapshot.raw ?? "{}");
+  const resolve = (replace: boolean) =>
+    resolveConfigIncludes(root, params.snapshot.path, {
+      readFile: (file) => fsNode.readFileSync(file, "utf8"),
+      readFileWithGuards: (input) => {
+        const raw = readConfigIncludeFileWithGuards(input);
+        return replace && path.normalize(input.resolvedPath) === params.mutation.includePath
+          ? formatJsonFileValue(params.mutation.value)
+          : raw;
+      },
+      parseJson: parseJsonWithJson5Fallback,
+    }, { allowedRoots: resolveIncludeRoots(params.env) });
+  if (!isDeepStrictEqual(resolve(false), resolve(true))) {
+    throw new ConfigMutationConflictError("authored include mutation changes effective config", { retryable: false });
+  }
+}
+
 async function tryWriteIncludeOwnedConfigMutation(params: {
+  authoredInclude?: AuthoredIncludeMutation;
   snapshot: ConfigFileSnapshot;
   nextConfig: OpenClawConfig;
   deferredPluginMigrations?: readonly DeferredPluginMigration[];
@@ -395,12 +429,14 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
   writeOptions?: ConfigWriteOptions;
   io?: ConfigMutationIO;
 }): Promise<ConfigMutationWriteResult | null> {
-  const includeWrite = resolveIncludeOwnedWriteCandidate({
-    snapshot: params.snapshot,
-    nextConfig: params.nextConfig,
-    writeOptions: params.writeOptions,
-    io: params.io,
-  });
+  const includeWrite = params.authoredInclude
+    ? { ...params.authoredInclude, nextConfig: params.nextConfig }
+    : resolveIncludeOwnedWriteCandidate({
+        snapshot: params.snapshot,
+        nextConfig: params.nextConfig,
+        writeOptions: params.writeOptions,
+        io: params.io,
+      });
   if (!includeWrite) {
     return null;
   }
@@ -471,8 +507,19 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
           ) {
             throw new ConfigMutationConflictError("included config changed since last load");
           }
-          const includedValueToWrite = getConfigValueAtPath(nextConfig, boundaryPath);
-          if (previousIncludeRaw !== null) {
+          const includedValueToWrite = params.authoredInclude
+            ? params.authoredInclude.value
+            : getConfigValueAtPath(nextConfig, boundaryPath);
+          if (params.authoredInclude) {
+            if (previousIncludeRaw === null || expectedIncludeHash === undefined) {
+              throw new ConfigMutationConflictError("included config changed since last load");
+            }
+            assertAuthoredIncludeMutationIsMasked({
+              snapshot: params.snapshot,
+              mutation: params.authoredInclude,
+              env: writeEnv,
+            });
+          } else if (previousIncludeRaw !== null) {
             let authoredIncludeValue: unknown;
             let parsedInclude = false;
             try {
@@ -754,7 +801,7 @@ export async function replaceConfigFile(params: ConfigReplaceParams): Promise<Co
 }
 
 async function replaceConfigFileUnlocked(
-  params: ConfigReplaceParams,
+  params: ConfigReplaceParams & { authoredInclude?: AuthoredIncludeMutation },
 ): Promise<ConfigReplaceResult> {
   const prepared = params.snapshot
     ? { snapshot: params.snapshot, writeOptions: params.writeOptions ?? {} }
@@ -785,6 +832,7 @@ async function replaceConfigFileUnlocked(
     params.afterWrite ?? params.writeOptions?.afterWrite,
   );
   let writeResult = await tryWriteIncludeOwnedConfigMutation({
+    authoredInclude: params.authoredInclude,
     snapshot,
     nextConfig,
     deferredPluginMigrations,
@@ -795,6 +843,9 @@ async function replaceConfigFileUnlocked(
   if (writeResult) {
     setDeferredPluginMigrationConfigFacts(writeResult.persistedConfig, deferredPluginMigrations);
   } else {
+    if (params.authoredInclude) {
+      throw new ConfigMutationConflictError("authored include mutation lost its owner", { retryable: false });
+    }
     const fallbackWriteOptions: ConfigWriteOptions = copyRuntimeConfigWriteApplication(
       mergedWriteOptions,
       {
@@ -854,6 +905,53 @@ async function replaceConfigFileUnlocked(
     followUp: resolveConfigWriteFollowUp(afterWrite),
     billingRouteWarnings,
   };
+}
+
+export async function replaceMaskedAuthoredConfigInclude(params: {
+  includePath: string;
+  transform: (raw: string) => unknown;
+  io: ConfigMutationIO;
+}): Promise<ConfigReplaceResult | undefined> {
+  const initial = await readConfigSnapshotForMutation({ io: params.io });
+  return await withConfigMutationLock(
+    { lockPath: initial.snapshot.path, assertCurrent: initial.writeOptions.assertCurrent },
+    async () => {
+      const prepared = await readConfigSnapshotForMutation({ io: params.io });
+      assertExpectedConfigPathMatches(prepared.snapshot, initial.snapshot.path);
+      assertBaseHashMatches(prepared.snapshot, resolveConfigSnapshotHash(initial.snapshot) ?? undefined);
+      const includePath = Object.entries(prepared.writeOptions.includeFileTargetsForWrite ?? {}).find(
+        ([name, target]) => path.normalize(name) === path.normalize(params.includePath) ||
+          path.normalize(target) === path.normalize(params.includePath),
+      )?.[0];
+      const ownership = prepared.snapshot.includeProvenance?.find((entry) =>
+        (entry.targetPaths ?? (entry.targetPath ? [entry.targetPath] : [])).some(
+          (target) => path.normalize(target) === includePath,
+        ),
+      );
+      const expectedAbsolutePath = includePath && prepared.writeOptions.includeFileTargetsForWrite?.[includePath];
+      if (!includePath || !ownership || !expectedAbsolutePath) {
+        throw new ConfigMutationConflictError("authored include mutation lost its owner", { retryable: false });
+      }
+      const target = await resolveExpectedRootBoundIncludeFile({
+        configPath: prepared.snapshot.path, includePath, allowedRoots: [], expectedAbsolutePath,
+      });
+      const raw = await readRootBoundFileRawIfExists(target);
+      if (raw === null) {
+        throw new ConfigMutationConflictError("included config changed since last load");
+      }
+      const value = params.transform(raw);
+      if (isDeepStrictEqual(parseJsonWithJson5Fallback(raw), value)) {
+        return undefined;
+      }
+      return await replaceConfigFileUnlocked({
+        sourceConfig: prepared.snapshot.sourceConfig,
+        snapshot: prepared.snapshot,
+        writeOptions: prepared.writeOptions,
+        io: params.io,
+        authoredInclude: { includePath, boundaryPath: ownership.path, value },
+      });
+    },
+  );
 }
 
 async function commitPreparedConfigMutation(
