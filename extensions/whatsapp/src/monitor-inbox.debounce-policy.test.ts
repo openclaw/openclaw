@@ -180,12 +180,20 @@ it.each(["single", "broadcast"])(
       },
     });
     const recovered: unknown[] = [];
+    const followups: unknown[] = [];
     const arrivals: string[] = [];
     for (const restart of [false, true]) {
+      const broadcast = route === "broadcast" && restart;
       const cfg: OpenClawConfig = {
         channels: { whatsapp: { groupPolicy: "open" } },
-        agents: route === "broadcast" && !restart ? { entries: { alice: {} } } : undefined,
-        broadcast: route === "broadcast" && restart ? { "123@g.us": ["bob", "alice"] } : undefined,
+        agents:
+          route === "broadcast"
+            ? { entries: { alice: {}, ...(restart && { bob: {} }) } }
+            : undefined,
+        bindings: broadcast ? [{ agentId: "alice", match: { channel: "whatsapp" } }] : undefined,
+        broadcast: broadcast
+          ? { "whatsapp:123@g.us": { agents: ["bob", "alice"], maxRounds: 2, maxTurns: 4 } }
+          : undefined,
       };
       const context = createMonitorContext();
       const handler = createWebOnMessageHandler({
@@ -193,9 +201,11 @@ it.each(["single", "broadcast"])(
         cfg,
         buildContext: buildChannelInboundEventContext,
         groupHistoryLimit: 20,
-        dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
+        dispatchReplyFromConfig: async ({ ctx, dispatcher, replyOptions }) => {
           const history = replyOptions!.pendingGroupHistory!;
-          if (restart) {
+          if (restart && ctx.MessageSid !== "original") {
+            followups.push([ctx.AgentId, ctx.InboundHistory ?? [], history]);
+          } else if (restart) {
             recovered.push([
               ctx.SessionKey?.split(":")[1],
               ctx.MessageSid,
@@ -204,6 +214,9 @@ it.each(["single", "broadcast"])(
               history.restored,
             ]);
             await replyOptions!.turnAdoptionLifecycle?.onAdopted();
+            if (broadcast && ctx.AgentId === "alice") {
+              dispatcher.sendFinalReply({ text: "@bob can you confirm?" });
+            }
           } else {
             await history.capture!({ entries: [] });
             replyOptions!.turnAdoptionLifecycle!.onDeferred!();
@@ -221,6 +234,9 @@ it.each(["single", "broadcast"])(
         { cfg, durableInboundQueue, debounceMs: 0 },
       );
       try {
+        if (restart) {
+          await waitForInboundWorkDrained();
+        }
         sock.ev.emit("messages.upsert", {
           type: "notify",
           messages: restart
@@ -234,9 +250,12 @@ it.each(["single", "broadcast"])(
         await Promise.allSettled(context.backgroundTasks);
       }
     }
-    expect(arrivals.toSorted()).toEqual(["missing", "original"]);
     const agent = route === "broadcast" ? "alice" : "main";
-    expect(recovered).toEqual([[agent, "original", "Friday @123", [], { entries: [] }]]);
+    expect({ arrivals: arrivals.toSorted(), recovered, followups }).toEqual({
+      arrivals: ["missing", "original"],
+      recovered: [[agent, "original", "Friday @123", [], { entries: [] }]],
+      followups: route === "broadcast" ? [["alice", [], undefined]] : [],
+    });
   },
 );
 

@@ -4,6 +4,7 @@ import {
   type buildChannelInboundEventContext,
   type ChannelInboundTurnPlan,
   resolveGroupThreadConfig,
+  resolveGroupThreadMentionFacts,
   runGroupThread,
 } from "openclaw/plugin-sdk/channel-inbound";
 import {
@@ -272,8 +273,7 @@ export function createWebOnMessageHandler(params: {
       configuredRoute.bindingResolution
         ? undefined
         : resolveGroupThreadConfig({ cfg, channel: "whatsapp", peerId });
-    const acceptedEdit = (sessionKey: string) =>
-      resolveWhatsAppIngressLifecycle(msg)?.groupHistory?.read(sessionKey) !== undefined;
+    let recoveredBroadcast: ReturnType<typeof resolveBroadcast>;
     let edit: ReturnType<typeof editGroupHistory>;
     if (editId) {
       edit = editGroupHistory(
@@ -285,16 +285,19 @@ export function createWebOnMessageHandler(params: {
         groupText(msg.payload),
       );
       if (!edit) {
-        if (!msg.wasMentioned) {
+        const history = resolveWhatsAppIngressLifecycle(msg)?.groupHistory;
+        if (!msg.wasMentioned || !history) {
           return;
         }
-        const broadcastGroup = resolveBroadcast();
-        const accepted = broadcastGroup
-          ? broadcastGroup.agents.some((agentId) =>
-              acceptedEdit(broadcastRoute(agentId).sessionKey),
-            )
-          : acceptedEdit(route.sessionKey);
-        if (!accepted) {
+        recoveredBroadcast = resolveBroadcast();
+        if (recoveredBroadcast) {
+          recoveredBroadcast.agents = recoveredBroadcast.agents.filter((agentId) =>
+            history.read(broadcastRoute(agentId).sessionKey),
+          );
+          if (recoveredBroadcast.agents.length === 0) {
+            return;
+          }
+        } else if (!history.read(route.sessionKey)) {
           return;
         }
       }
@@ -617,7 +620,7 @@ export function createWebOnMessageHandler(params: {
 
     await runAudioPreflightOnce();
 
-    const broadcastGroup = resolveBroadcast();
+    const broadcastGroup = recoveredBroadcast ?? resolveBroadcast();
     const hasBroadcastTargets = broadcastGroup !== undefined;
     if (hasBroadcastTargets && statusReactionController) {
       await clearPreDispatchReaction();
@@ -635,6 +638,7 @@ export function createWebOnMessageHandler(params: {
       const isGroupConversation = admission.conversation.kind === "group";
       using snapshot = isGroupConversation && !editHistory ? snapshotHistory() : undefined;
 
+      const text = [msg.payload.body, preflightAudioTranscript].filter(Boolean).join("\n");
       await runGroupThread({
         cfg,
         group: broadcastGroup,
@@ -642,15 +646,16 @@ export function createWebOnMessageHandler(params: {
         accountId: route.accountId,
         peerId,
         messageId: msg.event.id,
-        text: [msg.payload.body, preflightAudioTranscript].filter(Boolean).join("\n"),
+        text,
+        mentionedAgentIds: recoveredBroadcast?.mentionGating
+          ? resolveGroupThreadMentionFacts({ cfg, channel: "whatsapp", peerId, text })
+              ?.mentionedAgentIds
+          : undefined,
         onError: (err, turn) => {
           whatsappInboundLog.error(`Broadcast agent ${turn.agentId} failed: ${formatError(err)}`);
         },
         runTurn: async (turn) => {
           const agentRoute = broadcastRoute(turn.agentId);
-          if (turn.round === 1 && editId && !edit && !acceptedEdit(agentRoute.sessionKey)) {
-            return false;
-          }
           return processForRoute(cfg, msg, agentRoute, groupHistoryKey, {
             groupHistory: turn.round === 1 ? (editHistory ?? snapshot ?? null) : null,
             ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
