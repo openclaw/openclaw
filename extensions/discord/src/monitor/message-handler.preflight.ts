@@ -15,6 +15,7 @@ import { mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
 import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { getChildLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { enqueueRoutedSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
 import { MessageType } from "../internal/discord.js";
@@ -114,6 +115,7 @@ export async function preflightDiscordMessage(
   params: DiscordMessagePreflightParams,
 ): Promise<DiscordMessagePreflightContext | null> {
   const { cfg, accountId } = params;
+  const readConfig = createRuntimeConfigReader(cfg);
   if (params.abortSignal?.aborted || params.isPolicyCurrent?.() === false) {
     return null;
   }
@@ -560,7 +562,7 @@ export async function preflightDiscordMessage(
   // of after the run queue, which may delay processing past the URL TTL.
   const preparedMedia = await resolveDiscordMessageBatchMedia(
     messages,
-    resolveChannelMediaLimit({ cfg, accountId, channel: "discord" }).maxBytes,
+    () => resolveChannelMediaLimit({ cfg: readConfig(), accountId, channel: "discord" }).maxBytes,
     {
       fetchImpl: params.discordRestFetch,
       ssrfPolicy: cfg.browser?.ssrfPolicy,

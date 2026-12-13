@@ -1,5 +1,6 @@
 import { formatInboundMediaUnavailableText } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   downloadMSTeamsBotFrameworkAttachments,
   isBotFrameworkPersonalChatId,
@@ -28,6 +29,7 @@ export async function prepareMSTeamsInboundContent(params: {
   teamAadGroupId?: string;
   resolveTeamAadGroupId: (deadline: MSTeamsRequestDeadline) => Promise<string | undefined>;
   cfg: MSTeamsMessageHandlerDeps["cfg"];
+  readConfig?: MSTeamsMessageHandlerDeps["readConfig"];
   accountId?: string;
   tokenProvider: MSTeamsMessageHandlerDeps["tokenProvider"];
   mediaAllowHosts?: string[];
@@ -35,6 +37,13 @@ export async function prepareMSTeamsInboundContent(params: {
   graphMediaFallback?: boolean;
   log: MSTeamsMessageHandlerDeps["log"];
 }) {
+  const readConfig = params.readConfig ?? createRuntimeConfigReader(params.cfg);
+  const resolveMaxBytes = () =>
+    resolveChannelMediaLimit({
+      cfg: readConfig(),
+      channel: "msteams",
+      accountId: params.accountId,
+    }).maxBytes;
   const activity = params.entry.context.activity;
   const mayRecoverGraphMedia =
     Boolean(params.htmlSummary?.attachmentIds.length) ||
@@ -57,11 +66,7 @@ export async function prepareMSTeamsInboundContent(params: {
       deadline,
       label: "MS Teams inbound media",
       work: async () => {
-        const { maxBytes } = resolveChannelMediaLimit({
-          cfg: params.cfg,
-          channel: "msteams",
-          accountId: params.accountId,
-        });
+        const maxBytes = resolveMaxBytes();
         let mediaList = await downloadMSTeamsAttachments({
           attachments: params.entry.attachments,
           maxBytes,
@@ -94,7 +99,7 @@ export async function prepareMSTeamsInboundContent(params: {
                 serviceUrl: activity.serviceUrl,
                 attachmentIds,
                 tokenProvider: params.tokenProvider,
-                maxBytes,
+                maxBytes: resolveMaxBytes(),
                 allowHosts: params.mediaAllowHosts,
                 authAllowHosts: params.mediaAuthAllowHosts,
                 deadline,
@@ -135,7 +140,7 @@ export async function prepareMSTeamsInboundContent(params: {
               const graphMedia = await downloadMSTeamsGraphMedia({
                 messageUrl,
                 tokenProvider: params.tokenProvider,
-                maxBytes,
+                maxBytes: resolveMaxBytes(),
                 allowHosts: params.mediaAllowHosts,
                 authAllowHosts: params.mediaAuthAllowHosts,
                 deadline,

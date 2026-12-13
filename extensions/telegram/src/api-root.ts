@@ -24,7 +24,7 @@ export function normalizeTelegramApiRoot(apiRoot?: string): string {
   return trimmed.replace(/\/+$/u, "");
 }
 
-/** Cloud Bot API limits, or a local Bot API server's when `apiRoot` points elsewhere. */
+/** Cloud Bot API: getFile downloads up to 20 MB, sendDocument up to 50 MB. A local server has no download limit, so its caps are memory/disk defaults. */
 export function resolveTelegramMediaMaxMb(
   config: { apiRoot?: string; trustedLocalFileRoots?: readonly string[] } | undefined,
 ): { inbound: number; outbound: number } {

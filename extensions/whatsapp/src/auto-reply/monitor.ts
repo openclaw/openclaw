@@ -7,6 +7,7 @@ import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   registerUnhandledRejectionHandler,
   getChildLogger,
@@ -94,13 +95,14 @@ export async function monitorWebChannel(
   const heartbeatLogger = getChildLogger({ module: "web-heartbeat", runId });
   const reconnectLogger = getChildLogger({ module: "web-reconnect", runId });
   const baseCfg = getRuntimeConfig();
+  const loadMediaConfig = createRuntimeConfigReader(baseCfg);
   const { cfg, account } = resolveWebMonitorConfigSnapshot({
     cfg: baseCfg,
     accountId: tuning.accountId,
   });
   const loadCurrentMonitorConfig = () =>
     resolveWebMonitorConfigSnapshot({
-      cfg: getRuntimeConfig(),
+      cfg: loadMediaConfig(),
       accountId: account.accountId,
     }).cfg;
 
@@ -194,6 +196,7 @@ export async function monitorWebChannel(
             const onMessage = createWebOnMessageHandler({
               cfg,
               loadConfig: loadCurrentMonitorConfig,
+              loadMediaConfig,
               verbose,
               connectionId,
               groupHistoryLimit,

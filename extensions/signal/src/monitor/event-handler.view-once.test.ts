@@ -1,5 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { SignalEventHandlerDeps } from "./event-handler.types.js";
 
@@ -75,4 +79,34 @@ it.each([undefined, false, null])("preserves ordinary media (viewOnce=%s)", asyn
     expect.objectContaining({ path: "/synthetic/photo.dat", contentType: "image/png" }),
     expect.objectContaining({ path: "/synthetic/video.dat", contentType: "video/mp4" }),
   ]);
+});
+
+it.each([false, true])("reads the next attachment cap (explicit config=%s)", async (explicit) => {
+  const cfg = {
+    messages: { inbound: { debounceMs: 0 } },
+    channels: { signal: { dmPolicy: "open" as const, allowFrom: ["*"], mediaMaxMb: 1 } },
+  };
+  setRuntimeConfigSnapshot(
+    explicit ? { ...cfg, channels: { signal: { ...cfg.channels.signal, mediaMaxMb: 3 } } } : cfg,
+  );
+  const caps: number[] = [];
+  const fetchAttachment = vi.fn<SignalEventHandlerDeps["fetchAttachment"]>(async ({ maxBytes }) => {
+    caps.push(maxBytes);
+    const next = { channels: { signal: { mediaMaxMb: 2 } } };
+    setRuntimeConfigSnapshot(next, structuredClone(next));
+    return null;
+  });
+  const handler = createSignalEventHandler(
+    createBaseSignalEventHandlerDeps({ cfg, ignoreAttachments: false, fetchAttachment }),
+  );
+  try {
+    await handler(
+      createSignalReceiveEvent({
+        dataMessage: { message: "photos", attachments: [{ id: "one" }, { id: "two" }] },
+      }),
+    );
+    expect(caps).toEqual([1024 * 1024, (explicit ? 1 : 2) * 1024 * 1024]);
+  } finally {
+    clearRuntimeConfigSnapshot();
+  }
 });

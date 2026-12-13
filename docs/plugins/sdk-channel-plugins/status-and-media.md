@@ -46,9 +46,10 @@ uses the shared typing keepalive/cleanup lifecycle. Add
 
 ## Media source params
 
-Declare the platform's real file limits as data on the plugin:
-`capabilities.mediaMaxMb: { inbound, outbound }` (MB a bot may download and
-upload). When the limit depends on the account, for example a self-hosted
+Declare the channel's default transfer caps as data on the plugin:
+`capabilities.mediaMaxMb: { inbound, outbound }` (MB per download and per
+upload). Use a documented platform limit for that direction where one exists;
+otherwise keep a safety default and say so. When the cap depends on the account, for example a self-hosted
 server, also declare `capabilities.resolveMediaMaxMb({ cfg, accountId })`,
 which replaces the static value for that account.
 Resolve the cap at each download or send with
@@ -56,7 +57,7 @@ Resolve the cap at each download or send with
 `openclaw/plugin-sdk/media-store`. It reads the current runtime config, so a
 changed `mediaMaxMb` applies to the next transfer without a channel restart.
 Order: account `mediaMaxMb`, channel `mediaMaxMb`, `agents.defaults.mediaMaxMb`,
-the platform limit, then the core default. Use
+the channel's default cap, then the core default. Use
 `formatChannelMediaLimitExceeded(limit)` for the over-limit reason. Add
 `...channelMediaLimitReloadPrefixes(channelId)` from
 `openclaw/plugin-sdk/account-helpers` to `reload.noopPrefixes`, so those

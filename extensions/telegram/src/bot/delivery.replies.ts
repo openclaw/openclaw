@@ -6,7 +6,11 @@ import {
   createMessageReceiptFromOutboundResults,
   projectOutboundPayloadPlanForDelivery,
 } from "openclaw/plugin-sdk/channel-outbound";
-import type { MarkdownTableMode, ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
+import type {
+  MarkdownTableMode,
+  OpenClawConfig,
+  ReplyToMode,
+} from "openclaw/plugin-sdk/config-contracts";
 import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import {
   buildOutboundMediaLoadOptions,
@@ -263,7 +267,7 @@ function createReplyDeliverer(
           mediaLocalRoots: config.mediaLocalRoots,
           mediaAccess: resolveOutboundMediaAccessForConfig(config.cfg),
           maxBytes: resolveChannelMediaLimit({
-            cfg: config.cfg ?? {},
+            cfg: config.loadMediaConfig?.() ?? config.cfg ?? {},
             channel: "telegram",
             accountId: config.accountId,
             direction: "outbound",
@@ -476,7 +480,8 @@ function createReplyDeliverer(
 
 type DeliverRepliesParams = {
   replies: ReplyPayload[];
-  cfg?: import("openclaw/plugin-sdk/config-contracts").OpenClawConfig;
+  cfg?: OpenClawConfig;
+  loadMediaConfig?: () => OpenClawConfig;
   ownerAgentId?: string;
   chatId: string;
   accountId?: string;

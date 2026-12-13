@@ -116,6 +116,7 @@ type WhatsAppReplyDeliveryParams = {
   mediaLocalRoots?: readonly string[];
   mediaAccess?: OutboundMediaAccess;
   cfg: OpenClawConfig;
+  loadMediaConfig?: () => OpenClawConfig;
   textLimit: number;
   chunkMode?: ChunkMode;
   replyLogger: {
@@ -291,7 +292,7 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
       // Keep raw localRoots ([] still denies local reads); only add the remote deny list.
       const loaded = await loadWebMedia(mediaUrl, {
         maxBytes: resolveChannelMediaLimit({
-          cfg: params.cfg,
+          cfg: params.loadMediaConfig?.() ?? params.cfg,
           channel: "whatsapp",
           accountId: transport.accountId,
           direction: "outbound",

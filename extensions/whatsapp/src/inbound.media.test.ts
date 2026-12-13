@@ -415,7 +415,7 @@ describe("web inbound media saves with extension", () => {
     const { onMessage, send } = await startMediaCase();
     send("platform-cap", imageMessage());
     await waitForMessage(onMessage);
-    expect(latestSaveMediaStreamCall()[3]).toBe(2000 * 1024 * 1024);
+    expect(latestSaveMediaStreamCall()[3]).toBe(50 * 1024 * 1024);
 
     setRuntimeConfigSnapshot({
       channels: { whatsapp: { allowFrom: ["*"], mediaMaxMb: 2 } },

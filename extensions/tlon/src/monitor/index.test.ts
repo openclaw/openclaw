@@ -542,7 +542,7 @@ describe("monitorTlonProvider reply prefixes", () => {
 });
 
 describe("monitorTlonProvider inbound media truth", () => {
-  it("uses a raised runtime media limit without restarting the monitor", async () => {
+  it.each([false, true])("reads each image cap (explicit config=%s)", async (explicit) => {
     const cfg = {
       channels: {
         tlon: {
@@ -555,39 +555,39 @@ describe("monitorTlonProvider inbound media truth", () => {
       },
     };
     realUrbitFixture.config = cfg;
-    setRuntimeConfigSnapshot(cfg);
+    setRuntimeConfigSnapshot(
+      explicit ? { channels: { tlon: { ...cfg.channels.tlon, mediaMaxMb: 3 } } } : cfg,
+    );
     authenticateMock.mockResolvedValueOnce("urbauth-~zod=proof");
     ingressMock.receive.mockResolvedValue({ kind: "ignored" });
-    saveRemoteMediaMock.mockResolvedValue({
-      id: "image",
-      path: "/tmp/image.png",
-      size: 10,
-      contentType: "image/png",
+    saveRemoteMediaMock.mockImplementation(async () => {
+      const next = { channels: { tlon: { ...cfg.channels.tlon, mediaMaxMb: 2 } } };
+      setRuntimeConfigSnapshot(next, structuredClone(next));
+      return { id: "image", path: "/tmp/image.png", size: 10, contentType: "image/png" };
     });
     try {
       await withMonitor(async () => {
         const chatSubscription = getSubscription("chat");
-        for (const mediaMaxMb of [1, 2]) {
-          setRuntimeConfigSnapshot({
-            channels: { tlon: { ...cfg.channels.tlon, mediaMaxMb } },
-          });
-          await chatSubscription.event({
-            whom: "~nec",
-            id: `dm-media-limit-${mediaMaxMb}`,
-            response: {
-              add: {
-                essay: {
-                  author: "~nec",
-                  content: [{ block: { image: { src: "https://example.com/photo.png" } } }],
-                  sent: 1_700_000_000_000,
-                },
+        await chatSubscription.event({
+          whom: "~nec",
+          id: "dm-media-limit",
+          response: {
+            add: {
+              essay: {
+                author: "~nec",
+                content: [
+                  { block: { image: { src: "https://example.com/photo.png" } } },
+                  { block: { image: { src: "https://example.com/second.png" } } },
+                ],
+                sent: 1_700_000_000_000,
               },
             },
-          });
-          expect(saveRemoteMediaMock).toHaveBeenLastCalledWith(
-            expect.objectContaining({ maxBytes: mediaMaxMb * 1024 * 1024 }),
-          );
-        }
+          },
+        });
+        expect(saveRemoteMediaMock.mock.calls.map(([options]) => options.maxBytes)).toEqual([
+          1024 * 1024,
+          (explicit ? 1 : 2) * 1024 * 1024,
+        ]);
       });
     } finally {
       clearRuntimeConfigSnapshot();

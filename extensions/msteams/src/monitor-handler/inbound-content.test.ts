@@ -6,7 +6,7 @@ import {
 } from "openclaw/plugin-sdk/channel-test-helpers";
 import {
   setRuntimeConfigSnapshot,
-  getRuntimeConfigSnapshot,
+  createRuntimeConfigReader,
   clearRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -91,27 +91,43 @@ describe("Teams inbound content", () => {
     botFramework.mockReset().mockResolvedValue({ media: [] });
   });
 
-  it("uses the declared cap and applies a live channel override to the next download", async () => {
-    setActivePluginRegistry(
-      createTestRegistry([{ pluginId: "msteams", source: "test", plugin: msteamsSetupPlugin }]),
-    );
-    setRuntimeConfigSnapshot({});
-    const cfg = getRuntimeConfigSnapshot({ capture: true })!;
-    try {
-      await prepare({ cfg });
-      expect(direct).toHaveBeenLastCalledWith(
-        expect.objectContaining({ maxBytes: 8 * 1024 * 1024 }),
+  it.each([
+    { explicit: false, fallback: "graph" },
+    { explicit: true, fallback: "graph" },
+    { explicit: false, fallback: "botFramework" },
+    { explicit: true, fallback: "botFramework" },
+  ])(
+    "refreshes the $fallback fallback cap (explicit config=$explicit)",
+    async ({ explicit, fallback }) => {
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "msteams", source: "test", plugin: msteamsSetupPlugin }]),
       );
-      setRuntimeConfigSnapshot({ channels: { msteams: { mediaMaxMb: 2 } } });
-      await prepare({ cfg });
-      expect(direct).toHaveBeenLastCalledWith(
-        expect.objectContaining({ maxBytes: 2 * 1024 * 1024 }),
-      );
-    } finally {
-      clearRuntimeConfigSnapshot();
-      resetPluginRuntimeStateForTest();
-    }
-  });
+      const cfg = { channels: { msteams: { mediaMaxMb: 1 } } };
+      setRuntimeConfigSnapshot(explicit ? { channels: { msteams: { mediaMaxMb: 3 } } } : cfg);
+      const readConfig = createRuntimeConfigReader(cfg);
+      direct.mockImplementationOnce(async ({ maxBytes }) => {
+        const next = { channels: { msteams: { mediaMaxMb: 2 } } };
+        setRuntimeConfigSnapshot(next, structuredClone(next));
+        expect(maxBytes).toBe(1024 * 1024);
+        return [];
+      });
+      try {
+        await prepare({
+          cfg,
+          readConfig,
+          ...(fallback === "botFramework"
+            ? { ...personalChat, serviceUrl: bfUrl }
+            : { teamAadGroupId: "team-aad-guid" }),
+        });
+        expect(fallback === "botFramework" ? botFramework : graph).toHaveBeenLastCalledWith(
+          expect.objectContaining({ maxBytes: (explicit ? 1 : 2) * 1024 * 1024 }),
+        );
+      } finally {
+        clearRuntimeConfigSnapshot();
+        resetPluginRuntimeStateForTest();
+      }
+    },
+  );
 
   it("reports advertised unavailable attachments", async () => {
     expect(await prepare({ rawBody: "", advertisedMedia: [{ kind: "document" }] })).toEqual({

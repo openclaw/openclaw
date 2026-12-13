@@ -21,6 +21,7 @@ import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outboun
 import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-history";
 import { copyReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload";
 import type { FinalizedMsgContext, ReplyDispatchKind } from "openclaw/plugin-sdk/reply-runtime";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   type WhatsAppReplyContext,
@@ -399,6 +400,7 @@ export function updateWhatsAppMainLastRoute(params: {
 
 export function createWhatsAppReplyPlan(params: {
   cfg: ReturnType<LoadConfigFn>;
+  loadMediaConfig?: LoadConfigFn;
   connectionId: string;
   context: FinalizedMsgContext;
   deliverReply: typeof deliverWebReply;
@@ -414,6 +416,7 @@ export function createWhatsAppReplyPlan(params: {
     NonNullable<ChannelInboundTurnPlan["replyOptions"]>["turnAdoptionLifecycle"]
   >;
 }): WhatsAppReplyPlan {
+  const loadMediaConfig = params.loadMediaConfig ?? createRuntimeConfigReader(params.cfg);
   const conversationId = params.conversationId;
   const quoting = createWhatsAppReplyQuoting(params.context, params.transport);
   const statusReactionController = params.statusReactionController ?? null;
@@ -478,6 +481,7 @@ export function createWhatsAppReplyPlan(params: {
         mediaLocalRoots,
         mediaAccess,
         cfg: params.cfg,
+        loadMediaConfig,
         textLimit,
         chunkMode,
         replyLogger: params.replyLogger,

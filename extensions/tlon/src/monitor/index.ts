@@ -297,8 +297,12 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
 
     const { attachments, unavailableCount: unavailableMediaCount } = await downloadMessageImages(
       messageContent,
-      resolveChannelMediaLimit({ cfg: readConfig(), channel: "tlon", accountId: account.accountId })
-        .maxBytes,
+      () =>
+        resolveChannelMediaLimit({
+          cfg: readConfig(),
+          channel: "tlon",
+          accountId: account.accountId,
+        }).maxBytes,
       turnAdoptionLifecycle?.abortSignal,
     );
     if (attachments.length > 0) {

@@ -6,7 +6,10 @@ import type {
 } from "openclaw/plugin-sdk/config-contracts";
 import { readChannelAllowFromStore } from "openclaw/plugin-sdk/conversation-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import {
+  createRuntimeConfigReader,
+  readRuntimeConfig as getRuntimeConfig,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { logVerbose, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { resolveTelegramDmAllow } from "./access-groups.js";
 import { resolveTelegramAccount } from "./accounts.js";
@@ -373,6 +376,7 @@ export async function prepareTelegramCommandDispatch(
   params: TelegramCommandExecutorParams & { requireAuth: boolean },
 ): Promise<TelegramCommandDispatch | null> {
   const runtimeCfg = getRuntimeConfig();
+  const loadMediaConfig = createRuntimeConfigReader(runtimeCfg);
   const runtimeTelegramCfg = resolveTelegramAccount({
     cfg: runtimeCfg,
     accountId: params.accountId,
@@ -432,6 +436,7 @@ export async function prepareTelegramCommandDispatch(
   const chunkMode = nativeCommandRuntime.resolveChunkMode(runtimeCfg, "telegram", route.accountId);
   const deliveryOptions: DeliveryBaseOptions = {
     cfg: runtimeCfg,
+    loadMediaConfig,
     ownerAgentId: params.opts.ownerAgentId,
     chatId: String(auth.chatId),
     accountId: route.accountId,

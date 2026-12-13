@@ -243,7 +243,7 @@ export type ChannelCapabilities = {
   threads?: boolean;
   media?: boolean;
   /**
-   * Largest file, in MB, the platform lets a bot download (`inbound`) or upload (`outbound`).
+   * Default cap, in MB, for one download (`inbound`) or upload (`outbound`): a documented platform limit for that direction, or a safety default.
    * Applies when neither the channel/account nor `agents.defaults` sets `mediaMaxMb`.
    */
   mediaMaxMb?: ChannelMediaMaxMb;

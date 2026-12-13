@@ -24,11 +24,11 @@ export function buildTlonInboundMediaPrompt(messageText: string, media: TlonInbo
 
 export async function downloadMessageImages(
   content: unknown,
-  maxBytes = resolveChannelMediaLimit({
-    // SAFETY: the runtime config is a full OpenClawConfig, read-only here.
-    cfg: getTlonRuntime().config.current() as OpenClawConfig,
-    channel: "tlon",
-  }).maxBytes,
+  maxBytes: number | (() => number) = () =>
+    resolveChannelMediaLimit({
+      cfg: getTlonRuntime().config.current() as OpenClawConfig,
+      channel: "tlon",
+    }).maxBytes,
   abortSignal?: AbortSignal,
 ) {
   const images: string[] = [];
@@ -59,7 +59,7 @@ export async function downloadMessageImages(
 
       const saved = await saveRemoteMedia({
         url,
-        maxBytes,
+        maxBytes: typeof maxBytes === "function" ? maxBytes() : maxBytes,
         ...TLON_MEDIA_FETCH_TIMEOUTS,
         ssrfPolicy: undefined,
         // Cancel in-flight downloads when the ingress claim is abandoned.

@@ -1037,7 +1037,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
             sender: senderRecipient,
             groupId,
             maxBytes: resolveChannelMediaLimit({
-              cfg,
+              cfg: readConfig(),
               channel: "signal",
               accountId: deps.accountId,
             }).maxBytes,

@@ -93,6 +93,7 @@ function mapWhatsAppIngressToTurnAdmission(ingress: WhatsAppInboundAdmission["in
 
 export async function processMessage(params: {
   cfg: ReturnType<LoadConfigFn>;
+  loadMediaConfig?: LoadConfigFn;
   msg: AdmittedWebInboundMessage;
   route: ReturnType<typeof resolveAgentRoute>;
   groupHistoryKey: string;
@@ -456,6 +457,7 @@ export async function processMessage(params: {
       resolveTurn: () => {
         const { finalize, ...replyPlan } = createWhatsAppReplyPlan({
           cfg: params.cfg,
+          loadMediaConfig: params.loadMediaConfig,
           connectionId: params.connectionId,
           context: ctxPayload,
           deliverReply: deliverWebReply,
