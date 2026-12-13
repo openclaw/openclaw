@@ -126,9 +126,14 @@ export function isCompactedDeadlineWaived(context: Context): boolean {
 
 export function createWaivedReplyTracker(route: ProviderReplayContext, waivedBoundary: number) {
   const ineligibleReplyCounts = new Map<string, number>();
-  const eligibleReplyFingerprints = new Set<string>();
+  let eligibleReplyFingerprints = new Set<string>();
   let enteredTimedContinuation = false;
   return {
+    onUserMessage(sourceIndex: number) {
+      if (sourceIndex < waivedBoundary) {
+        eligibleReplyFingerprints = new Set<string>();
+      }
+    },
     record(
       output: readonly ResponseInput[number][],
       message: AssistantHistoryMessage,

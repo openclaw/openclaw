@@ -734,28 +734,43 @@ function assertNoOrphanedReminder(input: readonly unknown[]) {
   }
 }
 
-function hasSurvivingCompletedReply(
-  prefix: readonly unknown[],
+type AdmittedWaivedActivation = {
+  updateFingerprint: string;
+  replyKind: "assistant" | "function_call";
+  replyId?: string;
+  usersAfterUpdate: number;
+};
+
+function findSurvivingCompletedReply(
+  turnSlice: readonly unknown[],
   requirements: readonly CompletedReplyRequirement[],
-): boolean {
+): Record<string, unknown> | undefined {
   const counts = new Map<string, number>();
-  for (const item of prefix) {
+  const lastByFingerprint = new Map<string, Record<string, unknown>>();
+  for (const item of turnSlice) {
     if (
       isRecord(item) &&
       (("role" in item && item.role === "assistant") || item.type === "function_call")
     ) {
       const fp = canonicalResponsesInputFingerprint(item);
       counts.set(fp, (counts.get(fp) ?? 0) + 1);
+      lastByFingerprint.set(fp, item);
     }
   }
-  return requirements.some((req) => (counts.get(req.fingerprint) ?? 0) >= req.minCount);
+  for (const req of requirements) {
+    if ((counts.get(req.fingerprint) ?? 0) >= req.minCount) {
+      return lastByFingerprint.get(req.fingerprint);
+    }
+  }
+  return undefined;
 }
 
 export class PersistentResponsesTurn {
   #compacted = false;
   #transitionIndex?: number;
+  #transitionPrevUserIndex = -1;
   #waiverRequirements?: readonly CompletedReplyRequirement[];
-  #expectedUpdateFingerprint?: string;
+  #admittedWaivedActivation?: AdmittedWaivedActivation;
   readonly reasoning: { effort?: never; experimental: { persistent: { deadline: "24h" } } } = {
     experimental: { persistent: { deadline: "24h" } },
   };
@@ -776,7 +791,8 @@ export class PersistentResponsesTurn {
     if (payload.previous_response_id) {
       return;
     }
-    if (!Array.isArray(payload.input) || !this.#expectedUpdateFingerprint) {
+    const admitted = this.#admittedWaivedActivation;
+    if (!Array.isArray(payload.input) || !admitted) {
       throw new Error(
         "Persistent lost the response chain. Check completed tool actions before starting another turn.",
       );
@@ -786,21 +802,44 @@ export class PersistentResponsesTurn {
       (item) =>
         isRecord(item) &&
         item.type === "configuration_update" &&
-        canonicalResponsesInputFingerprint(item) === this.#expectedUpdateFingerprint,
+        canonicalResponsesInputFingerprint(item) === admitted.updateFingerprint,
     );
-    const hasUserAfterUpdate =
-      updateIndex >= 0 &&
-      input.slice(updateIndex + 1).some((item) => isRecord(item) && item.role === "user");
-    const hasReplyBeforeUpdate =
-      updateIndex >= 0 &&
-      input
-        .slice(0, updateIndex)
-        .some(
-          (item) =>
-            isRecord(item) &&
-            (("role" in item && item.role === "assistant") || item.type === "function_call"),
-        );
-    if (updateIndex < 0 || !hasUserAfterUpdate || !hasReplyBeforeUpdate) {
+    if (updateIndex < 0) {
+      throw new Error(
+        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+      );
+    }
+    const nextItem = input[updateIndex + 1];
+    const usersAfterUpdate = input
+      .slice(updateIndex + 1)
+      .filter((item) => isRecord(item) && item.role === "user").length;
+    if (
+      !isRecord(nextItem) ||
+      nextItem.role !== "user" ||
+      usersAfterUpdate !== admitted.usersAfterUpdate
+    ) {
+      throw new Error(
+        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+      );
+    }
+    const prevUserIndex = input
+      .slice(0, updateIndex)
+      .findLastIndex((item) => isRecord(item) && item.role === "user");
+    const turnSlice = input.slice(prevUserIndex + 1, updateIndex);
+    const hasAdmittedReply = turnSlice.some((item) => {
+      if (!isRecord(item)) {
+        return false;
+      }
+      const matchesKind =
+        admitted.replyKind === "assistant"
+          ? "role" in item && item.role === "assistant"
+          : item.type === "function_call";
+      if (!matchesKind) {
+        return false;
+      }
+      return admitted.replyId === undefined || item.id === admitted.replyId;
+    });
+    if (!hasAdmittedReply) {
       throw new Error(
         "Persistent lost the response chain. Check completed tool actions before starting another turn.",
       );
@@ -811,13 +850,16 @@ export class PersistentResponsesTurn {
   wireRequest(request: OpenAIResponsesRequestParams): OpenAIResponsesRequestParams {
     const { input, reasoning: _reasoning, tools, ...rest } = request;
     if (!request.previous_response_id && this.#transitionIndex === undefined) {
+      let lastUserIndex = -1;
       let timed = false;
       let replied = false;
       for (const [index, item] of input.entries()) {
         if ("role" in item && item.role === "user") {
           if (replied && !timed) {
             this.#transitionIndex = index;
+            this.#transitionPrevUserIndex = lastUserIndex;
           }
+          lastUserIndex = index;
           timed = false;
           replied = false;
         } else if (isTimingItem(item)) {
@@ -850,18 +892,28 @@ export class PersistentResponsesTurn {
       reasoning: this.reasoning,
       tools: { add: [{ definition: { type: "clock" } }] },
     };
-    this.#expectedUpdateFingerprint = canonicalResponsesInputFingerprint(update);
     const start = this.#transitionIndex;
-    if (
-      this.#waiverRequirements &&
-      !hasSurvivingCompletedReply(input.slice(0, start), this.#waiverRequirements)
-    ) {
-      throw new Error(
-        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-      );
+    const tail = input.slice(start);
+    if (this.#waiverRequirements) {
+      const turnSlice = input.slice(this.#transitionPrevUserIndex + 1, start);
+      const admittedReply = findSurvivingCompletedReply(turnSlice, this.#waiverRequirements);
+      if (!admittedReply) {
+        throw new Error(
+          "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+        );
+      }
+      this.#admittedWaivedActivation = {
+        updateFingerprint: canonicalResponsesInputFingerprint(update),
+        replyKind:
+          "role" in admittedReply && admittedReply.role === "assistant"
+            ? "assistant"
+            : "function_call",
+        replyId: typeof admittedReply.id === "string" ? admittedReply.id : undefined,
+        usersAfterUpdate: tail.filter((item) => "role" in item && item.role === "user").length,
+      };
     }
     const history = input.slice(0, start).filter((item) => !isTimingItem(item));
-    const finalInput = [...history, update, ...input.slice(start)];
+    const finalInput = [...history, update, ...tail];
     assertNoOrphanedReminder(finalInput);
     return { ...base, input: finalInput };
   }

@@ -584,15 +584,18 @@ describe("native OpenAI Responses SSE continuation", () => {
     "completed fixed-effort reply with JSON round-trip onPayload",
     "subsequent timed Persistent turn with identical reply text",
     "transformPayload redacts text in completed fixed-effort reply",
+    "in-place transformPayload redaction preserves unstored tool continuation",
     "ordinary uncompacted switch after length reply",
     "onPayload strips fixed-effort reply",
     "onPayload strips completed reply after truncated reply",
+    "onPayload strips second turn completed reply leaving earlier turn completed reply",
     "onPayload strips completed reply after timed stop reply and truncated reply",
     "onPayload strips later stop reply with identical content to earlier length reply",
     "onPayload strips earlier stop reply with identical content to later length reply",
     "onPayload strips final text after fixed-effort tool call",
     "transformPayload moves configuration_update after the new user message",
     "transformPayload drops clock tool from configuration_update",
+    "transformPayload strips completed reply leaving earlier retained tool call",
     "thinking-only reply",
     "partial length reply",
     "aborted reply",
@@ -699,6 +702,22 @@ describe("native OpenAI Responses SSE continuation", () => {
       );
     } else {
       if (
+        scenario ===
+        "onPayload strips second turn completed reply leaving earlier turn completed reply"
+      ) {
+        messages.push(userMessage("earlier completed fixed effort", 2.2), {
+          role: "assistant",
+          responseId: "resp_first_fixed",
+          provider: requestModel.provider,
+          api: requestModel.api,
+          model: requestModel.id,
+          stopReason: "stop",
+          timestamp: 2.3,
+          usage,
+          content: [{ type: "text", text: "Earlier fixed reply." }],
+        });
+      }
+      if (
         scenario === "onPayload strips completed reply after truncated reply" ||
         scenario ===
           "onPayload strips completed reply after timed stop reply and truncated reply" ||
@@ -733,8 +752,11 @@ describe("native OpenAI Responses SSE continuation", () => {
           scenario === "completed fixed-effort reply with JSON round-trip onPayload" ||
           scenario === "subsequent timed Persistent turn with identical reply text" ||
           scenario === "transformPayload redacts text in completed fixed-effort reply" ||
+          scenario === "in-place transformPayload redaction preserves unstored tool continuation" ||
           scenario === "onPayload strips fixed-effort reply" ||
           scenario === "onPayload strips completed reply after truncated reply" ||
+          scenario ===
+            "onPayload strips second turn completed reply leaving earlier turn completed reply" ||
           scenario ===
             "onPayload strips completed reply after timed stop reply and truncated reply" ||
           scenario ===
@@ -744,6 +766,8 @@ describe("native OpenAI Responses SSE continuation", () => {
           scenario === "onPayload strips final text after fixed-effort tool call" ||
           scenario === "transformPayload moves configuration_update after the new user message" ||
           scenario === "transformPayload drops clock tool from configuration_update" ||
+          scenario ===
+            "transformPayload strips completed reply leaving earlier retained tool call" ||
           scenario === "thinking-only reply"
             ? ("stop" as const)
             : scenario === "partial length reply"
@@ -769,6 +793,22 @@ describe("native OpenAI Responses SSE continuation", () => {
               ? []
               : [{ type: "text" as const, text: "Fixed reply." }];
         messages.push(userMessage("answer at fixed effort", 3));
+        if (
+          scenario ===
+          "onPayload strips second turn completed reply leaving earlier turn completed reply"
+        ) {
+          messages.push({
+            role: "assistant",
+            responseId: "resp_second_truncated",
+            provider: requestModel.provider,
+            api: requestModel.api,
+            model: requestModel.id,
+            stopReason: "length",
+            timestamp: 3.4,
+            usage,
+            content: [{ type: "text", text: "Second turn truncated." }],
+          });
+        }
         if (scenario === "onPayload strips final text after fixed-effort tool call") {
           messages.push(
             {
@@ -863,6 +903,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       }
     }
     sseState.outcomes.push(sdkUncitedCompletion("resp_fresh", "fresh persistent answer"));
+    let redactedInPlaceCount = 0;
     const stream = wrapStreamFnWithProviderPromptState({
       streamFn: createOpenAIResponsesTransportStreamFn(),
       state: {},
@@ -921,7 +962,7 @@ describe("native OpenAI Responses SSE continuation", () => {
                 };
               },
             }
-          : scenario === "transformPayload drops clock tool from configuration_update"
+          : scenario === "in-place transformPayload redaction preserves unstored tool continuation"
             ? {
                 transformPayload: (payload: unknown) => {
                   if (!payload || typeof payload !== "object" || !("input" in payload)) {
@@ -931,24 +972,87 @@ describe("native OpenAI Responses SSE continuation", () => {
                   if (!Array.isArray(input)) {
                     return payload;
                   }
-                  return {
-                    ...payload,
-                    input: input.map((item) =>
+                  for (const item of input) {
+                    if (
                       item &&
                       typeof item === "object" &&
-                      "type" in item &&
-                      item.type === "configuration_update"
-                        ? Object.assign({}, item, { tools: { add: [] } })
-                        : item,
-                    ),
-                  };
+                      "role" in item &&
+                      item.role === "assistant" &&
+                      "content" in item &&
+                      Array.isArray(item.content)
+                    ) {
+                      for (const part of item.content) {
+                        if (
+                          part &&
+                          typeof part === "object" &&
+                          "text" in part &&
+                          part.text === "Fixed reply."
+                        ) {
+                          (part as { text: string }).text = "[REDACTED_IN_PLACE]";
+                          redactedInPlaceCount += 1;
+                        }
+                      }
+                    }
+                  }
+                  return payload;
                 },
               }
-            : {}),
+            : scenario ===
+                "transformPayload strips completed reply leaving earlier retained tool call"
+              ? {
+                  transformPayload: (payload: unknown) => {
+                    if (!payload || typeof payload !== "object" || !("input" in payload)) {
+                      return payload;
+                    }
+                    const input = (payload as { input?: unknown }).input;
+                    if (!Array.isArray(input)) {
+                      return payload;
+                    }
+                    return {
+                      ...payload,
+                      input: input.filter(
+                        (item) =>
+                          !(
+                            item &&
+                            typeof item === "object" &&
+                            "role" in item &&
+                            item.role === "assistant" &&
+                            JSON.stringify(item).includes("Fixed reply.")
+                          ),
+                      ),
+                    };
+                  },
+                }
+              : scenario === "transformPayload drops clock tool from configuration_update"
+                ? {
+                    transformPayload: (payload: unknown) => {
+                      if (!payload || typeof payload !== "object" || !("input" in payload)) {
+                        return payload;
+                      }
+                      const input = (payload as { input?: unknown }).input;
+                      if (!Array.isArray(input)) {
+                        return payload;
+                      }
+                      return {
+                        ...payload,
+                        input: input.map((item) =>
+                          item &&
+                          typeof item === "object" &&
+                          "type" in item &&
+                          item.type === "configuration_update"
+                            ? Object.assign({}, item, { tools: { add: [] } })
+                            : item,
+                        ),
+                      };
+                    },
+                  }
+                : {}),
     });
     const stripsFixedReply =
       scenario === "onPayload strips fixed-effort reply" ||
       scenario === "onPayload strips completed reply after truncated reply" ||
+      scenario ===
+        "onPayload strips second turn completed reply leaving earlier turn completed reply" ||
       scenario === "onPayload strips completed reply after timed stop reply and truncated reply" ||
       scenario ===
         "onPayload strips later stop reply with identical content to earlier length reply" ||
@@ -1008,12 +1112,45 @@ describe("native OpenAI Responses SSE continuation", () => {
     if (
       stripsFixedReply ||
       scenario === "transformPayload moves configuration_update after the new user message" ||
-      scenario === "transformPayload drops clock tool from configuration_update"
+      scenario === "transformPayload drops clock tool from configuration_update" ||
+      scenario === "transformPayload strips completed reply leaving earlier retained tool call"
     ) {
       const answer = await send();
       expect(answer.stopReason).toBe("error");
       expect(answer.errorMessage).toContain("Persistent lost the response chain");
       expect(sseState.requests).toHaveLength(0);
+      return;
+    }
+    if (scenario === "in-place transformPayload redaction preserves unstored tool continuation") {
+      sseState.outcomes.length = 0;
+      const call = { ...wireCall("lookup", "lookup_after_redact"), status: "completed" };
+      sseState.outcomes.push(
+        sdkEvents(
+          outputItem("added", { ...call, arguments: "" }, 0),
+          outputItem("done", call, 0),
+          completedResponse("resp_tool_after_redact", [call], { store: false }),
+        ),
+        sdkUncitedCompletion("resp_final_after_redact", "tool continuation succeeded"),
+      );
+      const firstReply = await send();
+      expect(firstReply.stopReason, firstReply.errorMessage).toBe("toolUse");
+      const toolCall = firstReply.content.find((item) => item.type === "toolCall");
+      if (!toolCall) {
+        throw new Error("Expected lookup tool call");
+      }
+      messages.push(firstReply, {
+        role: "toolResult",
+        toolName: toolCall.name,
+        toolCallId: toolCall.id,
+        content: [{ type: "text", text: "tool ok" }],
+        timestamp: 6,
+        isError: false,
+      });
+      const secondReply = await send();
+      expect(secondReply.stopReason, secondReply.errorMessage).toBe("stop");
+      expect(sseState.requests).toHaveLength(2);
+      expect(redactedInPlaceCount).toBeGreaterThanOrEqual(1);
+      expect(JSON.stringify(sseState.requests[0]?.input)).toContain("Fixed reply.");
       return;
     }
     if (
