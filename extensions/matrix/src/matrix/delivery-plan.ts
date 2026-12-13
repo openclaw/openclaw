@@ -328,8 +328,10 @@ function assertCompletePartTopology(plans: readonly MatrixDeliveryPlan[]): void 
       "Matrix durable delivery plan part topology is inconsistent",
     );
   }
-  const storedParts = new Set(plans.map((plan) => plan.partIndex));
-  if (storedParts.size !== partCount) {
+  const orderedPlans = [...plans].toSorted((left, right) => left.partIndex - right.partIndex);
+  const storedPrefix = orderedPlans.every((plan, index) => plan.partIndex === index);
+  const terminalFallback = orderedPlans.at(-1)?.partialDelivery === "missing-attachment";
+  if (!storedPrefix || (orderedPlans.length !== partCount && !terminalFallback)) {
     throw new MatrixDeliveryPlanInvariantError(
       "Matrix ambiguous delivery has an incomplete event plan",
     );

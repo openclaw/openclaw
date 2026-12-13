@@ -82,12 +82,17 @@ function planTarget(deliveryIdentity = identity()) {
   };
 }
 
-function persistEvents(plannedEvents: ReturnType<typeof events>, target = planTarget()) {
+function persistEvents(
+  plannedEvents: ReturnType<typeof events>,
+  target = planTarget(),
+  partialDelivery?: "missing-attachment",
+) {
   const transactionId = plannedEvents[0]!.transactionId;
   return persistMatrixDeliveryPlan({
     ...target,
     events: plannedEvents,
     dispatch: dispatch(target.roomId, transactionId),
+    ...(partialDelivery ? { partialDelivery } : {}),
   });
 }
 
@@ -98,14 +103,28 @@ async function persist(
     partCount?: number;
     scope?: string;
     body?: string;
+    bodies?: string[];
+    partialDelivery?: "missing-attachment";
   } = {},
 ) {
   const deliveryIdentity = identity(params.queueId, params.partIndex, params.partCount);
-  const plannedEvents = events(deliveryIdentity, params.body);
-  return await persistEvents(plannedEvents, {
-    ...planTarget(deliveryIdentity),
-    transactionScopeId: params.scope ?? "scope-1",
-  });
+  const plannedEvents = params.bodies
+    ? createMatrixPlannedEvents({
+        identity: deliveryIdentity,
+        events: params.bodies.map((body) => ({
+          receiptKind: "text" as const,
+          content: { msgtype: "m.text", body },
+        })),
+      })
+    : events(deliveryIdentity, params.body);
+  return await persistEvents(
+    plannedEvents,
+    {
+      ...planTarget(deliveryIdentity),
+      transactionScopeId: params.scope ?? "scope-1",
+    },
+    params.partialDelivery,
+  );
 }
 
 function reconciliationContext(queueId = "queue-1") {
@@ -278,6 +297,40 @@ it("fails closed without provider I/O when any expected part plan is missing", a
   await expectUnresolved("queue-incomplete", "incomplete event plan");
   expect(client.sendMessage).not.toHaveBeenCalled();
   await expect(loadMatrixDeliveryPlan(planTarget(incompleteIdentity))).resolves.toBeNull();
+});
+
+it("replays a terminal missing-attachment fallback without the unattempted parts", async () => {
+  const plan = await persist({
+    queueId: "queue-terminal-fallback",
+    partIndex: 0,
+    partCount: 2,
+    bodies: ["a".repeat(80), "b".repeat(80), "[File not found.]"],
+    partialDelivery: "missing-attachment",
+  });
+
+  const result = await reconcileMatrixUnknownSend(reconciliationContext("queue-terminal-fallback"));
+  expect(result).toMatchObject({ status: "unresolved", retryable: false });
+  expect(result.status === "unresolved" ? result.error : "").toContain(
+    "attachment was not delivered",
+  );
+  expect(client.sendMessage.mock.calls.map((call) => call[2])).toEqual(
+    plan.events.map((event) => event.transactionId),
+  );
+  for (const event of plan.events) {
+    expect(result.status === "unresolved" ? result.error : "").toContain(`$${event.transactionId}`);
+  }
+});
+
+it("fails closed when a missing-attachment plan is not a stored prefix", async () => {
+  await persist({
+    queueId: "queue-orphan-fallback",
+    partIndex: 1,
+    partCount: 2,
+    partialDelivery: "missing-attachment",
+  });
+
+  await expectUnresolved("queue-orphan-fallback", "incomplete event plan");
+  expect(client.sendMessage).not.toHaveBeenCalled();
 });
 
 it("fails closed when the SDK selects a different Matrix endpoint path", async () => {
