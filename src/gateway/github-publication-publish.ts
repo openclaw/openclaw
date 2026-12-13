@@ -274,6 +274,8 @@ export async function publishGitHubWorktree(params: {
         return true;
       }
       const trailers = await git([
+        "-c",
+        "trailer.separators=:",
         "log",
         "-1",
         "--no-show-signature",
@@ -283,7 +285,9 @@ export async function publishGitHubWorktree(params: {
       const credit = new Set(trailers.split("\0").map((value) => `Co-authored-by: ${value}`));
       if (!content.trailers.every((line) => credit.has(line))) {
         throw new GitHubPublicationKnownFailure(
-          "Add the required contributor trailers and re-sign the commit before publishing",
+          published === headCommit
+            ? "Add the required contributor trailers in a new signed commit on top of the published head, then retry"
+            : "Add the required contributor trailers to the unpublished commit, re-sign it, then retry",
           { code: "identity_changed" },
         );
       }

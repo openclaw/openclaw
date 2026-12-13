@@ -556,7 +556,9 @@ proof of completion: read back the PR before reporting the new head.
 
 To refresh an existing PR with local changes, preserve its published history and apply the intended edits on top of the published head. For an imported original PR, preserve local work until its updated source has been explicitly accepted; never create a replacement PR or redirect its publication to another branch. For ordinary session-created PRs, if rewritten history is intentional, use a new session branch and a replacement PR instead. Do not merge the old published history back merely to make a rebased branch pushable.
 
-When a clean worktree's HEAD has an SSH signature and already includes all required contributor trailers, publication pushes that exact commit, even on the first request. It does not add an empty marker commit. If required credit is missing, add the contributor trailers and re-sign the commit before retrying. Preserving the signature does not verify the signer or grant permission to publish.
+When a clean worktree's HEAD has an SSH signature and already includes all required contributor trailers, publication pushes that exact commit, even on the first request. It recognizes GitHub's `Co-authored-by:` footers regardless of the local `trailer.separators` setting. It does not add an empty marker commit. Preserving the signature does not verify the signer or grant permission to publish.
+
+If required credit is missing, amend and re-sign an unpublished commit before retrying. If the branch already points at that commit, leave it intact. Add the required trailers in a new signed commit on top of it and retry on the same branch. The follow-up commit can be empty if only the credit changed.
 
 Other commits still need a publication marker and all required contributor trailers for reuse. A `Signed-off-by` trailer alone is not a cryptographic signature. The publisher signs off its own marker only when it changes no files relative to its parent. It does not sign off workspace edits or copy a contributor’s sign-off.
 

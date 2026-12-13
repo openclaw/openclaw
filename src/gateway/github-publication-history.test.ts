@@ -392,16 +392,9 @@ describe("GitHub publication branch history", () => {
       signers,
       `publication@example.test ${await fs.readFile(`${key}.pub`, "utf8")}`,
     );
-    await f.git(
-      "-c",
-      "gpg.format=ssh",
-      "-c",
-      `user.signingkey=${key}`,
-      "commit",
-      "-S",
-      "-am",
-      message,
-    );
+    await f.git("config", "gpg.format", "ssh");
+    await f.git("config", "user.signingkey", key);
+    await f.git("commit", "-S", "-am", message);
     const verify = (cwd: string, ref: string) =>
       f.git("-C", cwd, "-c", `gpg.ssh.allowedSignersFile=${signers}`, "verify-commit", ref);
     await verify(f.cwd, "HEAD");
@@ -442,19 +435,35 @@ describe("GitHub publication branch history", () => {
     },
   );
 
+  it("recognizes GitHub co-author trailers regardless of the local trailer separator", async () => {
+    await f.git("config", "trailer.separators", "%");
+    const verify = await signHead(`Reviewed change\n\n${human}`);
+    const head = await f.head();
+    await f.published("custom-separator", { headCommit: head });
+    expect(await f.remoteHead()).toBe(head);
+    expect(f.pr.headSha).toBe(head);
+    await verify(f.remote, head);
+  });
+
   it("recognizes mixed-case co-author keys on an SSH-signed head without changing contributor values", async () => {
     const credit = human.replace("Co-authored-by:", "Co-Authored-By:");
-    await signHead(`Reviewed change
+    const verify = await signHead(`Reviewed change
 
 ${credit}`);
     const head = await f.head();
     await f.published("mixed-case-credit", { headCommit: head });
-    mocks.attribution.mockReturnValue({
-      trailers: [human.replace("7+alice@", "8+alice@")],
-      logins: ["alice"],
-      prompt: "",
-    });
-    await f.rejected("different-contributor", "identity_changed", "re-sign");
+    const required = human.replace("7+alice@", "8+alice@");
+    mocks.attribution.mockReturnValue({ trailers: [required], logins: ["alice"], prompt: "" });
+    await f.rejected("different-contributor", "identity_changed", "new signed commit");
+    await f.git("commit", "--allow-empty", "-S", "-m", `Add contributor credit\n\n${required}`);
+    const child = await f.head();
+    expect(await f.head("HEAD^")).toBe(head);
+    await f.published("credit-follow-up", { headCommit: child });
+    expect(await f.remoteHead()).toBe(child);
+    expect(f.pr.headSha).toBe(child);
+    expect(f.calls.some((args) => args.includes("POST"))).toBe(false);
+    await verify(f.remote, head);
+    await verify(f.remote, child);
   });
 
   it("does not credit a partial match in a folded trailer on an SSH-signed head", async () => {
@@ -464,7 +473,7 @@ ${credit}`);
 
   it("refuses missing contributor credit on an SSH-signed head without treating prose as credit", async () => {
     await signHead(`Reviewed change\n\n${human}\n\nExample only.`);
-    await f.rejected("missing-credit", "identity_changed", "re-sign");
+    await f.rejected("missing-credit", "identity_changed", "unpublished commit");
   });
 
   it("does not mistake sample SSH headers in an unsigned message for a signature", async () => {
