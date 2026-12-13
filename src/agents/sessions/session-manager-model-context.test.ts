@@ -74,7 +74,8 @@ it("reports context queue overload without losing context and completes every ad
     await waitForSessionTranscriptProjection(scope);
     const expected = source.buildSessionContext();
     const release = createDeferredCore();
-    const run = WorkerTaskPool.prototype.run;
+    const run = Object.getOwnPropertyDescriptors(WorkerTaskPool.prototype).run.value;
+    assert.ok(run);
     const spy = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementation(function (
       this: WorkerTaskPool<unknown, unknown>,
       input,
