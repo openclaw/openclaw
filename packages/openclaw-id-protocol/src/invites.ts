@@ -138,13 +138,17 @@ export async function verifyInviteRedemption(
     return failure("bad_proof", "redemption proof does not verify");
   }
   const audience = invite.audience;
-  const matches =
-    identity.account_id === body.account_id &&
-    (audience.kind === "account_id"
-      ? audience.value === identity.account_id
-      : audience.value === identity.email);
-  if (!matches) {
+  if (
+    identity.account_id !== body.account_id ||
+    (audience.kind === "account_id" && audience.value !== identity.account_id)
+  ) {
     return failure("audience_mismatch", "redeeming account is not the invite audience");
+  }
+  if (audience.kind === "email" && audience.value !== identity.email) {
+    return failure(
+      identity.email ? "incorrect_email" : "audience_mismatch",
+      "redeeming email is not the invite audience",
+    );
   }
   return signed;
 }

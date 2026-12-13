@@ -159,7 +159,7 @@ pinned claw, binding_seq not below the pin's; enrollment.md, "Unlinking a claw")
 Failure codes (stable; callers match codes, never detail text): `malformed`,
 `bad_signature`, `wrong_signer`, `not_an_owner`, `missing_capability`, `caps_escalation`,
 `not_yet_valid`, `root_mismatch`, `owner_reset`, `reset_mismatch`, `wrong_claw`,
-`host_mismatch`, `rollback`, `bad_proof`, `expired`, `audience_mismatch`. The Gateway adds `limit_reached`
+`host_mismatch`, `rollback`, `bad_proof`, `expired`, `audience_mismatch`, `incorrect_email`. The Gateway adds `limit_reached`
 for the caps below.
 
 ## The allowlist model
@@ -207,10 +207,11 @@ nothing else. There are no certificate chains and no list of revoked keys.
   matching its recorded approved account, device key and peer key is accepted without a
   write or events, provided that account still lists that peer key. Approval records this
   tuple on the invite; it is deleted with the invite, not retained as membership history.
-  Pending, denied and consumed invites without an approved tuple, different accounts or
-  keys, and removed member peers remain `invite_used`. Existing consumed records without
-  the tuple cannot prove the device key and are not inferred from current membership.
-  Matching replays still require a valid self-signature, proof and asserted audience.
+  The Gateway verifies the self-signature, proof and asserted audience before checking the
+  reservation. A verified email mismatch returns `incorrect_email` even when the invited
+  person already submitted. For requests that pass verification, pending or denied invites,
+  historical consumed records without an approved tuple, different keys or approved accounts,
+  and removed member peers return `invite_used`.
 - **Inactivity.** The Gateway records `last_seen` per owner device and per member browser
   whenever the tunnel admits it (at most once an hour). Owner devices unused for 90 days and
   member browsers unused for 30 days are dropped (Gateway config

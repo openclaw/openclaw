@@ -328,7 +328,7 @@ describe(acceptanceTitle(11), () => {
       submitRedemption(state, redemption, { ...identity, email: "eve@example.com" }, WORLD_NOW),
     ).resolves.toMatchObject({
       ok: false,
-      code: "audience_mismatch",
+      code: "incorrect_email",
     });
     const pending = await submitRedemption(state, redemption, identity, WORLD_NOW);
     const wrongKey = await signChange(pending.state, world.device1.signer, {
