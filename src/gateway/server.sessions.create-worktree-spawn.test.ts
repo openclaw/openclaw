@@ -43,7 +43,11 @@ import { createDirectChatContext } from "./server-chat.agent-events.test-helpers
 import { createGatewayInstanceRuntime } from "./server-instance-runtime.js";
 import { createRequestGatewayMethodRegistry } from "./server-methods.js";
 import { disposeSessionReadContexts } from "./server-methods/sessions-read-cache.test-support.js";
-import { createWorktreeSpawnRepositoryFixture } from "./server.sessions.create-worktree-spawn.test-support.js";
+import {
+  createVisibleSpawnToolForParent,
+  createWorktreeSpawnRepositoryFixture,
+  registerVisibleSpawnFastModeCases,
+} from "./server.sessions.create-worktree-spawn.test-support.js";
 import {
   controlUiClient,
   settleWorkspaceRuns,
@@ -194,26 +198,7 @@ async function createManagedProjectParent(required = false, id?: string) {
   return r;
 }
 
-async function createVisibleSpawnTool() {
-  const { getRuntimeConfig } = await getGatewayConfigModule();
-  const context = createDirectChatContext({
-    getRuntimeConfig,
-    trackExecution: async (run) => await run(),
-  });
-  const registerRun = vi.fn();
-  const tool = createSessionsSpawnTool({
-    agentSessionKey: parentKey,
-    config: getRuntimeConfig(),
-    registerRun,
-    countActiveRuns: () => 0,
-  });
-  const spawn = (options: Record<string, unknown>) =>
-    withPluginRuntimeGatewayContextResolver(
-      () => context,
-      () => tool.execute("select-project", { task: "Read README.md", visible: true, ...options }),
-    );
-  return { context, registerRun, spawn };
-}
+const createVisibleSpawnTool = () => createVisibleSpawnToolForParent(parentKey);
 
 beforeEach(async () => {
   state = await createOpenClawTestState({ layout: "state-only", prefix: "openclaw-spawn-repo-" });
@@ -587,6 +572,13 @@ test("required project preparation isolates host filters without rejecting the r
     code: "ENOENT",
   });
 });
+
+registerVisibleSpawnFastModeCases(
+  parentKey,
+  createManagedProjectParent,
+  readEntry,
+  () => storePath,
+);
 
 test("visible spawn tool preserves project validation and external cwd authorization", async () => {
   await createManagedProjectParent();

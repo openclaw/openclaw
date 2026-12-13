@@ -439,6 +439,7 @@ export async function maybeSpawnVisibleSession(
         // sessions.create persists the group under the legacy wire field `category`.
         ...(group ? { category: group } : {}),
         model: resolvedModelRef,
+        ...(params.raw.fastMode !== undefined ? { fastMode: params.raw.fastMode } : {}),
         ...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
         ...(placement ? { titleSource } : taskMessage ? { task: taskMessage } : {}),
         timeoutMs:
